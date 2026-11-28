@@ -98,6 +98,14 @@ impl From<OrchestratorError> for ApiError {
                 message: msg,
                 retryable: false,
             },
+            // The message is the Display exactly, without the `permission denied: ` prefix.
+            err @ OrchestratorError::AgentAccessRequired { .. } => ApiError {
+                denials: Vec::new(),
+                status: StatusCode::FORBIDDEN,
+                code: VamErrorCode::PermissionDenied,
+                message: err.to_string(),
+                retryable: false,
+            },
             OrchestratorError::NodeDraining => ApiError {
                 denials: Vec::new(),
                 status: StatusCode::SERVICE_UNAVAILABLE,
