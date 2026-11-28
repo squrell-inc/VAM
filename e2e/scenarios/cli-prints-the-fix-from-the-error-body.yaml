@@ -1,8 +1,8 @@
 id: cli-prints-the-fix-from-the-error-body
 title: The CLI prints a Fix line for the refused version mismatch, taken from the error body's typed denial
 description: >
-  A member's Space is bound to version 1.0.0 of an agent by a first chat. A run file then asks the
-  same Space for another version through the CLI, and the node answers 409. The CLI's output has
+  A member's Space is bound to version 1.0.0 of an agent by a first chat. The agent then gets a
+  release 9.0.0, and a run file asks the same Space for 9.0.0 through the CLI; the node answers 409. The CLI's output has
   the refusal text, and a `Fix:` line that names the bound version 1.0.0, which only the typed
   denial in the body supplies. Today the CLI prints a generic `Fix: vam run <agent> -p "..."` for
   any failed precondition; that line names no version, so it does not satisfy this scenario.
@@ -17,6 +17,10 @@ mock:
 when:
   - chat: { text: "e2e-step:first Bind the space", as: org-member, draft: false }
   - expect: { run: succeeded }
+  # The requested version must exist: agent access admits the requested version before the
+  # Space's pin is compared, so a missing version answers 404, not the 409 this scenario needs.
+  - edit-agent-draft: { piece: agent-bound-to-one-version, set: { description: Second release } }
+  - release-agent: { piece: agent-bound-to-one-version, version: 9.0.0 }
   - cli:
       as: org-member
       root: { from: space-bound }
