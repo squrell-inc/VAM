@@ -59,6 +59,16 @@ features:
     arch: []
     proves:
       - skill-needing-a-runtime-the-base-lacks-is-refused-at-install
+  - id: skill-packages-from-a-hashed-lockfile
+    area: "Skills"
+    surface: "skill lockfiles (requirements.txt, pylock.toml, package-lock.json), VAMD_PACKAGE_MIRRORS, record packages[]"
+    dev: [authoring/skill-packages]
+    arch: [runtime/tools]
+    proves:
+      - skill-imports-a-package-from-its-hashed-lockfile
+      - skill-imports-an-npm-package-from-its-lockfile
+      - skill-with-a-source-only-package-is-refused-when-published
+      - second-agent-with-the-same-lockfile-reuses-the-cached-packages
   - id: golden-snapshot-bake-and-restore
     area: "Install and node"
     surface: "config VAM_SNAPSHOT_RESTORE, VAM_RESEED_TIMEOUT_SECS, VAM_BAKE_READY_TIMEOUT_SECS, VAM_SNAPSHOT_ROOT"

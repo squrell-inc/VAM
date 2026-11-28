@@ -114,13 +114,13 @@ started (only if question 10 is confirmed); golden restore median on the default
 
 - [x] VI-1.4, VI-1.5: lockfile reading and fetch-only, hash-checked package fetch into a
   content-addressed cache, through the operator's mirrors (security wave)
-- [ ] VI-1.6, VI-1.7: packages resolved at publish, recorded on the package, linked into the
+- [x] VI-1.6, VI-1.7: packages resolved at publish, recorded on the package, linked into the
   staged skill; derived trees kept out of turn commits; `PYTHONPATH` in the guest
 - [ ] VI-1.1: several images per node, `status.images[]`, refusals name every image
 - [ ] VI-1.2: curated recipes `vam/python`, `vam/node`, pins, `vam node init --image`, lane
 - [ ] VI-1.3: golden per (image, vCPU, memory), background bake queue, LRU eviction under
   `VAMD_GOLDEN_MAX_BYTES`
-- [ ] VI-1.8: docs (skill lockfiles authoring page; node images, golden budget, mirrors)
+- [ ] VI-1.8: docs (skill lockfiles authoring page; node images, golden budget, mirrors). Packages part done in W2 (`authoring/skill-packages`, `runtime/tools`, `docs-features.yaml`); images and golden stay for W3/W5
 
 #### Code map (checked on `f1c1431`)
 
@@ -345,7 +345,7 @@ Builds are serial. Each wave's `CI:` line lists its scenario ids.
 |---|---|---|---|---|---|---|---|---|---|
 | 0 | scenarios, fixtures | — (S1-S6 red; S7 on the lane in W4) | vam | Sonnet low | 75 min | approval | `CI: scenarios=<S1..S6 ids>` | [x] | |
 | 1 (sec) | VI-1.4, VI-1.5 | — (no scenario can go green: a lockfile is read only from `skill_package_admit.rs`, W2; S1-S4 stay red/pending, W1 is proven by unit tests on the W0 fixtures) | vam | Sonnet high: egress, SSRF pinning and archive extraction are the security floor | 120 min | 0 | `CI: tests=workspace` | [x] | |
-| 2 | VI-1.6, VI-1.7, VI-1.8 (packages), upload refusal (S3) | S1, S2, S3, S4 | vam | Sonnet medium: three crates (orchestrator, storage, guest) and a proto field | 120 min | 1 | `CI: scenarios=<S1,S2,S3,S4> lane=yes` | [ ] | |
+| 2 | VI-1.6, VI-1.7, VI-1.8 (packages), upload refusal (S3) | S1, S2, S3, S4 | vam | Sonnet medium: three crates (orchestrator, storage, guest) and a proto field | 120 min | 1 | `CI: scenarios=<S1,S2,S3,S4> lane=yes` | [x] | |
 | 3 | VI-1.1, VI-1.8 (images) | S5, S6 | vam | Sonnet medium: new proto field and API | 90 min | 0 | `CI: scenarios=<S5,S6>` | [ ] | |
 | 4 | VI-1.2 | — (lane builds `vam/node:1`; S7 still red for its golden field) | vam | Sonnet medium: scripts, CLI and CI together | 120 min | 3 | `CI: lane=yes` | [ ] | |
 | 5 (concurrency) | VI-1.3, VI-1.8 (golden) | S7 | vam | Sonnet high: VMM lifecycle and a background queue beside live runs | 120 min | 4 | `CI: scenarios=<S7> lane=yes` | [ ] | |
@@ -522,3 +522,4 @@ a PR whose resolved package list drifts from `packages.txt`.
 | 2026-11-28 | 1 W1 | VI-1.4 lockfile reading and VI-1.5 verified fetch and cache landed as `crates/vam-orchestrator/src/skill_deps/` (pure parsers for requirements.txt, pylock.toml, package-lock.json v2/v3; `VAMD_PACKAGE_MIRRORS` https or `file://` only; guarded HTTP with per-hop pin, allowlist, no proxy; link-free wheel and tgz unpackers; content-addressed cache with atomic publish). Owner decisions applied: S3 and the upload refusal move to W2; yanked files and `http://` mirrors refused; W0 runner builds the mirror URL with `Url::from_directory_path` (comma written `%2C` by hand, since the URL crate leaves it raw). Scoreboard: 0 scenarios green (none can turn green in W1), S1-S4 stay red/pending, 162 unit tests green, 0 fix cycles beyond the first test run |
 
 > Coordination note (2026-11-28): Apps P0 claims proto fields Space.app_id=8, RunSpec.app_id=14, RunStatus.app_id=24, CallerContext.app_id=11 and a new App message after ListSpacesResponse in orchestrator.proto. I1 adds only NodeStatus.images=17 (check NodeStatus numbers are still free at build time).
+| 2026-11-28 | 1 W2 | VI-1.6 and VI-1.7 landed (packages part of VI-1.8): upload resolves the lockfile in `spawn_blocking` (`skill_package_deps.rs`, called from `skill_package_admit.rs`), a refusal is a 400 naming the package and a mirror outage a 502; the record gains `packages[]` (`SkillPackageSet`: ecosystem, count, bytes, cacheKey, source mirror or cache), stored in a `skill_package_deps` table keyed by the package digest; staging links the cached tree into `<skill>/.vam/python` or `node_modules` and writes `.vam/deps.key` (a cache miss re-fetches, Q11; the 512 MiB per-agent cap is checked while staging); `vam-storage` hard-links derived trees, digests `deps.key` instead of them and keeps them out of turn commits; the guest sets `PYTHONPATH` and `PYTHONPYCACHEPREFIX=/tmp/pycache`. **Deferred:** `marketplace/import.rs` is untouched (agent access edits it), so a marketplace install is not resolved at install time and relies on the run-start re-fetch; the release step does not re-check the cache (same fallback). **Deviations:** `SkillPackageRecord` lives in `orchestrator.proto`, not `skills.proto`; the baseline descriptor is not regenerated (additive field, the compatibility test passes); two W0 fixture scripts (`report.py`, `report.js`) printed `lockfile-python-lockfile-55` and now print the `lockfile-python-55` the scenarios expect. S1-S4 flipped from `pending` to `active`. Scoreboard: S1, S2, S3, S4 green (process layer), 26 of 27 skill and catalog scenarios green (1 red is S6, W3; 2 need firecracker), `vam-e2e check` ok, fmt, clippy (default and process-guest) and `cargo check --workspace` clean, unit tests green (orchestrator 432 lib, storage 184, runtime exec), 1 fix cycle (fixture marker) |

@@ -44,6 +44,10 @@ pub fn admit_and_publish_skill_package_owned(
     crate::node_base::check_requires_runtime(&manifest)?;
     crate::skill_cards::check_package_cards(&skill_root, &manifest)
         .map_err(OrchestratorError::InvalidContract)?;
+    // Packages are fetched now, so a bad or source-only lockfile fails the upload and a draft
+    // run finds its packages cached. Blocking: the HTTP handler calls this in `spawn_blocking`.
+    let resolved = crate::skill_package_deps::resolve_skill_dir(&skill_root)?;
+    crate::skill_package_deps::check_agent_total(resolved.iter().map(|r| r.bytes).sum())?;
 
     let digest = vam_storage::skills_digest_from_dir(&skill_root);
     if digest == "none" {
@@ -94,7 +98,11 @@ pub fn admit_and_publish_skill_package_owned(
         ..Default::default()
     };
 
-    store.put_skill_package_with_owner(&package, owner_user_id)
+    let mut record = store.put_skill_package_with_owner(&package, owner_user_id)?;
+    let sets = crate::skill_package_deps::package_sets(&resolved);
+    store.put_skill_package_deps(&record.digest, &sets)?;
+    record.packages = sets;
+    Ok(record)
 }
 
 pub(crate) fn write_content_addressed_blob(

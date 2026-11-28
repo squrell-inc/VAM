@@ -26,5 +26,4 @@ mock:
     reply: { toolCall: { name: lockfile_report, args: {} } }
   - when: { step: lockfile, stepStart: true }
     reply: { toolCall: { name: load_skill, args: { skill: skill-with-js-lockfile-skill-imports-an-npm-package-from-its-lockfile } } }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active

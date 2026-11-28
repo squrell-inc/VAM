@@ -104,6 +104,7 @@ pub mod skill_cards;
 pub mod skill_connector_file;
 pub mod skill_deps;
 pub mod skill_package_admit;
+pub mod skill_package_deps;
 pub mod skill_package_resolve;
 pub mod skill_packages;
 pub mod spaces;

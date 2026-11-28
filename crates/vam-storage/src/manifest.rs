@@ -88,6 +88,36 @@ impl MerkleManifest {
     }
 }
 
+/// A skill's package trees (`skills/<skill>/.vam/python/**`, `skills/<skill>/node_modules/**`)
+/// are host-authoritative: fetched from the lockfile and re-staged on every run, so a turn commit
+/// never holds them.
+pub(crate) fn is_derived_package_rel(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4 || parts[0] != "skills" {
+        return false;
+    }
+    parts[2] == "node_modules" || (parts[2] == ".vam" && parts[3] == "python")
+}
+
+fn is_derived_package_path(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root)
+        .map(|rel| is_derived_package_rel(&rel.to_string_lossy().replace('\\', "/")))
+        .unwrap_or(false)
+        || path
+            .strip_prefix(root)
+            .map(|rel| {
+                // The directory itself, one level above its files.
+                let s = rel.to_string_lossy().replace('\\', "/");
+                let parts: Vec<&str> = s.split('/').collect();
+                parts.len() == 3 && parts[0] == "skills" && parts[2] == "node_modules"
+                    || parts.len() == 4
+                        && parts[0] == "skills"
+                        && parts[2] == ".vam"
+                        && parts[3] == "python"
+            })
+            .unwrap_or(false)
+}
+
 pub struct ManifestManager {
     layout: Drive9Layout,
     chunk_store: ChunkStore,
@@ -153,7 +183,7 @@ impl ManifestManager {
         }
         impl ImageVisitor for Collect<'_> {
             fn wants_content(&mut self, entry: &ImageEntry) -> bool {
-                entry.kind == ImageEntryKind::File
+                entry.kind == ImageEntryKind::File && !is_derived_package_rel(&entry.path)
             }
             fn visit(
                 &mut self,
@@ -163,6 +193,9 @@ impl ManifestManager {
                 let (ImageEntryKind::File, Some(content)) = (entry.kind, content) else {
                     return Ok(());
                 };
+                if is_derived_package_rel(&entry.path) {
+                    return Ok(());
+                }
                 validate_manifest_path(&entry.path)?;
                 let mut bytes = Vec::with_capacity(entry.size.min(64 * 1024 * 1024) as usize);
                 content.read_to_end(&mut bytes).map_err(content_io_error)?;
@@ -246,6 +279,9 @@ impl ManifestManager {
                 continue;
             }
             let metadata = entry.metadata()?;
+            if is_derived_package_path(root, &path) {
+                continue;
+            }
 
             if metadata.is_dir() {
                 self.collect_files_recursive(root, &path, skip_top, files)?;
@@ -358,6 +394,53 @@ mod tests {
     use super::*;
     use crate::config::Drive9Config;
     use tempfile::tempdir;
+
+    #[test]
+    fn derived_package_paths_are_recognised() {
+        for p in [
+            "skills/a/node_modules/x/index.js",
+            "skills/a/.vam/python/pkg/m.py",
+        ] {
+            assert!(is_derived_package_rel(p), "{p}");
+        }
+        for p in [
+            "skills/a/.vam/deps.key",
+            "skills/a/execute.js",
+            "workspace/node_modules/x.js",
+            "skills/a/lib/node_modules/x.js",
+        ] {
+            assert!(!is_derived_package_rel(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_dir_commit_leaves_out_the_derived_package_trees() {
+        let dir = tempdir().unwrap();
+        let layout = Drive9Config::new(dir.path()).layout();
+        let manager = ManifestManager::new(layout.clone(), ChunkStore::new(layout));
+        let ws = dir.path().join("ws");
+        for (rel, body) in [
+            ("skills/a/execute.py", "print(1)"),
+            ("skills/a/.vam/deps.key", "python:k\n"),
+            ("skills/a/.vam/python/pkg/m.py", "x = 1"),
+            ("skills/a/node_modules/x/index.js", "1"),
+            ("workspace/out.txt", "kept"),
+        ] {
+            let p = ws.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        let manifest = manager.build_from_dir("w", &ws, None).unwrap();
+        let paths: Vec<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "skills/a/.vam/deps.key",
+                "skills/a/execute.py",
+                "workspace/out.txt"
+            ]
+        );
+    }
 
     #[test]
     fn test_merkle_manifest_determinism() {

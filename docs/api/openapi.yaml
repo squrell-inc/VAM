@@ -5789,6 +5789,33 @@ components:
           description: True when a marketplace installed the row; nobody but the import changes it.
         origin:
           $ref: "#/components/schemas/CatalogOrigin"
+        packages:
+          type: array
+          description: The language packages the skill's lockfile brings, one entry per ecosystem. Absent when the skill has no lockfile.
+          items:
+            $ref: "#/components/schemas/SkillPackageSet"
+
+    SkillPackageSet:
+      type: object
+      description: What a skill's lockfile resolved to on this node.
+      properties:
+        ecosystem:
+          type: string
+          enum: [python, js]
+        count:
+          type: integer
+          description: Packages the lockfile locks.
+        bytes:
+          type: integer
+          format: int64
+          description: Unpacked size on the node.
+        cacheKey:
+          type: string
+          description: Content address of the cached tree (64 hex characters).
+        source:
+          type: string
+          enum: [mirror, cache]
+          description: "`mirror` when the packages were fetched for this upload, `cache` when the node already held them."
 
     PublishSkillPackageResponse:
       type: object
