@@ -248,10 +248,25 @@ async fn create_app_key(
     state.pdp.authorize(&auth, "CreateAppKey", SCOPE)?;
     let req: CreateAppKeyRequest = parse_json_body("vam.v1.CreateAppKeyRequest", &body)?;
     let expires_at = req.expires_at.map(|t| t.seconds);
-    let (record, secret) =
-        state
-            .store
-            .create_app_key(auth.owner_user_id(), id.trim(), &req.name, expires_at)?;
+    // The minting credential must hold what it grants: an App key's capabilities come from the
+    // owner's role, so a key narrowed below that role cannot mint a key that reaches further.
+    let granted = crate::apps::granted_app_key_capabilities(Some(&req.capabilities))?;
+    for base in crate::apps::base_scopes_for(&granted) {
+        state.pdp.authorize(&auth, "CreateAppKey", base)?;
+    }
+    let (record, secret) = state.store.create_app_key(
+        auth.owner_user_id(),
+        id.trim(),
+        &req.name,
+        expires_at,
+        Some(&req.capabilities),
+    )?;
+    tracing::info!(
+        app = id.trim(),
+        minted_by = auth.key.record.key_id.as_str(),
+        key = record.key_id.as_str(),
+        "App key minted"
+    );
     let resp = CreateApiKeyResponse {
         key: Some(crate::api::to_proto_key(&record)),
         secret,

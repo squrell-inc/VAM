@@ -568,13 +568,14 @@ vam apps show app_01                               # one App, a line per field
 vam apps deactivate app_01                         # idempotent; revokes the App's keys
 vam apps keys issue app_01 --name billing-backend  # prints the secret once
 vam apps keys issue app_01 --expires-at 2027-01-01T00:00:00Z
+vam apps keys issue app_01 --capability spaces:read   # a key that can only look (repeat --capability for more)
 vam apps keys list app_01                          # KEY NAME STATE EXPIRES LAST USED, no secrets
 vam keys revoke key-...                            # revokes an App key like any key
-vam apps reassign app_01 --to bob                  # org admin: the App and its keys move to bob
+vam apps reassign app_01 --to bob --keep-keys      # org admin: the App and its keys move to bob
 vam apps reassign app_01 --to bob --revoke-keys    # the keys are revoked instead
 ```
 
-`create` takes `--idempotency-key` (default: a fresh one). vamd refuses a draft or prerelease `--version` (400), answers 404 for an agent you may not see, and 403 `agent_access_required` for one you must ask for first (`vam agent request`). `list` takes `--kind personal|shared`, `--owner` (org admin) and
+`reassign` needs one of `--keep-keys` or `--revoke-keys`; a kept key still works for whoever holds its secret, so rotate it (issue a new one, revoke the old) if the previous owner knew it. `create` takes `--idempotency-key` (default: a fresh one). vamd refuses a draft or prerelease `--version` (400), answers 404 for an agent you may not see, and 403 `agent_access_required` for one you must ask for first (`vam agent request`). `list` takes `--kind personal|shared`, `--owner` (org admin) and
 `--page-size`. A personal App is made for you on first use and cannot be deactivated.
 
 `keys issue` prints the key and its secret once ("shown once, backend only, never in a browser");

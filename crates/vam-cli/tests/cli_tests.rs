@@ -3676,6 +3676,35 @@ mod apps_tests {
     }
 
     #[test]
+    fn keys_issue_sends_the_named_capabilities() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!("/v1/apps/{APP}/keys"))
+                .json_body(serde_json::json!({"name": "backend", "capabilities": ["spaces:read", "runs:start"]}));
+            then.status(201).body(
+                serde_json::json!({"key": key_json(serde_json::json!({})), "secret": "vam_sk_dev_x"})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "keys",
+                "issue",
+                APP,
+                "--capability",
+                "spaces:read",
+                "--capability",
+                "runs:start",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+    }
+
+    #[test]
     fn keys_list_prints_state_and_never_a_secret() {
         let server = MockServer::start();
         server.mock(|when, then| {
@@ -3741,7 +3770,7 @@ mod apps_tests {
     }
 
     #[test]
-    fn reassign_without_revoke_sends_false() {
+    fn reassign_with_keep_keys_sends_false_and_without_a_choice_is_refused() {
         let server = MockServer::start();
         let m = server.mock(|when, then| {
             when.method(httpmock::Method::PUT)
@@ -3753,9 +3782,15 @@ mod apps_tests {
                 .to_string(),
             );
         });
-        let out = run_vam_against(&server, &["apps", "reassign", APP, "--to", "bob"]);
+        let out = run_vam_against(
+            &server,
+            &["apps", "reassign", APP, "--to", "bob", "--keep-keys"],
+        );
         assert!(out.status.success(), "{:?}", text(&out));
         m.assert();
         assert!(text(&out).0.contains("live, moved with the App"));
+        let out = run_vam_against(&server, &["apps", "reassign", APP, "--to", "bob"]);
+        assert!(!out.status.success());
+        assert!(text(&out).1.contains("--keep-keys"), "{:?}", text(&out));
     }
 }

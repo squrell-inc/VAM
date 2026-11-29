@@ -536,7 +536,7 @@ fn keyed() -> Keyed {
         .unwrap();
     let (record, secret) = w
         .store
-        .create_app_key("dev", &app.app_id, "backend", None)
+        .create_app_key("dev", &app.app_id, "backend", None, None)
         .unwrap();
     let side = rusqlite::Connection::open(&path).unwrap();
     side.busy_timeout(std::time::Duration::from_secs(5))

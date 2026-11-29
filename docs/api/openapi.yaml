@@ -4988,6 +4988,10 @@ components:
       properties:
         name: { type: string, description: "1 to 80 printable characters." }
         expiresAt: { type: string, format: date-time, description: "Optional; must be in the future. No default expiry." }
+        capabilities:
+          type: array
+          items: { type: string, enum: ["runs:start", "spaces:create", "spaces:read"] }
+          description: "Optional. Empty or absent gives all three; otherwise exactly the named ones. The minting key must hold the base scope of each (runs:write for runs:start, sessions:write for the Space capabilities), else 403. An unknown name is 400."
     ReassignAppRequest:
       type: object
       required: [userId]
