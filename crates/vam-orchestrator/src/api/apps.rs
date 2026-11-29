@@ -33,6 +33,7 @@ pub fn routes() -> Router<AppState> {
             post(create_app_key).get(list_app_keys),
         )
         .route("/v1/apps/{id}/owner", put(reassign_app))
+        .route("/v1/apps/{id}/version", put(set_app_version))
 }
 
 fn ts(seconds: i64) -> Timestamp {
@@ -217,6 +218,46 @@ async fn get_app(
     let row = state
         .store
         .get_app(auth.owner_user_id(), id.trim(), auth.has_users_admin())?;
+    app_response(StatusCode::OK, &row)
+}
+
+/// `PUT /v1/apps/{id}/version {agentVersion}`: moves the pin of a shared App to another released
+/// version of its agent. The owner (or `users:admin`) needs `sessions:write` and access to that
+/// version, checked before anything is written.
+async fn set_app_version(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "SetAppVersion", SCOPE)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| bad(&format!("invalid JSON body: {e}")))?;
+    let raw = value
+        .get("agentVersion")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| bad("agentVersion is required"))?;
+    let version = parse_released_version(raw)?;
+    let owner = auth.owner_user_id();
+    let app = state
+        .store
+        .get_app(owner, id.trim(), auth.has_users_admin())?;
+    if app.kind == "shared" {
+        // Admission as the App's owner, before any write: a missing version is 404.
+        state.store.get_agent_at_version_visible(
+            &app.agent_urn,
+            &version,
+            &app.owner_user_id,
+            false,
+        )?;
+    }
+    let released = format!("{}.{}.{}", version.major, version.minor, version.patch);
+    let row = state
+        .store
+        .set_app_version(owner, id.trim(), auth.has_users_admin(), &released)?;
     app_response(StatusCode::OK, &row)
 }
 

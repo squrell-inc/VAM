@@ -1593,6 +1593,13 @@ async fn run_wildcard_get(
     Query(q): Query<EventsQuery>,
 ) -> Result<Response, ApiError> {
     let (id, kind) = parse_run_path(&rest);
+    // An App key reads a run's status and events only. The allowlist admits one encoded segment
+    // (`%2F` decodes to `/` here), so a suffix such as `/receipt` must be refused in this layer.
+    if auth.app_key().is_some() && !matches!(kind, RunPathKind::Status | RunPathKind::Events) {
+        return Err(
+            OrchestratorError::PermissionDenied(crate::api::auth::APP_KEY_REFUSAL.into()).into(),
+        );
+    }
     match kind {
         RunPathKind::Status => get_run_by_id(&state, &auth, &id).await,
         RunPathKind::Events => {
@@ -1623,13 +1630,35 @@ async fn run_wildcard_post(
     }
 }
 
+/// Who may read a run's status and events: the owner with `runs:write`, or an App key with
+/// `runs:start` for a run stamped with its own App (any other run is a 404, as for a run that
+/// does not exist).
+fn authorize_run_read(state: &AppState, auth: &AuthContext, id: &str) -> Result<(), ApiError> {
+    match auth.app_key() {
+        Some(app) => {
+            state
+                .pdp
+                .authorize(auth, "CreateRun", app_runs::CAP_START)?;
+            state.store.require_run_owner(id, auth.owner_user_id())?;
+            if state.store.run_app_id(id)?.as_deref() != Some(app) {
+                return Err(OrchestratorError::NotFound(format!("run {id} not found")).into());
+            }
+            Ok(())
+        }
+        None => {
+            state.pdp.authorize(auth, "CreateRun", "runs:write")?;
+            state.store.require_run_owner(id, auth.owner_user_id())?;
+            Ok(())
+        }
+    }
+}
+
 async fn get_run_by_id(
     state: &AppState,
     auth: &AuthContext,
     id: &str,
 ) -> Result<Response, ApiError> {
-    state.pdp.authorize(auth, "CreateRun", "runs:write")?;
-    state.store.require_run_owner(id, auth.owner_user_id())?;
+    authorize_run_read(state, auth, id)?;
     let status = build_run_status(state, id)?;
     let resp = GetRunResponse {
         status: Some(status),
@@ -1638,17 +1667,54 @@ async fn get_run_by_id(
     Ok(json_http_response(code, json))
 }
 
+/// `GET /v1/runs?appId=&spaceId=`: narrows the list to one App and/or Space. An App key lists
+/// only its own App's runs, whatever it asks for.
+#[derive(serde::Deserialize, Default)]
+struct RunsFilter {
+    #[serde(rename = "appId", default)]
+    app_id: Option<String>,
+    #[serde(rename = "spaceId", default)]
+    space_id: Option<String>,
+}
+
 async fn list_runs(
     State(state): State<AppState>,
     auth: AuthContext,
     Query(page): Query<paging::PageQuery>,
+    Query(filter): Query<RunsFilter>,
 ) -> Result<Response, ApiError> {
-    state.pdp.authorize(&auth, "CreateRun", "runs:write")?;
+    fn non_empty(v: &Option<String>) -> Option<&str> {
+        v.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    }
+    let app_filter = match auth.app_key() {
+        Some(own) => {
+            state
+                .pdp
+                .authorize(&auth, "CreateRun", app_runs::CAP_START)?;
+            if let Some(asked) = non_empty(&filter.app_id) {
+                if asked != own {
+                    return Err(OrchestratorError::PermissionDenied(
+                        crate::api::auth::APP_KEY_REFUSAL.into(),
+                    )
+                    .into());
+                }
+            }
+            Some(own)
+        }
+        None => {
+            state.pdp.authorize(&auth, "CreateRun", "runs:write")?;
+            non_empty(&filter.app_id)
+        }
+    };
     let size = page.size()?;
     let before = paging::int_cursor(page.cursor("runs")?)?;
-    let mut runs = state
-        .store
-        .list_runs_page_for_owner(auth.owner_user_id(), size + 1, before)?;
+    let mut runs = state.store.list_runs_page_filtered(
+        auth.owner_user_id(),
+        app_filter,
+        non_empty(&filter.space_id),
+        size + 1,
+        before,
+    )?;
     let more = runs.len() > size;
     runs.truncate(size);
     let next = match (more, runs.last()) {
@@ -1709,8 +1775,7 @@ async fn list_run_events_by_id(
     id: &str,
     after: i64,
 ) -> Result<Response, ApiError> {
-    state.pdp.authorize(auth, "CreateRun", "runs:write")?;
-    state.store.require_run_owner(id, auth.owner_user_id())?;
+    authorize_run_read(state, auth, id)?;
     let events = state.store.read_outbox_for_run(id, after)?;
     let resp = ListRunEventsResponse {
         events: events
@@ -2698,6 +2763,12 @@ fn build_run_status(state: &AppState, run_id: &str) -> Result<RunStatus, ApiErro
         space_id,
         thread_id,
         prompt,
+        app_id: state
+            .store
+            .run_app_id(run_id)
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
         step_statuses,
         waiting_for: question::waiting_for(&state.store, run_id, state_enum as i32),
         // Times the task was picked up again after a guest crash or a restart (both kinds).
@@ -3482,14 +3553,14 @@ fn prepare_thread_context(
     spec_json: &str,
     user_prompt: &str,
 ) -> Result<ThreadStart, OrchestratorError> {
-    let agent_version = vam_spec::encoding::json_to_proto("vam.v1.RunSpec", spec_json)
-        .ok()
-        .and_then(|parsed: vam_spec::v1::RunSpec| {
-            parsed
-                .agent_ref
-                .and_then(|r| r.version)
-                .map(|version| vam_storage::WorkspaceAgentVersion::from_spec(&version))
-        });
+    let parsed: Option<vam_spec::v1::RunSpec> =
+        vam_spec::encoding::json_to_proto("vam.v1.RunSpec", spec_json).ok();
+    // A run stamped with an App resolved its version on the App's pin (`app_runs`): when the
+    // workspace was bound to an older pin, the App's pin wins.
+    let repin = parsed.as_ref().is_some_and(|p| !p.app_id.is_empty());
+    let agent_version = parsed
+        .and_then(|parsed| parsed.agent_ref.and_then(|r| r.version))
+        .map(|version| vam_storage::WorkspaceAgentVersion::from_spec(&version));
     vam_storage::ensure_workspace_json(
         materialized,
         workspace_id,
@@ -3497,6 +3568,7 @@ fn prepare_thread_context(
             agent_urn,
             agent_digest,
             agent_version: agent_version.as_ref(),
+            repin,
         }),
     )
     .map_err(|e| OrchestratorError::Core(e.to_string()))?;

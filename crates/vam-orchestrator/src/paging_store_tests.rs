@@ -135,6 +135,45 @@ fn runs_page_newest_first_by_rowid_cursor() {
     assert_eq!(second.iter().map(name).collect::<Vec<_>>(), ["r1", "r0"]);
 }
 
+#[test]
+fn runs_are_stamped_with_their_app_and_space_and_filtered_by_them() {
+    let store = store();
+    let run = |i: u32| ResourceId {
+        urn: format!("urn:vam:run:local.vam.dev/acme/r{i}"),
+    };
+    for i in 0..4 {
+        store.create_run(&run(i)).unwrap();
+    }
+    assert_eq!(store.run_app_id(&run(0).urn).unwrap(), None);
+    store
+        .stamp_run_place(&run(1).urn, Some("app_a"), "sp_1")
+        .unwrap();
+    store
+        .stamp_run_place(&run(2).urn, Some("app_a"), "sp_2")
+        .unwrap();
+    store
+        .stamp_run_place(&run(3).urn, Some("app_b"), "sp_3")
+        .unwrap();
+    assert_eq!(
+        store.run_app_id(&run(2).urn).unwrap().as_deref(),
+        Some("app_a")
+    );
+    let name = |r: &(String, String, i64)| r.0.rsplit('/').next().unwrap().to_string();
+    let of = |app: Option<&str>, space: Option<&str>| {
+        store
+            .list_runs_page_filtered("local", app, space, 10, None)
+            .unwrap()
+            .iter()
+            .map(name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of(None, None), ["r3", "r2", "r1", "r0"]);
+    assert_eq!(of(Some("app_a"), None), ["r2", "r1"]);
+    assert_eq!(of(Some("app_a"), Some("sp_2")), ["r2"]);
+    assert_eq!(of(Some("app_b"), Some("sp_2")), Vec::<String>::new());
+    assert_eq!(of(None, Some("sp_3")), ["r3"]);
+}
+
 fn skill_manifest(urn: &str) -> vam_spec::v1::SkillManifest {
     vam_spec::v1::SkillManifest {
         resource_id: Some(ResourceId {

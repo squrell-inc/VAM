@@ -598,7 +598,6 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         ("POST", "/v1/keys".into()),
         ("DELETE", key_uri.clone()),
         ("GET", "/v1/spaces".into()),
-        ("GET", "/v1/runs".into()),
         ("GET", "/v1/agents".into()),
         ("GET", "/v1/apps".into()),
         ("POST", "/v1/apps".into()),
@@ -890,7 +889,16 @@ async fn the_route_sweep_finds_the_routes_and_an_app_key_reaches_none_but_its_ow
                 )
                 .await;
                 tried += 1;
-                if method == "GET" && (path == allowed || path == format!("{allowed}/spaces")) {
+                if method == "GET" && path == "/v1/runs" {
+                    // The App key lists its own App's runs (none here).
+                    assert_eq!(s, StatusCode::OK, "{method} {path}: {text}");
+                } else if method == "GET" && is_run_read(&path) {
+                    // A run status or events read of a run that is not this App's: a plain 404.
+                    assert_eq!(s, StatusCode::NOT_FOUND, "{method} {path}: {text}");
+                    assert!(!text.contains(REFUSAL), "{method} {path}: {text}");
+                } else if method == "GET"
+                    && (path == allowed || path == format!("{allowed}/spaces"))
+                {
                     assert_eq!(s, StatusCode::OK, "{method} {path}: {text}");
                 } else if method == "POST"
                     && (path == format!("{allowed}/spaces") || path == "/v1/runs")
@@ -945,6 +953,46 @@ async fn a_revoked_key_is_403_revoked_everywhere_and_401_on_me() {
     }
     let (s, ..) = k.app_key("GET", "/v1/me").await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn an_app_key_reads_a_run_status_and_events_but_not_a_receipt_through_an_encoded_slash() {
+    let k = keyed();
+    let run = "urn%3Avam%3Arun%3Alocal.vam.dev%2Facme%2Frun-1";
+    // A run that does not exist (or is not this App's) is a plain 404, not the App key refusal.
+    for suffix in ["", "/events"] {
+        let (s, text) = k.app_key("GET", &format!("/v1/runs/{run}{suffix}")).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{suffix}: {text}");
+        assert!(!text.contains(REFUSAL), "{suffix}: {text}");
+    }
+    // The encoded slash decodes into a longer path in the handler; the handler refuses it.
+    for suffix in [
+        "receipt",
+        "evidence",
+        "trajectory",
+        "cancel",
+        "stop",
+        "messages",
+    ] {
+        let (s, text) = k
+            .app_key("GET", &format!("/v1/runs/{run}%2F{suffix}"))
+            .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{suffix}: {text}");
+        assert!(text.contains(REFUSAL), "{suffix}: {text}");
+    }
+}
+
+/// `/v1/runs/{id}` or `/v1/runs/{id}/events` with a plain id segment: the two run reads an App
+/// key may make.
+fn is_run_read(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/v1/runs/") else {
+        return false;
+    };
+    let id = rest.strip_suffix("/events").unwrap_or(rest);
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 #[tokio::test]

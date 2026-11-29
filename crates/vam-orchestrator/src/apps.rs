@@ -288,6 +288,37 @@ impl SqliteWorkflowStore {
         get_app_in(&conn, viewer, app_id, org_admin)
     }
 
+    /// Moves a shared, active App's pin to `version` (a released `X.Y.Z`). Every Space of the App
+    /// follows at its next run; a live run keeps the version it started with. A personal App is
+    /// 400, a deactivated one 409.
+    pub fn set_app_version(
+        &self,
+        viewer: &str,
+        app_id: &str,
+        org_admin: bool,
+        version: &str,
+    ) -> Result<AppRow, OrchestratorError> {
+        let conn = self.apps_conn()?;
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        let app = get_app_in(&tx, viewer, app_id, org_admin)?;
+        if app.kind == "personal" {
+            return Err(OrchestratorError::InvalidContract(
+                "a personal app has no pin to move".into(),
+            ));
+        }
+        if app.deactivated_at.is_some() {
+            return Err(OrchestratorError::Conflict(
+                "the App is deactivated; its pin cannot move".into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE apps SET agent_version = ?2 WHERE app_id = ?1",
+            params![app_id, version],
+        )?;
+        tx.commit()?;
+        get_app_in(&conn, viewer, app_id, org_admin)
+    }
+
     /// Mints an App key for a shared, active App of `owner` and returns the record with the
     /// secret, which is shown once and never stored (only its SHA-256 is). One lock hold and
     /// one `IMMEDIATE` transaction: the App, its owner and the live-key cap are read inside it.
@@ -674,6 +705,42 @@ mod tests {
         assert_eq!(foreign, missing);
         assert!(s.get_app("alice", &app.app_id, false).is_ok());
         assert!(s.get_app("bob", &app.app_id, true).is_ok());
+    }
+
+    #[test]
+    fn the_pin_of_a_shared_app_moves_and_a_personal_or_deactivated_one_does_not() {
+        let s = store();
+        let app = s
+            .create_shared_app_once("alice", "k", "n", "urn:agent:a", "1.0.0")
+            .unwrap();
+        let moved = s
+            .set_app_version("alice", &app.app_id, false, "1.1.0")
+            .unwrap();
+        assert_eq!(moved.agent_version.as_deref(), Some("1.1.0"));
+        assert!(matches!(
+            s.set_app_version("bob", &app.app_id, false, "1.2.0"),
+            Err(OrchestratorError::NotFound(_))
+        ));
+        assert_eq!(
+            s.get_app("alice", &app.app_id, false)
+                .unwrap()
+                .agent_version
+                .as_deref(),
+            Some("1.1.0")
+        );
+        let personal = {
+            let conn = s.connection.lock().unwrap();
+            ensure_personal_app_in(&conn, "alice", "urn:agent:a").unwrap()
+        };
+        assert!(matches!(
+            s.set_app_version("alice", &personal, false, "2.0.0"),
+            Err(OrchestratorError::InvalidContract(_))
+        ));
+        s.deactivate_app("alice", &app.app_id, false).unwrap();
+        assert!(matches!(
+            s.set_app_version("alice", &app.app_id, false, "1.3.0"),
+            Err(OrchestratorError::Conflict(_))
+        ));
     }
 
     #[test]

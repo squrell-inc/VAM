@@ -794,6 +794,10 @@ impl Engine {
             Some(p) if p.kind == PieceKind::Org => {
                 Ok(self.ctx.identities.get(a).map(|s| s.0.clone()))
             }
+            // An `app` piece: its App key.
+            Some(p) if p.kind == PieceKind::App && self.ctx.apps.contains_key(a) => {
+                Ok(self.ctx.apps.get(a).map(|r| r.secret.0.clone()))
+            }
             _ => Err(Fail::new(
                 Class::Scenario,
                 format!("org alias `{a}`"),
@@ -804,11 +808,12 @@ impl Engine {
 
     /// The key a run acts as, for its own reads and its decisions.
     fn run_key(&self, i: usize) -> Option<String> {
-        self.ctx.runs[i]
-            .identity
-            .as_deref()
-            .and_then(|a| self.ctx.identities.get(a))
-            .map(|s| s.0.clone())
+        let alias = self.ctx.runs[i].identity.as_deref()?;
+        // A run an App key started belongs to the App's owner, who reads and decides it.
+        if let Some(app) = self.ctx.apps.get(alias) {
+            return app.owner_key.clone();
+        }
+        self.ctx.identities.get(alias).map(|s| s.0.clone())
     }
 
     fn arrange_inner(&mut self, s: &Scenario) -> Result<Arranged, Fail> {
@@ -1400,6 +1405,9 @@ impl Engine {
     }
 
     fn chat(&mut self, c: &Chat, s: &Scenario) -> Result<(), Fail> {
+        if let Some(app) = c.app() {
+            return self.chat_as_app(c, app, s);
+        }
         let identity = c.identity().map(String::from);
         // An inline agent is sent as `inlineAgent`, with no `agentRef`; its URN is the draft's.
         let inline_agent = match c.inline() {
@@ -1516,6 +1524,35 @@ impl Engine {
             c.refused(),
             c.wait(),
         )
+    }
+
+    /// A chat step with `app:`: the run starts with the `app` piece's key in `space`, naming no
+    /// agent, workspace or version (the host resolves them from the App).
+    fn chat_as_app(&mut self, c: &Chat, app: &str, s: &Scenario) -> Result<(), Fail> {
+        let space = match c.space() {
+            Some(t) => self.expand_draft_urns(t, false)?,
+            None => {
+                return Err(Fail::new(
+                    Class::Scenario,
+                    "`space` with `app` on a chat step",
+                    "none",
+                ))
+            }
+        };
+        self.key_of(Some(app))?;
+        self.ctx.threads += 1;
+        let thread = self.thread_name(self.ctx.threads);
+        let prompt = self.chat_prompt(c.text(), s);
+        let mut body = self.run_body("", "", &thread, &prompt, None, None);
+        if let Some(spec) = body["spec"].as_object_mut() {
+            spec.remove("agentRef");
+            spec.remove("workspaceRefUri");
+            spec.insert("spaceId".into(), json!(space));
+        }
+        put_harness(&mut body, c.harness(), self.profile.as_deref());
+        put_model(&mut body, c.model());
+        let budget = self.cfg.step_budget;
+        self.start_and_wait(app, Some(app), body, budget, c.refused(), c.wait())
     }
 
     /// The user text of a chat step. The mock reads the `e2e-step:<label>` marker and the
