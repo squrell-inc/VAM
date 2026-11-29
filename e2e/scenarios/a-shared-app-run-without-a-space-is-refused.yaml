@@ -1,0 +1,23 @@
+id: a-shared-app-run-without-a-space-is-refused
+title: A shared-App run that names no Space is refused and starts nothing
+description: >
+  An App key posts a run with no Space. A shared App has no default Space, so the answer is 400 and no run exists. The owner's own key naming the App's Space gets 404, because the owner starts nothing in an App Space.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: customer-1 }, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 400, contains: "names no Space", body: { spec: { inputs: { prompt: "e2e-step:hi Hello", model: mock-model } } } }
+then:
+  - identity-request: { as: org-publisher, credential: key, method: post, path: /v1/runs, status: 404, body: { spec: { spaceId: "{{sp}}", agentRef: { resourceId: { urn: "{{urn:agent-plain}}" } }, inputs: { prompt: "e2e-step:hi Hello", model: mock-model } } } }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/runs?appId={{app:shared-app}}", status: 200, lacks: runId }
+guards:
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+status: pending
+expectFail: { step: when.1, class: product }

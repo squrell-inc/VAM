@@ -1,0 +1,23 @@
+id: an-app-key-run-lands-in-the-named-space-on-the-apps-pin
+title: An App key run lands in the named Space, on the App's pin, as the owner
+description: >
+  An App key makes a Space by ref, then starts a run in it with no agent named. The run starts on the App's pinned version, belongs to the owner, and is stamped with the App and the Space. The owner and the App key both read it.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: customer-1 }, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 202, body: { spec: { spaceId: "{{sp}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model } } }, remember: { field: status.runId.urn, as: run } }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/runs/{{run}}", status: 200, fields: { appId: "{{app:shared-app}}", spaceId: "{{sp}}" } }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/runs?appId={{app:shared-app}}&spaceId={{sp}}", status: 200, contains: "{{run}}" }
+guards:
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+status: pending
+expectFail: { step: when.1, class: product }
