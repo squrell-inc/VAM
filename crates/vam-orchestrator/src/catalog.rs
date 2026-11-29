@@ -2585,7 +2585,8 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         connection.execute(
-            "UPDATE runs SET app_id = ?2, space_id = ?3 WHERE run_id = ?1",
+            "UPDATE runs SET app_id = ?2, space_id = ?3
+             WHERE run_id = ?1 AND app_id IS NULL AND space_id IS NULL",
             rusqlite::params![run_id, app_id, space_id],
         )?;
         Ok(())

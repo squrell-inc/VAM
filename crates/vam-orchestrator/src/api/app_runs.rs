@@ -91,6 +91,11 @@ pub fn resolve(
     if !requested_app.is_empty() && requested_app != key_app {
         return Err(OrchestratorError::PermissionDenied(OWN_APP_ONLY.into()));
     }
+    if spec.playbook_ref.is_some() {
+        return Err(OrchestratorError::InvalidContract(
+            "an App run takes no playbookRef: it runs the App's pinned agent".into(),
+        ));
+    }
     let owner = caller.owner_user_id.as_str();
     let app = state.store.get_app(owner, key_app, false)?;
     if app.kind != "shared" {
