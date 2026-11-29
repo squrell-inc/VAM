@@ -106,7 +106,7 @@ pub struct CallFacts<'a> {
 }
 
 enum SpacePlan {
-    Existing(SpaceRow),
+    Existing(Box<SpaceRow>),
     New { label: String },
 }
 
@@ -281,7 +281,7 @@ pub fn check_call(
                 "that Space belongs to another agent; use a NEW Space or one bound to this agent",
             ));
         }
-        SpacePlan::Existing(row)
+        SpacePlan::Existing(Box::new(row))
     };
 
     // Thread.
@@ -522,7 +522,7 @@ pub fn mint<'a>(
     let fail = |e: OrchestratorError| refuse("grant_unavailable", e);
 
     let space = match plan.space {
-        SpacePlan::Existing(row) => row,
+        SpacePlan::Existing(row) => *row,
         SpacePlan::New { label } => {
             let row = store
                 .create_space(owner, Some(&plan.agent_urn), &label, "grant", None)
