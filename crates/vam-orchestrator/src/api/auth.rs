@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use vam_security::{CedarPolicyEngine, PolicyDecisionPoint, PolicyMode};
@@ -47,6 +47,15 @@ impl AuthContext {
             .scopes
             .iter()
             .any(|s| s == crate::keys::USERS_ADMIN_SCOPE)
+    }
+
+    /// The id of the App this key is bound to: `Some` only for an App key (`target_kind` is
+    /// exactly `app`). Session tokens and ordinary keys have no target and give `None`.
+    pub fn app_key(&self) -> Option<&str> {
+        match self.key.record.target_kind.as_deref() {
+            Some(crate::keys::TARGET_KIND_APP) => self.key.record.target_id.as_deref(),
+            _ => None,
+        }
     }
 
     /// True when the caller holds `keys:admin` (bootstrap / operator).
@@ -119,6 +128,94 @@ where
                     .into_response()
             })
     }
+}
+
+/// What an App key hears on every route it may not reach.
+pub const APP_KEY_REFUSAL: &str = "an App key reaches only its own App";
+
+/// Longest raw path an App key may send, in bytes.
+const APP_KEY_PATH_MAX: usize = 256;
+
+/// One segment of an allowlisted path: a literal, or the key's own App id.
+enum Seg {
+    Lit(&'static str),
+    OwnApp,
+}
+
+struct Row {
+    method: Method,
+    segs: &'static [Seg],
+}
+
+/// Default deny: the only routes an App key may call. One row per route; `OwnApp` matches the
+/// key's own App id. Later phases add rows here and nowhere else.
+fn app_key_allowlist() -> [Row; 1] {
+    [Row {
+        method: Method::GET,
+        segs: &[Seg::Lit("v1"), Seg::Lit("apps"), Seg::OwnApp],
+    }]
+}
+
+/// True when an App key bound to `own_app` may send `method` to the raw request path.
+///
+/// Works on the raw path and refuses anything that could decode, normalise or trim into another
+/// id before it asks for byte equality, because axum decodes `%xx` for handlers and the
+/// handlers trim ids: the matcher must never accept a path the handler would read differently.
+/// Everything must hold: `own_app` has the App id shape; the path starts with `/`, is at most
+/// 256 bytes, and every byte is printable ASCII (`0x21..=0x7e`) other than `% \ ; ? #`; no
+/// segment is empty, `.` or `..`; and some row has the exact method (HEAD and OPTIONS fail), the
+/// same segment count, byte-equal literals (case sensitive) and `own_app` in the `OwnApp` slot.
+pub(crate) fn app_key_allows(method: &Method, raw_path: &str, own_app: &str) -> bool {
+    if !crate::spaces::has_id_shape(own_app, crate::apps::APP_PREFIX) {
+        return false;
+    }
+    let bytes = raw_path.as_bytes();
+    if bytes.first() != Some(&b'/') || bytes.len() > APP_KEY_PATH_MAX {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| (0x21..=0x7e).contains(b) && !matches!(b, b'%' | b'\\' | b';' | b'?' | b'#'))
+    {
+        return false;
+    }
+    let segments: Vec<&str> = raw_path[1..].split('/').collect();
+    if segments
+        .iter()
+        .any(|s| s.is_empty() || *s == "." || *s == "..")
+    {
+        return false;
+    }
+    app_key_allowlist().iter().any(|row| {
+        row.method == *method
+            && row.segs.len() == segments.len()
+            && row.segs.iter().zip(&segments).all(|(seg, got)| match seg {
+                Seg::Lit(lit) => lit == got,
+                Seg::OwnApp => *got == own_app,
+            })
+    })
+}
+
+/// Inner layer, wired just before `key_layer`, so the order is bearer, key limits, narrowing,
+/// router. An App key is refused here unless the allowlist has its method and path, before the
+/// router's handler runs; the refusal is charged to the key's bucket and marked authenticated,
+/// so it never costs the caller's IP. A request with no `AuthContext` (the public routes) and
+/// every other key pass through. It runs after route matching, so unknown paths are refused too.
+pub async fn app_key_narrowing_layer(req: Request<Body>, next: Next) -> Response {
+    let refuse = match req
+        .extensions()
+        .get::<AuthContext>()
+        .and_then(|a| a.app_key())
+    {
+        Some(own) => !app_key_allows(req.method(), req.uri().path(), own),
+        None => false,
+    };
+    if refuse {
+        let err: crate::api::error::ApiError =
+            OrchestratorError::PermissionDenied(APP_KEY_REFUSAL.to_string()).into();
+        return err.into_response();
+    }
+    next.run(req).await
 }
 
 pub async fn bearer_auth_middleware(

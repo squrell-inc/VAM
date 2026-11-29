@@ -224,6 +224,38 @@ pub fn effective_scopes(record: &ApiKeyRecord, role: UserRole) -> Vec<String> {
     }
 }
 
+/// `api_keys.target_kind` of an App key: an `http` key bound to one shared App.
+pub const TARGET_KIND_APP: &str = "app";
+
+/// `api_keys.issued_via` of an App key.
+pub const ISSUED_VIA_APP: &str = "app";
+
+/// The capabilities an App key can hold, each with the base scope the owner's live role must
+/// still hold for the capability to survive (`(capability, base scope)`).
+pub const APP_KEY_CAPABILITIES: &[(&str, &str)] = &[
+    ("runs:start", "runs:write"),
+    ("spaces:create", "sessions:write"),
+    ("spaces:read", "sessions:write"),
+];
+
+/// The scopes an App key carries on a request, given its owner's live `role`.
+///
+/// Not [`effective_scopes`]: this ignores `scope_mode` and never takes the operator branch, so
+/// a row that says `role` or belongs to an operator still ends with capabilities only. A stored
+/// scope is kept iff it is one of [`APP_KEY_CAPABILITIES`] and the role still holds its base
+/// scope; `users:admin`, `keys:admin` and every unknown name are dropped even when stored.
+/// Order follows the capability table; duplicates collapse.
+pub fn app_key_scopes(record: &ApiKeyRecord, role: UserRole) -> Vec<String> {
+    let defaults = default_scopes_for_role(role);
+    APP_KEY_CAPABILITIES
+        .iter()
+        .filter(|(capability, base)| {
+            record.scopes.iter().any(|s| s == capability) && defaults.iter().any(|d| d == base)
+        })
+        .map(|(capability, _)| (*capability).to_string())
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApiKeyRecord {
     pub key_id: String,
@@ -393,6 +425,11 @@ impl SqliteWorkflowStore {
             backfill_scope_mode(&tx, have.contains("owner_user_id"))?;
             tx.commit()?;
         }
+        // App keys are found by their target (list, cap, deactivate, reassign).
+        connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_api_keys_target ON api_keys(target_kind, target_id) \
+             WHERE target_kind IS NOT NULL",
+        )?;
         Ok(())
     }
 
@@ -746,6 +783,25 @@ impl SqliteWorkflowStore {
         }
 
         let now = unix_timestamp();
+        // No expiry (NULL) never expires; an expiry that has come is refused, as a grant's is.
+        if record.expires_at.is_some_and(|at| at <= now) {
+            return Err(OrchestratorError::PermissionDenied(
+                "API key has expired".to_string(),
+            ));
+        }
+
+        // The target decides what kind of key this is. Exact match only: anything that is not
+        // empty and not exactly `app` is a key this code does not know, and fails closed.
+        let is_app_key = match record.target_kind.as_deref() {
+            None | Some("") => false,
+            Some(TARGET_KIND_APP) => {
+                check_app_key_target(&connection, &record)?;
+                true
+            }
+            Some(_) => return Err(OrchestratorError::Unauthenticated),
+        };
+
+        // Every refusal above comes before this write: a refused key does not look used.
         connection.execute(
             "UPDATE api_keys SET last_used_at = ?1 WHERE key_id = ?2",
             params![now, record.key_id],
@@ -757,12 +813,23 @@ impl SqliteWorkflowStore {
                 crate::users::reject_deactivated_user(&user)?;
                 user.role
             }
+            // An App cannot belong to a user that does not exist.
+            Err(OrchestratorError::NotFound(_)) if is_app_key => {
+                return Err(OrchestratorError::PermissionDenied(
+                    "the owner of this App key does not exist".to_string(),
+                ))
+            }
             Err(OrchestratorError::NotFound(_)) => UserRole::Member,
             Err(e) => return Err(e),
         };
 
-        // The one place a stored scope list becomes the caller's effective scopes.
-        record.scopes = effective_scopes(&record, role);
+        // The one place a stored scope list becomes the caller's effective scopes. An App key
+        // never takes the role or operator branches of `effective_scopes`.
+        record.scopes = if is_app_key {
+            app_key_scopes(&record, role)
+        } else {
+            effective_scopes(&record, role)
+        };
 
         Ok(AuthenticatedKey {
             record,
@@ -770,6 +837,44 @@ impl SqliteWorkflowStore {
             role,
         })
     }
+}
+
+/// The checks that tie an App key to its App, on the connection the caller already holds: the
+/// target has the App id shape and names an `apps` row that is shared, active and owned by the
+/// key's owner. Any other state is a 403, never a pass.
+fn check_app_key_target(
+    connection: &rusqlite::Connection,
+    record: &ApiKeyRecord,
+) -> Result<(), OrchestratorError> {
+    let mismatch = || OrchestratorError::PermissionDenied("API key does not match an App".into());
+    let target = record.target_id.as_deref().unwrap_or_default();
+    if !crate::spaces::has_id_shape(target, crate::apps::APP_PREFIX) {
+        return Err(mismatch());
+    }
+    let row: Option<(String, Option<i64>, String)> = connection
+        .query_row(
+            "SELECT kind, deactivated_at, owner_user_id FROM apps WHERE app_id = ?1",
+            [target],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((kind, deactivated_at, app_owner)) = row else {
+        return Err(mismatch());
+    };
+    if kind != "shared" {
+        return Err(mismatch());
+    }
+    if deactivated_at.is_some() {
+        return Err(OrchestratorError::PermissionDenied(
+            "the App of this key is deactivated".into(),
+        ));
+    }
+    if app_owner != record.owner_user_id {
+        return Err(OrchestratorError::PermissionDenied(
+            "the App of this key belongs to another owner".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// One-shot backfill of `api_keys.scope_mode` (locked decision 2): an `http` key is `role`

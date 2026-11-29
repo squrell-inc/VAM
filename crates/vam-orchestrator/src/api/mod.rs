@@ -260,6 +260,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/hosted/brokers/{*id}",
             get(get_hosted_broker).delete(delete_hosted_broker),
         )
+        // Inside `key_layer`: an App key's refusals are charged to its own bucket.
+        .layer(middleware::from_fn(
+            crate::api::auth::app_key_narrowing_layer,
+        ))
         .layer(middleware::from_fn_with_state(
             limits.clone(),
             rate_limit::key_layer,

@@ -164,6 +164,11 @@ impl SqliteWorkflowStore {
         if record.holder() != transport.holder() {
             return Err(CredentialError::WrongTransport);
         }
+        // An `http` key with a target (an App key) is read by the bearer path only, which
+        // narrows it by route; no other transport may take it as a plain credential.
+        if matches!(transport, Transport::Http) && record.target_kind.is_some() {
+            return Err(CredentialError::WrongTransport);
+        }
         if record.revoked_at.is_some() {
             return Err(CredentialError::Revoked {
                 owner_user_id: record.owner_user_id,

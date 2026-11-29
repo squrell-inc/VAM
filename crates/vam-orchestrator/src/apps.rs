@@ -4,13 +4,22 @@
 //! agent is bound (see `spaces.rs`); a shared App is made on purpose and pins one released
 //! version. The `apps` table carries the P5/P6 columns as NULL until those phases fill them.
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 
 use crate::error::OrchestratorError;
+use crate::keys::{
+    hash_api_key_secret, key_cols, mint_api_key_secret, parse_api_key_row, ApiKeyRecord, ScopeMode,
+    APP_KEY_CAPABILITIES, ISSUED_VIA_APP, TARGET_KIND_APP,
+};
 use crate::spaces::mint_id;
 use crate::workflow::SqliteWorkflowStore;
 
 pub const APP_PREFIX: &str = "app_";
+
+/// Live (unrevoked) App keys one App may hold at once.
+pub const APP_KEY_LIVE_LIMIT: i64 = 25;
+/// Longest App key name, in characters.
+const APP_KEY_NAME_MAX: usize = 80;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppRow {
@@ -123,6 +132,51 @@ fn get_app_in(
     }
 }
 
+/// What a reassign did, for the response and for the work that follows the commit.
+#[derive(Debug, Clone)]
+pub struct ReassignOutcome {
+    pub app: AppRow,
+    /// Every App key of the App, live or revoked, as it is after the move.
+    pub keys: Vec<ApiKeyRecord>,
+    pub spaces_moved: usize,
+    /// The old owner's broker grants on the App's Spaces that the move revoked. The caller
+    /// discards their queued fires after the commit.
+    pub grants_revoked: Vec<String>,
+}
+
+/// A constraint failure inside the move is a 409 and the transaction is dropped unchanged.
+fn conflict_on_constraint(e: rusqlite::Error) -> OrchestratorError {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            OrchestratorError::Conflict(
+                "the App could not be moved without a conflict; nothing was changed".into(),
+            )
+        }
+        other => OrchestratorError::Database(other),
+    }
+}
+
+/// The App keys of `app_id` (holder `http`, target kind `app`), oldest first; only those of
+/// `owner` when given.
+fn app_keys_in(
+    conn: &Connection,
+    app_id: &str,
+    owner: Option<&str>,
+) -> Result<Vec<ApiKeyRecord>, OrchestratorError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM api_keys WHERE target_kind = ?1 AND target_id = ?2 \
+         AND (holder IS NULL OR holder IN ('', 'http')) \
+         AND (?3 IS NULL OR owner_user_id = ?3) ORDER BY created_at, key_id",
+        key_cols!()
+    ))?;
+    let rows = stmt
+        .query_map(params![TARGET_KIND_APP, app_id, owner], parse_api_key_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 impl SqliteWorkflowStore {
     fn apps_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
         self.connection
@@ -204,7 +258,8 @@ impl SqliteWorkflowStore {
         get_app_in(&conn, owner, &app_id, false)
     }
 
-    /// Deactivates a shared App (owner or org admin). Idempotent; a personal App is refused.
+    /// Deactivates a shared App (owner or org admin) and, in the same transaction, revokes every
+    /// live App key it holds. Idempotent; a personal App is refused.
     pub fn deactivate_app(
         &self,
         viewer: &str,
@@ -212,17 +267,257 @@ impl SqliteWorkflowStore {
         org_admin: bool,
     ) -> Result<AppRow, OrchestratorError> {
         let conn = self.apps_conn()?;
-        let app = get_app_in(&conn, viewer, app_id, org_admin)?;
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        let app = get_app_in(&tx, viewer, app_id, org_admin)?;
         if app.kind == "personal" {
             return Err(OrchestratorError::InvalidContract(
                 "a personal app cannot be deactivated".into(),
             ));
         }
-        conn.execute(
+        let t = now();
+        tx.execute(
             "UPDATE apps SET deactivated_at = ?2 WHERE app_id = ?1 AND deactivated_at IS NULL",
-            params![app_id, now()],
+            params![app_id, t],
         )?;
+        tx.execute(
+            "UPDATE api_keys SET revoked_at = ?2 WHERE target_kind = ?3 AND target_id = ?1 \
+             AND revoked_at IS NULL",
+            params![app_id, t, TARGET_KIND_APP],
+        )?;
+        tx.commit()?;
         get_app_in(&conn, viewer, app_id, org_admin)
+    }
+
+    /// Mints an App key for a shared, active App of `owner` and returns the record with the
+    /// secret, which is shown once and never stored (only its SHA-256 is). One lock hold and
+    /// one `IMMEDIATE` transaction: the App, its owner and the live-key cap are read inside it.
+    /// A foreign or missing App is NotFound; a personal App is 400; a deactivated App or a full
+    /// cap is 409; `expires_at` must be absent or in the future.
+    pub fn create_app_key(
+        &self,
+        owner: &str,
+        app_id: &str,
+        name: &str,
+        expires_at: Option<i64>,
+    ) -> Result<(ApiKeyRecord, String), OrchestratorError> {
+        let name = name.trim();
+        if name.is_empty()
+            || name.chars().count() > APP_KEY_NAME_MAX
+            || name.chars().any(char::is_control)
+        {
+            return Err(OrchestratorError::InvalidContract(format!(
+                "name must be 1 to {APP_KEY_NAME_MAX} printable characters"
+            )));
+        }
+        crate::owner::reject_reserved_bootstrap_name("key name", name)?;
+        let t = now();
+        if expires_at.is_some_and(|at| at <= t) {
+            return Err(OrchestratorError::InvalidContract(
+                "expiresAt must be in the future".into(),
+            ));
+        }
+        let conn = self.apps_conn()?;
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        // The owner's own read: a foreign App is NotFound, like a missing one.
+        let app = get_app_in(&tx, owner, app_id, false)?;
+        if app.kind != "shared" {
+            return Err(OrchestratorError::InvalidContract(
+                "a personal App has no keys".into(),
+            ));
+        }
+        if app.deactivated_at.is_some() {
+            return Err(OrchestratorError::Conflict(
+                "the App is deactivated; it takes no new keys".into(),
+            ));
+        }
+        crate::users::reject_deactivated_user(&crate::users::get_user_on(&tx, owner)?)?;
+        let live: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM api_keys WHERE target_kind = ?1 AND target_id = ?2 \
+             AND revoked_at IS NULL",
+            params![TARGET_KIND_APP, app_id],
+            |r| r.get(0),
+        )?;
+        if live >= APP_KEY_LIVE_LIMIT {
+            return Err(OrchestratorError::Conflict(format!(
+                "an App holds at most {APP_KEY_LIVE_LIMIT} live keys; revoke one first"
+            )));
+        }
+        let key_id = format!("key-{}", crate::api::uuid_like());
+        let secret = mint_api_key_secret();
+        let scopes: Vec<&str> = APP_KEY_CAPABILITIES.iter().map(|(c, _)| *c).collect();
+        let scopes_json =
+            serde_json::to_string(&scopes).map_err(|e| OrchestratorError::Core(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO api_keys (key_id, name, sha256_secret, principal, scopes, created_at, \
+             owner_user_id, scope_mode, holder, target_kind, target_id, issued_via, expires_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'http', ?9, ?10, ?11, ?12)",
+            params![
+                key_id,
+                name,
+                hash_api_key_secret(&secret),
+                format!("App::\"{app_id}\""),
+                scopes_json,
+                t,
+                owner,
+                ScopeMode::Explicit.as_str(),
+                TARGET_KIND_APP,
+                app_id,
+                ISSUED_VIA_APP,
+                expires_at,
+            ],
+        )?;
+        let record = tx.query_row(
+            &format!("SELECT {} FROM api_keys WHERE key_id = ?1", key_cols!()),
+            [&key_id],
+            parse_api_key_row,
+        )?;
+        tx.commit()?;
+        Ok((record, secret))
+    }
+
+    /// The App keys of `owner`'s App, live and revoked, oldest first, with no secret. A foreign
+    /// or missing App is NotFound; `users:admin` has no key access to an App it does not own.
+    pub fn list_app_keys(
+        &self,
+        owner: &str,
+        app_id: &str,
+    ) -> Result<Vec<ApiKeyRecord>, OrchestratorError> {
+        let conn = self.apps_conn()?;
+        get_app_in(&conn, owner, app_id, false)?;
+        app_keys_in(&conn, app_id, Some(owner))
+    }
+
+    /// Moves a shared App to `target` in one `IMMEDIATE` transaction on the held connection:
+    /// the App, its Spaces and their create keys, then the App keys (moved, or revoked when
+    /// `revoke_keys`), and the old owner's live broker grants on those Spaces are revoked. The
+    /// App, the target and the target's access to the App's agent are read again inside the
+    /// transaction. Any error, including a constraint, leaves every row as it was. The same
+    /// owner is a no-op. `app_create_keys` rows stay: they only serve a retry of the original
+    /// create, which then answers 404 to the old owner.
+    pub fn reassign_app(
+        &self,
+        app_id: &str,
+        target: &str,
+        revoke_keys: bool,
+    ) -> Result<ReassignOutcome, OrchestratorError> {
+        let conn = self.apps_conn()?;
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        let app = get_app_in(&tx, "", app_id, true)?;
+        if app.kind != "shared" {
+            return Err(OrchestratorError::InvalidContract(
+                "a personal App cannot be reassigned".into(),
+            ));
+        }
+        if app.owner_user_id == target {
+            let keys = app_keys_in(&tx, app_id, None)?;
+            return Ok(ReassignOutcome {
+                app,
+                keys,
+                spaces_moved: 0,
+                grants_revoked: Vec::new(),
+            });
+        }
+        let user = crate::users::get_user_on(&tx, target)?;
+        crate::users::reject_deactivated_user(&user)?;
+        crate::users::reject_operator_user_admin_target(&user.user_id)?;
+        let target_is_admin = crate::keys::default_scopes_for_role(user.role)
+            .iter()
+            .any(|s| s == crate::keys::USERS_ADMIN_SCOPE);
+        let access = crate::agent_access::agent_access_on(
+            &tx,
+            &app.agent_urn,
+            &user.user_id,
+            target_is_admin,
+            false,
+        )?;
+        if access != crate::agent_access::AgentAccess::Usable {
+            let version = app.agent_version.clone().unwrap_or_default();
+            return Err(crate::agent_access::refusal(access, &app.agent_urn, || {
+                OrchestratorError::NotFound(format!(
+                    "agents '{}' {version} not found in catalog",
+                    app.agent_urn
+                ))
+            }));
+        }
+        let old = app.owner_user_id.clone();
+        let t = now();
+        let moved = tx
+            .execute(
+                "UPDATE apps SET owner_user_id = ?1 WHERE app_id = ?2 AND owner_user_id = ?3",
+                params![target, app_id, old],
+            )
+            .map_err(conflict_on_constraint)?;
+        if moved != 1 {
+            return Err(OrchestratorError::Conflict(
+                "the App changed owner while it was being moved".into(),
+            ));
+        }
+        let default_spaces: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM spaces WHERE app_id = ?1 AND is_default = 1",
+            [app_id],
+            |r| r.get(0),
+        )?;
+        if default_spaces > 0 {
+            return Err(OrchestratorError::Conflict(
+                "a shared App holds a default Space; nothing was changed".into(),
+            ));
+        }
+        let spaces_moved = tx
+            .execute(
+                "UPDATE spaces SET owner_user_id = ?1 WHERE app_id = ?2",
+                params![target, app_id],
+            )
+            .map_err(conflict_on_constraint)?;
+        tx.execute(
+            "UPDATE space_create_keys SET owner_user_id = ?1 \
+             WHERE space_id IN (SELECT space_id FROM spaces WHERE app_id = ?2) \
+             AND owner_user_id = ?3",
+            params![target, app_id, old],
+        )
+        .map_err(conflict_on_constraint)?;
+        let grants_revoked: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT key_id FROM api_keys WHERE holder LIKE 'broker:%' \
+                 AND target_kind = 'space' AND owner_user_id = ?1 AND revoked_at IS NULL \
+                 AND target_id IN (SELECT space_id FROM spaces WHERE app_id = ?2)",
+            )?;
+            let ids = stmt
+                .query_map(params![old, app_id], |r| r.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            ids
+        };
+        for id in &grants_revoked {
+            tx.execute(
+                "UPDATE api_keys SET revoked_at = ?2 WHERE key_id = ?1 AND revoked_at IS NULL",
+                params![id, t],
+            )?;
+            crate::notifications::resolve_grant_expiring(&tx, id, "acted")?;
+        }
+        // The history follows the App: every App key row moves, live or revoked. `revoke_keys`
+        // first revokes the live ones, so what moves is dead.
+        if revoke_keys {
+            tx.execute(
+                "UPDATE api_keys SET revoked_at = ?2 WHERE target_kind = ?3 AND target_id = ?1 \
+                 AND (holder IS NULL OR holder IN ('', 'http')) AND revoked_at IS NULL",
+                params![app_id, t, TARGET_KIND_APP],
+            )
+            .map_err(conflict_on_constraint)?;
+        }
+        tx.execute(
+            "UPDATE api_keys SET owner_user_id = ?2 WHERE target_kind = ?3 AND target_id = ?1 \
+             AND (holder IS NULL OR holder IN ('', 'http')) AND owner_user_id = ?4",
+            params![app_id, target, TARGET_KIND_APP, old],
+        )
+        .map_err(conflict_on_constraint)?;
+        let keys = app_keys_in(&tx, app_id, None)?;
+        tx.commit()?;
+        let app = get_app_in(&conn, "", app_id, true)?;
+        Ok(ReassignOutcome {
+            app,
+            keys,
+            spaces_moved,
+            grants_revoked,
+        })
     }
 }
 
