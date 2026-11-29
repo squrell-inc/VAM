@@ -60,6 +60,7 @@ Two trust tiers apply, as in the [run receipt](/security/run-receipt/). The row 
 | `fix.requested` | action | A member asks you to apply a fix a refusal named, through `POST /v1/fix-requests`. | `open` | The agent's owner or the org admins, never the requester. |
 | `access.requested` | action | A member asks to use an agent whose access is by approval. | `decide` the access request | The agent's active admins; with none, the active org admins and the operator. |
 | `access.decided` | info | An admin approves or denies the member's request, or revokes their access. | `open` | The member. |
+| `agent.updated` | info | The owner moved a Space to another agent version ([Space upgrade](/orchestrator/space-upgrade/)). | `open` the Space | The Space owner. |
 
 `approval.pending`, `question.asked`, `gate.opened` and `access.requested` are the **decision kinds**. A `reauth` park (a run waiting for a connection, not for a decision) writes none; it gets `connection.needs_reauth` instead. Its JSON carries a `denial` (`CONNECTOR_NOT_CONNECTED`, fix `CONNECT_CONNECTOR`, who `SELF`); see [Denials and fixes](/orchestrator/denials/).
 

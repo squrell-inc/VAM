@@ -22,8 +22,8 @@ when:
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/agents/{{urn:agent-bound-to-one-version}}/versions/1.0.0/yank", status: 403 }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/agents/{{urn:agent-bound-to-one-version}}/versions/1.0.0/yank", status: 200, body: { reason: superseded } }
   - identity-request: { as: org-member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, fields: { pinnedVersionYanked: true, updateAvailable: true } }
-  - chat: { text: "e2e-step:next Carry on", as: org-member }
-  - expect: { run: failed }
+  - chat: { text: "e2e-step:next Carry on", as: org-member, refused: true }
+  - expect: { refused: true }
 then:
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { version: latest } }
   - chat: { text: "e2e-step:next Carry on", as: org-member }
@@ -32,5 +32,4 @@ guards:
   - vam:crates/vam-orchestrator/src/spaces.rs
   - vam:crates/vam-orchestrator/src/api/spaces.rs
   - vam:crates/vam-orchestrator/src/catalog.rs
-status: pending
-expectFail: { step: when.5, class: product }
+status: active

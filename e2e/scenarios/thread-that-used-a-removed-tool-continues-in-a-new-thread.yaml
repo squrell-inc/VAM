@@ -1,27 +1,34 @@
 id: thread-that-used-a-removed-tool-continues-in-a-new-thread
-title: A thread that called a tool the new version drops is marked to continue in a new linked thread after the upgrade
+title: A thread started under a version with a skill continues in a new linked thread after the Space moves to a version without it
 description: >
-  The first release has a tool the model calls in a thread. The second release drops it. After the upgrade the answer lists that thread as starting fresh; the next message to it runs in a new thread whose parent is the old one, and the old thread's log is unchanged.
+  The first release offers a skill and a member chats in a Space. The agent's second release
+  drops the skill. Moving the Space to 1.1.0 names the thread in threadsStartingFresh. The next
+  message in the Space runs in a new thread whose parentThread is the old one, and the old thread
+  is still listed, marked freshStart and continuedBy the new one.
 tags: [chat, members]
 needs: process
 given:
   - org-member
-  - agent-bound-to-one-version
+  - agent-with-toolchain-skill
 mock:
   - when: { step: first }
     reply: { text: Bound. }
+  - when: { step: next }
+    reply: { text: Carrying on. }
 when:
   - chat: { text: "e2e-step:first Bind the space", as: org-member, draft: false }
   - expect: { run: succeeded }
   - identity-request: { as: org-member, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
-  - edit-agent-draft: { piece: agent-bound-to-one-version, set: { description: Second release } }
-  - release-agent: { piece: agent-bound-to-one-version, version: 1.1.0 }
-  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { version: latest }, fields: { threadsStartingFresh.0: { present: true } } }
+  - edit-agent-draft: { piece: agent-with-toolchain-skill, set: { skillRefs: [] } }
+  - release-agent: { piece: agent-with-toolchain-skill, version: 1.1.0 }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { version: latest }, fields: { agentVersion: 1.1.0, threadsStartingFresh.0: { present: true } } }
+  - chat: { text: "e2e-step:next Carry on", as: org-member, thread: continue }
+  - expect: { run: succeeded }
 then:
-  - identity-request: { as: org-member, credential: key, path: "/v1/spaces/{{sp}}/threads", status: 200, contains: parentThread }
+  - identity-request: { as: org-member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, contains: '"freshStart":true' }
+  - identity-request: { as: org-member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, contains: '"parentThread":"th_' }
 guards:
   - vam:crates/vam-orchestrator/src/spaces.rs
-  - vam:crates/vam-orchestrator/src/api/spaces.rs
-  - vam:crates/vam-orchestrator/src/api/threads.rs
-status: pending
-expectFail: { step: when.5, class: product }
+  - vam:crates/vam-orchestrator/src/api/space_upgrade.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+status: active

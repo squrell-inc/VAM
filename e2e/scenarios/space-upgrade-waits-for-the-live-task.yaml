@@ -29,5 +29,4 @@ guards:
   - vam:crates/vam-orchestrator/src/spaces.rs
   - vam:crates/vam-orchestrator/src/api/spaces.rs
   - vam:crates/vam-orchestrator/src/api/inbox.rs
-status: pending
-expectFail: { step: when.6, class: product }
+status: active

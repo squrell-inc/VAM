@@ -239,7 +239,7 @@ it (or rolls back) with one call; minimal yank.
 answers on Q10, Q11 and on the change to isolation-verify-closeout decision 5
 (locked decision 6 above; owner question).  
 **Base branch:** `fix/space-upgrade`  
-**Plan:** not drafted  
+**Plan:** approved 2026-11-29 (Q1-Q10 as recommended); plan page in the project files  
 **Exit:** GET Space shows `agentVersion`, `latestVersion`,
 `previousAgentVersion`, `updateAvailable`, `pinnedVersionYanked`;
 `POST /v1/spaces/{id}/agent-version` re-pins with the owner, target, access and
@@ -248,14 +248,14 @@ pin; affected threads continue fresh; a yanked version refuses new runs and
 prompts the upgrade; Squrell banner and `vam space upgrade`. Design:
 `design/self-aware.md` §S2.
 
-- [ ] `spaces.agent_version`, `previous_agent_version`; lazy backfill; `apply_workspace_version_pin` reads the row
-- [ ] `repin_workspace_json` at session start
-- [ ] `set_space_agent_version` seam with every check
-- [ ] GET Space fields; `POST /v1/spaces/{id}/agent-version`; audit; `agent.updated`
-- [ ] Thread compatibility check and fresh-thread fallback
-- [ ] `vam space show`, `vam space upgrade`
-- [ ] Yank route; yanked refusal with `version_stale` denial; latest skips yanked
-- [ ] Squrell "Agent updated" banner and yanked prompt, in Squrell-App
+- [x] `spaces.agent_version`, `previous_agent_version`; lazy backfill; `apply_workspace_version_pin` reads the row
+- [x] `repin_workspace_json` at session start
+- [x] `set_space_agent_version` seam with every check
+- [x] GET Space fields; `POST /v1/spaces/{id}/agent-version`; audit; `agent.updated`
+- [x] Thread compatibility check and fresh-thread fallback
+- [x] `vam space show`, `vam space upgrade`
+- [x] Yank route; yanked refusal with `version_stale` denial; latest skips yanked
+- [x] Squrell "Agent updated" banner and yanked prompt, in Squrell-App
 
 **Scenario delta** (proposed in the design; the breakdown confirms it)
 
@@ -322,3 +322,4 @@ notified. Design:
 | 2026-11-28 | — | Tracker opened with `design/self-aware.md` |
 | 2026-11-28 | S1 | Breakdown drafted (issues, scenario delta, items SA-1.1 to SA-1.10, waves W0 to W5); approved by the owner the same day |
 | 2026-11-28 | S1 | S1 waves 0-3 and Squrell W4 built; 7 scenarios green, 0 red, 0 fix cycles; package-skill secret admission fixed |
+| 2026-11-29 | S2 | W0-W7 built on `fix/space-upgrade-w1` (VAM) and `fix/space-upgrade-w6` (Squrell-App); 7 scenarios green, 0 red; thread check uses a skills/overlay digest proxy (over-marks vs the per-tool design); multi-node row lock (Q9) still a follow-up; backlog: per-tool thread check (guest reports tool list) |

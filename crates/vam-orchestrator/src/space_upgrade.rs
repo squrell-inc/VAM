@@ -204,6 +204,57 @@ impl SqliteWorkflowStore {
             .optional()?)
     }
 
+    /// Withdraws a released version: its channel becomes `yanked`. Yanking a yanked version is a
+    /// no-op; a draft cannot be yanked; a missing version is not found.
+    pub fn yank_agent_version(
+        &self,
+        urn: &str,
+        version: &WorkspaceAgentVersion,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let changed = conn.execute(
+            "UPDATE agents SET channel = 'yanked' WHERE urn = ?1 AND channel = 'released' \
+             AND major = ?2 AND minor = ?3 AND patch = ?4 AND prerelease = ?5",
+            params![
+                urn,
+                version.major,
+                version.minor,
+                version.patch,
+                version.prerelease
+            ],
+        )?;
+        if changed > 0 {
+            return Ok(());
+        }
+        let channel: Option<String> = conn
+            .query_row(
+                "SELECT channel FROM agents WHERE urn = ?1 AND major = ?2 AND minor = ?3 \
+                 AND patch = ?4 AND prerelease = ?5",
+                params![
+                    urn,
+                    version.major,
+                    version.minor,
+                    version.patch,
+                    version.prerelease
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match channel.as_deref() {
+            Some("yanked") => Ok(()),
+            Some(_) => Err(OrchestratorError::InvalidContract(
+                "a draft cannot be yanked".into(),
+            )),
+            None => Err(OrchestratorError::NotFound(format!(
+                "agent version '{}' not found",
+                version.label()
+            ))),
+        }
+    }
+
     /// The newest released version of an agent that was not yanked.
     pub fn latest_released_agent_version(
         &self,
@@ -337,5 +388,57 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_marked_thread_continues_in_one_linked_thread_and_a_rollback_clears_marks() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let space = store
+            .create_space("u1", Some("urn:agent:a"), "work", "api", None)
+            .expect("space");
+        let old = store
+            .create_thread("u1", &space.space_id, "chat", "api")
+            .unwrap();
+        let marked = store
+            .mark_threads_fresh_start("u1", &space.space_id)
+            .unwrap();
+        assert_eq!(marked, vec![old.thread_id.clone()]);
+        assert!(
+            store
+                .get_thread("u1", &space.space_id, &old.thread_id)
+                .unwrap()
+                .fresh_start
+        );
+        let next = store
+            .continue_thread_fresh("u1", &space.space_id, &old.thread_id)
+            .unwrap();
+        assert_eq!(next.parent_thread.as_deref(), Some(old.thread_id.as_str()));
+        assert!(!next.fresh_start);
+        // A second message to the old thread lands in the same new thread.
+        let again = store
+            .continue_thread_fresh("u1", &space.space_id, &old.thread_id)
+            .unwrap();
+        assert_eq!(again.thread_id, next.thread_id);
+        // The new thread is never marked for its own parent, and a second upgrade marks nothing
+        // that already continues elsewhere.
+        let marked = store
+            .mark_threads_fresh_start("u1", &space.space_id)
+            .unwrap();
+        assert_eq!(marked, vec![next.thread_id.clone()]);
+        store
+            .clear_threads_fresh_start("u1", &space.space_id)
+            .unwrap();
+        assert!(
+            !store
+                .get_thread("u1", &space.space_id, &next.thread_id)
+                .unwrap()
+                .fresh_start
+        );
+        assert!(
+            store
+                .get_thread("u1", &space.space_id, &old.thread_id)
+                .unwrap()
+                .fresh_start
+        );
     }
 }

@@ -829,6 +829,19 @@ features:
       - member-asks-an-org-admin-to-enable-a-connector
       - member-cannot-file-a-fix-request-for-someone-elses-denial
       - cli-prints-the-fix-from-the-error-body
+  - id: space-upgrade-and-yank
+    area: "Workspaces and storage"
+    surface: "API GET /v1/spaces agentVersion, latestVersion; POST /v1/spaces/{id}/agent-version; POST /v1/agents/{urn}/versions/{v}/yank; notification agent.updated; CLI vam space show|upgrade"
+    dev: [orchestrator/space-upgrade]
+    arch: []
+    proves:
+      - space-shows-a-newer-released-version
+      - owner-moves-a-space-to-the-latest-version-and-the-next-run-uses-it
+      - space-upgrade-waits-for-the-live-task
+      - space-upgrade-can-be-rolled-back
+      - member-cannot-move-another-members-space
+      - thread-that-used-a-removed-tool-continues-in-a-new-thread
+      - yanked-version-refuses-new-runs-and-asks-to-upgrade
   - id: broker-triggered-runs-run-grants-and-gateway
     area: "Hosted brokers"
     surface: "run grants, HostedTriggerGateway, run source on the receipt"

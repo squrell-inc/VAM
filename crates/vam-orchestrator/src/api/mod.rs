@@ -44,6 +44,7 @@ pub mod threads;
 pub mod users_admin;
 pub mod users_keys_admin;
 pub mod workspace_files;
+mod yank;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -655,6 +656,9 @@ async fn post_agent_wildcard(
     }
     if let Some(urn) = agent_access::access_urn(&path) {
         return agent_access::post_access(&state, &auth, &urn, &headers, &body);
+    }
+    if let Some((urn, version)) = yank::yank_target(&path) {
+        return yank::yank_agent_version(&state, &auth, &urn, &version, &headers, &body).await;
     }
     catalog_release::release_agent_wildcard(state, auth, path, headers, body).await
 }
