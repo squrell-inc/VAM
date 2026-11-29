@@ -1,0 +1,23 @@
+id: proposal-for-a-released-agent-says-when-it-takes-effect
+title: An ALLOW_HOST card on a released agent says it takes effect on the next release
+description: >
+  The card for ALLOW_TOOL or ALLOW_HOST on a run of a released agent names the draft write and says it takes effect on the next release, in host text.
+tags: [approval, members]
+needs: process
+given:
+  - org-member
+  - agent-that-may-propose-changes
+when:
+  - chat: { text: "e2e-step:ask Look up the prices", as: org-member }
+  - expect: { approval: pending, tool: propose_change, fields: { approvalMessage: "takes effect on the next release" } }
+then:
+  - expect: { approval: pending, tool: propose_change }
+guards:
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/hitl.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+mock:
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: "api.example.com", reason: "needs the price list" } } }
+status: pending
+expectFail: { step: when.1, class: product }

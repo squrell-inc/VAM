@@ -274,8 +274,8 @@ prompts the upgrade; Squrell banner and `vam space upgrade`. Design:
 **Goal:** an agent proposes a change from a closed list; a person approves; the
 host applies it with the approver's rights or sends it to the admin queue.  
 **Depends on:** agent access in `main` (admin queue); S1; owner answer on Q15.  
-**Base branch:** not chosen  
-**Plan:** not drafted  
+**Base branch:** `feat/agent-proposals` (cut from `feat/self-aware`; waves PR into it)  
+**Plan:** approved 2026-11-29 (Q1-Q8 as recommended: separate `change_proposals` table and `/v1/change-requests` instead of extending access requests; routed proposals resume the run at once; harness switch `human.propose_change`, default off; per-tool thread check is W6, after Apps P2 W3); plan page in the project files (`self-aware/s3-plan.md`)  
 **Exit:** `propose_change` with approval kind `change_proposal` and jig
 `vam.change_proposal`; host validation per change kind (hosts only from declared
 skill egress); per-run cap and per-target cooldown; not decidable from
@@ -323,3 +323,4 @@ notified. Design:
 | 2026-11-28 | S1 | Breakdown drafted (issues, scenario delta, items SA-1.1 to SA-1.10, waves W0 to W5); approved by the owner the same day |
 | 2026-11-28 | S1 | S1 waves 0-3 and Squrell W4 built; 7 scenarios green, 0 red, 0 fix cycles; package-skill secret admission fixed |
 | 2026-11-29 | S2 | W0-W7 built on `fix/space-upgrade-w1` (VAM) and `fix/space-upgrade-w6` (Squrell-App); 7 scenarios green, 0 red; thread check uses a skills/overlay digest proxy (over-marks vs the per-tool design); multi-node row lock (Q9) still a follow-up; backlog: per-tool thread check (guest reports tool list) |
+| 2026-11-29 | S3 | W0 built on `feat/agent-proposals-w0`: `change_proposal.proto`, jig `vam.change_proposal`, spec constants (tool not wired yet), 7 pending scenarios; the notification-surface scenario waits for a `via: channel` step in W3. 0 green, 0 red (all pending) |

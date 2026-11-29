@@ -1,0 +1,56 @@
+syntax = "proto3";
+
+package vam.v1;
+
+import "google/protobuf/timestamp.proto";
+import "vam/v1/common.proto";
+
+option go_package = "github.com/squrell-inc/vam/spec/v1;vamv1";
+option java_multiple_files = true;
+option java_package = "com.vam.spec.v1";
+
+// Agent-proposed changes (self-aware S3, design/self-aware.md section S3).
+//
+// An agent proposes one change from a closed list with the built-in `propose_change` tool. The
+// host validates it, a person approves it, and the host applies it with the approver's rights.
+// The change kinds are the existing `FixChange` values CONNECT_CONNECTOR, SET_SECRET,
+// ALLOW_TOOL, ALLOW_HOST and ENABLE_CONNECTOR; any other value is refused.
+
+enum ChangeProposalState {
+  CHANGE_PROPOSAL_STATE_UNSPECIFIED = 0;
+  CHANGE_PROPOSAL_STATE_PENDING = 1;     // waiting for an approver (the run's approver, or the queue)
+  CHANGE_PROPOSAL_STATE_APPROVED = 2;    // approved and applied
+  CHANGE_PROPOSAL_STATE_REFUSED = 3;
+  CHANGE_PROPOSAL_STATE_FAILED = 4;      // approved, but the write was refused when applied
+}
+
+// One stored proposal. The host writes every field except `reason`, which is the agent's words
+// (at most 280 characters, plain text). `target` is a host identifier, never a free path.
+message ChangeProposal {
+  string proposal_id = 1;
+  string run_id = 2;
+  string thread_id = 3;
+  string agent_urn = 4;
+  FixChange change = 5;
+  string target = 6;                     // same shape as SuggestedFix.target
+  string reason = 7;
+  ChangeProposalState state = 8;
+  string requester_user_id = 9;          // the run's owner
+  FixWho routed_to = 10;                 // who must apply it; SELF while the run's approver can
+  string decided_by = 11;
+  string decision_reason = 12;
+  google.protobuf.Timestamp created_at = 13;
+  google.protobuf.Timestamp decided_at = 14;
+}
+
+// GET /v1/change-requests: the queue of an agent owner or org admin.
+message ListChangeRequestsResponse {
+  repeated ChangeProposal proposals = 1;
+  PaginationResponse pagination = 2;
+}
+
+// POST /v1/change-requests/{id}/decide
+message DecideChangeRequest {
+  string decision = 1;                   // "approve" or "refuse"
+  string reason = 2;                     // at most 1000 characters
+}

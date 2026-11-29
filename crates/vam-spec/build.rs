@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         proto_dir.join("vam/v1/hosted_services.proto"),
         proto_dir.join("vam/v1/receipt.proto"),
         proto_dir.join("vam/v1/outcomes.proto"),
+        proto_dir.join("vam/v1/change_proposal.proto"),
     ];
 
     for proto_file in proto_files {
