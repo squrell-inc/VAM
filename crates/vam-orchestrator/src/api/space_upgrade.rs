@@ -134,6 +134,58 @@ pub(super) struct Change {
     pub row: SpaceRow,
     pub from: String,
     pub changed: bool,
+    pub threads_starting_fresh: Vec<String>,
+}
+
+/// What the model of a thread was shown: the agent's skills and capabilities. The host does not
+/// assemble the tool catalog (the guest does), so this is the host's proxy for "the tools may
+/// differ": two versions with the same skill refs and capabilities offer the same tools.
+fn tool_surface(
+    state: &AppState,
+    urn: &str,
+    pin: &WorkspaceAgentVersion,
+    owner: &str,
+    admin: bool,
+) -> Option<String> {
+    use prost::Message;
+    use sha2::{Digest, Sha256};
+    let spec = state
+        .store
+        .get_agent_at_version_admitted(urn, &pin.to_spec(), owner, admin)
+        .ok()?;
+    let mut hasher = Sha256::new();
+    for skill in &spec.skill_refs {
+        hasher.update(skill.encode_to_vec());
+    }
+    hasher.update(b"|");
+    hasher.update(spec.overlay.map(|o| o.encode_to_vec()).unwrap_or_default());
+    Some(format!("{:x}", hasher.finalize()))
+}
+
+/// Marks the threads of a Space that must continue in a new thread because the move changed
+/// the tool surface, and clears the marks on a rollback. Returns the marked thread ids.
+fn threads_starting_fresh(
+    state: &AppState,
+    auth: &AuthContext,
+    space_id: &str,
+    urn: &str,
+    from: &WorkspaceAgentVersion,
+    to: &WorkspaceAgentVersion,
+    rollback: bool,
+) -> Result<Vec<String>, OrchestratorError> {
+    let owner = auth.owner_user_id();
+    if rollback {
+        state.store.clear_threads_fresh_start(owner, space_id)?;
+        return Ok(Vec::new());
+    }
+    let admin = auth.has_users_admin();
+    let before = tool_surface(state, urn, from, owner, admin);
+    let after = tool_surface(state, urn, to, owner, admin);
+    // A surface the host cannot read is treated as changed: replay is the unsafe choice.
+    if before.is_some() && before == after {
+        return Ok(Vec::new());
+    }
+    state.store.mark_threads_fresh_start(owner, space_id)
 }
 
 /// Moves a Space's pin to `request`'s target. Every check is here; the route and the CLI go
@@ -210,6 +262,7 @@ fn set_space_agent_version(
             row: state.store.get_space(owner, space_id)?,
             from: current,
             changed: false,
+            threads_starting_fresh: Vec::new(),
         });
     }
     // The busy check and the write run while no run start is in progress on the Space, and
@@ -229,6 +282,16 @@ fn set_space_agent_version(
         space_id: space_id.to_string(),
         run_id: "starting".to_string(),
     })??;
+    let from_pin = parse_version_label(&current).unwrap_or_else(|| pin.clone());
+    let fresh = threads_starting_fresh(
+        state,
+        auth,
+        space_id,
+        &urn,
+        &from_pin,
+        &pin,
+        request.rollback,
+    )?;
     let payload = json!({
         "spaceId": space_id,
         "agentUrn": urn,
@@ -249,6 +312,7 @@ fn set_space_agent_version(
         row: written,
         from: current,
         changed: true,
+        threads_starting_fresh: fresh,
     })
 }
 
@@ -281,6 +345,7 @@ async fn set_agent_version(
             row: state.store.get_space(owner, &space_id)?,
             from: String::new(),
             changed: false,
+            threads_starting_fresh: Vec::new(),
         }
     } else {
         let change = set_space_agent_version(&state, &auth, &space_id, &request)?;
@@ -290,5 +355,11 @@ async fn set_agent_version(
         change
     };
     let _ = change.from;
-    super::spaces::space_response(&state, &auth, &change.row, change.changed, json!([]))
+    super::spaces::space_response(
+        &state,
+        &auth,
+        &change.row,
+        change.changed,
+        json!(change.threads_starting_fresh),
+    )
 }

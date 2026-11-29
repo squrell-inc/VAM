@@ -125,6 +125,9 @@ pub(super) fn space_response(
                         "spaceId": t.space_id,
                         "name": t.label,
                         "createdAt": t.created_at,
+                        "freshStart": t.fresh_start,
+                        "parentThread": t.parent_thread,
+                        "continuedBy": t.continued_by,
                     })
                 })
                 .collect(),

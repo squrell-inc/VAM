@@ -330,6 +330,19 @@ pub async fn start_run(
             kind,
         },
     )?;
+    // A thread an upgrade marked continues in a new, linked thread.
+    let place = if place.thread.fresh_start {
+        crate::spaces::Place {
+            thread: state.store.continue_thread_fresh(
+                caller.owner_user_id.as_str(),
+                &place.space.space_id,
+                &place.thread.thread_id,
+            )?,
+            space: place.space,
+        }
+    } else {
+        place
+    };
     let workspace_id = place.space.space_id.clone();
     let thread_ref = place.thread.thread_id.clone();
     let thread_label = place.thread.label.clone();
