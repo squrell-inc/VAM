@@ -156,6 +156,7 @@ export default defineConfig({
 									{ label: 'Notifications', slug: 'orchestrator/notifications' },
 									{ label: 'Denials and fixes', slug: 'orchestrator/denials' },
 									{ label: 'Space upgrade', slug: 'orchestrator/space-upgrade' },
+									{ label: 'Agent-proposed changes', slug: 'orchestrator/change-proposals' },
 								],
 							},
 							{

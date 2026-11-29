@@ -60,9 +60,11 @@ Two trust tiers apply, as in the [run receipt](/security/run-receipt/). The row 
 | `fix.requested` | action | A member asks you to apply a fix a refusal named, through `POST /v1/fix-requests`. | `open` | The agent's owner or the org admins, never the requester. |
 | `access.requested` | action | A member asks to use an agent whose access is by approval. | `decide` the access request | The agent's active admins; with none, the active org admins and the operator. |
 | `access.decided` | info | An admin approves or denies the member's request, or revokes their access. | `open` | The member. |
+| `change.requested` | action | An agent's proposal was sent to the people who can apply it ([Agent-proposed changes](/orchestrator/change-proposals/)). | `decide` the change request | The agent's owner and admins, or the org admins. |
+| `change.decided` | info | A queued proposal was approved, refused or failed. | `open` | The person whose run the agent proposed it in. |
 | `agent.updated` | info | The owner moved a Space to another agent version ([Space upgrade](/orchestrator/space-upgrade/)). | `open` the Space | The Space owner. |
 
-`approval.pending`, `question.asked`, `gate.opened` and `access.requested` are the **decision kinds**. A `reauth` park (a run waiting for a connection, not for a decision) writes none; it gets `connection.needs_reauth` instead. Its JSON carries a `denial` (`CONNECTOR_NOT_CONNECTED`, fix `CONNECT_CONNECTOR`, who `SELF`); see [Denials and fixes](/orchestrator/denials/).
+`approval.pending`, `question.asked`, `gate.opened`, `access.requested` and `change.requested` are the **decision kinds**. A `reauth` park (a run waiting for a connection, not for a decision) writes none; it gets `connection.needs_reauth` instead. Its JSON carries a `denial` (`CONNECTOR_NOT_CONNECTED`, fix `CONNECT_CONNECTOR`, who `SELF`); see [Denials and fixes](/orchestrator/denials/).
 
 `fix.requested` is not a decision kind. Its JSON carries `fixRequest {id, change, target, who, requesterUserId, createdAt, denial}`, frozen when the request was filed. The title and body come from host templates and hold no text from the agent. A host is never in the title. The admin closes it with `acted`. Its subject key is the request id.
 
