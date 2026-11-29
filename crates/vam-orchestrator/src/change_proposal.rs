@@ -171,6 +171,131 @@ pub fn check_declared(change: &str, target: &str, d: &Declared) -> Result<(), St
     }
 }
 
+/// The person deciding, as the decide route authenticated them.
+#[derive(Debug, Clone, Copy)]
+pub struct Approver<'a> {
+    pub user_id: &'a str,
+    pub users_admin: bool,
+}
+
+fn outcome(kind: &str, change: &str, target: &str, note: &str) -> Value {
+    json!({ "outcome": kind, "change": change, "target": target, "note": note })
+}
+
+/// Settles a decided proposal: refuses it, applies it with the approver's rights, or leaves it
+/// for the person who holds the right. Returns the answer the agent reads (what the host did).
+/// The approver's click is `decision` (`SUBMITTED` with an `approve` answer, or `REJECTED`);
+/// the stored answer decides which.
+pub fn settle(
+    store: &SqliteWorkflowStore,
+    approver: &Approver<'_>,
+    request_id: &str,
+    session_id: &str,
+    answer_json: Option<&str>,
+    decision: &str,
+) -> Value {
+    let now = crate::catalog::unix_timestamp();
+    let Ok(Some((agent_urn, change, target))) = store.proposal_row(request_id) else {
+        return outcome(
+            "failed",
+            "",
+            "",
+            "The proposal could not be found, so nothing was changed.",
+        );
+    };
+    let approved = decision == "SUBMITTED"
+        && answer_json
+            .and_then(|j| serde_json::from_str::<Value>(j).ok())
+            .and_then(|v| {
+                v.get("decision")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .as_deref()
+            == Some("approve");
+    let user = crate::owner::resolved_owner(approver.user_id).to_string();
+    if !approved {
+        let _ = store.settle_row(request_id, STATE_REFUSED, "self", &user, now);
+        return outcome(
+            "refused",
+            &change,
+            &target,
+            "A person refused this change. Do not propose it again; tell the user what you need instead.",
+        );
+    }
+    let done = |state: &str, note: &str, kind: &str| {
+        let _ = store.settle_row(request_id, state, "self", &user, now);
+        outcome(kind, &change, &target, note)
+    };
+    let send = |to: &str, who: &str| {
+        let _ = store.settle_row(request_id, STATE_PENDING, to, &user, now);
+        outcome(
+            "sent",
+            &change,
+            &target,
+            &format!("The person approved it, but only {who} can apply it, so it was sent to them. Nothing has changed yet; carry on without it or tell the user."),
+        )
+    };
+    match change.as_str() {
+        "ALLOW_TOOL" | "ALLOW_HOST" => {
+            let permission_target = if change == "ALLOW_TOOL" {
+                store.tool_permission_target(session_id, &target)
+            } else {
+                vam_spec::Target::parse(&target)
+                    .ok()
+                    .filter(|t| t.is_host())
+                    .map(|t| t.to_string())
+            };
+            let Some(permission_target) = permission_target else {
+                return done(STATE_FAILED, "The change could not be named as a permission, so nothing was changed.", "failed");
+            };
+            let written = crate::catalog_publish::update_draft_permissions(
+                store,
+                &agent_urn,
+                &user,
+                |permissions| {
+                    crate::catalog_publish::upsert_permission_rule(
+                        permissions,
+                        vam_spec::v1::PermissionRule {
+                            target: permission_target.clone(),
+                            decision: vam_spec::v1::PermissionDecision::Allow as i32,
+                        },
+                    );
+                },
+            );
+            match written {
+                Ok(_) => done(
+                    STATE_APPROVED,
+                    "Applied to the agent's draft permissions. It takes effect on the next release of the agent, not in this run.",
+                    "applied",
+                ),
+                // Only the draft's owner can write it: a non-owner gets "not found".
+                Err(OrchestratorError::NotFound(_)) => send("agent_owner", "the agent's owner"),
+                Err(e) => {
+                    eprintln!("[orchestrator] applying proposal {} failed: {e}", request_id);
+                    done(STATE_FAILED, "The write was refused, so nothing was changed.", "failed")
+                }
+            }
+        }
+        "CONNECT_CONNECTOR" | "SET_SECRET" => done(
+            STATE_APPROVED,
+            "The person agreed. They finish it themselves in the app (sign in, or enter the value); call the tool again afterwards.",
+            "approved",
+        ),
+        _ => {
+            if approver.users_admin {
+                done(
+                    STATE_APPROVED,
+                    "An org admin agreed. Enabling a connector is finished in the connectors page; call the tool again afterwards.",
+                    "approved",
+                )
+            } else {
+                send("org_admin", "an org admin")
+            }
+        }
+    }
+}
+
 /// Who and where a proposal belongs, read from the run on the host.
 #[derive(Debug, Clone, Default)]
 pub struct RunFacts {
@@ -296,6 +421,73 @@ impl SqliteWorkflowStore {
             ],
         )?;
         Ok(())
+    }
+
+    /// Replaces the answer the guest will read for a decided proposal. Only a `SUBMITTED` or
+    /// `REJECTED` row of kind `change_proposal` changes.
+    pub fn replace_stored_answer(
+        &self,
+        request_id: &str,
+        answer_json: &str,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.proposals_conn()?;
+        conn.execute(
+            "UPDATE approvals SET amended_args_json = ?2
+             WHERE request_id = ?1 AND kind = 'change_proposal'
+               AND decision IN ('SUBMITTED', 'REJECTED')",
+            params![request_id, answer_json],
+        )?;
+        Ok(())
+    }
+
+    fn settle_row(
+        &self,
+        proposal_id: &str,
+        state: &str,
+        routed_to: &str,
+        decided_by: &str,
+        now: i64,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.proposals_conn()?;
+        let decided = state != STATE_PENDING;
+        conn.execute(
+            "UPDATE change_proposals
+             SET state = ?2, routed_to = ?3,
+                 decided_by = CASE WHEN ?6 THEN ?4 ELSE decided_by END,
+                 decided_at = CASE WHEN ?6 THEN ?5 ELSE decided_at END
+             WHERE proposal_id = ?1 AND state = 'pending'",
+            params![proposal_id, state, routed_to, decided_by, now, decided],
+        )?;
+        Ok(())
+    }
+
+    /// The agent and change a stored proposal names, if the row was written.
+    fn proposal_row(
+        &self,
+        proposal_id: &str,
+    ) -> Result<Option<(String, String, String)>, OrchestratorError> {
+        let conn = self.proposals_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT agent_urn, change, target FROM change_proposals WHERE proposal_id = ?1",
+                params![proposal_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    /// The permission target the session names a tool by, read from the session's own rows.
+    fn tool_permission_target(&self, session_id: &str, tool_name: &str) -> Option<String> {
+        let conn = self.proposals_conn().ok()?;
+        conn.query_row(
+            "SELECT target FROM session_tool_targets WHERE session_id = ?1 AND tool_name = ?2",
+            params![session_id, tool_name],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .filter(|t| !t.is_empty())
     }
 
     /// The state of a stored proposal, if any.

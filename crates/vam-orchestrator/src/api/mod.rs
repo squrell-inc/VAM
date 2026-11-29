@@ -1909,6 +1909,7 @@ async fn decide_approval(
             principal: auth.key.record.principal.clone(),
             surface: request_surface(&headers).to_string(),
             allow_remember: true,
+            users_admin: auth.has_users_admin(),
         },
         request_id,
         decide::DecideInput {

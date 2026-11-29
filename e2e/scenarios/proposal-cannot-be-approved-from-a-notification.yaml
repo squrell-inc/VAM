@@ -1,0 +1,30 @@
+id: proposal-cannot-be-approved-from-a-notification
+title: A proposal reaches no notification surface, so it cannot be decided from one
+description: >
+  Slack is on for the node and the owner's account is linked. The agent proposes a change and the run parks. Nothing is sent to Slack and the notification summary has nothing to act on, so the only way to decide is the app or the CLI. The owner then answers in the app.
+tags: [approval, notifications]
+needs: process
+given:
+  - org-admin
+  - agent-that-may-propose-changes
+  - slack-bot-token
+  - slack-app-token
+  - notify-broker
+when:
+  - node-notify: { slack: { botToken: slack-bot-token, appToken: slack-app-token }, appUrl: "https://vam.example.test" }
+  - link-contact: { channel: slack, account: "T1/U1", verify: true }
+  - chat: { text: "e2e-step:ask Run the tests", harness: { human: { proposeChange: true } } }
+  - expect: { approval: pending, tool: propose_change, fields: { kind: APPROVAL_KIND_CHANGE_PROPOSAL } }
+  - expect: { notification-summary: { action: 0 } }
+  - answer: { response: { decision: deny } }
+then:
+  - expect: { run: succeeded }
+guards:
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+mock:
+  - when: { step: ask, toolName: propose_change }
+    reply: { text: "Understood." }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_TOOL, target: run, reason: "needs to run the tests" } } }
+status: active

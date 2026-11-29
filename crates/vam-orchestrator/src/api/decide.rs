@@ -35,8 +35,11 @@ pub struct DeciderCaller {
     pub principal: String,
     /// `cli`, `app`, `api` from the route; the handle's surface from the gateway.
     pub surface: String,
-    /// Whether an "always allow" or "always deny" rule may be written. Only the route may.
+    /// Whether an "always allow" or "always deny" rule may be written. Only the route may. A
+    /// change an agent proposed is decided only where this is true: the app and the CLI.
     pub allow_remember: bool,
+    /// The key behind the route carries `users:admin`. A channel never does.
+    pub users_admin: bool,
 }
 
 /// What is decided, already parsed.
@@ -73,6 +76,19 @@ pub async fn decide_as(
         ));
     }
     let decision = input.decision;
+    if !caller.allow_remember {
+        if let Ok(pending) = state
+            .store
+            .get_approval_for_owner(&request_id.urn, &caller.user_id)
+        {
+            if pending.kind == crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL {
+                return Err(OrchestratorError::PermissionDenied(
+                    "a change an agent proposed is decided in the app or the CLI, not from here"
+                        .into(),
+                ));
+            }
+        }
+    }
     let token_id = ResourceId {
         urn: format!("urn:vam:token:local.vam.dev/acme/{}", uuid_like()),
     };
@@ -122,8 +138,29 @@ pub async fn decide_as(
         &caller.surface,
     )?;
 
-    let stored = state.store.get_approval(&request_id.urn)?;
+    let mut stored = state.store.get_approval(&request_id.urn)?;
     let stored_kind = stored.kind.clone();
+    // A proposal's answer to the agent is what the host did, not what the person clicked.
+    if stored_kind == crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL
+        && matches!(decision, "SUBMITTED" | "REJECTED")
+    {
+        let approver = crate::change_proposal::Approver {
+            user_id: &caller.user_id,
+            users_admin: caller.users_admin,
+        };
+        let outcome = crate::change_proposal::settle(
+            &state.store,
+            &approver,
+            &stored.request_id,
+            &stored.session_id,
+            stored.amended_args_json.as_deref(),
+            decision,
+        );
+        state
+            .store
+            .replace_stored_answer(&request_id.urn, &outcome.to_string())?;
+        stored = state.store.get_approval(&request_id.urn)?;
+    }
     let is_gate = stored_kind == crate::hitl::APPROVAL_KIND_GATE;
     // Which decisions resume a parked run: a gate's, a tool call's and a question's answer.
     let resumes = is_gate
