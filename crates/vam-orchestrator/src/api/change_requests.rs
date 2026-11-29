@@ -156,6 +156,8 @@ pub(crate) async fn post_decide(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
     require_catalog_read(&auth)?;
+    // Approving writes the owner's draft permissions: it needs the draft-write gate.
+    crate::api::catalog_auth::require_agent_draft_write(&auth)?;
     let _key = require_replay_key(&headers)?;
     let (approve, reason) = parse_decision(&body)?;
     let approver = Approver {
