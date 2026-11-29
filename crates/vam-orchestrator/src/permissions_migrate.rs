@@ -329,6 +329,25 @@ pub(crate) fn load_skills(
     Ok(skills)
 }
 
+/// Every skill of the spec at the version its ref pins. Unlike [`load_skills`], a ref that does
+/// not load is an error: a diff built on a missing skill would hide the tools it offered.
+fn load_skills_pinned(
+    store: &SqliteWorkflowStore,
+    spec: &AgentSpec,
+    owner: &str,
+) -> Result<Vec<SkillManifest>, OrchestratorError> {
+    let mut skills = Vec::new();
+    for skill_ref in &spec.skill_refs {
+        let Some(urn) = ref_urn(skill_ref) else {
+            return Err(OrchestratorError::NotFound(
+                "a skill ref names no skill".into(),
+            ));
+        };
+        skills.push(store.get_skill_manifest_any(urn, skill_ref.version.as_ref(), owner, false)?);
+    }
+    Ok(skills)
+}
+
 /// The skill tools a spec offers, as `skill:<slug>/<tool>` with a digest of the whole tool
 /// definition. The host assembles skill tools itself, so this is exact for them; builtin, MCP
 /// and hosted tools do not come from skill refs.
@@ -340,7 +359,7 @@ pub(crate) fn skill_tool_digests(
     use prost::Message;
     use sha2::{Digest, Sha256};
     let mut out = std::collections::BTreeMap::new();
-    for skill in load_skills(store, spec, owner)? {
+    for skill in load_skills_pinned(store, spec, owner)? {
         let slug = skill
             .resource_id
             .as_ref()
