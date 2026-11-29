@@ -11,6 +11,7 @@ given:
 when:
   - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: customer-1 }, remember: { field: spaceId, as: sp } }
   - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 202, body: { spec: { spaceId: "{{sp}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model } } }, remember: { field: status.runId.urn, as: run } }
+  - identity-request: { as: org-publisher, credential: key, method: post, path: "/v1/runs/{{run}}/stop", status: 200 }
 then:
   - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/runs/{{run}}", status: 200, fields: { appId: "{{app:shared-app}}", spaceId: "{{sp}}" } }
   - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/runs?appId={{app:shared-app}}&spaceId={{sp}}", status: 200, contains: "{{run}}" }
@@ -20,4 +21,4 @@ guards:
   - vam:crates/vam-orchestrator/src/spaces.rs
   - vam:crates/vam-orchestrator/src/apps.rs
 status: pending
-expectFail: { step: when.1, class: product }
+expectFail: { step: then.0, class: product }

@@ -711,9 +711,9 @@ without a Space is refused; the App pin is authoritative; the old request
 shape is unchanged; a shared-App run resolves no owner secrets until
 Phase 5 lands.
 
-- [ ] AS-4.1 Resolution in `start_run` (P2 hand-off: fill `app_id` for NULL-agent default Spaces from the workspace binding; `POST /v1/runs` joins the allowlist here and the App key capabilities `runs:start` and `spaces:create` are checked here; scenario `an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs` is `changed` to add "a run by the App key belongs to the new owner")
+- [~] AS-4.1 Resolution in `start_run` (W1 built: `api/app_runs.rs` resolve and check_place, App key on `POST /v1/runs`, owner and grant paths refuse an App Space; `app_id` fill for personal Spaces and the reassign scenario change come in W2) (P2 hand-off: fill `app_id` for NULL-agent default Spaces from the workspace binding; `POST /v1/runs` joins the allowlist here and the App key capabilities `runs:start` and `spaces:create` are checked here; scenario `an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs` is `changed` to add "a run by the App key belongs to the new owner")
 - [ ] AS-2.6 App pin authoritative; `set_space_agent_version` seam with lane 3
-- [ ] AS-4.3 Narrow, never widen
+- [x] AS-4.3 Narrow, never widen (W1: own App, own Space, own agent and pin, `runs:start`)
 - [ ] AS-4.4 Stamp `app_id`; filter runs by App and Space
 - [ ] AS-4.5 Shared-App runs resolve zero owner secrets until Phase 5
 

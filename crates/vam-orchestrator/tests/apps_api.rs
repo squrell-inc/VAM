@@ -599,7 +599,6 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         ("DELETE", key_uri.clone()),
         ("GET", "/v1/spaces".into()),
         ("GET", "/v1/runs".into()),
-        ("POST", "/v1/runs".into()),
         ("GET", "/v1/agents".into()),
         ("GET", "/v1/apps".into()),
         ("POST", "/v1/apps".into()),
@@ -620,6 +619,19 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}: {text}");
         assert!(text.contains(REFUSAL), "{method} {uri}: {text}");
     }
+    // The one run route an App key reaches is past the allowlist: an empty request is a 400
+    // from the handler, not the App key refusal.
+    let (s, text) = send(
+        &k.w,
+        "POST",
+        "/v1/runs",
+        &k.secret,
+        &[("Idempotency-Key", "x")],
+        "{}",
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "POST /v1/runs: {text}");
+    assert!(!text.contains(REFUSAL), "POST /v1/runs: {text}");
     // Nothing the refused requests tried happened: the key is live and the App is active.
     let key = k.w.store.get_api_key_for_owner(&k.key_id, "dev").unwrap();
     assert!(key.revoked_at.is_none());
@@ -880,7 +892,9 @@ async fn the_route_sweep_finds_the_routes_and_an_app_key_reaches_none_but_its_ow
                 tried += 1;
                 if method == "GET" && (path == allowed || path == format!("{allowed}/spaces")) {
                     assert_eq!(s, StatusCode::OK, "{method} {path}: {text}");
-                } else if method == "POST" && path == format!("{allowed}/spaces") {
+                } else if method == "POST"
+                    && (path == format!("{allowed}/spaces") || path == "/v1/runs")
+                {
                     // Past the allowlist; the handler wants a ref.
                     assert_eq!(s, StatusCode::BAD_REQUEST, "{method} {path}: {text}");
                 } else {
