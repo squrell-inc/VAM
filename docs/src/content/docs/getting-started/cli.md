@@ -581,7 +581,9 @@ vam apps reassign app_01 --to bob --revoke-keys    # the keys are revoked instea
 `reassign` needs one of `--keep-keys` or `--revoke-keys`; a kept key still works for whoever holds its secret, so rotate it (issue a new one, revoke the old) if the previous owner knew it. `create` takes `--idempotency-key` (default: a fresh one). vamd refuses a draft or prerelease `--version` (400), answers 404 for an agent you may not see, and 403 `agent_access_required` for one you must ask for first (`vam agent request`). `list` takes `--kind personal|shared`, `--owner` (org admin) and
 `--page-size`. A personal App is made for you on first use and cannot be deactivated.
 
-`apps spaces` shows the App's own Spaces, which `vam space list` never does. The owner lists and shows; only an App key runs `get-or-create`.\n\n`keys issue` prints the key and its secret once ("shown once, backend only, never in a browser");
+`apps spaces` shows the App's own Spaces, which `vam space ls` never does. The owner lists and shows; only an App key runs `get-or-create`.
+
+`keys issue` prints the key and its secret once ("shown once, backend only, never in a browser");
 the key reaches `GET /v1/apps/{its own id}` and nothing else of yours (every other call is 403 `an
 App key reaches only its own App`). Without `--expires-at` it never expires. Only the App's owner
 issues or lists keys. `reassign` needs `users:admin`; reassign **before** you deactivate the previous

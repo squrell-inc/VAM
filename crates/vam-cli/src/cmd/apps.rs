@@ -25,7 +25,7 @@ pub enum AppsCmd {
         command: KeysCmd,
     },
     /// An App's Spaces: the places its users, channels or tickets work in. They are the App's, not
-    /// your own workspaces, so `vam space list` never shows them.
+    /// your own workspaces, so `vam space ls` never shows them.
     Spaces {
         #[command(subcommand)]
         command: SpacesCmd,
