@@ -2434,10 +2434,13 @@ impl SessionSecurityContext {
             .map(|r| r.urn.as_str())
             .unwrap_or("");
         let args = request.arguments.clone().unwrap_or_default();
-        let planned = match crate::change_proposal::plan(store, run_id, &args) {
-            Ok(planned) => planned,
-            Err(message) => return deny(message),
-        };
+        let now = unix_timestamp();
+        let checked =
+            match crate::change_proposal::plan(store, &self.session_id, run_id, &args, now) {
+                Ok(checked) => checked,
+                Err(message) => return deny(message),
+            };
+        let planned = checked.planned.clone();
         let Some(approval) = crate::hitl::change_proposal_approval(&planned.card) else {
             return deny("propose_change could not build its card".to_string());
         };
@@ -2470,11 +2473,23 @@ impl SessionSecurityContext {
             Some(expires_at),
             Some(&approval),
         ) {
-            Ok(()) => DecisionOutcome::Suspend {
-                approval_request_id: request_id,
-                diagnostic_message: "The agent is waiting for a person to decide its proposal"
-                    .to_string(),
-            },
+            Ok(()) => {
+                // The row follows the park, keyed by the approval; if it cannot be written the
+                // run is already parked and the person's decision still resumes it.
+                let _ = store.insert_change_proposal(
+                    &request_id,
+                    run_id,
+                    &checked.facts,
+                    &checked.agent_urn,
+                    &planned,
+                    now,
+                );
+                DecisionOutcome::Suspend {
+                    approval_request_id: request_id,
+                    diagnostic_message: "The agent is waiting for a person to decide its proposal"
+                        .to_string(),
+                }
+            }
             Err(e) => deny(format!("failed to register HITL suspend: {e}")),
         }
     }

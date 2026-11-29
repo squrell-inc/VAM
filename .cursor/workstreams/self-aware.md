@@ -283,9 +283,9 @@ notification surfaces; Cedar gates the next call. Design:
 `design/self-aware.md` §S3.
 
 - [x] Built-in tool, approval kind, built-in jig (W0-W1)
-- [ ] Host validation and apply through existing write routes
+- [~] Host validation (W2 done: declared hosts, tools, secrets, connectors; table `change_proposals`; limits) and apply through existing write routes (W3)
 - [ ] Admin queue routing (agent access queue with a `kind`)
-- [ ] Limits and surface rule
+- [~] Limits (W2 done: 3 per run, same target waits, 24h cooldown after a refusal in the thread) and surface rule (W3)
 - [ ] Squrell card and CLI `vam approve` support
 
 ### Phase S4 — App version follow and bulk upgrade
@@ -325,3 +325,4 @@ notified. Design:
 | 2026-11-29 | S2 | W0-W7 built on `fix/space-upgrade-w1` (VAM) and `fix/space-upgrade-w6` (Squrell-App); 7 scenarios green, 0 red; thread check uses a skills/overlay digest proxy (over-marks vs the per-tool design); multi-node row lock (Q9) still a follow-up; backlog: per-tool thread check (guest reports tool list) |
 | 2026-11-29 | S3 | W0 built on `feat/agent-proposals-w0`: `change_proposal.proto`, jig `vam.change_proposal`, spec constants (tool not wired yet), 7 pending scenarios; the notification-surface scenario waits for a `via: channel` step in W3. 0 green, 0 red (all pending) |
 | 2026-11-29 | S3 | W1 built on `feat/agent-proposals-w1`: `propose_change` guest tool (offered only with harness switch `human.proposeChange`, default off), host gate that checks the call and parks an approval of kind `change_proposal` with a host-written `vam.change_proposal` card, answered like a question (SUBMITTED, checked against the jig). Legacy-policy agents cannot propose (no permissions overlay). Harness base digest moved with the new switch (as with the journal change). Applying the change is W3. Unit tests green, 0 scenarios flipped |
+| 2026-11-29 | S3 | W2 built on `feat/agent-proposals-w2` (stacked on W1): a proposal must name something the agent and node declare (host from skill egress or `egress:` capability, tool from the session catalog and not an outbox tool, secret binding from skills, connector a skill requires: CONNECT needs it enabled, ENABLE needs it installed and not enabled); `change_proposals` rows written at park; run cap 3, same target waits, 24h refusal cooldown per (requester, thread, change, target). Unit tests green (2261 orchestrator lib), clippy clean |
