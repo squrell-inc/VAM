@@ -10,6 +10,7 @@
 pub mod agent_access;
 pub mod allowed_models;
 pub mod api;
+pub mod apps;
 pub mod brokers;
 pub mod caller_context;
 pub mod catalog;

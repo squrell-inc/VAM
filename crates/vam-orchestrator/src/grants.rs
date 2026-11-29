@@ -105,6 +105,8 @@ pub struct CallFacts<'a> {
     pub calling_space_fallback: &'a str,
 }
 
+// A plan is short-lived and held once; boxing the row would only add a deref.
+#[allow(clippy::large_enum_variant)]
 enum SpacePlan {
     Existing(SpaceRow),
     New { label: String },
