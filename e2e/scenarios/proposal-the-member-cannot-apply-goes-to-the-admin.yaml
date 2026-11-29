@@ -1,7 +1,7 @@
 id: proposal-the-member-cannot-apply-goes-to-the-admin
-title: A proposal the member cannot apply goes to the admin queue and the run resumes at once
+title: A proposal the member cannot apply goes to the owner's queue and the run resumes at once
 description: >
-  ENABLE_CONNECTOR needs an org admin. The member sees Send to the admin on the card, the proposal lands in GET /v1/change-requests for the admin, the run resumes with sent-pending, and the admin approving applies it with the admin's rights.
+  A member approves their own agent's ALLOW_TOOL proposal but does not own the agent's draft, so the host cannot apply it with the member's rights. The run resumes at once with sent-pending, the proposal lands in GET /v1/change-requests for the agent's owner, and the owner approving it writes the rule with the owner's rights.
 tags: [approval, members]
 needs: process
 given:
@@ -9,16 +9,25 @@ given:
   - { piece: org-member, as: member }
   - agent-that-may-propose-changes
 when:
-  - chat: { text: "e2e-step:ask Use the calendar", as: member }
-  - identity-request: { as: admin, credential: key, method: get, path: /v1/change-requests, status: 200 }
-then:
+  - chat: { text: "e2e-step:ask Run the tests", as: member, harness: { human: { proposeChange: true } } }
+  - expect: { approval: pending, tool: propose_change }
+  - answer: { response: { decision: approve }, as: member }
   - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "sent to them" } }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/change-requests, status: 200, lacks: ALLOW_TOOL }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/change-requests, status: 200, contains: ALLOW_TOOL, remember: { field: requests.0.id, as: crq } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/change-requests/{{crq}}/decide", status: 404, body: { decision: approve } }
+  - identity-request: { as: admin, credential: key, method: post, path: "/v1/change-requests/{{crq}}/decide", status: 200, body: { decision: approve }, fields: { request.state: approved } }
+then:
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/agents/{{urn:agent-that-may-propose-changes}}/permissions", status: 200, contains: "builtin:run" }
+  - identity-request: { as: admin, credential: key, method: post, path: "/v1/change-requests/{{crq}}/decide", status: 409, body: { decision: approve } }
 guards:
-  - vam:crates/vam-orchestrator/src/outbox.rs
-  - vam:crates/vam-orchestrator/src/hitl.rs
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/api/change_requests.rs
   - vam:crates/vam-orchestrator/src/api/decide.rs
 mock:
+  - when: { step: ask, toolName: propose_change }
+    reply: { text: "Sent to the owner." }
   - when: { step: ask, stepStart: true }
-    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: "api.example.com", reason: "needs the price list" } } }
-status: pending
-expectFail: { step: when.1, class: product }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_TOOL, target: run, reason: "needs to run the tests" } } }
+status: active
