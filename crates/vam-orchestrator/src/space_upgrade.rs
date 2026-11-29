@@ -441,4 +441,38 @@ mod tests {
                 .fresh_start
         );
     }
+
+    #[test]
+    fn only_threads_that_called_a_changed_tool_or_have_no_record_are_marked() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let space = store
+            .create_space("u1", Some("urn:agent:a"), "work", "api", None)
+            .expect("space");
+        let used = store
+            .create_thread("u1", &space.space_id, "used", "api")
+            .unwrap();
+        let other = store
+            .create_thread("u1", &space.space_id, "other", "api")
+            .unwrap();
+        let unknown = store
+            .create_thread("u1", &space.space_id, "unknown", "api")
+            .unwrap();
+        store.record_thread_tool_use(&used.thread_id, "skill:jira/search");
+        store.record_thread_tool_use(&used.thread_id, "builtin:read_file");
+        store.record_thread_tool_use(&other.thread_id, "builtin:read_file");
+        let changed: std::collections::BTreeSet<String> = ["skill:jira/search".to_string()].into();
+        let mut marked = store
+            .mark_threads_fresh_start_using("u1", &space.space_id, &changed)
+            .unwrap();
+        marked.sort();
+        let mut expect = vec![used.thread_id.clone(), unknown.thread_id.clone()];
+        expect.sort();
+        assert_eq!(marked, expect);
+        assert!(
+            !store
+                .get_thread("u1", &space.space_id, &other.thread_id)
+                .unwrap()
+                .fresh_start
+        );
+    }
 }

@@ -231,6 +231,15 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "fresh_start",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
+    // The permission targets a thread's runs called (allowed calls only), so an upgrade can mark
+    // just the threads that used a tool the new version removed or changed.
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS thread_tool_use (
+            thread_id TEXT NOT NULL,
+            target TEXT NOT NULL,
+            PRIMARY KEY (thread_id, target)
+        );",
+    )?;
     add_column_if_missing(connection, "threads", "parent_thread", "TEXT")?;
     add_column_if_missing(connection, "threads", "continued_by", "TEXT")?;
     connection.execute_batch(
@@ -497,6 +506,55 @@ impl SqliteWorkflowStore {
             )?;
         }
         Ok(ids)
+    }
+
+    /// Notes that a thread's run called `target`. Best effort: a failure is ignored.
+    pub fn record_thread_tool_use(&self, thread_id: &str, target: &str) {
+        if thread_id.is_empty() || target.is_empty() {
+            return;
+        }
+        if let Ok(conn) = self.spaces_conn() {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO thread_tool_use (thread_id, target) VALUES (?1, ?2)",
+                params![thread_id, target],
+            );
+        }
+    }
+
+    /// After an upgrade that changed only skill tools: marks the live threads of the Space that
+    /// called a target in `changed`, and the threads with no record of any call (the host cannot
+    /// say what they used, so replay is the unsafe choice). Returns the marked ids.
+    pub fn mark_threads_fresh_start_using(
+        &self,
+        owner: &str,
+        space_id: &str,
+        changed: &std::collections::BTreeSet<String>,
+    ) -> Result<Vec<String>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        get_space_in(&conn, owner, space_id)?;
+        let mut stmt = conn.prepare(
+            "SELECT thread_id FROM threads WHERE space_id = ?1 AND state = 'live' \
+             AND fresh_start = 0 ORDER BY created_at, thread_id",
+        )?;
+        let candidates = stmt
+            .query_map(params![space_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut marked = Vec::new();
+        for id in candidates {
+            let mut used_stmt =
+                conn.prepare("SELECT target FROM thread_tool_use WHERE thread_id = ?1")?;
+            let used = used_stmt
+                .query_map(params![id], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            if used.is_empty() || used.iter().any(|t| changed.contains(t)) {
+                conn.execute(
+                    "UPDATE threads SET fresh_start = 1 WHERE space_id = ?1 AND thread_id = ?2",
+                    params![space_id, id],
+                )?;
+                marked.push(id);
+            }
+        }
+        Ok(marked)
     }
 
     /// A rollback to the surface the threads were written under clears the marks.

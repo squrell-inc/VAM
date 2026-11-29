@@ -881,6 +881,10 @@ impl SessionSecurityContext {
         let Ok(Some(run_id)) = store.find_run_id_for_session(&self.session_id) else {
             return;
         };
+        if decision.disposition == "allowed" {
+            let thread_id = crate::change_proposal::run_facts(store, &run_id).thread_id;
+            store.record_thread_tool_use(&thread_id, &decision.target);
+        }
         store.record_run_decision(&run_id, &decision);
     }
 

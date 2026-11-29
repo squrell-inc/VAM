@@ -329,6 +329,37 @@ pub(crate) fn load_skills(
     Ok(skills)
 }
 
+/// The skill tools a spec offers, as `skill:<slug>/<tool>` with a digest of the whole tool
+/// definition. The host assembles skill tools itself, so this is exact for them; builtin, MCP
+/// and hosted tools do not come from skill refs.
+pub(crate) fn skill_tool_digests(
+    store: &SqliteWorkflowStore,
+    spec: &AgentSpec,
+    owner: &str,
+) -> Result<std::collections::BTreeMap<String, String>, OrchestratorError> {
+    use prost::Message;
+    use sha2::{Digest, Sha256};
+    let mut out = std::collections::BTreeMap::new();
+    for skill in load_skills(store, spec, owner)? {
+        let slug = skill
+            .resource_id
+            .as_ref()
+            .map(|id| id.urn.as_str())
+            .and_then(|urn| urn.rsplit('/').next())
+            .unwrap_or("");
+        if slug.is_empty() {
+            continue;
+        }
+        for tool in &skill.tools {
+            if skill_catalog_entry(slug, tool).is_some() {
+                let digest = format!("{:x}", Sha256::digest(tool.encode_to_vec()));
+                out.insert(format!("skill:{slug}/{}", tool.name), digest);
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn tool_catalog(
     store: &SqliteWorkflowStore,
     spec: &AgentSpec,

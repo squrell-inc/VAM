@@ -162,6 +162,44 @@ fn tool_surface(
     Some(format!("{:x}", hasher.finalize()))
 }
 
+/// The skill tools the move removed or changed, when only skill refs differ (the overlay is the
+/// same and both versions read). `None` means the host cannot tell which tools differ, so every
+/// thread is marked.
+fn changed_skill_tools(
+    state: &AppState,
+    urn: &str,
+    from: &WorkspaceAgentVersion,
+    to: &WorkspaceAgentVersion,
+    owner: &str,
+    admin: bool,
+) -> Option<std::collections::BTreeSet<String>> {
+    let read = |pin: &WorkspaceAgentVersion| {
+        state
+            .store
+            .get_agent_at_version_admitted(urn, &pin.to_spec(), owner, admin)
+            .ok()
+    };
+    let (old, new) = (read(from)?, read(to)?);
+    if old.overlay != new.overlay {
+        return None;
+    }
+    let before = crate::permissions_migrate::skill_tool_digests(&state.store, &old, owner).ok()?;
+    let after = crate::permissions_migrate::skill_tool_digests(&state.store, &new, owner).ok()?;
+    // A skill ref the host could not load offers no tools it can name: do not trust the diff.
+    if before.is_empty() != old.skill_refs.is_empty()
+        || after.is_empty() != new.skill_refs.is_empty()
+    {
+        return None;
+    }
+    Some(
+        before
+            .iter()
+            .filter(|(target, digest)| after.get(*target) != Some(*digest))
+            .map(|(target, _)| target.clone())
+            .collect(),
+    )
+}
+
 /// Marks the threads of a Space that must continue in a new thread because the move changed
 /// the tool surface, and clears the marks on a rollback. Returns the marked thread ids.
 fn threads_starting_fresh(
@@ -184,6 +222,11 @@ fn threads_starting_fresh(
     // A surface the host cannot read is treated as changed: replay is the unsafe choice.
     if before.is_some() && before == after {
         return Ok(Vec::new());
+    }
+    if let Some(changed) = changed_skill_tools(state, urn, from, to, owner, admin) {
+        return state
+            .store
+            .mark_threads_fresh_start_using(owner, space_id, &changed);
     }
     state.store.mark_threads_fresh_start(owner, space_id)
 }
