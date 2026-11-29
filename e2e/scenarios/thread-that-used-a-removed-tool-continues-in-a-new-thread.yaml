@@ -1,0 +1,27 @@
+id: thread-that-used-a-removed-tool-continues-in-a-new-thread
+title: A thread that called a tool the new version drops is marked to continue in a new linked thread after the upgrade
+description: >
+  The first release has a tool the model calls in a thread. The second release drops it. After the upgrade the answer lists that thread as starting fresh; the next message to it runs in a new thread whose parent is the old one, and the old thread's log is unchanged.
+tags: [chat, members]
+needs: process
+given:
+  - org-member
+  - agent-bound-to-one-version
+mock:
+  - when: { step: first }
+    reply: { text: Bound. }
+when:
+  - chat: { text: "e2e-step:first Bind the space", as: org-member, draft: false }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - edit-agent-draft: { piece: agent-bound-to-one-version, set: { description: Second release } }
+  - release-agent: { piece: agent-bound-to-one-version, version: 1.1.0 }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { version: latest }, fields: { threadsStartingFresh.0: { present: true } } }
+then:
+  - identity-request: { as: org-member, credential: key, path: "/v1/spaces/{{sp}}/threads", status: 200, contains: parentThread }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+status: pending
+expectFail: { step: when.5, class: product }

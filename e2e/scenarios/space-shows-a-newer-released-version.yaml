@@ -1,0 +1,25 @@
+id: space-shows-a-newer-released-version
+title: A Space bound to 1.0.0 shows the newer release 1.1.0 as available, and the previous pin is empty
+description: >
+  A member's first chat binds a Space to 1.0.0. The agent is released as 1.1.0. Reading the Space shows its pinned and latest version and updateAvailable true, and no previous version. This is the read side of the Space upgrade.
+tags: [chat, members]
+needs: process
+given:
+  - org-member
+  - agent-bound-to-one-version
+mock:
+  - when: { step: first }
+    reply: { text: Bound. }
+when:
+  - chat: { text: "e2e-step:first Bind the space", as: org-member, draft: false }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - edit-agent-draft: { piece: agent-bound-to-one-version, set: { description: Second release } }
+  - release-agent: { piece: agent-bound-to-one-version, version: 1.1.0 }
+then:
+  - identity-request: { as: org-member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, fields: { agentVersion: 1.0.0, latestVersion: 1.1.0, updateAvailable: true, pinnedVersionYanked: false, previousAgentVersion: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+status: pending
+expectFail: { step: then.0, class: product }

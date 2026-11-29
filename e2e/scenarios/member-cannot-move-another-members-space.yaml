@@ -1,0 +1,27 @@
+id: member-cannot-move-another-members-space
+title: A member who does not own a Space cannot move it, and is answered as if it did not exist
+description: >
+  Alice binds a Space. Bob posts an upgrade to its agent-version route and is answered 404 with the same text as a Space that does not exist. Alice's Space still reads 1.0.0.
+tags: [members]
+needs: process
+given:
+  - { piece: org-member, as: alice }
+  - { piece: org-member, as: bob }
+  - agent-bound-to-one-version
+mock:
+  - when: { step: first }
+    reply: { text: Bound. }
+when:
+  - chat: { text: "e2e-step:first Bind the space", as: alice, draft: false }
+  - expect: { run: succeeded }
+  - identity-request: { as: alice, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - edit-agent-draft: { piece: agent-bound-to-one-version, set: { description: Second release } }
+  - release-agent: { piece: agent-bound-to-one-version, version: 1.1.0 }
+  - identity-request: { as: bob, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 404, body: { version: latest }, contains: "space not found" }
+then:
+  - identity-request: { as: alice, credential: key, path: "/v1/spaces/{{sp}}", status: 200, fields: { agentVersion: 1.0.0 } }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+status: pending
+expectFail: { step: when.5, class: product }
