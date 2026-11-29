@@ -30,6 +30,7 @@ pub mod queue;
 pub mod rate_limit;
 pub(crate) mod reauth;
 pub use reauth::resume_connected_connector_parks;
+pub mod app_runs;
 pub mod app_spaces;
 pub mod apps;
 mod release_suggestion;
@@ -1517,7 +1518,13 @@ async fn create_run(
     body: String,
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
-    state.pdp.authorize(&auth, "CreateRun", "runs:write")?;
+    // An App key starts runs with its `runs:start` capability; every other key with `runs:write`.
+    let start_scope = if auth.app_key().is_some() {
+        app_runs::CAP_START
+    } else {
+        "runs:write"
+    };
+    state.pdp.authorize(&auth, "CreateRun", start_scope)?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     let req: CreateRunRequest = parse_json_body("vam.v1.CreateRunRequest", &body)?;
     let caller = run_start::RunCaller::from_auth(&auth, request_surface(&headers));

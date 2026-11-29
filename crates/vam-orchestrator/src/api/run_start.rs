@@ -71,6 +71,9 @@ pub struct RunCaller {
     /// The key record's own owner, which a queued message stores so its start reads the
     /// role exactly as the request did.
     pub key_owner_user_id: String,
+    /// The App this request's key is bound to; `Some` only for an App key. Set from the key, never
+    /// from the request body (see `app_runs`).
+    pub app_id: Option<String>,
 }
 
 impl RunCaller {
@@ -91,6 +94,7 @@ impl RunCaller {
             name: record.name.clone(),
             session_token: matches!(auth.key.source, crate::keys::AuthSource::Session),
             key_owner_user_id: record.owner_user_id.clone(),
+            app_id: auth.app_key().map(String::from),
         }
     }
 }
@@ -301,6 +305,10 @@ pub async fn start_run(
         });
     }
 
+    // The App of the run: an App key is narrowed to its own App, Space and pin; anyone else's
+    // `app_id` is cleared.
+    super::app_runs::resolve(state, caller, &mut spec)?;
+
     let requested_urn = crate::run_context::requested_agent_urn(&spec);
     // Agent access: admit the agent before any Space, thread, binding or inbox admission, so a
     // refused run (404 for a Hidden agent, 403 `agent_access_required:` for a Visible one)
@@ -330,6 +338,7 @@ pub async fn start_run(
             kind,
         },
     )?;
+    super::app_runs::check_place(state, caller, &place.space)?;
     let workspace_id = place.space.space_id.clone();
     let thread_ref = place.thread.thread_id.clone();
     let thread_label = place.thread.label.clone();

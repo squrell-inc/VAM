@@ -701,6 +701,7 @@ mod run_facts {
             name: String::new(),
             session_token: false,
             key_owner_user_id: "u1".into(),
+            app_id: None,
         };
         new_run(&store, "urn:vam:run:local.vam.dev/acme/t1");
         store

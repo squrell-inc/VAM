@@ -9099,6 +9099,7 @@ fn trigger_caller(
         name: "grant".into(),
         session_token: false,
         key_owner_user_id: LOCAL_USER_ID.to_string(),
+        app_id: None,
     }
 }
 
