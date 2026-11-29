@@ -208,6 +208,20 @@ fn describe(store: &SqliteWorkflowStore, s: &StoredApproval) -> String {
             .unwrap_or_else(|| decision.to_lowercase());
         return format!("Gate '{}' was decided with outcome '{outcome}'.", s.step_id);
     }
+    if s.kind == crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL {
+        let what = if s.approval_message.is_empty() {
+            "your proposal".to_string()
+        } else {
+            format!("your proposal \"{}\"", s.approval_message)
+        };
+        return match decision {
+            "SUBMITTED" => format!(
+                "The person decided {what}: {}",
+                s.amended_args_json.as_deref().unwrap_or("{}")
+            ),
+            _ => format!("The person turned down {what}."),
+        };
+    }
     if s.kind == crate::hitl::APPROVAL_KIND_QUESTION {
         let question = if s.approval_message.is_empty() {
             "your question".to_string()
@@ -239,7 +253,7 @@ fn describe(store: &SqliteWorkflowStore, s: &StoredApproval) -> String {
 /// question, or at the end of the resume note it already has.
 fn attach_note(inputs: &mut prost_types::Struct, primary: &StoredApproval, note: &str) {
     use prost_types::value::Kind;
-    let key = if primary.kind == crate::hitl::APPROVAL_KIND_QUESTION
+    let key = if crate::hitl::is_answer_kind(&primary.kind)
         && primary.decision.as_deref() == Some("SUBMITTED")
     {
         "hitl_decisions_note"

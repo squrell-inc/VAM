@@ -1981,6 +1981,7 @@ pub(crate) fn stored_to_approval_request(stored: &crate::error::StoredApproval) 
             kind: match stored.kind.as_str() {
                 "gate" => vam_spec::v1::ApprovalKind::Gate as i32,
                 "question" => vam_spec::v1::ApprovalKind::Question as i32,
+                "change_proposal" => vam_spec::v1::ApprovalKind::ChangeProposal as i32,
                 _ => vam_spec::v1::ApprovalKind::ToolCall as i32,
             },
             target: stored.target.clone(),
@@ -4297,7 +4298,7 @@ fn hitl_resume_kind(decision: Option<&str>, approval_kind: &str) -> HitlResumeKi
     {
         return HitlResumeKind::Gate;
     }
-    if approval_kind == crate::hitl::APPROVAL_KIND_QUESTION && decision == Some("SUBMITTED") {
+    if crate::hitl::is_answer_kind(approval_kind) && decision == Some("SUBMITTED") {
         return HitlResumeKind::Answered;
     }
     match decision {

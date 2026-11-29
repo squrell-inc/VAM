@@ -68,6 +68,7 @@ enum ApprovalKind {
   APPROVAL_KIND_TOOL_CALL = 1;
   APPROVAL_KIND_GATE = 2;
   APPROVAL_KIND_QUESTION = 3;             // ask_user: the agent asks the owner a question
+  APPROVAL_KIND_CHANGE_PROPOSAL = 4;      // propose_change: the agent proposes one change from a closed list
 }
 
 // Representation of a pending HITL authorization request

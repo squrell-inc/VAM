@@ -6,7 +6,7 @@ body:
   spec:
     resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
     displayName: Agent that may propose changes
-    description: Agent with the egress probe skill that may call propose_change (harness switch human.propose_change is set by wave 1)
+    description: Agent with the egress probe skill that may call propose_change (harness switch human.proposeChange is set by wave 1)
     role: Tester
     systemInstructions: Use the host tools when asked. When a call is refused, propose the change that would fix it. Finish with task_complete.
     allowAnyPlaybook: true
