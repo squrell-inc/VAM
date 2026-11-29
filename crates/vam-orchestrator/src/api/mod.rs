@@ -7,6 +7,7 @@ pub mod auth;
 pub mod catalog_auth;
 pub mod catalog_owner;
 pub mod catalog_release;
+pub mod change_requests;
 mod composition;
 pub mod connectors;
 pub mod contacts;
@@ -188,6 +189,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/access-requests",
             get(agent_access::get_access_requests),
+        )
+        .route(
+            "/v1/change-requests",
+            get(change_requests::get_change_requests),
+        )
+        .route(
+            "/v1/change-requests/{id}/decide",
+            post(change_requests::post_decide),
         )
         .route("/v1/me/access", get(agent_access::get_my_access))
         .route("/v1/catalog/agents", get(agent_access::get_catalog_agents))

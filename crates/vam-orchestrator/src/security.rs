@@ -2484,6 +2484,7 @@ impl SessionSecurityContext {
                     &planned,
                     now,
                 );
+                store.set_proposal_session(&request_id, &self.session_id);
                 DecisionOutcome::Suspend {
                     approval_request_id: request_id,
                     diagnostic_message: "The agent is waiting for a person to decide its proposal"
