@@ -322,4 +322,4 @@ notified. Design:
 | 2026-11-28 | — | Tracker opened with `design/self-aware.md` |
 | 2026-11-28 | S1 | Breakdown drafted (issues, scenario delta, items SA-1.1 to SA-1.10, waves W0 to W5); approved by the owner the same day |
 | 2026-11-28 | S1 | S1 waves 0-3 and Squrell W4 built; 7 scenarios green, 0 red, 0 fix cycles; package-skill secret admission fixed |
-| 2026-11-29 | S2 | W0-W7 built on `fix/space-upgrade-w1` (VAM) and `fix/space-upgrade-w6` (Squrell-App); 7 scenarios green, 0 red; thread check uses a skills/overlay digest proxy (over-marks vs the per-tool design); multi-node row lock (Q9) still a follow-up |
+| 2026-11-29 | S2 | W0-W7 built on `fix/space-upgrade-w1` (VAM) and `fix/space-upgrade-w6` (Squrell-App); 7 scenarios green, 0 red; thread check uses a skills/overlay digest proxy (over-marks vs the per-tool design); multi-node row lock (Q9) still a follow-up; backlog: per-tool thread check (guest reports tool list) |
