@@ -1166,6 +1166,9 @@ mod tests {
             created_at: 0,
             decided_at: None,
         };
-        assert!(!may_decide(&store, &row, "u2", true), "an org admin is not the owner");
+        assert!(
+            !may_decide(&store, &row, "u2", true),
+            "an org admin is not the owner"
+        );
     }
 }
