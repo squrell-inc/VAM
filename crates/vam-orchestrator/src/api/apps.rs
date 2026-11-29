@@ -1,0 +1,239 @@
+//! `/v1/apps`: shared Apps (design `vam-apps-spaces.md` section 4.1). A shared App pins one
+//! released version of an agent its owner may use. The personal App each agent gets on first use
+//! is made by `spaces.rs`, never by these routes; it is listed and read here like any App.
+
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::Router;
+use prost_types::Timestamp;
+use vam_spec::v1::{App, ListAppsResponse, PaginationResponse, Version};
+
+use crate::api::auth::{require_idempotency_key, AuthContext};
+use crate::api::error::{json_response, ApiError};
+use crate::api::{ensure_ready, json_http_response, paging, AppState};
+use crate::apps::AppRow;
+use crate::error::OrchestratorError;
+
+const SCOPE: &str = "sessions:write";
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/apps", get(list_apps).post(create_app))
+        .route("/v1/apps/{id}", get(get_app))
+        .route("/v1/apps/{id}/deactivate", post(deactivate_app))
+}
+
+fn ts(seconds: i64) -> Timestamp {
+    Timestamp { seconds, nanos: 0 }
+}
+
+fn app_message(row: &AppRow) -> App {
+    App {
+        app_id: row.app_id.clone(),
+        name: row.name.clone(),
+        kind: row.kind.clone(),
+        agent_urn: row.agent_urn.clone(),
+        agent_version: row.agent_version.clone().unwrap_or_default(),
+        owner_user_id: row.owner_user_id.clone(),
+        created_at: Some(ts(row.created_at)),
+        deactivated_at: row.deactivated_at.map(ts),
+    }
+}
+
+fn bad(msg: &str) -> OrchestratorError {
+    OrchestratorError::InvalidContract(msg.into())
+}
+
+/// An exact released `X.Y.Z`. A prerelease suffix (a draft included) or anything else is 400.
+fn parse_released_version(raw: &str) -> Result<Version, OrchestratorError> {
+    if raw.contains('-') || raw.contains('+') {
+        return Err(bad(
+            "agentVersion must be a released X.Y.Z; a draft or prerelease cannot be pinned",
+        ));
+    }
+    let parts: Vec<&str> = raw.split('.').collect();
+    let num = |p: &str| {
+        (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| p.parse::<i32>().ok())
+            .flatten()
+    };
+    match parts.as_slice() {
+        [a, b, c] => match (num(a), num(b), num(c)) {
+            (Some(major), Some(minor), Some(patch)) => Ok(Version {
+                major,
+                minor,
+                patch,
+                prerelease: String::new(),
+                build: String::new(),
+            }),
+            _ => Err(bad("agentVersion must be X.Y.Z")),
+        },
+        _ => Err(bad("agentVersion must be X.Y.Z")),
+    }
+}
+
+fn app_response(code: StatusCode, row: &AppRow) -> Result<Response, ApiError> {
+    let (_, json) = json_response("vam.v1.App", &app_message(row))?;
+    Ok(json_http_response(code, json))
+}
+
+/// `POST /v1/apps {name, agentUrn, agentVersion?}`.
+async fn create_app(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    headers: HeaderMap,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "CreateApp", SCOPE)?;
+    let key = require_idempotency_key(&headers)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| bad(&format!("invalid JSON body: {e}")))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| bad("body must be an object"))?;
+    if object.contains_key("kind") {
+        return Err(bad("kind is not accepted: an App made here is always shared").into());
+    }
+    let text = |field: &str| {
+        object
+            .get(field)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let name =
+        crate::spaces::clean_label(text("name").ok_or_else(|| bad("name is required"))?, "")?;
+    let agent = text("agentUrn").ok_or_else(|| bad("agentUrn is required"))?;
+    // The pin is refused before the catalog is read, so a draft is 400 whatever exists.
+    let requested = text("agentVersion")
+        .map(parse_released_version)
+        .transpose()?;
+    let owner = auth.owner_user_id();
+    let version = match requested {
+        Some(v) => v,
+        None => {
+            state
+                .store
+                .latest_released_catalog_pin("agents", agent)?
+                .version
+        }
+    };
+    // Admission before any write: Hidden is the missing-version 404, Visible is 403.
+    state
+        .store
+        .get_agent_at_version_visible(agent, &version, owner, false)?;
+    let released = format!("{}.{}.{}", version.major, version.minor, version.patch);
+    let row = state
+        .store
+        .create_shared_app_once(owner, &key, &name, agent, &released)?;
+    app_response(StatusCode::CREATED, &row)
+}
+
+/// `GET /v1/apps?kind=&ownerUserId=&pageSize=&pageToken=`.
+async fn list_apps(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(page): Query<paging::PageQuery>,
+    Query(extra): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "ListApps", SCOPE)?;
+    let size = page.size()?;
+    let after = paging::pair_cursor(page.cursor("apps")?)?;
+    let kind = extra
+        .get("kind")
+        .map(String::as_str)
+        .filter(|k| !k.is_empty());
+    if let Some(k) = kind {
+        if k != "personal" && k != "shared" {
+            return Err(bad("kind must be personal or shared").into());
+        }
+    }
+    let owner = match extra
+        .get("ownerUserId")
+        .map(String::as_str)
+        .filter(|o| !o.is_empty())
+    {
+        Some(other) if other != auth.owner_user_id() => {
+            if !auth.has_users_admin() {
+                return Err(OrchestratorError::PermissionDenied(
+                    "ownerUserId requires users:admin".into(),
+                )
+                .into());
+            }
+            other.to_string()
+        }
+        _ => auth.owner_user_id().to_string(),
+    };
+    let mut rows = state.store.list_apps(&owner, kind, after, size + 1)?;
+    let more = rows.len() > size;
+    rows.truncate(size);
+    let next_page_token = match (more, rows.last()) {
+        (true, Some(last)) => {
+            paging::token("apps", &[last.created_at.to_string(), last.app_id.clone()])
+        }
+        _ => String::new(),
+    };
+    let resp = ListAppsResponse {
+        apps: rows.iter().map(app_message).collect(),
+        pagination: Some(PaginationResponse { next_page_token }),
+    };
+    let (code, json) = json_response("vam.v1.ListAppsResponse", &resp)?;
+    Ok(json_http_response(code, json))
+}
+
+/// `GET /v1/apps/{id}`: the owner's, or any for `users:admin`; else 404.
+async fn get_app(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "GetApp", SCOPE)?;
+    let row = state
+        .store
+        .get_app(auth.owner_user_id(), id.trim(), auth.has_users_admin())?;
+    app_response(StatusCode::OK, &row)
+}
+
+/// `POST /v1/apps/{id}/deactivate`: idempotent; a personal App is 400.
+async fn deactivate_app(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "DeactivateApp", SCOPE)?;
+    let row =
+        state
+            .store
+            .deactivate_app(auth.owner_user_id(), id.trim(), auth.has_users_admin())?;
+    app_response(StatusCode::OK, &row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_plain_released_triplet_parses() {
+        let v = parse_released_version("1.2.3").unwrap();
+        assert_eq!((v.major, v.minor, v.patch), (1, 2, 3));
+        for bad in [
+            "1.0.1-draft",
+            "1.0.0-rc.1",
+            "1.0",
+            "a.b.c",
+            "1.0.0+b",
+            "1..0",
+            "-1.0.0",
+        ] {
+            assert!(parse_released_version(bad).is_err(), "{bad}");
+        }
+    }
+}

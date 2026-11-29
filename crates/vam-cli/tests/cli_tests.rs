@@ -3483,3 +3483,131 @@ mod access_admin_tests {
         assert!(text(&out).0.contains(UID1));
     }
 }
+
+mod apps_tests {
+    use super::run_vam_against;
+    use httpmock::Method::{GET, POST};
+    use httpmock::MockServer;
+
+    const APP: &str = "app_k3q7xw2m5b4n6a7c3d2e3f4g5h";
+    const URN: &str = "urn:vam:agent:local.vam.dev/acme/probe";
+
+    fn app_json(extra: serde_json::Value) -> String {
+        let mut v = serde_json::json!({"appId": APP, "name": "billing", "kind": "shared",
+            "agentUrn": URN, "agentVersion": "1.0.0", "ownerUserId": "dev"});
+        if let (Some(m), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+            m.extend(e.clone());
+        }
+        v.to_string()
+    }
+
+    fn text(out: &std::process::Output) -> (String, String) {
+        (
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    }
+
+    #[test]
+    fn create_posts_the_body_with_an_idempotency_key_and_prints_the_app() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v1/apps")
+                .header_exists("Idempotency-Key")
+                .json_body(serde_json::json!({"name": "billing", "agentUrn": URN, "agentVersion": "1.0.0"}));
+            then.status(201).body(app_json(serde_json::json!({})));
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "create",
+                "billing",
+                "--agent",
+                URN,
+                "--version",
+                "1.0.0",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        let (stdout, _) = text(&out);
+        assert!(
+            stdout.contains(APP) && stdout.contains("version 1.0.0"),
+            "{stdout}"
+        );
+    }
+
+    #[test]
+    fn create_without_a_version_sends_none() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v1/apps")
+                .json_body(serde_json::json!({"name": "billing", "agentUrn": URN}));
+            then.status(201).body(app_json(serde_json::json!({})));
+        });
+        let out = run_vam_against(&server, &["apps", "create", "billing", "--agent", URN]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+    }
+
+    #[test]
+    fn list_prints_a_table_and_passes_kind() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(GET)
+                .path("/v1/apps")
+                .query_param("kind", "shared");
+            then.status(200).body(format!(
+                "{{\"apps\":[{}]}}",
+                app_json(serde_json::json!({}))
+            ));
+        });
+        let out = run_vam_against(&server, &["apps", "list", "--kind", "shared"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        let (stdout, _) = text(&out);
+        assert!(
+            stdout.contains("APP") && stdout.contains("billing") && stdout.contains("active"),
+            "{stdout}"
+        );
+    }
+
+    #[test]
+    fn list_of_nothing_says_so() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/v1/apps");
+            then.status(200).body("{}");
+        });
+        let out = run_vam_against(&server, &["apps", "list"]);
+        assert!(text(&out).0.contains("no apps"));
+    }
+
+    #[test]
+    fn show_and_deactivate_call_their_routes() {
+        let server = MockServer::start();
+        let show = server.mock(|when, then| {
+            when.method(GET).path(format!("/v1/apps/{APP}"));
+            then.status(200).body(app_json(serde_json::json!({})));
+        });
+        let off = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!("/v1/apps/{APP}/deactivate"))
+                .header_exists("Idempotency-Key");
+            then.status(200).body(app_json(
+                serde_json::json!({"deactivatedAt": "2026-01-01T00:00:00Z"}),
+            ));
+        });
+        let out = run_vam_against(&server, &["apps", "show", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        assert!(text(&out).0.contains("state active"));
+        show.assert();
+        let out = run_vam_against(&server, &["apps", "deactivate", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        assert!(text(&out).0.contains("deactivated 2026-01-01"));
+        off.assert();
+    }
+}

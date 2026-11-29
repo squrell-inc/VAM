@@ -3260,6 +3260,102 @@ paths:
         "400": { description: Blank or bad label. }
         "404": { description: No such Space or thread for this caller. }
 
+  /v1/apps:
+    get:
+      summary: List the caller's Apps
+      description: |
+        The Apps the caller owns, oldest first: the personal App each agent gets on first use
+        and any shared App. `kind` filters (`personal` or `shared`). A `users:admin` caller may
+        pass `ownerUserId` to list another user's Apps. Scope `sessions:write`.
+      parameters:
+        - { name: kind, in: query, required: false, schema: { type: string, enum: [personal, shared] } }
+        - { name: ownerUserId, in: query, required: false, schema: { type: string } }
+        - { name: pageSize, in: query, required: false, schema: { type: integer } }
+        - { name: pageToken, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: Apps and the paging token.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  apps:
+                    type: array
+                    items: { $ref: "#/components/schemas/App" }
+                  pagination:
+                    type: object
+                    properties:
+                      nextPageToken: { type: string }
+        "400": { description: "A bad kind, pageSize or pageToken." }
+        "403": { description: "ownerUserId without users:admin." }
+
+    post:
+      summary: Create a shared App
+      description: |
+        A shared App pins one released version of an agent the caller may use. `agentVersion`
+        is `X.Y.Z`; omitted, the latest released version is stored exact. A draft or
+        prerelease pin is 400. The agent access rule applies before anything is written: an
+        agent hidden from the caller is 404, one they must ask for is 403
+        `agent_access_required`. `kind` is always `shared`; a `kind` field in the body is 400.
+        Requires an `Idempotency-Key` header: a retry returns the first App. Scope
+        `sessions:write`.
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, agentUrn]
+              properties:
+                name: { type: string }
+                agentUrn: { type: string }
+                agentVersion: { type: string, example: 1.0.0 }
+      responses:
+        "201":
+          description: The App.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/App" }
+        "400": { description: "Missing key, name or agent, a draft pin, or a kind field." }
+        "403": { description: The agent needs access first (`agent_access_required`). }
+        "404": { description: The agent or version is not in the catalog for the caller. }
+
+  /v1/apps/{id}:
+    get:
+      summary: Read one App
+      description: |
+        `id` is an `app_…` id the caller owns, or any App for a `users:admin` caller. A foreign
+        id answers 404 exactly as a missing one does.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The App.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/App" }
+        "404": { description: No such App for this caller. }
+
+  /v1/apps/{id}/deactivate:
+    post:
+      summary: Deactivate a shared App
+      description: |
+        Stamps `deactivatedAt`. The owner or a `users:admin` caller may do it. Idempotent: a
+        second call returns the same App. A personal App is 400. Scope `sessions:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The App with `deactivatedAt` set.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/App" }
+        "400": { description: A personal App cannot be deactivated. }
+        "404": { description: No such App for this caller. }
+
   /v1/workspaces/{id}/threads:
     get:
       summary: List a workspace's threads
@@ -4798,6 +4894,17 @@ components:
       example: "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
 
   schemas:
+    App:
+      type: object
+      properties:
+        appId: { type: string, example: app_k3q7xw2m5b4n6a7c3d2e3f4g5h }
+        name: { type: string }
+        kind: { type: string, enum: [personal, shared] }
+        agentUrn: { type: string }
+        agentVersion: { type: string, description: "Exact released X.Y.Z; absent for a personal App." }
+        ownerUserId: { type: string }
+        createdAt: { type: string, format: date-time }
+        deactivatedAt: { type: string, format: date-time, description: Absent while the App is active. }
     ResourceId:
       type: object
       properties:

@@ -27,5 +27,4 @@ mock:
     reply: { text: Hello. }
   - when: { step: again, stepStart: true }
     reply: { text: Hello again. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

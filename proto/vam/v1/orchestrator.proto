@@ -1223,6 +1223,18 @@ message App {
   google.protobuf.Timestamp deactivated_at = 8;  // absent while the App is active
 }
 
+// POST /v1/apps. `kind` is always shared (a `kind` field in the body is refused).
+message CreateAppRequest {
+  string name = 1;
+  string agent_urn = 2;
+  string agent_version = 3;        // X.Y.Z released; omitted = latest released
+}
+
+message ListAppsResponse {
+  repeated App apps = 1;
+  PaginationResponse pagination = 2;
+}
+
 // ---------------------------------------------------------------------------
 // Agent access (design/agent-access.md section 6; routes in docs/api/openapi.yaml)
 // ---------------------------------------------------------------------------
