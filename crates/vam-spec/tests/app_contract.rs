@@ -119,3 +119,51 @@ fn create_app_request_and_list_response_round_trip() {
     let back: ListAppsResponse = json_to_proto("vam.v1.ListAppsResponse", &out).unwrap();
     assert_eq!(back, list);
 }
+
+#[test]
+fn app_key_and_reassign_messages_round_trip() {
+    let req: CreateAppKeyRequest = json_to_proto(
+        "vam.v1.CreateAppKeyRequest",
+        r#"{"name":"backend","expiresAt":"2999-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    assert_eq!(req.name, "backend");
+    assert_eq!(req.expires_at.as_ref().unwrap().seconds, 32_472_144_000);
+    let out = proto_to_json("vam.v1.CreateAppKeyRequest", &req).unwrap();
+    let back: CreateAppKeyRequest = json_to_proto("vam.v1.CreateAppKeyRequest", &out).unwrap();
+    assert_eq!(back, req);
+    let no_expiry: CreateAppKeyRequest =
+        json_to_proto("vam.v1.CreateAppKeyRequest", r#"{"name":"b"}"#).unwrap();
+    assert!(no_expiry.expires_at.is_none());
+
+    let reassign: ReassignAppRequest = json_to_proto(
+        "vam.v1.ReassignAppRequest",
+        r#"{"userId":"bob","revokeKeys":true}"#,
+    )
+    .unwrap();
+    assert_eq!(reassign.user_id, "bob");
+    assert!(reassign.revoke_keys);
+
+    let resp = ReassignAppResponse {
+        app: Some(App {
+            app_id: "app_1".into(),
+            owner_user_id: "bob".into(),
+            ..Default::default()
+        }),
+        keys: vec![ApiKeyRecord {
+            target_kind: "app".into(),
+            target_id: "app_1".into(),
+            ..Default::default()
+        }],
+        spaces_moved: 2,
+        grants_revoked: 1,
+    };
+    let out = proto_to_json("vam.v1.ReassignAppResponse", &resp).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["app"]["ownerUserId"], "bob");
+    assert_eq!(v["keys"][0]["targetKind"], "app");
+    assert_eq!(v["spacesMoved"], 2);
+    assert_eq!(v["grantsRevoked"], 1);
+    let back: ReassignAppResponse = json_to_proto("vam.v1.ReassignAppResponse", &out).unwrap();
+    assert_eq!(back, resp);
+}

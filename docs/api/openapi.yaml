@@ -3356,6 +3356,83 @@ paths:
         "400": { description: A personal App cannot be deactivated. }
         "404": { description: No such App for this caller. }
 
+  /v1/apps/{id}/keys:
+    post:
+      summary: Issue an App key
+      description: |
+        The owner of a shared, active App mints an `http` key bound to it (`targetKind` `app`,
+        `targetId` the App id, `issuedVia` `app`). The secret is in the response once and only
+        its hash is kept. The key carries the capabilities `runs:start`, `spaces:create` and
+        `spaces:read`, never a role's scopes, and reaches exactly `GET /v1/apps/{its own id}`: every
+        other method and path answers 403 `an App key reaches only its own App`. A revoked,
+        expired, deactivated-App or wrong-owner key answers 403 with its own text. App keys are
+        for a backend, never a browser. `expiresAt` is optional and must be in the future; there
+        is no default expiry. An App holds at most 25 live keys. An `Idempotency-Key` header is
+        accepted and ignored: a retry mints a second key. Only the owner, not even a `users:admin`
+        caller, may mint. Scope `sessions:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: Idempotency-Key, in: header, required: false, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateAppKeyRequest" }
+      responses:
+        "201":
+          description: The key record and its secret (shown once).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateApiKeyResponse" }
+        "400": { description: "A bad name, an `expiresAt` in the past, or a personal App (it has no keys)." }
+        "404": { description: No such App for this caller (another owner's App is 404, an org admin's included). }
+        "409": { description: "The App is deactivated, or it already holds 25 live keys." }
+    get:
+      summary: List an App's keys
+      description: |
+        The owner's view of the App's keys, live and revoked, with no secret. Revoke one with
+        `DELETE /v1/keys/{id}`. Another owner's App is 404, even for `users:admin`. Scope
+        `sessions:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The App's keys.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListApiKeysResponse" }
+        "404": { description: No such App for this caller. }
+
+  /v1/apps/{id}/owner:
+    put:
+      summary: Reassign a shared App
+      description: |
+        `users:admin` only. Moves a shared App to an active user who may use its agent. The App,
+        its Spaces, their create keys and its App keys move in one transaction, or nothing does;
+        `revokeKeys` revokes the App's live keys instead of letting them follow. The previous
+        owner's run grants that point at the App's Spaces end. Reassign before deactivating the
+        previous owner: deactivating a user revokes every key they own, App keys included. A
+        target who cannot see the agent is 404, one who must ask for it is 403
+        `agent_access_required`, a deactivated user or the operator is 403, a personal App is
+        400. The same owner is a 200 no-op. Nobody is messaged.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReassignAppRequest" }
+      responses:
+        "200":
+          description: The App, its keys as they are after the move, and what moved.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReassignAppResponse" }
+        "400": { description: "No `userId`, or a personal App." }
+        "403": { description: "Not `users:admin`, a deactivated or operator target, or the target needs access to the agent first." }
+        "404": { description: "No such App, no such user, or the agent is hidden from the target." }
+        "409": { description: The move conflicted with existing rows; nothing changed. }
+
   /v1/workspaces/{id}/threads:
     get:
       summary: List a workspace's threads
@@ -4905,6 +4982,27 @@ components:
         ownerUserId: { type: string }
         createdAt: { type: string, format: date-time }
         deactivatedAt: { type: string, format: date-time, description: Absent while the App is active. }
+    CreateAppKeyRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, description: "1 to 80 printable characters." }
+        expiresAt: { type: string, format: date-time, description: "Optional; must be in the future. No default expiry." }
+    ReassignAppRequest:
+      type: object
+      required: [userId]
+      properties:
+        userId: { type: string, description: A user id or username. }
+        revokeKeys: { type: boolean, description: Revoke the App's live keys instead of moving them live. }
+    ReassignAppResponse:
+      type: object
+      properties:
+        app: { $ref: "#/components/schemas/App" }
+        keys:
+          type: array
+          items: { $ref: "#/components/schemas/ApiKeyRecord" }
+        spacesMoved: { type: integer }
+        grantsRevoked: { type: integer }
     ResourceId:
       type: object
       properties:

@@ -7,13 +7,16 @@ use std::collections::HashMap;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::Router;
 use prost_types::Timestamp;
-use vam_spec::v1::{App, ListAppsResponse, PaginationResponse, Version};
+use vam_spec::v1::{
+    App, CreateApiKeyResponse, CreateAppKeyRequest, ListApiKeysResponse, ListAppsResponse,
+    PaginationResponse, ReassignAppRequest, ReassignAppResponse, Version,
+};
 
 use crate::api::auth::{require_idempotency_key, AuthContext};
-use crate::api::error::{json_response, ApiError};
+use crate::api::error::{json_response, parse_json_body, ApiError};
 use crate::api::{ensure_ready, json_http_response, paging, AppState};
 use crate::apps::AppRow;
 use crate::error::OrchestratorError;
@@ -25,6 +28,11 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/apps", get(list_apps).post(create_app))
         .route("/v1/apps/{id}", get(get_app))
         .route("/v1/apps/{id}/deactivate", post(deactivate_app))
+        .route(
+            "/v1/apps/{id}/keys",
+            post(create_app_key).get(list_app_keys),
+        )
+        .route("/v1/apps/{id}/owner", put(reassign_app))
 }
 
 fn ts(seconds: i64) -> Timestamp {
@@ -194,7 +202,18 @@ async fn get_app(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, false)?;
-    state.pdp.authorize(&auth, "GetApp", SCOPE)?;
+    // An App key reads its own App and nothing else, with no scope: the narrowing layer has
+    // already refused every other path, and this is the second check behind it.
+    match auth.app_key() {
+        Some(own) if id.trim() == own => {}
+        Some(_) => {
+            return Err(OrchestratorError::PermissionDenied(
+                crate::api::auth::APP_KEY_REFUSAL.into(),
+            )
+            .into())
+        }
+        None => state.pdp.authorize(&auth, "GetApp", SCOPE)?,
+    }
     let row = state
         .store
         .get_app(auth.owner_user_id(), id.trim(), auth.has_users_admin())?;
@@ -214,6 +233,118 @@ async fn deactivate_app(
             .store
             .deactivate_app(auth.owner_user_id(), id.trim(), auth.has_users_admin())?;
     app_response(StatusCode::OK, &row)
+}
+
+/// `POST /v1/apps/{id}/keys {name, expiresAt?}`: the owner mints an App key. The secret is in
+/// the response once. `Idempotency-Key` is accepted and ignored: no replay row, so a retry
+/// mints a second key.
+async fn create_app_key(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "CreateAppKey", SCOPE)?;
+    let req: CreateAppKeyRequest = parse_json_body("vam.v1.CreateAppKeyRequest", &body)?;
+    let expires_at = req.expires_at.map(|t| t.seconds);
+    let (record, secret) =
+        state
+            .store
+            .create_app_key(auth.owner_user_id(), id.trim(), &req.name, expires_at)?;
+    let resp = CreateApiKeyResponse {
+        key: Some(crate::api::to_proto_key(&record)),
+        secret,
+    };
+    let (_, json) = json_response("vam.v1.CreateApiKeyResponse", &resp)?;
+    Ok(json_http_response(StatusCode::CREATED, json))
+}
+
+/// `GET /v1/apps/{id}/keys`: the owner's list of the App's keys, no secrets. Not even
+/// `users:admin` reads the keys of an App it does not own.
+async fn list_app_keys(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "ListAppKeys", SCOPE)?;
+    let keys = state.store.list_app_keys(auth.owner_user_id(), id.trim())?;
+    let resp = ListApiKeysResponse {
+        keys: keys.iter().map(crate::api::to_proto_key).collect(),
+        pagination: None,
+    };
+    let (code, json) = json_response("vam.v1.ListApiKeysResponse", &resp)?;
+    Ok(json_http_response(code, json))
+}
+
+/// `PUT /v1/apps/{id}/owner {userId, revokeKeys?}` (`users:admin`): moves a shared App to an
+/// active user who may use its agent. The App, its Spaces and its App keys move in one
+/// transaction (the keys are revoked instead with `revokeKeys`). Reassign before deactivating
+/// the previous owner: deactivating a user revokes every key they own, App keys included.
+async fn reassign_app(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state
+        .pdp
+        .authorize(&auth, "ReassignApp", crate::keys::USERS_ADMIN_SCOPE)?;
+    let req: ReassignAppRequest = parse_json_body("vam.v1.ReassignAppRequest", &body)?;
+    let wanted = req.user_id.trim();
+    if wanted.is_empty() {
+        return Err(bad("userId is required").into());
+    }
+    let id = id.trim();
+    let target = state.store.resolve_user(wanted)?;
+    crate::users::reject_deactivated_user(&target)?;
+    crate::users::reject_operator_user_admin_target(&target.user_id)?;
+    let app = state.store.get_app(auth.owner_user_id(), id, true)?;
+    if app.kind != "shared" {
+        return Err(bad("a personal App cannot be reassigned").into());
+    }
+    // An App of the deployment operator moves only by a caller who holds the operator scope.
+    if app.owner_user_id == crate::users::OPERATOR_USER_ID && !auth.has_keys_admin() {
+        return Err(OrchestratorError::PermissionDenied(
+            "an App of the operator moves only with keys:admin".into(),
+        )
+        .into());
+    }
+    // Admission before any write, as create: Hidden is the missing-version 404, Visible is 403.
+    // The target's admin flag is its own role's, not the caller's.
+    let pin = parse_released_version(app.agent_version.as_deref().unwrap_or_default())?;
+    let target_is_admin = crate::keys::default_scopes_for_role(target.role)
+        .iter()
+        .any(|s| s == crate::keys::USERS_ADMIN_SCOPE);
+    state.store.get_agent_at_version_visible(
+        &app.agent_urn,
+        &pin,
+        &target.user_id,
+        target_is_admin,
+    )?;
+    let outcome = state
+        .store
+        .reassign_app(id, &target.user_id, req.revoke_keys)?;
+    // A fire a revoked grant left in a queue ends with it.
+    for grant in &outcome.grants_revoked {
+        if let Err(err) = state.store.discard_queued_fires(
+            Some(grant),
+            None,
+            crate::gateway::GRANT_REVOKED_MESSAGE,
+        ) {
+            tracing::warn!("queued fire of grant {grant} not discarded: {err}");
+        }
+    }
+    let resp = ReassignAppResponse {
+        app: Some(app_message(&outcome.app)),
+        keys: outcome.keys.iter().map(crate::api::to_proto_key).collect(),
+        spaces_moved: outcome.spaces_moved as i32,
+        grants_revoked: outcome.grants_revoked.len() as i32,
+    };
+    let (code, json) = json_response("vam.v1.ReassignAppResponse", &resp)?;
+    Ok(json_http_response(code, json))
 }
 
 #[cfg(test)]
