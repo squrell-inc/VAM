@@ -1843,3 +1843,156 @@ fn the_run_cap_and_the_refusal_cooldown_are_enforced_from_stored_rows() {
         .check_proposal_limits("run-y", &other_thread, "ALLOW_HOST", "a.example", now + 60)
         .is_ok());
 }
+
+/// Parks an `ALLOW_TOOL read_file` proposal and records the person's answer, as the route does.
+fn decided_proposal(answer: &str) -> (Fx, String, crate::error::StoredApproval) {
+    let fx = fixture_with(
+        Perms::Rules(ToolDefault::Deny, vec![]),
+        json!({"human": {"proposeChange": true}}),
+    );
+    let resp = intent(
+        &fx,
+        "propose_change",
+        &propose_args("ALLOW_TOOL", "read_file", ""),
+    );
+    assert_eq!(resp.disposition, Disposition::Suspended as i32, "{resp:?}");
+    let id = rid_of(&resp);
+    publish_question(&fx, &id);
+    decide(
+        &fx,
+        &id,
+        "SUBMITTED",
+        None,
+        None,
+        Some(answer),
+        LOCAL_USER_ID,
+    )
+    .expect("decided");
+    let stored = fx.store.get_approval(&id).expect("approval");
+    (fx, id, stored)
+}
+
+fn settled(
+    fx: &Fx,
+    stored: &crate::error::StoredApproval,
+    user: &str,
+    admin: bool,
+) -> serde_json::Value {
+    let approver = crate::change_proposal::Approver {
+        user_id: user,
+        users_admin: admin,
+    };
+    let outcome = crate::change_proposal::settle(
+        &fx.store,
+        &approver,
+        &stored.request_id,
+        &stored.session_id,
+        stored.amended_args_json.as_deref(),
+        "SUBMITTED",
+    );
+    fx.store
+        .replace_stored_answer(&stored.request_id, &outcome.to_string())
+        .unwrap();
+    outcome
+}
+
+#[test]
+fn the_owner_approving_an_allow_writes_the_draft_and_the_agent_hears_it() {
+    let (fx, id, stored) = decided_proposal(r#"{"decision":"approve"}"#);
+    let out = settled(&fx, &stored, LOCAL_USER_ID, false);
+    assert_eq!(out["outcome"], "applied", "{out}");
+    assert_eq!(
+        fx.store.change_proposal_state(&id).unwrap().as_deref(),
+        Some("approved")
+    );
+    let draft = crate::catalog_publish::load_agent_draft(&fx.store, AGENT, LOCAL_USER_ID, false)
+        .expect("draft");
+    let rules = draft.permissions.unwrap().tools.unwrap().rules;
+    assert!(
+        rules.iter().any(|r| r.target.ends_with("read_file")
+            && r.decision == vam_spec::v1::PermissionDecision::Allow as i32),
+        "{rules:?}"
+    );
+    // What the guest reads is the host's outcome, not the click.
+    let after = fx.store.get_approval(&id).unwrap();
+    let said: serde_json::Value =
+        serde_json::from_str(after.amended_args_json.as_deref().unwrap()).unwrap();
+    assert_eq!(said["outcome"], "applied");
+}
+
+#[test]
+fn someone_who_does_not_own_the_draft_sends_the_allow_on() {
+    let (fx, id, stored) = decided_proposal(r#"{"decision":"approve"}"#);
+    let out = settled(&fx, &stored, "someone-else", false);
+    assert_eq!(out["outcome"], "sent", "{out}");
+    assert_eq!(
+        fx.store.change_proposal_state(&id).unwrap().as_deref(),
+        Some("pending")
+    );
+    let draft = crate::catalog_publish::load_agent_draft(&fx.store, AGENT, LOCAL_USER_ID, false)
+        .expect("draft");
+    let rules = draft.permissions.unwrap().tools.unwrap().rules;
+    assert!(
+        rules.iter().all(|r| !r.target.ends_with("read_file")),
+        "{rules:?}"
+    );
+}
+
+#[test]
+fn a_refusal_changes_nothing_and_starts_the_cooldown() {
+    let (fx, id, stored) = decided_proposal(r#"{"decision":"deny"}"#);
+    let out = settled(&fx, &stored, LOCAL_USER_ID, false);
+    assert_eq!(out["outcome"], "refused", "{out}");
+    assert_eq!(
+        fx.store.change_proposal_state(&id).unwrap().as_deref(),
+        Some("refused")
+    );
+    let again = intent(
+        &fx,
+        "propose_change",
+        &propose_args("ALLOW_TOOL", "read_file", ""),
+    );
+    assert_eq!(again.disposition, Disposition::Denied as i32);
+}
+
+#[test]
+fn guided_changes_are_approved_without_a_write_and_enabling_needs_an_admin() {
+    use crate::change_proposal::{Approver, Planned, RunFacts};
+    let fx = fixture_with(Perms::Legacy, json!({}));
+    let facts = RunFacts {
+        requester: LOCAL_USER_ID.into(),
+        thread_id: "t".into(),
+    };
+    let settle = |id: &str, change: &str, admin: bool| {
+        let planned = Planned {
+            change: change.into(),
+            target: "x".into(),
+            reason: String::new(),
+            card: json!({}),
+        };
+        fx.store
+            .insert_change_proposal(id, "run-g", &facts, AGENT, &planned, 1)
+            .unwrap();
+        let approver = Approver {
+            user_id: LOCAL_USER_ID,
+            users_admin: admin,
+        };
+        crate::change_proposal::settle(
+            &fx.store,
+            &approver,
+            id,
+            SESSION,
+            Some(r#"{"decision":"approve"}"#),
+            "SUBMITTED",
+        )
+    };
+    assert_eq!(
+        settle("g1", "CONNECT_CONNECTOR", false)["outcome"],
+        "approved"
+    );
+    assert_eq!(settle("g2", "ENABLE_CONNECTOR", false)["outcome"], "sent");
+    assert_eq!(
+        settle("g3", "ENABLE_CONNECTOR", true)["outcome"],
+        "approved"
+    );
+}
