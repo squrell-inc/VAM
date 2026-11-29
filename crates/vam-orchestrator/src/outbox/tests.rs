@@ -73,6 +73,15 @@ impl Fx {
 }
 
 fn fixture(perms: Perms, jig: bool) -> Fx {
+    let overrides = if jig {
+        json!({"human": {"jig": true}})
+    } else {
+        json!({})
+    };
+    fixture_with(perms, overrides)
+}
+
+fn fixture_with(perms: Perms, overrides: serde_json::Value) -> Fx {
     let run = fresh_run();
     #[allow(non_snake_case)]
     let RUN = run.as_str();
@@ -124,11 +133,6 @@ fn fixture(perms: Perms, jig: bool) -> Fx {
         ..Default::default()
     };
     store.release_agent(AGENT, &pinned).expect("release");
-    let overrides = if jig {
-        json!({"human": {"jig": true}})
-    } else {
-        json!({})
-    };
     let resolved = vam_spec::harness::Harness::resolve(&overrides).expect("harness");
     let record = vam_spec::harness::Harness::record(&resolved).expect("record");
     let mut inputs = prost_types::Struct::default();
@@ -701,7 +705,10 @@ fn the_overlay_is_in_the_permissions_policy_and_a_forbid_beats_it() {
 fn the_catalog_entries_are_builtins_with_the_shared_digest() {
     let entries = catalog_entries();
     let names: Vec<_> = entries.iter().map(|e| e.tool_name.as_str()).collect();
-    assert_eq!(names, ["post_message", "show", "ask_user"]);
+    assert_eq!(
+        names,
+        ["post_message", "show", "ask_user", "propose_change"]
+    );
     for e in &entries {
         assert_eq!(e.command, "builtin");
         assert_eq!(e.digest, vam_spec::outbox::tool_digest(&e.tool_name));
@@ -1621,4 +1628,89 @@ fn a_connector_park_keeps_its_text_and_carries_a_connect_denial_without_a_row() 
     assert_eq!(rows, 0);
     // A park is not a decision: no `policy.decided` for it.
     assert!(policy_decided(&fx, "run").is_empty());
+}
+
+fn propose_args(change: &str, target: &str, reason: &str) -> prost_types::Struct {
+    vam_spec::harness::json_to_struct(
+        &json!({"change": change, "target": target, "reason": reason}),
+    )
+    .expect("object")
+}
+
+#[test]
+fn propose_change_is_refused_unless_the_run_turned_its_switch_on() {
+    let off = fixture_with(Perms::Rules(ToolDefault::Deny, vec![]), json!({}));
+    let resp = intent(
+        &off,
+        "propose_change",
+        &propose_args("ALLOW_HOST", "api.example.com", "x"),
+    );
+    assert_eq!(resp.disposition, Disposition::Denied as i32);
+    assert!(
+        format!("{resp:?}").contains("human.proposeChange"),
+        "{resp:?}"
+    );
+}
+
+#[test]
+fn propose_change_parks_a_change_proposal_with_a_host_written_card() {
+    let fx = fixture_with(
+        Perms::Rules(ToolDefault::Deny, vec![]),
+        json!({"human": {"proposeChange": true}}),
+    );
+    let resp = intent(
+        &fx,
+        "propose_change",
+        &propose_args("ALLOW_HOST", "api.example.com", "needs the price list"),
+    );
+    assert_eq!(resp.disposition, Disposition::Suspended as i32, "{resp:?}");
+    let id = rid_of(&resp);
+    publish_question(&fx, &id);
+    assert_eq!(
+        fx.store.pending_approval_kind(&fx.run).as_deref(),
+        Some("change_proposal")
+    );
+    let stored = fx.store.get_approval(&id).expect("approval");
+    assert_eq!(
+        stored.approval_message,
+        "Allow this agent to reach api.example.com"
+    );
+    let requested: serde_json::Value = serde_json::from_str(&stored.requested_args_json).unwrap();
+    assert_eq!(requested["jig"], "vam.change_proposal");
+    assert_eq!(requested["data"]["reason"], "needs the price list");
+    // A person answers with the jig's result; anything else is refused.
+    let bad = decide(
+        &fx,
+        &id,
+        "SUBMITTED",
+        None,
+        None,
+        Some(r#"{"decision":"always"}"#),
+        LOCAL_USER_ID,
+    );
+    assert!(bad.is_err());
+    let ok = decide(
+        &fx,
+        &id,
+        "SUBMITTED",
+        None,
+        None,
+        Some(r#"{"decision":"approve"}"#),
+        LOCAL_USER_ID,
+    );
+    assert!(ok.is_ok(), "{ok:?}");
+}
+
+#[test]
+fn propose_change_refuses_a_change_off_the_closed_list() {
+    let fx = fixture_with(
+        Perms::Rules(ToolDefault::Deny, vec![]),
+        json!({"human": {"proposeChange": true}}),
+    );
+    let resp = intent(&fx, "propose_change", &propose_args("RAISE_LIMIT", "x", ""));
+    assert_eq!(resp.disposition, Disposition::Denied as i32);
+    assert!(
+        format!("{resp:?}").contains("CONNECT_CONNECTOR"),
+        "{resp:?}"
+    );
 }
