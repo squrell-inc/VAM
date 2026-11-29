@@ -94,6 +94,12 @@ enum Commands {
         #[command(subcommand)]
         command: cmd::access::AccessCmd,
     },
+    /// Changes an agent proposed that someone else must approve.
+    #[command(name = "change-requests")]
+    ChangeRequests {
+        #[command(subcommand)]
+        command: cmd::change_requests::ChangeRequestsCmd,
+    },
     Playbook {
         #[command(subcommand)]
         command: cmd::catalog::PlaybookCmd,
@@ -222,6 +228,9 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Commands::Mcp { command } => cmd::mcp::run(cli.host, cli.token, command).await,
         Commands::Agent { command } => cmd::catalog::run_agent(cli.host, cli.token, command).await,
         Commands::Access { command } => cmd::access::run(cli.host, cli.token, command).await,
+        Commands::ChangeRequests { command } => {
+            cmd::change_requests::run(cli.host, cli.token, command).await
+        }
         Commands::Playbook { command } => {
             cmd::catalog::run_playbook(cli.host, cli.token, command).await
         }

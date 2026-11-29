@@ -286,7 +286,7 @@ notification surfaces; Cedar gates the next call. Design:
 - [x] Host validation (W2: declared hosts, tools, secrets, connectors; table `change_proposals`; limits) and apply on approval (W3)
 - [x] Admin queue routing (W4: separate `change_proposals` queue, `GET /v1/change-requests`, `POST /v1/change-requests/{id}/decide`; amends the design's 'access queue with a kind')
 - [x] Limits (W2: 3 per run, same target waits, 24h cooldown after a refusal in the thread) and surface rule (W3)
-- [ ] Squrell card and CLI `vam approve` support
+- [~] CLI (W5 done: `vam change-requests ls|approve|refuse`, `vam approve ls` shows the decide command for a proposal); Squrell card and admin tab (W5, Squrell-App)
 
 ### Phase S4 — App version follow and bulk upgrade
 
@@ -328,3 +328,4 @@ notified. Design:
 | 2026-11-29 | S3 | W2 built on `feat/agent-proposals-w2` (stacked on W1): a proposal must name something the agent and node declare (host from skill egress or `egress:` capability, tool from the session catalog and not an outbox tool, secret binding from skills, connector a skill requires: CONNECT needs it enabled, ENABLE needs it installed and not enabled); `change_proposals` rows written at park; run cap 3, same target waits, 24h refusal cooldown per (requester, thread, change, target). Unit tests green (2261 orchestrator lib), clippy clean |
 | 2026-11-29 | S3 | W3 built on `feat/agent-proposals-w3` (stacked on W2): approving a proposal settles the `change_proposals` row; proposals are refused from notification surfaces (`proposal-cannot-be-approved-from-a-notification`); ALLOW_TOOL and ALLOW_HOST write the owner's draft permissions and the card says it takes effect at the next release; connect, secret and enable are guided changes, approved with no host write. Scenarios green, clippy clean |
 | 2026-11-29 | S3 | W4 built on `feat/agent-proposals-w4` (stacked on W3): a proposal the approver cannot apply is routed (`agent_owner` or `org_admin`) and the run resumes at once with `sent`; `GET /v1/change-requests` lists what waits for the caller (`scope=mine` lists the caller's own), `POST .../decide {decision: approve\|refuse, reason?}` applies with the decider's rights; unknown or not-yours is 404, already decided 409; notifications `change.requested` (to the owners or org admins) and `change.decided` (to the requester). Scenario `proposal-the-member-cannot-apply-goes-to-the-admin` active and green; 2265 lib tests green |
+| 2026-11-29 | S3 | W5 (VAM half) built on `feat/agent-proposals-w5` (stacked on W4): `vam change-requests ls [--mine] [--state] [--all]`, `approve <id>`, `refuse <id>`; agent text is cleaned and labelled "the agent says"; `vam approve ls` prints the decide command under a propose_change wait. vam-cli tests and clippy green |
