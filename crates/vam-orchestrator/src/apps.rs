@@ -299,7 +299,9 @@ impl SqliteWorkflowStore {
         app_id: &str,
         name: &str,
         expires_at: Option<i64>,
+        capabilities: Option<&[String]>,
     ) -> Result<(ApiKeyRecord, String), OrchestratorError> {
+        let granted = granted_app_key_capabilities(capabilities)?;
         let name = name.trim();
         if name.is_empty()
             || name.chars().count() > APP_KEY_NAME_MAX
@@ -344,9 +346,8 @@ impl SqliteWorkflowStore {
         }
         let key_id = format!("key-{}", crate::api::uuid_like());
         let secret = mint_api_key_secret();
-        let scopes: Vec<&str> = APP_KEY_CAPABILITIES.iter().map(|(c, _)| *c).collect();
         let scopes_json =
-            serde_json::to_string(&scopes).map_err(|e| OrchestratorError::Core(e.to_string()))?;
+            serde_json::to_string(&granted).map_err(|e| OrchestratorError::Core(e.to_string()))?;
         tx.execute(
             "INSERT INTO api_keys (key_id, name, sha256_secret, principal, scopes, created_at, \
              owner_user_id, scope_mode, holder, target_kind, target_id, issued_via, expires_at) \
@@ -464,8 +465,8 @@ impl SqliteWorkflowStore {
         }
         let spaces_moved = tx
             .execute(
-                "UPDATE spaces SET owner_user_id = ?1 WHERE app_id = ?2",
-                params![target, app_id],
+                "UPDATE spaces SET owner_user_id = ?1 WHERE app_id = ?2 AND owner_user_id = ?3",
+                params![target, app_id, old],
             )
             .map_err(conflict_on_constraint)?;
         tx.execute(
@@ -547,6 +548,40 @@ pub(crate) fn fill_personal_apps(conn: &Connection) -> Result<usize, Orchestrato
         }
     }
     Ok(filled)
+}
+
+/// The capabilities an App key is minted with: all of them when `requested` is `None` or empty,
+/// else exactly the named ones (each must be an App key capability; duplicates collapse, order
+/// follows the capability table). A request can only narrow, never add.
+pub fn granted_app_key_capabilities(
+    requested: Option<&[String]>,
+) -> Result<Vec<&'static str>, OrchestratorError> {
+    let wanted = requested.unwrap_or(&[]);
+    if let Some(bad) = wanted
+        .iter()
+        .find(|w| !APP_KEY_CAPABILITIES.iter().any(|(c, _)| c == &w.as_str()))
+    {
+        return Err(OrchestratorError::InvalidContract(format!(
+            "unknown capability '{bad}'; an App key can hold runs:start, spaces:create and spaces:read"
+        )));
+    }
+    Ok(APP_KEY_CAPABILITIES
+        .iter()
+        .filter(|(c, _)| wanted.is_empty() || wanted.iter().any(|w| w == c))
+        .map(|(c, _)| *c)
+        .collect())
+}
+
+/// The base scopes a minting credential must hold for `granted` capabilities (the scope the
+/// owner's role must also hold for each capability to survive).
+pub fn base_scopes_for(granted: &[&str]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for (c, base) in APP_KEY_CAPABILITIES {
+        if granted.contains(c) && !out.contains(base) {
+            out.push(base);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -765,7 +800,7 @@ mod tests {
         let app = shared(&s, "alice", "k");
         let future = now() + 3600;
         let (rec, secret) = s
-            .create_app_key("alice", &app, "  backend  ", Some(future))
+            .create_app_key("alice", &app, "  backend  ", Some(future), None)
             .unwrap();
         assert!(secret.starts_with("vam_sk_dev_"));
         assert!(rec.key_id.starts_with("key-"));
@@ -793,7 +828,9 @@ mod tests {
             0,
             "the secret itself is not stored"
         );
-        let (second, other) = s.create_app_key("alice", &app, "again", None).unwrap();
+        let (second, other) = s
+            .create_app_key("alice", &app, "again", None, None)
+            .unwrap();
         assert_ne!(second.key_id, rec.key_id);
         assert_ne!(other, secret);
         assert_eq!(second.expires_at, None);
@@ -806,11 +843,11 @@ mod tests {
         let app = shared(&s, "alice", "k");
         // A foreign or missing App is NotFound, an org admin's role makes no difference here.
         assert!(matches!(
-            s.create_app_key("bob", &app, "x", None),
+            s.create_app_key("bob", &app, "x", None, None),
             Err(OrchestratorError::NotFound(_))
         ));
         assert!(matches!(
-            s.create_app_key("alice", &mint_id(APP_PREFIX), "x", None),
+            s.create_app_key("alice", &mint_id(APP_PREFIX), "x", None, None),
             Err(OrchestratorError::NotFound(_))
         ));
         let long = "n".repeat(81);
@@ -824,7 +861,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    s.create_app_key("alice", &app, bad, None),
+                    s.create_app_key("alice", &app, bad, None, None),
                     Err(OrchestratorError::InvalidContract(_))
                 ),
                 "{bad:?}"
@@ -832,7 +869,7 @@ mod tests {
         }
         for at in [now(), now() - 1, 0] {
             assert!(matches!(
-                s.create_app_key("alice", &app, "x", Some(at)),
+                s.create_app_key("alice", &app, "x", Some(at), None),
                 Err(OrchestratorError::InvalidContract(_))
             ));
         }
@@ -849,24 +886,24 @@ mod tests {
             ensure_personal_app_in(&conn, "alice", "urn:agent:z").unwrap()
         };
         assert!(matches!(
-            s.create_app_key("alice", &personal, "x", None),
+            s.create_app_key("alice", &personal, "x", None, None),
             Err(OrchestratorError::InvalidContract(_))
         ));
         // The cap: 25 live keys, a revoked one frees a slot.
         let mut first = None;
         for i in 0..APP_KEY_LIVE_LIMIT {
             let (rec, _) = s
-                .create_app_key("alice", &app, &format!("k{i}"), None)
+                .create_app_key("alice", &app, &format!("k{i}"), None, None)
                 .unwrap();
             first.get_or_insert(rec.key_id);
         }
         assert!(matches!(
-            s.create_app_key("alice", &app, "over", None),
+            s.create_app_key("alice", &app, "over", None, None),
             Err(OrchestratorError::Conflict(_))
         ));
         s.revoke_api_key_for_owner(&first.unwrap(), "alice")
             .unwrap();
-        s.create_app_key("alice", &app, "fits", None).unwrap();
+        s.create_app_key("alice", &app, "fits", None, None).unwrap();
         // Deactivated owner, deactivated App.
         let app2 = shared(&s, "bob", "k");
         sql(
@@ -874,13 +911,13 @@ mod tests {
             "UPDATE users SET deactivated_at = 5 WHERE user_id = 'bob'",
         );
         assert!(matches!(
-            s.create_app_key("bob", &app2, "x", None),
+            s.create_app_key("bob", &app2, "x", None, None),
             Err(OrchestratorError::PermissionDenied(_))
         ));
         let app3 = shared(&s, "carol", "k");
         s.deactivate_app("carol", &app3, false).unwrap();
         assert!(matches!(
-            s.create_app_key("carol", &app3, "x", None),
+            s.create_app_key("carol", &app3, "x", None, None),
             Err(OrchestratorError::Conflict(_))
         ));
     }
@@ -891,9 +928,9 @@ mod tests {
         people(&s);
         let app = shared(&s, "alice", "k");
         let other = shared(&s, "alice", "k2");
-        let (a, _) = s.create_app_key("alice", &app, "a", None).unwrap();
-        s.create_app_key("alice", &app, "b", None).unwrap();
-        s.create_app_key("alice", &other, "c", None).unwrap();
+        let (a, _) = s.create_app_key("alice", &app, "a", None, None).unwrap();
+        s.create_app_key("alice", &app, "b", None, None).unwrap();
+        s.create_app_key("alice", &other, "c", None, None).unwrap();
         s.revoke_api_key_for_owner(&a.key_id, "alice").unwrap();
         // An ordinary key of the same owner is not listed.
         sql(&s, "INSERT INTO api_keys (key_id, name, sha256_secret, principal, scopes, created_at, owner_user_id) VALUES ('plain','p','h','p','[]',1,'alice')");
@@ -915,8 +952,8 @@ mod tests {
         people(&s);
         let app = shared(&s, "alice", "k");
         let other = shared(&s, "alice", "k2");
-        let (mine, _) = s.create_app_key("alice", &app, "a", None).unwrap();
-        let (theirs, _) = s.create_app_key("alice", &other, "b", None).unwrap();
+        let (mine, _) = s.create_app_key("alice", &app, "a", None, None).unwrap();
+        let (theirs, _) = s.create_app_key("alice", &other, "b", None, None).unwrap();
         let first = s.deactivate_app("alice", &app, false).unwrap();
         let revoked_at = s.get_api_key(&mine.key_id).unwrap().revoked_at;
         assert!(revoked_at.is_some());
@@ -982,8 +1019,8 @@ mod tests {
         people(&s);
         let app = shared(&s, "alice", "k");
         let (space, grant) = app_space(&s, &app, "alice", 1);
-        let (live, secret) = s.create_app_key("alice", &app, "live", None).unwrap();
-        let (dead, _) = s.create_app_key("alice", &app, "dead", None).unwrap();
+        let (live, secret) = s.create_app_key("alice", &app, "live", None, None).unwrap();
+        let (dead, _) = s.create_app_key("alice", &app, "dead", None, None).unwrap();
         s.revoke_api_key_for_owner(&dead.key_id, "alice").unwrap();
         // alice's own, unrelated key and a grant on a Space that is not the App's stay alice's.
         let (_, unrelated) = app_space(&s, &mint_id(APP_PREFIX), "alice", 2);
@@ -1022,11 +1059,58 @@ mod tests {
     }
 
     #[test]
+    fn an_app_key_is_minted_with_all_capabilities_or_only_the_named_ones() {
+        let s = store();
+        people(&s);
+        let app = shared(&s, "alice", "k");
+        let all = ["runs:start", "spaces:create", "spaces:read"].map(String::from);
+        let (rec, _) = s.create_app_key("alice", &app, "all", None, None).unwrap();
+        assert_eq!(rec.scopes, all);
+        let (rec, _) = s
+            .create_app_key("alice", &app, "empty", None, Some(&[]))
+            .unwrap();
+        assert_eq!(rec.scopes, all);
+        let want = ["spaces:read".to_string(), "spaces:read".to_string()];
+        let (rec, _) = s
+            .create_app_key("alice", &app, "one", None, Some(&want))
+            .unwrap();
+        assert_eq!(rec.scopes, vec!["spaces:read".to_string()]);
+        for bad in ["keys:admin", "sessions:write", "runs:write", "x"] {
+            let r = s.create_app_key("alice", &app, "bad", None, Some(&[bad.to_string()]));
+            assert!(
+                matches!(r, Err(OrchestratorError::InvalidContract(_))),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            base_scopes_for(&["spaces:read", "spaces:create"]),
+            vec!["sessions:write"]
+        );
+        assert_eq!(
+            base_scopes_for(&["runs:start", "spaces:read"]),
+            vec!["runs:write", "sessions:write"]
+        );
+    }
+
+    #[test]
+    fn reassign_leaves_a_space_of_the_app_that_another_user_holds() {
+        let s = store();
+        people(&s);
+        let app = shared(&s, "alice", "k");
+        let (mine, _) = app_space(&s, &app, "alice", 1);
+        let (other, _) = app_space(&s, &app, "carol", 2);
+        let out = s.reassign_app(&app, "bob", false).unwrap();
+        assert_eq!(out.spaces_moved, 1);
+        assert_eq!(owner_of(&s, "spaces", "space_id", &mine), "bob");
+        assert_eq!(owner_of(&s, "spaces", "space_id", &other), "carol");
+    }
+
+    #[test]
     fn reassign_with_revoke_keys_moves_dead_keys_and_the_same_owner_is_a_no_op() {
         let s = store();
         people(&s);
         let app = shared(&s, "alice", "k");
-        let (rec, secret) = s.create_app_key("alice", &app, "live", None).unwrap();
+        let (rec, secret) = s.create_app_key("alice", &app, "live", None, None).unwrap();
         let noop = s.reassign_app(&app, "alice", true).unwrap();
         assert_eq!(noop.spaces_moved, 0);
         assert!(
@@ -1052,7 +1136,7 @@ mod tests {
             .unwrap();
         let app = shared(&s, "alice", "k");
         let (space, grant) = app_space(&s, &app, "alice", 1);
-        let (key, _) = s.create_app_key("alice", &app, "k", None).unwrap();
+        let (key, _) = s.create_app_key("alice", &app, "k", None, None).unwrap();
         let untouched = |s: &SqliteWorkflowStore| {
             assert_eq!(owner_of(s, "apps", "app_id", &app), "alice");
             assert_eq!(owner_of(s, "spaces", "space_id", &space), "alice");
@@ -1123,7 +1207,7 @@ mod tests {
             people(&s);
             let app = shared(&s, "alice", "k");
             let (space, grant) = app_space(&s, &app, "alice", 1);
-            let (key, _) = s.create_app_key("alice", &app, "k", None).unwrap();
+            let (key, _) = s.create_app_key("alice", &app, "k", None, None).unwrap();
             sql(&s, last);
             let err = s.reassign_app(&app, "bob", false).unwrap_err();
             assert!(matches!(err, OrchestratorError::Conflict(_)), "{err}");
@@ -1165,7 +1249,7 @@ mod tests {
             std::thread::spawn(move || {
                 let mut minted = 0;
                 for i in 0..200 {
-                    match s.create_app_key("alice", &app, &format!("k{i}"), None) {
+                    match s.create_app_key("alice", &app, &format!("k{i}"), None, None) {
                         Ok(_) => minted += 1,
                         Err(OrchestratorError::NotFound(_)) => break,
                         Err(OrchestratorError::Conflict(_)) => {

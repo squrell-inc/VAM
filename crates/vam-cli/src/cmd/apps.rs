@@ -47,6 +47,10 @@ pub struct IssueArgs {
     /// When the key stops working, RFC 3339 (default: never expires).
     #[arg(long)]
     pub expires_at: Option<String>,
+    /// A capability to give the key: runs:start, spaces:create or spaces:read. Repeat it for
+    /// several. Without any, the key gets all three. You must hold the scope behind each one.
+    #[arg(long = "capability")]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Args)]
@@ -56,12 +60,17 @@ pub struct KeysListArgs {
 }
 
 #[derive(Args)]
+#[command(group(clap::ArgGroup::new("keys").required(true).args(["keep_keys", "revoke_keys"])))]
 pub struct ReassignArgs {
     /// The App id (`app_...`).
     pub id: String,
     /// The new owner: a user id or username of an active user who may use the App's agent.
     #[arg(long)]
     pub to: String,
+    /// Let the App's live keys follow the App to the new owner (a deployed backend keeps working).
+    /// The previous owner may still hold a secret: issue a new key and revoke the old one to rotate.
+    #[arg(long)]
+    pub keep_keys: bool,
     /// Revoke the App's live keys instead of letting them follow the App.
     #[arg(long)]
     pub revoke_keys: bool,
@@ -360,6 +369,9 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: AppsCmd) -> R
                 .filter(|t| !t.is_empty())
             {
                 body["expiresAt"] = t.into();
+            }
+            if !a.capabilities.is_empty() {
+                body["capabilities"] = json!(a.capabilities);
             }
             // vamd ignores the header (no replay row); a retry mints a second key.
             let key = resolve_idempotency_key(None);

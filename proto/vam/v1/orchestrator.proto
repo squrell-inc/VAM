@@ -1236,10 +1236,14 @@ message ListAppsResponse {
 }
 
 // POST /v1/apps/{id}/keys. Returns CreateApiKeyResponse (the secret is shown once). The key is an
-// `http` key bound to the App; `expires_at` is optional and must be in the future.
+// `http` key bound to the App; `expires_at` is optional and must be in the future. `capabilities`
+// narrows the key: empty means all of runs:start, spaces:create and spaces:read; otherwise exactly
+// the named ones. The minting credential must hold the base scope of each capability it grants
+// (runs:write for runs:start, sessions:write for the Space capabilities).
 message CreateAppKeyRequest {
   string name = 1;
   google.protobuf.Timestamp expires_at = 2;
+  repeated string capabilities = 3;
 }
 
 // PUT /v1/apps/{id}/owner (users:admin). The App, its Spaces and its App keys move to `user_id`

@@ -275,8 +275,12 @@ an agent. The routes below take `sessions:write` unless they say otherwise.
 An App key lets an App's backend read its own App. It is an `http` key bound to one shared App.
 **Backend only: never put one in a browser or an app.**
 
-- `POST /v1/apps/{id}/keys {name, expiresAt?}` (the App's owner only, not even `users:admin`)
-  returns the key and its `secret` once; only a hash is stored. A key has no expiry unless
+- `POST /v1/apps/{id}/keys {name, expiresAt?, capabilities?}` (the App's owner only, not even
+  `users:admin`) returns the key and its `secret` once; only a hash is stored. `capabilities` is a
+  subset of `runs:start`, `spaces:create` and `spaces:read`; left out or empty, the key gets all
+  three, and it can never get more. The key you mint with must hold the base scope of each
+  capability it grants (`runs:write` for `runs:start`, `sessions:write` for the Space ones), else
+  403; an unknown name is 400. A key has no expiry unless
   `expiresAt` (in the future) is given. An App holds at most 25 live keys (409 past that). A
   personal App has no keys (400); a deactivated App takes none (409). An `Idempotency-Key` header
   is accepted and ignored, so a retry mints a second key.

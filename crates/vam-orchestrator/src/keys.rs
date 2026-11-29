@@ -1665,7 +1665,7 @@ mod tests {
             .create_shared_app_once(owner, "k", "app", "urn:agent:a", "1.0.0")
             .expect("app");
         let (record, secret) = store
-            .create_app_key(owner, &app.app_id, "backend", None)
+            .create_app_key(owner, &app.app_id, "backend", None, None)
             .expect("app key");
         (store, app.app_id, record.key_id, secret)
     }
