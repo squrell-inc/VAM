@@ -3,7 +3,7 @@
 ```yaml
 status: active          # active | paused | done
 slug: apps-spaces
-current_phase: 4 (Phases 0, 2 and 3 closed 2026-11-29; P4 plan approved on recommended answers 2026-11-29, W0 in progress)
+current_phase: 5 (Phases 0, 2, 3 and 4 closed 2026-11-29; P5 plan not drafted)
 base_branch: feat/apps-spaces
 design_docs:
   - design/vam-apps-spaces.md   # read "Amendment 2026-11-28" first; it supersedes the phase list
@@ -199,7 +199,7 @@ pieces (none exists, so no clash): `shared-app`, and the variants below.
 | P4 | `an-app-run-is-refused-after-the-owners-access-is-revoked` | `shared-app`, access-policy step | agent-access steps |
 | P4 | `moving-the-app-pin-moves-every-space-and-a-live-run-finishes-on-the-old-version` | `shared-app`, two releases | pending Q10; 79 chars (allowed) |
 | P4 | `an-app-approval-reaches-the-app-owner` | `shared-app`, `agent-with-guarded-tool` | — |
-| P4 | `a-shared-app-run-reads-no-owner-secrets-before-bindings` | `shared-app`, `agent-with-shell-and-secret-skill` | — |
+| P5 | `a-shared-app-run-reads-no-owner-secrets-before-bindings` | `shared-app`, `agent-with-shell-and-secret-skill`, a user-scoped secret piece | moved from P4 (AS-4.5) |
 | P5 | `an-app-limit-denies-a-tool-its-owner-may-use` | `shared-app-with-a-tool-limit` (new) | — |
 | P5 | `an-app-limit-denies-an-egress-host-its-owner-may-reach` | `shared-app`, `agent-with-egress-probe` | egress PEP principal note (issue 7) |
 | P5 | `a-shared-app-reads-only-its-bound-secrets` | `shared-app`, `agent-with-shell-and-secret-skill` | — |
@@ -703,6 +703,8 @@ Scenarios (P3, W0, pending): `the-same-ref-returns-the-same-space`, `two-refs-ge
 
 **Hand-off from P3:** (1) `run_start.rs` resolves a Space with `get_space` directly, so a personal-surface `POST /v1/runs` naming an App Space is still reachable: P4 closes it (an owner key refused for an App Space; an App key allowed only for its own App's Spaces) and adds `POST /v1/runs` and the run's events and approvals to `app_key_allowlist()`. (2) Touch `last_active_at` on every run of an App Space (AS-4.4); `touch_space` has no caller today. (3) Reading messages and files of an App Space joins the App routes read-only here with runs. (4) The bearer path treats an empty `target_kind` as an ordinary key (the credential path treats it as targeted); neither widens, but P4 may align them. (5) The mint rule and `capabilities` narrowing exist (P3 W1): `runs:start` and `spaces:create` are checked by P4. (6) `gateway.rs:664` starts a granted run on `get_space` with no App check; P3 stops a grant naming an App Space at issue (`grants.rs`), P4 adds the check at run start. (7) A Space of an App held by a user other than the App's owner stays out of reassign and of every route; only tests make one. (8) I1a (images) should start when the P4 plan is approved, so I2 can follow P4.
 
+**Hand-off to P5 and later (from P4):** (1) AS-4.5 moved to P5: a shared-App run still resolves its owner's secrets at tool time (`manager.rs` and `host_tools.rs` read the session owner); P5's bindings must replace that, with a scenario that needs a user-scoped secret piece (none exists). (2) A user-scoped secret requirement is admitted against the owner's vault at run start for App runs too. (3) Messages and files of an App Space have no read route for the owner or the App key (personal routes answer 404); add them read-only with P6 retention if wanted. (4) The yank refusal (Q11) is not built: a yanked pin is refused only if the catalog's own admission refuses it. (5) `set_space_agent_version` is still unused by Apps; S4 calls it so the pin shows in the Space UI. (6) Personal runs are stamped with their Space's App only when the Space has an App row (older Spaces fill lazily). (7) The empty `target_kind` alignment (P3 hand-off 4) is not changed: neither path widens.
+
 **Goal:** App, Space and thread resolved once in `start_run`, on the App's pin.  
 **Depends on:** Phases 2 and 3; lane 3 S2 (`set_space_agent_version`); holds `run_start.rs` and `catalog_resolve.rs` (Q16)  
 **Plan:** not drafted  
@@ -780,3 +782,4 @@ Work that must not be pulled into this tracker.
 | 2026-11-28 | 0 | Phase 0 built: W1 additive proto (PR 161), W2 Cedar App entity and audit (PR 164, Opus review GO, nothing blocking), merged into `feat/apps-spaces` 2026-11-29 at the owner's ask (head ab35415). Frozen numbers: Space 8, RunSpec 14, RunStatus 24, CallerContext 11, App 1-8. Scoreboard: 0 scenarios turned green (none planned), 3 guarded scenarios green, 0 red, 0 fix cycles, about 3 h wall time |
 | 2026-11-29 | 2 | Phase 2 built: sync PR 173, W0 scenarios and runner (PR 175), W1 apps table and personal Apps (PR 176), W2 shared App API and `vam apps` (PR 178), W3 App keys, route narrowing and reassign (PR 181), all merged into `feat/apps-spaces` on the owner's ask. Opus security review of W3 and the W1 fill: GO, no High or Medium; Low follow-ups: mint scope (`sessions:write` vs `keys:admin`, decide in P3), `revokeKeys` defaults to false (docs say reassign first), `UPDATE spaces ... WHERE app_id` lacks `AND owner_user_id = old` (defence in depth), `credentials.rs:169` treats `Some("")` target as set. Scoreboard: 7 scenarios green (6 new plus the personal-App proof), `agent-workspaces-are-isolated` green, 0 red, 1 smoke flake re-run once, about 7 h wall time |
 | 2026-11-29 | 3 | Phase 3 built: W0 scenarios (PR 186), W1 mint rule, `capabilities` narrowing, reassign guard, CLI `--keep-keys`/`--revoke-keys` (PR 187), W2 App Spaces by ref, App routes, surface guard and allowlist rows (PR 191), W3 CLI `vam apps spaces`, docs, close. Decided: an App Space is the App's, not the owner's workspace; owner reads only; environments stay two Apps on one node. Scoreboard: 7 scenarios green (1 in W1, 6 in W2), guarded set green, 0 red, 1 fix cycle (route-sweep test), disk cleaned twice |
+| 2026-11-29 | 4 | Phase 4 built: W0 scenarios (PR 196), W1 resolution step and App key `POST /v1/runs` (PR 197), W2 pin-move route, run stamping and filters, App key run reads, workspace re-pin, chat-as-App-key runner step (PR 199), W3 CLI `vam apps pin` and `vam apps runs list`, docs, review, close. AS-4.5 (owner secrets) moved to P5. Scoreboard: 6 scenarios green (5 new, 1 changed), 0 red, wall about 3 h |

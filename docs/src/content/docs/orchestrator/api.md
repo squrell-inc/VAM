@@ -270,6 +270,12 @@ an agent. The routes below take `sessions:write` unless they say otherwise.
   same owner is a 200 no-op. **Reassign before deactivating the previous owner**: deactivating a
   user revokes every key they own, App keys included.
 
+- `PUT /v1/apps/{id}/version {agentVersion}` (owner or `users:admin`, `sessions:write`) moves a
+  shared App's pin to another released `X.Y.Z`. Access to that version is checked as the App's owner
+  before anything is written: a missing version is 404, a draft or prerelease or a personal App is
+  400, a deactivated App is 409. Every Space of the App follows at its next run; a run already
+  started keeps its version.
+
 ### App keys
 
 An App key lets an App's backend read its own App. It is an `http` key bound to one shared App.
@@ -298,9 +304,21 @@ An App key lets an App's backend read its own App. It is an `http` key bound to 
   App is 404. An App's Spaces are the App's, not the owner's workspaces: `GET /v1/spaces` does not
   list them and the personal Space, thread and file routes answer 404 for them. The owner reads
   them here and changes none. A caller's own `Idempotency-Key` may not start with `app:`.
-- **What the key reaches.** `GET /v1/apps/{its own id}`, `GET` and `POST /v1/apps/{its own id}/spaces`
-  and `GET /v1/apps/{its own id}/spaces/{sp_...}`. Every other method and path, the
-  owner's agents, keys, other Spaces, runs, other Apps, `/v1/me` and unknown paths included, answers 403
+- `POST /v1/runs` with an App key (`runs:start`) starts a run in one of the App's own Spaces.
+  `spec.spaceId` is required (400 `an App run names no Space`); a Space of another App, or a
+  personal one, is 404. The request may name only the App's agent and its pinned version (another
+  agent 403, another version 409), and a missing agent and version are filled from the App. `spec.appId` is a
+  request to check, never a fact: another App is 403. The run belongs to the App's owner, who
+  reads and approves it as any run of theirs, and the owner's access to the agent is checked at
+  each start. No other key starts a run in an App's Space: the owner's key, a run grant and a queued
+  message all get 404. A run is stamped with its App and Space (`appId` and `spaceId` on the run,
+  `GET /v1/runs?appId=&spaceId=`); the key lists only its own App's runs, and reads `GET
+  /v1/runs/{urn}` and `/events` for them (the urn percent-encoded) and no other run view
+  (receipt, evidence, trajectory, cancel, stop, messages are 403).
+- **What the key reaches.** `GET /v1/apps/{its own id}`, `GET` and `POST /v1/apps/{its own id}/spaces`,
+  `GET /v1/apps/{its own id}/spaces/{sp_...}`, `POST /v1/runs`, `GET /v1/runs`, and `GET
+  /v1/runs/{urn}` and `/events` of its own App's runs. Every other method and path, the
+  owner's agents, keys, other Spaces, other Apps, `/v1/me` and unknown paths included, answers 403
   `an App key reaches only its own App`, before the route's handler runs and after the key's own
   rate limit is charged. The check works on the raw path: an encoded, doubled-slash, trailing-slash,
   dot-segment, upper-case or `;`-suffixed variant is refused, and so is HEAD. The key's scopes are
