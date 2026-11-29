@@ -20,6 +20,7 @@ pub const TAGS: &[&str] = &[
     "schedule",
     "notifications",
     "connectors",
+    "apps",
     "slow",
 ];
 

@@ -118,6 +118,18 @@ pub enum Credential {
     Session,
     PreviousSession,
     Key,
+    /// The App key of an `app` piece (`as` names the app alias, not an org piece).
+    AppKey,
+}
+
+/// What an `app` piece made: the App, its owner's key and the one App key it minted.
+#[derive(Debug, Clone)]
+pub(super) struct AppRec {
+    /// The App key's id, for revoking it at cleanup.
+    pub(super) key_id: String,
+    /// The owner's key (`None`: the bootstrap key), which revokes the App key.
+    pub(super) owner_key: Option<String>,
+    pub(super) secret: Secret,
 }
 
 /// `identity-request: { as, credential, method, path, status, contains, lacks, fields }`
@@ -575,6 +587,132 @@ impl Engine {
         })
     }
 
+    /// An `app` piece: the App as the first `requires` org identity, then one App key. A refusal
+    /// of either call is the product's answer (class `product`, at `given`); the key is never
+    /// printed.
+    pub(super) fn make_app_piece(
+        &mut self,
+        sc: &crate::scenario::Scenario,
+        alias: &str,
+        wp: &crate::world::WorldPiece,
+        name: &str,
+    ) -> Result<(), Fail> {
+        let owner = wp
+            .requires
+            .iter()
+            .find(|r| {
+                self.ctx
+                    .pieces
+                    .get(*r)
+                    .is_some_and(|p| p.kind == PieceKind::Org)
+            })
+            .cloned()
+            .ok_or_else(|| {
+                scenario(
+                    format!("app piece `{alias}` requires an org piece (its owner)"),
+                    "missing",
+                )
+            })?;
+        let agent = wp.agent.clone().unwrap_or_default();
+        let urn = self
+            .ctx
+            .pieces
+            .get(&agent)
+            .filter(|p| p.kind == PieceKind::Agent)
+            .map(|p| p.urn.clone())
+            .ok_or_else(|| {
+                scenario(
+                    format!("app piece `{alias}` requires its `agent` piece `{agent}`"),
+                    "missing",
+                )
+            })?;
+        let owner_key = self.key_of(Some(&owner))?;
+        let bearer = owner_key
+            .clone()
+            .unwrap_or_else(|| self.api.key().to_string());
+        let app_name = wp
+            .body
+            .as_ref()
+            .and_then(|b| b["name"].as_str())
+            .map(|n| n.replace("{{name}}", name))
+            .unwrap_or_else(|| name.to_string());
+        let mut body = json!({ "name": app_name, "agentUrn": urn });
+        if let Some(v) = &wp.version {
+            body["agentVersion"] = json!(v);
+        }
+        let idem = format!("e2e-{}-{}-app-{}", self.eff_tag().0, sc.id, alias);
+        let r = self
+            .api
+            .call_keyed(
+                reqwest::Method::POST,
+                "/v1/apps",
+                Some(&body),
+                Some(&bearer),
+                Some(&idem),
+            )
+            .map_err(conn)?;
+        let app_id = r.json()["appId"].as_str().unwrap_or_default().to_string();
+        if !r.ok() || app_id.is_empty() {
+            return Err(Fail::new(
+                Class::Product,
+                format!("POST /v1/apps for app piece `{alias}` creates the App"),
+                format!("{} {}", r.status, r.body),
+            ));
+        }
+        let r = self
+            .api
+            .call_keyed(
+                reqwest::Method::POST,
+                &format!("/v1/apps/{}/keys", crate::api::seg(&app_id)),
+                Some(&json!({ "name": "e2e" })),
+                Some(&bearer),
+                Some(&format!("{idem}-key")),
+            )
+            .map_err(conn)?;
+        // The success body carries the secret: it is never printed.
+        let secret = r.json()["secret"].as_str().unwrap_or_default().to_string();
+        if !r.ok() || secret.is_empty() {
+            return Err(Fail::new(
+                Class::Product,
+                format!("POST /v1/apps/<id>/keys for app piece `{alias}` mints an App key"),
+                if r.ok() {
+                    "200 without a secret".to_string()
+                } else {
+                    format!("{} {}", r.status, r.body)
+                },
+            ));
+        }
+        let reply = r.json();
+        let key_id = reply["key"]["keyId"]["urn"]
+            .as_str()
+            .or_else(|| reply["key"]["keyId"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        self.ctx.cli_vars.insert(format!("app:{alias}"), app_id);
+        self.ctx.apps.insert(
+            alias.to_string(),
+            AppRec {
+                key_id,
+                owner_key,
+                secret: Secret(secret),
+            },
+        );
+        Ok(())
+    }
+
+    /// Revokes the App keys the scenario's `app` pieces minted (best effort, as the owner).
+    pub(super) fn revoke_app_keys(&mut self) {
+        for (_, a) in std::mem::take(&mut self.ctx.apps) {
+            if a.key_id.is_empty() {
+                continue;
+            }
+            let _ = self.api.delete_as(
+                a.owner_key.as_deref(),
+                &format!("/v1/keys/{}", crate::api::seg(&a.key_id)),
+            );
+        }
+    }
+
     pub(super) fn identity_request(
         &mut self,
         x: &IdentityRequest,
@@ -590,7 +728,7 @@ impl Engine {
                 .pieces
                 .get(&x.as_)
                 .is_some_and(|p| p.kind == PieceKind::Org);
-        let acc = if owner_key {
+        let acc = if owner_key || matches!(x.credential, Credential::AppKey) {
             None
         } else {
             Some(self.account(&x.as_)?.clone())
@@ -606,6 +744,10 @@ impl Engine {
             ),
             Credential::Key if owner_key => (Some(self.api.key().to_string()), "an API key"),
             Credential::Key => (self.key_of(Some(&x.as_))?, "an API key"),
+            Credential::AppKey => (
+                self.ctx.apps.get(&x.as_).map(|a| a.secret.0.clone()),
+                "an App key (an `app` piece in `given`)",
+            ),
         };
         let bearer =
             bearer.ok_or_else(|| scenario(format!("{shown} for `{}`", x.as_), "none yet"))?;
@@ -666,6 +808,7 @@ impl Engine {
                 Credential::Session => "its session",
                 Credential::PreviousSession => "its previous session",
                 Credential::Key => "its key",
+                Credential::AppKey => "its App key",
             },
             x.status
         );

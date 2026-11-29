@@ -1,0 +1,24 @@
+id: a-developer-creates-a-shared-app-pinned-to-a-released-version
+title: A developer creates a shared App pinned to a released version, lists and reads it, and a draft pin is refused
+description: >
+  Phase 2 exit: POST /v1/apps (Idempotency-Key required) pins an agent the caller may use to an exact released version, GET /v1/apps and GET /v1/apps/{id} show it, deactivating it stamps deactivatedAt, and a draft pin is a 400. Written pending: the route does not exist yet.
+tags: [apps]
+needs: process
+given:
+  - { piece: org-publisher, as: dev }
+  - agent-plain
+when:
+  - identity-request: { as: dev, credential: key, method: post, path: /v1/apps, status: 201, body: { name: billing-backend, agentUrn: "{{urn:agent-plain}}", agentVersion: "1.0.0" }, fields: { kind: shared, agentVersion: "1.0.0", name: billing-backend }, remember: { field: appId, as: appid } }
+  - identity-request: { as: dev, credential: key, method: get, path: "/v1/apps/{{appid}}", status: 200, fields: { kind: shared, agentVersion: "1.0.0" } }
+  - identity-request: { as: dev, credential: key, method: get, path: /v1/apps, status: 200, contains: "{{appid}}" }
+  - identity-request: { as: dev, credential: key, method: post, path: /v1/apps, status: 400, body: { name: draft-pin, agentUrn: "{{urn:agent-plain}}", agentVersion: "1.0.1-draft" } }
+then:
+  - identity-request: { as: dev, credential: key, method: post, path: "/v1/apps/{{appid}}/deactivate", status: 200, fields: { deactivatedAt: { present: true } } }
+  - identity-request: { as: dev, credential: key, method: get, path: "/v1/apps/{{appid}}", status: 200, fields: { deactivatedAt: { present: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/keys.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+status: pending
+expectFail: { step: when.0, class: product }

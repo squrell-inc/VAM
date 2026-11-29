@@ -220,6 +220,8 @@ struct Ctx {
     cli_secret: Option<String>,
     /// Words a `cli` step kept with `remember` (`{{<as>}}` in later `cli` checks).
     cli_vars: HashMap<String, String>,
+    /// Apps that `app` pieces made, by piece alias (`identity.rs`). The key never prints.
+    apps: HashMap<String, identity::AppRec>,
     /// Running `release-server` pieces by alias (`cli.rs`).
     release_servers: HashMap<String, crate::release_server::ReleaseServer>,
     /// Broker ids a `cli` step may have registered; deleted at cleanup (`cli.rs`).
@@ -598,7 +600,8 @@ impl Engine {
                 | PieceKind::WorkspaceSeed
                 | PieceKind::MockProvider
                 | PieceKind::GitMarketplace
-                | PieceKind::ReleaseServer => "",
+                | PieceKind::ReleaseServer
+                | PieceKind::App => "",
             };
             // A deferred playbook, or a deferred agent that is not released, is written by a
             // `put-draft` step, as an identity.
@@ -662,6 +665,9 @@ impl Engine {
         }
         if wp.kind == PieceKind::ReleaseServer {
             self.start_release_server_piece(alias, &wp)?;
+        }
+        if wp.kind == PieceKind::App {
+            self.make_app_piece(scenario, alias, &wp, &name)?;
         }
         self.ctx.pieces.insert(
             alias.to_string(),
@@ -821,6 +827,7 @@ impl Engine {
     /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
         let runs = self.ctx.runs.clone();
+        self.revoke_app_keys();
         self.stop_brokers();
         self.cleanup_cli();
         // Connectors first: an installed connector's node state (its client and vault secret) can only

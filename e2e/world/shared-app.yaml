@@ -1,0 +1,7 @@
+piece: shared-app
+kind: app
+# A shared App owned by the publisher, pinned to the released plain agent, with one App key.
+requires: [org-publisher, agent-plain]
+agent: agent-plain
+body:
+  name: "{{name}}"

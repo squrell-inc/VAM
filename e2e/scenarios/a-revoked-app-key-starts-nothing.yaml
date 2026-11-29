@@ -1,0 +1,24 @@
+id: a-revoked-app-key-starts-nothing
+title: A revoked App key is refused on a read and on a run start
+description: >
+  The owner revokes the App key. Every later request with it is 403 "API key has been revoked", on the App read and on POST /v1/runs, before the allowlist or any handler.
+tags: [apps, permissions]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}", status: 200 }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/keys", status: 200, remember: { field: keys.0.keyId.urn, as: appkey } }
+  - identity-request: { as: org-publisher, credential: key, method: delete, path: "/v1/keys/{{appkey}}", status: 200 }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}", status: 403, contains: revoked }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 403, contains: revoked }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/keys.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+status: pending
+expectFail: { step: given, class: product }

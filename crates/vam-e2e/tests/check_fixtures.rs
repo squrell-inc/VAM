@@ -147,6 +147,54 @@ fn unknown_tag() {
 }
 
 #[test]
+fn apps_tag_is_known() {
+    let f = Fx::new();
+    f.edit("tags: [chat]", "tags: [chat, apps]");
+    assert_eq!(f.errors(), Vec::<String>::new());
+}
+
+const APP: &str = "piece: shared-app\nkind: app\nrequires: [org-admin, agent-plain]\nagent: agent-plain\nbody:\n  name: \"{{name}}\"\n";
+
+#[test]
+fn app_piece_and_app_key_credential_are_clean() {
+    let f = Fx::new();
+    f.write("world/shared-app.yaml", APP);
+    f.write(
+        "scenarios/chat-replies.yaml",
+        &SCENARIO
+            .replace(
+                "given: [org-admin, agent-plain]",
+                "given: [org-admin, agent-plain, shared-app]",
+            )
+            .replace(
+                "- chat: \"e2e-step:hello Hi\"",
+                "- identity-request: { as: shared-app, credential: app-key, path: \"/v1/apps/{{app:shared-app}}\", status: 200 }\n  - chat: \"e2e-step:hello Hi\"",
+            ),
+    );
+    assert_eq!(f.errors(), Vec::<String>::new());
+}
+
+#[test]
+fn app_piece_needs_its_agent_and_an_owner() {
+    let f = Fx::new();
+    f.write(
+        "world/shared-app.yaml",
+        "piece: shared-app\nkind: app\nrequires: [agent-plain]\n",
+    );
+    f.expect_error("piece-body", "an app piece needs `agent`");
+}
+
+#[test]
+fn app_key_credential_names_an_app_piece() {
+    let f = Fx::new();
+    f.edit(
+        "- chat: \"e2e-step:hello Hi\"",
+        "- identity-request: { as: org-admin, credential: app-key, path: /v1/apps, status: 200 }\n  - chat: \"e2e-step:hello Hi\"",
+    );
+    f.expect_error("step-alias", "is not an app piece");
+}
+
+#[test]
 fn pending_needs_expect_fail() {
     let f = Fx::new();
     f.edit("status: active", "status: pending");

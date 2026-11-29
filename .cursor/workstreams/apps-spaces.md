@@ -3,7 +3,7 @@
 ```yaml
 status: active          # active | paused | done
 slug: apps-spaces
-current_phase: 2 (Phase 0 closed 2026-11-29; P2 waits for agent access in main)
+current_phase: 2 (in progress; Phase 0 closed 2026-11-29; plan approved 2026-11-29)
 base_branch: feat/apps-spaces
 design_docs:
   - design/vam-apps-spaces.md   # read "Amendment 2026-11-28" first; it supersedes the phase list
@@ -380,7 +380,7 @@ session asks the owner.
 
 **Goal:** Personal and shared Apps with a pinned version, and App keys.  
 **Depends on:** Phase 0; agent access released to `main`  
-**Plan:** not drafted  
+**Plan:** approved 2026-11-29 (breakdown below; Roshan accepted all 11 recommendations)  
 **Exit:** `/v1/apps` create (access checked), list, get, deactivate,
 reassign; personal App on first run with no visible change; App keys issued
 and narrowed to their App by the bearer path; `agent-workspaces-are-isolated`
@@ -390,6 +390,299 @@ stays green.
 - [ ] AS-2.2 Personal App on run start; fill `spaces.app_id`
 - [ ] AS-2.5 Shared App API, reassignment, `vam apps`
 - [ ] AS-2.7 App keys and bearer-path narrowing
+
+#### Phase 2 breakdown (approved 2026-11-29)
+
+Read-only breakdown, 2026-11-29, against `feat/apps-spaces` @ `2c5f3c8` and `main` @ `19eb9b0`.
+Format: `phase-playbook.md` §3 step 2, as the P0 breakdown. Item prefix `AS-2.n`.
+`Decide: NOW — proof 3 (lane goal and P2 exit cannot be true without Apps; App key narrowing is a
+security floor), cost 2 (one phase, new API, table and proto messages)`. `lane: no` for every wave:
+no guest or VM path changes behaviour, although `crates/vam-orchestrator/` and `proto/` match the
+microVM lane filter (`scripts/ci/plan.sh:37-38`) on the release PR.
+
+##### B. Scenario delta
+
+All `process`, tag `apps` (plus `members` or `permissions` where noted). World pieces that exist:
+`org-admin`, `org-member`, `org-publisher`, `agent-plain`, `agent-with-builtins`. New piece:
+`shared-app` (kind `app`, `requires: [org-publisher, agent-plain]`, owner `org-publisher`, one key).
+
+| Scenario | Change | Layer | Given | Why |
+|---|---|---|---|---|
+| `a-developer-creates-a-shared-app-pinned-to-a-released-version` | new | process | `org-publisher`, `agent-plain` | P2 exit: create, list, get, CLI; draft pin refused |
+| `an-app-cannot-be-created-for-an-agent-the-owner-may-not-use` | new | process | `org-admin`, `org-member`, `agent-plain` + access-policy step | §6: Hidden 404, Visible 403, nothing written |
+| `an-app-key-cannot-reach-the-owners-other-agents-or-keys` | new | process | `shared-app` | AS-2.7 narrowing |
+| `a-revoked-app-key-starts-nothing` | new | process | `shared-app` | revoke path (and deactivate) |
+| `an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs` | new (P4 changes it, Q8) | process | `org-admin`, `org-member`, `shared-app` | D1 |
+| `a-first-run-makes-a-personal-app-and-nothing-else-changes` | new (Q7) | process | `org-member`, `agent-plain` | personal use, no visible change |
+| `agent-workspaces-are-isolated` | unchanged, must stay green | process | existing | personal runs see no change |
+
+Guarded scenarios re-run by the waves that touch their files: `space-and-thread-can-be-renamed-in-place`,
+`names-are-only-labels` (`spaces.rs`), `a-playbook-run-in-a-bound-space-is-admitted-as-the-spaces-agent`
+(`api/spaces.rs`), `schedule-for-a-new-workspace-runs-there` (grant `create_space`),
+`grant-token-is-refused-over-http`, `member-chats-with-a-released-agent`,
+`promotion-widens-a-default-key-but-not-a-narrowed-one`, `catalog-and-key-scopes-never-make-an-agent-admin`
+(`keys.rs`, `api/auth.rs`).
+
+##### A. Base and code map
+
+- **Sync first.** Branch `feat/apps-spaces-sync-main` from `feat/apps-spaces`, `git merge
+  origin/main`, resolve `orchestrator.proto` by keeping the `App` block and the agent access block
+  (no shared names or numbers), take `main`'s `baseline/vam_descriptor.bin`, check
+  `git diff --name-only --diff-filter=U` is empty before committing. PR into `feat/apps-spaces`
+  with `CI: full`. After it merges every wave branch (`feat/apps-spaces-p2-w<n>`) is cut from
+  `feat/apps-spaces`, and every PR targets it.
+- **Only in `main` before the sync** (P2 builds on these): `crates/vam-orchestrator/src/agent_access.rs`
+  (`agent_access`, `require_usable`, `refusal`, `is_agent_or_org_admin`), `api/agent_access.rs`,
+  `run_start.rs:240-277` (`require_agent_admission`), `catalog.rs` admission reads with the rule
+  (`:942-990`, `:1038-1095`), `api/auth.rs:307-328` (`require_replay_key`), `workflow.rs:684`
+  (access schema init), `crates/vam-cli/src/cmd/access.rs` and `admins.rs` (the CLI pattern for
+  `vam apps`), `vam-e2e` `identity-request` with `remember` and the access-policy step, and 24
+  access scenarios.
+- **Identical on both branches:** `keys.rs`, `credentials.rs`, `spaces.rs`, `grants.rs`.
+- **Only on `feat/apps-spaces`:** the P0 work (`App`, the four `app_id` fields, `app_contract.rs`,
+  the Cedar `App` entity and `evaluate_in_app`).
+
+##### C. Wave 0 "scenarios"
+
+Sonnet 5.5 low, after the sync. Writes the six new scenarios `pending` and the runner pieces, and
+proves each red for the right reason with `scripts/e2e/run.sh --scenarios <id>`:
+
+| Scenario | Expected fail (`expectFail`) | Why it is the right reason |
+|---|---|---|
+| `a-developer-creates-…` | `when.0`, product | `POST /v1/apps` answers 404 (no route) instead of 201 |
+| `an-app-cannot-be-created-…` | `when.1`, product | the restrict step passes; the member's `POST /v1/apps` 404 lacks "not found in catalog" |
+| `an-app-key-cannot-reach-…` | `given`, product | the `shared-app` piece's `POST /v1/apps` is refused |
+| `a-revoked-app-key-starts-nothing` | `given`, product | same |
+| `an-org-admin-reassigns-…` | `given`, product | same |
+| `a-first-run-makes-a-personal-app-…` | `then.0`, product | the chat passes; `GET /v1/apps` is 404 |
+
+Runner changes (one crate, `vam-e2e`): `apps` in `TAGS`; `PieceKind::App` (body: `name`, `agent`
+piece, optional `version`; creates the App as the first `requires` org identity with a fixed
+`Idempotency-Key`, mints one key, keeps the secret and `{{app:<alias>}}` id in memory, revokes the
+key at cleanup); a refused piece reports `given`, class product; `Credential::AppKey` on
+`identity-request` (`as` names the `app` alias); fixtures in `tests/check_fixtures.rs`. No product
+code. `cargo run -p vam-e2e -- check` passes; scenario ids carry no plan tokens.
+
+##### D. Items
+
+**AS-2.1 `apps` table and store** (W1). New `crates/vam-orchestrator/src/apps.rs`:
+`initialize_schema` creates `apps` exactly as design §4.1 (`:868-883`, including the P5/P6 NULL
+columns and `apps_personal` partial unique index) and `app_create_keys(owner_user_id,
+idempotency_key, app_id, PRIMARY KEY(owner_user_id, idempotency_key))`; `AppRow`; ids
+`spaces::mint_id("app_")` (P0's Cedar check expects `app_` plus 26 base32); `get_app(viewer, id,
+org_admin)` (foreign is NotFound, like `get_space`), `list_apps(owner, kind, cursor, limit)`,
+`create_shared_app_once`, `deactivate_app`. Registered in `workflow.rs` after `spaces::initialize_schema`
+(`:674`) and in `lib.rs`. Accept: unit tests for the schema, the partial index (one personal App per
+`(owner, agent)`, many shared), foreign get NotFound, idempotent create; `cargo test -p
+vam-orchestrator apps::`.
+
+**AS-2.2 Personal App on bind; fill `spaces.app_id`** (W1). In `spaces.rs`: `SpaceRow.app_id`,
+`SPACE_COLUMNS`, `space_from_row`; a private `fill_personal_app_in(conn, owner, space_id, agent)`
+that does `INSERT OR IGNORE` of the personal App (`name` = the agent URN, `agent_version` NULL),
+selects it, and `UPDATE spaces SET app_id = ? WHERE space_id = ? AND app_id IS NULL`. Called under
+the existing lock from `default_space` (agent known), `create_space` (agent known),
+`create_space_once`, `bind_space_agent` (when it bound), and from `resolve_place` for a returned
+row with an agent and NULL `app_id`. A failure to fill is logged at warn and never fails the run
+(design `:889-892`). Startup pass `apps::fill_personal_apps(conn)` after schema init: only NULL
+`app_id` with a non-empty `agent_urn`, safe to rerun. `api/spaces.rs` `space_message` maps
+`row.app_id`. Accept: unit tests (default draft and released share one App; a grant Space and a
+`POST /v1/spaces` Space get it; a NULL-agent default stays NULL; rerun of the pass changes nothing;
+a shared `app_id` is never overwritten); the guarded `spaces.rs` scenarios and
+`agent-workspaces-are-isolated` green.
+
+**AS-2.5 Shared App API and `vam apps`** (W2; reassign in W3).
+- Routes in new `api/apps.rs`, merged in `api/mod.rs` (one line next to `spaces::routes()`, `:214`):
+  `POST /v1/apps {name, agentUrn, agentVersion?}` (`Idempotency-Key` required; `sessions:write`;
+  issue 10's check before insert; `kind` is always `shared`, a `kind` field in the body is 400),
+  `GET /v1/apps?kind=&pageToken=` (own Apps; `users:admin` may pass `ownerUserId=`),
+  `GET /v1/apps/{id}` (owner or `users:admin`, else 404), `POST /v1/apps/{id}/deactivate` (owner or
+  `users:admin`; personal is 400; idempotent; sets `deactivated_at`).
+- Proto (new messages after `App`): `CreateAppRequest`, `ListAppsResponse {apps, pagination}`,
+  `DeactivateAppResponse`. JSON via `json_response("vam.v1.App", …)` as `api/spaces.rs` does.
+- `docs/api/openapi.yaml` paths and schemas; `crates/vam-spec/tests/openapi_yaml.rs` named paths;
+  `app_contract.rs` round-trips `CreateAppRequest` and `ListAppsResponse`.
+- CLI: new `crates/vam-cli/src/cmd/apps.rs` (`create`, `list`, `show`, `deactivate`; `access.rs` is
+  the pattern), `cmd/mod.rs`, `main.rs`, `client.rs`; `tests/cli_tests.rs`.
+- Docs: `docs/src/content/docs/orchestrator/api.md` (Apps section), `getting-started/cli.md`
+  (`vam apps`); `e2e/docs-features.yaml` row proven by the W2 scenarios (the integrator page is P7,
+  so the `dev` page flag stays as the register requires).
+- Accept: new `crates/vam-orchestrator/tests/apps_api.rs` (create, Hidden 404, Visible 403 with no
+  row written, draft 400, idempotent replay, foreign get 404, deactivate, personal deactivate 400,
+  list paging); turns green `a-developer-creates-…`, `an-app-cannot-be-created-…`,
+  `a-first-run-makes-a-personal-app-…`.
+
+**AS-2.7 App keys and bearer-path narrowing** (W3; spec in section H).
+- `keys.rs`: `create_app_key(owner, app_id, name, expires_at)` writes `holder 'http'`,
+  `target_kind 'app'`, `target_id`, `issued_via 'app'`, scopes the three capabilities,
+  `scope_mode 'explicit'`; `authenticate_api_key` adds the expiry check, the unknown-target refusal,
+  the App row checks and the capability rule (Q5).
+- `api/auth.rs`: the allowlist and matcher in `bearer_auth_middleware`; `AuthContext::app_key()`
+  returns `Some(app_id)` for handlers.
+- `api/apps.rs`: `POST /v1/apps/{id}/keys {name, expiresAt?}` (owner only, App active, shared only;
+  returns `CreateApiKeyResponse` with the secret once, no replay row), `GET /v1/apps/{id}/keys`
+  (owner; no secrets). Revocation is the existing `DELETE /v1/keys/{id}` (owner-scoped).
+- CLI `vam apps keys issue|list`. OpenAPI and docs rows as W2.
+- Accept: unit tests in `keys.rs` and `api/auth.rs` (section H list); `apps_api.rs` key tests;
+  every guarded `keys.rs`/`auth.rs` scenario green; turns green `an-app-key-cannot-reach-…` and
+  `a-revoked-app-key-starts-nothing`.
+
+**AS-2.5 (reassign)** (W3). `PUT /v1/apps/{id}/owner {userId, revokeKeys?}`: `users:admin` only
+(an `agent_admins` row is not enough, as agent access decided); shared only; target user active
+(`users.rs`, `reject_deactivated_user`) and `Usable` for the App's agent (`agent_access` with the
+target's admin flag; Hidden 404, Visible 403); one transaction moves `apps.owner_user_id`,
+`spaces.owner_user_id` where `app_id` matches, `space_create_keys` rows of those Spaces, and the App
+keys' `owner_user_id` (or revokes them). `vam apps reassign <id> --to <user>`. Sends no message to
+anyone (section I). Accept: unit test that a failure mid-way leaves every row as it was; turns green
+`an-org-admin-reassigns-…`.
+
+##### E. Waves
+
+| Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | lane |
+|---|---|---|---|---|---|---|---|---|
+| sync | merge `main` into `feat/apps-spaces` | — (agent access and P0 tests stay green) | vam | Sonnet 5.5 low (one known proto conflict) | 30 min | owner OK (Q1) | `CI: full` | no |
+| 0 | scenarios, `app` piece, `app-key` credential, `apps` tag | — (6 red, right reason) | vam | Sonnet 5.5 low | 60 min | sync | `CI: scenarios=<the 6 new ids>,agent-workspaces-are-isolated` | no |
+| 1 | AS-2.1, AS-2.2 | none new (re-runs guarded) | vam | Sonnet 5.5 medium (new schema and a store path every run takes) | 75 min | 0 | `CI: scenarios=agent-workspaces-are-isolated,space-and-thread-can-be-renamed-in-place,names-are-only-labels,a-playbook-run-in-a-bound-space-is-admitted-as-the-spaces-agent,schedule-for-a-new-workspace-runs-there,member-chats-with-a-released-agent` | no |
+| 2 | AS-2.5 (create, list, get, deactivate, CLI) | `a-developer-creates-a-shared-app-pinned-to-a-released-version`, `an-app-cannot-be-created-for-an-agent-the-owner-may-not-use`, `a-first-run-makes-a-personal-app-and-nothing-else-changes` | vam | Sonnet 5.5 medium (new API and proto across `vam-orchestrator`, `vam-spec`, `vam-cli`) | 120 min | 1 | `CI: scenarios=<those 3>,agent-workspaces-are-isolated tests=workspace` | no |
+| 3 | AS-2.7, AS-2.5 (reassign) | `an-app-key-cannot-reach-the-owners-other-agents-or-keys`, `a-revoked-app-key-starts-nothing`, `an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs` | vam | Sonnet 5.5 high (the auth boundary: bearer path and route allowlist; plan goes to the owner) | 120 min | 2 | `CI: scenarios=<those 3>,grant-token-is-refused-over-http,promotion-widens-a-default-key-but-not-a-narrowed-one,catalog-and-key-scopes-never-make-an-agent-admin,member-chats-with-a-released-agent tests=workspace` | no |
+| review | read-only: W3 diff, W1 fill | — | — | Opus 5.5 high (Q11) | 30 min | 3 | — | — |
+| close | ticks, progress row, P3/P4 notes | — | vam | phase session (Sonnet medium) | 20 min | review | docs-only (`docs.yml`) | no |
+
+One wave at a time. Each PR targets `feat/apps-spaces`, is titled `AS-2 W<n>: <summary>` (sync:
+`AS-2 sync: merge main into feat/apps-spaces`) and says "Do not merge". Commits follow AGENTS.md
+(maintainer identity, `git commit -s`, no agent trailers or session links). Each wave records
+`df -h /home/user` before building and stops under 3 GB free (working agreement, cleanup ladder).
+
+**Files per wave.**
+- sync: `proto/vam/v1/orchestrator.proto` (conflict), plus whatever `main` brings.
+- W0: `crates/vam-e2e/src/{scenario,world,identity,engine}.rs`, `crates/vam-e2e/tests/check_fixtures.rs`,
+  `e2e/world/shared-app.yaml`, six `e2e/scenarios/*.yaml`.
+- W1: `crates/vam-orchestrator/src/{apps.rs (new),spaces.rs,workflow.rs,lib.rs}`, `api/spaces.rs`.
+- W2: `crates/vam-orchestrator/src/{apps.rs,api/apps.rs (new),api/mod.rs}`, `tests/apps_api.rs` (new),
+  `proto/vam/v1/orchestrator.proto`, `crates/vam-spec/tests/{app_contract,openapi_yaml}.rs`,
+  `docs/api/openapi.yaml`, `crates/vam-cli/src/{cmd/apps.rs (new),cmd/mod.rs,main.rs,client.rs}`,
+  `crates/vam-cli/tests/cli_tests.rs`, `docs/src/content/docs/{orchestrator/api.md,getting-started/cli.md}`,
+  `e2e/docs-features.yaml`.
+- W3: `crates/vam-orchestrator/src/{keys.rs,api/auth.rs,api/apps.rs,apps.rs}`, `tests/apps_api.rs`,
+  `proto/vam/v1/orchestrator.proto`, `docs/api/openapi.yaml`, `crates/vam-spec/tests/openapi_yaml.rs`,
+  `crates/vam-cli/src/cmd/apps.rs`, docs pages as W2.
+- Close: `.cursor/workstreams/apps-spaces.md`, `.cursor/workstreams/README.md` row,
+  `design/vam-apps-spaces.md` (stale lines, section M).
+
+##### F. Hot files and lane overlap
+
+| File or area | Who else | P2's position |
+|---|---|---|
+| `api/run_start.rs`, `catalog_resolve.rs`, `manager.rs`, `agentic_spec.proto` | S2 now (hot-file lock); Apps P4 later; I2 after P4 | **Not touched in P2.** Lane 1 holds them at P4, not P2. |
+| `spaces.rs`, `api/spaces.rs` | S2 (`agent_version` columns, GET Space fields) | W1 first; S2's edits after W1 merges (Q3). |
+| `orchestrator.proto` | S2 adds `Space` fields from 9 (P0 note) | New messages after `App` only; different hunks. |
+| `docs/api/openapi.yaml`, `api/mod.rs` | S2 (Space upgrade route) | New `/v1/apps` paths; one `merge` line. Text merges. |
+| `keys.rs`, `api/auth.rs` | none live (agent access released; S1 done) | W3 owns them for its duration. |
+| S4 (App follow) | lane 3, on `feat/apps-spaces` | After P4 (Q10); P2 leaves its columns to it. |
+| Squrell-App | P7 AS-7.4 | No wave in P2 (Q10). |
+
+##### G. P0 hand-offs
+
+- Frozen numbers: `Space.app_id = 8`, `RunSpec.app_id = 14`, `RunStatus.app_id = 24`,
+  `CallerContext.app_id = 11`, `App` 1-8. P2 fills `Space.app_id` and returns `App`; it does not
+  touch `RunSpec`/`RunStatus`/`CallerContext` (`app_id` stays empty there until P4, and a client
+  `appId` on `POST /v1/runs` stays inert, P0 Q4).
+- Cedar `App` entity and `evaluate_in_app` exist (`vam-security/src/engine.rs`, nine tests in
+  `pdp_tests.rs`). P2 does not call them; personal Apps have no limit (locked decision 10).
+- P5 must reject any `App` reference outside a plain `forbid (principal in App::"…", …)` scope,
+  including `unless`/`!` forms, at catalog publish and when composing a run's policy set, before it
+  wires `evaluate_in_app`; `security.rs:643` holds `Arc<dyn PolicyDecisionPoint>`, so P5 adds a
+  defaulted trait method or a downcast; App egress limits compile per run set (fixed principal
+  `Agent::"egress"`). P2 changes nothing here; the close copies this list unchanged into P5.
+- App ids are minted by `spaces::mint_id` with prefix `app_`, which is the shape
+  `evaluate_in_app` accepts.
+
+##### H. App key bearer-path narrowing (W3 spec)
+
+Order in `authenticate_api_key`: hash lookup; non-`http` holder refused (as today); revoked 403
+(as today); **`expires_at <= now` 403 "API key has expired" for any `http` key (new)**;
+**`target_kind` set and not `app` 401 (new, fail closed)**; for `target_kind = 'app'`: the `apps`
+row exists, `deactivated_at` is NULL, `kind = 'shared'`, `owner_user_id` equals the key's owner,
+else 403; owner role and deactivation (as today); scopes: ordinary keys unchanged, App keys get the
+capability rule (Q5).
+
+Middleware (`bearer_auth_middleware`, after `:156`): if the key is an App key, split the raw path
+on `/`; refuse any segment that is empty (other than the leading one), `.`/`..`, or contains `%`;
+match `(method, segments)` against the table `[(GET, ["v1","apps",ID])]` where `ID` must equal the
+key's `target_id` exactly; no match is 403 `PERMISSION_DENIED` "an App key reaches only its own
+App", returned before the router. Query strings are ignored for matching. P3 adds
+`/v1/apps/{ID}/spaces…`, P4 adds `POST /v1/runs` and the run's events and approvals.
+
+Unit tests (W3 acceptance): ordinary `http` key unchanged on every route it had; App key 200 on its
+App; 403 on `GET /v1/agents`, `GET`/`POST /v1/keys`, `DELETE /v1/keys/{its own id}`, `GET /v1/spaces`,
+`POST /v1/runs`, `GET /v1/apps`, `GET /v1/apps/{other App of the same owner}`, `POST
+/v1/apps/{ID}/keys`, `PUT /v1/apps/{ID}/owner`; path tricks (`/v1/apps/{ID}/`, `//v1/apps/{ID}`,
+`/v1/apps/%61pp_…`, `/v1/apps/{ID}/..`, upper-case id) refused; expired, revoked,
+deactivated-App, owner-mismatch and unknown-target keys refused; a key whose owner lost
+`sessions:write` and `runs:write` keeps none of the capabilities; an App key on `/v1/me` gets 401
+(the middleware's existing mapping, `api/auth.rs:166-172`).
+
+##### I. Scope guardrails
+
+- Everything stays inside VAM (vamd, the `vam` CLI, the e2e runner) and, from P7, Squrell-App.
+  No external service, no email, Slack or other channel is added or called.
+- "Pinging" a user means assigning to their primary agent (`users.primary_agent_urn`). P2 pings
+  nobody: a reassigned App simply appears in the new owner's `GET /v1/apps`. A later notice, if
+  wanted, goes to the new owner's primary agent.
+- Personal use shows no change: no new step in any chat, run, grant or Space flow; personal Apps
+  have no limit, no secret change and cannot be edited by API; existing scenarios and CLI output are
+  unchanged (W1 to W3 re-run the guarded ones; the release PR runs the smoke set).
+- App keys are backend-only (D3); the docs line says so. No browser token in P2.
+
+##### J. Test commands
+
+```bash
+cargo test -p vam-orchestrator apps:: spaces:: keys:: api::auth
+cargo test -p vam-orchestrator --test apps_api
+cargo test -p vam-spec                         # conformance, examples_json, openapi_yaml, app_contract
+cargo test -p vam-cli --test cli_tests
+cargo test -p vam-e2e                          # check_fixtures
+cargo run -p vam-e2e -- check
+cargo check --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+scripts/e2e/run.sh --scenarios <the wave's CI ids>
+scripts/ci/local.sh --fast --base origin/feat/apps-spaces
+```
+
+##### K. Risks
+
+- **Every run path now writes to `apps`.** Mitigation: the fill runs under the lock the store
+  already holds, only on NULL, and never fails a run; W1's guarded scenarios and the review cover it.
+- **Path matching in the allowlist.** A lax match is a bypass. Mitigation: exact segments, no
+  escapes, unit tests for tricks, Opus review.
+- **Ordinary keys regress.** The expiry check applies to all `http` keys, and none carries
+  `expires_at` today (issue 6); unit test that a key with NULL `expires_at` is unaffected.
+- **S2 collision in `spaces.rs`.** Mitigation: W1 first and small (Q3); the release PR merges `main`
+  once.
+- **Reassign leaves an ex-owner with a working App key** (Q6). Mitigation: `revokeKeys`, the listed
+  keys in the response, and App-only reach.
+- **Sync merge size** (58 commits, 14k lines). Mitigation: one known conflict, `CI: full`, no code
+  edits in that PR.
+
+##### L. What must not be touched
+
+`api/run_start.rs`, `catalog_resolve.rs`, `manager.rs`, `proto/vam/v1/agentic_spec.proto`,
+`proto/vam/v1/baseline/*` (except taking `main`'s in the sync), `crates/vam-security/**`,
+`security.rs`, `caller_context.rs`, `inbox.rs`, `gateway.rs`, `grants.rs`, `workflow.proto`,
+`hosted_services.proto`. A wave that needs one stops and the phase session asks the owner.
+
+##### M. Tracker and design edits at close
+
+- Tracker P2: tick AS-2.1, AS-2.2, AS-2.5, AS-2.7; `current_phase: 3`; README row; progress row
+  `2026-MM-DD | 2 | sync (PR …), W0 (PR …), W1 personal Apps (PR …), W2 App API (PR …), W3 App keys
+  and reassign (PR …). Scoreboard: 6 new green + isolation green, 0 red, <n> fix cycles, <wall time>`.
+- P3 section: the allowlist gains `/v1/apps/{id}/spaces` rows; App Spaces get `app_id` at create
+  (the personal fill never overwrites it); reassign already moves their `space_create_keys` rows.
+- P4 section: fill `app_id` for NULL-agent default Spaces from the workspace binding (issue 4);
+  `an-org-admin-reassigns-…` is `changed` (Q8); `POST /v1/runs` joins the allowlist with AS-4.1;
+  App key capabilities `runs:start`/`spaces:create` are checked there.
+- Design `vam-apps-spaces.md`: §4.1 App key line says capabilities plus allowlist (Q5); §4.2 adds
+  App keys to the reassign transaction (Q6); §7 P2 says AS-2.2 lives in `spaces.rs` and adds the
+  seventh scenario; §1 "Not on main" drops "agent access" once released.
 
 ### Phase 3 — Shared Spaces by ref
 
