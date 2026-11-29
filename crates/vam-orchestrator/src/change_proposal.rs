@@ -6,10 +6,313 @@
 //! agent's own words, capped, plain text, shown labelled as the agent's. Nothing is stored
 //! until the gate parks the call as an approval of kind `change_proposal`.
 
-use serde_json::{json, Value};
-use vam_spec::outbox::{MAX_PROPOSAL_REASON_CHARS, PROPOSE_CHANGES};
+use std::collections::BTreeSet;
 
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use vam_spec::outbox::{
+    MAX_PROPOSALS_PER_RUN, MAX_PROPOSAL_REASON_CHARS, PROPOSAL_COOLDOWN_SECS, PROPOSE_CHANGES,
+};
+
+use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
+
+pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
+    connection.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS change_proposals (
+            proposal_id TEXT PRIMARY KEY NOT NULL,
+            run_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL DEFAULT '',
+            agent_urn TEXT NOT NULL DEFAULT '',
+            change TEXT NOT NULL,
+            target TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL,
+            requester_user_id TEXT NOT NULL,
+            routed_to TEXT NOT NULL DEFAULT 'self',
+            decided_by TEXT NOT NULL DEFAULT '',
+            decision_reason TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            decided_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_change_proposals_run ON change_proposals(run_id);
+        CREATE INDEX IF NOT EXISTS idx_change_proposals_target
+            ON change_proposals(requester_user_id, thread_id, change, target, state, decided_at);
+        ",
+    )?;
+    Ok(())
+}
+
+/// States of a stored proposal (the `ChangeProposalState` names, lower case).
+pub const STATE_PENDING: &str = "pending";
+pub const STATE_APPROVED: &str = "approved";
+pub const STATE_REFUSED: &str = "refused";
+pub const STATE_FAILED: &str = "failed";
+
+/// What the agent's skills and the node declare: the only things a proposal may name.
+#[derive(Debug, Clone, Default)]
+pub struct Declared {
+    pub hosts: BTreeSet<String>,
+    pub bindings: BTreeSet<String>,
+    pub tools: BTreeSet<String>,
+    /// Connectors a skill of the agent requires, that this node knows: (id, enabled).
+    pub connectors: Vec<(String, bool)>,
+}
+
+fn normalize_host(host: &str) -> String {
+    host.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// The declared facts for the run's session, read on the host from the agent the run is pinned
+/// to. Nothing here comes from the guest.
+pub(crate) fn declared(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Result<(Declared, String), String> {
+    let loaded = crate::policy_legacy::load_session_agent(store, session_id, None)
+        .map_err(|e| format!("propose_change could not read this agent: {e}"))?;
+    let Some(agent) = loaded.agent else {
+        return Err("propose_change could not find this run's agent.".to_string());
+    };
+    let skills = crate::permissions_migrate::load_skills(store, &agent, &loaded.resolve_owner)
+        .map_err(|e| format!("propose_change could not read this agent's skills: {e}"))?;
+    let mut d = Declared::default();
+    let mut required: BTreeSet<String> = BTreeSet::new();
+    for skill in &skills {
+        if !skill.requires_connector.is_empty() {
+            required.insert(skill.requires_connector.clone());
+        }
+        for cap in &skill.capabilities {
+            if let Some(host) = cap.strip_prefix("egress:") {
+                d.hosts.insert(normalize_host(host));
+            }
+        }
+        for tool in &skill.tools {
+            for e in &tool.egress {
+                d.hosts.insert(normalize_host(&e.host));
+            }
+        }
+        for req in
+            crate::secret_requirements::collect_skill_requirements(std::slice::from_ref(skill))
+        {
+            d.bindings.insert(req.name);
+        }
+    }
+    d.tools = store
+        .get_tool_catalog(session_id)
+        .map_err(|e| format!("propose_change could not read the tool list: {e}"))?
+        .into_iter()
+        .map(|t| t.tool_name)
+        .collect();
+    if let Ok(entries) = store.connector_entries() {
+        for entry in entries {
+            if required.contains(&entry.def.urn) {
+                let id = crate::connectors::connector_id(&entry.def);
+                let enabled = store.connector_enabled(&id).unwrap_or(false);
+                d.connectors.push((id, enabled));
+            }
+        }
+    }
+    Ok((d, agent.resource_id.map(|r| r.urn).unwrap_or_default()))
+}
+
+/// Whether `change` on `target` names something the agent and node declare. `Err` is the message
+/// the model sees; it never says what else exists.
+pub fn check_declared(change: &str, target: &str, d: &Declared) -> Result<(), String> {
+    let not = |what: &str| {
+        Err(format!(
+            "propose_change: '{target}' is not {what} for this agent, so it cannot be proposed."
+        ))
+    };
+    match change {
+        "ALLOW_HOST" => {
+            if d.hosts.contains(&normalize_host(target)) {
+                Ok(())
+            } else {
+                not("a host its skills declare")
+            }
+        }
+        "ALLOW_TOOL" => {
+            if d.tools.contains(target) && !vam_spec::outbox::is_outbox_tool(target) {
+                Ok(())
+            } else {
+                not("a tool it offers")
+            }
+        }
+        "SET_SECRET" => {
+            if d.bindings.contains(target) {
+                Ok(())
+            } else {
+                not("a secret its skills declare")
+            }
+        }
+        "CONNECT_CONNECTOR" => {
+            if d.connectors
+                .iter()
+                .any(|(id, enabled)| id == target && *enabled)
+            {
+                Ok(())
+            } else {
+                not("an enabled connector its skills need")
+            }
+        }
+        "ENABLE_CONNECTOR" => {
+            if d.connectors
+                .iter()
+                .any(|(id, enabled)| id == target && !*enabled)
+            {
+                Ok(())
+            } else {
+                not("a connector its skills need that is installed and not yet enabled")
+            }
+        }
+        _ => Err("propose_change: unknown change.".to_string()),
+    }
+}
+
+/// Who and where a proposal belongs, read from the run on the host.
+#[derive(Debug, Clone, Default)]
+pub struct RunFacts {
+    pub requester: String,
+    pub thread_id: String,
+}
+
+pub(crate) fn run_facts(store: &SqliteWorkflowStore, run_id: &str) -> RunFacts {
+    let requester = store.run_owner_user_id(run_id).unwrap_or_default();
+    let thread_id = store
+        .get_run_spec_context(run_id)
+        .ok()
+        .and_then(|(spec_json, _, _)| spec_json)
+        .and_then(|json| {
+            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
+        })
+        .map(|spec| spec.thread_id)
+        .unwrap_or_default();
+    RunFacts {
+        requester,
+        thread_id,
+    }
+}
+
+impl SqliteWorkflowStore {
+    fn proposals_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
+        self.connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)
+    }
+
+    /// The limits, read before a proposal is parked: at most [`MAX_PROPOSALS_PER_RUN`] per run,
+    /// none while the same target waits, and none for a target a person refused in this thread
+    /// in the last [`PROPOSAL_COOLDOWN_SECS`].
+    pub fn check_proposal_limits(
+        &self,
+        run_id: &str,
+        facts: &RunFacts,
+        change: &str,
+        target: &str,
+        now: i64,
+    ) -> Result<(), String> {
+        let conn = self
+            .proposals_conn()
+            .map_err(|_| "propose_change is unavailable right now.".to_string())?;
+        let unavailable = |_| "propose_change is unavailable right now.".to_string();
+        let in_run: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM change_proposals WHERE run_id = ?1",
+                params![run_id],
+                |r| r.get(0),
+            )
+            .map_err(unavailable)?;
+        if in_run >= MAX_PROPOSALS_PER_RUN as i64 {
+            return Err(format!(
+                "propose_change: rate limited. A run may make {MAX_PROPOSALS_PER_RUN} proposals."
+            ));
+        }
+        let waiting: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM change_proposals
+                 WHERE run_id = ?1 AND change = ?2 AND target = ?3 AND state = ?4",
+                params![run_id, change, target, STATE_PENDING],
+                |r| r.get(0),
+            )
+            .map_err(unavailable)?;
+        if waiting > 0 {
+            return Err("propose_change: this change is already waiting for a person.".to_string());
+        }
+        let refused: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM change_proposals
+                 WHERE requester_user_id = ?1 AND thread_id = ?2 AND change = ?3
+                   AND target = ?4 AND state = ?5 AND decided_at >= ?6",
+                params![
+                    facts.requester,
+                    facts.thread_id,
+                    change,
+                    target,
+                    STATE_REFUSED,
+                    now - PROPOSAL_COOLDOWN_SECS
+                ],
+                |r| r.get(0),
+            )
+            .map_err(unavailable)?;
+        if refused > 0 {
+            return Err(
+                "propose_change: a person refused this change in this thread recently. Do not propose it again; tell the user what you need instead."
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Stores a proposal that was just parked. `proposal_id` is the approval's request id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_change_proposal(
+        &self,
+        proposal_id: &str,
+        run_id: &str,
+        facts: &RunFacts,
+        agent_urn: &str,
+        planned: &Planned,
+        now: i64,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.proposals_conn()?;
+        conn.execute(
+            "INSERT OR IGNORE INTO change_proposals
+               (proposal_id, run_id, thread_id, agent_urn, change, target, reason, state,
+                requester_user_id, routed_to, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'self', ?10)",
+            params![
+                proposal_id,
+                run_id,
+                facts.thread_id,
+                agent_urn,
+                planned.change,
+                planned.target,
+                planned.reason,
+                STATE_PENDING,
+                facts.requester,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The state of a stored proposal, if any.
+    pub fn change_proposal_state(
+        &self,
+        proposal_id: &str,
+    ) -> Result<Option<String>, OrchestratorError> {
+        let conn = self.proposals_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT state FROM change_proposals WHERE proposal_id = ?1",
+                params![proposal_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+}
 
 /// Longest `target`, in bytes. Longer than any connector id, binding, tool name or host (253).
 pub const MAX_TARGET_BYTES: usize = 300;
@@ -75,16 +378,35 @@ fn template(change: &str, target: &str) -> (String, &'static str, &'static str) 
 /// Check one `propose_change` call. `Err` is the message the model sees; nothing is written.
 pub fn plan(
     store: &SqliteWorkflowStore,
+    session_id: &str,
     run_id: &str,
     args: &prost_types::Struct,
-) -> Result<Planned, String> {
+    now: i64,
+) -> Result<Checked, String> {
     if !run_has_propose_change(store, run_id) {
         return Err(format!(
             "propose_change is not enabled for this run (the harness switch {} is off).",
             vam_spec::outbox::PROPOSE_CHANGE_SWITCH
         ));
     }
-    plan_args(&crate::playbook_activation::struct_to_json(args))
+    let planned = plan_args(&crate::playbook_activation::struct_to_json(args))?;
+    let (declared, agent_urn) = declared(store, session_id)?;
+    check_declared(&planned.change, &planned.target, &declared)?;
+    let facts = run_facts(store, run_id);
+    store.check_proposal_limits(run_id, &facts, &planned.change, &planned.target, now)?;
+    Ok(Checked {
+        planned,
+        facts,
+        agent_urn,
+    })
+}
+
+/// A proposal that passed every check, with what the gate stores beside it.
+#[derive(Debug, Clone)]
+pub struct Checked {
+    pub planned: Planned,
+    pub facts: RunFacts,
+    pub agent_urn: String,
 }
 
 /// The argument checks of [`plan`], on plain JSON.
@@ -176,5 +498,37 @@ mod tests {
         ] {
             assert!(plan_args(&bad).is_err(), "{bad}");
         }
+    }
+
+    fn declared_fixture() -> Declared {
+        Declared {
+            hosts: ["api.example.com".to_string()].into(),
+            bindings: ["GRAPH_KEY".to_string()].into(),
+            tools: ["read_file".to_string(), "post_message".to_string()].into(),
+            connectors: vec![("microsoft-365".into(), true), ("jira".into(), false)],
+        }
+    }
+
+    #[test]
+    fn only_declared_things_can_be_proposed() {
+        let d = declared_fixture();
+        assert!(check_declared("ALLOW_HOST", "API.example.com.", &d).is_ok());
+        assert!(check_declared("ALLOW_HOST", "evil.example", &d).is_err());
+        assert!(check_declared("ALLOW_TOOL", "read_file", &d).is_ok());
+        assert!(
+            check_declared("ALLOW_TOOL", "post_message", &d).is_err(),
+            "outbox tools are not proposable"
+        );
+        assert!(check_declared("ALLOW_TOOL", "rm_rf", &d).is_err());
+        assert!(check_declared("SET_SECRET", "GRAPH_KEY", &d).is_ok());
+        assert!(check_declared("SET_SECRET", "OTHER", &d).is_err());
+        assert!(check_declared("CONNECT_CONNECTOR", "microsoft-365", &d).is_ok());
+        assert!(
+            check_declared("CONNECT_CONNECTOR", "jira", &d).is_err(),
+            "not enabled: ask for enabling first"
+        );
+        assert!(check_declared("ENABLE_CONNECTOR", "jira", &d).is_ok());
+        assert!(check_declared("ENABLE_CONNECTOR", "microsoft-365", &d).is_err());
+        assert!(check_declared("RAISE_LIMIT", "x", &d).is_err());
     }
 }

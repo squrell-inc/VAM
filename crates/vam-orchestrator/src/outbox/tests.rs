@@ -1661,7 +1661,7 @@ fn propose_change_parks_a_change_proposal_with_a_host_written_card() {
     let resp = intent(
         &fx,
         "propose_change",
-        &propose_args("ALLOW_HOST", "api.example.com", "needs the price list"),
+        &propose_args("ALLOW_TOOL", "read_file", "needs the price list"),
     );
     assert_eq!(resp.disposition, Disposition::Suspended as i32, "{resp:?}");
     let id = rid_of(&resp);
@@ -1673,7 +1673,11 @@ fn propose_change_parks_a_change_proposal_with_a_host_written_card() {
     let stored = fx.store.get_approval(&id).expect("approval");
     assert_eq!(
         stored.approval_message,
-        "Allow this agent to reach api.example.com"
+        "Allow this agent to use the tool read_file"
+    );
+    assert_eq!(
+        fx.store.change_proposal_state(&id).unwrap().as_deref(),
+        Some("pending")
     );
     let requested: serde_json::Value = serde_json::from_str(&stored.requested_args_json).unwrap();
     assert_eq!(requested["jig"], "vam.change_proposal");
@@ -1702,6 +1706,62 @@ fn propose_change_parks_a_change_proposal_with_a_host_written_card() {
 }
 
 #[test]
+fn propose_change_refuses_a_target_the_agent_does_not_declare() {
+    let fx = fixture_with(
+        Perms::Rules(ToolDefault::Deny, vec![]),
+        json!({"human": {"proposeChange": true}}),
+    );
+    for (change, target) in [
+        ("ALLOW_HOST", "evil.example"),
+        ("ALLOW_TOOL", "no_such_tool"),
+        ("ALLOW_TOOL", "propose_change"),
+        ("SET_SECRET", "ANY_SECRET"),
+        ("CONNECT_CONNECTOR", "microsoft-365"),
+        ("ENABLE_CONNECTOR", "microsoft-365"),
+    ] {
+        let resp = intent(&fx, "propose_change", &propose_args(change, target, ""));
+        assert_eq!(
+            resp.disposition,
+            Disposition::Denied as i32,
+            "{change} {target}"
+        );
+        assert!(
+            format!("{resp:?}").contains("cannot be proposed"),
+            "{resp:?}"
+        );
+    }
+    assert_eq!(fx.store.pending_approval_kind(&fx.run), None);
+}
+
+#[test]
+fn a_second_proposal_for_the_same_target_waits_for_the_first() {
+    let fx = fixture_with(
+        Perms::Rules(ToolDefault::Deny, vec![]),
+        json!({"human": {"proposeChange": true}}),
+    );
+    let first = intent(
+        &fx,
+        "propose_change",
+        &propose_args("ALLOW_TOOL", "read_file", ""),
+    );
+    assert_eq!(
+        first.disposition,
+        Disposition::Suspended as i32,
+        "{first:?}"
+    );
+    let again = intent(
+        &fx,
+        "propose_change",
+        &propose_args("ALLOW_TOOL", "read_file", ""),
+    );
+    assert_eq!(again.disposition, Disposition::Denied as i32);
+    assert!(
+        format!("{again:?}").contains("already waiting"),
+        "{again:?}"
+    );
+}
+
+#[test]
 fn propose_change_refuses_a_change_off_the_closed_list() {
     let fx = fixture_with(
         Perms::Rules(ToolDefault::Deny, vec![]),
@@ -1713,4 +1773,73 @@ fn propose_change_refuses_a_change_off_the_closed_list() {
         format!("{resp:?}").contains("CONNECT_CONNECTOR"),
         "{resp:?}"
     );
+}
+
+#[test]
+fn the_run_cap_and_the_refusal_cooldown_are_enforced_from_stored_rows() {
+    use crate::change_proposal::{Planned, RunFacts};
+    let fx = fixture_with(Perms::Legacy, json!({}));
+    let facts = RunFacts {
+        requester: "u1".into(),
+        thread_id: "t1".into(),
+    };
+    let planned = |target: &str| Planned {
+        change: "ALLOW_HOST".into(),
+        target: target.into(),
+        reason: String::new(),
+        card: json!({}),
+    };
+    let now = 1_000_000;
+    for (i, host) in ["a.example", "b.example", "c.example"].iter().enumerate() {
+        assert!(fx
+            .store
+            .check_proposal_limits("run-x", &facts, "ALLOW_HOST", host, now)
+            .is_ok());
+        fx.store
+            .insert_change_proposal(
+                &format!("p{i}"),
+                "run-x",
+                &facts,
+                "urn:a",
+                &planned(host),
+                now,
+            )
+            .unwrap();
+    }
+    let err = fx
+        .store
+        .check_proposal_limits("run-x", &facts, "ALLOW_HOST", "d.example", now)
+        .unwrap_err();
+    assert!(err.contains("rate limited"), "{err}");
+    // Another run of the same thread: a refused target waits 24 hours, others do not.
+    fx.store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE change_proposals SET state = 'refused', decided_at = ?1 WHERE proposal_id = 'p0'",
+            [now],
+        )
+        .unwrap();
+    let cool = fx
+        .store
+        .check_proposal_limits("run-y", &facts, "ALLOW_HOST", "a.example", now + 60)
+        .unwrap_err();
+    assert!(cool.contains("refused"), "{cool}");
+    assert!(fx
+        .store
+        .check_proposal_limits("run-y", &facts, "ALLOW_HOST", "a.example", now + 25 * 3600)
+        .is_ok());
+    assert!(fx
+        .store
+        .check_proposal_limits("run-y", &facts, "ALLOW_HOST", "z.example", now + 60)
+        .is_ok());
+    let other_thread = RunFacts {
+        requester: "u1".into(),
+        thread_id: "t2".into(),
+    };
+    assert!(fx
+        .store
+        .check_proposal_limits("run-y", &other_thread, "ALLOW_HOST", "a.example", now + 60)
+        .is_ok());
 }

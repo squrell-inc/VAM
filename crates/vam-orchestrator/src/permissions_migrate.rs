@@ -310,7 +310,7 @@ fn stricter_rule(left: ScopeRule, right: ScopeRule) -> ScopeRule {
     }
 }
 
-fn load_skills(
+pub(crate) fn load_skills(
     store: &SqliteWorkflowStore,
     spec: &AgentSpec,
     owner: &str,
