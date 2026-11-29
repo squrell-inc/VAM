@@ -13,12 +13,13 @@ when:
   - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 202, body: { spec: { spaceId: "{{sp}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model } } }, remember: { field: status.runId.urn, as: run } }
   - identity-request: { as: org-publisher, credential: key, method: post, path: "/v1/runs/{{run}}/stop", status: 200 }
 then:
-  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/runs/{{run}}", status: 200, fields: { appId: "{{app:shared-app}}", spaceId: "{{sp}}" } }
-  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/runs?appId={{app:shared-app}}&spaceId={{sp}}", status: 200, contains: "{{run}}" }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/runs/{{run}}", status: 200, fields: { status.appId: "{{app:shared-app}}", status.spaceId: "{{sp}}" } }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/runs/{{run}}/events", status: 200 }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/runs", status: 200, fields: { statuses.0.appId: "{{app:shared-app}}" } }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/runs?appId={{app:shared-app}}&spaceId={{sp}}", status: 200, fields: { statuses.0.appId: "{{app:shared-app}}", statuses.0.spaceId: "{{sp}}" } }
 guards:
   - vam:crates/vam-orchestrator/src/api/run_start.rs
   - vam:crates/vam-orchestrator/src/api/auth.rs
   - vam:crates/vam-orchestrator/src/spaces.rs
   - vam:crates/vam-orchestrator/src/apps.rs
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

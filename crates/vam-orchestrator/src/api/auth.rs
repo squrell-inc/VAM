@@ -142,6 +142,8 @@ enum Seg {
     Lit(&'static str),
     OwnApp,
     SpaceId,
+    /// One run id as a client sends it: the URN with `:` and `/` percent-encoded.
+    RunId,
 }
 
 struct Row {
@@ -151,7 +153,7 @@ struct Row {
 
 /// Default deny: the only routes an App key may call. One row per route; `OwnApp` matches the
 /// key's own App id. Later phases add rows here and nowhere else.
-fn app_key_allowlist() -> [Row; 5] {
+fn app_key_allowlist() -> [Row; 8] {
     [
         Row {
             method: Method::GET,
@@ -190,7 +192,59 @@ fn app_key_allowlist() -> [Row; 5] {
             method: Method::POST,
             segs: &[Seg::Lit("v1"), Seg::Lit("runs")],
         },
+        // Reads its own App's runs: the list is forced to the App, a status or events read of a
+        // run stamped with another App (or none) is a 404.
+        Row {
+            method: Method::GET,
+            segs: &[Seg::Lit("v1"), Seg::Lit("runs")],
+        },
+        Row {
+            method: Method::GET,
+            segs: &[Seg::Lit("v1"), Seg::Lit("runs"), Seg::RunId],
+        },
+        Row {
+            method: Method::GET,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("runs"),
+                Seg::RunId,
+                Seg::Lit("events"),
+            ],
+        },
     ]
+}
+
+/// Every byte is printable ASCII and none is `\`, `;`, `?` or `#`. A `%` is allowed only as the
+/// two escapes a run id needs (`%3A` for `:` and `%2F` for `/`), so no other escape can decode
+/// into a different path; only a run id segment accepts them ([`is_run_segment`]).
+fn raw_path_bytes_ok(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            match bytes.get(i + 1..i + 3) {
+                Some(b"3A" | b"3a" | b"2F" | b"2f") => {
+                    i += 3;
+                    continue;
+                }
+                _ => return false,
+            }
+        }
+        if !(0x21..=0x7e).contains(&b) || matches!(b, b'\\' | b';' | b'?' | b'#') {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A run id segment: letters, digits, `.`, `_`, `-`, and the encoded `:` and `/` of a URN.
+fn is_run_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg.len() <= 200
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'%'))
 }
 
 /// True when an App key bound to `own_app` may send `method` to the raw request path.
@@ -210,10 +264,7 @@ pub(crate) fn app_key_allows(method: &Method, raw_path: &str, own_app: &str) -> 
     if bytes.first() != Some(&b'/') || bytes.len() > APP_KEY_PATH_MAX {
         return false;
     }
-    if !bytes
-        .iter()
-        .all(|b| (0x21..=0x7e).contains(b) && !matches!(b, b'%' | b'\\' | b';' | b'?' | b'#'))
-    {
+    if !raw_path_bytes_ok(bytes) {
         return false;
     }
     let segments: Vec<&str> = raw_path[1..].split('/').collect();
@@ -230,6 +281,7 @@ pub(crate) fn app_key_allows(method: &Method, raw_path: &str, own_app: &str) -> 
                 Seg::Lit(lit) => lit == got,
                 Seg::OwnApp => *got == own_app,
                 Seg::SpaceId => crate::spaces::is_space_id(got),
+                Seg::RunId => is_run_segment(got),
             })
     })
 }
@@ -563,6 +615,7 @@ mod tests {
                     Seg::Lit(l) => (*l).to_string(),
                     Seg::OwnApp => "{own}".to_string(),
                     Seg::SpaceId => "{space}".to_string(),
+                    Seg::RunId => "{run}".to_string(),
                 })
                 .collect();
             format!("{} /{}", row.method, segs.join("/"))
@@ -577,8 +630,53 @@ mod tests {
                 "POST /v1/apps/{own}/spaces".to_string(),
                 "GET /v1/apps/{own}/spaces/{space}".to_string(),
                 "POST /v1/runs".to_string(),
+                "GET /v1/runs".to_string(),
+                "GET /v1/runs/{run}".to_string(),
+                "GET /v1/runs/{run}/events".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn an_app_key_reads_runs_only_by_an_encoded_run_id() {
+        let run = "urn%3Avam%3Arun%3Alocal.vam.dev%2Facme%2Frun-18ec7f5";
+        assert!(app_key_allows(&Method::GET, "/v1/runs", APP));
+        assert!(app_key_allows(
+            &Method::GET,
+            &format!("/v1/runs/{run}"),
+            APP
+        ));
+        assert!(app_key_allows(
+            &Method::GET,
+            &format!("/v1/runs/{run}/events"),
+            APP
+        ));
+        assert!(app_key_allows(&Method::POST, "/v1/runs", APP));
+        for (method, path) in [
+            (Method::POST, format!("/v1/runs/{run}")),
+            (Method::POST, format!("/v1/runs/{run}/stop")),
+            (Method::POST, format!("/v1/runs/{run}/cancel")),
+            (Method::POST, format!("/v1/runs/{run}/messages")),
+            (Method::GET, format!("/v1/runs/{run}/receipt")),
+            (Method::GET, format!("/v1/runs/{run}/evidence")),
+            (Method::GET, format!("/v1/runs/{run}/trajectory")),
+            (Method::DELETE, "/v1/runs".to_string()),
+            // A literal slash makes more segments; any other escape is refused outright.
+            (
+                Method::GET,
+                "/v1/runs/urn:vam:run:local.vam.dev/acme/run-1".to_string(),
+            ),
+            (Method::GET, "/v1/runs/run%41".to_string()),
+            (Method::GET, "/v1/runs/%2e%2e".to_string()),
+            (Method::GET, "/v1/runs/a%252Fb".to_string()),
+            (Method::GET, "/v1/runs/%".to_string()),
+            (Method::GET, "/v1/runs/%3".to_string()),
+            (Method::GET, "/v1/runs/..".to_string()),
+            (Method::GET, "/v1/runs/a;b".to_string()),
+            (Method::GET, format!("/v1/runs/{}", "a".repeat(201))),
+        ] {
+            assert!(!app_key_allows(&method, &path, APP), "{method} {path}");
+        }
     }
 
     fn app_context(app_id: &str) -> AuthContext {

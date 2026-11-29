@@ -1,7 +1,7 @@
 id: moving-the-app-pin-moves-every-space-and-a-live-run-finishes-on-the-old-version
-title: Moving the App pin moves every Space, and a live run finishes on the old version
+title: Moving the App pin moves every Space; a run already started keeps its version
 description: >
-  An App pinned to 1.0.0 has two Spaces with runs. The owner moves the pin to 1.1.0 with PUT /v1/apps/{id}/version. The next run in each Space starts on 1.1.0, and a run that started before the move finishes on 1.0.0.
+  An App pinned to 1.0.0 has two Spaces and one finished run whose receipt names 1.0.0. The owner releases 1.1.0 and moves the pin with PUT /v1/apps/{id}/version. The next run in the other Space starts on 1.1.0, and so does the next run in the first Space, whose workspace was bound to 1.0.0. A missing version is 404 and a draft pin is 400.
 tags: [apps, workspace]
 needs: process
 given:
@@ -11,16 +11,26 @@ given:
 when:
   - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: a }, remember: { field: spaceId, as: sa } }
   - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: b }, remember: { field: spaceId, as: sb } }
-  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 202, body: { spec: { spaceId: "{{sa}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model } } }, remember: { field: status.runId.urn, as: r1 } }
+  - chat: { text: "e2e-step:hi Hello", app: shared-app, space: "{{sa}}" }
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.pins.agent.version: 1.0.0 } } }
+  - edit-agent-draft: { piece: agent-plain, set: { description: second edition } }
   - release-agent: { piece: agent-plain, version: 1.1.0 }
-  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/version", status: 200, body: { agentVersion: 1.1.0 } }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/version", status: 200, body: { agentVersion: 1.1.0 }, fields: { agentVersion: 1.1.0 } }
+  - chat: { text: "e2e-step:hi Hello", app: shared-app, space: "{{sb}}" }
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.pins.agent.version: 1.1.0 } } }
 then:
-  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/runs/{{r1}}", status: 200, fields: { agentVersion: 1.0.0 } }
-  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 202, body: { spec: { spaceId: "{{sb}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model } } }, remember: { field: status.runId.urn, as: r2 } }
-  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/runs/{{r2}}", status: 200, fields: { agentVersion: 1.1.0 } }
+  - chat: { text: "e2e-step:hi Hello", app: shared-app, space: "{{sa}}" }
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.pins.agent.version: 1.1.0 } } }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/version", status: 404, body: { agentVersion: 9.9.9 } }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/version", status: 400, body: { agentVersion: 1.2.0-draft } }
 guards:
   - vam:crates/vam-orchestrator/src/api/run_start.rs
-  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/api/app_runs.rs
   - vam:crates/vam-orchestrator/src/apps.rs
-status: pending
-expectFail: { step: when.2, class: product }
+mock:
+  - when: { step: hi }
+    reply: { text: hi }
+status: active

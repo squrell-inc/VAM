@@ -1,7 +1,7 @@
 id: an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs
 title: An org admin reassigns a shared App, the new owner gets it, and its App key follows
 description: >
-  PUT /v1/apps/{id}/owner (users:admin) moves the App to an active user allowed its agent. The new owner reads and lists it, the old owner no longer does, and the App key keeps reading its App. Phase 4 adds the run by the App key to this scenario.
+  PUT /v1/apps/{id}/owner (users:admin) moves the App to an active user allowed its agent. The new owner reads and lists it, the old owner no longer does, and the App key keeps reading its App. A run the App key then starts belongs to the new owner: it is in their run list and not in the old owner's.
 tags: [apps, members, permissions]
 needs: process
 given:
@@ -17,9 +17,18 @@ then:
   - identity-request: { as: member, credential: key, method: get, path: /v1/apps, status: 200, contains: "{{app:shared-app}}" }
   - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}", status: 404 }
   - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}", status: 200 }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: after-move }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:hi Hello", app: shared-app, space: "{{sp}}", wait: false }
+  - identity-request: { as: member, credential: key, method: get, path: "/v1/runs?appId={{app:shared-app}}", status: 200, fields: { statuses.0.spaceId: "{{sp}}" }, remember: { field: statuses.0.runId.urn, as: moved } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/runs/{{moved}}/stop", status: 200 }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/runs?appId={{app:shared-app}}", status: 200, lacks: "{{sp}}" }
 guards:
   - vam:crates/vam-orchestrator/src/api/mod.rs
   - vam:crates/vam-orchestrator/src/keys.rs
   - vam:crates/vam-orchestrator/src/api/auth.rs
   - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/app_runs.rs
+mock:
+  - when: { step: hi }
+    reply: { text: hi }
 status: active

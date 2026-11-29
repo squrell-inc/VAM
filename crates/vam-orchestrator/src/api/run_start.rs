@@ -339,6 +339,8 @@ pub async fn start_run(
         },
     )?;
     super::app_runs::check_place(state, caller, &place.space)?;
+    // The stamped App is the Space's: a personal run never carries a client's `app_id`.
+    spec.app_id = place.space.app_id.clone().unwrap_or_default();
     let workspace_id = place.space.space_id.clone();
     let thread_ref = place.thread.thread_id.clone();
     let thread_label = place.thread.label.clone();
@@ -407,11 +409,14 @@ pub async fn start_run(
         }
     }
 
-    crate::catalog_resolve::apply_workspace_version_pin(
-        &mut spec,
-        workspace_meta.as_ref(),
-        &workspace_id,
-    )?;
+    // A shared App's pin is authoritative (`app_runs`): the workspace's older pin does not veto it.
+    if caller.app_id.is_none() {
+        crate::catalog_resolve::apply_workspace_version_pin(
+            &mut spec,
+            workspace_meta.as_ref(),
+            &workspace_id,
+        )?;
+    }
 
     let agent = if let Some(urn) = requested_urn {
         crate::catalog_resolve::load_agent_for_run(
@@ -572,6 +577,21 @@ pub async fn start_run(
         }
     }
     // Who asked and from where; evidence only, so a failure is logged.
+    // The App and Space the run belongs to, from the resolved Space, never from the request. A
+    // run of an App Space also marks the Space active.
+    if let Err(err) =
+        state
+            .store
+            .stamp_run_place(&run_id, place.space.app_id.as_deref(), &workspace_id)
+    {
+        let _ = state.store.update_run_state(&run_id, "FAILED");
+        return Err(err.into());
+    }
+    if caller.app_id.is_some() {
+        let _ = state
+            .store
+            .touch_space(caller.owner_user_id.as_str(), &workspace_id);
+    }
     if let Err(err) = state.store.record_run_request_for(&run_id, caller) {
         tracing::warn!("run request write failed for {run_id}: {err}");
     }

@@ -109,6 +109,9 @@ pub struct WorkspaceAgentBind<'a> {
     pub agent_urn: &'a str,
     pub agent_digest: &'a str,
     pub agent_version: Option<&'a WorkspaceAgentVersion>,
+    /// The host resolved this version as authoritative (a shared App's pin): a different bound
+    /// version is replaced instead of refused. `workspace.json` then says "last version run here".
+    pub repin: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -315,7 +318,9 @@ pub fn ensure_workspace_json(
             }
             if let Some(pin) = bind.agent_version {
                 if let Some(bound_version) = meta.agent_version.as_ref() {
-                    if !bound_version.matches(pin) {
+                    if !bound_version.matches(pin) && bind.repin {
+                        meta.agent_version = Some(pin.clone());
+                    } else if !bound_version.matches(pin) {
                         return Err(Drive9Error::Layout(format!(
                             "workspace '{}' is bound to agent version '{}', cannot bind '{}'",
                             workspace_id,
@@ -908,6 +913,7 @@ mod tests {
                 agent_urn: "urn:vam:agent:test",
                 agent_digest: "digest123",
                 agent_version: None,
+                repin: false,
             }),
         )
         .unwrap();
@@ -920,6 +926,7 @@ mod tests {
                 agent_urn: "urn:vam:agent:test",
                 agent_digest: "digest456",
                 agent_version: None,
+                repin: false,
             }),
         )
         .unwrap();
@@ -943,6 +950,7 @@ mod tests {
                 agent_urn: "urn:vam:agent:test",
                 agent_digest: "digest123",
                 agent_version: Some(&draft),
+                repin: false,
             }),
         )
         .unwrap();
@@ -964,10 +972,43 @@ mod tests {
                 agent_urn: "urn:vam:agent:test",
                 agent_digest: "digest123",
                 agent_version: Some(&released),
+                repin: false,
             }),
         )
         .unwrap_err();
         assert!(err.to_string().contains("1.0.0-draft"));
+    }
+
+    #[test]
+    fn a_host_resolved_pin_replaces_an_older_one() {
+        let dir = tempdir().unwrap();
+        let mat = dir.path();
+        let pin = |minor| WorkspaceAgentVersion {
+            major: 1,
+            minor,
+            patch: 0,
+            prerelease: String::new(),
+        };
+        let bind = |v: &'static WorkspaceAgentVersion, repin| WorkspaceAgentBind {
+            agent_urn: "urn:vam:agent:test",
+            agent_digest: "d",
+            agent_version: Some(v),
+            repin,
+        };
+        let v0: &'static WorkspaceAgentVersion = Box::leak(Box::new(pin(0)));
+        let v1: &'static WorkspaceAgentVersion = Box::leak(Box::new(pin(1)));
+        ensure_workspace_json(mat, "sp", Some(bind(v0, false))).unwrap();
+        assert!(ensure_workspace_json(mat, "sp", Some(bind(v1, false))).is_err());
+        let meta = ensure_workspace_json(mat, "sp", Some(bind(v1, true))).unwrap();
+        assert_eq!(
+            meta.agent_version.as_ref().map(|v| v.label()).as_deref(),
+            Some("1.1.0")
+        );
+        let again = ensure_workspace_json(mat, "sp", None).unwrap();
+        assert_eq!(
+            again.agent_version.as_ref().map(|v| v.label()).as_deref(),
+            Some("1.1.0")
+        );
     }
 
     #[test]

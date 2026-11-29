@@ -1,0 +1,29 @@
+id: an-app-approval-reaches-the-app-owner
+title: A guarded tool call in an App run waits for the App owner's approval
+description: >
+  An App key starts a run whose agent has a guarded tool. The approval is in the owner's own list, and the owner's Approve finishes the run. The App key itself cannot decide it.
+tags: [apps, approval]
+needs: process
+given:
+  - org-publisher
+  - agent-with-guarded-tool
+  - shared-app-guarded
+when:
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-guarded}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:ask Write the note", app: shared-app-guarded, space: "{{sp}}", wait: true }
+  - expect: { approval: pending, tool: write_file }
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: get, path: /v1/approvals, status: 403 }
+  - approve: latest
+then:
+  - expect: { run: succeeded }
+  - expect: { event: tool.completed, tool: write_file }
+guards:
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/app_runs.rs
+  - vam:crates/vam-orchestrator/src/approvals/**
+mock:
+  - when: { afterTool: write_file }
+    reply: { text: done }
+  - when: { step: ask }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e } } }
+status: active
