@@ -1,0 +1,24 @@
+id: proposal-the-member-cannot-apply-goes-to-the-admin
+title: A proposal the member cannot apply goes to the admin queue and the run resumes at once
+description: >
+  ENABLE_CONNECTOR needs an org admin. The member sees Send to the admin on the card, the proposal lands in GET /v1/change-requests for the admin, the run resumes with sent-pending, and the admin approving applies it with the admin's rights.
+tags: [approval, members]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - agent-that-may-propose-changes
+when:
+  - chat: { text: "e2e-step:ask Use the calendar", as: member }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/change-requests, status: 200 }
+then:
+  - expect: { run: succeeded }
+guards:
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/hitl.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+mock:
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: "api.example.com", reason: "needs the price list" } } }
+status: pending
+expectFail: { step: when.1, class: product }

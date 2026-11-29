@@ -1,0 +1,43 @@
+{
+  "name": "vam.change_proposal",
+  "doc": "An agent-proposed change card. The host writes every field except `reason`, which is the agent's own words (at most 280 characters, shown as plain text and labelled as the agent's). Approve applies the change under the approver's rights; Refuse does not.",
+  "inputSchema": {
+    "type": "object",
+    "required": ["change", "title", "target", "risk", "effect"],
+    "additionalProperties": false,
+    "properties": {
+      "change": { "type": "string", "enum": ["CONNECT_CONNECTOR", "SET_SECRET", "ALLOW_TOOL", "ALLOW_HOST", "ENABLE_CONNECTOR"] },
+      "title": { "type": "string", "maxLength": 300 },
+      "target": { "type": "string", "maxLength": 300 },
+      "risk": { "type": "string", "enum": ["low", "medium", "high"] },
+      "effect": { "type": "string", "maxLength": 300 },
+      "reason": { "type": "string", "maxLength": 280 }
+    }
+  },
+  "resultSchema": {
+    "type": "object",
+    "required": ["decision"],
+    "additionalProperties": false,
+    "properties": {
+      "decision": { "type": "string", "enum": ["approve", "deny"] }
+    }
+  },
+  "ir": {
+    "version": 1,
+    "catalog": "vam/1",
+    "jig": "vam.change_proposal",
+    "root": "root",
+    "state": { "decision": "" },
+    "nodes": {
+      "root": { "type": "Stack", "props": { "gap": "medium" }, "children": ["title", "target", "effect", "why_label", "why", "row"] },
+      "title": { "type": "Text", "props": { "text": { "$data": "/title" }, "emphasis": "strong" } },
+      "target": { "type": "Text", "props": { "text": { "$data": "/target" } } },
+      "effect": { "type": "Text", "props": { "text": { "$data": "/effect" }, "tone": "warning" } },
+      "why_label": { "type": "Text", "props": { "text": "The agent's reason", "tone": "info" }, "visible": { "$data": "/reason" } },
+      "why": { "type": "Text", "props": { "text": { "$data": "/reason" } }, "visible": { "$data": "/reason" } },
+      "row": { "type": "Stack", "props": { "direction": "horizontal", "gap": "small" }, "children": ["ok", "no"] },
+      "ok": { "type": "Button", "props": { "label": "Approve", "tone": "success", "action": { "event": "submit", "set": { "decision": "approve" } } } },
+      "no": { "type": "Button", "props": { "label": "Refuse", "tone": "danger", "action": { "event": "submit", "set": { "decision": "deny" } } } }
+    }
+  }
+}

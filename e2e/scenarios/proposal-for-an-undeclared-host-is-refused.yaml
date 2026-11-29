@@ -1,0 +1,23 @@
+id: proposal-for-an-undeclared-host-is-refused
+title: A proposal for a host no skill of the agent declares is refused and stores nothing
+description: >
+  The agent proposes ALLOW_HOST for a host that is not in any skill egress of this agent. The host answers the tool call with a typed refusal, no approval is created, and no proposal row is written.
+tags: [approval, members]
+needs: process
+given:
+  - org-member
+  - agent-with-egress-probe
+when:
+  - chat: { text: "e2e-step:ask Fetch from evil.example", as: org-member }
+  - expect: { thread: { role: tool, contains: "not offered" } }
+then:
+  - expect: { run: succeeded }
+guards:
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/hitl.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+mock:
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: "api.example.com", reason: "needs the price list" } } }
+status: pending
+expectFail: { step: when.1, class: product }
