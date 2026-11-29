@@ -108,6 +108,7 @@ pub mod skill_connector_file;
 pub mod skill_package_admit;
 pub mod skill_package_resolve;
 pub mod skill_packages;
+pub mod space_upgrade;
 pub mod spaces;
 pub mod ttl;
 pub use vam_security::ssrf_guard;

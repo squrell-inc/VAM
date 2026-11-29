@@ -36,6 +36,7 @@ pub(crate) mod resume_decisions;
 pub mod resume_run;
 pub mod run_start;
 pub mod skill_packages;
+pub mod space_upgrade;
 pub mod spaces;
 mod stop;
 pub mod telemetry_stream;
@@ -213,6 +214,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/workspaces/{id}/files", workspace_files::list_route())
         .merge(workspace_files::path_routes())
         .merge(spaces::routes())
+        .merge(space_upgrade::routes())
         .merge(notifications::routes())
         .merge(fix_requests::routes())
         .merge(contacts::routes())
@@ -3509,6 +3511,12 @@ fn prepare_thread_context(
                 .and_then(|r| r.version)
                 .map(|version| vam_storage::WorkspaceAgentVersion::from_spec(&version))
         });
+    // The run's pin came from the Space row, which is the authority; a file that still holds
+    // the version last run here moves to it (an upgrade or a rollback in between).
+    if let Some(pin) = agent_version.as_ref() {
+        vam_storage::repin_workspace_json(materialized, pin)
+            .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    }
     vam_storage::ensure_workspace_json(
         materialized,
         workspace_id,
