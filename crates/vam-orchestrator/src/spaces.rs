@@ -51,7 +51,7 @@ pub fn mint_id(prefix: &str) -> String {
     id
 }
 
-fn has_id_shape(value: &str, prefix: &str) -> bool {
+pub(crate) fn has_id_shape(value: &str, prefix: &str) -> bool {
     value.strip_prefix(prefix).is_some_and(|rest| {
         rest.len() == 26
             && rest
@@ -119,6 +119,8 @@ pub struct SpaceRow {
     pub created_by_grant_id: Option<String>,
     pub created_at: i64,
     pub last_active_at: i64,
+    /// The App this Space belongs to; `None` until filled, or while no agent is bound.
+    pub app_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +135,7 @@ pub struct ThreadRow {
 }
 
 const SPACE_COLUMNS: &str = "space_id, owner_user_id, agent_urn, label, is_default, default_key, \
-     default_thread_id, created_via, created_by_grant_id, created_at, last_active_at";
+     default_thread_id, created_via, created_by_grant_id, created_at, last_active_at, app_id";
 const THREAD_COLUMNS: &str =
     "space_id, thread_id, label, state, created_via, created_by_grant_id, created_at";
 
@@ -150,6 +152,7 @@ fn space_from_row(row: &Row<'_>) -> rusqlite::Result<SpaceRow> {
         created_by_grant_id: row.get(8)?,
         created_at: row.get(9)?,
         last_active_at: row.get(10)?,
+        app_id: row.get(11)?,
     })
 }
 
@@ -215,7 +218,43 @@ fn not_found_space() -> OrchestratorError {
     OrchestratorError::NotFound("space not found".into())
 }
 
+/// Gives a Space with an agent and no App the owner's personal App for that agent (created on
+/// first use). Writes only a NULL `app_id`, so a shared App's id is never overwritten.
+pub(crate) fn fill_personal_app_in(
+    conn: &Connection,
+    owner: &str,
+    space_id: &str,
+    agent_urn: &str,
+) -> Result<(), OrchestratorError> {
+    let app_id = crate::apps::ensure_personal_app_in(conn, owner, agent_urn)?;
+    conn.execute(
+        "UPDATE spaces SET app_id = ?1 WHERE space_id = ?2 AND owner_user_id = ?3 \
+         AND app_id IS NULL",
+        params![app_id, space_id, owner],
+    )?;
+    Ok(())
+}
+
 impl SqliteWorkflowStore {
+    /// Fills the personal App of a row that has an agent and no App, and returns the row with
+    /// the new id. Best effort: a failure logs a warning and returns the row unchanged, so it
+    /// never fails a run (design 4.1).
+    fn with_app_filled(&self, conn: &Connection, mut row: SpaceRow) -> SpaceRow {
+        let Some(agent) = row.agent_urn.clone().filter(|a| !a.is_empty()) else {
+            return row;
+        };
+        if row.app_id.is_some() {
+            return row;
+        }
+        let result = fill_personal_app_in(conn, &row.owner_user_id, &row.space_id, &agent)
+            .and_then(|()| get_space_in(conn, &row.owner_user_id, &row.space_id));
+        match result {
+            Ok(filled) => row = filled,
+            Err(e) => tracing::warn!(space_id = %row.space_id, "personal app fill skipped: {e}"),
+        }
+        row
+    }
+
     fn spaces_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
         self.connection
             .lock()
@@ -227,6 +266,15 @@ impl SqliteWorkflowStore {
     pub fn get_space(&self, owner: &str, space_id: &str) -> Result<SpaceRow, OrchestratorError> {
         let conn = self.spaces_conn()?;
         get_space_in(&conn, owner, space_id)
+    }
+
+    /// Fills the personal App of a Space read by id (a row made before Apps, or whose agent was
+    /// bound later). Best effort; see `with_app_filled`.
+    pub fn fill_space_app(&self, row: SpaceRow) -> SpaceRow {
+        match self.spaces_conn() {
+            Ok(conn) => self.with_app_filled(&conn, row),
+            Err(_) => row,
+        }
     }
 
     /// A thread by id inside the Space the caller names, owner checked first.
@@ -270,7 +318,8 @@ impl SqliteWorkflowStore {
                 space_from_row,
             )
             .optional()?;
-        row.ok_or_else(not_found_space)
+        let row = row.ok_or_else(not_found_space)?;
+        Ok(self.with_app_filled(&conn, row))
     }
 
     /// A new (non-default) Space for the owner, labelled as given and bound to `agent_urn` when
@@ -301,7 +350,8 @@ impl SqliteWorkflowStore {
                 t
             ],
         )?;
-        get_space_in(&conn, owner, &space_id)
+        let row = get_space_in(&conn, owner, &space_id)?;
+        Ok(self.with_app_filled(&conn, row))
     }
 
     /// Creates a Space once per (owner, idempotency key): a retry with the same key returns the
@@ -323,7 +373,8 @@ impl SqliteWorkflowStore {
             )
             .optional()?;
         if let Some(space_id) = existing {
-            return get_space_in(&conn, owner, &space_id);
+            let row = get_space_in(&conn, owner, &space_id)?;
+            return Ok(self.with_app_filled(&conn, row));
         }
         let space_id = mint_id(SPACE_PREFIX);
         let t = now();
@@ -337,7 +388,8 @@ impl SqliteWorkflowStore {
              VALUES (?1, ?2, ?3)",
             params![owner, idempotency_key, space_id],
         )?;
-        get_space_in(&conn, owner, &space_id)
+        let row = get_space_in(&conn, owner, &space_id)?;
+        Ok(self.with_app_filled(&conn, row))
     }
 
     /// Renames a Space in place: only the label changes. Same call twice, same result.
@@ -381,11 +433,16 @@ impl SqliteWorkflowStore {
         agent_urn: &str,
     ) -> Result<(), OrchestratorError> {
         let conn = self.spaces_conn()?;
-        conn.execute(
+        let bound = conn.execute(
             "UPDATE spaces SET agent_urn = ?3 WHERE space_id = ?1 AND owner_user_id = ?2 \
              AND (agent_urn IS NULL OR agent_urn = '') AND is_default = 0",
             params![space_id, owner, agent_urn],
         )?;
+        if bound > 0 {
+            if let Err(e) = fill_personal_app_in(&conn, owner, space_id, agent_urn) {
+                tracing::warn!(space_id, "personal app fill skipped: {e}");
+            }
+        }
         Ok(())
     }
 
@@ -544,7 +601,7 @@ pub fn resolve_place(
             &clean_label(req.space_label, DEFAULT_SPACE_LABEL)?,
         )?
     } else {
-        store.get_space(req.owner, req.space_id.trim())?
+        store.fill_space_app(store.get_space(req.owner, req.space_id.trim())?)
     };
     let thread = if req.thread_id.trim().is_empty() {
         store.create_thread(
@@ -751,5 +808,157 @@ mod tests {
             1
         );
         assert_eq!(s.list_spaces("bob", None, None, 10).unwrap().len(), 1);
+    }
+
+    fn app_count(s: &SqliteWorkflowStore) -> i64 {
+        let conn = s.connection.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM apps", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn default_draft_and_released_share_one_personal_app() {
+        let s = store();
+        let r = s
+            .default_space("alice", Some("urn:agent:a"), DefaultKind::Released, "a")
+            .unwrap();
+        let d = s
+            .default_space("alice", Some("urn:agent:a"), DefaultKind::Draft, "a")
+            .unwrap();
+        assert!(r.app_id.is_some());
+        assert_eq!(r.app_id, d.app_id);
+        assert_eq!(app_count(&s), 1);
+        let b = s
+            .default_space("bob", Some("urn:agent:a"), DefaultKind::Released, "a")
+            .unwrap();
+        assert_ne!(b.app_id, r.app_id);
+        // A second call returns the same App and makes no new one.
+        let again = s
+            .default_space("alice", Some("urn:agent:a"), DefaultKind::Released, "a")
+            .unwrap();
+        assert_eq!(again.app_id, r.app_id);
+        assert_eq!(app_count(&s), 2);
+    }
+
+    #[test]
+    fn grant_and_api_spaces_get_the_personal_app() {
+        let s = store();
+        let g = s
+            .create_space("alice", Some("urn:agent:a"), "g", "grant", Some("gr1"))
+            .unwrap();
+        let a = s
+            .create_space_once("alice", "k1", "urn:agent:a", "api")
+            .unwrap();
+        let retry = s
+            .create_space_once("alice", "k1", "urn:agent:a", "api")
+            .unwrap();
+        assert!(g.app_id.is_some());
+        assert_eq!(g.app_id, a.app_id);
+        assert_eq!(a, retry);
+        assert_eq!(app_count(&s), 1);
+    }
+
+    #[test]
+    fn a_null_agent_default_stays_null_until_bound_and_bind_fills() {
+        let s = store();
+        let d = s
+            .default_space("alice", None, DefaultKind::Released, "a")
+            .unwrap();
+        assert!(d.app_id.is_none());
+        assert_eq!(app_count(&s), 0);
+        assert!(resolve_place(&s, &{
+            let mut r = req("alice", &d.space_id, "");
+            r.agent_urn = None;
+            r
+        })
+        .unwrap()
+        .space
+        .app_id
+        .is_none());
+        // A non-default Space created without an agent is filled when the first run binds one.
+        let sp = s.create_space("alice", None, "x", "run", None).unwrap();
+        assert!(sp.app_id.is_none());
+        s.bind_space_agent("alice", &sp.space_id, "urn:agent:a")
+            .unwrap();
+        assert!(s.get_space("alice", &sp.space_id).unwrap().app_id.is_some());
+    }
+
+    #[test]
+    fn resolve_place_fills_a_legacy_row_and_never_overwrites_a_shared_app() {
+        let s = store();
+        let sp = s
+            .create_space("alice", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        {
+            let conn = s.connection.lock().unwrap();
+            conn.execute("UPDATE spaces SET app_id = NULL", []).unwrap();
+        }
+        let p = resolve_place(&s, &req("alice", &sp.space_id, "")).unwrap();
+        assert!(p.space.app_id.is_some());
+        let shared = s
+            .create_shared_app_once("alice", "k", "n", "urn:agent:a", "1.0.0")
+            .unwrap();
+        {
+            let conn = s.connection.lock().unwrap();
+            conn.execute("UPDATE spaces SET app_id = ?1", params![shared.app_id])
+                .unwrap();
+        }
+        let p = resolve_place(&s, &req("alice", &sp.space_id, "")).unwrap();
+        assert_eq!(p.space.app_id.as_deref(), Some(shared.app_id.as_str()));
+        s.bind_space_agent("alice", &sp.space_id, "urn:agent:b")
+            .unwrap();
+        assert_eq!(
+            s.get_space("alice", &sp.space_id)
+                .unwrap()
+                .app_id
+                .as_deref(),
+            Some(shared.app_id.as_str())
+        );
+    }
+
+    #[test]
+    fn the_startup_pass_fills_only_null_with_an_agent_and_is_rerunnable() {
+        let s = store();
+        let sp = s
+            .create_space("alice", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        let null_agent = s
+            .default_space("alice", None, DefaultKind::Draft, "n")
+            .unwrap();
+        let conn = s.connection.lock().unwrap();
+        conn.execute("UPDATE spaces SET app_id = NULL", []).unwrap();
+        conn.execute("DELETE FROM apps", []).unwrap();
+        assert_eq!(crate::apps::fill_personal_apps(&conn).unwrap(), 1);
+        let after = |id: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT app_id FROM spaces WHERE space_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let first = after(&sp.space_id);
+        assert!(first.is_some());
+        assert!(after(&null_agent.space_id).is_none());
+        assert_eq!(crate::apps::fill_personal_apps(&conn).unwrap(), 0);
+        assert_eq!(after(&sp.space_id), first);
+    }
+
+    #[test]
+    fn a_fill_failure_never_fails_the_call() {
+        let s = store();
+        {
+            let conn = s.connection.lock().unwrap();
+            conn.execute_batch("DROP TABLE app_create_keys; DROP TABLE apps;")
+                .unwrap();
+        }
+        let r = s
+            .default_space("alice", Some("urn:agent:a"), DefaultKind::Released, "a")
+            .unwrap();
+        assert!(r.app_id.is_none());
+        let sp = s
+            .create_space("alice", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        assert!(resolve_place(&s, &req("alice", &sp.space_id, "")).is_ok());
     }
 }
