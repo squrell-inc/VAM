@@ -3764,6 +3764,42 @@ mod apps_tests {
     }
 
     #[test]
+    fn pin_and_runs_list_call_the_app_routes() {
+        let server = MockServer::start();
+        let pin = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/version"))
+                .json_body(serde_json::json!({"agentVersion": "1.1.0"}));
+            then.status(200).body(
+                serde_json::json!({"appId": APP, "name": "n", "kind": "shared", "agentUrn": "urn:a", "agentVersion": "1.1.0", "ownerUserId": "u"})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "pin", APP, "1.1.0"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        pin.assert();
+        assert!(text(&out).0.contains("version 1.1.0"));
+        let runs = server.mock(|when, then| {
+            when.method(GET)
+                .path("/v1/runs")
+                .query_param("appId", APP)
+                .query_param("spaceId", "sp_abc");
+            then.status(200).body(
+                serde_json::json!({"statuses": [{"runId": {"urn": "urn:vam:run:x/y/run-1"}, "spaceId": "sp_abc", "state": "RUN_STATE_SUCCEEDED", "appId": APP}]})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "runs", "list", APP, "--space", "sp_abc"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        runs.assert();
+        let (stdout, _) = text(&out);
+        assert!(
+            stdout.contains("run-1") && stdout.contains("succeeded") && stdout.contains("STATE"),
+            "{stdout}"
+        );
+    }
+
+    #[test]
     fn keys_list_prints_state_and_never_a_secret() {
         let server = MockServer::start();
         server.mock(|when, then| {

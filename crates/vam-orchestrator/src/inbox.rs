@@ -245,6 +245,14 @@ pub fn request_from_resolved(resolved: &RunSpec, prompt_only: bool) -> RunSpec {
     let mut spec = resolved.clone();
     spec.run_id = None;
     spec.inbox_mode = 0;
+    // A shared App's pin may have moved while the message waited: the restart takes the App's
+    // current pin (`app_runs::resolve`), not the version the first run started on.
+    if !spec.app_id.is_empty() {
+        if let Some(r) = spec.agent_ref.as_mut() {
+            r.version = None;
+            r.digest = None;
+        }
+    }
     if prompt_only {
         spec.playbook_ref = None;
         if let Some(inputs) = spec.inputs.as_mut() {

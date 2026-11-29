@@ -93,7 +93,7 @@ Fix: <the command to run>.
 
 **Idempotency.** Every mutating command accepts `--idempotency-key <KEY>`. Omit it and `vam` mints a new key. Pass the same key to retry that write without creating a second resource. `vam session create` also accepts `--idempotency` as an alias of `--idempotency-key`.
 
-Mutating commands: `vam keys create`, `vam keys revoke`, `vam secrets set`, `vam secrets delete`, `vam agent put`, `vam agent release`, `vam agent permissions set`, `vam agent migrate`, `vam playbook put`, `vam playbook release`, `vam policy put`, `vam policy release`, `vam skill put`, `vam skill publish`, `vam skill release`, `vam session create`, `vam session pause`, `vam session resume`, `vam session terminate`, `vam session snapshot`, `vam session restore`, `vam run`, `vam run start`, `vam run cancel`, `vam approve decide`, `vam users create`, `vam agent add`, `vam agent request`, `vam agent leave`, `vam agent access-policy`, `vam agent admins add`, `vam agent admins rm`, `vam access approve`, `vam access deny`, `vam access revoke`, `vam apps create`, `vam apps deactivate`, `vam apps keys issue` and `vam apps reassign`.
+Mutating commands: `vam keys create`, `vam keys revoke`, `vam secrets set`, `vam secrets delete`, `vam agent put`, `vam agent release`, `vam agent permissions set`, `vam agent migrate`, `vam playbook put`, `vam playbook release`, `vam policy put`, `vam policy release`, `vam skill put`, `vam skill publish`, `vam skill release`, `vam session create`, `vam session pause`, `vam session resume`, `vam session terminate`, `vam session snapshot`, `vam session restore`, `vam run`, `vam run start`, `vam run cancel`, `vam approve decide`, `vam users create`, `vam agent add`, `vam agent request`, `vam agent leave`, `vam agent access-policy`, `vam agent admins add`, `vam agent admins rm`, `vam access approve`, `vam access deny`, `vam access revoke`, `vam apps create`, `vam apps deactivate`, `vam apps keys issue`, `vam apps pin` and `vam apps reassign`.
 
 **No TTY, no prompts.** When stdin is not a terminal, or `--json` is set, `vam` never prompts. It exits `2` and names the flag to use:
 
@@ -574,6 +574,8 @@ vam apps spaces list app_01 --all                  # the App's Spaces: SPACE NAM
 vam apps spaces show app_01 sp_...                 # one Space and its threads
 VAM_API_KEY=<app key> vam apps spaces get-or-create app_01 customer-4821   # App key only
 vam keys revoke key-...                            # revokes an App key like any key
+vam apps pin app_01 1.1.0                         # move the App's pin: every Space follows at its next run
+vam apps runs list app_01 --space sp_...           # RUN SPACE STATE of the App's runs, newest first
 vam apps reassign app_01 --to bob --keep-keys      # org admin: the App and its keys move to bob
 vam apps reassign app_01 --to bob --revoke-keys    # the keys are revoked instead
 ```
@@ -581,10 +583,10 @@ vam apps reassign app_01 --to bob --revoke-keys    # the keys are revoked instea
 `reassign` needs one of `--keep-keys` or `--revoke-keys`; a kept key still works for whoever holds its secret, so rotate it (issue a new one, revoke the old) if the previous owner knew it. `create` takes `--idempotency-key` (default: a fresh one). vamd refuses a draft or prerelease `--version` (400), answers 404 for an agent you may not see, and 403 `agent_access_required` for one you must ask for first (`vam agent request`). `list` takes `--kind personal|shared`, `--owner` (org admin) and
 `--page-size`. A personal App is made for you on first use and cannot be deactivated.
 
-`apps spaces` shows the App's own Spaces, which `vam space ls` never does. The owner lists and shows; only an App key runs `get-or-create`.
+`apps spaces` shows the App's own Spaces, which `vam space ls` never does. The owner lists and shows; only an App key runs `get-or-create`. `apps pin` moves a shared App to another released version of its agent (vamd answers 404 for a version that does not exist, 400 for a draft); a run that already started keeps the version it started with. `apps runs list` shows the runs an App key started, which belong to the App's owner.
 
 `keys issue` prints the key and its secret once ("shown once, backend only, never in a browser");
-the key reaches its own App and that App's Spaces and nothing else of yours (every other call is 403 `an
+the key reaches its own App, that App's Spaces, `POST /v1/runs` into them and the status and events of its own App's runs, and nothing else of yours (every other call is 403 `an
 App key reaches only its own App`). Without `--expires-at` it never expires. Only the App's owner
 issues or lists keys. `reassign` needs `users:admin`; reassign **before** you deactivate the previous
 owner, because deactivating a user revokes every key they own, App keys included. Nobody is
@@ -592,7 +594,7 @@ messaged.
 
 Proved by `a-developer-creates-a-shared-app-pinned-to-a-released-version`,
 `an-app-key-cannot-reach-the-owners-other-agents-or-keys`, `a-revoked-app-key-starts-nothing` and
-`an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs`.
+`an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs`, `an-app-key-run-lands-in-the-named-space-on-the-apps-pin`, `moving-the-app-pin-moves-every-space-and-a-live-run-finishes-on-the-old-version` and `an-app-approval-reaches-the-app-owner`.
 
 ## 6. API Keys & Authorization (`vam keys`)
 

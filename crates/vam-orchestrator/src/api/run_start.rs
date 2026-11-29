@@ -300,6 +300,16 @@ pub async fn start_run(
         .store
         .find_run_by_idempotency_key(caller.owner_user_id.as_str(), &spec.idempotency_key)?
     {
+        // An App key sees only its own App's runs, so a repeated key of the owner's other runs is
+        // not an answer for it.
+        if let Some(app) = caller.app_id.as_deref() {
+            if state.store.run_app_id(&existing_run_id)?.as_deref() != Some(app) {
+                return Err(OrchestratorError::Conflict(
+                    "that idempotency key is already used".into(),
+                )
+                .into());
+            }
+        }
         return Ok(StartOutcome::Existing {
             run_id: existing_run_id,
         });
@@ -308,6 +318,28 @@ pub async fn start_run(
     // The App of the run: an App key is narrowed to its own App, Space and pin; anyone else's
     // `app_id` is cleared.
     super::app_runs::resolve(state, caller, &mut spec)?;
+    // A personal caller naming a shared App's Space is told it is not found before anything else
+    // (agent access included) can answer differently.
+    if caller.app_id.is_none() && !spec.space_id.trim().is_empty() {
+        if let Ok(space) = state
+            .store
+            .get_space(caller.owner_user_id.as_str(), spec.space_id.trim())
+        {
+            if state.store.is_shared_app_space(&space) {
+                return Err(OrchestratorError::NotFound("space not found".into()).into());
+            }
+        }
+    }
+    // A client's run id is honoured only to adopt a queued run's row; an App key never picks one.
+    if caller.app_id.is_some() {
+        let adopting = spec
+            .run_id
+            .as_ref()
+            .is_some_and(|r| state.store.queue_start_in_progress(&r.urn));
+        if !adopting {
+            spec.run_id = None;
+        }
+    }
 
     let requested_urn = crate::run_context::requested_agent_urn(&spec);
     // Agent access: admit the agent before any Space, thread, binding or inbox admission, so a
@@ -340,7 +372,13 @@ pub async fn start_run(
     )?;
     super::app_runs::check_place(state, caller, &place.space)?;
     // The stamped App is the Space's: a personal run never carries a client's `app_id`.
-    spec.app_id = place.space.app_id.clone().unwrap_or_default();
+    // Only a shared App's Space is stamped on the spec (it re-pins the workspace to the App's
+    // pin); the run row's `app_id` column carries the personal App as well.
+    spec.app_id = if state.store.is_shared_app_space(&place.space) {
+        place.space.app_id.clone().unwrap_or_default()
+    } else {
+        String::new()
+    };
     let workspace_id = place.space.space_id.clone();
     let thread_ref = place.thread.thread_id.clone();
     let thread_label = place.thread.label.clone();

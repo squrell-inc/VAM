@@ -944,6 +944,19 @@ in shape:
 Rejected: a new `app_space_refs` table. It duplicates `space_create_keys`
 and its lock-protected get-or-create.
 
+*As built in Phase 4:* `api/app_runs.rs` resolves the App of a run once, in `start_run`. An App key
+(`runs:start`) must name one of its own App's Spaces (no default Space exists for a shared App); the
+agent and the pin come from the App row, a request may only repeat them, and `spec.app_id` is
+stamped from the key, never trusted from the body. A personal caller (owner key, grant, queued
+message) that resolves to a shared App's Space gets 404 after `resolve_place`. A queued message of an
+App key keeps its App and its capabilities. Runs carry `runs.app_id` and `runs.space_id`
+(`RunStatus.app_id`), `GET /v1/runs?appId=&spaceId=` filters, and the App key lists and reads only
+its own App's runs (status and events; the handler refuses every other run view that an encoded
+`%2F` could reach). `PUT /v1/apps/{id}/version` moves the pin; an App run re-pins an older
+workspace through `WorkspaceAgentBind.repin`. **Moved to Phase 5:** AS-4.5 (no owner secrets in a
+shared-App run): tool-time secret resolution keys on the session owner (`manager.rs`,
+`host_tools.rs`), so it lands with the App's secret bindings.
+
 ### 5. Version pin
 
 - **App pin authoritative (AS-2.6, kept).** A shared App holds

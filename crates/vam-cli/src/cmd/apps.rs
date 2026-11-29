@@ -30,6 +30,14 @@ pub enum AppsCmd {
         #[command(subcommand)]
         command: SpacesCmd,
     },
+    /// Move a shared App's pin to another released version of its agent. Every Space of the App
+    /// follows at its next run; a run already started keeps the version it started with.
+    Pin(PinArgs),
+    /// An App's runs, newest first: the runs its key started, owned by the App's owner.
+    Runs {
+        #[command(subcommand)]
+        command: RunsCmd,
+    },
     /// Move a shared App to another user (needs `users:admin`). Reassign before you deactivate
     /// the previous owner: deactivating a user revokes every key they own, App keys included.
     Reassign(ReassignArgs),
@@ -44,6 +52,35 @@ pub enum SpacesCmd {
     /// Get the Space for a ref, or make it. Only an App key (set as the token) may call this;
     /// the owner's own key may not. The ref is yours and is never stored: only its hash is.
     GetOrCreate(SpacesGetOrCreateArgs),
+}
+
+#[derive(Subcommand)]
+pub enum RunsCmd {
+    /// List an App's runs, optionally of one Space.
+    List(RunsListArgs),
+}
+
+#[derive(Args)]
+pub struct RunsListArgs {
+    /// The App id (`app_...`).
+    pub app: String,
+    /// Only runs in this Space (`sp_...`).
+    #[arg(long)]
+    pub space: Option<String>,
+    /// Follow every page.
+    #[arg(long)]
+    pub all: bool,
+    /// Rows per page (vamd default 50, at most 1000).
+    #[arg(long)]
+    pub page_size: Option<u32>,
+}
+
+#[derive(Args)]
+pub struct PinArgs {
+    /// The App id (`app_...`).
+    pub id: String,
+    /// A released X.Y.Z of the App's agent.
+    pub version: String,
 }
 
 #[derive(Args)]
@@ -369,6 +406,33 @@ pub fn format_spaces(body: &str) -> String {
     table(&["SPACE", "NAME", "LAST ACTIVE"], &rows)
 }
 
+/// `vam apps runs list`: a row per run.
+pub fn format_runs(body: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return body.to_string();
+    };
+    let runs = v["statuses"].as_array().cloned().unwrap_or_default();
+    if runs.is_empty() {
+        return "no runs".to_string();
+    }
+    let rows: Vec<Vec<String>> = runs
+        .iter()
+        .map(|r| {
+            vec![
+                clean(r["runId"]["urn"].as_str().unwrap_or("")),
+                text(r, "spaceId").to_string(),
+                clean(
+                    text(r, "state")
+                        .trim_start_matches("RUN_STATE_")
+                        .to_ascii_lowercase()
+                        .as_str(),
+                ),
+            ]
+        })
+        .collect();
+    table(&["RUN", "SPACE", "STATE"], &rows)
+}
+
 /// One Space of an App, a line per field and one per thread.
 pub fn format_app_space(body: &str) -> String {
     let Ok(v) = serde_json::from_str::<Value>(body) else {
@@ -528,6 +592,29 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: AppsCmd) -> R
                 client::print_json(&out);
             } else {
                 println!("{}", format_app_space(&out));
+            }
+        }
+        AppsCmd::Pin(a) => {
+            let body = json!({ "agentVersion": a.version.trim() });
+            let path = format!("{}/version", app_path(&a.id));
+            print_app(&c.put_raw_json(&path, &body.to_string(), None).await?);
+        }
+        AppsCmd::Runs {
+            command: RunsCmd::List(a),
+        } => {
+            let mut query = vec![format!("appId={}", encode_path_segment(a.app.trim()))];
+            if let Some(sp) = a.space.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                query.push(format!("spaceId={}", encode_path_segment(sp)));
+            }
+            if let Some(n) = a.page_size {
+                query.push(format!("pageSize={n}"));
+            }
+            let path = format!("/v1/runs?{}", query.join("&"));
+            let body = client::list_paged(c, &path, "statuses", a.all).await?;
+            if output::is_json() {
+                client::print_json(&body);
+            } else {
+                println!("{}", format_runs(&body));
             }
         }
         AppsCmd::Reassign(a) => {
