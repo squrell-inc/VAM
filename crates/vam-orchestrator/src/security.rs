@@ -881,7 +881,9 @@ impl SessionSecurityContext {
         let Ok(Some(run_id)) = store.find_run_id_for_session(&self.session_id) else {
             return;
         };
-        if decision.disposition == "allowed" {
+        // Every call that reached the model's history counts, denied or not: a denial leaves
+        // the call in the thread, and the thread check must still see the tool it named.
+        if !decision.target.is_empty() {
             let thread_id = crate::change_proposal::run_facts(store, &run_id).thread_id;
             store.record_thread_tool_use(&thread_id, &decision.target);
         }

@@ -1881,6 +1881,7 @@ fn settled(
     let approver = crate::change_proposal::Approver {
         user_id: user,
         users_admin: admin,
+        can_write_drafts: true,
     };
     let outcome = crate::change_proposal::settle(
         &fx.store,
@@ -1976,6 +1977,7 @@ fn guided_changes_are_approved_without_a_write_and_enabling_needs_an_admin() {
         let approver = Approver {
             user_id: LOCAL_USER_ID,
             users_admin: admin,
+            can_write_drafts: true,
         };
         crate::change_proposal::settle(
             &fx.store,

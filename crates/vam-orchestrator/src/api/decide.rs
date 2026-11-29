@@ -40,6 +40,9 @@ pub struct DeciderCaller {
     pub allow_remember: bool,
     /// The key behind the route carries `users:admin`. A channel never does.
     pub users_admin: bool,
+    /// The key behind the route may write an agent's draft. Applying an approved permission
+    /// change writes one, so a key without it sends the change on to the queue instead.
+    pub can_write_drafts: bool,
 }
 
 /// What is decided, already parsed.
@@ -147,6 +150,7 @@ pub async fn decide_as(
         let approver = crate::change_proposal::Approver {
             user_id: &caller.user_id,
             users_admin: caller.users_admin,
+            can_write_drafts: caller.can_write_drafts,
         };
         let outcome = crate::change_proposal::settle(
             &state.store,

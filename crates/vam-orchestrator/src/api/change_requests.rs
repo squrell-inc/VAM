@@ -163,6 +163,7 @@ pub(crate) async fn post_decide(
     let approver = Approver {
         user_id: auth.owner_user_id(),
         users_admin: auth.has_users_admin(),
+        can_write_drafts: true, // checked above by `require_agent_draft_write`
     };
     match state
         .store

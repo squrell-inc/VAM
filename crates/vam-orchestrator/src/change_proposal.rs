@@ -182,6 +182,8 @@ pub fn check_declared(change: &str, target: &str, d: &Declared) -> Result<(), St
 pub struct Approver<'a> {
     pub user_id: &'a str,
     pub users_admin: bool,
+    /// The caller's key may write an agent's draft permissions.
+    pub can_write_drafts: bool,
 }
 
 fn outcome(kind: &str, change: &str, target: &str, note: &str) -> Value {
@@ -244,6 +246,9 @@ pub fn settle(
         )
     };
     match change.as_str() {
+        "ALLOW_TOOL" | "ALLOW_HOST" if !approver.can_write_drafts => {
+            send("agent_owner", "someone who may write the agent's draft")
+        }
         "ALLOW_TOOL" | "ALLOW_HOST" => match apply_permission(
             store,
             &agent_urn,
@@ -1109,6 +1114,7 @@ mod tests {
         let admin = Approver {
             user_id: "admin",
             users_admin: true,
+            can_write_drafts: true,
         };
         let first = store.decide_queued_change("p1", &admin, true, "");
         assert_eq!(first.unwrap().state, STATE_APPROVED);
@@ -1175,6 +1181,40 @@ mod tests {
         assert!(
             !may_decide(&store, &row, "u2", true),
             "an org admin is not the owner"
+        );
+    }
+
+    #[test]
+    fn a_key_without_draft_write_sends_a_permission_change_on() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let planned =
+            plan_args(&json!({"change": "ALLOW_HOST", "target": "api.example.com", "reason": ""}))
+                .unwrap();
+        let facts = RunFacts {
+            requester: "u1".into(),
+            thread_id: "th_1".into(),
+        };
+        store
+            .insert_change_proposal("p1", "run-1", &facts, "urn:vam:agent:h/o/a", &planned, 1)
+            .unwrap();
+        let approver = Approver {
+            user_id: "u1",
+            users_admin: false,
+            can_write_drafts: false,
+        };
+        let out = settle(
+            &store,
+            &approver,
+            "p1",
+            "sess",
+            Some(r#"{"decision":"approve"}"#),
+            "SUBMITTED",
+        );
+        assert_eq!(out["outcome"], "sent", "{out}");
+        let row = store.get_change_row("p1").unwrap().unwrap();
+        assert_eq!(
+            (row.state.as_str(), row.routed_to.as_str()),
+            (STATE_PENDING, "agent_owner")
         );
     }
 }
