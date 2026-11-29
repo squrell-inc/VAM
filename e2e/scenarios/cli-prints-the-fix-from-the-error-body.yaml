@@ -10,7 +10,7 @@ tags: [chat, members]
 needs: process
 given:
   - org-member
-  - agent-bound-to-one-version
+  - agent-bound-for-the-cli-fix
 mock:
   - when: { step: first }
     reply: { text: Bound. }
@@ -19,8 +19,8 @@ when:
   - expect: { run: succeeded }
   # The requested version must exist: agent access admits the requested version before the
   # Space's pin is compared, so a missing version answers 404, not the 409 this scenario needs.
-  - edit-agent-draft: { piece: agent-bound-to-one-version, set: { description: Second release } }
-  - release-agent: { piece: agent-bound-to-one-version, version: 9.0.0 }
+  - edit-agent-draft: { piece: agent-bound-for-the-cli-fix, set: { description: Second release } }
+  - release-agent: { piece: agent-bound-for-the-cli-fix, version: 9.0.0 }
   - cli:
       as: org-member
       root: { from: space-bound }
