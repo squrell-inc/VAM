@@ -805,9 +805,10 @@ fills it in. **There is no call that changes a Space's pin**, and `yanked`
 is a catalog channel value with no behaviour (`catalog.rs:31`; DX-94 open).
 
 **Not on main:** `apps` table, App keys, the App proto fields and a Cedar
-`App` entity (both land with Phase 0, PRs 161 and 164; until then
-`vam-security/schema/vam.cedarschema:1-14` has `Agent, User, Tool, Host,
-Path, Workspace`), agent access (on `feat/agent-access`, Phase 5).
+`App` entity (the proto and Cedar entity landed in Phase 0, PRs 161 and 164; the
+`apps` table and App keys landed in Phase 2 on `feat/apps-spaces`, not yet in `main`;
+until then `vam-security/schema/vam.cedarschema:1-14` has `Agent, User, Tool, Host,
+Path, Workspace`). Agent access is in `main` (released 2026-11-28).
 
 ### 2. What is stale in this doc, and the replacement
 
@@ -900,8 +901,11 @@ CREATE UNIQUE INDEX apps_personal ON apps(owner_user_id, agent_urn) WHERE kind =
   Reads (`GET /v1/spaces`, `Space.app_id`) return such a Space with an
   empty `app_id` and never fail on it; the startup pass skips it.
 - App keys are `api_keys` rows: `holder 'http'`, `target_kind 'app'`,
-  `target_id` the App id, scopes `runs:start`, `spaces:create`,
-  `spaces:read`. Grants keep `target_kind 'space'`.
+  `target_id` the App id, stored capabilities `runs:start`, `spaces:create`,
+  `spaces:read`. Grants keep `target_kind 'space'`. As built in P2: each
+  capability is kept only while the owner's live role holds its base scope, and an
+  App key's reach comes from a default-deny route allowlist (`app_key_allowlist()` in
+  `api/auth.rs`, one row in P2: `GET /v1/apps/{its own id}`), never from role defaults.
 
 #### 4.2 Get-or-create a shared-App Space by caller ref
 
@@ -921,8 +925,10 @@ in shape:
   `spaces:read`, an unknown ref is `not found`, a known ref returns its Space.
 - Owner reassignment (D1) moves `apps.owner_user_id`, every
   `spaces.owner_user_id` with that `app_id`, and their `space_create_keys`
-  rows in one transaction. Workspace directories do not move (they are
-  `sp_…` only).
+  rows in one transaction. As built in P2, the same transaction moves the App's
+  App keys (or revokes them with `revokeKeys`) and revokes the old owner's grants on
+  those Spaces. Deactivating a user revokes their App keys, so reassign first.
+  Workspace directories do not move (they are `sp_…` only).
 
 Rejected: a new `app_space_refs` table. It duplicates `space_create_keys`
 and its lock-protected get-or-create.
@@ -1039,8 +1045,9 @@ harness H2-H4 wait for it (D5).
 #### P2 — Apps
 
 - **AS-2.1** `apps` table and store (`apps.rs`).
-- **AS-2.2** Personal App get-or-create for `(owner, agent)` in
-  `start_run`; fill `spaces.app_id` (§4.1).
+- **AS-2.2** Personal App get-or-create for `(owner, agent)` inside the
+  `spaces.rs` store functions every run path uses (as built in P2, so `start_run`
+  is untouched until P4); fill `spaces.app_id` (§4.1).
 - **AS-2.5** `/v1/apps` create (agent access checked), list, get,
   deactivate; `PUT /v1/apps/{id}/owner` for org admins; `vam apps`.
 - **AS-2.7** App keys: `POST /v1/apps/{id}/keys`; the bearer path reads
