@@ -1,0 +1,36 @@
+id: yanked-version-refuses-new-runs-and-asks-to-upgrade
+title: A yanked version refuses new runs with a typed denial and the Space reads as needing an upgrade
+description: >
+  The agent's publisher yanks 1.0.0 after 1.1.0 exists. The Space pinned to 1.0.0 reads pinnedVersionYanked true; a new run is refused 409 with a VERSION_STALE denial whose fix moves the Space to the latest version; after the upgrade the run goes through. Yanking a draft is refused.
+tags: [chat, members, release]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - agent-bound-to-one-version
+mock:
+  - when: { step: first }
+    reply: { text: Bound. }
+  - when: { step: next }
+    reply: { text: Still here. }
+when:
+  - chat: { text: "e2e-step:first Bind the space", as: org-member, draft: false }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - edit-agent-draft: { piece: agent-bound-to-one-version, set: { description: Second release } }
+  - release-agent: { piece: agent-bound-to-one-version, version: 1.1.0 }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/agents/{{urn:agent-bound-to-one-version}}/versions/1.0.0/yank", status: 403 }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/agents/{{urn:agent-bound-to-one-version}}/versions/1.0.0/yank", status: 200, body: { reason: superseded } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, fields: { pinnedVersionYanked: true, updateAvailable: true } }
+  - chat: { text: "e2e-step:next Carry on", as: org-member }
+  - expect: { run: failed }
+then:
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { version: latest } }
+  - chat: { text: "e2e-step:next Carry on", as: org-member }
+  - expect: { run: succeeded }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+status: pending
+expectFail: { step: when.5, class: product }

@@ -119,6 +119,11 @@ pub struct SpaceRow {
     pub created_by_grant_id: Option<String>,
     pub created_at: i64,
     pub last_active_at: i64,
+    /// The pinned agent version label (`1.2.0`, `1.0.0-draft`). NULL until a run binds it or a
+    /// read backfills it from `workspace.json`; once set the row is the authority.
+    pub agent_version: Option<String>,
+    /// The pin before the last change, for a rollback.
+    pub previous_agent_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +138,8 @@ pub struct ThreadRow {
 }
 
 const SPACE_COLUMNS: &str = "space_id, owner_user_id, agent_urn, label, is_default, default_key, \
-     default_thread_id, created_via, created_by_grant_id, created_at, last_active_at";
+     default_thread_id, created_via, created_by_grant_id, created_at, last_active_at, \
+     agent_version, previous_agent_version";
 const THREAD_COLUMNS: &str =
     "space_id, thread_id, label, state, created_via, created_by_grant_id, created_at";
 
@@ -150,6 +156,8 @@ fn space_from_row(row: &Row<'_>) -> rusqlite::Result<SpaceRow> {
         created_by_grant_id: row.get(8)?,
         created_at: row.get(9)?,
         last_active_at: row.get(10)?,
+        agent_version: row.get(11)?,
+        previous_agent_version: row.get(12)?,
     })
 }
 
@@ -204,6 +212,46 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         );
         ",
     )?;
+    add_column_if_missing(connection, "spaces", "agent_version", "TEXT")?;
+    add_column_if_missing(connection, "spaces", "previous_agent_version", "TEXT")?;
+    // Set when an upgrade left this thread's history calling a tool the new version lacks.
+    add_column_if_missing(
+        connection,
+        "threads",
+        "fresh_start",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS space_version_keys (
+            owner_user_id TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            space_id TEXT NOT NULL,
+            PRIMARY KEY (owner_user_id, idempotency_key)
+        );",
+    )?;
+    Ok(())
+}
+
+/// `ALTER TABLE ADD COLUMN`, once: `CREATE TABLE IF NOT EXISTS` does not add columns to a table
+/// an earlier node already made.
+pub(crate) fn add_column_if_missing(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), OrchestratorError> {
+    let mut stmt = connection.prepare(&format!("PRAGMA table_info({table})"))?;
+    let exists = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .any(|name| name == column);
+    if !exists {
+        connection.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+            [],
+        )?;
+    }
     Ok(())
 }
 

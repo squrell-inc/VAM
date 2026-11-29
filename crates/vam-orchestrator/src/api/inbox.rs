@@ -135,6 +135,15 @@ fn busy_run(state: &AppState, workspace_id: &str) -> Result<Option<Busy>, Orches
     Ok(None)
 }
 
+/// The run that holds the workspace (a live session, a run waiting for its resume, or a parked
+/// run's reservation), if any. A Space upgrade refuses while there is one.
+pub(super) fn holding_run(
+    state: &AppState,
+    workspace_id: &str,
+) -> Result<Option<String>, OrchestratorError> {
+    Ok(busy_run(state, workspace_id)?.map(|busy| busy.run_id))
+}
+
 /// Whether a live session holds the workspace.
 pub(super) fn workspace_taken_by_session(state: &AppState, workspace_id: &str) -> bool {
     find_active_session_on_workspace(&state.store, workspace_id)

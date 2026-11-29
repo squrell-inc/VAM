@@ -1186,6 +1186,12 @@ message Space {
   google.protobuf.Timestamp created_at = 5;
   google.protobuf.Timestamp last_active_at = 6;
   string created_by_grant_id = 7;
+  // 8 is claimed by Apps (app_id) on its lane.
+  string agent_version = 9;           // pinned label (1.2.0, 1.0.0-draft); empty before the first run
+  string previous_agent_version = 10; // the pin before the last change, for rollback
+  string latest_version = 11;         // newest released, not yanked version the caller may run; empty for a draft pin
+  bool update_available = 12;         // latest_version is newer than agent_version
+  bool pinned_version_yanked = 13;    // the pinned version was yanked
 }
 
 message Thread {

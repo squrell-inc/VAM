@@ -86,6 +86,12 @@ pub enum Text {
     VersionStale,
     /// The run's inbox holds as many undelivered messages as it may.
     InboxFull,
+    /// A task holds the Space, so its version cannot move now.
+    SpaceBusy,
+    /// The Space's version was withdrawn and a newer one exists.
+    VersionYanked,
+    /// The Space's version was withdrawn and no other release exists.
+    VersionYankedNoRelease,
 }
 
 /// The host sentence for a denial. `subject` is a host identifier; `publisher` names the
@@ -129,6 +135,16 @@ pub fn host_text(text: Text, subject: &str, publisher: &str) -> String {
                 .into()
         }
         Text::VersionStale => format!("Run again on version {subject}, or omit the version."),
+        Text::SpaceBusy => format!(
+            "A task ({subject}) is running in this Space. Wait for it to finish or stop it, then upgrade."
+        ),
+        Text::VersionYanked => format!(
+            "This version was withdrawn by its publisher. Move the Space to version {subject} to continue."
+        ),
+        Text::VersionYankedNoRelease => {
+            "This version was withdrawn by its publisher and no other release exists. Its publisher must release a new version."
+                .into()
+        }
         Text::InboxFull => {
             "This run already has as many undelivered messages as it may. Ask an org admin if the limit needs raising."
                 .into()
@@ -866,6 +882,66 @@ pub fn version_stale_denial(bound: &str) -> Denial {
 /// The denial for a run whose inbox is full: a quota, nothing the caller can change.
 pub fn inbox_full_denial(run_id: &str) -> Denial {
     no_fix(DenialReason::Quota, run_id, Text::InboxFull, "")
+}
+
+/// The denial for a Space upgrade refused because a task holds the Space: wait for it, or stop
+/// that run. `subject` is the run id.
+pub fn space_busy_denial(run_id: &str) -> Denial {
+    let subject = sanitize_subject(run_id);
+    Denial {
+        reason: DenialReason::SpaceBusy as i32,
+        text: host_text(Text::SpaceBusy, &subject, ""),
+        fix: Some(SuggestedFix {
+            change: FixChange::StopRun as i32,
+            target: subject.clone(),
+            who: FixWho::Self_ as i32,
+            route: None,
+            caller_can_apply: true,
+        }),
+        subject,
+        decision_ref: String::new(),
+    }
+}
+
+/// The denial for a new run on a withdrawn version. With a newer release the caller moves the
+/// Space to it (`SET_SPACE_VERSION`, target the version); without one the publisher must
+/// release a new version.
+pub fn yanked_version_denial(space_id: &str, version: &str, latest: Option<&str>) -> Denial {
+    let version = sanitize_subject(version);
+    match latest {
+        Some(latest) => {
+            let latest = sanitize_subject(latest);
+            Denial {
+                reason: DenialReason::VersionStale as i32,
+                text: host_text(Text::VersionYanked, &latest, ""),
+                fix: Some(SuggestedFix {
+                    change: FixChange::SetSpaceVersion as i32,
+                    target: latest,
+                    who: FixWho::Self_ as i32,
+                    route: Some(FixRoute {
+                        method: "POST".into(),
+                        path: format!("/v1/spaces/{}/agent-version", sanitize_subject(space_id)),
+                    }),
+                    caller_can_apply: true,
+                }),
+                subject: version,
+                decision_ref: String::new(),
+            }
+        }
+        None => Denial {
+            reason: DenialReason::VersionStale as i32,
+            text: host_text(Text::VersionYankedNoRelease, &version, ""),
+            fix: Some(SuggestedFix {
+                change: FixChange::Unspecified as i32,
+                target: version.clone(),
+                who: FixWho::AgentOwner as i32,
+                route: None,
+                caller_can_apply: false,
+            }),
+            subject: version,
+            decision_ref: String::new(),
+        },
+    }
 }
 
 // ---- egress ----------------------------------------------------------------------------------
