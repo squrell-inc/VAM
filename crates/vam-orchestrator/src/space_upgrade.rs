@@ -44,13 +44,17 @@ impl Drop for StartGuard {
     }
 }
 
+/// A run is starting on the Space now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartInProgress;
+
 /// Runs `f` while no run start is in progress on the Space, and blocks new starts from taking
-/// the Space until `f` returns. `Err(())` when a run is starting now. Start guards are taken
+/// the Space until `f` returns. `Err(StartInProgress)` when a run is starting now. Start guards are taken
 /// through the same lock, so there is no gap between the check and `f`.
-pub fn while_no_run_starts<R>(space_id: &str, f: impl FnOnce() -> R) -> Result<R, ()> {
-    let set = starting().lock().map_err(|_| ())?;
+pub fn while_no_run_starts<R>(space_id: &str, f: impl FnOnce() -> R) -> Result<R, StartInProgress> {
+    let set = starting().lock().map_err(|_| StartInProgress)?;
     if set.contains(space_id) {
-        return Err(());
+        return Err(StartInProgress);
     }
     // `begin_start` waits on the same mutex, so a start that arrives now runs after `f`.
     let out = f();

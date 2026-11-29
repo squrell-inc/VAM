@@ -225,7 +225,7 @@ fn set_space_agent_version(
             .store
             .set_space_agent_version_row(owner, space_id, &current, &pin.label())
     })
-    .map_err(|()| OrchestratorError::SpaceBusy {
+    .map_err(|_| OrchestratorError::SpaceBusy {
         space_id: space_id.to_string(),
         run_id: "starting".to_string(),
     })??;
