@@ -397,13 +397,12 @@ impl SqliteWorkflowStore {
         }
         let waiting: i64 = conn
             .query_row(
-                // A `self` row whose approval is no longer open (expired, cancelled) is stale
-                // and does not block a new proposal; queue rows wait on a person, not an approval.
+                // A row whose approval was closed (decided or expired) is stale and does not block a
+                // new proposal. A parked approval may not have its row yet, so absence counts as open.
                 "SELECT COUNT(*) FROM change_proposals p
                  WHERE p.change = ?2 AND p.target = ?3 AND p.state = ?4
-                   AND (p.routed_to != 'self'
-                        OR EXISTS (SELECT 1 FROM approvals a
-                                   WHERE a.request_id = p.proposal_id AND a.decision IS NULL))
+                   AND NOT EXISTS (SELECT 1 FROM approvals a
+                                   WHERE a.request_id = p.proposal_id AND a.decision IS NOT NULL)
                    AND (p.run_id = ?1
                         OR (?5 != '' AND p.thread_id = ?5 AND p.requester_user_id = ?6))",
                 params![
@@ -1134,17 +1133,24 @@ mod tests {
         store
             .insert_change_proposal("p1", "run-1", &facts, "urn:vam:agent:h/o/a", &planned, 1)
             .unwrap();
-        // No open approval backs the row (it expired or was cancelled): it is stale.
+        // The row's approval is still open (or not yet written): it blocks.
+        assert!(store
+            .check_proposal_limits("run-2", &facts, &planned.change, &planned.target, 2)
+            .is_err());
+        // Its approval expired: the row is stale.
+        store
+            .proposals_conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO approvals (request_id, run_id, step_id, attempt_id,
+                     checkpoint_digest, continuation_generation, decision)
+                 VALUES ('p1', 'run-1', 's', 'a', 'd', 0, 'EXPIRED')",
+                [],
+            )
+            .unwrap();
         store
             .check_proposal_limits("run-2", &facts, &planned.change, &planned.target, 2)
             .expect("a stale row must not block");
-        // A queue-routed row still waits on a person.
-        store
-            .settle_row("p1", STATE_PENDING, "org_admin", "u1", 2)
-            .unwrap();
-        assert!(store
-            .check_proposal_limits("run-2", &facts, &planned.change, &planned.target, 3)
-            .is_err());
     }
 
     #[test]
