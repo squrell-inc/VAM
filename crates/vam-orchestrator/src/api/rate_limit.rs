@@ -842,4 +842,85 @@ mod tests {
         assert_eq!(r.headers()["retry-after"], "3");
         assert_eq!(r.headers()[REASON_HEADER], "key-rate");
     }
+
+    // The narrowing layer sits inside `key_layer`: an App key's refusals are charged to its own
+    // bucket and carry the marker, so the caller's IP bucket is not touched by them.
+    #[tokio::test]
+    async fn refused_app_key_requests_are_charged_to_the_key_not_the_ip() {
+        use axum::routing::get;
+        use tower::ServiceExt;
+        const APP: &str = "app_abcdefghijklmnopqrstuvwxyz";
+        let limiter = Arc::new(RateLimiter::new(cfg(), None));
+        let router = axum::Router::new()
+            .route("/v1/agents", get(|| async { "agents" }))
+            .route("/v1/apps/{id}", get(|| async { "app" }))
+            .layer(axum::middleware::from_fn(
+                crate::api::auth::app_key_narrowing_layer,
+            ))
+            .layer(axum::middleware::from_fn_with_state(
+                limiter.clone(),
+                key_layer,
+            ))
+            // Stands in for the bearer middleware: the key is named by a test header.
+            .layer(axum::middleware::from_fn(
+                |mut req: Request<Body>, next: Next| async move {
+                    let key_id = req
+                        .headers()
+                        .get("x-key")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("app-key-1")
+                        .to_string();
+                    req.extensions_mut().insert(AuthContext {
+                        key: crate::keys::AuthenticatedKey {
+                            record: crate::keys::ApiKeyRecord {
+                                key_id,
+                                target_kind: Some("app".into()),
+                                target_id: Some(APP.into()),
+                                ..Default::default()
+                            },
+                            source: crate::keys::AuthSource::ApiKey,
+                            role: crate::users::UserRole::Member,
+                        },
+                    });
+                    next.run(req).await
+                },
+            ))
+            .layer(axum::middleware::from_fn_with_state(
+                limiter.clone(),
+                ip_layer,
+            ));
+        let ip: IpAddr = "10.1.2.3".parse().unwrap();
+        let send = |key: &'static str, uri: String| {
+            let router = router.clone();
+            async move {
+                let mut req = Request::builder()
+                    .uri(uri)
+                    .header("x-key", key)
+                    .body(Body::empty())
+                    .unwrap();
+                req.extensions_mut()
+                    .insert(ConnectInfo(SocketAddr::new(ip, 4000)));
+                router.oneshot(req).await.unwrap()
+            }
+        };
+        // Burst 5: five refused requests are 403 each.
+        for _ in 0..5 {
+            let resp = send("app-key-1", "/v1/agents".into()).await;
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
+        // The sixth is the key's own 429, not an IP refusal.
+        let resp = send("app-key-1", "/v1/agents".into()).await;
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            resp.headers()
+                .get(REASON_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some(REASON_KEY)
+        );
+        // The refusals were marked authenticated, so the IP bucket was never charged.
+        assert!(limiter.ip_exhausted(ip, Instant::now()).is_none());
+        // A second key from the same address is served on its own App.
+        let resp = send("app-key-2", format!("/v1/apps/{APP}")).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
 }

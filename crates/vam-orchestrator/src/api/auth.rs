@@ -390,6 +390,195 @@ mod tests {
         pdp.authorize(&operator, "GrantPublish", PUBLISH_GRANT_SCOPE)
             .expect("keys:admin bypass");
     }
+
+    // ----- App key narrowing -----
+
+    const APP: &str = "app_abcdefghijklmnopqrstuvwxyz";
+
+    fn good_path() -> String {
+        format!("/v1/apps/{APP}")
+    }
+
+    #[test]
+    fn app_key_allows_only_get_of_its_own_app() {
+        assert!(app_key_allows(&Method::GET, &good_path(), APP));
+        for method in [
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::PATCH,
+            Method::HEAD,
+            Method::OPTIONS,
+            Method::TRACE,
+            Method::CONNECT,
+        ] {
+            assert!(!app_key_allows(&method, &good_path(), APP), "{method}");
+        }
+        let other = "app_zyxwvutsrqponmlkjihgfedcba";
+        let long = format!("/v1/apps/{APP}/{}", "a".repeat(300));
+        let bad: Vec<String> = vec![
+            "/v1/apps".into(),
+            "/v1/apps/".into(),
+            "/v1".into(),
+            "/".into(),
+            "".into(),
+            format!("/v1/apps/{APP}/"),
+            format!("/v1/apps/{APP}/keys"),
+            format!("/v1/apps/{APP}/owner"),
+            format!("/v1/apps/{APP}/deactivate"),
+            format!("//v1/apps/{APP}"),
+            format!("/v1//apps/{APP}"),
+            format!("/v1/apps//{APP}"),
+            format!("/v1/apps/./{APP}"),
+            format!("/v1/apps/{APP}/.."),
+            format!("/v1/apps/{APP}/."),
+            format!("/v1/apps/%61{}", &APP[1..]),
+            format!("/v1/apps/{APP}%2f"),
+            format!("/v1/apps/%2e%2e/{APP}"),
+            format!("/v1/apps/{APP};x"),
+            format!("/v1/apps/{APP}\\x"),
+            format!("/v1/apps/{APP}\t"),
+            format!("/v1/apps/{APP} "),
+            format!("/v1/apps/ {APP}"),
+            format!("/v1/apps/{APP}\u{e9}"),
+            format!("/v1/apps/{}", APP.to_uppercase()),
+            format!("/v1/apps/{APP}x"),
+            format!("/v1/apps/x{APP}"),
+            format!("/v1/apps/{other}"),
+            format!("/V1/apps/{APP}"),
+            format!("/v1/Apps/{APP}"),
+            format!("v1/apps/{APP}"),
+            format!("/v1/apps/{APP}?x=1"),
+            format!("/v1/apps/{APP}#f"),
+            long,
+        ];
+        for path in &bad {
+            assert!(!app_key_allows(&Method::GET, path, APP), "{path:?}");
+        }
+        // An own id that is not the App id shape never matches, not even itself.
+        for own in ["", "app_", "app_short", "APP_abcdefghijklmnopqrstuvwxyz", "sp_abcdefghijklmnopqrstuvwxyz"] {
+            assert!(!app_key_allows(&Method::GET, &format!("/v1/apps/{own}"), own), "{own:?}");
+        }
+    }
+
+    #[test]
+    fn no_single_byte_edit_of_the_good_path_is_allowed() {
+        let good = good_path();
+        let bytes = good.as_bytes();
+        let allowed = |candidate: &[u8]| {
+            std::str::from_utf8(candidate)
+                .map(|p| p != good && app_key_allows(&Method::GET, p, APP))
+                .unwrap_or(false)
+        };
+        let mut tried = 0usize;
+        for i in 0..=bytes.len() {
+            for b in 0x00u8..=0x7f {
+                let mut v = bytes.to_vec();
+                v.insert(i, b);
+                tried += 1;
+                assert!(!allowed(&v), "insert {b:#04x} at {i}: {:?}", String::from_utf8_lossy(&v));
+            }
+        }
+        for i in 0..bytes.len() {
+            let mut v = bytes.to_vec();
+            v.remove(i);
+            tried += 1;
+            assert!(!allowed(&v), "delete at {i}: {:?}", String::from_utf8_lossy(&v));
+            for b in [b'%', b'\\', b';', b'?', b'#', b' ', b'\t', 0u8] {
+                let mut v = bytes.to_vec();
+                v[i] = b;
+                tried += 1;
+                assert!(!allowed(&v), "replace at {i} with {b:#04x}");
+            }
+        }
+        assert!(tried > 4000, "{tried}");
+        assert!(app_key_allows(&Method::GET, &good, APP), "the original still passes");
+    }
+
+    #[test]
+    fn the_allowlist_is_exactly_the_pinned_table() {
+        let render = |row: &Row| {
+            let segs: Vec<String> = row
+                .segs
+                .iter()
+                .map(|s| match s {
+                    Seg::Lit(l) => (*l).to_string(),
+                    Seg::OwnApp => "{own}".to_string(),
+                })
+                .collect();
+            format!("{} /{}", row.method, segs.join("/"))
+        };
+        let table: Vec<String> = app_key_allowlist().iter().map(render).collect();
+        // A new row fails here until this list is edited on purpose, in a reviewed change.
+        assert_eq!(table, vec!["GET /v1/apps/{own}".to_string()]);
+    }
+
+    fn app_context(app_id: &str) -> AuthContext {
+        let mut ctx = auth_with_scopes(&["runs:start"]);
+        ctx.key.record.target_kind = Some("app".to_string());
+        ctx.key.record.target_id = Some(app_id.to_string());
+        ctx
+    }
+
+    fn stub(ctx: Option<AuthContext>) -> axum::Router {
+        use axum::routing::{get, post};
+        let router = axum::Router::new()
+            .route("/v1/apps/{id}", get(|| async { "app" }))
+            .route("/v1/me", get(|| async { "me" }).post(|| async { "me-post" }))
+            .route("/v1/health", post(|| async { "health" }))
+            .layer(axum::middleware::from_fn(app_key_narrowing_layer));
+        match ctx {
+            None => router,
+            Some(ctx) => router.layer(axum::middleware::from_fn(
+                move |mut req: Request<Body>, next: Next| {
+                    let ctx = ctx.clone();
+                    async move {
+                        req.extensions_mut().insert(ctx);
+                        next.run(req).await
+                    }
+                },
+            )),
+        }
+    }
+
+    async fn status_of(router: &axum::Router, method: &str, uri: &str) -> (StatusCode, String) {
+        use tower::ServiceExt;
+        let resp = router
+            .clone()
+            .oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn the_layer_passes_no_context_and_an_ordinary_key_and_refuses_an_app_key() {
+        // No AuthContext (a public route): passes.
+        let open = stub(None);
+        assert_eq!(status_of(&open, "GET", "/v1/me").await.0, StatusCode::OK);
+        // An ordinary key: passes everywhere, including routes an App key never reaches.
+        let ordinary = stub(Some(auth_with_scopes(&["runs:write"])));
+        assert_eq!(status_of(&ordinary, "GET", "/v1/me").await.0, StatusCode::OK);
+        assert_eq!(status_of(&ordinary, "GET", &good_path()).await.0, StatusCode::OK);
+        // An App key: its own App only, 403 with the one text everywhere else, the method
+        // router's 405 and the router's 404 included.
+        let app = stub(Some(app_context(APP)));
+        assert_eq!(status_of(&app, "GET", &good_path()).await, (StatusCode::OK, "app".into()));
+        for (method, uri) in [
+            ("GET", "/v1/me"),
+            ("POST", "/v1/me"),
+            ("POST", good_path().as_str()),
+            ("GET", "/v1/apps/app_zyxwvutsrqponmlkjihgfedcba"),
+            ("GET", "/v1/nope"),
+            ("POST", "/v1/health"),
+        ] {
+            let (status, body) = status_of(&app, method, uri).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert!(body.contains(APP_KEY_REFUSAL), "{body}");
+        }
+    }
 }
 
 fn extract_bearer(headers: &HeaderMap) -> Option<String> {
