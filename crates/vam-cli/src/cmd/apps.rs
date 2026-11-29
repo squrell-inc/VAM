@@ -17,8 +17,57 @@ pub enum AppsCmd {
     List(ListArgs),
     /// Show one App.
     Show(ShowArgs),
-    /// Deactivate a shared App. Idempotent.
+    /// Deactivate a shared App and revoke its keys. Idempotent.
     Deactivate(ShowArgs),
+    /// App keys: secrets a backend uses to read its own App. Never put one in a browser.
+    Keys {
+        #[command(subcommand)]
+        command: KeysCmd,
+    },
+    /// Move a shared App to another user (needs `users:admin`). Reassign before you deactivate
+    /// the previous owner: deactivating a user revokes every key they own, App keys included.
+    Reassign(ReassignArgs),
+}
+
+#[derive(Subcommand)]
+pub enum KeysCmd {
+    /// Issue an App key. The secret is printed once and cannot be shown again.
+    Issue(IssueArgs),
+    /// List an App's keys (no secrets), live and revoked. Revoke one with `vam keys revoke <key id>`.
+    List(KeysListArgs),
+}
+
+#[derive(Args)]
+pub struct IssueArgs {
+    /// The App id (`app_...`); you must own it.
+    pub app: String,
+    /// A name for the key.
+    #[arg(long, default_value = "backend")]
+    pub name: String,
+    /// When the key stops working, RFC 3339 (default: never expires).
+    #[arg(long)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Args)]
+pub struct KeysListArgs {
+    /// The App id (`app_...`); you must own it.
+    pub app: String,
+}
+
+#[derive(Args)]
+pub struct ReassignArgs {
+    /// The App id (`app_...`).
+    pub id: String,
+    /// The new owner: a user id or username of an active user who may use the App's agent.
+    #[arg(long)]
+    pub to: String,
+    /// Revoke the App's live keys instead of letting them follow the App.
+    #[arg(long)]
+    pub revoke_keys: bool,
+    /// Reuse this idempotency key (default: mint a fresh key).
+    #[arg(long)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Args)]
@@ -117,6 +166,130 @@ pub fn format_app(body: &str) -> String {
     lines.join("\n")
 }
 
+/// What `vam apps keys issue` prints: the key, then its secret once.
+pub fn format_issued(body: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return body.to_string();
+    };
+    let key = &v["key"];
+    let mut lines = vec![
+        format!("key {}", clean(key["keyId"]["urn"].as_str().unwrap_or(""))),
+        format!("name {}", clean(text(key, "name"))),
+        format!("app {}", clean(text(key, "targetId"))),
+    ];
+    match key.get("expiresAt").and_then(Value::as_str) {
+        Some(t) => lines.push(format!("expires {}", clean(t))),
+        None => lines.push("expires never".to_string()),
+    }
+    lines.push(format!("secret {}", text(&v, "secret")));
+    lines.push(
+        "This secret is shown once. Keep it in your backend only, never in a browser or an app."
+            .to_string(),
+    );
+    lines.join("\n")
+}
+
+/// Unix seconds of a UTC timestamp `YYYY-MM-DDTHH:MM:SS[.f]Z`, as vamd prints them.
+fn unix_seconds(t: &str) -> Option<i64> {
+    let t = t.strip_suffix('Z')?;
+    let (date, time) = t.split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let mut hms = time.split(':');
+    let h = hms.next()?.parse::<i64>().ok()?;
+    let mi = hms.next()?.parse::<i64>().ok()?;
+    let sec = hms.next()?.split('.').next()?.parse::<i64>().ok()?;
+    // Days from civil (proleptic Gregorian), after Howard Hinnant.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3_600 + mi * 60 + sec)
+}
+
+/// The state of a key row: revoked, expired, or live.
+fn key_state(k: &Value, now: i64) -> &'static str {
+    if k.get("revokedAt").is_some() {
+        return "revoked";
+    }
+    let expired = k
+        .get("expiresAt")
+        .and_then(Value::as_str)
+        .and_then(unix_seconds)
+        .is_some_and(|at| at <= now);
+    if expired {
+        "expired"
+    } else {
+        "live"
+    }
+}
+
+/// The `vam apps keys list` table.
+pub fn format_keys(body: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return body.to_string();
+    };
+    let keys = v["keys"].as_array().cloned().unwrap_or_default();
+    if keys.is_empty() {
+        return "no keys".to_string();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let rows: Vec<Vec<String>> = keys
+        .iter()
+        .map(|k| {
+            vec![
+                k["keyId"]["urn"].as_str().unwrap_or("").to_string(),
+                text(k, "name").to_string(),
+                key_state(k, now).to_string(),
+                text(k, "expiresAt").to_string(),
+                text(k, "lastUsedAt").to_string(),
+            ]
+        })
+        .collect();
+    table(&["KEY", "NAME", "STATE", "EXPIRES", "LAST USED"], &rows)
+}
+
+/// What `vam apps reassign` prints: the App, what moved, and the order to follow.
+pub fn format_reassigned(body: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return body.to_string();
+    };
+    let mut out = vec![
+        format_app(&v["app"].to_string()),
+        format!("spaces moved {}", v["spacesMoved"].as_i64().unwrap_or(0)),
+        format!(
+            "grants revoked {}",
+            v["grantsRevoked"].as_i64().unwrap_or(0)
+        ),
+    ];
+    let keys = v["keys"].as_array().cloned().unwrap_or_default();
+    if keys.is_empty() {
+        out.push("keys none".to_string());
+    }
+    for k in &keys {
+        let state = if k.get("revokedAt").is_some() {
+            "revoked"
+        } else {
+            "live, moved with the App"
+        };
+        out.push(format!(
+            "key {} {}",
+            clean(k["keyId"]["urn"].as_str().unwrap_or("")),
+            state
+        ));
+    }
+    out.push(
+        "Reassign before deactivating the previous owner: deactivating a user revokes every key they own."
+            .to_string(),
+    );
+    out.join("\n")
+}
+
 fn app_path(id: &str) -> String {
     format!("/v1/apps/{}", encode_path_segment(id.trim()))
 }
@@ -175,6 +348,49 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: AppsCmd) -> R
             let key = resolve_idempotency_key(a.idempotency_key);
             let path = format!("{}/deactivate", app_path(&a.id));
             print_app(&c.post_raw_json(&path, "{}", &key).await?);
+        }
+        AppsCmd::Keys {
+            command: KeysCmd::Issue(a),
+        } => {
+            let mut body = json!({ "name": a.name });
+            if let Some(t) = a
+                .expires_at
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+            {
+                body["expiresAt"] = t.into();
+            }
+            // vamd ignores the header (no replay row); a retry mints a second key.
+            let key = resolve_idempotency_key(None);
+            let path = format!("{}/keys", app_path(&a.app));
+            let out = c.post_raw_json(&path, &body.to_string(), &key).await?;
+            if output::is_json() {
+                client::print_json(&out);
+            } else {
+                println!("{}", format_issued(&out));
+            }
+        }
+        AppsCmd::Keys {
+            command: KeysCmd::List(a),
+        } => {
+            let out = c.get(&format!("{}/keys", app_path(&a.app))).await?;
+            if output::is_json() {
+                client::print_json(&out);
+            } else {
+                println!("{}", format_keys(&out));
+            }
+        }
+        AppsCmd::Reassign(a) => {
+            let body = json!({ "userId": a.to.trim(), "revokeKeys": a.revoke_keys });
+            let key = resolve_idempotency_key(a.idempotency_key);
+            let path = format!("{}/owner", app_path(&a.id));
+            let out = c.put_raw_json(&path, &body.to_string(), Some(&key)).await?;
+            if output::is_json() {
+                client::print_json(&out);
+            } else {
+                println!("{}", format_reassigned(&out));
+            }
         }
     }
     Ok(())

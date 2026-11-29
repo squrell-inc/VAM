@@ -814,7 +814,14 @@ mod tests {
             Err(OrchestratorError::NotFound(_))
         ));
         let long = "n".repeat(81);
-        for bad in ["", "   ", "bootstrap", "BOOTSTRAP", "a\u{7}b", long.as_str()] {
+        for bad in [
+            "",
+            "   ",
+            "bootstrap",
+            "BOOTSTRAP",
+            "a\u{7}b",
+            long.as_str(),
+        ] {
             assert!(
                 matches!(
                     s.create_app_key("alice", &app, bad, None),
@@ -829,7 +836,13 @@ mod tests {
                 Err(OrchestratorError::InvalidContract(_))
             ));
         }
-        assert_eq!(count(&s, "SELECT COUNT(*) FROM api_keys WHERE target_kind = 'app'"), 0);
+        assert_eq!(
+            count(
+                &s,
+                "SELECT COUNT(*) FROM api_keys WHERE target_kind = 'app'"
+            ),
+            0
+        );
         // Personal App.
         let personal = {
             let conn = s.connection.lock().unwrap();
@@ -842,18 +855,24 @@ mod tests {
         // The cap: 25 live keys, a revoked one frees a slot.
         let mut first = None;
         for i in 0..APP_KEY_LIVE_LIMIT {
-            let (rec, _) = s.create_app_key("alice", &app, &format!("k{i}"), None).unwrap();
+            let (rec, _) = s
+                .create_app_key("alice", &app, &format!("k{i}"), None)
+                .unwrap();
             first.get_or_insert(rec.key_id);
         }
         assert!(matches!(
             s.create_app_key("alice", &app, "over", None),
             Err(OrchestratorError::Conflict(_))
         ));
-        s.revoke_api_key_for_owner(&first.unwrap(), "alice").unwrap();
+        s.revoke_api_key_for_owner(&first.unwrap(), "alice")
+            .unwrap();
         s.create_app_key("alice", &app, "fits", None).unwrap();
         // Deactivated owner, deactivated App.
         let app2 = shared(&s, "bob", "k");
-        sql(&s, "UPDATE users SET deactivated_at = 5 WHERE user_id = 'bob'");
+        sql(
+            &s,
+            "UPDATE users SET deactivated_at = 5 WHERE user_id = 'bob'",
+        );
         assert!(matches!(
             s.create_app_key("bob", &app2, "x", None),
             Err(OrchestratorError::PermissionDenied(_))
@@ -880,7 +899,9 @@ mod tests {
         sql(&s, "INSERT INTO api_keys (key_id, name, sha256_secret, principal, scopes, created_at, owner_user_id) VALUES ('plain','p','h','p','[]',1,'alice')");
         let keys = s.list_app_keys("alice", &app).unwrap();
         assert_eq!(keys.len(), 2);
-        assert!(keys.iter().all(|k| k.target_id.as_deref() == Some(app.as_str())));
+        assert!(keys
+            .iter()
+            .all(|k| k.target_id.as_deref() == Some(app.as_str())));
         assert!(keys.iter().any(|k| k.revoked_at.is_some()));
         assert!(matches!(
             s.list_app_keys("bob", &app),
@@ -973,10 +994,7 @@ mod tests {
         assert_eq!(out.keys.len(), 2);
         assert!(out.keys.iter().all(|k| k.owner_user_id == "bob"));
         assert_eq!(owner_of(&s, "spaces", "space_id", &space), "bob");
-        assert_eq!(
-            owner_of(&s, "space_create_keys", "space_id", &space),
-            "bob"
-        );
+        assert_eq!(owner_of(&s, "space_create_keys", "space_id", &space), "bob");
         assert_eq!(owner_of(&s, "api_keys", "key_id", &live.key_id), "bob");
         assert_eq!(owner_of(&s, "api_keys", "key_id", &dead.key_id), "bob");
         assert!(grant_revoked(&s, &grant));
@@ -990,7 +1008,10 @@ mod tests {
             Err(OrchestratorError::NotFound(_))
         ));
         assert_eq!(
-            count(&s, "SELECT COUNT(*) FROM app_create_keys WHERE owner_user_id = 'alice'"),
+            count(
+                &s,
+                "SELECT COUNT(*) FROM app_create_keys WHERE owner_user_id = 'alice'"
+            ),
             1
         );
         assert!(matches!(
@@ -1008,7 +1029,10 @@ mod tests {
         let (rec, secret) = s.create_app_key("alice", &app, "live", None).unwrap();
         let noop = s.reassign_app(&app, "alice", true).unwrap();
         assert_eq!(noop.spaces_moved, 0);
-        assert!(noop.keys[0].revoked_at.is_none(), "same owner changes nothing");
+        assert!(
+            noop.keys[0].revoked_at.is_none(),
+            "same owner changes nothing"
+        );
         s.authenticate_bearer(&secret).unwrap();
         let out = s.reassign_app(&app, "bob", true).unwrap();
         assert!(out.keys[0].revoked_at.is_some());
@@ -1024,7 +1048,8 @@ mod tests {
     fn reassign_refuses_a_bad_target_or_app_and_writes_nothing() {
         let s = store();
         people(&s);
-        s.create_user_with_role("dana", "dana", UserRole::Member).unwrap();
+        s.create_user_with_role("dana", "dana", UserRole::Member)
+            .unwrap();
         let app = shared(&s, "alice", "k");
         let (space, grant) = app_space(&s, &app, "alice", 1);
         let (key, _) = s.create_app_key("alice", &app, "k", None).unwrap();
@@ -1046,7 +1071,10 @@ mod tests {
             Err(OrchestratorError::PermissionDenied(_))
         ));
         // Deactivated target.
-        sql(&s, "UPDATE users SET deactivated_at = 5 WHERE user_id = 'dana'");
+        sql(
+            &s,
+            "UPDATE users SET deactivated_at = 5 WHERE user_id = 'dana'",
+        );
         assert!(matches!(
             s.reassign_app(&app, "dana", false),
             Err(OrchestratorError::PermissionDenied(_))
@@ -1101,7 +1129,10 @@ mod tests {
             assert!(matches!(err, OrchestratorError::Conflict(_)), "{err}");
             assert_eq!(owner_of(&s, "apps", "app_id", &app), "alice");
             assert_eq!(owner_of(&s, "spaces", "space_id", &space), "alice");
-            assert_eq!(owner_of(&s, "space_create_keys", "space_id", &space), "alice");
+            assert_eq!(
+                owner_of(&s, "space_create_keys", "space_id", &space),
+                "alice"
+            );
             assert_eq!(owner_of(&s, "api_keys", "key_id", &key.key_id), "alice");
             assert!(!grant_revoked(&s, &grant));
         }

@@ -1657,7 +1657,9 @@ mod tests {
     fn app_key_store(owner: &str, role: UserRole) -> (SqliteWorkflowStore, String, String, String) {
         let store = SqliteWorkflowStore::in_memory().expect("store");
         if owner != OPERATOR_USER_ID {
-            store.create_user_with_role(owner, owner, role).expect("user");
+            store
+                .create_user_with_role(owner, owner, role)
+                .expect("user");
         }
         let app = store
             .create_shared_app_once(owner, "k", "app", "urn:agent:a", "1.0.0")
@@ -1678,10 +1680,7 @@ mod tests {
     }
 
     fn last_used(store: &SqliteWorkflowStore, key_id: &str) -> Option<i64> {
-        store
-            .get_api_key(key_id)
-            .expect("key")
-            .last_used_at
+        store.get_api_key(key_id).expect("key").last_used_at
     }
 
     #[test]
@@ -1696,39 +1695,82 @@ mod tests {
             ScopeMode::Role,
         );
         let auth = store.authenticate_bearer(&secret).expect("ok");
-        assert_eq!(auth.record.scopes, default_scopes_for_role(UserRole::Member));
+        assert_eq!(
+            auth.record.scopes,
+            default_scopes_for_role(UserRole::Member)
+        );
         assert_eq!(auth.role, UserRole::Member);
         assert!(auth.record.expires_at.is_none() && auth.record.target_kind.is_none());
         assert!(last_used(&store, "alice-k").is_some());
         // An empty target kind is no target at all.
-        sql(&store, "UPDATE api_keys SET target_kind = '' WHERE key_id = 'alice-k'");
-        store.authenticate_bearer(&secret).expect("empty target kind is an ordinary key");
+        sql(
+            &store,
+            "UPDATE api_keys SET target_kind = '' WHERE key_id = 'alice-k'",
+        );
+        store
+            .authenticate_bearer(&secret)
+            .expect("empty target kind is an ordinary key");
         // An owner row that does not exist is still a Member for an ordinary key.
         store.create_user("ghost", "ghost").expect("ghost");
-        let ghost = mint(&store, "ghost-k", "ghost", &strs(&["runs:write"]), ScopeMode::Explicit);
+        let ghost = mint(
+            &store,
+            "ghost-k",
+            "ghost",
+            &strs(&["runs:write"]),
+            ScopeMode::Explicit,
+        );
         sql(&store, "PRAGMA foreign_keys = OFF");
         sql(&store, "DELETE FROM users WHERE user_id = 'ghost'");
-        assert_eq!(store.authenticate_bearer(&ghost).expect("ghost").role, UserRole::Member);
+        assert_eq!(
+            store.authenticate_bearer(&ghost).expect("ghost").role,
+            UserRole::Member
+        );
     }
 
     #[test]
     fn an_expired_key_is_refused_and_revoked_is_said_first() {
         let store = SqliteWorkflowStore::in_memory().expect("store");
         store.create_user("alice", "alice").expect("alice");
-        let secret = mint(&store, "k", "alice", &strs(&["runs:write"]), ScopeMode::Explicit);
+        let secret = mint(
+            &store,
+            "k",
+            "alice",
+            &strs(&["runs:write"]),
+            ScopeMode::Explicit,
+        );
         let now = unix_timestamp();
         for at in [now, now - 1, 1] {
-            sql(&store, &format!("UPDATE api_keys SET expires_at = {at} WHERE key_id = 'k'"));
+            sql(
+                &store,
+                &format!("UPDATE api_keys SET expires_at = {at} WHERE key_id = 'k'"),
+            );
             let err = store.authenticate_bearer(&secret).expect_err("expired");
             assert!(
                 matches!(err, OrchestratorError::PermissionDenied(ref m) if m == "API key has expired"),
                 "{at}: {err}"
             );
         }
-        assert!(last_used(&store, "k").is_none(), "a refused key does not look used");
-        sql(&store, &format!("UPDATE api_keys SET expires_at = {} WHERE key_id = 'k'", now + 3600));
-        store.authenticate_bearer(&secret).expect("a future expiry passes");
-        sql(&store, &format!("UPDATE api_keys SET expires_at = {} WHERE key_id = 'k'", now - 5));
+        assert!(
+            last_used(&store, "k").is_none(),
+            "a refused key does not look used"
+        );
+        sql(
+            &store,
+            &format!(
+                "UPDATE api_keys SET expires_at = {} WHERE key_id = 'k'",
+                now + 3600
+            ),
+        );
+        store
+            .authenticate_bearer(&secret)
+            .expect("a future expiry passes");
+        sql(
+            &store,
+            &format!(
+                "UPDATE api_keys SET expires_at = {} WHERE key_id = 'k'",
+                now - 5
+            ),
+        );
         store.revoke_api_key("k").expect("revoke");
         let err = store.authenticate_bearer(&secret).expect_err("revoked");
         assert!(
@@ -1741,13 +1783,21 @@ mod tests {
     fn a_target_kind_other_than_exactly_app_is_401() {
         for kind in ["space", "App", " app", "APP", "app ", "apps", "broker"] {
             let (store, _, key_id, secret) = app_key_store("alice", UserRole::Member);
-            store.authenticate_bearer(&secret).expect("the App key itself is fine");
+            store
+                .authenticate_bearer(&secret)
+                .expect("the App key itself is fine");
             sql(&store, &format!("UPDATE api_keys SET target_kind = '{kind}', last_used_at = NULL WHERE key_id = '{key_id}'"));
             assert!(
-                matches!(store.authenticate_bearer(&secret), Err(OrchestratorError::Unauthenticated)),
+                matches!(
+                    store.authenticate_bearer(&secret),
+                    Err(OrchestratorError::Unauthenticated)
+                ),
                 "{kind:?}"
             );
-            assert!(last_used(&store, &key_id).is_none(), "{kind:?} left a stamp");
+            assert!(
+                last_used(&store, &key_id).is_none(),
+                "{kind:?} left a stamp"
+            );
         }
     }
 
@@ -1755,14 +1805,29 @@ mod tests {
     fn an_app_key_in_any_bad_state_is_refused_and_never_looks_used() {
         let cases: &[(&str, &str)] = &[
             ("missing App row", "DELETE FROM apps"),
-            ("personal App", "UPDATE apps SET kind = 'personal', agent_version = NULL"),
+            (
+                "personal App",
+                "UPDATE apps SET kind = 'personal', agent_version = NULL",
+            ),
             ("deactivated App", "UPDATE apps SET deactivated_at = 5"),
             ("owner mismatch", "UPDATE apps SET owner_user_id = 'bob'"),
-            ("malformed target", "UPDATE api_keys SET target_id = 'app_short' WHERE target_kind = 'app'"),
-            ("empty target", "UPDATE api_keys SET target_id = '' WHERE target_kind = 'app'"),
-            ("null target", "UPDATE api_keys SET target_id = NULL WHERE target_kind = 'app'"),
+            (
+                "malformed target",
+                "UPDATE api_keys SET target_id = 'app_short' WHERE target_kind = 'app'",
+            ),
+            (
+                "empty target",
+                "UPDATE api_keys SET target_id = '' WHERE target_kind = 'app'",
+            ),
+            (
+                "null target",
+                "UPDATE api_keys SET target_id = NULL WHERE target_kind = 'app'",
+            ),
             ("owner missing", "DELETE FROM users WHERE user_id = 'alice'"),
-            ("owner deactivated", "UPDATE users SET deactivated_at = 5 WHERE user_id = 'alice'"),
+            (
+                "owner deactivated",
+                "UPDATE users SET deactivated_at = 5 WHERE user_id = 'alice'",
+            ),
         ];
         for (name, statement) in cases {
             let (store, _, key_id, secret) = app_key_store("alice", UserRole::Member);
@@ -1785,9 +1850,18 @@ mod tests {
 
     #[test]
     fn an_app_key_gets_the_three_capabilities_and_never_a_role_default() {
-        for role in [UserRole::Member, UserRole::Publisher, UserRole::OrgAdmin, UserRole::Operator] {
+        for role in [
+            UserRole::Member,
+            UserRole::Publisher,
+            UserRole::OrgAdmin,
+            UserRole::Operator,
+        ] {
             let (store, _, key_id, secret) = app_key_store(
-                if role == UserRole::Operator { OPERATOR_USER_ID } else { "alice" },
+                if role == UserRole::Operator {
+                    OPERATOR_USER_ID
+                } else {
+                    "alice"
+                },
                 role,
             );
             let auth = store.authenticate_bearer(&secret).expect("auth");
@@ -1816,13 +1890,19 @@ mod tests {
             scopes: strs(&THREE),
             ..Default::default()
         };
-        assert_eq!(app_key_scopes_within(&record, &strs(&["sessions:write", "runs:write"])), strs(&THREE));
+        assert_eq!(
+            app_key_scopes_within(&record, &strs(&["sessions:write", "runs:write"])),
+            strs(&THREE)
+        );
         assert_eq!(
             app_key_scopes_within(&record, &strs(&["sessions:write"])),
             strs(&["spaces:create", "spaces:read"]),
             "no runs:write loses runs:start only"
         );
-        assert_eq!(app_key_scopes_within(&record, &strs(&["runs:write"])), strs(&["runs:start"]));
+        assert_eq!(
+            app_key_scopes_within(&record, &strs(&["runs:write"])),
+            strs(&["runs:start"])
+        );
         assert!(app_key_scopes_within(&record, &[]).is_empty());
         assert!(app_key_scopes_within(&record, &strs(&["users:admin", "keys:admin"])).is_empty());
     }
@@ -1834,7 +1914,13 @@ mod tests {
             key: store.authenticate_bearer(&secret).expect("auth"),
         };
         assert_eq!(auth.app_key(), Some(app_id.as_str()));
-        let ordinary = mint(&store, "o", "alice", &strs(&["runs:write"]), ScopeMode::Explicit);
+        let ordinary = mint(
+            &store,
+            "o",
+            "alice",
+            &strs(&["runs:write"]),
+            ScopeMode::Explicit,
+        );
         let ctx = crate::api::auth::AuthContext {
             key: store.authenticate_bearer(&ordinary).expect("auth"),
         };

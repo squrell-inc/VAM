@@ -22,6 +22,9 @@ proves:
   - a-developer-creates-a-shared-app-pinned-to-a-released-version
   - an-app-cannot-be-created-for-an-agent-the-owner-may-not-use
   - a-first-run-makes-a-personal-app-and-nothing-else-changes
+  - an-app-key-cannot-reach-the-owners-other-agents-or-keys
+  - a-revoked-app-key-starts-nothing
+  - an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs
   - crates/vam-orchestrator/tests/apps_api.rs
   - crates/vam-orchestrator/tests/rate_limit_api_tests.rs
   - crates/vam-orchestrator/src/paging_store_tests.rs::sessions_page_newest_first_and_a_new_session_does_not_shift_the_next_page
@@ -247,7 +250,7 @@ release endpoint is unchanged.
 An App is the owner-side unit a Space belongs to. A personal App is made for you the first time
 you use an agent (a first run or `POST /v1/spaces`); you never create one, and `GET /v1/apps`
 lists it with `kind: personal`. A shared App is made on purpose and pins one released version of
-an agent. All four routes take `sessions:write`.
+an agent. The routes below take `sessions:write` unless they say otherwise.
 
 - `POST /v1/apps {name, agentUrn, agentVersion?}` needs an `Idempotency-Key` header; a retry
   returns the first App. `agentVersion` is a released `X.Y.Z`, stored exact; left out, the latest
@@ -257,8 +260,38 @@ an agent. All four routes take `sessions:write`.
 - `GET /v1/apps?kind=&pageSize=&pageToken=` lists your Apps, oldest first. A `users:admin` caller
   may pass `ownerUserId=` for another user's.
 - `GET /v1/apps/{id}` reads one. A foreign id is 404, as a missing one is; `users:admin` reads any.
-- `POST /v1/apps/{id}/deactivate` stamps `deactivatedAt`. It is idempotent, owner or `users:admin`,
-  and a personal App is 400.
+- `POST /v1/apps/{id}/deactivate` stamps `deactivatedAt` and revokes the App's keys in the same
+  transaction. It is idempotent, owner or `users:admin`, and a personal App is 400.
+- `PUT /v1/apps/{id}/owner {userId, revokeKeys?}` needs `users:admin` and moves a shared App to an
+  active user who may use its agent. The App, its Spaces and its App keys move in one transaction,
+  or nothing does; `revokeKeys` revokes the live keys instead. The old owner's run grants on the
+  App's Spaces end. The target who cannot see the agent is 404, one who must ask for it is 403
+  `agent_access_required`; a deactivated user or the operator is 403; a personal App is 400. The
+  same owner is a 200 no-op. **Reassign before deactivating the previous owner**: deactivating a
+  user revokes every key they own, App keys included.
+
+### App keys
+
+An App key lets an App's backend read its own App. It is an `http` key bound to one shared App.
+**Backend only: never put one in a browser or an app.**
+
+- `POST /v1/apps/{id}/keys {name, expiresAt?}` (the App's owner only, not even `users:admin`)
+  returns the key and its `secret` once; only a hash is stored. A key has no expiry unless
+  `expiresAt` (in the future) is given. An App holds at most 25 live keys (409 past that). A
+  personal App has no keys (400); a deactivated App takes none (409). An `Idempotency-Key` header
+  is accepted and ignored, so a retry mints a second key.
+- `GET /v1/apps/{id}/keys` lists the App's keys, live and revoked, with no secret. Revoke one with
+  `DELETE /v1/keys/{id}`.
+- **What the key reaches.** Exactly `GET /v1/apps/{its own id}`. Every other method and path, the
+  owner's agents, keys, Spaces, runs, other Apps, `/v1/me` and unknown paths included, answers 403
+  `an App key reaches only its own App`, before the route's handler runs and after the key's own
+  rate limit is charged. The check works on the raw path: an encoded, doubled-slash, trailing-slash,
+  dot-segment, upper-case or `;`-suffixed variant is refused, and so is HEAD. The key's scopes are
+  the three capabilities `runs:start`, `spaces:create` and `spaces:read`, never a role's scopes.
+- **When it stops.** A revoked key is 403 `API key has been revoked`; one past its `expiresAt` is
+  403 `API key has expired`; a key whose App is deactivated, deleted or owned by someone else, or
+  whose owner is deactivated, is 403. A target kind vamd does not know is 401. Deactivating the App
+  revokes its keys.
 
 ## Not proved here
 

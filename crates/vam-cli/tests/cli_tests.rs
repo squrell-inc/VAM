@@ -3610,4 +3610,152 @@ mod apps_tests {
         assert!(text(&out).0.contains("deactivated 2026-01-01"));
         off.assert();
     }
+
+    fn key_json(extra: serde_json::Value) -> serde_json::Value {
+        let mut v = serde_json::json!({"keyId": {"urn": "key-abc"}, "name": "backend",
+            "targetKind": "app", "targetId": APP, "holder": "http", "userId": "dev"});
+        if let (Some(m), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+            m.extend(e.clone());
+        }
+        v
+    }
+
+    #[test]
+    fn keys_issue_posts_name_and_expiry_and_prints_the_secret_once() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!("/v1/apps/{APP}/keys"))
+                .json_body(serde_json::json!({"name": "billing-backend", "expiresAt": "2999-01-01T00:00:00Z"}));
+            then.status(201).body(
+                serde_json::json!({"key": key_json(serde_json::json!({"expiresAt": "2999-01-01T00:00:00Z"})),
+                    "secret": "vam_sk_dev_abc123"})
+                .to_string(),
+            );
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "keys",
+                "issue",
+                APP,
+                "--name",
+                "billing-backend",
+                "--expires-at",
+                "2999-01-01T00:00:00Z",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        let (stdout, _) = text(&out);
+        assert!(stdout.contains("secret vam_sk_dev_abc123"), "{stdout}");
+        assert!(
+            stdout.contains("shown once") && stdout.contains("never in a browser"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("expires 2999-01-01"), "{stdout}");
+    }
+
+    #[test]
+    fn keys_issue_defaults_the_name_and_has_no_expiry() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!("/v1/apps/{APP}/keys"))
+                .json_body(serde_json::json!({"name": "backend"}));
+            then.status(201).body(
+                serde_json::json!({"key": key_json(serde_json::json!({})), "secret": "vam_sk_dev_x"})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "keys", "issue", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        assert!(text(&out).0.contains("expires never"));
+    }
+
+    #[test]
+    fn keys_list_prints_state_and_never_a_secret() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path(format!("/v1/apps/{APP}/keys"));
+            then.status(200).body(
+                serde_json::json!({"keys": [
+                    key_json(serde_json::json!({})),
+                    key_json(serde_json::json!({"keyId": {"urn": "key-dead"}, "revokedAt": "2026-01-01T00:00:00Z"})),
+                    key_json(serde_json::json!({"keyId": {"urn": "key-old"}, "expiresAt": "2001-01-01T00:00:00Z"})),
+                ]})
+                .to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "keys", "list", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        let (stdout, _) = text(&out);
+        let row = |id: &str| {
+            stdout
+                .lines()
+                .find(|l| l.contains(id))
+                .unwrap_or("")
+                .to_string()
+        };
+        assert!(row("key-abc").contains("live"), "{stdout}");
+        assert!(row("key-dead").contains("revoked"), "{stdout}");
+        assert!(row("key-old").contains("expired"), "{stdout}");
+        assert!(!stdout.contains("secret"));
+    }
+
+    #[test]
+    fn reassign_puts_the_user_and_says_to_reassign_before_deactivating() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/owner"))
+                .json_body(serde_json::json!({"userId": "bob", "revokeKeys": true}));
+            then.status(200).body(
+                serde_json::json!({
+                    "app": serde_json::from_str::<serde_json::Value>(&app_json(serde_json::json!({"ownerUserId": "bob"}))).unwrap(),
+                    "keys": [key_json(serde_json::json!({"revokedAt": "2026-01-01T00:00:00Z"}))],
+                    "spacesMoved": 2, "grantsRevoked": 1
+                })
+                .to_string(),
+            );
+        });
+        let out = run_vam_against(
+            &server,
+            &["apps", "reassign", APP, "--to", "bob", "--revoke-keys"],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        let (stdout, _) = text(&out);
+        assert!(stdout.contains("owner bob"), "{stdout}");
+        assert!(
+            stdout.contains("spaces moved 2") && stdout.contains("grants revoked 1"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("key key-abc revoked"), "{stdout}");
+        assert!(
+            stdout.contains("Reassign before deactivating the previous owner"),
+            "{stdout}"
+        );
+    }
+
+    #[test]
+    fn reassign_without_revoke_sends_false() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/owner"))
+                .json_body(serde_json::json!({"userId": "bob", "revokeKeys": false}));
+            then.status(200).body(
+                serde_json::json!({"app": serde_json::from_str::<serde_json::Value>(&app_json(serde_json::json!({}))).unwrap(),
+                    "keys": [key_json(serde_json::json!({}))]})
+                .to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "reassign", APP, "--to", "bob"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        assert!(text(&out).0.contains("live, moved with the App"));
+    }
 }

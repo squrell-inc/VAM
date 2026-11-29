@@ -456,8 +456,17 @@ mod tests {
             assert!(!app_key_allows(&Method::GET, path, APP), "{path:?}");
         }
         // An own id that is not the App id shape never matches, not even itself.
-        for own in ["", "app_", "app_short", "APP_abcdefghijklmnopqrstuvwxyz", "sp_abcdefghijklmnopqrstuvwxyz"] {
-            assert!(!app_key_allows(&Method::GET, &format!("/v1/apps/{own}"), own), "{own:?}");
+        for own in [
+            "",
+            "app_",
+            "app_short",
+            "APP_abcdefghijklmnopqrstuvwxyz",
+            "sp_abcdefghijklmnopqrstuvwxyz",
+        ] {
+            assert!(
+                !app_key_allows(&Method::GET, &format!("/v1/apps/{own}"), own),
+                "{own:?}"
+            );
         }
     }
 
@@ -476,14 +485,22 @@ mod tests {
                 let mut v = bytes.to_vec();
                 v.insert(i, b);
                 tried += 1;
-                assert!(!allowed(&v), "insert {b:#04x} at {i}: {:?}", String::from_utf8_lossy(&v));
+                assert!(
+                    !allowed(&v),
+                    "insert {b:#04x} at {i}: {:?}",
+                    String::from_utf8_lossy(&v)
+                );
             }
         }
         for i in 0..bytes.len() {
             let mut v = bytes.to_vec();
             v.remove(i);
             tried += 1;
-            assert!(!allowed(&v), "delete at {i}: {:?}", String::from_utf8_lossy(&v));
+            assert!(
+                !allowed(&v),
+                "delete at {i}: {:?}",
+                String::from_utf8_lossy(&v)
+            );
             for b in [b'%', b'\\', b';', b'?', b'#', b' ', b'\t', 0u8] {
                 let mut v = bytes.to_vec();
                 v[i] = b;
@@ -492,7 +509,10 @@ mod tests {
             }
         }
         assert!(tried > 4000, "{tried}");
-        assert!(app_key_allows(&Method::GET, &good, APP), "the original still passes");
+        assert!(
+            app_key_allows(&Method::GET, &good, APP),
+            "the original still passes"
+        );
     }
 
     #[test]
@@ -524,7 +544,10 @@ mod tests {
         use axum::routing::{get, post};
         let router = axum::Router::new()
             .route("/v1/apps/{id}", get(|| async { "app" }))
-            .route("/v1/me", get(|| async { "me" }).post(|| async { "me-post" }))
+            .route(
+                "/v1/me",
+                get(|| async { "me" }).post(|| async { "me-post" }),
+            )
             .route("/v1/health", post(|| async { "health" }))
             .layer(axum::middleware::from_fn(app_key_narrowing_layer));
         match ctx {
@@ -545,11 +568,19 @@ mod tests {
         use tower::ServiceExt;
         let resp = router
             .clone()
-            .oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let status = resp.status();
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         (status, String::from_utf8_lossy(&body).into_owned())
     }
 
@@ -560,12 +591,21 @@ mod tests {
         assert_eq!(status_of(&open, "GET", "/v1/me").await.0, StatusCode::OK);
         // An ordinary key: passes everywhere, including routes an App key never reaches.
         let ordinary = stub(Some(auth_with_scopes(&["runs:write"])));
-        assert_eq!(status_of(&ordinary, "GET", "/v1/me").await.0, StatusCode::OK);
-        assert_eq!(status_of(&ordinary, "GET", &good_path()).await.0, StatusCode::OK);
+        assert_eq!(
+            status_of(&ordinary, "GET", "/v1/me").await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status_of(&ordinary, "GET", &good_path()).await.0,
+            StatusCode::OK
+        );
         // An App key: its own App only, 403 with the one text everywhere else, the method
         // router's 405 and the router's 404 included.
         let app = stub(Some(app_context(APP)));
-        assert_eq!(status_of(&app, "GET", &good_path()).await, (StatusCode::OK, "app".into()));
+        assert_eq!(
+            status_of(&app, "GET", &good_path()).await,
+            (StatusCode::OK, "app".into())
+        );
         for (method, uri) in [
             ("GET", "/v1/me"),
             ("POST", "/v1/me"),

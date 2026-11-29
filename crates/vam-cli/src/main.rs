@@ -94,7 +94,8 @@ enum Commands {
         #[command(subcommand)]
         command: cmd::access::AccessCmd,
     },
-    /// Shared Apps: create one pinned to a released agent version, list, show, deactivate.
+    /// Shared Apps: create one pinned to a released agent version, list, show, deactivate,
+    /// issue App keys, reassign.
     Apps {
         #[command(subcommand)]
         command: cmd::apps::AppsCmd,

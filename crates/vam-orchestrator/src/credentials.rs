@@ -871,7 +871,9 @@ mod tests {
         let app = s
             .create_shared_app_once(&alice, "k", "app", "urn:agent:a", "1.0.0")
             .unwrap();
-        let (record, secret) = s.create_app_key(&alice, &app.app_id, "backend", None).unwrap();
+        let (record, secret) = s
+            .create_app_key(&alice, &app.app_id, "backend", None)
+            .unwrap();
         assert!(matches!(
             s.check_credential(&secret, &Transport::Http),
             Err(CredentialError::WrongTransport)
@@ -900,6 +902,7 @@ mod tests {
             &alice,
         )
         .unwrap();
-        s.check_credential(&plain, &Transport::Http).expect("ordinary http key");
+        s.check_credential(&plain, &Transport::Http)
+            .expect("ordinary http key");
     }
 }
