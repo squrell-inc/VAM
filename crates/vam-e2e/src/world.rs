@@ -37,6 +37,13 @@ pub enum PieceKind {
     /// one release made from a fixture directory. It counts the requests it answers.
     #[serde(rename = "release-server")]
     ReleaseServer,
+    /// A shared App made through the public API (`POST /v1/apps`) as the first `requires` org
+    /// identity, with one App key minted for it (`POST /v1/apps/{id}/keys`). `agent` names the
+    /// `agent` piece it is pinned to, `version` the released version (default: the node's latest
+    /// released), `body.name` its name. The key and the App id stay in memory (`{{app:<alias>}}`
+    /// is the id; `identity-request` with `credential: app-key` presents the key), and the key is
+    /// revoked at cleanup. A refusal of either call is class `product`, at `given`.
+    App,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -118,6 +125,10 @@ pub struct WorldPiece {
     pub preconfigured: bool,
     /// `git-marketplace` only: the `publisherDomain` the admin confirms when adding it.
     pub publisher_domain: Option<String>,
+    /// `app` only: the `agent` piece the App is pinned to (it must be in `requires`).
+    pub agent: Option<String>,
+    /// `app` only: the agent version to pin (`agentVersion`); omitted, the latest released.
+    pub version: Option<String>,
     /// `release-server` only: the release's tag (default `v9.9.9`).
     pub release_tag: Option<String>,
     /// `release-server` only: the release is a pre-release (`releases/latest` then answers 404).

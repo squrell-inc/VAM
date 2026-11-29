@@ -1,0 +1,31 @@
+id: a-first-run-makes-a-personal-app-and-nothing-else-changes
+title: A first run makes one personal App, and a second run makes no second one
+description: >
+  Personal use shows no change: the chat replies as before. The member's App list then holds one personal App for the agent, the Space shows its appId, and a second run on the same agent adds no App.
+tags: [apps, chat]
+needs: process
+given:
+  - org-admin
+  - { piece: org-member, as: member }
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:hi Hello", agent: agent-plain, as: member }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: member, credential: key, method: get, path: /v1/apps, status: 200, contains: personal, fields: { apps.0.kind: personal, apps.0.agentUrn: "{{urn:agent-plain}}" } }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/spaces, status: 200, contains: appId }
+  - chat: { text: "e2e-step:again Hello again", agent: agent-plain, as: member }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/apps, status: 200, fields: { apps.1: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/keys.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+mock:
+  - when: { step: hi, stepStart: true }
+    reply: { text: Hello. }
+  - when: { step: again, stepStart: true }
+    reply: { text: Hello again. }
+status: pending
+expectFail: { step: then.0, class: product }
