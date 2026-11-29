@@ -73,6 +73,14 @@ pub fn format_parked_runs(body: &str) -> String {
         if let Some(line) = reconnect_line(claims) {
             lines.push(format!("    {line}"));
         }
+        if tool == "propose_change" {
+            let message =
+                json_string(claims, &["approvalMessage", "approval_message"]).unwrap_or_default();
+            lines.push(format!(
+                "    {}: vam approve decide {request_id} --decision submitted --response '{{\"decision\":\"approve\"}}'",
+                crate::cmd::access::clean(&message)
+            ));
+        }
     }
     lines.join("\n")
 }
