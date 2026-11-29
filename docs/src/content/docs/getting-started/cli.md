@@ -584,7 +584,7 @@ vam apps reassign app_01 --to bob --revoke-keys    # the keys are revoked instea
 `apps spaces` shows the App's own Spaces, which `vam space ls` never does. The owner lists and shows; only an App key runs `get-or-create`.
 
 `keys issue` prints the key and its secret once ("shown once, backend only, never in a browser");
-the key reaches `GET /v1/apps/{its own id}` and nothing else of yours (every other call is 403 `an
+the key reaches its own App and that App's Spaces and nothing else of yours (every other call is 403 `an
 App key reaches only its own App`). Without `--expires-at` it never expires. Only the App's owner
 issues or lists keys. `reassign` needs `users:admin`; reassign **before** you deactivate the previous
 owner, because deactivating a user revokes every key they own, App keys included. Nobody is
