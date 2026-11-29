@@ -374,6 +374,8 @@ pub(crate) fn skill_tool_digests(
                 let digest = format!("{:x}", Sha256::digest(tool.encode_to_vec()));
                 // Legacy-mode sessions record the bare tool name as the call target.
                 out.insert(tool.name.clone(), digest.clone());
+                // A skill tool on a hosted adapter is recorded as `builtin:<name>`.
+                out.insert(format!("builtin:{}", tool.name), digest.clone());
                 out.insert(format!("skill:{slug}/{}", tool.name), digest);
             }
         }
