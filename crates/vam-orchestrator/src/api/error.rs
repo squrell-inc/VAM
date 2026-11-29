@@ -221,6 +221,12 @@ impl From<OrchestratorError> for ApiError {
                 message: msg,
                 retryable: false,
             },
+            OrchestratorError::DependenciesUnavailable(msg) => ApiError {
+                status: StatusCode::BAD_GATEWAY,
+                code: VamErrorCode::Unavailable,
+                message: msg,
+                retryable: true,
+            },
             OrchestratorError::Mcp(msg) => ApiError {
                 status: StatusCode::BAD_GATEWAY,
                 code: VamErrorCode::Unavailable,

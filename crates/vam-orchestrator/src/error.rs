@@ -205,6 +205,9 @@ pub enum OrchestratorError {
     Hsp(String),
     #[error("remote MCP server error: {0}")]
     Mcp(String),
+    /// A package mirror is down or the node cannot fetch a skill's packages now. Retryable.
+    #[error("{0}")]
+    DependenciesUnavailable(String),
     #[error("password hashing failed")]
     PasswordHash,
     #[error("password hash is not a valid argon2id PHC string")]

@@ -3,6 +3,7 @@ title: Tools
 description: The built-in tools, how a bad call is answered, custom tools run in the guest, host tools and their size bound, and MCP connections.
 status: shipped
 proves:
+  - skill-imports-a-package-from-its-hashed-lockfile
   - thread-history-lists-tool-results
   - tool-call-first-try-saves-a-draft
   - invalid-tool-arguments-return-a-typed-error
@@ -60,6 +61,10 @@ A skill can carry its own tools, and `run` starts shell commands. Both go throug
 3. applies a Landlock file-access policy (`src/landlock.rs`), which is built only for x86_64 Linux and falls back
    when the guest kernel does not support it;
 4. drops to gid 100 and uid 1000 (`exec.rs:708,711`).
+
+A skill's packages come from its lockfile ([Skill packages](/authoring/skill-packages/)). The host links them into the
+skill before the run; a Python tool then runs with `PYTHONPATH=<skill>/.vam/python` and `PYTHONPYCACHEPREFIX=/tmp/pycache`
+(the skills drive is read-only), and Bun and Node find `node_modules` beside the tool. Nothing installs in the guest.
 
 None of this is proved by a test or scenario. The page does not claim that a tool cannot read or write outside
 the workspace, only that these calls are made.

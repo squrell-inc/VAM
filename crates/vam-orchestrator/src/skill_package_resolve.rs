@@ -43,9 +43,18 @@ pub fn resolve_agent_skill_refs(
 
     let staging_root = session_dir.join("catalog-skills");
     let mut unpacked_any = false;
+    let mut package_bytes: u64 = 0;
 
     for skill_ref in &agent.skill_refs {
-        if resolve_one_skill_ref(store, skill_ref, &staging_root, seed_dir, owner, mode)? {
+        if resolve_one_skill_ref(
+            store,
+            skill_ref,
+            &staging_root,
+            seed_dir,
+            owner,
+            mode,
+            &mut package_bytes,
+        )? {
             unpacked_any = true;
         }
     }
@@ -64,6 +73,7 @@ fn resolve_one_skill_ref(
     seed_dir: Option<&Path>,
     owner: &str,
     mode: ResolveMode,
+    package_bytes: &mut u64,
 ) -> Result<bool, OrchestratorError> {
     let urn = skill_ref
         .resource_id
@@ -106,7 +116,7 @@ fn resolve_one_skill_ref(
         );
         return match package {
             Ok(package) => {
-                unpack_package_to_staging(&package, staging_root, &name)?;
+                unpack_package_to_staging(&package, staging_root, &name, package_bytes)?;
                 Ok(true)
             }
             // A pin with no package behind it (legacy `skills` row) has nothing to unpack.
@@ -125,7 +135,7 @@ fn resolve_one_skill_ref(
 
     match lookup_and_validate_package(store, skill_ref, urn, version, channel) {
         Ok(package) => {
-            unpack_package_to_staging(&package, staging_root, &name)?;
+            unpack_package_to_staging(&package, staging_root, &name, package_bytes)?;
             Ok(true)
         }
         Err(OrchestratorError::NotFound(_)) => {
@@ -229,6 +239,7 @@ fn unpack_package_to_staging(
     package: &SkillPackageRecord,
     staging_root: &Path,
     name: &str,
+    package_bytes: &mut u64,
 ) -> Result<(), OrchestratorError> {
     let catalog_root = skill_catalog_root(&drive9_root());
     let blob_path = catalog_root.join(&package.blob_relpath);
@@ -260,7 +271,16 @@ fn unpack_package_to_staging(
     }
     fs::create_dir_all(staging_root).map_err(OrchestratorError::Io)?;
     copy_dir_all(&skill_root, &dest)?;
-    Ok(())
+    stage_skill_packages(&dest, package_bytes)
+}
+
+/// VI-1.7: bring the skill's lockfile packages from the node's cache (a miss fetches again,
+/// Q11), check the agent's total, and link them into the staged skill.
+fn stage_skill_packages(dest: &Path, package_bytes: &mut u64) -> Result<(), OrchestratorError> {
+    let resolved = crate::skill_package_deps::lookup_or_fetch_skill_dir(dest)?;
+    *package_bytes += resolved.iter().map(|r| r.bytes).sum::<u64>();
+    crate::skill_package_deps::check_agent_total(*package_bytes)?;
+    crate::skill_package_deps::link_into_skill(dest, &resolved)
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), OrchestratorError> {

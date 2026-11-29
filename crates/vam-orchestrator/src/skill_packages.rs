@@ -872,6 +872,7 @@ fn row_to_skill_package_record(
         tier: row.catalog_tier.clone(),
         catalog_tier: row.catalog_tier,
         origin: None,
+        packages: Vec::new(),
     })
 }
 

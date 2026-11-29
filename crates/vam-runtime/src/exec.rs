@@ -96,6 +96,21 @@ impl ToolRegistry {
         tool_name: &str,
         skills_dir: &std::path::Path,
     ) -> Option<(String, Vec<String>)> {
+        Self::resolve_dynamic_with_dir_at(tool_name, skills_dir).map(|(cmd, args, _)| (cmd, args))
+    }
+
+    /// Like [`Self::resolve_dynamic`], also returning the skill directory a manifest tool
+    /// came from (`None` for the built-in commands).
+    pub fn resolve_dynamic_with_dir(
+        tool_name: &str,
+    ) -> Option<(String, Vec<String>, Option<std::path::PathBuf>)> {
+        Self::resolve_dynamic_with_dir_at(tool_name, &crate::primitives::skills_mount_root())
+    }
+
+    pub fn resolve_dynamic_with_dir_at(
+        tool_name: &str,
+        skills_dir: &std::path::Path,
+    ) -> Option<(String, Vec<String>, Option<std::path::PathBuf>)> {
         // Try static first
         #[cfg(windows)]
         match tool_name {
@@ -103,18 +118,19 @@ impl ToolRegistry {
                 return Some((
                     "cmd.exe".to_string(),
                     vec!["/C".to_string(), "echo".to_string()],
+                    None,
                 ))
             }
-            "sh" => return Some(("cmd.exe".to_string(), vec!["/C".to_string()])),
+            "sh" => return Some(("cmd.exe".to_string(), vec!["/C".to_string()], None)),
             _ => {}
         }
         #[cfg(not(windows))]
         match tool_name {
-            "echo" => return Some(("/bin/echo".to_string(), vec![])),
-            "sh" => return Some(("/bin/sh".to_string(), vec!["-c".to_string()])),
-            "cat" => return Some(("/bin/cat".to_string(), vec![])),
-            "id" => return Some(("/bin/id".to_string(), vec![])),
-            "env" => return Some(("/usr/bin/env".to_string(), vec![])),
+            "echo" => return Some(("/bin/echo".to_string(), vec![], None)),
+            "sh" => return Some(("/bin/sh".to_string(), vec!["-c".to_string()], None)),
+            "cat" => return Some(("/bin/cat".to_string(), vec![], None)),
+            "id" => return Some(("/bin/id".to_string(), vec![], None)),
+            "env" => return Some(("/usr/bin/env".to_string(), vec![], None)),
             _ => {}
         }
 
@@ -187,7 +203,11 @@ impl ToolRegistry {
                                                         }
                                                     }
                                                 }
-                                                return Some((resolved_cmd, args));
+                                                return Some((
+                                                    resolved_cmd,
+                                                    args,
+                                                    Some(path.clone()),
+                                                ));
                                             }
                                         }
                                     }
@@ -200,6 +220,25 @@ impl ToolRegistry {
         }
 
         None
+    }
+}
+
+/// A python tool finds the packages the host linked into its skill (`<skill>/.vam/python`), and
+/// writes its bytecode cache to `/tmp`, because the skills drive is read-only. Bun and node find
+/// `<skill>/node_modules` by walking up from the entrypoint.
+fn apply_skill_package_env(
+    cmd: &mut Command,
+    exec_path: &str,
+    skill_dir: Option<&std::path::Path>,
+) {
+    let Some(skill_dir) = skill_dir else { return };
+    if !exec_path.contains("python") {
+        return;
+    }
+    let packages = skill_dir.join(".vam").join("python");
+    if packages.is_dir() {
+        cmd.env("PYTHONPATH", &packages);
+        cmd.env("PYTHONPYCACHEPREFIX", "/tmp/pycache");
     }
 }
 
@@ -513,8 +552,8 @@ pub async fn execute_tool_subprocess_with_token(
     let max_cap = (envelope.max_output_bytes as usize).max(64 * 1024);
 
     // 1. Resolve tool dynamically
-    let (exec_path, mut template_args) = ToolRegistry::resolve_dynamic(effective_tool_name)
-        .ok_or_else(|| {
+    let (exec_path, mut template_args, skill_dir) =
+        ToolRegistry::resolve_dynamic_with_dir(effective_tool_name).ok_or_else(|| {
             RuntimeError::Handler(format!("Unimplemented or forbidden tool: {}", tool_name))
         })?;
 
@@ -554,6 +593,7 @@ pub async fn execute_tool_subprocess_with_token(
     cmd.env("HOME", "/home/guest");
     cmd.env("LANG", "en_US.UTF-8");
     cmd.env("TMPDIR", "/tmp");
+    apply_skill_package_env(&mut cmd, &exec_path, skill_dir.as_deref());
 
     // Bun/Node fetch ignores NO_PROXY and deadlocks when HTTP_PROXY points at the
     // in-guest loopback proxy (same origin as the explicit 127.0.0.1:3128 rewrite).
@@ -1535,6 +1575,61 @@ mod tests {
             stderr.sequence_number < span.sequence_number,
             "stderr must flush before tool.exec"
         );
+    }
+
+    fn env_of(cmd: &Command, key: &str) -> Option<String> {
+        cmd.as_std()
+            .get_envs()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    #[test]
+    fn a_python_skill_with_linked_packages_gets_pythonpath_and_a_tmp_bytecode_cache() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let skill = root.path().join("s");
+        std::fs::create_dir_all(skill.join(".vam/python")).expect("mkdir");
+
+        let mut cmd = Command::new("/usr/bin/python3");
+        apply_skill_package_env(&mut cmd, "/usr/bin/python3", Some(&skill));
+        assert_eq!(
+            env_of(&cmd, "PYTHONPATH").as_deref(),
+            skill.join(".vam/python").to_str()
+        );
+        assert_eq!(
+            env_of(&cmd, "PYTHONPYCACHEPREFIX").as_deref(),
+            Some("/tmp/pycache")
+        );
+
+        // Not python, no packages, or no skill: untouched.
+        for (exec, dir) in [
+            ("/usr/local/bin/bun", Some(skill.as_path())),
+            ("/usr/bin/python3", Some(root.path())),
+            ("/usr/bin/python3", None),
+        ] {
+            let mut cmd = Command::new(exec);
+            apply_skill_package_env(&mut cmd, exec, dir);
+            assert!(env_of(&cmd, "PYTHONPATH").is_none(), "{exec}");
+        }
+    }
+
+    #[test]
+    fn resolve_dynamic_with_dir_returns_the_skill_directory() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let skill_dir = root.path().join("acme--x");
+        std::fs::create_dir_all(&skill_dir).expect("mkdir");
+        std::fs::write(skill_dir.join("t.py"), b"print(1)").expect("script");
+        std::fs::write(
+            skill_dir.join("manifest.json"),
+            r#"{"tools":[{"name":"t","localExec":{"command":"python3","entrypoint":"./t.py"}}]}"#,
+        )
+        .expect("manifest");
+        let (_, _, dir) =
+            ToolRegistry::resolve_dynamic_with_dir_at("t", root.path()).expect("tool");
+        assert_eq!(dir.as_deref(), Some(skill_dir.as_path()));
+        let (_, _, none) =
+            ToolRegistry::resolve_dynamic_with_dir_at("echo", root.path()).expect("echo");
+        assert!(none.is_none());
     }
 
     #[test]

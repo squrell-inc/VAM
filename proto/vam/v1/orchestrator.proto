@@ -498,6 +498,18 @@ message SkillPackageRecord {
   // True when a marketplace installed the row (M2).
   bool read_only = 12;
   CatalogOrigin origin = 13;
+  // The language packages the skill's lockfile brings, one entry per ecosystem
+  // (`python`, `js`); empty when the skill has no lockfile.
+  repeated SkillPackageSet packages = 14;
+}
+
+// What a skill's lockfile resolved to on this node (VAM image I1).
+message SkillPackageSet {
+  string ecosystem = 1;   // "python" or "js"
+  uint32 count = 2;       // Packages the lockfile locks
+  int64 bytes = 3;        // Unpacked size on the node
+  string cache_key = 4;   // Content address of the cached tree (64 hex)
+  string source = 5;      // "mirror" (fetched now) or "cache" (served from the node's cache)
 }
 
 message PublishSkillPackageRequest {

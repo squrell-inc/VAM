@@ -57,6 +57,7 @@ export default defineConfig({
 									{ label: 'Agent Specs (agent.json)', slug: 'authoring/agent-spec' },
 									{ label: 'Skills & Frontmatter (SKILL.md)', slug: 'authoring/skill-manifest' },
 									{ label: 'Publish a Skill Package', slug: 'authoring/publish-skill' },
+									{ label: 'Skill packages (lockfiles)', slug: 'authoring/skill-packages' },
 									{ label: 'Run Specs (run.json)', slug: 'authoring/run-spec' },
 									{ label: 'Playbooks (playbook.json)', slug: 'authoring/playbook-spec' },
 									{ label: 'Playbook Tutorial', slug: 'authoring/playbook-tutorial' },
