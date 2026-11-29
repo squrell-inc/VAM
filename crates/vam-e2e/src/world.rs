@@ -129,6 +129,9 @@ pub struct WorldPiece {
     pub agent: Option<String>,
     /// `app` only: the agent version to pin (`agentVersion`); omitted, the latest released.
     pub version: Option<String>,
+    /// `app` only: the capabilities the App key is minted with (`capabilities` of the mint
+    /// request); omitted, the key gets all of them.
+    pub capabilities: Option<Vec<String>>,
     /// `release-server` only: the release's tag (default `v9.9.9`).
     pub release_tag: Option<String>,
     /// `release-server` only: the release is a pre-release (`releases/latest` then answers 404).

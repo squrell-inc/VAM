@@ -1,0 +1,21 @@
+id: the-same-ref-returns-the-same-space
+title: The same ref returns the same Space and the ref is never shown
+description: >
+  An App key posts a ref to /v1/apps/{id}/spaces. The first call creates a Space for the App (201), the second returns that Space (200). The ref is not in either answer. The Space carries the App id.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: customer-4821 }, fields: { appId: "{{app:shared-app}}", spaceId: { matches: "^sp_" } }, lacks: customer-4821, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 200, body: { ref: customer-4821 }, fields: { spaceId: "{{sp}}" }, lacks: customer-4821 }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{sp}}", status: 200, fields: { spaceId: "{{sp}}" } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+status: pending
+expectFail: { step: when.0, class: product }

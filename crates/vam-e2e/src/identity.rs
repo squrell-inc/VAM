@@ -664,7 +664,10 @@ impl Engine {
             .call_keyed(
                 reqwest::Method::POST,
                 &format!("/v1/apps/{}/keys", crate::api::seg(&app_id)),
-                Some(&json!({ "name": "e2e" })),
+                Some(&match &wp.capabilities {
+                    Some(c) => json!({ "name": "e2e", "capabilities": c }),
+                    None => json!({ "name": "e2e" }),
+                }),
                 Some(&bearer),
                 Some(&format!("{idem}-key")),
             )
