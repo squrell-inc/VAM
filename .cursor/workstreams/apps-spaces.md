@@ -3,7 +3,7 @@
 ```yaml
 status: active          # active | paused | done
 slug: apps-spaces
-current_phase: 4 (Phases 0, 2 and 3 closed 2026-11-29; P4 plan not drafted)
+current_phase: 4 (Phases 0, 2 and 3 closed 2026-11-29; P4 plan approved on recommended answers 2026-11-29, W0 in progress)
 base_branch: feat/apps-spaces
 design_docs:
   - design/vam-apps-spaces.md   # read "Amendment 2026-11-28" first; it supersedes the phase list

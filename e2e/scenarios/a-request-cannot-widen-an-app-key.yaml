@@ -1,0 +1,25 @@
+id: a-request-cannot-widen-an-app-key
+title: A run request cannot widen an App key
+description: >
+  An App key cannot start a run in another App's Space, name another App, name a version other than its pin, or start any run when it lacks runs:start. Each refusal leaves no run behind.
+tags: [apps, permissions]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+  - { piece: shared-app, as: other }
+  - { piece: shared-app-read-only, as: reader }
+when:
+  - identity-request: { as: other, credential: app-key, method: post, path: "/v1/apps/{{app:other}}/spaces", status: 201, body: { ref: x }, remember: { field: spaceId, as: so } }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 404, body: { spec: { spaceId: "{{so}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model } } } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 403, contains: "reaches only its own App", body: { appId: "{{app:other}}", spec: { spaceId: "{{so}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model } } } }
+  - identity-request: { as: reader, credential: app-key, method: post, path: /v1/runs, status: 403, contains: "runs:start", body: { spec: { spaceId: "{{so}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+status: pending
+expectFail: { step: then.0, class: product }
