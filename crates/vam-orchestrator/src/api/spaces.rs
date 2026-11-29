@@ -30,7 +30,7 @@ fn ts(seconds: i64) -> Timestamp {
     Timestamp { seconds, nanos: 0 }
 }
 
-fn space_message(row: &SpaceRow) -> Space {
+pub(crate) fn space_message(row: &SpaceRow) -> Space {
     Space {
         space_id: row.space_id.clone(),
         name: row.label.clone(),

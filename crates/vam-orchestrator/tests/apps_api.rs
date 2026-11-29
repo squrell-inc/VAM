@@ -878,8 +878,11 @@ async fn the_route_sweep_finds_the_routes_and_an_app_key_reaches_none_but_its_ow
                 )
                 .await;
                 tried += 1;
-                if method == "GET" && path == allowed {
+                if method == "GET" && (path == allowed || path == format!("{allowed}/spaces")) {
                     assert_eq!(s, StatusCode::OK, "{method} {path}: {text}");
+                } else if method == "POST" && path == format!("{allowed}/spaces") {
+                    // Past the allowlist; the handler wants a ref.
+                    assert_eq!(s, StatusCode::BAD_REQUEST, "{method} {path}: {text}");
                 } else {
                     assert_eq!(s, StatusCode::FORBIDDEN, "{method} {path}: {text}");
                     assert!(text.contains(REFUSAL), "{method} {path}: {text}");
