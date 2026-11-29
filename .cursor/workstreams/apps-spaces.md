@@ -3,7 +3,7 @@
 ```yaml
 status: active          # active | paused | done
 slug: apps-spaces
-current_phase: 2 (in progress; Phase 0 closed 2026-11-29; plan approved 2026-11-29)
+current_phase: 3 (Phases 0 and 2 closed 2026-11-29; P3 plan not drafted)
 base_branch: feat/apps-spaces
 design_docs:
   - design/vam-apps-spaces.md   # read "Amendment 2026-11-28" first; it supersedes the phase list
@@ -386,10 +386,10 @@ reassign; personal App on first run with no visible change; App keys issued
 and narrowed to their App by the bearer path; `agent-workspaces-are-isolated`
 stays green.
 
-- [ ] AS-2.1 `apps` table and store
-- [ ] AS-2.2 Personal App on run start; fill `spaces.app_id`
-- [ ] AS-2.5 Shared App API, reassignment, `vam apps`
-- [ ] AS-2.7 App keys and bearer-path narrowing
+- [x] AS-2.1 `apps` table and store
+- [x] AS-2.2 Personal App on run start; fill `spaces.app_id`
+- [x] AS-2.5 Shared App API, reassignment, `vam apps`
+- [x] AS-2.7 App keys and bearer-path narrowing
 
 #### Phase 2 breakdown (approved 2026-11-29)
 
@@ -692,7 +692,7 @@ scripts/ci/local.sh --fast --base origin/feat/apps-spaces
 **Exit:** the same ref returns the same Space; another App's Space is
 unreachable; only the ref's hash is stored.
 
-- [ ] AS-3.4 `POST /v1/apps/{id}/spaces {ref}`, list and get by App
+- [ ] AS-3.4 `POST /v1/apps/{id}/spaces {ref}`, list and get by App (P2 hand-off: add the `/v1/apps/{id}/spaces` rows to `app_key_allowlist()` in `api/auth.rs`, each with a handler-level ownership check; App Spaces get `app_id` at create, the personal fill never overwrites it; reassign already moves their `space_create_keys` rows; P2 review follow-up: minting an App key needs only `sessions:write` while `POST /v1/keys` needs `keys:admin`, so a narrowed `sessions:write` key can mint App keys that outlive it. Decide before adding allowlist rows)
 - [ ] AS-3.5 `last_active_at` for App Spaces
 - [ ] `POST /v1/spaces` refuses `app:` idempotency keys
 
@@ -706,7 +706,7 @@ without a Space is refused; the App pin is authoritative; the old request
 shape is unchanged; a shared-App run resolves no owner secrets until
 Phase 5 lands.
 
-- [ ] AS-4.1 Resolution in `start_run`
+- [ ] AS-4.1 Resolution in `start_run` (P2 hand-off: fill `app_id` for NULL-agent default Spaces from the workspace binding; `POST /v1/runs` joins the allowlist here and the App key capabilities `runs:start` and `spaces:create` are checked here; scenario `an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs` is `changed` to add "a run by the App key belongs to the new owner")
 - [ ] AS-2.6 App pin authoritative; `set_space_agent_version` seam with lane 3
 - [ ] AS-4.3 Narrow, never widen
 - [ ] AS-4.4 Stamp `app_id`; filter runs by App and Space
@@ -773,3 +773,4 @@ Work that must not be pulled into this tracker.
 |---|---|---|
 | 2026-11-28 | — | Tracker opened; design amendment 2026-11-28 written (C1-C3 and owner decisions approved). Scoreboard: none yet |
 | 2026-11-28 | 0 | Phase 0 built: W1 additive proto (PR 161), W2 Cedar App entity and audit (PR 164, Opus review GO, nothing blocking), merged into `feat/apps-spaces` 2026-11-29 at the owner's ask (head ab35415). Frozen numbers: Space 8, RunSpec 14, RunStatus 24, CallerContext 11, App 1-8. Scoreboard: 0 scenarios turned green (none planned), 3 guarded scenarios green, 0 red, 0 fix cycles, about 3 h wall time |
+| 2026-11-29 | 2 | Phase 2 built: sync PR 173, W0 scenarios and runner (PR 175), W1 apps table and personal Apps (PR 176), W2 shared App API and `vam apps` (PR 178), W3 App keys, route narrowing and reassign (PR 181), all merged into `feat/apps-spaces` on the owner's ask. Opus security review of W3 and the W1 fill: GO, no High or Medium; Low follow-ups: mint scope (`sessions:write` vs `keys:admin`, decide in P3), `revokeKeys` defaults to false (docs say reassign first), `UPDATE spaces ... WHERE app_id` lacks `AND owner_user_id = old` (defence in depth), `credentials.rs:169` treats `Some("")` target as set. Scoreboard: 7 scenarios green (6 new plus the personal-App proof), `agent-workspaces-are-isolated` green, 0 red, 1 smoke flake re-run once, about 7 h wall time |
