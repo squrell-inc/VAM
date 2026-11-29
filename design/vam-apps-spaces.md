@@ -909,6 +909,17 @@ CREATE UNIQUE INDEX apps_personal ON apps(owner_user_id, agent_urn) WHERE kind =
 
 #### 4.2 Get-or-create a shared-App Space by caller ref
 
+*As built in Phase 3:* an App Space is the App's, not the owner's workspace. It is stored with the
+App's owner and `app_id`, but `space_for_route` answers 404 for it on every personal route and
+`GET /v1/spaces` hides it; the owner reads it through `GET /v1/apps/{id}/spaces` and
+`/{space}` (paged, read-only) and only the App's key calls `POST`. The ref is 1 to 256 bytes of
+UTF-8 with no NUL, by exact bytes. The key stored is `app:{app_id}:` plus the hex SHA-256 of
+the ref; `create_space_once` refuses a caller's key that starts `app:`. Minting an App key needs
+`sessions:write` and `runs:write` (the base scope of each capability it grants; `keys:admin` is
+operator-only) and an optional `capabilities` list can only narrow. Environments (dev, UAT,
+prod) are separate Apps on one node with their own owners; promotion is moving the pin to a
+released version and stays DX-92.
+
 `POST /v1/apps/{id}/spaces {ref, label?}` returns the same Space for the same
 `(app, ref)`. It reuses `create_space_once` (`spaces.rs:309-341`) unchanged
 in shape:

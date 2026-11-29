@@ -286,8 +286,21 @@ An App key lets an App's backend read its own App. It is an `http` key bound to 
   is accepted and ignored, so a retry mints a second key.
 - `GET /v1/apps/{id}/keys` lists the App's keys, live and revoked, with no secret. Revoke one with
   `DELETE /v1/keys/{id}`.
-- **What the key reaches.** Exactly `GET /v1/apps/{its own id}`. Every other method and path, the
-  owner's agents, keys, Spaces, runs, other Apps, `/v1/me` and unknown paths included, answers 403
+- `POST /v1/apps/{id}/spaces {ref, label?}` returns the App's Space for a ref, making it on first
+  use (201, then 200). The ref is your own id for a user, channel or ticket: 1 to 256 bytes of
+  UTF-8, no NUL, compared by exact bytes. Only `app:{appId}:` plus the SHA-256 of the ref is
+  stored; the ref is never stored, logged or returned, so keep your own record of what it means.
+  Only the App's key calls it: with `spaces:create` an unknown ref is made, with `spaces:read`
+  alone it is 404, and the owner's own key is 403. `label` defaults to `untitled` and an existing
+  Space keeps its label. A deactivated App makes no new Space (409).
+- `GET /v1/apps/{id}/spaces` (paged like other lists) and `GET /v1/apps/{id}/spaces/{space}` (with
+  its threads) read them, for the App's key (`spaces:read`) and the App's owner. A Space of another
+  App is 404. An App's Spaces are the App's, not the owner's workspaces: `GET /v1/spaces` does not
+  list them and the personal Space, thread and file routes answer 404 for them. The owner reads
+  them here and changes none. A caller's own `Idempotency-Key` may not start with `app:`.
+- **What the key reaches.** `GET /v1/apps/{its own id}`, `GET` and `POST /v1/apps/{its own id}/spaces`
+  and `GET /v1/apps/{its own id}/spaces/{sp_...}`. Every other method and path, the
+  owner's agents, keys, other Spaces, runs, other Apps, `/v1/me` and unknown paths included, answers 403
   `an App key reaches only its own App`, before the route's handler runs and after the key's own
   rate limit is charged. The check works on the raw path: an encoded, doubled-slash, trailing-slash,
   dot-segment, upper-case or `;`-suffixed variant is refused, and so is HEAD. The key's scopes are

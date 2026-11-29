@@ -3705,6 +3705,65 @@ mod apps_tests {
     }
 
     #[test]
+    fn spaces_list_show_and_get_or_create_call_the_app_routes() {
+        let server = MockServer::start();
+        let list = server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path(format!("/v1/apps/{APP}/spaces"))
+                .query_param("pageSize", "2");
+            then.status(200).body(
+                serde_json::json!({"spaces": [{"spaceId": "sp_abc", "name": "untitled", "appId": APP, "lastActiveAt": "2026-01-01T00:00:00Z"}]})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(
+            &server,
+            &["apps", "spaces", "list", APP, "--page-size", "2"],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        list.assert();
+        let (stdout, _) = text(&out);
+        assert!(
+            stdout.contains("sp_abc") && stdout.contains("LAST ACTIVE"),
+            "{stdout}"
+        );
+        let show = server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path(format!("/v1/apps/{APP}/spaces/sp_abc"));
+            then.status(200).body(
+                serde_json::json!({"spaceId": "sp_abc", "appId": APP, "name": "x", "threads": [{"threadId": "th_1", "name": "t"}]})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "spaces", "show", APP, "sp_abc"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        show.assert();
+        assert!(text(&out).0.contains("thread th_1 t"));
+        let post = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!("/v1/apps/{APP}/spaces"))
+                .json_body(serde_json::json!({"ref": "customer-1", "label": "Acme"}));
+            then.status(201)
+                .body(serde_json::json!({"spaceId": "sp_new", "appId": APP}).to_string());
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "spaces",
+                "get-or-create",
+                APP,
+                "customer-1",
+                "--label",
+                "Acme",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        post.assert();
+        assert!(text(&out).0.contains("space sp_new"));
+    }
+
+    #[test]
     fn keys_list_prints_state_and_never_a_secret() {
         let server = MockServer::start();
         server.mock(|when, then| {

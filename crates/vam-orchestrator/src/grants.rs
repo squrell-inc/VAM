@@ -277,6 +277,10 @@ pub fn check_call(
         let row = store
             .get_space(owner, &id)
             .map_err(|_| refuse("space_not_found", "no such Space among yours"))?;
+        // An App's Spaces are the App's, not the owner's: a run grant cannot name one.
+        if store.is_shared_app_space(&row) {
+            return Err(refuse("space_not_found", "no such Space among yours"));
+        }
         if row.agent_urn.as_deref() != Some(agent_urn.as_str()) {
             return Err(refuse(
                 "space_agent_mismatch",

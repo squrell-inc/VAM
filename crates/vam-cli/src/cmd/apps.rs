@@ -24,9 +24,57 @@ pub enum AppsCmd {
         #[command(subcommand)]
         command: KeysCmd,
     },
+    /// An App's Spaces: the places its users, channels or tickets work in. They are the App's, not
+    /// your own workspaces, so `vam space list` never shows them.
+    Spaces {
+        #[command(subcommand)]
+        command: SpacesCmd,
+    },
     /// Move a shared App to another user (needs `users:admin`). Reassign before you deactivate
     /// the previous owner: deactivating a user revokes every key they own, App keys included.
     Reassign(ReassignArgs),
+}
+
+#[derive(Subcommand)]
+pub enum SpacesCmd {
+    /// List an App's Spaces, oldest first. The App's owner and its key may read.
+    List(SpacesListArgs),
+    /// Show one Space of an App with its threads.
+    Show(SpacesShowArgs),
+    /// Get the Space for a ref, or make it. Only an App key (set as the token) may call this;
+    /// the owner's own key may not. The ref is yours and is never stored: only its hash is.
+    GetOrCreate(SpacesGetOrCreateArgs),
+}
+
+#[derive(Args)]
+pub struct SpacesListArgs {
+    /// The App id (`app_...`).
+    pub app: String,
+    /// Follow every page.
+    #[arg(long)]
+    pub all: bool,
+    /// Rows per page (vamd default 50, at most 1000).
+    #[arg(long)]
+    pub page_size: Option<u32>,
+}
+
+#[derive(Args)]
+pub struct SpacesShowArgs {
+    /// The App id (`app_...`).
+    pub app: String,
+    /// The Space id (`sp_...`).
+    pub space: String,
+}
+
+#[derive(Args)]
+pub struct SpacesGetOrCreateArgs {
+    /// The App id (`app_...`).
+    pub app: String,
+    /// Your own id for the user, channel or ticket (1 to 256 bytes).
+    pub r#ref: String,
+    /// A label to show the owner; leave it out unless you are willing to show it.
+    #[arg(long)]
+    pub label: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -299,6 +347,50 @@ pub fn format_reassigned(body: &str) -> String {
     out.join("\n")
 }
 
+/// The `vam apps spaces list` table.
+pub fn format_spaces(body: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return body.to_string();
+    };
+    let spaces = v["spaces"].as_array().cloned().unwrap_or_default();
+    if spaces.is_empty() {
+        return "no spaces".to_string();
+    }
+    let rows: Vec<Vec<String>> = spaces
+        .iter()
+        .map(|sp| {
+            vec![
+                text(sp, "spaceId").to_string(),
+                clean(text(sp, "name")),
+                text(sp, "lastActiveAt").to_string(),
+            ]
+        })
+        .collect();
+    table(&["SPACE", "NAME", "LAST ACTIVE"], &rows)
+}
+
+/// One Space of an App, a line per field and one per thread.
+pub fn format_app_space(body: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return body.to_string();
+    };
+    let mut out = vec![
+        format!("space {}", text(&v, "spaceId")),
+        format!("app {}", text(&v, "appId")),
+        format!("name {}", clean(text(&v, "name"))),
+        format!("agent {}", text(&v, "agentUrn")),
+        format!("last active {}", text(&v, "lastActiveAt")),
+    ];
+    for t in v["threads"].as_array().cloned().unwrap_or_default() {
+        out.push(format!(
+            "thread {} {}",
+            text(&t, "threadId"),
+            clean(text(&t, "name"))
+        ));
+    }
+    out.join("\n")
+}
+
 fn app_path(id: &str) -> String {
     format!("/v1/apps/{}", encode_path_segment(id.trim()))
 }
@@ -391,6 +483,51 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: AppsCmd) -> R
                 client::print_json(&out);
             } else {
                 println!("{}", format_keys(&out));
+            }
+        }
+        AppsCmd::Spaces {
+            command: SpacesCmd::List(a),
+        } => {
+            let mut path = format!("{}/spaces", app_path(&a.app));
+            if let Some(n) = a.page_size {
+                path = format!("{path}?pageSize={n}");
+            }
+            let body = client::list_paged(c, &path, "spaces", a.all).await?;
+            if output::is_json() {
+                client::print_json(&body);
+            } else {
+                println!("{}", format_spaces(&body));
+            }
+        }
+        AppsCmd::Spaces {
+            command: SpacesCmd::Show(a),
+        } => {
+            let path = format!(
+                "{}/spaces/{}",
+                app_path(&a.app),
+                encode_path_segment(a.space.trim())
+            );
+            let out = c.get(&path).await?;
+            if output::is_json() {
+                client::print_json(&out);
+            } else {
+                println!("{}", format_app_space(&out));
+            }
+        }
+        AppsCmd::Spaces {
+            command: SpacesCmd::GetOrCreate(a),
+        } => {
+            let mut body = json!({ "ref": a.r#ref });
+            if let Some(l) = a.label.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+                body["label"] = l.into();
+            }
+            let key = resolve_idempotency_key(None);
+            let path = format!("{}/spaces", app_path(&a.app));
+            let out = c.post_raw_json(&path, &body.to_string(), &key).await?;
+            if output::is_json() {
+                client::print_json(&out);
+            } else {
+                println!("{}", format_app_space(&out));
             }
         }
         AppsCmd::Reassign(a) => {

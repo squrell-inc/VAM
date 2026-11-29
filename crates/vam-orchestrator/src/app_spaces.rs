@@ -116,17 +116,21 @@ impl SqliteWorkflowStore {
         }
         let space_id = mint_id(SPACE_PREFIX);
         let t = now();
-        conn.execute(
+        // One transaction: a Space never exists without its ref key (a retry would make a second).
+        let tx =
+            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO spaces (space_id, owner_user_id, agent_urn, label, is_default, \
              created_via, created_at, last_active_at, app_id) \
              VALUES (?1, ?2, ?3, ?4, 0, 'api', ?5, ?5, ?6)",
             params![space_id, owner, app.agent_urn, label, t, app_id],
         )?;
-        conn.execute(
+        tx.execute(
             "INSERT INTO space_create_keys (owner_user_id, idempotency_key, space_id) \
              VALUES (?1, ?2, ?3)",
             params![owner, key, space_id],
         )?;
+        tx.commit()?;
         Ok((get_space_in(&conn, owner, &space_id)?, true))
     }
 
