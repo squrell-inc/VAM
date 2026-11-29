@@ -1,0 +1,20 @@
+id: an-app-key-without-spaces-create-cannot-make-a-space
+title: An App key minted with spaces:read cannot make a Space
+description: >
+  The App key was minted with spaces:read only. A ref that was never created is 404 and creates nothing, and the App's Space list stays empty.
+tags: [apps, workspace, permissions]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app-read-only
+when:
+  - identity-request: { as: shared-app-read-only, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-read-only}}/spaces", status: 404, body: { ref: never-created } }
+then:
+  - identity-request: { as: shared-app-read-only, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app-read-only}}/spaces", status: 200, lacks: sp_ }
+guards:
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+status: pending
+expectFail: { step: given, class: product }

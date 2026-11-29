@@ -1,0 +1,23 @@
+id: an-owner-reads-an-app-space-through-the-app-routes-but-cannot-write
+title: An owner lists and reads their App's Spaces with paging, and cannot create one
+description: >
+  The owner's key lists the App's Spaces (page size 1 returns a next-page token), reads one, and is refused when it posts a ref: only the App key creates Spaces.
+tags: [apps, workspace, permissions]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: one }, remember: { field: spaceId, as: s1 } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: two } }
+then:
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces?pageSize=1", status: 200, contains: nextPageToken }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{s1}}", status: 200, fields: { spaceId: "{{s1}}" } }
+  - identity-request: { as: org-publisher, credential: key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 403, body: { ref: three }, contains: "App key" }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+status: pending
+expectFail: { step: when.0, class: product }

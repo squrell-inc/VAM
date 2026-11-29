@@ -3,7 +3,7 @@
 ```yaml
 status: active          # active | paused | done
 slug: apps-spaces
-current_phase: 3 (Phases 0 and 2 closed 2026-11-29; P3 plan not drafted)
+current_phase: 3 (Phases 0 and 2 closed 2026-11-29; P3 plan approved 2026-11-29, W0 in review)
 base_branch: feat/apps-spaces
 design_docs:
   - design/vam-apps-spaces.md   # read "Amendment 2026-11-28" first; it supersedes the phase list
@@ -688,9 +688,12 @@ scripts/ci/local.sh --fast --base origin/feat/apps-spaces
 
 **Goal:** Get-or-create a shared-App Space by an opaque caller ref.  
 **Depends on:** Phase 2  
-**Plan:** not drafted  
+**Plan:** approved 2026-11-29 (owner: "go with your recommendations"). Waves W0 scenarios, W1 mint hardening, W2 App Space routes and surface guard, W3 CLI, docs, review, close. Branches `feat/apps-spaces-p3-wN` into `feat/apps-spaces`.  
+**Decided:** minting an App key needs `sessions:write` and `runs:write` (the base scope of every capability it grants; `keys:admin` is operator-only) and a new optional `capabilities` list on the mint request only narrows; `revokeKeys` stays false, the CLI makes the admin choose when live keys exist; ref is 1 to 256 bytes of UTF-8, exact bytes; an App Space is the App's, not the owner's: personal routes answer 404 for a Space of a shared App, the owner reads through `/v1/apps/{id}/spaces` read-only, only the App key creates Spaces; owner-only erase is Phase 6; the run-time `last_active_at` touch and the `run_start.rs` guard are Phase 4; environments stay two Apps on one node.  
 **Exit:** the same ref returns the same Space; another App's Space is
 unreachable; only the ref's hash is stored.
+
+Scenarios (P3, W0, pending): `the-same-ref-returns-the-same-space`, `two-refs-get-two-private-spaces`, `an-app-key-cannot-open-another-apps-space`, `an-app-key-without-spaces-create-cannot-make-a-space`, `a-narrow-key-cannot-mint-a-wider-app-key`, `an-owner-cannot-see-or-change-an-app-space-from-their-own-workspaces`, `an-owner-reads-an-app-space-through-the-app-routes-but-cannot-write`. The header-key collision (`app:` prefix) is a unit test because the runner prefixes its own idempotency keys.
 
 - [ ] AS-3.4 `POST /v1/apps/{id}/spaces {ref}`, list and get by App (P2 hand-off: add the `/v1/apps/{id}/spaces` rows to `app_key_allowlist()` in `api/auth.rs`, each with a handler-level ownership check; App Spaces get `app_id` at create, the personal fill never overwrites it; reassign already moves their `space_create_keys` rows; P2 review follow-up: minting an App key needs only `sessions:write` while `POST /v1/keys` needs `keys:admin`, so a narrowed `sessions:write` key can mint App keys that outlive it. Decide before adding allowlist rows)
 - [ ] AS-3.5 `last_active_at` for App Spaces

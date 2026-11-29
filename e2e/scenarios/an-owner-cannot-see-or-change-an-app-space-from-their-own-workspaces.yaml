@@ -1,0 +1,24 @@
+id: an-owner-cannot-see-or-change-an-app-space-from-their-own-workspaces
+title: An App's Spaces do not appear among the owner's own workspaces
+description: >
+  The App key makes a Space. The owner's own Space list does not show it, and reading, renaming or listing the threads of it through the personal routes is 404. The App's own list shows it.
+tags: [apps, workspace, permissions]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: ticket-77 }, remember: { field: spaceId, as: sp } }
+then:
+  - identity-request: { as: org-publisher, credential: key, method: get, path: /v1/spaces, status: 200, lacks: "{{sp}}" }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/spaces/{{sp}}", status: 404 }
+  - identity-request: { as: org-publisher, credential: key, method: patch, path: "/v1/spaces/{{sp}}", status: 404, body: { label: mine } }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/workspaces/{{sp}}/threads", status: 404 }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces", status: 200, contains: "{{sp}}" }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+status: pending
+expectFail: { step: when.0, class: product }
