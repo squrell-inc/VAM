@@ -397,9 +397,22 @@ impl SqliteWorkflowStore {
         }
         let waiting: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM change_proposals
-                 WHERE run_id = ?1 AND change = ?2 AND target = ?3 AND state = ?4",
-                params![run_id, change, target, STATE_PENDING],
+                // A row whose approval was closed (decided or expired) is stale and does not block a
+                // new proposal. A parked approval may not have its row yet, so absence counts as open.
+                "SELECT COUNT(*) FROM change_proposals p
+                 WHERE p.change = ?2 AND p.target = ?3 AND p.state = ?4
+                   AND NOT EXISTS (SELECT 1 FROM approvals a
+                                   WHERE a.request_id = p.proposal_id AND a.decision IS NOT NULL)
+                   AND (p.run_id = ?1
+                        OR (?5 != '' AND p.thread_id = ?5 AND p.requester_user_id = ?6))",
+                params![
+                    run_id,
+                    change,
+                    target,
+                    STATE_PENDING,
+                    facts.thread_id,
+                    facts.requester
+                ],
                 |r| r.get(0),
             )
             .map_err(unavailable)?;
@@ -609,13 +622,10 @@ pub(crate) fn may_decide(
 ) -> bool {
     match row.routed_to.as_str() {
         "org_admin" => org_admin,
-        "agent_owner" => {
-            org_admin
-                || store
-                    .agent_owner_user_id(&row.agent_urn)
-                    .is_ok_and(|o| o == crate::owner::resolved_owner(user))
-                || store.is_agent_admin(&row.agent_urn, user).unwrap_or(false)
-        }
+        // Applying writes the owner's own draft, so only the owner may decide.
+        "agent_owner" => store
+            .agent_owner_user_id(&row.agent_urn)
+            .is_ok_and(|o| o == crate::owner::resolved_owner(user)),
         _ => false,
     }
 }
@@ -722,6 +732,32 @@ impl SqliteWorkflowStore {
         }
         let now = crate::catalog::unix_timestamp();
         let user = crate::owner::resolved_owner(approver.user_id).to_string();
+        // Claim the row before applying anything, so two deciders cannot both act: the one that
+        // moves it from pending to deciding owns the decision.
+        let claimed = self
+            .proposals_conn()
+            .ok()
+            .and_then(|conn| {
+                conn.execute(
+                    "UPDATE change_proposals SET state = 'deciding'
+                     WHERE proposal_id = ?1 AND state = 'pending'",
+                    params![proposal_id],
+                )
+                .ok()
+            })
+            .unwrap_or(0);
+        if claimed != 1 {
+            return Err(QueueError::Closed);
+        }
+        let release = |store: &SqliteWorkflowStore| {
+            if let Ok(conn) = store.proposals_conn() {
+                let _ = conn.execute(
+                    "UPDATE change_proposals SET state = 'pending'
+                     WHERE proposal_id = ?1 AND state = 'deciding'",
+                    params![proposal_id],
+                );
+            }
+        };
         let state = if !approve {
             STATE_REFUSED
         } else {
@@ -736,20 +772,21 @@ impl SqliteWorkflowStore {
                 ) {
                     Applied::Done => STATE_APPROVED,
                     Applied::NotOwner => {
+                        release(self);
                         return Err(QueueError::CannotApply(
                             "only the agent's owner can write its permissions",
-                        ))
+                        ));
                     }
                     Applied::Unnameable | Applied::Failed => STATE_FAILED,
                 },
                 _ => STATE_APPROVED,
             }
         };
-        if let Ok(conn) = self.proposals_conn() {
-            let _ = conn.execute(
+        let settled = self.proposals_conn().ok().and_then(|conn| {
+            conn.execute(
                 "UPDATE change_proposals
                  SET state = ?2, decided_by = ?3, decided_at = ?4, decision_reason = ?5
-                 WHERE proposal_id = ?1 AND state = 'pending'",
+                 WHERE proposal_id = ?1 AND state = 'deciding'",
                 params![
                     proposal_id,
                     state,
@@ -757,7 +794,12 @@ impl SqliteWorkflowStore {
                     now,
                     reason.chars().take(1000).collect::<String>()
                 ],
-            );
+            )
+            .ok()
+        });
+        if settled != Some(1) {
+            release(self);
+            return Err(QueueError::Closed);
         }
         let closed = self
             .get_change_row(proposal_id)
@@ -782,8 +824,33 @@ pub struct Planned {
     pub card: Value,
 }
 
+/// Plain text: no control characters, and none that reorder, hide or break up what a person
+/// reads (bidi overrides and isolates, zero-width characters, line and paragraph separators).
 fn plain(text: &str) -> bool {
-    !text.chars().any(|c| c.is_control())
+    !text.chars().any(|c| {
+        c.is_control()
+            || matches!(c,
+                '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{061C}'
+                | '\u{00AD}'
+                | '\u{180E}'
+                | '\u{E0000}'..='\u{E007F}')
+    })
+}
+
+/// A word that reads as a link: a scheme, `www.`, or a dotted name followed by a path.
+fn looks_like_link(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("://")
+        || lower.contains("//")
+        || lower.contains("www.")
+        || lower
+            .split_whitespace()
+            .any(|w| matches!((w.find('.'), w.find('/')), (Some(d), Some(sl)) if d < sl))
 }
 
 /// The run's `human.proposeChange` switch from its stored spec. Missing or unreadable is off.
@@ -880,7 +947,13 @@ pub(crate) fn plan_args(args: &Value) -> Result<Planned, String> {
             PROPOSE_CHANGES.join(", ")
         ));
     }
-    let target = text("target");
+    let normalized;
+    let target = if change == "ALLOW_HOST" {
+        normalized = normalize_host(text("target"));
+        normalized.as_str()
+    } else {
+        text("target")
+    };
     if target.is_empty() || target.len() > MAX_TARGET_BYTES || !plain(target) {
         return Err(format!(
             "propose_change: target must be a short plain name (at most {MAX_TARGET_BYTES} bytes)."
@@ -892,11 +965,7 @@ pub(crate) fn plan_args(args: &Value) -> Result<Planned, String> {
             "propose_change: reason must be plain text of at most {MAX_PROPOSAL_REASON_CHARS} characters."
         ));
     }
-    let lower = reason.to_ascii_lowercase();
-    if ["http://", "https://", "www."]
-        .iter()
-        .any(|l| lower.contains(l))
-    {
+    if looks_like_link(reason) {
         return Err("propose_change: reason cannot contain links.".to_string());
     }
     let (title, effect, risk) = template(change, target);
@@ -991,5 +1060,121 @@ mod tests {
         assert!(check_declared("ENABLE_CONNECTOR", "jira", &d).is_ok());
         assert!(check_declared("ENABLE_CONNECTOR", "microsoft-365", &d).is_err());
         assert!(check_declared("RAISE_LIMIT", "x", &d).is_err());
+    }
+
+    #[test]
+    fn agent_text_cannot_reorder_hide_or_link() {
+        let ok = |reason: &str| {
+            plan_args(&json!({"change": "ALLOW_TOOL", "target": "run", "reason": reason})).is_ok()
+        };
+        assert!(ok("needs to run the tests"));
+        assert!(!ok("pay \u{202E}evil"), "bidi override");
+        assert!(!ok("a\u{200B}b"), "zero width");
+        assert!(!ok("line\u{2028}break"), "line separator");
+        assert!(!ok("see https://x.example"), "scheme");
+        assert!(!ok("see evil.example/login"), "dotted name with a path");
+        assert!(!ok("see www.evil.example"), "www");
+        assert!(!ok("a\u{061C}b"), "arabic letter mark");
+        assert!(!ok("a\u{E0041}b"), "tag character");
+        assert!(!ok("a\u{00AD}b"), "soft hyphen");
+        assert!(!ok("a\u{180E}b"), "mongolian vowel separator");
+        assert!(!ok("go to //evil.example/login"), "protocol-relative link");
+        assert!(ok("version 1.2 of the tool"), "a dot alone is fine");
+    }
+
+    #[test]
+    fn a_host_target_is_stored_in_one_form() {
+        let planned =
+            plan_args(&json!({"change": "ALLOW_HOST", "target": "API.Example.com.", "reason": ""}))
+                .unwrap();
+        assert_eq!(planned.target, "api.example.com");
+    }
+
+    #[test]
+    fn only_one_decider_wins_a_queued_proposal() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let planned =
+            plan_args(&json!({"change": "CONNECT_CONNECTOR", "target": "jira", "reason": ""}))
+                .unwrap();
+        let facts = RunFacts {
+            requester: "u1".into(),
+            thread_id: "th_1".into(),
+        };
+        store
+            .insert_change_proposal("p1", "run-1", &facts, "urn:vam:agent:h/o/a", &planned, 1)
+            .unwrap();
+        store
+            .settle_row("p1", STATE_PENDING, "org_admin", "u1", 2)
+            .unwrap();
+        let admin = Approver {
+            user_id: "admin",
+            users_admin: true,
+        };
+        let first = store.decide_queued_change("p1", &admin, true, "");
+        assert_eq!(first.unwrap().state, STATE_APPROVED);
+        let second = store.decide_queued_change("p1", &admin, false, "");
+        assert_eq!(second.unwrap_err(), QueueError::Closed);
+        assert_eq!(
+            store.change_proposal_state("p1").unwrap().as_deref(),
+            Some(STATE_APPROVED)
+        );
+    }
+
+    #[test]
+    fn a_stale_self_row_does_not_block_a_new_proposal() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let planned =
+            plan_args(&json!({"change": "CONNECT_CONNECTOR", "target": "jira", "reason": ""}))
+                .unwrap();
+        let facts = RunFacts {
+            requester: "u1".into(),
+            thread_id: "th_1".into(),
+        };
+        store
+            .insert_change_proposal("p1", "run-1", &facts, "urn:vam:agent:h/o/a", &planned, 1)
+            .unwrap();
+        // The row's approval is still open (or not yet written): it blocks.
+        assert!(store
+            .check_proposal_limits("run-2", &facts, &planned.change, &planned.target, 2)
+            .is_err());
+        // Its approval expired: the row is stale.
+        store
+            .proposals_conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO approvals (request_id, run_id, step_id, attempt_id,
+                     checkpoint_digest, continuation_generation, decision)
+                 VALUES ('p1', 'run-1', 's', 'a', 'd', 0, 'EXPIRED')",
+                [],
+            )
+            .unwrap();
+        store
+            .check_proposal_limits("run-2", &facts, &planned.change, &planned.target, 2)
+            .expect("a stale row must not block");
+    }
+
+    #[test]
+    fn only_the_owner_decides_an_agent_owner_row() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let row = ChangeRow {
+            proposal_id: "p".into(),
+            thread_id: String::new(),
+            agent_urn: "urn:vam:agent:h/o/missing".into(),
+            change: "ALLOW_TOOL".into(),
+            target: "run".into(),
+            reason: String::new(),
+            state: STATE_PENDING.into(),
+            requester_user_id: "u1".into(),
+            routed_to: "agent_owner".into(),
+            session_id: String::new(),
+            decided_by: String::new(),
+            decision_reason: String::new(),
+            created_at: 0,
+            decided_at: None,
+        };
+        assert!(
+            !may_decide(&store, &row, "u2", true),
+            "an org admin is not the owner"
+        );
     }
 }

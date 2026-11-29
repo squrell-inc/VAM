@@ -1,7 +1,7 @@
 //! `GET /v1/change-requests` and `POST /v1/change-requests/{id}/decide`: the queue of agent
 //! proposals the host sent to a person because the first approver lacked the right to apply
 //! them (design: agent-proposed change card). The admin test is the one the access queue uses:
-//! an org admin, or for a change that belongs to an agent's owner, the owner or an agent admin.
+//! an org admin, or for a change that belongs to an agent's owner, only the owner.
 //! Anyone else, and an unknown id, gets the same 404. Applying a change is a normal write under
 //! the decider's own rights.
 
@@ -156,6 +156,8 @@ pub(crate) async fn post_decide(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
     require_catalog_read(&auth)?;
+    // Approving writes the owner's draft permissions: it needs the draft-write gate.
+    crate::api::catalog_auth::require_agent_draft_write(&auth)?;
     let _key = require_replay_key(&headers)?;
     let (approve, reason) = parse_decision(&body)?;
     let approver = Approver {

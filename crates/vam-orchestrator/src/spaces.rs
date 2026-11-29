@@ -238,7 +238,13 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             thread_id TEXT NOT NULL,
             target TEXT NOT NULL,
             PRIMARY KEY (thread_id, target)
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS thread_tool_use_since (
+            started_at INTEGER NOT NULL
+        );
+        INSERT INTO thread_tool_use_since (started_at)
+            SELECT CAST(strftime('%s','now') AS INTEGER)
+            WHERE NOT EXISTS (SELECT 1 FROM thread_tool_use_since);",
     )?;
     add_column_if_missing(connection, "threads", "parent_thread", "TEXT")?;
     add_column_if_missing(connection, "threads", "continued_by", "TEXT")?;
@@ -533,20 +539,31 @@ impl SqliteWorkflowStore {
         let conn = self.spaces_conn()?;
         get_space_in(&conn, owner, space_id)?;
         let mut stmt = conn.prepare(
-            "SELECT thread_id FROM threads WHERE space_id = ?1 AND state = 'live' \
+            "SELECT thread_id, created_at FROM threads WHERE space_id = ?1 AND state = 'live' \
              AND fresh_start = 0 ORDER BY created_at, thread_id",
         )?;
         let candidates = stmt
-            .query_map(params![space_id], |r| r.get::<_, String>(0))?
+            .query_map(params![space_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
+        // Calls are recorded from this moment; a thread older than it has history we did not
+        // record, so its record says nothing about what it used.
+        let since: i64 = conn
+            .query_row(
+                "SELECT MIN(started_at) FROM thread_tool_use_since",
+                [],
+                |r| r.get::<_, Option<i64>>(0),
+            )?
+            .unwrap_or(0);
         let mut marked = Vec::new();
-        for id in candidates {
+        for (id, created_at) in candidates {
             let mut used_stmt =
                 conn.prepare("SELECT target FROM thread_tool_use WHERE thread_id = ?1")?;
             let used = used_stmt
                 .query_map(params![id], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
-            if used.is_empty() || used.iter().any(|t| changed.contains(t)) {
+            if created_at < since || used.is_empty() || used.iter().any(|t| changed.contains(t)) {
                 conn.execute(
                     "UPDATE threads SET fresh_start = 1 WHERE space_id = ?1 AND thread_id = ?2",
                     params![space_id, id],
