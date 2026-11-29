@@ -36,6 +36,7 @@ pub(crate) mod resume_decisions;
 pub mod resume_run;
 pub mod run_start;
 pub mod skill_packages;
+pub mod space_upgrade;
 pub mod spaces;
 mod stop;
 pub mod telemetry_stream;
@@ -43,6 +44,7 @@ pub mod threads;
 pub mod users_admin;
 pub mod users_keys_admin;
 pub mod workspace_files;
+mod yank;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -213,6 +215,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/workspaces/{id}/files", workspace_files::list_route())
         .merge(workspace_files::path_routes())
         .merge(spaces::routes())
+        .merge(space_upgrade::routes())
         .merge(notifications::routes())
         .merge(fix_requests::routes())
         .merge(contacts::routes())
@@ -653,6 +656,9 @@ async fn post_agent_wildcard(
     }
     if let Some(urn) = agent_access::access_urn(&path) {
         return agent_access::post_access(&state, &auth, &urn, &headers, &body);
+    }
+    if let Some((urn, version)) = yank::yank_target(&path) {
+        return yank::yank_agent_version(&state, &auth, &urn, &version, &headers, &body).await;
     }
     catalog_release::release_agent_wildcard(state, auth, path, headers, body).await
 }
@@ -3509,6 +3515,12 @@ fn prepare_thread_context(
                 .and_then(|r| r.version)
                 .map(|version| vam_storage::WorkspaceAgentVersion::from_spec(&version))
         });
+    // The run's pin came from the Space row, which is the authority; a file that still holds
+    // the version last run here moves to it (an upgrade or a rollback in between).
+    if let Some(pin) = agent_version.as_ref() {
+        vam_storage::repin_workspace_json(materialized, pin)
+            .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    }
     vam_storage::ensure_workspace_json(
         materialized,
         workspace_id,

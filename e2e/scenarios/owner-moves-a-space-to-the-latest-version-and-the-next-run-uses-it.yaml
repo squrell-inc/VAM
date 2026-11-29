@@ -1,0 +1,32 @@
+id: owner-moves-a-space-to-the-latest-version-and-the-next-run-uses-it
+title: The owner moves a Space to the latest version with one call, and the next run in it uses the new pin
+description: >
+  After 1.1.0 is released, the Space owner posts latest to the agent-version route and is answered with the Space at 1.1.0 and previous 1.0.0. A retry with the same Idempotency-Key replays the first answer. The next chat in the Space runs without the version-mismatch refusal, and the Space still reads 1.1.0.
+tags: [chat, members]
+needs: process
+given:
+  - org-member
+  - agent-bound-to-one-version
+mock:
+  - when: { step: first }
+    reply: { text: Bound. }
+  - when: { step: next }
+    reply: { text: Still here. }
+when:
+  - chat: { text: "e2e-step:first Bind the space", as: org-member, draft: false }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - edit-agent-draft: { piece: agent-bound-to-one-version, set: { description: Second release } }
+  - release-agent: { piece: agent-bound-to-one-version, version: 1.1.0 }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, idempotencyKey: up1, body: { version: latest }, fields: { agentVersion: 1.1.0, previousAgentVersion: 1.0.0, updateAvailable: { absent: true } } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, idempotencyKey: up1, body: { version: latest }, fields: { agentVersion: 1.1.0 } }
+  - chat: { text: "e2e-step:next Carry on", as: org-member }
+then:
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, fields: { agentVersion: 1.1.0 } }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/catalog_resolve.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+status: active

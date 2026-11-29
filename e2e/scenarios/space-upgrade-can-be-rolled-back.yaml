@@ -1,0 +1,29 @@
+id: space-upgrade-can-be-rolled-back
+title: After an upgrade the owner rolls the Space back to the previous version in one call
+description: >
+  The Space is moved to 1.1.0, then a rollback call swaps the two pins: it reads 1.0.0 with previous 1.1.0, and the next run uses 1.0.0.
+tags: [chat, members]
+needs: process
+given:
+  - org-member
+  - agent-bound-to-one-version
+mock:
+  - when: { step: first }
+    reply: { text: Bound. }
+  - when: { step: next }
+    reply: { text: Still here. }
+when:
+  - chat: { text: "e2e-step:first Bind the space", as: org-member, draft: false }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - edit-agent-draft: { piece: agent-bound-to-one-version, set: { description: Second release } }
+  - release-agent: { piece: agent-bound-to-one-version, version: 1.1.0 }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { version: latest } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { rollback: true }, fields: { agentVersion: 1.0.0, previousAgentVersion: 1.1.0 } }
+  - chat: { text: "e2e-step:next Carry on", as: org-member }
+then:
+  - expect: { run: succeeded }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+status: active

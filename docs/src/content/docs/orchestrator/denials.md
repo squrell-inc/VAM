@@ -47,7 +47,7 @@ A denial is a refusal that has a reason, a subject and, when someone can change 
 
 | Field | Meaning |
 |---|---|
-| `reason` | Why: `POLICY_RULE`, `EGRESS_RULE`, `SECRET_MISSING`, `CONNECTOR_NOT_CONNECTED`, `CONNECTOR_DISABLED`, `VERSION_STALE`, `QUOTA`. `AGENT_NOT_GRANTED` and `SPACE_BUSY` are reserved. |
+| `reason` | Why: `POLICY_RULE`, `EGRESS_RULE`, `SECRET_MISSING`, `CONNECTOR_NOT_CONNECTED`, `CONNECTOR_DISABLED`, `VERSION_STALE`, `QUOTA`. `SPACE_BUSY` (a Space upgrade while a task holds the Space; fix `STOP_RUN`). `AGENT_NOT_GRANTED` is reserved. |
 | `subject` | A host identifier: the tool, host, secret binding, connector or version. At most 253 bytes, no control characters. |
 | `fix` | Absent when nobody can change anything. |
 | `text` | One host sentence. Always present. |
@@ -87,7 +87,7 @@ A denial is a refusal that has a reason, a subject and, when someone can change 
 | Version mismatch (409) | `VERSION_STALE` | none yet; the text says to run on the bound version | |
 | Run inbox full (429) | `QUOTA` | none; the text names the org admin | |
 
-An explicit deny is a choice, so it gets text only. Only a default deny gets `ALLOW_TOOL` or `ALLOW_HOST`. The `VERSION_STALE` fix has no change until Space upgrade ships.
+An explicit deny is a choice, so it gets text only. Only a default deny gets `ALLOW_TOOL` or `ALLOW_HOST`. A `VERSION_STALE` refusal for a withdrawn version carries `SET_SPACE_VERSION` with the Space route; see [Space upgrade](/orchestrator/space-upgrade/). The version-mismatch refusal still has no change.
 
 ## Where denials appear
 

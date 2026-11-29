@@ -13,6 +13,7 @@ use vam_spec::v1::{ListSpacesResponse, Space};
 
 use crate::api::auth::{require_idempotency_key, AuthContext};
 use crate::api::error::{json_response, ApiError};
+use crate::api::space_upgrade::{view_for, VersionView};
 use crate::api::{ensure_ready, json_http_response, paging, AppState};
 use crate::error::OrchestratorError;
 use crate::spaces::SpaceRow;
@@ -30,7 +31,7 @@ fn ts(seconds: i64) -> Timestamp {
     Timestamp { seconds, nanos: 0 }
 }
 
-fn space_message(row: &SpaceRow) -> Space {
+fn space_message(row: &SpaceRow, view: &VersionView) -> Space {
     Space {
         space_id: row.space_id.clone(),
         name: row.label.clone(),
@@ -39,6 +40,11 @@ fn space_message(row: &SpaceRow) -> Space {
         created_at: Some(ts(row.created_at)),
         last_active_at: Some(ts(row.last_active_at)),
         created_by_grant_id: row.created_by_grant_id.clone().unwrap_or_default(),
+        agent_version: view.agent_version.clone(),
+        previous_agent_version: view.previous_agent_version.clone(),
+        latest_version: view.latest_version.clone(),
+        update_available: view.update_available,
+        pinned_version_yanked: view.pinned_version_yanked,
     }
 }
 
@@ -69,7 +75,10 @@ async fn list_spaces(
         _ => String::new(),
     };
     let resp = ListSpacesResponse {
-        spaces: rows.iter().map(space_message).collect(),
+        spaces: rows
+            .iter()
+            .map(|row| space_message(row, &view_for(&state, &auth, row)))
+            .collect(),
         next_page_token,
     };
     let (code, json) = json_response("vam.v1.ListSpacesResponse", &resp)?;
@@ -85,10 +94,25 @@ async fn get_space(
     state.pdp.authorize(&auth, "GetSpace", SCOPE)?;
     let space_id = crate::spaces::space_for_route(&state.store, auth.owner_user_id(), &id)?;
     let row = state.store.get_space(auth.owner_user_id(), &space_id)?;
+    space_response(&state, &auth, &row, false, serde_json::json!([]))
+}
+
+/// The Space with its version fields and its threads. `starting_fresh` lists the threads an
+/// upgrade just marked to continue in a new thread (`[]` for a read).
+pub(super) fn space_response(
+    state: &AppState,
+    auth: &AuthContext,
+    row: &SpaceRow,
+    _changed: bool,
+    starting_fresh: serde_json::Value,
+) -> Result<Response, ApiError> {
     let threads = state
         .store
-        .list_thread_rows(auth.owner_user_id(), &space_id)?;
-    let (code, json) = json_response("vam.v1.Space", &space_message(&row))?;
+        .list_thread_rows(auth.owner_user_id(), &row.space_id)?;
+    // Backfill may have set the row's version; the message reads what is stored now.
+    let row = state.store.get_space(auth.owner_user_id(), &row.space_id)?;
+    let view = view_for(state, auth, &row);
+    let (code, json) = json_response("vam.v1.Space", &space_message(&row, &view))?;
     let mut value: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
     if let Some(object) = value.as_object_mut() {
         object.insert(
@@ -101,10 +125,16 @@ async fn get_space(
                         "spaceId": t.space_id,
                         "name": t.label,
                         "createdAt": t.created_at,
+                        "freshStart": t.fresh_start,
+                        "parentThread": t.parent_thread,
+                        "continuedBy": t.continued_by,
                     })
                 })
                 .collect(),
         );
+        if starting_fresh.as_array().is_some_and(|a| !a.is_empty()) {
+            object.insert("threadsStartingFresh".into(), starting_fresh);
+        }
     }
     Ok(json_http_response(
         code,
@@ -150,7 +180,8 @@ async fn create_space(
     let row = state
         .store
         .create_space_once(auth.owner_user_id(), &key, agent, &label)?;
-    let (code, json) = json_response("vam.v1.Space", &space_message(&row))?;
+    let view = view_for(&state, &auth, &row);
+    let (code, json) = json_response("vam.v1.Space", &space_message(&row, &view))?;
     Ok(json_http_response(code, json))
 }
 
@@ -168,7 +199,8 @@ async fn rename_space(
     let row = state
         .store
         .rename_space(auth.owner_user_id(), &space_id, &label)?;
-    let (code, json) = json_response("vam.v1.Space", &space_message(&row))?;
+    let view = view_for(&state, &auth, &row);
+    let (code, json) = json_response("vam.v1.Space", &space_message(&row, &view))?;
     Ok(json_http_response(code, json))
 }
 

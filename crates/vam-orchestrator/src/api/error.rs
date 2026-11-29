@@ -196,6 +196,32 @@ impl From<OrchestratorError> for ApiError {
                 ),
                 retryable: true,
             },
+            OrchestratorError::SpaceBusy { space_id, run_id } => ApiError {
+                status: StatusCode::CONFLICT,
+                code: VamErrorCode::FailedPrecondition,
+                message: format!(
+                    "space_busy: run '{run_id}' holds Space '{space_id}'; wait for it or stop it, then upgrade"
+                ),
+                retryable: true,
+                denials: vec![crate::denials::space_busy_denial(&run_id)],
+            },
+            OrchestratorError::AgentVersionYanked {
+                workspace_id,
+                version,
+                latest,
+            } => ApiError {
+                status: StatusCode::CONFLICT,
+                code: VamErrorCode::FailedPrecondition,
+                message: format!(
+                    "agent version '{version}' was withdrawn by its publisher and no longer takes new runs on workspace '{workspace_id}'"
+                ),
+                retryable: false,
+                denials: vec![crate::denials::yanked_version_denial(
+                    &workspace_id,
+                    &version,
+                    latest.as_deref(),
+                )],
+            },
             OrchestratorError::WorkspaceReserved {
                 workspace_id,
                 run_id,

@@ -58,8 +58,8 @@ pub use sparse::copy_sparse;
 pub use vam_dir::{
     append_turn, append_turn_full, append_turn_with_log, ensure_thread_json, ensure_workspace_json,
     hash_cloudevent_json, hash_turn_record, parse_timeline, read_timeline, read_workspace_meta,
-    read_workspace_meta_from_head, replay_prompt, sanitize_thread_id, ThreadMeta,
-    TrajectorySummary, TurnLogRange, TurnRecord, TurnWorkspace, WorkspaceAgentBind,
+    read_workspace_meta_from_head, repin_workspace_json, replay_prompt, sanitize_thread_id,
+    ThreadMeta, TrajectorySummary, TurnLogRange, TurnRecord, TurnWorkspace, WorkspaceAgentBind,
     WorkspaceAgentVersion, WorkspaceMeta, DEFAULT_REPLAY_TURNS, DEFAULT_THREAD_REF,
     THREAD_TURN_EVENT_TYPE, VAM_SPEC_VERSION, WORKSPACE_JSON_PATH,
 };

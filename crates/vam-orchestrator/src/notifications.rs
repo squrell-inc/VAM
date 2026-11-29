@@ -62,10 +62,11 @@ pub enum Kind {
     FixRequested,
     AccessRequested,
     AccessDecided,
+    AgentUpdated,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 15] = [
+    pub const ALL: [Kind; 16] = [
         Kind::ApprovalPending,
         Kind::QuestionAsked,
         Kind::GateOpened,
@@ -81,6 +82,7 @@ impl Kind {
         Kind::FixRequested,
         Kind::AccessRequested,
         Kind::AccessDecided,
+        Kind::AgentUpdated,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -100,6 +102,7 @@ impl Kind {
             Kind::FixRequested => "fix.requested",
             Kind::AccessRequested => "access.requested",
             Kind::AccessDecided => "access.decided",
+            Kind::AgentUpdated => "agent.updated",
         }
     }
 
@@ -117,9 +120,11 @@ impl Kind {
             | Kind::ConnectionNeedsReauth
             | Kind::FixRequested
             | Kind::AccessRequested => Severity::Action,
-            Kind::RunFinished | Kind::ReportArrived | Kind::TriggerFired | Kind::AccessDecided => {
-                Severity::Info
-            }
+            Kind::RunFinished
+            | Kind::ReportArrived
+            | Kind::TriggerFired
+            | Kind::AccessDecided
+            | Kind::AgentUpdated => Severity::Info,
             Kind::DelegationStopped
             | Kind::DelegationExpired
             | Kind::GrantExpiring
@@ -179,6 +184,8 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::AccessRequested => format!("{detail} asks to use {agent}"),
         // `detail` is `approved`, `denied` or `revoked`.
         Kind::AccessDecided => format!("Your access to {agent} was {detail}"),
+        // `detail` is the version the Space now runs.
+        Kind::AgentUpdated => format!("{agent} now runs version {detail}"),
     };
     let mut body = match kind {
         Kind::ApprovalPending => format!("Tool: {detail}"),
@@ -186,6 +193,7 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::GateOpened => format!("Step: {detail}"),
         Kind::AccessRequested => "Open the request to approve or deny it.".to_string(),
         Kind::AccessDecided => "Open the agent to see its access.".to_string(),
+        Kind::AgentUpdated => "Open the Space to see the change.".to_string(),
         _ => detail.to_string(),
     };
     if let Some(at) = expires_at {
@@ -857,6 +865,50 @@ pub(crate) fn record_access_decided(
 }
 
 impl SqliteWorkflowStore {
+    /// `agent.updated` to a Space owner after its agent version moved: `info`, verb `open`, so a
+    /// second app window or Slack refreshes. One record per change (the subject holds the
+    /// version and a timestamp). Best effort: a failure is logged and never fails the upgrade.
+    pub fn raise_agent_updated(&self, owner: &str, space_id: &str, agent_urn: &str, version: &str) {
+        let Ok(mut c) = self.connection.lock() else {
+            return;
+        };
+        let kind = Kind::AgentUpdated;
+        let agent_label = agent_label_of(agent_urn);
+        let (title, body) = render(kind, &agent_label, version, None);
+        let note = NewNotification {
+            user_id: crate::owner::resolved_owner(owner).to_string(),
+            kind,
+            severity: kind.severity(),
+            subject_key: format!("{space_id}:{version}:{}", crate::catalog::unix_timestamp()),
+            run_id: None,
+            space_id: Some(space_id.to_string()),
+            thread_id: None,
+            approval_id: None,
+            grant_id: None,
+            receipt_digest: None,
+            agent_urn: agent_urn.to_string(),
+            agent_label,
+            via: None,
+            title,
+            body,
+            action: json!({
+                "verb": kind.action_verb(),
+                "target": { "kind": "space", "id": space_id },
+                "api": format!("GET /v1/spaces/{space_id}"),
+            }),
+        };
+        let r = c
+            .transaction()
+            .map_err(OrchestratorError::from)
+            .and_then(|tx| {
+                record(&tx, &note)?;
+                tx.commit().map_err(OrchestratorError::from)
+            });
+        if let Err(e) = r {
+            tracing::warn!(space_id, "agent.updated not recorded: {e}");
+        }
+    }
+
     /// Raises `connection.needs_reauth` for the owner of a connector connection that just moved
     /// to needs-reconnect. Best effort: a failure is logged, never fails the caller.
     pub fn raise_connection_needs_reauth(&self, owner: &str, connector_id: &str, name: &str) {
