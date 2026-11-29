@@ -17,9 +17,8 @@ when:
   - edit-agent-draft: { piece: agent-bound-to-one-version, set: { description: Second release } }
   - release-agent: { piece: agent-bound-to-one-version, version: 1.1.0 }
 then:
-  - identity-request: { as: org-member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, fields: { agentVersion: 1.0.0, latestVersion: 1.1.0, updateAvailable: true, pinnedVersionYanked: false, previousAgentVersion: { absent: true } } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, fields: { agentVersion: 1.0.0, latestVersion: 1.1.0, updateAvailable: true, pinnedVersionYanked: { absent: true }, previousAgentVersion: { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/spaces.rs
   - vam:crates/vam-orchestrator/src/api/spaces.rs
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

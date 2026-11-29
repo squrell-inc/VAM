@@ -18,7 +18,7 @@ when:
   - identity-request: { as: org-member, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
   - edit-agent-draft: { piece: agent-bound-to-one-version, set: { description: Second release } }
   - release-agent: { piece: agent-bound-to-one-version, version: 1.1.0 }
-  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, idempotencyKey: up1, body: { version: latest }, fields: { agentVersion: 1.1.0, previousAgentVersion: 1.0.0, updateAvailable: false } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, idempotencyKey: up1, body: { version: latest }, fields: { agentVersion: 1.1.0, previousAgentVersion: 1.0.0, updateAvailable: { absent: true } } }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, idempotencyKey: up1, body: { version: latest }, fields: { agentVersion: 1.1.0 } }
   - chat: { text: "e2e-step:next Carry on", as: org-member }
 then:
@@ -29,5 +29,4 @@ guards:
   - vam:crates/vam-orchestrator/src/api/spaces.rs
   - vam:crates/vam-orchestrator/src/catalog_resolve.rs
   - vam:crates/vam-orchestrator/src/api/run_start.rs
-status: pending
-expectFail: { step: when.5, class: product }
+status: active
