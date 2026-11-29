@@ -1,24 +1,28 @@
 id: thread-that-never-used-the-removed-tool-keeps-going
-title: After an upgrade that removes a tool, a thread that never called it continues in the same thread
+title: After an upgrade that drops a skill, a thread that never called its tools continues in the same thread
 description: >
-  The per-tool thread check marks only threads whose log called a tool the new version lacks or whose input schema digest changed. A thread that never used the removed tool is not marked.
-tags: [approval, members]
+  The per-tool thread check marks only threads that called a skill tool the new version removed or changed. A member's thread that only read a file never called the toolchain skill's tool, so moving the Space to a release without the skill does not name it in threadsStartingFresh.
+tags: [chat, members]
 needs: process
 given:
   - org-member
-  - agent-bound-to-one-version
+  - agent-with-toolchain-skill-and-read
+mock:
+  - when: { step: first, toolName: read_file }
+    reply: { text: "Read it." }
+  - when: { step: first, stepStart: true }
+    reply: { toolCall: { name: read_file, args: { path: "notes.txt" } } }
 when:
   - chat: { text: "e2e-step:first Bind the space", as: org-member, draft: false }
   - expect: { run: succeeded }
-  - identity-request: { as: org-member, credential: key, method: get, path: /v1/spaces, status: 200, fields: { spaces.0.threadsStartingFresh: 0 } }
+  - identity-request: { as: org-member, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - edit-agent-draft: { piece: agent-with-toolchain-skill-and-read, set: { skillRefs: [] } }
+  - release-agent: { piece: agent-with-toolchain-skill-and-read, version: 1.1.0 }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { version: latest }, fields: { agentVersion: 1.1.0, threadsStartingFresh.0: { absent: true } } }
 then:
-  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, lacks: '"freshStart":true' }
 guards:
-  - vam:crates/vam-orchestrator/src/outbox.rs
-  - vam:crates/vam-orchestrator/src/hitl.rs
-  - vam:crates/vam-orchestrator/src/api/decide.rs
-mock:
-  - when: { step: first, stepStart: true }
-    reply: { toolCall: { name: task_complete, args: { summary: done } } }
-status: pending
-expectFail: { step: when.2, class: product }
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/space_upgrade.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+status: active
