@@ -3,6 +3,9 @@ title: VAM CLI Command Reference
 description: Complete reference for the vam command-line client — managing runs, approvals, secrets, sessions, keys, and catalog specs.
 status: shipped
 proves:
+  - a-developer-creates-a-shared-app-pinned-to-a-released-version
+  - an-app-cannot-be-created-for-an-agent-the-owner-may-not-use
+  - a-first-run-makes-a-personal-app-and-nothing-else-changes
   - dock-puts-vam-on-the-path-once
   - upgrade-replaces-vam-with-the-newer-release
   - node-reports-the-isolation-it-runs
@@ -87,7 +90,7 @@ Fix: <the command to run>.
 
 **Idempotency.** Every mutating command accepts `--idempotency-key <KEY>`. Omit it and `vam` mints a new key. Pass the same key to retry that write without creating a second resource. `vam session create` also accepts `--idempotency` as an alias of `--idempotency-key`.
 
-Mutating commands: `vam keys create`, `vam keys revoke`, `vam secrets set`, `vam secrets delete`, `vam agent put`, `vam agent release`, `vam agent permissions set`, `vam agent migrate`, `vam playbook put`, `vam playbook release`, `vam policy put`, `vam policy release`, `vam skill put`, `vam skill publish`, `vam skill release`, `vam session create`, `vam session pause`, `vam session resume`, `vam session terminate`, `vam session snapshot`, `vam session restore`, `vam run`, `vam run start`, `vam run cancel`, `vam approve decide`, `vam users create`, `vam agent add`, `vam agent request`, `vam agent leave`, `vam agent access-policy`, `vam agent admins add`, `vam agent admins rm`, `vam access approve`, `vam access deny` and `vam access revoke`.
+Mutating commands: `vam keys create`, `vam keys revoke`, `vam secrets set`, `vam secrets delete`, `vam agent put`, `vam agent release`, `vam agent permissions set`, `vam agent migrate`, `vam playbook put`, `vam playbook release`, `vam policy put`, `vam policy release`, `vam skill put`, `vam skill publish`, `vam skill release`, `vam session create`, `vam session pause`, `vam session resume`, `vam session terminate`, `vam session snapshot`, `vam session restore`, `vam run`, `vam run start`, `vam run cancel`, `vam approve decide`, `vam users create`, `vam agent add`, `vam agent request`, `vam agent leave`, `vam agent access-policy`, `vam agent admins add`, `vam agent admins rm`, `vam access approve`, `vam access deny`, `vam access revoke`, `vam apps create` and `vam apps deactivate`.
 
 **No TTY, no prompts.** When stdin is not a terminal, or `--json` is set, `vam` never prompts. It exits `2` and names the flag to use:
 
@@ -548,6 +551,24 @@ vam users ls                                       # org admin: ids and username
 **Naming users.** `admins add|rm` and `revoke` take a user id or a username. `revoke` resolves a username only from the approved requests for that agent, not from the admin list. For `admins add|rm` a user id always wins over a username; a username is matched in any letter case, first in the agent's admin list, then in the access requests you can see, then, for an org admin, in `vam users ls`. When none matches the command exits `4` and asks for the user id; nothing is guessed. `admins add|rm` look the user up, read the list again, change one id and send the whole list in one write. Adding someone who is already an admin, or removing someone who is not, changes nothing: it exits `0`, says so on stderr and sends no write. Removing the last admin warns on stderr that the org admins now decide the agent's requests. Two admins editing at the same moment can lose one edit.
 
 Proved by `a-member-browses-requests-and-leaves-an-agent-from-the-cli`, `an-agent-admin-decides-requests-from-the-cli`, `an-agent-admin-names-other-admins-from-the-cli` and `the-cli-tells-a-member-how-to-ask-for-an-agent`.
+
+## Apps (`vam apps`)
+
+A shared App pins one released version of an agent you may use. The CLI calls `/v1/apps` and
+prints what vamd decided.
+
+```bash
+vam apps create billing --agent urn:vam:agent:local.vam.dev/acme/probe --version 1.0.0
+vam apps create billing --agent urn:vam:agent:local.vam.dev/acme/probe   # pins the latest released version
+vam apps list --kind shared --all                  # APP NAME KIND AGENT VERSION STATE
+vam apps show app_01                               # one App, a line per field
+vam apps deactivate app_01                         # idempotent
+```
+
+`create` takes `--idempotency-key` (default: a fresh one). vamd refuses a draft or prerelease `--version` (400), answers 404 for an agent you may not see, and 403 `agent_access_required` for one you must ask for first (`vam agent request`). `list` takes `--kind personal|shared`, `--owner` (org admin) and
+`--page-size`. A personal App is made for you on first use and cannot be deactivated.
+
+Proved by `a-developer-creates-a-shared-app-pinned-to-a-released-version`.
 
 ## 6. API Keys & Authorization (`vam keys`)
 

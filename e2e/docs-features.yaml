@@ -569,6 +569,16 @@ features:
     arch: [telemetry/overview]
     proves:
       - crates/vam-orchestrator/tests/evidence_pack_test.rs
+  - id: shared-apps-create-list-show-deactivate
+    area: "Apps and Spaces"
+    surface: "CLI vam apps create/list/show/deactivate; API /v1/apps…"
+    dev: [getting-started/cli]
+    arch: [orchestrator/api]
+    proves:
+      - a-developer-creates-a-shared-app-pinned-to-a-released-version
+      - an-app-cannot-be-created-for-an-agent-the-owner-may-not-use
+      - a-first-run-makes-a-personal-app-and-nothing-else-changes
+      - crates/vam-orchestrator/tests/apps_api.rs
   - id: workspaces-and-threads-multi-turn
     area: "Workspaces and storage"
     surface: "CLI vam thread ls/show, vam run --workspace; API /v1/workspaces/:id/threads…"

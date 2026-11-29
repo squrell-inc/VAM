@@ -19,6 +19,10 @@ proves:
   - api-key-cannot-change-a-password
   - new-password-equal-to-current-is-refused
   - password-change-needs-an-idempotency-key
+  - a-developer-creates-a-shared-app-pinned-to-a-released-version
+  - an-app-cannot-be-created-for-an-agent-the-owner-may-not-use
+  - a-first-run-makes-a-personal-app-and-nothing-else-changes
+  - crates/vam-orchestrator/tests/apps_api.rs
   - crates/vam-orchestrator/tests/rate_limit_api_tests.rs
   - crates/vam-orchestrator/src/paging_store_tests.rs::sessions_page_newest_first_and_a_new_session_does_not_shift_the_next_page
   - crates/vam-orchestrator/src/paging_store_tests.rs::runs_page_newest_first_by_rowid_cursor
@@ -51,6 +55,7 @@ request and response shapes, is the OpenAPI file the node serves.
 | Catalog | `/v1/agents`, `/v1/skills`, `/v1/playbooks`, `/v1/policies`, `/v1/agent-checks`. `PUT /v1/agents` takes `catalog:write` or `agents:draft`; the rest of the writes take `catalog:write` (see [Member agents](/orchestrator/member-agents/)) |
 | Sessions | `/v1/sessions`, and `pause`, `resume`, `terminate`, `snapshots` under `/v1/sessions/{id}` |
 | Runs | `/v1/runs` (an agent or playbook by reference only: `inlineAgent` and `inlinePlaybook` are refused with 400, so save with `PUT /v1/agents` or `PUT /v1/playbooks` first), and `messages`, `stop`, `cancel`, `events` under `/v1/runs/{id}` |
+| Apps | `/v1/apps`, `/v1/apps/{id}`, `/v1/apps/{id}/deactivate` (see [Apps](#apps)) |
 | Approvals | `/v1/approvals`, `/v1/approvals/{id}/decide` |
 | Secrets | `/v1/secrets`, `/v1/org/secrets` |
 | Node | `/v1/health`, `/v1/node` |
@@ -236,6 +241,24 @@ current draft digest, the content a release would freeze). `base` is the highest
 `tokensPerSuccess` and `approvalsPerRun`, each absent when either side lacks the value, plus
 `duplicates` with whichever sides have it. Auth and visibility are the outcomes route's. The
 release endpoint is unchanged.
+
+## Apps
+
+An App is the owner-side unit a Space belongs to. A personal App is made for you the first time
+you use an agent (a first run or `POST /v1/spaces`); you never create one, and `GET /v1/apps`
+lists it with `kind: personal`. A shared App is made on purpose and pins one released version of
+an agent. All four routes take `sessions:write`.
+
+- `POST /v1/apps {name, agentUrn, agentVersion?}` needs an `Idempotency-Key` header; a retry
+  returns the first App. `agentVersion` is a released `X.Y.Z`, stored exact; left out, the latest
+  released version is pinned. A draft or any prerelease (`1.0.1-draft`) is 400, and so is a `kind`
+  field. Agent access is checked before anything is written: an agent hidden from you answers 404
+  as a missing version does, and one you must ask for answers 403 `agent_access_required`.
+- `GET /v1/apps?kind=&pageSize=&pageToken=` lists your Apps, oldest first. A `users:admin` caller
+  may pass `ownerUserId=` for another user's.
+- `GET /v1/apps/{id}` reads one. A foreign id is 404, as a missing one is; `users:admin` reads any.
+- `POST /v1/apps/{id}/deactivate` stamps `deactivatedAt`. It is idempotent, owner or `users:admin`,
+  and a personal App is 400.
 
 ## Not proved here
 

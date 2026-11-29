@@ -94,6 +94,11 @@ enum Commands {
         #[command(subcommand)]
         command: cmd::access::AccessCmd,
     },
+    /// Shared Apps: create one pinned to a released agent version, list, show, deactivate.
+    Apps {
+        #[command(subcommand)]
+        command: cmd::apps::AppsCmd,
+    },
     Playbook {
         #[command(subcommand)]
         command: cmd::catalog::PlaybookCmd,
@@ -217,6 +222,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Commands::Mcp { command } => cmd::mcp::run(cli.host, cli.token, command).await,
         Commands::Agent { command } => cmd::catalog::run_agent(cli.host, cli.token, command).await,
         Commands::Access { command } => cmd::access::run(cli.host, cli.token, command).await,
+        Commands::Apps { command } => cmd::apps::run(cli.host, cli.token, command).await,
         Commands::Playbook { command } => {
             cmd::catalog::run_playbook(cli.host, cli.token, command).await
         }

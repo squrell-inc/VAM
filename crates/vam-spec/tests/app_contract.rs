@@ -87,3 +87,35 @@ fn run_spec_json_with_app_id_parses() {
         json_to_proto("vam.v1.CreateRunRequest", r#"{"spec":{"appId":"app_x"}}"#).unwrap();
     assert_eq!(req.spec.unwrap().app_id, "app_x");
 }
+
+#[test]
+fn create_app_request_and_list_response_round_trip() {
+    let req: CreateAppRequest = json_to_proto(
+        "vam.v1.CreateAppRequest",
+        r#"{"name":"billing","agentUrn":"urn:vam:agent:x","agentVersion":"1.2.3"}"#,
+    )
+    .unwrap();
+    assert_eq!(req.name, "billing");
+    assert_eq!(req.agent_urn, "urn:vam:agent:x");
+    assert_eq!(req.agent_version, "1.2.3");
+    let out = proto_to_json("vam.v1.CreateAppRequest", &req).unwrap();
+    let back: CreateAppRequest = json_to_proto("vam.v1.CreateAppRequest", &out).unwrap();
+    assert_eq!(back, req);
+
+    let list = ListAppsResponse {
+        apps: vec![App {
+            app_id: "app_1".into(),
+            kind: "shared".into(),
+            ..Default::default()
+        }],
+        pagination: Some(PaginationResponse {
+            next_page_token: "t".into(),
+        }),
+    };
+    let out = proto_to_json("vam.v1.ListAppsResponse", &list).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["apps"][0]["appId"], "app_1");
+    assert_eq!(v["pagination"]["nextPageToken"], "t");
+    let back: ListAppsResponse = json_to_proto("vam.v1.ListAppsResponse", &out).unwrap();
+    assert_eq!(back, list);
+}
