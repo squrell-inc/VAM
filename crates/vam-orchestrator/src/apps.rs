@@ -87,7 +87,7 @@ fn now() -> i64 {
     crate::catalog::unix_timestamp()
 }
 
-fn not_found_app() -> OrchestratorError {
+pub(crate) fn not_found_app() -> OrchestratorError {
     OrchestratorError::NotFound("app not found".into())
 }
 
@@ -113,7 +113,7 @@ pub(crate) fn ensure_personal_app_in(
     .ok_or_else(not_found_app)
 }
 
-fn get_app_in(
+pub(crate) fn get_app_in(
     conn: &Connection,
     viewer: &str,
     app_id: &str,

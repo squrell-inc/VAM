@@ -134,12 +134,13 @@ pub struct ThreadRow {
     pub created_at: i64,
 }
 
-const SPACE_COLUMNS: &str = "space_id, owner_user_id, agent_urn, label, is_default, default_key, \
+pub(crate) const SPACE_COLUMNS: &str =
+    "space_id, owner_user_id, agent_urn, label, is_default, default_key, \
      default_thread_id, created_via, created_by_grant_id, created_at, last_active_at, app_id";
 const THREAD_COLUMNS: &str =
     "space_id, thread_id, label, state, created_via, created_by_grant_id, created_at";
 
-fn space_from_row(row: &Row<'_>) -> rusqlite::Result<SpaceRow> {
+pub(crate) fn space_from_row(row: &Row<'_>) -> rusqlite::Result<SpaceRow> {
     Ok(SpaceRow {
         space_id: row.get(0)?,
         owner_user_id: row.get(1)?,
@@ -210,7 +211,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     Ok(())
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     crate::catalog::unix_timestamp()
 }
 
@@ -255,7 +256,9 @@ impl SqliteWorkflowStore {
         row
     }
 
-    fn spaces_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
+    pub(crate) fn spaces_conn(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
         self.connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)
@@ -363,6 +366,13 @@ impl SqliteWorkflowStore {
         agent_urn: &str,
         label: &str,
     ) -> Result<SpaceRow, OrchestratorError> {
+        // `app:` keys are derived from an App's caller ref (`app_spaces.rs`); a caller's own
+        // key may not start there, so the two never collide.
+        if idempotency_key.starts_with(crate::app_spaces::APP_REF_KEY_PREFIX) {
+            return Err(OrchestratorError::InvalidContract(
+                "an Idempotency-Key may not start with 'app:'".into(),
+            ));
+        }
         let conn = self.spaces_conn()?;
         let existing: Option<String> = conn
             .query_row(
@@ -494,6 +504,7 @@ impl SqliteWorkflowStore {
         let mut stmt = conn.prepare(&format!(
             "SELECT {SPACE_COLUMNS} FROM spaces WHERE owner_user_id = ?1 \
              AND (?2 IS NULL OR agent_urn = ?2) AND (created_at, space_id) > (?3, ?4) \
+             AND (app_id IS NULL OR app_id NOT IN (SELECT app_id FROM apps WHERE kind = 'shared')) \
              ORDER BY created_at, space_id LIMIT ?5"
         ))?;
         let rows = stmt
@@ -523,7 +534,7 @@ impl SqliteWorkflowStore {
     }
 }
 
-fn get_space_in(
+pub(crate) fn get_space_in(
     conn: &Connection,
     owner: &str,
     space_id: &str,
@@ -564,7 +575,13 @@ pub fn space_for_route(
     if !is_space_id(id) {
         return Err(not_found_space());
     }
-    Ok(store.get_space(owner, id)?.space_id)
+    let row = store.get_space(owner, id)?;
+    // An App's Spaces are the App's, not the owner's workspaces: the personal routes answer 404
+    // and the owner reads them through `/v1/apps/{id}/spaces`.
+    if store.is_shared_app_space(&row) {
+        return Err(not_found_space());
+    }
+    Ok(row.space_id)
 }
 
 /// Where a run goes: its Space and thread, resolved by ids with the defaults.

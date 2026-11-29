@@ -136,10 +136,12 @@ pub const APP_KEY_REFUSAL: &str = "an App key reaches only its own App";
 /// Longest raw path an App key may send, in bytes.
 const APP_KEY_PATH_MAX: usize = 256;
 
-/// One segment of an allowlisted path: a literal, or the key's own App id.
+/// One segment of an allowlisted path: a literal, the key's own App id, or a Space id (the
+/// handler checks that the Space belongs to the App).
 enum Seg {
     Lit(&'static str),
     OwnApp,
+    SpaceId,
 }
 
 struct Row {
@@ -149,11 +151,41 @@ struct Row {
 
 /// Default deny: the only routes an App key may call. One row per route; `OwnApp` matches the
 /// key's own App id. Later phases add rows here and nowhere else.
-fn app_key_allowlist() -> [Row; 1] {
-    [Row {
-        method: Method::GET,
-        segs: &[Seg::Lit("v1"), Seg::Lit("apps"), Seg::OwnApp],
-    }]
+fn app_key_allowlist() -> [Row; 4] {
+    [
+        Row {
+            method: Method::GET,
+            segs: &[Seg::Lit("v1"), Seg::Lit("apps"), Seg::OwnApp],
+        },
+        Row {
+            method: Method::GET,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("apps"),
+                Seg::OwnApp,
+                Seg::Lit("spaces"),
+            ],
+        },
+        Row {
+            method: Method::POST,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("apps"),
+                Seg::OwnApp,
+                Seg::Lit("spaces"),
+            ],
+        },
+        Row {
+            method: Method::GET,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("apps"),
+                Seg::OwnApp,
+                Seg::Lit("spaces"),
+                Seg::SpaceId,
+            ],
+        },
+    ]
 }
 
 /// True when an App key bound to `own_app` may send `method` to the raw request path.
@@ -192,6 +224,7 @@ pub(crate) fn app_key_allows(method: &Method, raw_path: &str, own_app: &str) -> 
             && row.segs.iter().zip(&segments).all(|(seg, got)| match seg {
                 Seg::Lit(lit) => lit == got,
                 Seg::OwnApp => *got == own_app,
+                Seg::SpaceId => crate::spaces::is_space_id(got),
             })
     })
 }
@@ -524,13 +557,22 @@ mod tests {
                 .map(|s| match s {
                     Seg::Lit(l) => (*l).to_string(),
                     Seg::OwnApp => "{own}".to_string(),
+                    Seg::SpaceId => "{space}".to_string(),
                 })
                 .collect();
             format!("{} /{}", row.method, segs.join("/"))
         };
         let table: Vec<String> = app_key_allowlist().iter().map(render).collect();
         // A new row fails here until this list is edited on purpose, in a reviewed change.
-        assert_eq!(table, vec!["GET /v1/apps/{own}".to_string()]);
+        assert_eq!(
+            table,
+            vec![
+                "GET /v1/apps/{own}".to_string(),
+                "GET /v1/apps/{own}/spaces".to_string(),
+                "POST /v1/apps/{own}/spaces".to_string(),
+                "GET /v1/apps/{own}/spaces/{space}".to_string(),
+            ]
+        );
     }
 
     fn app_context(app_id: &str) -> AuthContext {

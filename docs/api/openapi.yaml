@@ -3356,6 +3356,85 @@ paths:
         "400": { description: A personal App cannot be deactivated. }
         "404": { description: No such App for this caller. }
 
+  /v1/apps/{id}/spaces:
+    get:
+      summary: List a shared App's Spaces
+      description: |
+        The App's Spaces, oldest first, paged like the other lists. An App Space is the App's, not
+        the owner's workspace: it never appears in `GET /v1/spaces`, and the personal Space routes
+        answer 404 for it. The App key (capability `spaces:read`) and the App's owner (scope
+        `sessions:write`) read the list; a `users:admin` caller who is not the owner gets 404.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: pageSize, in: query, required: false, schema: { type: integer } }
+        - { name: pageToken, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: Spaces, each with its `appId`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  spaces:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        spaceId: { type: string, example: sp_k3q7xw2m5b4n6a7c3d2e3f4g5h }
+                        name: { type: string, description: The label. }
+                        workspaceId: { type: string, description: The same as spaceId. }
+                        agentUrn: { type: string }
+                        appId: { type: string }
+                        createdAt: { type: string, format: date-time }
+                        lastActiveAt: { type: string, format: date-time }
+                  nextPageToken: { type: string }
+        "403": { description: "An App key naming another App, or lacking `spaces:read`." }
+        "404": { description: No such App for this caller. }
+    post:
+      summary: Get or create a Space by ref
+      description: |
+        `{ref, label?}`. Returns the App's Space for this ref: 201 when this call made it, 200 when
+        it already existed. `ref` is the caller's own opaque id (a user, channel or ticket): 1 to
+        256 bytes of UTF-8, no NUL, compared by exact bytes. Only `app:{appId}:` plus the SHA-256
+        of the ref is stored; the ref is never stored, logged or returned. `label` defaults to
+        `untitled` and is ignored on an existing Space. Only the App's key calls this: with
+        `spaces:create` an unknown ref is made, with `spaces:read` alone it is 404, and the owner's
+        own key is 403. A deactivated App makes no new Space (409).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref]
+              properties:
+                ref: { type: string }
+                label: { type: string }
+      responses:
+        "200": { description: The existing Space. }
+        "201": { description: The new Space. }
+        "400": { description: A bad ref or label, or a personal App. }
+        "403": { description: The owner's key, a key without the capability, or another App. }
+        "404": { description: "No such App, or an unknown ref with only `spaces:read`." }
+        "409": { description: The App is deactivated. }
+
+  /v1/apps/{id}/spaces/{space}:
+    get:
+      summary: Read one of an App's Spaces
+      description: |
+        The Space and its threads. A Space of another App, another owner's Space and a missing id
+        all answer 404. Same callers as the list.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: space, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The Space with its `threads`. }
+        "403": { description: An App key naming another App. }
+        "404": { description: Not found for this App and caller. }
+
   /v1/apps/{id}/keys:
     post:
       summary: Issue an App key
@@ -3363,7 +3442,7 @@ paths:
         The owner of a shared, active App mints an `http` key bound to it (`targetKind` `app`,
         `targetId` the App id, `issuedVia` `app`). The secret is in the response once and only
         its hash is kept. The key carries the capabilities `runs:start`, `spaces:create` and
-        `spaces:read`, never a role's scopes, and reaches exactly `GET /v1/apps/{its own id}`: every
+        `spaces:read` (or the subset asked for), never a role's scopes, and reaches only `GET /v1/apps/{its own id}` and its own `/v1/apps/{id}/spaces` routes: every
         other method and path answers 403 `an App key reaches only its own App`. A revoked,
         expired, deactivated-App or wrong-owner key answers 403 with its own text. App keys are
         for a backend, never a browser. `expiresAt` is optional and must be in the future; there

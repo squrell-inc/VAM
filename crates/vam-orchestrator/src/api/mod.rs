@@ -30,6 +30,7 @@ pub mod queue;
 pub mod rate_limit;
 pub(crate) mod reauth;
 pub use reauth::resume_connected_connector_parks;
+pub mod app_spaces;
 pub mod apps;
 mod release_suggestion;
 pub(crate) mod resume_decisions;
@@ -214,6 +215,7 @@ pub fn router(state: AppState) -> Router {
         .merge(workspace_files::path_routes())
         .merge(spaces::routes())
         .merge(apps::routes())
+        .merge(app_spaces::routes())
         .merge(notifications::routes())
         .merge(contacts::routes())
         .merge(node_notify::routes())
