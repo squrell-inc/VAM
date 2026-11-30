@@ -299,6 +299,8 @@ pub struct Engine {
     node_models_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
+    /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
+    node_env_applied: std::collections::BTreeMap<String, String>,
     /// The `model_provider` input a bench run sends (`vercel` routes through the AI Gateway).
     model_provider: Option<String>,
     /// The guest mode every scenario needs, in place of its own `needs` (a bench on the vm node).
@@ -329,6 +331,7 @@ impl Engine {
             extra_models: Vec::new(),
             node_models_touched: false,
             node_gateway_touched: false,
+            node_env_applied: std::collections::BTreeMap::new(),
             model_provider: None,
             mode_override: None,
             trial_suffix: String::new(),
@@ -824,6 +827,7 @@ impl Engine {
         if self.prepare_error.is_some() {
             return Ok(Arranged::default());
         }
+        self.apply_node_env(s)?;
         for g in &s.given {
             self.apply_piece(s, g.piece(), g.alias())?;
         }
@@ -1821,6 +1825,27 @@ impl Engine {
             })
         })
         .map_err(|e| self.wait_fail(e, "the run ends after its session is stopped", Some(idx)))
+    }
+
+    /// Starts vamd with the scenario's `nodeEnv` over the lane's, and back without it for the
+    /// next scenario that names none. Nothing happens while the running node already matches.
+    fn apply_node_env(&mut self, s: &Scenario) -> Result<(), Fail> {
+        if self.node_env_applied == s.node_env {
+            return Ok(());
+        }
+        self.vamd.set_env(
+            s.node_env
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        );
+        self.vamd
+            .restart()
+            .map_err(|e| Fail::new(Class::Env, "vamd restarts with the scenario's nodeEnv", e))?;
+        self.node_env_applied = s.node_env.clone();
+        // The restarted node may be another guest mode's lane asset away; ask again.
+        self.node_mode = None;
+        self.wait_healthy()
     }
 
     fn restart_vamd(&mut self) -> Result<(), Fail> {

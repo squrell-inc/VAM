@@ -1,0 +1,27 @@
+id: image-whose-test-fails-is-not-admitted
+title: An image whose TEST exits non-zero is reported failed and never admitted
+description: >
+  The `failing-test-image` listing builds, but its TEST (`false`) exits non-zero in the fresh
+  verification VM. The image is reported `failed` with the TEST output, an agent cannot name it,
+  and no golden snapshot is baked for it.
+tags: [release, slow]
+needs: firecracker
+given:
+  - org-admin
+when:
+  - cli: { as: org-admin, args: [image, build, "{{root}}/failing-test-image"], root: { from: marketplace-image/listings/failing-test-image/images/failing-test-image }, exit: ok }
+  - cli: { as: org-admin, args: [image, release, vam-fixture/failing-test-image:1], root: { from: version/empty }, exit: ok }
+  - expect:
+      node:
+        within: 20m
+        fields:
+          status.images.name=vam-fixture/failing-test-image:1.state: failed
+then:
+  - expect:
+      node:
+        fields:
+          status.images.name=vam-fixture/failing-test-image:1.error: { contains: TEST }
+guards:
+  - vam:crates/vam-orchestrator/src/image_build/mod.rs
+status: pending
+expectFail: { step: when.0, class: product }

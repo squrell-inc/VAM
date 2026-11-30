@@ -1,0 +1,4 @@
+# syntax=vamfile-lite/1
+FROM vam/base:2
+RUN apt-get install -y poppler-utils
+TEST pdftotext -v

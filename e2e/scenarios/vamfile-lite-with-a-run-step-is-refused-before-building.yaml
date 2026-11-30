@@ -1,0 +1,25 @@
+id: vamfile-lite-with-a-run-step-is-refused-before-building
+title: A Vamfile Lite recipe with a RUN step is refused at install, before any build starts
+description: >
+  The admin adds a marketplace with two image listings. The valid one installs as an image listing.
+  The one whose Vamfile has a `RUN` line is refused with a reason that names the directive, and the
+  node holds no image of it and has started no build.
+tags: [release, connectors]
+needs: process
+given:
+  - org-admin
+  - marketplace-image
+when:
+  - marketplace-add: { piece: marketplace-image, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-image, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-image, listing: run-step-image, as: org-admin, refused: true, contains: RUN }
+then:
+  - expect:
+      node:
+        fields:
+          status.images.name=vam-fixture/run-step-image:1: { present: false }
+guards:
+  - vam:crates/vam-orchestrator/src/marketplace/import.rs
+  - vam:crates/vam-spec/src/vamfile_lite.rs
+status: pending
+expectFail: { step: when.0, class: product }

@@ -1,0 +1,11 @@
+{
+  "name": "vam-fixture/pdf-tools",
+  "version": "1.0.0",
+  "description": "PDF tools",
+  "from": "vam/base:2",
+  "runtimes": [],
+  "vm": {
+    "minVcpu": 1,
+    "minMemory": 1024
+  }
+}

@@ -1,0 +1,17 @@
+id: node-refuses-to-build-a-recipe-from-a-bare-url
+title: The node refuses to build a Vamfile from a bare URL and says where recipes come from
+description: >
+  `vam image build --url <https URL>` is refused. A node builds only from a trusted marketplace
+  listing at its pinned tag, or from a draft a member with publish rights uploads. The refusal
+  names both ways.
+tags: [release]
+needs: process
+given:
+  - org-admin
+when:
+  - cli: { as: org-admin, args: [image, build, --url, "https://recipes.example/Vamfile"], root: { from: version/empty }, exit: fail, contains: ["marketplace listing", "draft"] }
+guards:
+  - vam:crates/vam-cli/src/main.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+status: pending
+expectFail: { step: when.0, class: product }
