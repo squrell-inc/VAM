@@ -113,6 +113,8 @@ Every microVM boots a root filesystem built at install time from the standard ba
 
 The node reports its base at `GET /v1/node` and `vam node status`: the name, whether its manifest matches the image the node actually boots (`verified`), and the runtimes with versions. The agent is told the same facts in its prompt.
 
+A node can hold more images beside the default one: put each in `VAMD_IMAGES_DIR` (default `/var/lib/vam/images`), a folder with `rootfs.ext4` and `rootfs.base.json`. `GET /v1/node` lists every image under `status.images`, the default first and flagged `default`, each with its runtimes and a `state` (`verifying` while the node hashes it, then `ready`, or `unverified` when the manifest does not match). Every run still boots the default image. A skill refused for a runtime is told which images the node holds.
+
 ### `requiresRuntime`
 
 A skill whose scripts need a runtime or version the base may lack sets `requiresRuntime` in its `manifest.json`, for example `{ "python": ">=3.12", "git": "*" }`. The node checks it when the skill package is installed and again at release, and refuses a skill the base cannot run, with a message naming the base and the runtime (for example, a skill needing `java >=21` is refused by `vam/base:2`). So a skill fails at install, not halfway through a run. See [Skills: `requiresRuntime`](/authoring/skill-manifest/#requiresruntime).

@@ -102,6 +102,9 @@ message NodeStatus {
   NodeBase base = 15;
   // The build this node runs: `vamd --version`, as data.
   NodeBuild build = 16;
+  // Every image this node holds (`VAMD_IMAGES_DIR`), the default one flagged. `base` stays the
+  // default image as before. Absent on an older node.
+  repeated NodeImage images = 17;
 }
 
 // The build a `vamd` was made from (build info is read in the binary crate's build script).
@@ -125,6 +128,22 @@ message NodeBase {
   // the manifest it was given, unverified.
   bool verified = 4;
   repeated NodeRuntime runtimes = 5;  // Empty when a VM node's manifest is missing or unverified
+}
+
+// A machine image a node holds: the default `base` or one found in its images directory.
+message NodeImage {
+  string name = 1;       // E.g. "vam/python:1"
+  string version = 2;
+  string digest = 3;     // "sha256:<64 hex>" of the rootfs image
+  // True when a VM node's rootfs sha256 matches `digest`. A process node reports the
+  // manifest it was given, unverified.
+  bool verified = 4;
+  repeated NodeRuntime runtimes = 5;  // Empty until verified on a VM node
+  // True for the image every run boots (the same image as `base`).
+  bool default = 6;
+  // `verifying` while the node hashes the rootfs, then `ready`, or `unverified` when the
+  // manifest is missing or does not match the image.
+  string state = 7;
 }
 
 message NodeRuntime {

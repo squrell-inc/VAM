@@ -583,6 +583,7 @@ async fn get_node(State(state): State<AppState>, auth: AuthContext) -> Result<Re
             .map(|k| k.node_signing_keys())
             .unwrap_or_default(),
         base: crate::node_base::report(),
+        images: crate::node_base::report_images(),
         build: Some(node_build(&vam_spec::build_info!())),
     };
     let resp = GetNodeStatusResponse {

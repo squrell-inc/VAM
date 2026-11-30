@@ -16,8 +16,9 @@ when:
   - expect: { node: { fields: { status.base.name: vam/base:2 } } }
 then:
   - publish-skill: { piece: skill-needs-python }
-  - publish-skill: { piece: skill-needs-java, refused: true, contains: [vam/base:2, java] }
+  - publish-skill: { piece: skill-needs-java, refused: true, contains: [vam/base:2, java, vam/node:1, vam/python:1] }
 guards:
   - vam:crates/vam-orchestrator/src/api/mod.rs
   - vam:crates/vam-orchestrator/src/skill_package_admit.rs
+  - vam:crates/vam-orchestrator/src/node_base.rs
 status: active

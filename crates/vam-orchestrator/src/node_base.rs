@@ -21,11 +21,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock, RwLock};
 
 use serde::Deserialize;
 use vam_spec::runtime_requirement::parse_requirement;
-use vam_spec::v1::{NodeBase, NodeRuntime, SkillChannel, SkillManifest};
+use vam_spec::v1::{NodeBase, NodeImage, NodeRuntime, SkillChannel, SkillManifest};
 
 use crate::error::OrchestratorError;
 
@@ -194,6 +194,257 @@ pub fn report() -> Option<NodeBase> {
     BASE.get().map(to_proto)
 }
 
+/// The variable that names the directory of extra images this node holds.
+pub const IMAGES_DIR_VAR: &str = "VAMD_IMAGES_DIR";
+/// Where `vam node init --image` puts them when the variable is unset.
+pub const DEFAULT_IMAGES_DIR: &str = "/var/lib/vam/images";
+
+/// Where a held image stands: the node hashes a VM image off the startup path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageState {
+    Verifying,
+    Ready,
+    Unverified,
+}
+
+impl ImageState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Verifying => "verifying",
+            Self::Ready => "ready",
+            Self::Unverified => "unverified",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct HeldImage {
+    base: LoadedBase,
+    state: ImageState,
+}
+
+/// The images beside the default one. Written at startup and by the verify threads.
+static IMAGES: LazyLock<RwLock<Vec<HeldImage>>> = LazyLock::new(|| RwLock::new(Vec::new()));
+
+/// What a held image is, found in the images directory: a subdirectory with `rootfs.ext4` and
+/// `rootfs.base.json` (a VM image), or a bare `*.json` manifest (a process node's fixture).
+struct Found {
+    rootfs: Option<PathBuf>,
+    manifest: PathBuf,
+}
+
+fn find_images(dir: &Path) -> Vec<Found> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let rootfs = path.join("rootfs.ext4");
+            if rootfs.is_file() {
+                found.push(Found {
+                    manifest: path.join("rootfs.base.json"),
+                    rootfs: Some(rootfs),
+                });
+            }
+        } else if path.extension().is_some_and(|e| e == "json") {
+            found.push(Found {
+                rootfs: None,
+                manifest: path,
+            });
+        }
+    }
+    found.sort_by(|a, b| a.manifest.cmp(&b.manifest));
+    found
+}
+
+fn read_manifest(path: &Path) -> Option<BaseManifestFile> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw)
+        .ok()
+        .filter(|m: &BaseManifestFile| !m.name.is_empty())
+}
+
+/// Read the held images. Nothing here reads a rootfs: a VM image is listed `verifying` and
+/// the returned list names the ones that still need hashing (`(slot, rootfs)`).
+fn scan_images(dir: &Path, vm_node: bool) -> (Vec<HeldImage>, Vec<(usize, PathBuf)>) {
+    let mut held = Vec::new();
+    let mut to_hash = Vec::new();
+    for f in find_images(dir) {
+        let Some(m) = read_manifest(&f.manifest) else {
+            tracing::warn!(manifest = %f.manifest.display(), "image manifest unusable; skipped");
+            continue;
+        };
+        let mut base = LoadedBase {
+            name: m.name,
+            version: m.version,
+            digest: m.digest,
+            verified: false,
+            vm_node,
+            runtimes: m.runtimes,
+        };
+        let state = match (&f.rootfs, vm_node) {
+            (Some(rootfs), true) => {
+                to_hash.push((held.len(), rootfs.clone()));
+                ImageState::Verifying
+            }
+            (None, true) => {
+                // A manifest with no image beside it: nothing to vouch for.
+                base.runtimes.clear();
+                ImageState::Unverified
+            }
+            // A process node reports the manifest it was given, its runtimes as given.
+            (_, false) => ImageState::Ready,
+        };
+        held.push(HeldImage { base, state });
+    }
+    (held, to_hash)
+}
+
+/// Install the held images from `VAMD_IMAGES_DIR` (default `/var/lib/vam/images`). Returns at
+/// once: a VM image is hashed on its own thread and its runtimes appear when it verifies, so a
+/// large image never delays the node's start.
+pub fn install_images_from_env(vm_node: bool) {
+    let dir = std::env::var(IMAGES_DIR_VAR)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(DEFAULT_IMAGES_DIR), PathBuf::from);
+    let (held, to_hash) = scan_images(&dir, vm_node);
+    if held.is_empty() {
+        return;
+    }
+    tracing::info!(dir = %dir.display(), images = held.len(), "node images");
+    *IMAGES.write().unwrap_or_else(|e| e.into_inner()) = held;
+    if to_hash.is_empty() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("image-verify".to_string())
+        .spawn(move || {
+            for (slot, rootfs) in to_hash {
+                let have = crate::golden::file_sha256(&rootfs);
+                let mut images = IMAGES.write().unwrap_or_else(|e| e.into_inner());
+                let Some(image) = images.get_mut(slot) else {
+                    continue;
+                };
+                let ok = have
+                    .as_ref()
+                    .map(|h| *h == normalize_digest(&image.base.digest))
+                    .unwrap_or(false);
+                if ok {
+                    image.base.verified = true;
+                    image.state = ImageState::Ready;
+                } else {
+                    tracing::warn!(
+                        image = %image.base.name,
+                        rootfs = %rootfs.display(),
+                        "image manifest digest does not match its rootfs; reporting no runtimes"
+                    );
+                    image.base.runtimes.clear();
+                    image.state = ImageState::Unverified;
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("image verify thread did not start: {e}");
+    }
+}
+
+fn runtimes_to_proto(b: &LoadedBase) -> Vec<NodeRuntime> {
+    b.runtimes
+        .iter()
+        .map(|(name, version)| NodeRuntime {
+            name: name.clone(),
+            version: version.clone(),
+        })
+        .collect()
+}
+
+fn image_to_proto(b: &LoadedBase, state: ImageState, default: bool) -> NodeImage {
+    NodeImage {
+        name: b.name.clone(),
+        version: b.version.clone(),
+        digest: b.digest.clone(),
+        verified: b.verified,
+        runtimes: runtimes_to_proto(b),
+        default,
+        state: state.as_str().to_string(),
+    }
+}
+
+/// An extra image whose digest is the default's is the default, not a second image.
+fn is_default_digest(default: &LoadedBase, other: &LoadedBase) -> bool {
+    !default.digest.is_empty()
+        && normalize_digest(&default.digest) == normalize_digest(&other.digest)
+}
+
+fn images_of(default: Option<&LoadedBase>, extra: &[HeldImage]) -> Vec<NodeImage> {
+    let mut out = Vec::new();
+    if let Some(d) = default {
+        let state = if d.vm_node && !d.verified {
+            ImageState::Unverified
+        } else {
+            ImageState::Ready
+        };
+        out.push(image_to_proto(d, state, true));
+    }
+    for e in extra {
+        if default.is_some_and(|d| is_default_digest(d, &e.base)) {
+            continue;
+        }
+        out.push(image_to_proto(&e.base, e.state, false));
+    }
+    out
+}
+
+/// `GET /v1/node` `status.images`: the default image first, then each held image.
+pub fn report_images() -> Vec<NodeImage> {
+    let extra = IMAGES.read().unwrap_or_else(|e| e.into_inner());
+    images_of(BASE.get(), &extra)
+}
+
+/// A sentence for a refusal that names every image the node holds and what each has, so the
+/// author sees what to ask for. Empty when the node holds only its default image.
+fn held_images_note(default: Option<&LoadedBase>, extra: &[HeldImage]) -> String {
+    let images = images_of(default, extra);
+    if images.len() < 2 {
+        return String::new();
+    }
+    let listed: Vec<String> = images
+        .iter()
+        .map(|i| {
+            let runtimes: Vec<String> = i
+                .runtimes
+                .iter()
+                .map(|r| format!("{} {}", r.name, r.version))
+                .collect();
+            let has = if runtimes.is_empty() {
+                "no runtimes reported".to_string()
+            } else {
+                runtimes.join(", ")
+            };
+            let tag = if i.default {
+                " (the default; every run boots it)"
+            } else {
+                ""
+            };
+            format!("{}{tag}: {has}", i.name)
+        })
+        .collect();
+    format!(". This node holds: {}", listed.join("; "))
+}
+
+fn held_note_for(base: Option<&LoadedBase>) -> String {
+    // The note is about the node's real images; a check against an explicit base in a test has
+    // none installed.
+    let extra = IMAGES.read().unwrap_or_else(|e| e.into_inner());
+    if BASE.get().is_none() || base.is_none() {
+        return String::new();
+    }
+    held_images_note(base, &extra)
+}
+
 fn short_digest(d: &str) -> String {
     normalize_digest(d).chars().take(12).collect()
 }
@@ -249,12 +500,17 @@ pub fn check_against(
         match base.runtimes.get(runtime) {
             None => {
                 return refuse(format!(
-                    "{lead}; this node's base {} has no {runtime}",
-                    base_label(base)
+                    "{lead}; this node's base {} has no {runtime}{}",
+                    base_label(base),
+                    held_note_for(Some(base))
                 ))
             }
             Some(have) if !requirement.satisfied_by(have) => {
-                return refuse(format!("{lead}; {} has {runtime} {have}", base.name))
+                return refuse(format!(
+                    "{lead}; {} has {runtime} {have}{}",
+                    base.name,
+                    held_note_for(Some(base))
+                ))
             }
             Some(_) => {}
         }
@@ -317,9 +573,10 @@ fn check_interpreters(
             return Err(OrchestratorError::InvalidContract(format!(
                 "skill {urn} tool {} runs {command}; this node's base {} has no {runtime} \
                  (it has: {has}). Use an interpreter the base has, or run the node on a base \
-                 that has {runtime}",
+                 that has {runtime}{}",
                 tool.name,
-                base_label(base)
+                base_label(base),
+                held_note_for(Some(base))
             )));
         }
     }
@@ -674,5 +931,121 @@ mod node_base_tests {
         .expect("no draft is the release's error");
         check_draft_package_against(Some(&base(true, true)), &store, urn, owner)
             .expect("no package draft");
+    }
+
+    fn held(name: &str, digest: &str, runtimes: &[(&str, &str)], state: ImageState) -> HeldImage {
+        HeldImage {
+            base: LoadedBase {
+                name: name.to_string(),
+                version: "1".to_string(),
+                digest: digest.to_string(),
+                verified: state == ImageState::Ready,
+                vm_node: true,
+                runtimes: runtimes
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            },
+            state,
+        }
+    }
+
+    #[test]
+    fn a_process_node_reports_each_manifest_in_the_images_dir() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(
+            dir.path().join("vam-node-1.json"),
+            r#"{"name":"vam/node:1","version":"1","digest":"sha256:aa","runtimes":{"node":"24.1.0"}}"#,
+        )
+        .expect("write");
+        std::fs::write(dir.path().join("broken.json"), "not json").expect("write");
+        let (held, to_hash) = scan_images(dir.path(), false);
+        assert_eq!(held.len(), 1);
+        assert!(to_hash.is_empty());
+        assert_eq!(held[0].state, ImageState::Ready);
+        assert_eq!(held[0].base.runtimes["node"], "24.1.0");
+    }
+
+    #[test]
+    fn a_vm_image_is_listed_verifying_and_queued_for_hashing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let img = dir.path().join("vam-python@1");
+        std::fs::create_dir(&img).expect("dir");
+        std::fs::write(img.join("rootfs.ext4"), b"x").expect("write");
+        std::fs::write(
+            img.join("rootfs.base.json"),
+            r#"{"name":"vam/python:1","version":"1","digest":"sha256:bb","runtimes":{"python":"3.13.5"}}"#,
+        )
+        .expect("write");
+        // A manifest with no image beside it is unverified and reports no runtimes.
+        std::fs::write(
+            dir.path().join("lonely.json"),
+            r#"{"name":"vam/node:1","version":"1","digest":"sha256:cc","runtimes":{"node":"24"}}"#,
+        )
+        .expect("write");
+        let (held, to_hash) = scan_images(dir.path(), true);
+        assert_eq!(held.len(), 2);
+        assert_eq!(to_hash.len(), 1);
+        let python = held
+            .iter()
+            .find(|h| h.base.name == "vam/python:1")
+            .expect("py");
+        assert_eq!(python.state, ImageState::Verifying);
+        let node = held
+            .iter()
+            .find(|h| h.base.name == "vam/node:1")
+            .expect("node");
+        assert_eq!(node.state, ImageState::Unverified);
+        assert!(node.base.runtimes.is_empty());
+    }
+
+    #[test]
+    fn the_default_comes_first_and_an_image_with_its_digest_is_not_listed_twice() {
+        let default = held(
+            "vam/base:2",
+            HEX,
+            &[("python", "3.13.5")],
+            ImageState::Ready,
+        )
+        .base;
+        let extra = vec![
+            held(
+                "vam/base:2-copy",
+                &format!("sha256:{HEX}"),
+                &[],
+                ImageState::Ready,
+            ),
+            held(
+                "vam/node:1",
+                "sha256:dd",
+                &[("node", "24.1.0")],
+                ImageState::Ready,
+            ),
+        ];
+        let images = images_of(Some(&default), &extra);
+        let names: Vec<&str> = images.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["vam/base:2", "vam/node:1"]);
+        assert!(images[0].default && !images[1].default);
+    }
+
+    #[test]
+    fn the_refusal_note_names_every_image_and_stays_empty_for_one() {
+        let default = held(
+            "vam/base:2",
+            HEX,
+            &[("python", "3.13.5")],
+            ImageState::Ready,
+        )
+        .base;
+        assert_eq!(held_images_note(Some(&default), &[]), "");
+        let extra = vec![held(
+            "vam/node:1",
+            "sha256:dd",
+            &[("node", "24.1.0")],
+            ImageState::Ready,
+        )];
+        let note = held_images_note(Some(&default), &extra);
+        assert!(note.contains("vam/base:2 (the default; every run boots it): python 3.13.5"));
+        assert!(note.contains("vam/node:1: node 24.1.0"));
     }
 }

@@ -4933,6 +4933,67 @@ components:
           description: 'How session guests run: `vm` (Firecracker microVMs, every normal node) or `process` (host processes with no isolation; E9 test nodes only).'
         build:
           $ref: "#/components/schemas/NodeBuild"
+        base:
+          $ref: "#/components/schemas/NodeBase"
+        images:
+          type: array
+          description: Every machine image this node holds, the default first. `base` is the default image.
+          items:
+            $ref: "#/components/schemas/NodeImage"
+
+    NodeRuntime:
+      type: object
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+
+    NodeBase:
+      type: object
+      description: The default image this node boots, from its `<image>.base.json`.
+      properties:
+        name:
+          type: string
+          example: vam/base:2
+        version:
+          type: string
+        digest:
+          type: string
+          description: '`sha256:<64 hex>` of the rootfs image.'
+        verified:
+          type: boolean
+          description: True when a VM node's rootfs hash matches `digest`.
+        runtimes:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeRuntime"
+
+    NodeImage:
+      type: object
+      description: A machine image this node holds, found in `VAMD_IMAGES_DIR` or the default image.
+      properties:
+        name:
+          type: string
+          example: vam/python:1
+        version:
+          type: string
+        digest:
+          type: string
+        verified:
+          type: boolean
+        runtimes:
+          type: array
+          description: Empty until the node has verified the image.
+          items:
+            $ref: "#/components/schemas/NodeRuntime"
+        default:
+          type: boolean
+          description: True for the image every run boots. Omitted on the others.
+        state:
+          type: string
+          enum: [verifying, ready, unverified]
+          description: '`verifying` while the node hashes the image; `unverified` when its manifest is missing or does not match.'
 
     NodeBuild:
       type: object
