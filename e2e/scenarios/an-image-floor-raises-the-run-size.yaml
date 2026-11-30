@@ -8,17 +8,17 @@ tags: [chat, release, slow]
 needs: firecracker
 given:
   - org-admin
-  - marketplace-image
   - agent-on-listed-image
 when:
-  - marketplace-add: { piece: marketplace-image, as: org-admin }
-  - marketplace-refresh: { marketplace: marketplace-image, as: org-admin }
-  - marketplace-install: { marketplace: marketplace-image, listing: pdf-tools, as: org-admin }
+  - cli: { as: org-admin, args: [image, build, "{{root}}/pdf-tools"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: ok }
+  - cli: { as: org-admin, args: [image, release, vam-fixture/pdf-tools:1], root: { from: version/empty }, exit: ok }
   - expect:
       node:
         within: 20m
         fields:
           status.images.name=vam-fixture/pdf-tools:1.state: ready
+  - put-draft: { piece: agent-on-listed-image, as: org-admin, status: 200 }
+  - release-agent: { piece: agent-on-listed-image, version: 1.0.0 }
   - chat: "e2e-step:hello Say hello"
 then:
   - expect: { run: succeeded }

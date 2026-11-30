@@ -8,11 +8,9 @@ tags: [release, slow]
 needs: firecracker
 given:
   - org-admin
-  - marketplace-image
 when:
-  - marketplace-add: { piece: marketplace-image, as: org-admin }
-  - marketplace-refresh: { marketplace: marketplace-image, as: org-admin }
-  - marketplace-install: { marketplace: marketplace-image, listing: failing-test-image, as: org-admin }
+  - cli: { as: org-admin, args: [image, build, "{{root}}/failing-test-image"], root: { from: marketplace-image/listings/failing-test-image/images/failing-test-image }, exit: ok }
+  - cli: { as: org-admin, args: [image, release, vam-fixture/failing-test-image:1], root: { from: version/empty }, exit: ok }
   - expect:
       node:
         within: 20m

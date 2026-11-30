@@ -1,19 +1,16 @@
 id: a-second-image-build-waits-for-the-first
 title: Two image listings installed together build one after the other, and runs are not slowed by the queue
 description: >
-  The admin installs two listings back to back. The node reports the first `building` and the
+  A publisher uploads two image drafts back to back. The node reports the first `building` and the
   second `queued`; the second starts only after the first has finished. A run on the standard base
   started meanwhile boots as usual.
 tags: [release, slow]
 needs: firecracker
 given:
   - org-admin
-  - marketplace-image
 when:
-  - marketplace-add: { piece: marketplace-image, as: org-admin }
-  - marketplace-refresh: { marketplace: marketplace-image, as: org-admin }
-  - marketplace-install: { marketplace: marketplace-image, listing: pdf-tools, as: org-admin }
-  - marketplace-install: { marketplace: marketplace-image, listing: failing-test-image, as: org-admin }
+  - cli: { as: org-admin, args: [image, build, "{{root}}/pdf-tools"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: ok }
+  - cli: { as: org-admin, args: [image, build, "{{root}}/failing-test-image"], root: { from: marketplace-image/listings/failing-test-image/images/failing-test-image }, exit: ok }
   - expect:
       node:
         fields:
