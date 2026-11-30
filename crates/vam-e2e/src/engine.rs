@@ -3122,6 +3122,13 @@ impl Engine {
                 out = out.replace(&key, &urn);
             }
         }
+        // `{{name:<piece>}}`: the run-unique name of a given piece (a secret's binding id).
+        for (alias, rec) in &self.ctx.pieces {
+            let key = format!("{{{{name:{alias}}}}}");
+            if out.contains(&key) && !rec.name.is_empty() {
+                out = out.replace(&key, &rec.name);
+            }
+        }
         // `{{<as>}}`: a word an `identity-request` kept with `remember`.
         for (name, value) in &self.ctx.cli_vars {
             let key = format!("{{{{{name}}}}}");

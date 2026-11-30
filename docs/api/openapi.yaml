@@ -3617,6 +3617,61 @@ paths:
         "403": { description: Not an org admin. }
         "404": { description: No such App. }
 
+  /v1/apps/{id}/secrets:
+    get:
+      summary: List a shared App's own secrets
+      description: Names, kinds and fingerprints of the secrets stored for the App; never values. Owner or `users:admin`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{secrets: [{name, kind, fingerprint, allowedDestinations, createdAt, updatedAt, lastUsedAt}]}`." }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/secrets/{name}:
+    put:
+      summary: Store a value in a shared App's own vault
+      description: |
+        Stores `{value, kind?, allowedDestinations?}` under `name` in the App's own vault
+        partition (owner or `users:admin`). Runs of the App read their secrets and connected
+        accounts from this partition and never from the owner's, so an owner's own secrets are
+        invisible to them; org rows stay visible as for every run. The value is write-only. A
+        personal App is 400 (it uses its owner's secrets), a deactivated App 409.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: { type: string }
+                kind: { type: string, enum: [inference, egress] }
+                allowedDestinations: { type: array, items: { type: string } }
+      responses:
+        "200": { description: The secret's metadata (never the value). }
+        "400": { description: No value, a bad name or kind, or a personal App. }
+        "404": { description: No such App. }
+        "409": { description: The App is deactivated. }
+    get:
+      summary: Show one of a shared App's secrets (metadata only)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The secret's metadata. }
+        "404": { description: No such App or secret. }
+    delete:
+      summary: Remove one of a shared App's secrets
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The removed secret's metadata. }
+        "404": { description: No such App or secret. }
+
   /v1/workspaces/{id}/threads:
     get:
       summary: List a workspace's threads

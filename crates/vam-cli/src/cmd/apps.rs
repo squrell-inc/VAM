@@ -42,6 +42,12 @@ pub enum AppsCmd {
     },
     /// Move a shared App between staging and prod (org admin only).
     Stage(StageArgs),
+    /// An App's own secrets. A shared App's runs read these and never the owner's own secrets or
+    /// connected accounts. Values are write-only.
+    Secrets {
+        #[command(subcommand)]
+        command: AppSecretsCmd,
+    },
     /// An App's runs, newest first: the runs its key started, owned by the App's owner.
     Runs {
         #[command(subcommand)]
@@ -93,6 +99,35 @@ pub struct LimitShowArgs {
     /// List every change, oldest first.
     #[arg(long)]
     pub history: bool,
+}
+
+#[derive(Subcommand)]
+pub enum AppSecretsCmd {
+    /// Store a value for the App under a name. Reads the value from stdin unless --value is given.
+    Set(AppSecretSetArgs),
+    /// List the App's secret names and fingerprints (never values).
+    List(ShowArgs),
+    /// Remove one of the App's secrets.
+    Rm(AppSecretNameArgs),
+}
+
+#[derive(Args)]
+pub struct AppSecretSetArgs {
+    /// The App id (`app_...`).
+    pub id: String,
+    /// The secret's name, as the skill's `required_secrets` names it.
+    pub name: String,
+    /// The value. Prefer stdin: a value on the command line shows in shell history.
+    #[arg(long)]
+    pub value: Option<String>,
+}
+
+#[derive(Args)]
+pub struct AppSecretNameArgs {
+    /// The App id (`app_...`).
+    pub id: String,
+    /// The secret's name.
+    pub name: String,
 }
 
 #[derive(Args)]
@@ -508,6 +543,25 @@ fn app_path(id: &str) -> String {
     format!("/v1/apps/{}", encode_path_segment(id.trim()))
 }
 
+fn format_app_secrets(body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let rows: Vec<Vec<String>> = v["secrets"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|e| {
+                    vec![
+                        clean(e["name"].as_str().unwrap_or("")),
+                        clean(e["kind"].as_str().unwrap_or("")),
+                        clean(e["fingerprint"].as_str().unwrap_or("")),
+                    ]
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    table(&["NAME", "KIND", "FINGERPRINT"], &rows)
+}
+
 fn print_limit(body: &str) {
     if output::is_json() {
         client::print_json(body);
@@ -721,6 +775,49 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: AppsCmd) -> R
                 } else {
                     println!("Limit cleared for {}", a.id.trim());
                 }
+            }
+        },
+        AppsCmd::Secrets { command } => match command {
+            AppSecretsCmd::Set(a) => {
+                let value = match a.value {
+                    Some(v) => v,
+                    None => {
+                        use std::io::Read;
+                        let mut buf = String::new();
+                        std::io::stdin().read_to_string(&mut buf)?;
+                        buf.trim_end_matches(['\n', '\r']).to_string()
+                    }
+                };
+                let path = format!(
+                    "{}/secrets/{}",
+                    app_path(&a.id),
+                    encode_path_segment(a.name.trim())
+                );
+                let out = c
+                    .put_raw_json(&path, &json!({ "value": value }).to_string(), None)
+                    .await?;
+                if output::is_json() {
+                    client::print_json(&out);
+                } else {
+                    println!("Stored {} for {}", a.name.trim(), a.id.trim());
+                }
+            }
+            AppSecretsCmd::List(a) => {
+                let out = c.get(&format!("{}/secrets", app_path(&a.id))).await?;
+                if output::is_json() {
+                    client::print_json(&out);
+                } else {
+                    println!("{}", format_app_secrets(&out));
+                }
+            }
+            AppSecretsCmd::Rm(a) => {
+                let path = format!(
+                    "{}/secrets/{}",
+                    app_path(&a.id),
+                    encode_path_segment(a.name.trim())
+                );
+                c.delete(&path, None).await?;
+                println!("Removed {} from {}", a.name.trim(), a.id.trim());
             }
         },
         AppsCmd::Stage(a) => {

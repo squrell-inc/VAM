@@ -42,6 +42,161 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/apps/{id}/limit/history", get(app_limit_history))
         .route("/v1/apps/{id}/stage", put(set_app_stage))
+        .route("/v1/apps/{id}/secrets", get(list_app_secrets))
+        .route(
+            "/v1/apps/{id}/secrets/{*name}",
+            put(put_app_secret)
+                .get(get_app_secret)
+                .delete(delete_app_secret),
+        )
+}
+
+/// The App a caller may manage secrets of: shared and active, owned by the caller (or any, for an
+/// org admin). An App key never reaches here (default-deny route allowlist).
+fn manageable_shared_app(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+) -> Result<AppRow, OrchestratorError> {
+    let app = state
+        .store
+        .get_app(auth.owner_user_id(), id.trim(), auth.has_users_admin())?;
+    if app.kind != "shared" {
+        return Err(bad(
+            "a personal App uses its owner's secrets; only a shared App has its own",
+        ));
+    }
+    if app.deactivated_at.is_some() {
+        return Err(OrchestratorError::Conflict(
+            "the App is deactivated; its secrets cannot change".into(),
+        ));
+    }
+    Ok(app)
+}
+
+fn secret_json(meta: &crate::secrets::HostSecretMetadata) -> serde_json::Value {
+    serde_json::json!({
+        "name": meta.binding_id,
+        "kind": meta.kind.as_str(),
+        "fingerprint": meta.fingerprint,
+        "allowedDestinations": meta.allowed_destinations,
+        "createdAt": meta.created_at,
+        "updatedAt": meta.updated_at,
+        "lastUsedAt": meta.last_used_at,
+    })
+}
+
+fn secret_name(raw: &str) -> Result<String, OrchestratorError> {
+    let name = raw.trim_matches('/').to_string();
+    if name.is_empty() || name.len() > 256 {
+        return Err(bad("a secret name is 1 to 256 bytes"));
+    }
+    // A connector's org row is managed through its own route, never as an App secret.
+    if name.starts_with("connector/") {
+        return Err(bad("a connector row is not an App secret"));
+    }
+    Ok(name)
+}
+
+/// `PUT /v1/apps/{id}/secrets/{name}` `{value, kind?, allowedDestinations?}`: stores a value in
+/// the App's own vault partition. Runs of the App read it by that name; the owner's own secrets
+/// are never reachable from them. The value is write-only: no route returns it.
+async fn put_app_secret(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((id, name)): Path<(String, String)>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "PutAppSecret", SCOPE)?;
+    let app = manageable_shared_app(&state, &auth, &id)?;
+    let name = secret_name(&name)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| bad(&format!("invalid JSON body: {e}")))?;
+    let secret = value
+        .get("value")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| bad("value is required"))?;
+    let kind = match value.get("kind").and_then(|v| v.as_str()) {
+        None | Some("inference") => crate::secrets::SecretKind::Inference,
+        Some("egress") => crate::secrets::SecretKind::Egress,
+        Some(_) => return Err(bad("kind must be inference or egress").into()),
+    };
+    let destinations: Vec<String> = value
+        .get("allowedDestinations")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|d| d.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let meta = state.vault.put_secret_at(
+        &name,
+        secret,
+        kind,
+        &destinations,
+        None,
+        crate::secrets::SecretScope::User,
+        &app.app_id,
+    )?;
+    json_ok(secret_json(&meta))
+}
+
+/// `GET /v1/apps/{id}/secrets`: the names and fingerprints of the App's own secrets, never values.
+async fn list_app_secrets(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "ListAppSecrets", SCOPE)?;
+    let app = state
+        .store
+        .get_app(auth.owner_user_id(), id.trim(), auth.has_users_admin())?;
+    let rows = state
+        .store
+        .list_host_secrets_at(crate::secrets::SecretScope::User, &app.app_id)?;
+    json_ok(serde_json::json!({
+        "secrets": rows.iter().map(secret_json).collect::<Vec<_>>(),
+    }))
+}
+
+/// `GET /v1/apps/{id}/secrets/{name}`: one secret's metadata. The value is never served.
+async fn get_app_secret(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((id, name)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "GetAppSecret", SCOPE)?;
+    let app = state
+        .store
+        .get_app(auth.owner_user_id(), id.trim(), auth.has_users_admin())?;
+    let meta = state.vault.get_metadata_at(
+        crate::secrets::SecretScope::User,
+        &app.app_id,
+        &secret_name(&name)?,
+    )?;
+    json_ok(secret_json(&meta))
+}
+
+/// `DELETE /v1/apps/{id}/secrets/{name}`: removes one of the App's secrets.
+async fn delete_app_secret(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((id, name)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "DeleteAppSecret", SCOPE)?;
+    let app = manageable_shared_app(&state, &auth, &id)?;
+    let meta = state.vault.delete_secret_at(
+        crate::secrets::SecretScope::User,
+        &app.app_id,
+        &secret_name(&name)?,
+    )?;
+    json_ok(secret_json(&meta))
 }
 
 fn limit_json(app_id: &str, l: &crate::apps::AppLimit) -> serde_json::Value {

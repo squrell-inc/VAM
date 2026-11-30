@@ -2594,6 +2594,23 @@ impl SqliteWorkflowStore {
 
     /// The App a run was stamped with; None for a run from before Apps or a personal run whose
     /// Space has no App row yet.
+    /// The shared App a run belongs to; `None` for a personal run, whose Space sits under the
+    /// owner's personal App.
+    pub fn run_shared_app_id(&self, run_id: &str) -> Result<Option<String>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        Ok(connection
+            .query_row(
+                "SELECT r.app_id FROM runs r JOIN apps a ON a.app_id = r.app_id \
+                 WHERE r.run_id = ?1 AND a.kind = 'shared'",
+                [run_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
     pub fn run_app_id(&self, run_id: &str) -> Result<Option<String>, OrchestratorError> {
         let connection = self
             .connection

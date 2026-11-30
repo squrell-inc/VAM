@@ -796,7 +796,12 @@ pub async fn spawn_session_brokers(
     let vault_clone_53 = vault.clone();
     let sec_ctx_clone_53 = sec_ctx.clone();
     let store_clone_53 = store.clone();
-    let session_owner_53 = session_owner.clone();
+    // Secrets and connections are read as this principal: the owner for a personal run, the App
+    // itself for a shared-App run. The owner still owns the session and its budget.
+    let secret_principal = store
+        .session_secret_principal(&session_id)
+        .unwrap_or_default();
+    let session_owner_53 = secret_principal.clone();
     let chunk_store_inf = workspace_manager.chunk_store().clone();
     let capture_inf = telemetry_capture;
     let recorder_53 = recorder.clone();
@@ -1044,7 +1049,7 @@ pub async fn spawn_session_brokers(
     let session_id_clone_54 = session_id.clone();
     let vault_clone_54 = vault.clone();
     let store_clone_54 = store.clone();
-    let session_owner_54 = session_owner.clone();
+    let session_owner_54 = secret_principal;
     store.register_session_ca(&session_id, Arc::clone(&session_ca));
     let session_ca_for_proxy = session_ca;
     tokio::spawn(async move {
