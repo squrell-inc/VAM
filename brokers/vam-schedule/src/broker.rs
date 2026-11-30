@@ -14,10 +14,12 @@ use vam_spec::v1::{
 };
 
 use crate::clock::{Clock, SystemClock};
+use crate::fire::Gateway;
 use crate::gateway::GatewayClient;
 use crate::manage;
 use crate::ops::{self, Caller, Ctx, ToolErr};
-use crate::store::Store;
+use crate::reconcile::{GrantSync, READ_BUDGET};
+use crate::store::{GrantRef, Store};
 use crate::tools;
 
 /// Why an Invoke without `CallerContext.user_id` and `agent_urn` is refused (vamd checks first).
@@ -27,21 +29,36 @@ pub const NO_IDENTITY: &str = "INVALID_ARGUMENT: the call carries no user and ag
 #[derive(Clone)]
 pub struct ScheduleBroker {
     store: Arc<Store>,
-    gateway: GatewayClient,
+    gateway: Arc<dyn Gateway>,
     clock: Arc<dyn Clock>,
     min_interval: Duration,
     wake: Arc<Notify>,
+    grants: GrantSync,
 }
 
 impl ScheduleBroker {
     pub fn new(store: Arc<Store>, gateway: GatewayClient) -> Self {
         Self {
             store,
-            gateway,
+            gateway: Arc::new(gateway),
             clock: Arc::new(SystemClock),
             min_interval: Duration::from_secs(15 * 60),
             wake: Arc::new(Notify::new()),
+            grants: GrantSync::default(),
         }
+    }
+
+    /// The gateway the tools use (tests).
+    pub fn with_gateway(mut self, gateway: Arc<dyn Gateway>) -> Self {
+        self.gateway = gateway;
+        self
+    }
+
+    /// The grant check shared with the fire loop (`Scheduler::grant_sync`), so one answer of
+    /// `UNIMPLEMENTED` turns it off for both.
+    pub fn with_grant_sync(mut self, grants: GrantSync) -> Self {
+        self.grants = grants;
+        self
     }
 
     /// The clock the tools read (tests move it).
@@ -61,6 +78,54 @@ impl ScheduleBroker {
     pub fn with_wake(mut self, wake: Arc<Notify>) -> Self {
         self.wake = wake;
         self
+    }
+
+    /// Before a list or get answers, ask the gateway whether the grants of the schedules it will
+    /// show are live and end those that are not (best effort, at most [`READ_BUDGET`]).
+    async fn reconcile_for_read(
+        &self,
+        caller: &Caller,
+        tool: &str,
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) {
+        if self.grants.is_off() {
+            return;
+        }
+        let details = if tool == tools::SCHEDULE_GET {
+            let Ok(id) = ops::schedule_id_arg(args) else {
+                return;
+            };
+            self.store
+                .get_visible(&id, &caller.user_id, &caller.agent_urn)
+                .map(|d| d.into_iter().collect::<Vec<_>>())
+        } else {
+            self.store.list_visible(
+                &caller.user_id,
+                &caller.agent_urn,
+                false,
+                ops::MAX_LIST_LIMIT,
+            )
+        };
+        let rows: Vec<GrantRef> = details
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| d.state == "active" || d.state == "needs_attention")
+            .map(|d| GrantRef {
+                schedule_id: d.schedule_id,
+                grant_id: d.grant_id,
+                token: d.token,
+            })
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let now = self.clock.now().timestamp();
+        let _ = tokio::time::timeout(
+            READ_BUDGET,
+            self.grants
+                .reconcile(&self.store, self.gateway.as_ref(), now, &rows),
+        )
+        .await;
     }
 
     async fn run_tool(&self, req: &InvokeRequest) -> Result<serde_json::Value, ToolErr> {
@@ -83,14 +148,23 @@ impl ScheduleBroker {
             wake: &self.wake,
         };
         let grant = req.run_grant.as_ref();
+        if matches!(
+            req.tool_name.as_str(),
+            tools::SCHEDULE_LIST | tools::SCHEDULE_GET
+        ) {
+            self.reconcile_for_read(&caller, req.tool_name.as_str(), args)
+                .await;
+        }
         match req.tool_name.as_str() {
             tools::SCHEDULE_CREATE => ops::create(&ctx, &caller, args, grant),
             tools::SCHEDULE_LIST => ops::list(&ctx, &caller, args),
             tools::SCHEDULE_GET => ops::get(&ctx, &caller, args),
             tools::SCHEDULE_UPDATE => ops::update(&ctx, &caller, args, grant),
-            tools::SCHEDULE_DELETE => manage::delete(&ctx, &self.gateway, &caller, args).await,
+            tools::SCHEDULE_DELETE => {
+                manage::delete(&ctx, self.gateway.as_ref(), &caller, args).await
+            }
             tools::SCHEDULE_RUN_NOW => {
-                manage::run_now(&ctx, &self.gateway, &caller, args, &req.run_id).await
+                manage::run_now(&ctx, self.gateway.as_ref(), &caller, args, &req.run_id).await
             }
             other => Err(ToolErr::invalid(format!("unknown tool `{other}`"))),
         }

@@ -373,6 +373,8 @@ enum OnBusy {
 service HostedTriggerGateway {
   rpc RequestRunTrigger(RequestRunTriggerRequest) returns (RequestRunTriggerResponse);
   rpc RevokeRunGrant(RevokeRunGrantRequest) returns (RevokeRunGrantResponse);
+  // Read-only: is each grant still live? Lets the broker keep its own rows true to the grant.
+  rpc CheckRunGrants(CheckRunGrantsRequest) returns (CheckRunGrantsResponse);
 }
 
 enum FireKind {
@@ -438,6 +440,20 @@ message RequestRunTriggerResponse {
 
 message RevokeRunGrantRequest { string run_grant = 1; }   // proves possession
 message RevokeRunGrantResponse { ErrorStatus error = 1; }
+
+message CheckRunGrantsRequest {
+  repeated string run_grant = 1;           // at most 100 tokens; each proves possession
+}
+
+// One entry per requested token, in request order.
+message RunGrantCheck {
+  DenyReason deny_reason = 1;              // UNSPECIFIED = the grant is live
+  ErrorStatus error = 2;                   // set when this one could not be checked; retry later
+}
+
+message CheckRunGrantsResponse {
+  repeated RunGrantCheck checks = 1;
+}
 
 // ---------------------------------------------------------------------------
 // Notification channels (NT-2; docs: hosted/notify)

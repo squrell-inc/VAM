@@ -121,3 +121,4 @@ release VAM first.
 | Date | Phase | What landed (end with the scoreboard: scenarios green, red, fix cycles, wall time) |
 |---|---|---|
 | 2026-11-30 | 0 | Tracker opened; wave 0 spec: design doc, decision 5 amendment, five scenarios pending. |
+| 2026-11-30 | 0 | W1 (fix A): `CheckRunGrants` on the trigger gateway, broker `grant_sweep` and reconcile on list and get, `Store::mark_grant_ended`; `revoked-grant-shows-the-schedule-revoked` active and green. `revoked-schedule-keeps-its-history` stays pending: a completed one-off has already withdrawn its grant and records `accepted`, so its `when.6` and `then.1` need an owner decision (see the W1 PR). |

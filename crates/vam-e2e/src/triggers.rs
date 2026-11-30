@@ -634,9 +634,12 @@ impl Engine {
             })
             .map(String::from)
             .ok_or_else(|| product("a grant to revoke", "no grant is listed"))?;
+        // The grant belongs to the user whose run asked for it, so that user's key revokes it
+        // (the same one `list_grants` read it with; the bootstrap key when the run had none).
+        let key = self.last_run().ok().and_then(|i| self.run_key(i));
         let r = self
             .api
-            .delete(&format!("/v1/keys/{}", seg(&id)))
+            .delete_as(key.as_deref(), &format!("/v1/keys/{}", seg(&id)))
             .map_err(conn)?;
         if !r.ok() {
             return Err(product(want, format!("{} {}", r.status, r.body)));
