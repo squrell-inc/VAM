@@ -1,0 +1,32 @@
+id: a-space-with-a-parked-run-is-not-reaped
+title: A Space whose run waits on an approval is not reaped until the run ends
+description: >
+  Under a zero-second TTL an App run parks on a guarded write. A reap pass leaves the Space (reaped 0, the Space still reads 200 with reapBlocked true and no expiresAt). After the owner approves and the run finishes, the next pass removes the Space.
+tags: [apps, workspace, approval]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - agent-with-guarded-tool
+  - shared-app-guarded
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-guarded}}/retention", status: 200, body: { mode: idle_ttl, idleTtlSeconds: 0 } }
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-guarded}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:ask Write the note", app: shared-app-guarded, space: "{{sp}}", wait: true }
+  - expect: { approval: pending, tool: write_file }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/admin/reap", status: 200, fields: { reaped: 0 } }
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app-guarded}}/spaces/{{sp}}", status: 200, fields: { reapBlocked: true, expiresAt: null } }
+  - approve: latest
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/admin/reap", status: 200, fields: { reaped: 1 } }
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app-guarded}}/spaces/{{sp}}", status: 404 }
+guards:
+  - vam:crates/vam-orchestrator/src/app_retention.rs
+  - vam:crates/vam-orchestrator/src/bin/vamd.rs
+mock:
+  - when: { afterTool: write_file }
+    reply: { text: done }
+  - when: { step: ask }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e } } }
+status: active

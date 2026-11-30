@@ -1507,6 +1507,14 @@ impl SqliteWorkflowStore {
         CedarPolicyEngine::from_default_schema(cedar, PolicyMode::Enforce, 1).map_err(|e| {
             OrchestratorError::InvalidContract(format!("Cedar compile failed: {e}"))
         })?;
+        // Only an App's own limit may name an App, and only in its scope. In an agent or org
+        // policy a `permit (principal in App::...)` would widen authority for every run of it.
+        if vam_security::app_limit::mentions_app(cedar) {
+            return Err(OrchestratorError::InvalidContract(
+                "a catalog policy cannot refer to an App; set an App's limit with PUT /v1/apps/{id}/limit"
+                    .into(),
+            ));
+        }
         let digest = format!("{:x}", Sha256::digest(cedar.as_bytes()));
         let owner = crate::owner::resolved_owner(owner_user_id);
         let connection = self
@@ -1741,6 +1749,35 @@ mod tests {
 
     const TEST_CEDAR: &str = r#"permit(principal, action, resource);"#;
     const OTHER_CEDAR: &str = r#"permit(principal == User::"other", action, resource);"#;
+
+    #[test]
+    fn a_catalog_policy_that_names_an_app_is_refused() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let widen =
+            r#"permit(principal in App::"app_aaaaaaaaaaaaaaaaaaaaaaaaaa", action, resource);"#;
+        let forbid =
+            r#"forbid(principal in App::"app_aaaaaaaaaaaaaaaaaaaaaaaaaa", action, resource);"#;
+        for text in [widen, forbid] {
+            let err = store
+                .publish_policy_draft_with_owner(
+                    "urn:vam:policy:local.vam.dev/acme/p",
+                    text,
+                    crate::users::LOCAL_USER_ID,
+                )
+                .unwrap_err();
+            assert!(
+                matches!(&err, OrchestratorError::InvalidContract(m) if m.contains("cannot refer to an App")),
+                "{err:?}"
+            );
+        }
+        store
+            .publish_policy_draft_with_owner(
+                "urn:vam:policy:local.vam.dev/acme/p",
+                TEST_CEDAR,
+                crate::users::LOCAL_USER_ID,
+            )
+            .unwrap();
+    }
 
     fn test_agent(urn: &str, instructions: &str) -> AgentSpec {
         AgentSpec {

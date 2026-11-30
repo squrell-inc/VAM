@@ -1396,6 +1396,13 @@ fn validate_user_id(value: &str) -> Result<&str, OrchestratorError> {
             "user_id may contain only ASCII letters, digits, '.', '-', and '_'".to_string(),
         ));
     }
+    // `app_` ids are Apps': an App's vault partition is keyed by its id, so a user may not share
+    // one.
+    if trimmed.starts_with("app_") {
+        return Err(OrchestratorError::InvalidContract(
+            "user_id may not start with 'app_'; that prefix is for Apps".to_string(),
+        ));
+    }
     Ok(trimmed)
 }
 

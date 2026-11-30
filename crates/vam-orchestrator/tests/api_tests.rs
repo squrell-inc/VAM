@@ -4308,6 +4308,7 @@ fn bind_workspace(drive9_root: &std::path::Path, workspace_id: &str, agent_urn: 
             agent_urn,
             agent_digest: "digest",
             agent_version: None,
+            repin: false,
         }),
     )
     .unwrap();
@@ -9099,6 +9100,7 @@ fn trigger_caller(
         name: "grant".into(),
         session_token: false,
         key_owner_user_id: LOCAL_USER_ID.to_string(),
+        app_id: None,
     }
 }
 

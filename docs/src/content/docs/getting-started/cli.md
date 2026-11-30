@@ -3,6 +3,12 @@ title: VAM CLI Command Reference
 description: Complete reference for the vam command-line client — managing runs, approvals, secrets, sessions, keys, and catalog specs.
 status: shipped
 proves:
+  - a-developer-creates-a-shared-app-pinned-to-a-released-version
+  - an-app-cannot-be-created-for-an-agent-the-owner-may-not-use
+  - a-first-run-makes-a-personal-app-and-nothing-else-changes
+  - an-app-key-cannot-reach-the-owners-other-agents-or-keys
+  - a-revoked-app-key-starts-nothing
+  - an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs
   - dock-puts-vam-on-the-path-once
   - upgrade-replaces-vam-with-the-newer-release
   - node-reports-the-isolation-it-runs
@@ -88,6 +94,7 @@ Fix: <the command to run>.
 **Idempotency.** Every mutating command accepts `--idempotency-key <KEY>`. Omit it and `vam` mints a new key. Pass the same key to retry that write without creating a second resource. `vam session create` also accepts `--idempotency` as an alias of `--idempotency-key`.
 
 Mutating commands: `vam keys create`, `vam keys revoke`, `vam secrets set`, `vam secrets delete`, `vam agent put`, `vam agent release`, `vam agent permissions set`, `vam agent migrate`, `vam playbook put`, `vam playbook release`, `vam policy put`, `vam policy release`, `vam skill put`, `vam skill publish`, `vam skill release`, `vam session create`, `vam session pause`, `vam session resume`, `vam session terminate`, `vam session snapshot`, `vam session restore`, `vam run`, `vam run start`, `vam run cancel`, `vam approve decide`, `vam users create`, `vam agent add`, `vam agent request`, `vam agent leave`, `vam agent access-policy`, `vam agent admins add`, `vam agent admins rm`, `vam access approve`, `vam access deny` and `vam access revoke`.
+Mutating commands: `vam keys create`, `vam keys revoke`, `vam secrets set`, `vam secrets delete`, `vam agent put`, `vam agent release`, `vam agent permissions set`, `vam agent migrate`, `vam playbook put`, `vam playbook release`, `vam policy put`, `vam policy release`, `vam skill put`, `vam skill publish`, `vam skill release`, `vam session create`, `vam session pause`, `vam session resume`, `vam session terminate`, `vam session snapshot`, `vam session restore`, `vam run`, `vam run start`, `vam run cancel`, `vam approve decide`, `vam users create`, `vam agent add`, `vam agent request`, `vam agent leave`, `vam agent access-policy`, `vam agent admins add`, `vam agent admins rm`, `vam access approve`, `vam access deny`, `vam access revoke`, `vam apps create`, `vam apps deactivate`, `vam apps keys issue`, `vam apps pin`, `vam apps limit set`, `vam apps limit clear`, `vam apps stage`, `vam apps retention set`, `vam apps spaces keep`, `vam apps spaces delete`, `vam apps secrets set`, `vam apps secrets rm` and `vam apps reassign`.
 
 **No TTY, no prompts.** When stdin is not a terminal, or `--json` is set, `vam` never prompts. It exits `2` and names the flag to use:
 
@@ -548,6 +555,55 @@ vam users ls                                       # org admin: ids and username
 **Naming users.** `admins add|rm` and `revoke` take a user id or a username. `revoke` resolves a username only from the approved requests for that agent, not from the admin list. For `admins add|rm` a user id always wins over a username; a username is matched in any letter case, first in the agent's admin list, then in the access requests you can see, then, for an org admin, in `vam users ls`. When none matches the command exits `4` and asks for the user id; nothing is guessed. `admins add|rm` look the user up, read the list again, change one id and send the whole list in one write. Adding someone who is already an admin, or removing someone who is not, changes nothing: it exits `0`, says so on stderr and sends no write. Removing the last admin warns on stderr that the org admins now decide the agent's requests. Two admins editing at the same moment can lose one edit.
 
 Proved by `a-member-browses-requests-and-leaves-an-agent-from-the-cli`, `an-agent-admin-decides-requests-from-the-cli`, `an-agent-admin-names-other-admins-from-the-cli` and `the-cli-tells-a-member-how-to-ask-for-an-agent`.
+
+## Apps (`vam apps`)
+
+A shared App pins one released version of an agent you may use. The CLI calls `/v1/apps` and
+prints what vamd decided.
+
+```bash
+vam apps create billing --agent urn:vam:agent:local.vam.dev/acme/probe --version 1.0.0
+vam apps create billing --agent urn:vam:agent:local.vam.dev/acme/probe   # pins the latest released version
+vam apps list --kind shared --all                  # APP NAME KIND AGENT VERSION STATE
+vam apps show app_01                               # one App, a line per field
+vam apps deactivate app_01                         # idempotent; revokes the App's keys
+vam apps keys issue app_01 --name billing-backend  # prints the secret once
+vam apps keys issue app_01 --expires-at 2027-01-01T00:00:00Z
+vam apps keys issue app_01 --capability spaces:read   # a key that can only look (repeat --capability for more)
+vam apps keys list app_01                          # KEY NAME STATE EXPIRES LAST USED, no secrets
+vam apps spaces list app_01 --all                  # the App's Spaces: SPACE NAME LAST ACTIVE
+vam apps spaces show app_01 sp_...                 # one Space and its threads
+VAM_API_KEY=<app key> vam apps spaces get-or-create app_01 customer-4821   # App key only
+vam keys revoke key-...                            # revokes an App key like any key
+vam apps pin app_01 1.1.0                         # move the App's pin: every Space follows at its next run
+vam apps limit set app_01 --file limit.cedar      # forbid-only Cedar scoped to the App; never adds authority
+vam apps limit show app_01 --history              # every change, with its digest
+vam apps stage app_01 prod                        # org admin: from now on only an admin changes the limit
+vam apps retention set app_01 idle_ttl --days 7   # idle Spaces are deleted after 7 days (at most 30)
+vam apps spaces keep app_01 sp_01                 # App key: this Space is never deleted for being idle
+vam apps spaces delete app_01 sp_01               # erase a Space and its workspace now
+printf %s "$TOKEN" | vam apps secrets set app_01 api-token   # the App's own secret; its runs never read yours
+vam apps secrets list app_01                      # names and fingerprints, never values
+vam apps runs list app_01 --space sp_...           # RUN SPACE STATE of the App's runs, newest first
+vam apps reassign app_01 --to bob --keep-keys      # org admin: the App and its keys move to bob
+vam apps reassign app_01 --to bob --revoke-keys    # the keys are revoked instead
+```
+
+`reassign` needs one of `--keep-keys` or `--revoke-keys`; a kept key still works for whoever holds its secret, so rotate it (issue a new one, revoke the old) if the previous owner knew it. `create` takes `--idempotency-key` (default: a fresh one). vamd refuses a draft or prerelease `--version` (400), answers 404 for an agent you may not see, and 403 `agent_access_required` for one you must ask for first (`vam agent request`). `list` takes `--kind personal|shared`, `--owner` (org admin) and
+`--page-size`. A personal App is made for you on first use and cannot be deactivated.
+
+`apps spaces` shows the App's own Spaces, which `vam space ls` never does. The owner lists and shows; only an App key runs `get-or-create`. `apps pin` moves a shared App to another released version of its agent (vamd answers 404 for a version that does not exist, 400 for a draft); a run that already started keeps the version it started with. `apps runs list` shows the runs an App key started, which belong to the App's owner.
+
+`keys issue` prints the key and its secret once ("shown once, backend only, never in a browser");
+the key reaches its own App, that App's Spaces, `POST /v1/runs` into them and the status and events of its own App's runs, and nothing else of yours (every other call is 403 `an
+App key reaches only its own App`). Without `--expires-at` it never expires. Only the App's owner
+issues or lists keys. `reassign` needs `users:admin`; reassign **before** you deactivate the previous
+owner, because deactivating a user revokes every key they own, App keys included. Nobody is
+messaged.
+
+Proved by `a-developer-creates-a-shared-app-pinned-to-a-released-version`,
+`an-app-key-cannot-reach-the-owners-other-agents-or-keys`, `a-revoked-app-key-starts-nothing` and
+`an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs`, `an-app-key-run-lands-in-the-named-space-on-the-apps-pin`, `moving-the-app-pin-moves-every-space-and-a-live-run-finishes-on-the-old-version` and `an-app-approval-reaches-the-app-owner`.
 
 ## 6. API Keys & Authorization (`vam keys`)
 

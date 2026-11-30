@@ -1,0 +1,22 @@
+id: a-narrow-key-cannot-mint-a-wider-app-key
+title: A key without runs:write cannot mint an App key that can start runs
+description: >
+  A Publisher key holding sessions:write but not runs:write owns an App. Minting a default App key is refused (it would carry runs:start). Minting one narrowed to spaces:read works, asking for runs:start is refused, and an unknown capability is a 400.
+tags: [apps, permissions]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - { piece: org-publisher-with-a-sessions-only-key, as: narrow }
+when:
+  - identity-request: { as: narrow, credential: key, method: post, path: /v1/apps, status: 201, body: { name: narrow-owned, agentUrn: "{{urn:agent-plain}}", agentVersion: "1.0.0" }, remember: { field: appId, as: appid } }
+  - identity-request: { as: narrow, credential: key, method: post, path: "/v1/apps/{{appid}}/keys", status: 403, body: { name: wide } }
+then:
+  - identity-request: { as: narrow, credential: key, method: post, path: "/v1/apps/{{appid}}/keys", status: 403, body: { name: runs, capabilities: [runs:start] } }
+  - identity-request: { as: narrow, credential: key, method: post, path: "/v1/apps/{{appid}}/keys", status: 400, body: { name: odd, capabilities: [spaces:read, keys:admin] } }
+  - identity-request: { as: narrow, credential: key, method: post, path: "/v1/apps/{{appid}}/keys", status: 201, body: { name: reader, capabilities: [spaces:read] } }
+guards:
+  - vam:crates/vam-orchestrator/src/apps.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+  - vam:crates/vam-orchestrator/src/keys.rs
+status: active

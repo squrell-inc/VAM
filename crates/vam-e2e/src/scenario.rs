@@ -20,6 +20,7 @@ pub const TAGS: &[&str] = &[
     "schedule",
     "notifications",
     "connectors",
+    "apps",
     "slow",
 ];
 
@@ -700,6 +701,11 @@ pub struct ChatFull {
     /// With `inlinePlaybook`: extra run `inputs` (what the playbook's input schema requires).
     #[serde(default)]
     pub inputs: BTreeMap<String, serde_yaml::Value>,
+    /// Alias of an `app` piece: the run starts with that App's key, in the Space named by
+    /// `space`, and names no agent (the App's pin decides).
+    pub app: Option<String>,
+    /// With `app`: the Space id, usually a remembered `{{var}}`.
+    pub space: Option<String>,
 }
 
 fn yes() -> bool {
@@ -736,6 +742,20 @@ impl Chat {
         match self {
             Chat::Text(_) => None,
             Chat::Full(f) => f.as_.as_deref(),
+        }
+    }
+    /// The `app` piece whose key starts the run, when set.
+    pub fn app(&self) -> Option<&str> {
+        match self {
+            Chat::Text(_) => None,
+            Chat::Full(f) => f.app.as_deref(),
+        }
+    }
+    /// The Space an `app` run starts in.
+    pub fn space(&self) -> Option<&str> {
+        match self {
+            Chat::Text(_) => None,
+            Chat::Full(f) => f.space.as_deref(),
         }
     }
     pub fn harness(&self) -> Option<&serde_yaml::Value> {

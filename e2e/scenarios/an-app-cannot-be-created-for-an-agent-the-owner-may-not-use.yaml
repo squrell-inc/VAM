@@ -1,0 +1,23 @@
+id: an-app-cannot-be-created-for-an-agent-the-owner-may-not-use
+title: An App cannot be created for an agent its creator may not use, and nothing is written
+description: >
+  Agent access applies before any App row is written. For an agent restricted to others the member's POST /v1/apps answers as a missing agent (404). For an agent the member can see but must ask for, it is 403 agent_access_required. The member's App list stays empty of it.
+tags: [apps, members, permissions]
+needs: process
+given:
+  - org-admin
+  - { piece: org-member, as: member }
+  - agent-plain
+when:
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: restricted, mode: approval } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/apps, status: 404, contains: "not found in catalog", body: { name: not-mine, agentUrn: "{{urn:agent-plain}}" } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: org, mode: approval } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/apps, status: 403, contains: "agent_access_required:", body: { name: not-yet, agentUrn: "{{urn:agent-plain}}" } }
+then:
+  - identity-request: { as: member, credential: key, method: get, path: /v1/apps, status: 200, lacks: "{{urn:agent-plain}}" }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/keys.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+status: active

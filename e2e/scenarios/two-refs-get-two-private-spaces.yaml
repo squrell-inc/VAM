@@ -1,0 +1,23 @@
+id: two-refs-get-two-private-spaces
+title: Two refs get two Spaces, and the same ref in two Apps gets two more
+description: >
+  Refs a and b in one App make two Spaces. The same ref a in another App of the same owner makes a third that the first App does not list.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+  - { piece: shared-app, as: other }
+when:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: a }, remember: { field: spaceId, as: sa } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: b }, remember: { field: spaceId, as: sb } }
+  - identity-request: { as: other, credential: app-key, method: post, path: "/v1/apps/{{app:other}}/spaces", status: 201, body: { ref: a }, remember: { field: spaceId, as: so } }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces", status: 200, contains: "{{sa}}" }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces", status: 200, contains: "{{sb}}", lacks: "{{so}}" }
+guards:
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+status: active

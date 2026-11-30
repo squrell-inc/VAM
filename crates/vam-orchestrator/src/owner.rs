@@ -189,6 +189,20 @@ impl SqliteWorkflowStore {
         self.query_owner("sessions", "session_id", session_id, "session")
     }
 
+    /// Whose vault partition and connections a session's tools read. A personal run reads its
+    /// owner's. A run of a shared App reads the App's own partition (its id stands in for the
+    /// user id), so an owner's secrets and connected accounts are never reachable from it; org
+    /// rows stay visible to every run. The owner still owns the session, its approvals and its
+    /// budget: only secret and connection lookups use this.
+    pub fn session_secret_principal(&self, session_id: &str) -> Result<String, OrchestratorError> {
+        if let Some(run_id) = self.find_run_id_for_session(session_id)? {
+            if let Some(app_id) = self.run_shared_app_id(&run_id)? {
+                return Ok(app_id);
+            }
+        }
+        self.session_owner_user_id(session_id)
+    }
+
     pub fn run_owner_user_id(&self, run_id: &str) -> Result<String, OrchestratorError> {
         self.query_owner("runs", "run_id", run_id, "run")
     }

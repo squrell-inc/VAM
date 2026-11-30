@@ -37,6 +37,13 @@ pub enum PieceKind {
     /// one release made from a fixture directory. It counts the requests it answers.
     #[serde(rename = "release-server")]
     ReleaseServer,
+    /// A shared App made through the public API (`POST /v1/apps`) as the first `requires` org
+    /// identity, with one App key minted for it (`POST /v1/apps/{id}/keys`). `agent` names the
+    /// `agent` piece it is pinned to, `version` the released version (default: the node's latest
+    /// released), `body.name` its name. The key and the App id stay in memory (`{{app:<alias>}}`
+    /// is the id; `identity-request` with `credential: app-key` presents the key), and the key is
+    /// revoked at cleanup. A refusal of either call is class `product`, at `given`.
+    App,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -72,6 +79,11 @@ pub struct WorldPiece {
     pub binding_suffix: Option<String>,
     /// `secret` only: `egress` stores the value as an egress secret (default: inference).
     pub secret_kind: Option<String>,
+    /// `secret` only: `user` stores it in the vault scope of the `owner` identity (default: `org`).
+    pub scope: Option<String>,
+    /// `secret` only: alias of the `org` piece whose key writes the secret (default: the bootstrap
+    /// key). A user-scoped secret belongs to this identity's user.
+    pub owner: Option<String>,
     /// `secret` only: the hosts an egress secret is pinned to.
     #[serde(default)]
     pub allowed_destinations: Vec<String>,
@@ -118,6 +130,13 @@ pub struct WorldPiece {
     pub preconfigured: bool,
     /// `git-marketplace` only: the `publisherDomain` the admin confirms when adding it.
     pub publisher_domain: Option<String>,
+    /// `app` only: the `agent` piece the App is pinned to (it must be in `requires`).
+    pub agent: Option<String>,
+    /// `app` only: the agent version to pin (`agentVersion`); omitted, the latest released.
+    pub version: Option<String>,
+    /// `app` only: the capabilities the App key is minted with (`capabilities` of the mint
+    /// request); omitted, the key gets all of them.
+    pub capabilities: Option<Vec<String>>,
     /// `release-server` only: the release's tag (default `v9.9.9`).
     pub release_tag: Option<String>,
     /// `release-server` only: the release is a pre-release (`releases/latest` then answers 404).
