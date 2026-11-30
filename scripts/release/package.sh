@@ -7,7 +7,7 @@
 #   node     vam-node-<V>-<TRIPLE>.tar.gz   top directory vam-node-<V>-<TRIPLE>/ holding vamd, vam,
 #            vam-web-broker, vam-schedule-broker, vam-notify-broker, vam-runtime (from --runtime),
 #            scripts/assets.pins, LICENSE-APACHE, LICENSE-MIT, NOTICE, README.md and
-#            share/vam/base/ (build-rootfs.sh, Dockerfile, pins, resolve-pins.sh, manifest.json)
+#            share/vam/base/ (build-rootfs.sh, Dockerfile, pins, resolve-pins.sh, images/*/Dockerfile, manifest.json)
 #   cli      vam-<V>-<TRIPLE>.tar.gz        top directory vam-<V>-<TRIPLE>/ holding vam, the licences, NOTICE
 #   runtime  vam-runtime-<V>-<TRIPLE>       the guest init alone (a copy of --runtime, mode 755)
 #
@@ -97,11 +97,16 @@ case "$kind" in
     need_file "$repo/scripts/base/Dockerfile"; install -m 644 "$repo/scripts/base/Dockerfile" "$base/Dockerfile"
     need_file "$repo/scripts/base/pins"; install -m 644 "$repo/scripts/base/pins" "$base/pins"
     need_file "$repo/scripts/base/resolve-pins.sh"; install -m 755 "$repo/scripts/base/resolve-pins.sh" "$base/resolve-pins.sh"
+    # The curated images' recipes (vam/python, vam/node) sit in images/ beside build-rootfs.sh.
+    for img in python node; do
+      need_file "$repo/scripts/images/$img/Dockerfile"
+      mkdir -p "$base/images/$img"; install -m 644 "$repo/scripts/images/$img/Dockerfile" "$base/images/$img/Dockerfile"
+    done
     # build-rootfs.sh calls build-guest.sh only without --runtime; a kit always has the runtime.
     base_name="$(sed -n 's/^BASE_NAME=//p' "$repo/scripts/base/pins" | head -n 1 | tr -d "\"'")"
     [ -n "$base_name" ] || die "scripts/base/pins has no BASE_NAME"
     files_json="{}"
-    for f in Dockerfile build-rootfs.sh pins resolve-pins.sh; do
+    for f in Dockerfile build-rootfs.sh pins resolve-pins.sh images/python/Dockerfile images/node/Dockerfile; do
       files_json="$(jq -c --arg k "$f" --arg v "$(sha256_of "$base/$f")" '. + {($k): $v}' <<< "$files_json")"
     done
     jq -S -n --arg name "$base_name" --arg version "$version" --argjson files "$files_json" \
