@@ -292,7 +292,7 @@ an agent. The routes below take `sessions:write` unless they say otherwise.
   stored or connected for themselves is reachable from it; org-level rows (the node's model keys,
   an admin's connector client) stay visible as for every run. Values are write-only: no route
   returns one. A personal App keeps using its owner's secrets (400 on these routes). Moving the
-  App to another owner leaves its secrets in place.
+  App to another owner leaves its secrets in place. Once an App is `prod`, only an org admin can write or delete its secrets (403 for the owner), as for its limit.
 
 ### App keys
 
