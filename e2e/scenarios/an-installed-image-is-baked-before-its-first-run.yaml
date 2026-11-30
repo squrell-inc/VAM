@@ -12,6 +12,7 @@ given:
 when:
   - expect:
       node:
+        within: 120s
         fields:
           status.images.name=vam/node:1.verified: true
           status.images.name=vam/node:1.runtimes.name=node.version: { present: true }
