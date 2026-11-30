@@ -4,5 +4,5 @@
   "type": "module",
   "engines": { "node": ">=22.18" },
   "scripts": { "start": "node server.ts" },
-  "dependencies": { "@vam/app-sdk": "file:../../sdk/typescript" }
+  "dependencies": { "@squrell/app-sdk": "file:../../sdk/typescript" }
 }

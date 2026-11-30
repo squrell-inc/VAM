@@ -1,7 +1,8 @@
 //! Remote MCP connection registry HTTP:
 //! `PUT|GET /v1/mcp/connections`, `PATCH|DELETE /v1/mcp/connections/:id`,
 //! `POST /v1/mcp/connections/:id/refresh`,
-//! `PUT /v1/mcp/connections/:id/oauth/tokens`.
+//! `PUT /v1/mcp/connections/:id/oauth/tokens`,
+//! `POST /v1/mcp/connections/:id/oauth/code`.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::auth::{require_idempotency_key, AuthContext};
 use crate::api::error::ApiError;
 use crate::api::{ensure_ready, json_http_response, AppState};
-use crate::connectors;
+use crate::connectors::{self, now_secs};
 use crate::error::OrchestratorError;
 use crate::mcp_client::{
     connection_host, enforce_registered_host, McpTool, DEFAULT_MCP_TIMEOUT_MS,
@@ -53,6 +54,10 @@ pub fn refresh_route() -> MethodRouter<AppState> {
 
 pub fn oauth_tokens_route() -> MethodRouter<AppState> {
     put(upsert_oauth_tokens)
+}
+
+pub fn oauth_code_route() -> MethodRouter<AppState> {
+    post(exchange_oauth_code)
 }
 
 #[derive(Deserialize)]
@@ -1373,7 +1378,7 @@ async fn upsert_oauth_tokens(
     // Serialize with tool-call refresh for this connection: a refresh that
     // started with the old credentials must not finish afterwards and mark
     // the freshly reconnected connection needs_reauth.
-    let mut credentials = crate::host_tools::lock_mcp_credentials(&state.store, &conn)
+    let credentials = crate::host_tools::lock_mcp_credentials(&state.store, &conn)
         .await
         .map_err(|_| OrchestratorError::CorruptState("mcp credential lock unavailable".into()))?;
     let conn = state.store.get_mcp_connection(scope, &owner, &id)?;
@@ -1412,34 +1417,230 @@ async fn upsert_oauth_tokens(
     };
     drop(access_token);
     drop(refresh_token);
-    let bindings = store_mcp_oauth_tokens(
-        &state.vault,
-        &conn,
-        &tokens,
-        Some(idempotency.as_str()),
-        auth.role(),
-    )?;
+    commit_member_oauth_tokens(
+        &state,
+        &auth,
+        MemberTokenWrite {
+            scope,
+            owner: &owner,
+            conn: &conn,
+            oauth: &oauth,
+            policy: policy.as_ref(),
+            idempotency: &idempotency,
+        },
+        tokens,
+        credentials,
+    )
+    .await
+}
+
+/// `POST /v1/mcp/connections/{id}/oauth/code`: the node's code exchange for a member's own OAuth
+/// connection, for a client that cannot reach the provider itself (the web build: providers send no
+/// CORS headers).
+///
+/// The body is `{ code, codeVerifier, redirectUri }` and names no endpoint and no client. The node
+/// posts the code to the token endpoint and client id stored on the member's row (written by the
+/// connect that came first, after the node's own discovery and registration), as a public client, and
+/// keeps both tokens in the vault. No token is in the answer. Every refusal is decided before
+/// anything is sent; the exchange is recorded under the Idempotency-Key before the code leaves, so a
+/// repeat sends nothing. A connector that connects through the admin's client uses its own route.
+async fn exchange_oauth_code(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "ConnectMcpServer", SCOPE)?;
+    let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    // A fixed message: a serde error can quote the value it rejected, and this body holds a code.
+    let req: crate::connector_client::CodeExchangeRequest =
+        serde_json::from_str(&body).map_err(|_| {
+            OrchestratorError::InvalidContract(
+                "code exchange body must be { code, codeVerifier, redirectUri }".into(),
+            )
+        })?;
+    crate::connector_client::check_member_code_exchange(&req)?;
+    // A member's own connection only: the org's connection has no browser sign-in.
+    let scope = SecretScope::User;
+    let owner = vault_owner_user_id(scope, auth.owner_user_id()).to_string();
+    connectors::refuse_api_key_id(&state.store, &id)?;
+    let conn = state.store.get_mcp_connection(scope, &owner, &id)?;
+    let policy = connectors::gate_mcp_write(&state.store, &id, None, Some(&conn.url))?;
+    if policy.is_some() && state.store.org_connector(&id)?.is_some() {
+        return Err(OrchestratorError::InvalidContract(format!(
+            "`{id}` connects through the admin's client: use POST /v1/connectors/{id}/connection/oauth/code"
+        ))
+        .into());
+    }
+    let credentials = crate::host_tools::lock_mcp_credentials(&state.store, &conn)
+        .await
+        .map_err(|_| OrchestratorError::CorruptState("mcp credential lock unavailable".into()))?;
+    let conn = state.store.get_mcp_connection(scope, &owner, &id)?;
+    let oauth = member_exchange_target(&conn)?.clone();
+    // Recorded before the code leaves the node (RFC 6749 §4.1.2: a provider may revoke the tokens of
+    // a code that is presented twice).
+    if !state
+        .store
+        .claim_code_exchange(&owner, &id, &idempotency, now_secs())?
+    {
+        return Err(OrchestratorError::Conflict(format!(
+            "this sign-in for `{id}` was already submitted with this Idempotency-Key and its code is not sent again: read the connection state, and sign in again if it is not connected"
+        ))
+        .into());
+    }
+    // The exchange runs to the end on a worker, so a caller that goes away cannot leave a spent code
+    // unstored: the worker holds the credential gate until the tokens are written.
+    let (state2, auth2, conn2, owner2, idem2) = (
+        state.clone(),
+        auth.clone(),
+        conn.clone(),
+        owner.clone(),
+        idempotency.clone(),
+    );
+    let worker = tokio::spawn(async move {
+        let exchanged = {
+            let (oauth, resource, req) = (oauth.clone(), oauth.resource.clone(), req);
+            tokio::task::spawn_blocking(move || {
+                let grant = crate::mcp_oauth_refresh::CodeGrant {
+                    token_endpoint: &oauth.token_endpoint,
+                    client_id: &oauth.client_id,
+                    profile: crate::mcp_oauth_refresh::CodeProfile::Mcp {
+                        resource: &resource,
+                    },
+                    code: &req.code,
+                    code_verifier: &req.code_verifier,
+                    redirect_uri: &req.redirect_uri,
+                    auth_method: Default::default(),
+                };
+                crate::mcp_oauth_refresh::exchange_authorization_code(&grant, None)
+            })
+            .await
+            .map_err(|_| OrchestratorError::Core("code exchange task failed".into()))?
+            .map_err(|failure| {
+                crate::connector_exchange::exchange_failure(&conn2.connection_id, &failure)
+            })?
+        };
+        let Some(refresh_token) = exchanged.refresh_token.as_deref() else {
+            return Err(ApiError::from(OrchestratorError::Mcp(
+                "the provider accepted the sign-in but issued no refresh token, so the connection could not be kept: the provider must issue a refresh token (offline access) before you sign in again"
+                    .into(),
+            )));
+        };
+        let now = now_secs();
+        let expires_at = exchanged
+            .expires_in
+            .and_then(|s| i64::try_from(s).ok())
+            .map(|s| now.saturating_add(s));
+        let oauth = apply_oauth_token_metadata(
+            conn2.oauth.as_ref().ok_or_else(|| {
+                OrchestratorError::InvalidContract("the connection has no OAuth metadata".into())
+            })?,
+            expires_at,
+            McpOauthStatus::Connected,
+        )?;
+        let tokens = McpOauthTokenWrite {
+            access_token: exchanged.access_token.clone(),
+            refresh_token: refresh_token.to_string(),
+            client_secret: None,
+        };
+        commit_member_oauth_tokens(
+            &state2,
+            &auth2,
+            MemberTokenWrite {
+                scope,
+                owner: &owner2,
+                conn: &conn2,
+                oauth: &oauth,
+                policy: policy.as_ref(),
+                idempotency: &idem2,
+            },
+            tokens,
+            credentials,
+        )
+        .await
+    });
+    worker
+        .await
+        .map_err(|_| OrchestratorError::Core("code exchange task failed".into()))?
+}
+
+/// The row's OAuth metadata the code exchange is sent with. Refused before anything is sent: a row
+/// that is not an OAuth connection, or whose client the node did not register as a public client
+/// (`manual` rows keep a secret the app holds, which this route never sends).
+fn member_exchange_target(conn: &McpConnection) -> Result<&McpOauthMetadata, OrchestratorError> {
+    if conn.auth_mode != McpAuthMode::Oauth {
+        return Err(OrchestratorError::InvalidContract(
+            "code exchange requires authMode=oauth".into(),
+        ));
+    }
+    let oauth = conn.oauth.as_ref().ok_or_else(|| {
+        OrchestratorError::InvalidContract(
+            "code exchange requires oauth metadata on the connection: connect it first".into(),
+        )
+    })?;
+    if oauth.registration_method == McpOauthRegistrationMethod::Manual {
+        return Err(OrchestratorError::InvalidContract(
+            "code exchange needs a connection registered with dcr or cimd".into(),
+        ));
+    }
+    Ok(oauth)
+}
+
+/// What a write of a member's OAuth tokens needs besides the tokens and the credential gate.
+struct MemberTokenWrite<'a> {
+    scope: SecretScope,
+    owner: &'a str,
+    /// The row as read under the gate.
+    conn: &'a McpConnection,
+    /// The row's OAuth metadata with the new expiry and `connected` status applied.
+    oauth: &'a McpOauthMetadata,
+    policy: Option<&'a crate::connectors::McpPolicy>,
+    idempotency: &'a str,
+}
+
+/// Stores the tokens, updates the row and adopts a connector's tools, all under `credentials` (the
+/// connection's gate). Shared by the app's token upsert and the node's code exchange for a member's
+/// own connection.
+async fn commit_member_oauth_tokens(
+    state: &AppState,
+    auth: &AuthContext,
+    w: MemberTokenWrite<'_>,
+    tokens: McpOauthTokenWrite,
+    mut credentials: crate::host_tools::McpCredentialWriteGuard,
+) -> Result<Response, ApiError> {
+    let MemberTokenWrite {
+        scope,
+        owner,
+        conn,
+        oauth,
+        policy,
+        idempotency,
+    } = w;
+    let bindings =
+        store_mcp_oauth_tokens(&state.vault, conn, &tokens, Some(idempotency), auth.role())?;
     drop(tokens);
     let conn = state.store.upsert_mcp_connection(
         scope,
-        &owner,
-        &id,
+        owner,
+        &conn.connection_id,
         &conn.url,
         "",
         &conn.header_bindings,
         &conn.tools,
         McpAuthMode::Oauth,
-        Some(&oauth),
+        Some(oauth),
     )?;
     credentials.credentials_replaced();
     let generation = credentials.generation_handle();
     drop(credentials);
     // A connector's tools are listed once its tokens are in, and only the vetted ones stay; the
     // reconnect (notification, parked runs) is done once they are.
-    let conn = match &policy {
-        Some(p) => adopt_tools_and_reconnect(&state, &conn, p, &generation).await?,
+    let conn = match policy {
+        Some(p) => adopt_tools_and_reconnect(state, &conn, p, &generation).await?,
         None => {
-            connector_row_reconnected(&state, &conn).await?;
+            connector_row_reconnected(state, &conn).await?;
             conn
         }
     };
@@ -2824,5 +3025,272 @@ mod tests {
             .auth
             .iter()
             .all(|a| a.as_deref() == Some("Bearer org-connection-value")));
+    }
+
+    // ---- the node's code exchange for a member's own connection ----
+
+    const WEB_CALLBACK: &str = "https://app.code-route.example/oauth/callback";
+    const CODE_VERIFIER: &str = "verifier-0123456789-0123456789-0123456789-0123456789";
+
+    /// One loopback token endpoint: answers one request and hands back the request text.
+    fn token_server(
+        status: &'static str,
+        payload: &'static str,
+    ) -> (url::Url, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = url::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0u8; 4096];
+                let n = stream.read(&mut chunk).unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&chunk[..n]);
+                let Some(pos) = request.windows(4).position(|b| b == b"\r\n\r\n") else {
+                    continue;
+                };
+                let header = String::from_utf8_lossy(&request[..pos]).to_ascii_lowercase();
+                let length: usize = header
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: ").map(str::to_owned))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                if request.len() >= pos + 4 + length {
+                    break;
+                }
+            }
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        (base, worker)
+    }
+
+    fn member_oauth_row(
+        w: &PinWorld,
+        id: &str,
+        token_host: &str,
+        method: McpOauthRegistrationMethod,
+    ) {
+        let oauth = McpOauthMetadata {
+            resource: "https://mcp.code-route.example/mcp".into(),
+            authorization_server: format!("https://{token_host}"),
+            token_endpoint: format!("https://{token_host}/token"),
+            revocation_endpoint: None,
+            client_id: "public-client".into(),
+            registration_method: method,
+            scopes: vec![],
+            expires_at: None,
+            status: McpOauthStatus::NeedsReauth,
+            last_refresh_at: None,
+            last_refresh_error: None,
+        };
+        w.store
+            .upsert_mcp_connection(
+                SecretScope::User,
+                "ada",
+                id,
+                "https://mcp.code-route.example/mcp",
+                "",
+                &[],
+                &[],
+                McpAuthMode::Oauth,
+                Some(&oauth),
+            )
+            .unwrap();
+    }
+
+    async fn code_http(
+        w: &PinWorld,
+        id: &str,
+        key: &str,
+        redirect: &str,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        use axum::body::Body;
+        use axum::http::Request;
+        use http_body_util::BodyExt as _;
+        use tower::ServiceExt;
+
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/mcp/connections/{id}/oauth/code"))
+            .header("authorization", "Bearer member-secret")
+            .header("idempotency-key", key)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "code": "AUTH-CODE-1",
+                    "codeVerifier": CODE_VERIFIER,
+                    "redirectUri": redirect,
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let response = w.app.clone().oneshot(request).await.expect("response");
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let text = String::from_utf8(bytes.to_vec()).expect("utf8");
+        let json =
+            serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "raw": text }));
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn the_code_exchange_connects_a_members_row_and_keeps_tokens_off_the_wire() {
+        use axum::http::StatusCode;
+
+        std::env::set_var("VAMD_WEB_OAUTH_ORIGIN", "https://app.code-route.example");
+        let w = pin_world();
+        let host = "auth.code-route-ok.example";
+        member_oauth_row(&w, "acme", host, McpOauthRegistrationMethod::Dcr);
+        let (base, worker) = token_server(
+            "200 OK",
+            r#"{"access_token":"ACCESS-1","token_type":"bearer","expires_in":3600,"refresh_token":"REFRESH-1"}"#,
+        );
+        crate::mcp_oauth_refresh::test_seam::serve(host, base);
+
+        let (status, body) = code_http(&w, "acme", "code-ok-1", WEB_CALLBACK).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let text = body.to_string();
+        for secret in ["ACCESS-1", "REFRESH-1", "AUTH-CODE-1", CODE_VERIFIER] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        assert_eq!(body["connection"]["oauth"]["status"], "connected");
+        assert_eq!(body["connection"]["oauth"]["hasRefreshBinding"], true);
+
+        // The one POST: the row's client and resource, no secret, the caller's code and verifier.
+        let request = worker.join().unwrap();
+        let form = request.split("\r\n\r\n").nth(1).unwrap();
+        let form: std::collections::BTreeMap<String, String> =
+            url::form_urlencoded::parse(form.as_bytes())
+                .into_owned()
+                .collect();
+        assert_eq!(form["grant_type"], "authorization_code");
+        assert_eq!(form["client_id"], "public-client");
+        assert_eq!(form["code"], "AUTH-CODE-1");
+        assert_eq!(form["redirect_uri"], WEB_CALLBACK);
+        assert_eq!(form["resource"], "https://mcp.code-route.example/mcp");
+        assert!(!form.contains_key("client_secret"), "{form:?}");
+
+        let row = w
+            .store
+            .get_mcp_connection(SecretScope::User, "ada", "acme")
+            .unwrap();
+        let oauth = row.oauth.unwrap();
+        assert_eq!(oauth.status, McpOauthStatus::Connected);
+        assert!(oauth.expires_at.is_some());
+        assert!(w
+            .vault
+            .has_binding_at(SecretScope::User, "ada", "acme/oauth/refresh-token")
+            .unwrap());
+
+        // The same Idempotency-Key never sends the code again.
+        let (again, body) = code_http(&w, "acme", "code-ok-1", WEB_CALLBACK).await;
+        assert_eq!(again, StatusCode::CONFLICT, "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_code_exchange_refuses_before_sending_and_writes_nothing() {
+        use axum::http::StatusCode;
+
+        let w = pin_world();
+        let host = "auth.code-route-refuse.example";
+        member_oauth_row(&w, "acme", host, McpOauthRegistrationMethod::Dcr);
+        member_oauth_row(&w, "manual", host, McpOauthRegistrationMethod::Manual);
+        // Nothing may reach the endpoint: a connection to it would hang this test's server, and
+        // the seam maps the host to a listener that is never accepted from.
+        let (base, _worker) = token_server("200 OK", "{}");
+        crate::mcp_oauth_refresh::test_seam::serve(host, base);
+
+        // A redirect that is neither the app's nor the configured web callback.
+        let (s, b) = code_http(&w, "acme", "k1", "https://evil.example/oauth/callback").await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+        // A row with no registered public client.
+        let (s, b) = code_http(&w, "manual", "k2", "squrell://oauth").await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+        // No such connection.
+        let (s, b) = code_http(&w, "missing", "k3", "squrell://oauth").await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+        for id in ["acme", "manual"] {
+            let row = w
+                .store
+                .get_mcp_connection(SecretScope::User, "ada", id)
+                .unwrap();
+            assert_eq!(row.oauth.unwrap().status, McpOauthStatus::NeedsReauth);
+            assert!(!w
+                .vault
+                .has_binding_at(
+                    SecretScope::User,
+                    "ada",
+                    &format!("{id}/oauth/refresh-token")
+                )
+                .unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_code_or_a_missing_refresh_token_leaves_the_row_unconnected() {
+        use axum::http::StatusCode;
+
+        let w = pin_world();
+        for (case, status_line, payload, want) in [
+            (
+                "refused",
+                "400 Bad Request",
+                r#"{"error":"invalid_grant"}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "norefresh",
+                "200 OK",
+                r#"{"access_token":"ACCESS-2","token_type":"bearer"}"#,
+                StatusCode::BAD_GATEWAY,
+            ),
+        ] {
+            let host = format!("auth.code-route-{case}.example");
+            member_oauth_row(&w, case, &host, McpOauthRegistrationMethod::Dcr);
+            let (base, worker) = token_server(status_line, payload);
+            crate::mcp_oauth_refresh::test_seam::serve(&host, base);
+            let (s, b) = code_http(&w, case, case, "squrell://oauth").await;
+            assert_eq!(s, want, "{case}: {b}");
+            let text = b.to_string();
+            assert!(
+                !text.contains("ACCESS-2") && !text.contains("AUTH-CODE-1"),
+                "{text}"
+            );
+            worker.join().unwrap();
+            let row = w
+                .store
+                .get_mcp_connection(SecretScope::User, "ada", case)
+                .unwrap();
+            assert_eq!(
+                row.oauth.unwrap().status,
+                McpOauthStatus::NeedsReauth,
+                "{case}"
+            );
+            assert!(!w
+                .vault
+                .has_binding_at(
+                    SecretScope::User,
+                    "ada",
+                    &format!("{case}/oauth/refresh-token")
+                )
+                .unwrap());
+        }
     }
 }

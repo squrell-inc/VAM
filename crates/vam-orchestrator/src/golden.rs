@@ -42,6 +42,9 @@ pub struct GoldenRestoreCandidate {
     pub paths: GoldenSnapshotPaths,
     pub meta: GoldenKeyMeta,
     pub guest_cid: u32,
+    /// The rootfs of the image the snapshot was baked from. The restore stages this one: the
+    /// snapshot's memory is of this image, and any other rootfs under it is a crashed guest.
+    pub rootfs: PathBuf,
 }
 
 static JAILED_NODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -453,6 +456,26 @@ pub fn resolve_restore_candidate(
     storage_profile_id: &str,
     image_path: &Path,
 ) -> Result<GoldenRestoreCandidate, ColdBootReason> {
+    resolve_restore_candidate_for(
+        drive9_root,
+        storage_profile_id,
+        image_path,
+        &resolve_rootfs_path(),
+        GOLDEN_VCPU,
+        GOLDEN_MEM_MIB,
+    )
+}
+
+/// [`resolve_restore_candidate`] for any image and VM size: the run's own image and size pick
+/// the snapshot (VAM image I2).
+pub fn resolve_restore_candidate_for(
+    drive9_root: &Path,
+    storage_profile_id: &str,
+    image_path: &Path,
+    rootfs: &Path,
+    vcpu: u8,
+    mem_mib: usize,
+) -> Result<GoldenRestoreCandidate, ColdBootReason> {
     if !snapshot_restore_enabled() {
         return Err(ColdBootReason::RestoreDisabled);
     }
@@ -463,9 +486,8 @@ pub fn resolve_restore_candidate(
     }
     image_fits_golden_disk(image_path)?;
     let kernel = resolve_guest_kernel_path();
-    let rootfs = resolve_rootfs_path();
     let t_key = std::time::Instant::now();
-    let (key, cached) = compute_golden_key_traced(&kernel, &rootfs, GOLDEN_VCPU, GOLDEN_MEM_MIB)
+    let (key, cached) = compute_golden_key_traced(&kernel, rootfs, vcpu, mem_mib)
         .map_err(|e| ColdBootReason::NoValidKey(e.to_string()))?;
     eprintln!(
         "[orchestrator] golden key: {}ms cached={}",
@@ -487,10 +509,12 @@ pub fn resolve_restore_candidate(
         .map_err(|e| e.to_string())
         .and_then(|raw| serde_json::from_str::<GoldenKeyMeta>(&raw).map_err(|e| e.to_string()))
         .map_err(|e| ColdBootReason::NoValidKey(format!("key.json for {}: {}", key, e)))?;
+    touch_last_used(&paths);
     Ok(GoldenRestoreCandidate {
         guest_cid: meta.guest_cid,
         meta,
         paths,
+        rootfs: rootfs.to_path_buf(),
     })
 }
 
@@ -697,6 +721,8 @@ async fn warmup_real_golden(
         vsock_uds_path: vam_core::jail::vsock_uds_path(&vm_id),
         vm_id,
         timeouts: BakeTimeouts::from_env(),
+        vcpu: GOLDEN_VCPU,
+        mem_mib: GOLDEN_MEM_MIB,
     };
     match bake_into(job).await {
         Ok(timing) => {
@@ -797,6 +823,8 @@ struct BakeJob<'a> {
     vm_id: String,
     vsock_uds_path: PathBuf,
     timeouts: BakeTimeouts,
+    vcpu: u8,
+    mem_mib: usize,
 }
 
 /// The stand-in a mock VMM bake uses for a guest: registers over the `_52` socket
@@ -842,6 +870,8 @@ async fn bake_into(job: BakeJob<'_>) -> Result<BakeTiming, OrchestratorError> {
         vm_id,
         vsock_uds_path,
         timeouts,
+        vcpu,
+        mem_mib,
     } = job;
     let _sockets = BakeSockets(vsock_uds_path.clone());
 
@@ -877,7 +907,7 @@ async fn bake_into(job: BakeJob<'_>) -> Result<BakeTiming, OrchestratorError> {
             let config = vam_core::MicroVmConfigBuilder::new()
                 .with_kernel(kernel_path)
                 .with_rootfs(rootfs_path)
-                .with_limits(GOLDEN_VCPU, GOLDEN_MEM_MIB)
+                .with_limits(vcpu, mem_mib)
                 .with_guest_cid(GOLDEN_GUEST_CID)
                 .with_boot_arg(&bake_boot_args(&vm_id_blocking, hold_proxy_port_node()))
                 .with_data_drive(image_path_blocking)
@@ -1029,8 +1059,8 @@ async fn bake_into(job: BakeJob<'_>) -> Result<BakeTiming, OrchestratorError> {
         key: key.to_string(),
         kernel_hash: hash_file(kernel)?,
         rootfs_hash: hash_file(rootfs)?,
-        vcpu_count: GOLDEN_VCPU,
-        mem_mib: GOLDEN_MEM_MIB,
+        vcpu_count: vcpu,
+        mem_mib,
         guest_cid: GOLDEN_GUEST_CID,
     };
     write_key_json(paths, &meta)?;
@@ -1137,6 +1167,8 @@ async fn soak_once(
         vm_id: bake_id,
         vsock_uds_path: bake_sockets,
         timeouts: BakeTimeouts::from_env(),
+        vcpu: GOLDEN_VCPU,
+        mem_mib: GOLDEN_MEM_MIB,
     };
     match bake_into(job).await {
         Ok(timing) => row.ready_ms = Some(timing.ready_ms),
@@ -1158,6 +1190,7 @@ async fn soak_once(
     let restore_uds = vam_core::jail::vsock_uds_path(&restore_id);
     let _restore_sockets = BakeSockets(restore_uds.clone());
     let candidate = GoldenRestoreCandidate {
+        rootfs: resolve_rootfs_path(),
         meta: GoldenKeyMeta {
             key: "soak".into(),
             kernel_hash: String::new(),
@@ -1250,7 +1283,7 @@ pub fn restore_from_golden(
     vmm.stage_snapshot_restore(
         &golden.paths.vm_mem,
         &golden.paths.vm_state,
-        &resolve_rootfs_path(),
+        &golden.rootfs,
         disk_len,
     )
     .map_err(|e| OrchestratorError::Core(format!("restore stage: {}", e)))?;
@@ -1288,6 +1321,266 @@ pub fn restore_from_golden(
     );
     merge_shared(&timer, steps);
     Ok(())
+}
+
+// ---- Golden snapshots of the other images a node holds (VAM image I1a, W5) ----
+//
+// The functions above bake and restore the default image at the default size and keep their
+// signatures. These take the image and size as arguments, for the background queue in
+// `golden_queue`, and keep the pile of snapshots under a disk budget.
+
+/// The golden key of `rootfs` at a size: what `resolve_restore_candidate` computes for the
+/// default image, for any image.
+pub fn golden_key_for(
+    rootfs: &Path,
+    vcpu: u8,
+    mem_mib: usize,
+) -> Result<String, OrchestratorError> {
+    compute_golden_key_traced(&resolve_guest_kernel_path(), rootfs, vcpu, mem_mib).map(|(k, _)| k)
+}
+
+/// The key of the default image at the default size, when this node boots one.
+pub fn default_golden_key() -> Option<String> {
+    let rootfs = resolve_rootfs_path();
+    if rootfs.as_os_str().is_empty() {
+        return None;
+    }
+    golden_key_for(&rootfs, GOLDEN_VCPU, GOLDEN_MEM_MIB).ok()
+}
+
+/// True when a complete snapshot for `key` is in place.
+pub fn golden_ready(drive9_root: &Path, key: &str) -> bool {
+    golden_files_valid(&golden_paths_for_key(&golden_root(drive9_root), key), key)
+}
+
+/// The VM id of a background bake: the process, and the key so that no two bakes ever share a
+/// jail, vsock socket or log path.
+fn background_bake_id(key: &str) -> String {
+    let short: String = key.chars().take(8).collect();
+    format!("golden-bake-vm-{}-{}", std::process::id(), short)
+}
+
+/// Bakes the golden snapshot of `rootfs` at a size when it is missing. Returns its key. A
+/// bake is a throwaway VM with no network device; the caller serialises bakes.
+pub async fn bake_golden_for(
+    vmm_factory: VmmFactory,
+    drive9_root: &Path,
+    rootfs: &Path,
+    vcpu: u8,
+    mem_mib: usize,
+) -> Result<String, OrchestratorError> {
+    let kernel = resolve_guest_kernel_path();
+    let key = golden_key_for(rootfs, vcpu, mem_mib)?;
+    let paths = golden_paths_for_key(&golden_root(drive9_root), &key);
+    if golden_files_valid(&paths, &key) {
+        return Ok(key);
+    }
+    if jailed_node() {
+        // The jailed VMM must be able to read the image and not rewrite it.
+        vam_core::jail::check_shared_asset(
+            "golden bake rootfs",
+            rootfs,
+            JAIL_UID.load(std::sync::atomic::Ordering::SeqCst),
+        )
+        .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    }
+    fs::create_dir_all(&paths.dir).map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    discard_partial_bake(&paths);
+    let vm_id = background_bake_id(&key);
+    let job = BakeJob {
+        vmm_factory,
+        kernel: &kernel,
+        rootfs,
+        key: &key,
+        paths: &paths,
+        vsock_uds_path: vam_core::jail::vsock_uds_path(&vm_id),
+        vm_id,
+        timeouts: BakeTimeouts::from_env(),
+        vcpu,
+        mem_mib,
+    };
+    match bake_into(job).await {
+        Ok(timing) if golden_files_valid(&paths, &key) => {
+            eprintln!("[orchestrator] golden bake {key} timing: {timing}");
+            Ok(key)
+        }
+        Ok(_) => {
+            discard_partial_bake(&paths);
+            Err(OrchestratorError::Core(format!(
+                "golden bake {key} incomplete (missing vm_state, vm_mem or disk)"
+            )))
+        }
+        Err(e) => {
+            discard_partial_bake(&paths);
+            Err(e)
+        }
+    }
+}
+
+/// How often a restore refreshes a snapshot's recency marker.
+const LAST_USED_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
+const LAST_USED_FILE: &str = "last_used";
+
+/// Marks `paths` as used now, at most once a minute per key. The marker is a file whose mtime
+/// is the recency eviction orders by; a failure to write it is ignored.
+pub fn touch_last_used(paths: &GoldenSnapshotPaths) {
+    static SEEN: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    {
+        let mut map = seen.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        if map
+            .get(&paths.dir)
+            .is_some_and(|t| now.duration_since(*t) < LAST_USED_REFRESH)
+        {
+            return;
+        }
+        map.insert(paths.dir.clone(), now);
+    }
+    let _ = write_last_used(&paths.dir, std::time::SystemTime::now());
+}
+
+fn write_last_used(dir: &Path, at: std::time::SystemTime) -> std::io::Result<()> {
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(LAST_USED_FILE))?;
+    f.set_modified(at)
+}
+
+/// One snapshot directory under `golden/`.
+#[derive(Debug, Clone)]
+struct GoldenEntry {
+    dir: PathBuf,
+    key: String,
+    /// `rootfs_hash` of its key.json; `None` for a partial bake (no valid key.json).
+    rootfs_hash: Option<String>,
+    bytes: u64,
+    last_used: std::time::SystemTime,
+}
+
+/// Disk really used by the regular files directly under `dir` (sparse files count what they
+/// hold, not their length).
+fn allocated_bytes(dir: &Path) -> u64 {
+    let mut total = 0;
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if let Ok(m) = e.metadata() {
+                if m.is_file() {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        total += m.blocks() * 512;
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        total += m.len();
+                    }
+                }
+            }
+        }
+    }
+    total
+}
+
+fn list_golden(golden_base: &Path) -> Vec<GoldenEntry> {
+    let Ok(rd) = fs::read_dir(golden_base) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let dir = e.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(key) = dir.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+            continue;
+        };
+        let meta = fs::read_to_string(dir.join("key.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<GoldenKeyMeta>(&raw).ok());
+        let mtime = |name: &str| fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok();
+        let last_used = mtime(LAST_USED_FILE)
+            .or_else(|| mtime("key.json"))
+            .or_else(|| fs::metadata(&dir).and_then(|m| m.modified()).ok())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        out.push(GoldenEntry {
+            bytes: allocated_bytes(&dir),
+            rootfs_hash: meta.map(|m| m.rootfs_hash),
+            dir,
+            key,
+            last_used,
+        });
+    }
+    out
+}
+
+/// What an eviction pass did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EvictReport {
+    /// Keys removed, in the order they went.
+    pub removed: Vec<String>,
+    /// Allocated bytes of every snapshot still there, `keep` included.
+    pub bytes_after: u64,
+}
+
+/// Removes snapshots until the allocated bytes under `golden_base` are at most `max_bytes`, or
+/// nothing removable is left. Never touches a key in `keep` (the default key, a key being
+/// baked). Order: partial bakes, then snapshots of a rootfs the node no longer holds
+/// (`held_rootfs_hashes`), then least recently used.
+pub fn evict_golden_to_budget(
+    golden_base: &Path,
+    max_bytes: u64,
+    keep: &std::collections::HashSet<String>,
+    held_rootfs_hashes: &std::collections::HashSet<String>,
+) -> EvictReport {
+    let mut entries = list_golden(golden_base);
+    let mut total: u64 = entries.iter().map(|e| e.bytes).sum();
+    let rank = |e: &GoldenEntry| match &e.rootfs_hash {
+        None => 0u8,
+        Some(h) if !held_rootfs_hashes.contains(h) => 1,
+        Some(_) => 2,
+    };
+    entries.retain(|e| !keep.contains(&e.key));
+    entries.sort_by(|a, b| {
+        rank(a)
+            .cmp(&rank(b))
+            .then(a.last_used.cmp(&b.last_used))
+            .then(a.key.cmp(&b.key))
+    });
+    let mut report = EvictReport::default();
+    for e in entries {
+        if total <= max_bytes {
+            break;
+        }
+        // A partial bake that is young may be someone's bake in flight: leave it.
+        if e.rootfs_hash.is_none() {
+            let young = e
+                .last_used
+                .elapsed()
+                .map(|age| age < std::time::Duration::from_secs(3600))
+                .unwrap_or(true);
+            if young {
+                continue;
+            }
+        }
+        // `key.json` first: it is the marker a restore trusts.
+        let _ = fs::remove_file(e.dir.join("key.json"));
+        if fs::remove_dir_all(&e.dir).is_ok() {
+            total = total.saturating_sub(e.bytes);
+            report.removed.push(e.key);
+        }
+    }
+    report.bytes_after = total;
+    report
+}
+
+/// Allocated bytes of every snapshot under `golden_base`.
+pub fn golden_bytes(golden_base: &Path) -> u64 {
+    list_golden(golden_base).iter().map(|e| e.bytes).sum()
 }
 
 #[cfg(test)]
@@ -1719,6 +2012,8 @@ mod tests {
             vm_id: "bake-test-vm".to_string(),
             vsock_uds_path: rig.uds.clone(),
             timeouts,
+            vcpu: GOLDEN_VCPU,
+            mem_mib: GOLDEN_MEM_MIB,
         }
     }
 
@@ -1904,6 +2199,7 @@ mod tests {
         fs::write(&paths.vm_mem, b"m").unwrap();
         create_sparse_file(&paths.companion_disk, 8192).unwrap();
         let candidate = GoldenRestoreCandidate {
+            rootfs: PathBuf::from("/images/node/rootfs.ext4"),
             meta: GoldenKeyMeta {
                 key: "k".into(),
                 kernel_hash: String::new(),
@@ -1946,6 +2242,10 @@ mod tests {
             "the stand-in has the golden disk's length: {stage}"
         );
         assert!(stage.contains(&paths.vm_mem.display().to_string()));
+        assert!(
+            stage.contains("/images/node/rootfs.ext4"),
+            "the restore stages the rootfs the snapshot was baked from, not the node default: {stage}"
+        );
     }
 
     #[test]
@@ -1955,6 +2255,7 @@ mod tests {
         fs::create_dir_all(&paths.dir).unwrap();
         // No companion disk: the restore must fail (and the caller boots cold).
         let candidate = GoldenRestoreCandidate {
+            rootfs: resolve_rootfs_path(),
             meta: GoldenKeyMeta {
                 key: "k".into(),
                 kernel_hash: String::new(),
@@ -2094,5 +2395,70 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(entries.len(), 1, "no new snapshot appeared: {entries:?}");
+    }
+}
+
+// ---- Leases (VAM image I2) ----
+//
+// A run that restores from a snapshot holds a lease on its key while it does, so a bake that
+// needs room cannot remove the files the restore is reading. Eviction treats a leased key like
+// the default key: it stays.
+
+static LEASES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Holds a golden key against eviction until dropped.
+#[derive(Debug)]
+pub struct GoldenLease {
+    key: String,
+}
+
+/// Lease `key` for as long as the returned guard lives.
+pub fn lease(key: &str) -> GoldenLease {
+    *LEASES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key.to_string())
+        .or_insert(0) += 1;
+    GoldenLease {
+        key: key.to_string(),
+    }
+}
+
+impl Drop for GoldenLease {
+    fn drop(&mut self) {
+        let mut leases = LEASES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = leases.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                leases.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// Every key leased right now.
+pub fn leased_keys() -> std::collections::HashSet<String> {
+    LEASES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+
+    #[test]
+    fn a_lease_holds_its_key_until_every_holder_drops() {
+        let a = lease("lease-test-key");
+        let b = lease("lease-test-key");
+        assert!(leased_keys().contains("lease-test-key"));
+        drop(a);
+        assert!(leased_keys().contains("lease-test-key"));
+        drop(b);
+        assert!(!leased_keys().contains("lease-test-key"));
     }
 }

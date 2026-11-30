@@ -8,6 +8,11 @@
 #   --check          print /dev/kvm, tool versions, pinned hashes and disk; build nothing
 #   --env-file FILE  append the four KEY=path lines to FILE (for $GITHUB_ENV)
 #
+# VAM_BASE=python or node boots a curated image (vam/python:1, vam/node:1, scripts/images/) as the
+# default image instead of the standard base. VAM_EXTRA_IMAGES=node (or python,node) also builds those
+# images into $VAM_ASSETS_DIR/images/<name>/ and exports that directory as VAMD_IMAGES_DIR, so the node
+# holds them beside its default.
+#
 # VAM_BASE=standard (default) builds the standard base (Debian slim, Python, git, Bun: what
 # users get). VAM_BASE=minimal builds the deprecated busybox image without Bun, the "before"
 # of the cost comparison. The base manifest is written beside the rootfs and exported as
@@ -27,9 +32,17 @@ FC_URL="https://github.com/firecracker-microvm/firecracker/releases/download/${F
 
 VAM_BASE="${VAM_BASE:-standard}"
 case "$VAM_BASE" in
-  standard|minimal) ;;
-  *) echo "VAM_BASE must be standard or minimal, got '$VAM_BASE'" >&2; exit 2 ;;
+  standard|minimal) VAM_DEFAULT_IMAGE=base ;;
+  python|node) VAM_DEFAULT_IMAGE="$VAM_BASE" ;;
+  *) echo "VAM_BASE must be standard, minimal, python or node, got '$VAM_BASE'" >&2; exit 2 ;;
 esac
+VAM_EXTRA_IMAGES="${VAM_EXTRA_IMAGES:-}"
+for img in ${VAM_EXTRA_IMAGES//,/ }; do
+  case "$img" in
+    python|node) ;;
+    *) echo "VAM_EXTRA_IMAGES names python or node, got '$img'" >&2; exit 2 ;;
+  esac
+done
 
 check=0 env_file=""
 while [ "$#" -gt 0 ]; do
@@ -99,14 +112,24 @@ if [ "$check" -eq 1 ]; then
   exit 0
 fi
 
-want="$(cat scripts/build-rootfs.sh scripts/release/build-guest.sh | sha256sum | cut -d' ' -f1)-$(git ls-files crates/vam-runtime Cargo.lock | xargs cat | sha256sum | cut -d' ' -f1)-$(git ls-files scripts/base | xargs cat | sha256sum | cut -d' ' -f1)-${VAM_BASE}"
+want="$(cat scripts/build-rootfs.sh scripts/release/build-guest.sh | sha256sum | cut -d' ' -f1)-$(git ls-files crates/vam-runtime Cargo.lock | xargs cat | sha256sum | cut -d' ' -f1)-$(git ls-files scripts/base scripts/images | xargs cat | sha256sum | cut -d' ' -f1)-${VAM_BASE}-${VAM_EXTRA_IMAGES}"
 if [ -f "$ROOTFS" ] && [ -f "$BASE_MANIFEST" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$want" ]; then
   echo "rootfs up to date"
 else
   # The standard base carries Bun (pinned); the minimal "before" image stays Bun-free as it was.
   skip_bun=0; [ "$VAM_BASE" = minimal ] && skip_bun=1
   guest_bin="$(scripts/release/build-guest.sh)"
-  VAM_ROOTFS_OUT="$ROOTFS" VAM_BASE="$VAM_BASE" VAM_ROOTFS_SKIP_BUN="$skip_bun" scripts/build-rootfs.sh --runtime "$guest_bin"
+  case "$VAM_BASE" in python|node) std_base=standard ;; *) std_base="$VAM_BASE" ;; esac
+  VAM_ROOTFS_OUT="$ROOTFS" VAM_BASE="$std_base" VAM_IMAGE="$VAM_DEFAULT_IMAGE" VAM_ROOTFS_SKIP_BUN="$skip_bun" scripts/build-rootfs.sh --runtime "$guest_bin"
+  # Extra images: one folder each (rootfs.ext4 and rootfs.base.json), the layout `vam node init
+  # --image` writes and vamd reads from VAMD_IMAGES_DIR.
+  if [ -n "$VAM_EXTRA_IMAGES" ]; then
+    rm -rf "$assets/images"; mkdir -p "$assets/images"
+    for img in ${VAM_EXTRA_IMAGES//,/ }; do
+      mkdir -p "$assets/images/vam-$img"
+      VAM_ROOTFS_OUT="$assets/images/vam-$img/rootfs.ext4" VAM_BASE=standard VAM_IMAGE="$img" scripts/build-rootfs.sh --runtime "$guest_bin"
+    done
+  fi
   echo "$want" > "$STAMP"
 fi
 
@@ -116,6 +139,7 @@ echo "VAM_KERNEL_PATH=$KERNEL"
 echo "VAM_ROOTFS_PATH=$ROOTFS"
 echo "VAM_BASE=$VAM_BASE"
 echo "VAM_BASE_MANIFEST=$BASE_MANIFEST"
+if [ -n "$VAM_EXTRA_IMAGES" ]; then echo "VAMD_IMAGES_DIR=$assets/images"; fi
 if [ -n "$env_file" ]; then
   {
     echo "VAMD_FIRECRACKER_BIN=$FC_BIN"
@@ -125,5 +149,6 @@ if [ -n "$env_file" ]; then
     echo "VAM_KERNEL_PATH=$KERNEL"
     echo "VAM_ROOTFS_PATH=$ROOTFS"
     echo "VAM_BASE_MANIFEST=$BASE_MANIFEST"
+    if [ -n "$VAM_EXTRA_IMAGES" ]; then echo "VAMD_IMAGES_DIR=$assets/images"; fi
   } >> "$env_file"
 fi

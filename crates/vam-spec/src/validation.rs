@@ -3196,6 +3196,12 @@ impl Validate for AgentSpec {
             }
         }
 
+        if let Some(image) = &self.image_ref {
+            if let Some(why) = crate::image_ref::problem(image) {
+                errors.push("image_ref", why, "image_ref_invalid");
+            }
+        }
+
         // `extends` may float in a draft. Resolution pins it, so it takes the
         // authored rule, not the full pin that `ResourceRef::validate` requires.
         if let Some(extends) = &self.extends {

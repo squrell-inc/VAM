@@ -7,6 +7,8 @@
 #   scripts/base/resolve-pins.sh --write --refresh  also re-read the Debian digest and
 #                                                   set the snapshot timestamp to now (UTC)
 #   BUN_VERSION=bun-v1.3.5 scripts/base/resolve-pins.sh --write   choose the Bun release
+#   NODE_VERSION=v24.11.0 scripts/base/resolve-pins.sh --write     choose the Node release (default:
+#                                                                  the latest 24.x LTS)
 #
 # Nothing here is a secret; every request is anonymous.
 set -euo pipefail
@@ -24,6 +26,7 @@ for a in "$@"; do
 done
 
 WANTED_BUN="${BUN_VERSION:-}"
+WANTED_NODE="${NODE_VERSION:-}"
 # shellcheck disable=SC1090
 . "$PINS"
 
@@ -81,6 +84,32 @@ case "$BUN_VERSION$BUN_SHA256" in
       set_pin BUN_SHA256 "$sha"
     fi ;;
   *) echo "ok: Bun $BUN_VERSION $BUN_SHA256" ;;
+esac
+
+# Node.js (vam/node:1): the release tag and the sha256 of node-<tag>-linux-x64.tar.gz from the
+# release's SHASUMS256.txt, read from nodejs.org. Node 24 is the LTS line (supported to April 2028).
+case "$NODE_VERSION$NODE_SHA256" in
+  *UNRESOLVED*)
+    if [ "$mode" = check ]; then echo "UNRESOLVED: Node pin" >&2; fail=1; else
+      if [ -n "$WANTED_NODE" ]; then
+        dist="https://nodejs.org/dist/$WANTED_NODE"
+      else
+        dist="https://nodejs.org/dist/latest-v24.x"
+      fi
+      sums=$(curl -fsSL "$dist/SHASUMS256.txt")
+      file=$(printf '%s\n' "$sums" | awk '$2 ~ /^node-v[0-9.]+-linux-x64\.tar\.gz$/ {print $2; exit}')
+      [ -n "$file" ] || { echo "no node-*-linux-x64.tar.gz in SHASUMS256.txt at $dist" >&2; exit 1; }
+      sha=$(printf '%s\n' "$sums" | awk -v f="$file" '$2==f {print $1}')
+      tag=${file#node-}; tag=${tag%-linux-x64.tar.gz}
+      # Cross-check: download and hash it ourselves.
+      tmp=$(mktemp -d)
+      curl -fsSL -o "$tmp/node.tgz" "https://nodejs.org/dist/$tag/$file"
+      [ "$(sha256sum "$tmp/node.tgz" | cut -d' ' -f1)" = "$sha" ] || { echo "sha256 mismatch for $tag" >&2; rm -rf "$tmp"; exit 1; }
+      rm -rf "$tmp"
+      set_pin NODE_VERSION "$tag"
+      set_pin NODE_SHA256 "$sha"
+    fi ;;
+  *) echo "ok: Node $NODE_VERSION $NODE_SHA256" ;;
 esac
 
 exit "$fail"

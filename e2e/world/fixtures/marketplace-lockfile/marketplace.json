@@ -1,0 +1,22 @@
+{
+  "name": "Lockfile",
+  "publisherDomain": "lockfile.community.example",
+  "listings": [
+    {
+      "id": "pinned-report",
+      "displayName": "Pinned report",
+      "description": "A skill with a hashed requirements.txt.",
+      "artifacts": [{ "kind": "skill", "path": "listings/pinned-report/skills/pinned-report" }],
+      "ref": "pinned-report-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "source-only-report",
+      "displayName": "Source-only report",
+      "description": "A skill whose lockfile needs a source build, which a node refuses.",
+      "artifacts": [{ "kind": "skill", "path": "listings/source-only-report/skills/source-only-report" }],
+      "ref": "source-only-report-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    }
+  ]
+}

@@ -3,6 +3,7 @@ title: Tools
 description: The built-in tools, how a bad call is answered, custom tools run in the guest, host tools and their size bound, and MCP connections.
 status: shipped
 proves:
+  - skill-imports-a-package-from-its-hashed-lockfile
   - thread-history-lists-tool-results
   - tool-call-first-try-saves-a-draft
   - invalid-tool-arguments-return-a-typed-error
@@ -61,6 +62,10 @@ A skill can carry its own tools, and `run` starts shell commands. Both go throug
    when the guest kernel does not support it;
 4. drops to gid 100 and uid 1000 (`exec.rs:708,711`).
 
+A skill's packages come from its lockfile ([Skill packages](/authoring/skill-packages/)). The host links them into the
+skill before the run; a Python tool then runs with `PYTHONPATH=<skill>/.vam/python` and `PYTHONPYCACHEPREFIX=/tmp/pycache`
+(the skills drive is read-only), and Bun and Node find `node_modules` beside the tool. Nothing installs in the guest.
+
 None of this is proved by a test or scenario. The page does not claim that a tool cannot read or write outside
 the workspace, only that these calls are made.
 
@@ -105,7 +110,10 @@ A connection uses one of two auth modes: `static` (the default) or `oauth`.
   `resource` for the MCP server, then hands the tokens to `vamd` with
   `PUT /v1/mcp/connections/:id/oauth/tokens`. `vamd` never opens a browser and never sees the
   authorization code. The discovery and browser steps live in the app, not in this repository.
-  The one exception is a connector whose client the org admin supplied (`client: "org"`, below), with a
+  A client that cannot reach the provider itself (the web build) instead sends the code to
+  `POST /v1/mcp/connections/:id/oauth/code` and `vamd` exchanges it with the row's public client, so the
+  tokens never reach the browser.
+  The other exception is a connector whose client the org admin supplied (`client: "org"`, below), with a
   secret or without one: there the node exchanges the code.
 
 ### The connector file for a company address (REST, `profile: "oauth"`)

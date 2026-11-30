@@ -13,6 +13,7 @@ pub mod connector_listing;
 pub mod encoding;
 pub mod extends;
 pub mod harness;
+pub mod image_ref;
 pub mod jig;
 pub mod marketplace;
 pub mod origin;

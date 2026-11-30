@@ -1,10 +1,10 @@
-# @vam/app-sdk
+# @squrell/app-sdk
 
 Backend SDK for VAM Apps. An App key is a secret that starts runs as the App's owner, so this
 package refuses to load in a browser: call your own server, and let it use the SDK.
 
 ```ts
-import { createClient } from "@vam/app-sdk";
+import { createClient } from "@squrell/app-sdk";
 
 const vam = createClient({ baseUrl: process.env.VAM_URL!, appKey: process.env.VAM_APP_KEY!, appId: process.env.VAM_APP_ID! });
 

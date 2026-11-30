@@ -100,6 +100,17 @@ pub struct RunIsolationFact {
     pub rate_limits: Option<String>,
 }
 
+/// The image and VM size a run's session booted (VAM image I2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunImageFact {
+    pub session_id: String,
+    /// Short name, `vam/node:1`.
+    pub image: String,
+    pub vcpu: i64,
+    pub mem_mib: i64,
+    pub clamped: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunModelFact {
     pub model: String,
@@ -124,6 +135,8 @@ pub struct RunFacts {
     pub trigger: Option<TriggerFact>,
     pub decision_write_failures: i64,
     pub isolation: Vec<RunIsolationFact>,
+    /// One per session the run booted; empty for a run recorded before images.
+    pub images: Vec<RunImageFact>,
     pub models: Vec<RunModelFact>,
 }
 
@@ -216,6 +229,16 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             rootfs_sha256 TEXT,
             lifecycle_generation INTEGER NOT NULL,
             recorded_at INTEGER NOT NULL,
+            PRIMARY KEY (run_id, session_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS run_images (
+            run_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            image TEXT NOT NULL,
+            vcpu INTEGER NOT NULL,
+            mem_mib INTEGER NOT NULL,
+            clamped INTEGER NOT NULL,
             PRIMARY KEY (run_id, session_id)
         );
 
@@ -368,6 +391,32 @@ impl SqliteWorkflowStore {
                 lifecycle_generation,
                 crate::catalog::unix_timestamp(),
                 (!isolation.rate_limits.is_empty()).then_some(isolation.rate_limits.as_str())
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Records the image and VM size a run's session booted. Evidence only.
+    pub fn record_run_image(
+        &self,
+        run_id: &str,
+        session_id: &str,
+        image: &crate::session_image::SessionImage,
+    ) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        connection.execute(
+            "INSERT OR IGNORE INTO run_images (run_id, session_id, image, vcpu, mem_mib, clamped)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                run_id,
+                session_id,
+                image.image,
+                image.vcpu as i64,
+                image.mem_mib as i64,
+                image.clamped as i64
             ],
         )?;
         Ok(())
@@ -581,6 +630,21 @@ impl SqliteWorkflowStore {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        let mut images_stmt = connection.prepare(
+            "SELECT session_id, image, vcpu, mem_mib, clamped
+             FROM run_images WHERE run_id = ?1 ORDER BY rowid",
+        )?;
+        let images = images_stmt
+            .query_map([run_id], |row| {
+                Ok(RunImageFact {
+                    session_id: row.get(0)?,
+                    image: row.get(1)?,
+                    vcpu: row.get(2)?,
+                    mem_mib: row.get(3)?,
+                    clamped: row.get::<_, i64>(4)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
         let mut models_stmt = connection.prepare(
             "SELECT model, provider, endpoint_host, calls, prompt_tokens, completion_tokens,
                     first_at, last_at
@@ -608,6 +672,7 @@ impl SqliteWorkflowStore {
             trigger,
             decision_write_failures: request.map(|r| r.2).unwrap_or(0),
             isolation,
+            images,
             models,
         })
     }

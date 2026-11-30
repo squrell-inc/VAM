@@ -1,0 +1,16 @@
+id: agent-naming-an-image-the-node-lacks-is-refused-at-release
+title: An agent that names an image the node does not hold is refused at release, naming the image and the fix
+description: >
+  The agent names `vam/ghost:9`. Release answers 4xx and names the image and the images the node
+  holds, so the author can pick one. Nothing is refused later at run time.
+tags: [release]
+needs: process
+given:
+  - org-admin
+  - agent-on-missing-image
+when:
+  - release-agent: { piece: agent-on-missing-image, version: 1.0.0, refused: true }
+guards:
+  - vam:crates/vam-orchestrator/src/catalog_freeze.rs
+  - vam:crates/vam-orchestrator/src/node_base.rs
+status: active

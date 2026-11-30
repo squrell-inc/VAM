@@ -76,11 +76,14 @@ async fn publish_skill_package(
         )
     })?;
 
-    let package = admit_and_publish_skill_package_owned(
-        state.store.as_ref(),
-        &archive_bytes,
-        auth.owner_user_id(),
-    )?;
+    // Resolving the lockfile fetches packages over blocking HTTP, so it runs off the runtime.
+    let store = state.store.clone();
+    let owner = auth.owner_user_id().to_string();
+    let package = tokio::task::spawn_blocking(move || {
+        admit_and_publish_skill_package_owned(store.as_ref(), &archive_bytes, &owner)
+    })
+    .await
+    .map_err(|e| OrchestratorError::Core(format!("skill upload task failed: {e}")))??;
     let resp = PublishSkillPackageResponse {
         package: Some(package),
     };
@@ -103,6 +106,7 @@ async fn list_skill_packages(
         .store
         .list_skill_packages_visible(auth.owner_user_id(), auth.has_users_admin())?;
     state.store.attach_skill_package_origins(&mut packages)?;
+    state.store.attach_skill_package_deps(&mut packages)?;
     let resp = ListSkillPackagesResponse {
         packages,
         pagination: None,
@@ -159,6 +163,9 @@ async fn get_skill_package_wildcard(
     state
         .store
         .attach_skill_package_origins(std::slice::from_mut(&mut package))?;
+    state
+        .store
+        .attach_skill_package_deps(std::slice::from_mut(&mut package))?;
     let resp = GetSkillPackageResponse {
         package: Some(package),
     };
@@ -208,9 +215,12 @@ async fn skill_package_wildcard_post(
         note: &req.note,
         released_by: Some(auth.owner_user_id()),
     };
-    let package = state
+    let mut package = state
         .store
         .release_skill_package_with_meta(&urn, &version, &meta)?;
+    state
+        .store
+        .attach_skill_package_deps(std::slice::from_mut(&mut package))?;
     let resp = ReleaseSkillPackageResponse {
         package: Some(package),
     };

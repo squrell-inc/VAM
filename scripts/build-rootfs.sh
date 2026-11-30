@@ -2,6 +2,8 @@
 # Build the guest rootfs (ext4) with vam-runtime injected as /sbin/init.
 #
 #   scripts/build-rootfs.sh             standard base: Debian slim + Python, git, curl, jq, Bun
+#   scripts/build-rootfs.sh --image python|node   a curated image built on the standard base
+#                                       (vam/python:1 or vam/node:1, scripts/images/<name>/Dockerfile)
 #   scripts/build-rootfs.sh --minimal   the old busybox:musl image (deprecated; removed next release)
 #   scripts/build-rootfs.sh --runtime PATH   inject PATH as /sbin/init instead of building it
 #                                       (no cargo, no musl-gcc); PATH must be a static x86_64 ELF
@@ -11,6 +13,7 @@
 # directory (share/vam/base/ of a node bundle). sudo is used only when not root.
 #
 #   VAM_BASE=standard|minimal   same choice by environment (default standard)
+#   VAM_IMAGE=base|python|node  same choice as --image by environment (default base)
 #   VAM_ROOTFS_OUT=PATH         image path (default target/rootfs.ext4)
 #   VAM_ROOTFS_SKIP_BUN=1       minimal only: leave Bun out
 #
@@ -40,11 +43,14 @@ BASE_MANIFEST_OUT="$ROOTFS_STEM.base.json"
 PACKAGES_OUT="$ROOTFS_STEM.packages.txt"
 
 VAM_BASE="${VAM_BASE:-standard}"
-USAGE="usage: $0 [--standard|--minimal] [--runtime PATH]"
+VAM_IMAGE="${VAM_IMAGE:-base}"
+USAGE="usage: $0 [--standard|--minimal] [--image base|python|node] [--runtime PATH]"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --minimal) VAM_BASE=minimal; shift ;;
     --standard) VAM_BASE=standard; shift ;;
+    --image) [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; VAM_IMAGE="$2"; shift 2 ;;
+    --image=*) VAM_IMAGE="${1#--image=}"; shift ;;
     --runtime) [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; RUNTIME_PATH="$2"; shift 2 ;;
     --runtime=*) RUNTIME_PATH="${1#--runtime=}"; shift ;;
     *) echo "$USAGE" >&2; exit 2 ;;
@@ -54,6 +60,16 @@ case "$VAM_BASE" in
   standard|minimal) ;;
   *) echo "VAM_BASE must be standard or minimal, got '$VAM_BASE'" >&2; exit 2 ;;
 esac
+case "$VAM_IMAGE" in
+  base|python|node) ;;
+  *) echo "--image must be base, python or node, got '$VAM_IMAGE'" >&2; exit 2 ;;
+esac
+if [ "$VAM_IMAGE" != base ] && [ "$VAM_BASE" = minimal ]; then
+  echo "--image $VAM_IMAGE is built on the standard base; it cannot be combined with --minimal" >&2; exit 2
+fi
+# The curated images' recipes sit in images/ beside the base recipe's parent: scripts/images in a
+# checkout, share/vam/base/images in a node kit.
+if [ -d "$SCRIPT_DIR/images" ]; then IMAGES_DIR="$SCRIPT_DIR/images"; else IMAGES_DIR="$SCRIPT_DIR/../images"; fi
 if [ "$VAM_BASE" = minimal ]; then
   echo "DEPRECATED: the minimal base (busybox:musl, vam/base:1) is kept for one release only; use the standard base." >&2
 fi
@@ -118,6 +134,40 @@ if [ "$VAM_BASE" = standard ]; then
     -t "$BASE_IMAGE" \
     "$RECIPE_DIR"
 
+  if [ "$VAM_IMAGE" != base ]; then
+    # A curated image: its recipe starts FROM the base just built and adds to it.
+    UPPER="$(printf '%s' "$VAM_IMAGE" | tr '[:lower:]' '[:upper:]')"
+    NAME_VAR="${UPPER}_IMAGE_NAME"; REV_VAR="${UPPER}_IMAGE_REVISION"
+    [ -f "$IMAGES_DIR/$VAM_IMAGE/Dockerfile" ] || { echo "no recipe $IMAGES_DIR/$VAM_IMAGE/Dockerfile" >&2; exit 1; }
+    IMAGE_ARGS=()
+    for v in "$NAME_VAR" "$REV_VAR"; do
+      case "${!v:-UNRESOLVED}" in
+        UNRESOLVED*) echo "scripts/base/pins: $v is unresolved; run scripts/base/resolve-pins.sh --write" >&2; exit 1 ;;
+      esac
+    done
+    if [ "$VAM_IMAGE" = node ]; then
+      for v in NODE_VERSION NODE_SHA256; do
+        case "${!v:-UNRESOLVED}" in
+          UNRESOLVED*) echo "scripts/base/pins: $v is unresolved; run scripts/base/resolve-pins.sh --write" >&2; exit 1 ;;
+        esac
+      done
+      IMAGE_ARGS+=(--build-arg "NODE_VERSION=$NODE_VERSION" --build-arg "NODE_SHA256=$NODE_SHA256")
+    fi
+    echo "=== Building the $VAM_IMAGE image ($IMAGES_DIR/$VAM_IMAGE/Dockerfile) ==="
+    DERIVED_IMAGE="vam-${VAM_IMAGE}-build:${!REV_VAR}-${DEBIAN_DIGEST#sha256:}"
+    DERIVED_IMAGE="${DERIVED_IMAGE:0:60}"
+    docker build \
+      -f "$IMAGES_DIR/$VAM_IMAGE/Dockerfile" \
+      --build-arg "BASE_IMAGE=$BASE_IMAGE" \
+      --build-arg "SNAPSHOT_TIMESTAMP=$SNAPSHOT_TIMESTAMP" \
+      ${IMAGE_ARGS[@]+"${IMAGE_ARGS[@]}"} \
+      -t "$DERIVED_IMAGE" \
+      "$IMAGES_DIR/$VAM_IMAGE"
+    BASE_IMAGE="$DERIVED_IMAGE"
+    BASE_NAME="${!NAME_VAR}"
+    BASE_VERSION="${!REV_VAR}"
+  fi
+
   echo "=== Reading versions and packages from the built image ==="
   FACTS="$(docker run --rm --entrypoint /bin/sh "$BASE_IMAGE" -c '
     echo "python=$(python3 -c "import platform; print(platform.python_version())")"
@@ -125,15 +175,20 @@ if [ "$VAM_BASE" = standard ]; then
     echo "bun=$(/usr/local/bin/bun --version)"
     echo "curl=$(curl --version | head -n 1 | awk "{print \$2}")"
     echo "jq=$(jq --version | sed "s/^jq-//")"
+    if [ -x /usr/local/bin/node ]; then echo "node=$(/usr/local/bin/node --version | sed "s/^v//")"; fi
   ')"
   echo "$FACTS"
   fact() { printf '%s\n' "$FACTS" | sed -n "s/^$1=//p" | head -n 1; }
   RUNTIMES_JSON="$(printf '"python": "%s", "git": "%s", "bun": "%s", "curl": "%s", "jq": "%s"' \
     "$(fact python)" "$(fact git)" "$(fact bun)" "$(fact curl)" "$(fact jq)")"
+  if [ -n "$(fact node)" ]; then RUNTIMES_JSON="$RUNTIMES_JSON$(printf ', "node": "%s"' "$(fact node)")"; fi
   { docker run --rm --entrypoint /bin/sh "$BASE_IMAGE" -c 'dpkg-query -W; echo "--- pip freeze"; pip list --format=freeze'; } > "$PACKAGES_OUT"
   echo "wrote $PACKAGES_OUT ($(wc -l < "$PACKAGES_OUT") lines)"
   BASE_EXTRA_JSON="$(printf '  "from": "debian:%s@%s",\n  "snapshot": "%s",\n  "bunVersion": "%s",\n  "bunSha256": "%s",\n' \
     "$DEBIAN_TAG" "$DEBIAN_DIGEST" "$SNAPSHOT_TIMESTAMP" "$BUN_VERSION" "$BUN_SHA256")"
+  if [ "$VAM_IMAGE" != base ]; then
+    BASE_EXTRA_JSON="$BASE_EXTRA_JSON$(printf '\n  "image": "%s",\n  "baseImage": "%s",' "$VAM_IMAGE" "$(. "$RECIPE_DIR/pins"; printf '%s' "$BASE_NAME")")"
+  fi
 
   echo "=== Exporting the image filesystem ==="
   CONTAINER_ID=$(docker create "$BASE_IMAGE")
@@ -307,7 +362,9 @@ echo "$PASSWD_IN_IMAGE"
 printf '%s\n' "$PASSWD_IN_IMAGE" | grep -q '^guest:x:1000:100:'
 
 if [ "$VAM_BASE" = standard ]; then
-  for f in /usr/bin/python3 /usr/bin/git /usr/local/bin/bun; do
+  verify_files="/usr/bin/python3 /usr/bin/git /usr/local/bin/bun"
+  if [ "$VAM_IMAGE" = node ]; then verify_files="$verify_files /usr/local/bin/node"; fi
+  for f in $verify_files; do
     echo "=== debugfs: Verify $f exists ==="
     $SUDO PAGER=cat debugfs -R "stat $f" "$ROOTFS_OUT"
   done

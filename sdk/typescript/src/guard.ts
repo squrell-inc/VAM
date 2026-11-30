@@ -10,7 +10,7 @@ export function refuseInBrowser(globals: Record<string, unknown> = globalThis as
     typeof globals["WorkerGlobalScope"] !== "undefined"
   ) {
     throw new Error(
-      "@vam/app-sdk holds an App key and must run in a backend, not in a browser. " +
+      "@squrell/app-sdk holds an App key and must run in a backend, not in a browser. " +
         "Call your own server and let it use the SDK.",
     );
   }

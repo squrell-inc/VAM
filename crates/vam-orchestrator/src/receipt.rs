@@ -710,6 +710,33 @@ fn isolation(facts: &[RunIsolationFact]) -> (Value, Option<Value>) {
     (Value::Object(iso), image)
 }
 
+/// The image block of the receipt: the VM digests (a microVM run) plus the machine the run
+/// booted. A run recorded before images has no machine, and its block is exactly what it was.
+fn with_machine(image: Option<Value>, images: &[crate::run_facts::RunImageFact]) -> Option<Value> {
+    let Some(first) = images.first() else {
+        return image;
+    };
+    let mut block = match image {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    block.insert("imageName".into(), Value::String(first.image.clone()));
+    if let Ok(r) = vam_spec::image_ref::short_to_ref(&first.image) {
+        if let Some(id) = r.resource_id {
+            block.insert("imageUrn".into(), Value::String(id.urn));
+        }
+        if let Some(v) = r.version {
+            block.insert("imageVersion".into(), Value::String(v.major.to_string()));
+        }
+    }
+    block.insert("vcpu".into(), json!(first.vcpu));
+    block.insert("memoryMib".into(), json!(first.mem_mib));
+    if first.clamped {
+        block.insert("clamped".into(), Value::Bool(true));
+    }
+    Some(Value::Object(block))
+}
+
 /// The questions the agent asked and how they were answered (AR-3.10): a human
 /// decision of kind `question`. Absent when the run asked none.
 fn questions(input: &Input) -> Option<Value> {
@@ -939,7 +966,7 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
     );
     let (iso, image) = isolation(&input.facts.isolation);
     r.insert("isolation".into(), iso);
-    put(&mut r, "image", image);
+    put(&mut r, "image", with_machine(image, &input.facts.images));
 
     let mut workspace = Map::new();
     put(
@@ -1262,6 +1289,7 @@ mod tests {
             trigger: None,
             decision_write_failures: 0,
             isolation: vec![],
+            images: vec![],
             models: vec![],
         }
     }
@@ -2066,5 +2094,36 @@ mod tests {
             .insert_run_receipt("r-chat", 1, "{}", "sha256:cc", "k")
             .unwrap());
         assert_eq!(digest_of("r-chat"), None);
+    }
+
+    #[test]
+    fn the_receipt_names_the_machine_the_run_booted() {
+        let mut f = facts();
+        f.images = vec![crate::run_facts::RunImageFact {
+            session_id: "s1".into(),
+            image: "vam/node:1".into(),
+            vcpu: 2,
+            mem_mib: 1024,
+            clamped: true,
+        }];
+        let image = with_machine(None, &f.images).expect("image block");
+        assert_eq!(image["imageName"], "vam/node:1");
+        assert_eq!(image["imageUrn"], "urn:vam:image:vam.squrell.dev/vam/node");
+        assert_eq!(image["imageVersion"], "1");
+        assert_eq!(image["vcpu"], 2);
+        assert_eq!(image["memoryMib"], 1024);
+        assert_eq!(image["clamped"], true);
+        // The VM digests stay beside it.
+        let with_digests = with_machine(Some(json!({"rootfsDigest": "sha256:rr"})), &f.images)
+            .expect("image block");
+        assert_eq!(with_digests["rootfsDigest"], "sha256:rr");
+        assert_eq!(with_digests["imageName"], "vam/node:1");
+    }
+
+    #[test]
+    fn a_run_recorded_before_images_has_the_block_it_always_had() {
+        assert_eq!(with_machine(None, &[]), None);
+        let digests = json!({"rootfsDigest": "sha256:rr"});
+        assert_eq!(with_machine(Some(digests.clone()), &[]), Some(digests));
     }
 }
