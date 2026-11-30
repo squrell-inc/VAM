@@ -110,7 +110,10 @@ A connection uses one of two auth modes: `static` (the default) or `oauth`.
   `resource` for the MCP server, then hands the tokens to `vamd` with
   `PUT /v1/mcp/connections/:id/oauth/tokens`. `vamd` never opens a browser and never sees the
   authorization code. The discovery and browser steps live in the app, not in this repository.
-  The one exception is a connector whose client the org admin supplied (`client: "org"`, below), with a
+  A client that cannot reach the provider itself (the web build) instead sends the code to
+  `POST /v1/mcp/connections/:id/oauth/code` and `vamd` exchanges it with the row's public client, so the
+  tokens never reach the browser.
+  The other exception is a connector whose client the org admin supplied (`client: "org"`, below), with a
   secret or without one: there the node exchanges the code.
 
 ### The connector file for a company address (REST, `profile: "oauth"`)

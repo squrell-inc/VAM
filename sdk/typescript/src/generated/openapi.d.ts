@@ -9175,6 +9175,110 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/mcp/connections/{id}/oauth/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Exchange a sign-in code for a member's own MCP connection
+         * @description For a client that cannot call the provider itself (the web build: providers send no CORS
+         *     headers). The body is `{ code, codeVerifier, redirectUri }` and names no endpoint and no client:
+         *     vamd posts the code to the token endpoint and client id stored on the caller's own row (a
+         *     row connected with `authMode=oauth`, registered `dcr` or `cimd`, so a public client: no
+         *     secret is sent), with the row's resource, and keeps both tokens in the vault as the token
+         *     upsert does. No token is in the answer. A refresh token is required.
+         *
+         *     `redirectUri` is `squrell://oauth`, a loopback `http://127.0.0.1:<port>/<path>`, or the
+         *     web callback the node is configured with (`VAMD_WEB_OAUTH_ORIGIN` + `/oauth/callback`).
+         *     The member's own connection only (user scope). Every refusal is decided before the code
+         *     leaves the node. The exchange is recorded under the Idempotency-Key before it is sent:
+         *     a repeat is a 409 and sends nothing. A connector that uses the admin's client answers 400
+         *     (use `POST /v1/connectors/{id}/connection/oauth/code`).
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        code: string;
+                        codeVerifier: string;
+                        redirectUri: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Tokens stored; the connection metadata and binding ids, never token values. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["UpsertMcpOauthTokensResponse"];
+                    };
+                };
+                /** @description Body, redirect URI or row unsuitable (not oauth, not registered dcr or cimd, an admin-client connector), or the provider refused the code. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
+                /** @description No such connection for this caller. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
+                /** @description This Idempotency-Key already sent its code. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
+                /** @description The provider could not be reached, or issued no refresh token. */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/hosted/brokers": {
         parameters: {
             query?: never;
