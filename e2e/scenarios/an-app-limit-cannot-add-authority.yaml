@@ -1,5 +1,5 @@
 id: an-app-limit-cannot-add-authority
-title: A limit that would widen authority is refused when set, and an App reference in an agent policy is refused at publish
+title: A limit that would widen authority is refused when set
 description: >
   A permit, a forbid with an unless clause, a forbid scoped to another App and a forbid naming no App are each refused with a 400 when set as the limit, and the limit stays empty. An org admin can still set a plain forbid scoped to the App. The App key cannot set or read a limit.
 tags: [apps]
@@ -21,5 +21,4 @@ guards:
   - vam:crates/vam-orchestrator/src/api/apps.rs
   - vam:crates/vam-orchestrator/src/apps.rs
   - vam:crates/vam-orchestrator/src/catalog_publish.rs
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

@@ -3543,6 +3543,80 @@ paths:
         "404": { description: No such App, or that version of the agent does not exist for the owner. }
         "409": { description: The App is deactivated. }
 
+  /v1/apps/{id}/limit:
+    put:
+      summary: Set a shared App's limit
+      description: |
+        Sets the App's limit, a forbid-only Cedar policy that takes tools, files or egress hosts
+        away from runs of this App. Every policy must be a plain `forbid` scoped
+        `principal in App::"<this app>"`; a `permit`, an `unless`, a template or another App's
+        scope is 400 and nothing is stored. The owner may set it while the App is `staging`; once
+        it is `prod` only an org admin may (403 otherwise). Each change is a new history row.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [policy]
+              properties:
+                policy: { type: string }
+      responses:
+        "200": { description: "The new current limit: `appId`, `seq`, `policy`, `digest`, `setBy`, `setAt`." }
+        "400": { description: The policy could not widen authority or does not parse; or a personal App. }
+        "403": { description: The App is prod and the caller is not an org admin; or an App key. }
+        "404": { description: No such App. }
+        "409": { description: The App is deactivated. }
+    get:
+      summary: Show a shared App's limit
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The current limit. }
+        "404": { description: No such App, or no limit is set. }
+    delete:
+      summary: Clear a shared App's limit
+      description: Same roles as set. The cleared limit stays in the history.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{appId, cleared: true}`." }
+        "403": { description: The App is prod and the caller is not an org admin. }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/limit/history:
+    get:
+      summary: List every change of an App's limit
+      description: Oldest first, clears included (a clear has no `policy` and no `digest`).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{entries: [...]}`." }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/stage:
+    put:
+      summary: Move a shared App between staging and prod
+      description: Org admin only (`users:admin`). A prod App's limit then changes only through an org admin.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stage]
+              properties:
+                stage: { type: string, enum: [staging, prod] }
+      responses:
+        "200": { description: "`{appId, stage}`." }
+        "400": { description: Not staging or prod, or a personal App. }
+        "403": { description: Not an org admin. }
+        "404": { description: No such App. }
+
   /v1/workspaces/{id}/threads:
     get:
       summary: List a workspace's threads
