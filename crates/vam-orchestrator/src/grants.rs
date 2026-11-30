@@ -105,6 +105,8 @@ pub struct CallFacts<'a> {
     pub calling_space_fallback: &'a str,
 }
 
+// A plan is short-lived and held once; boxing the row would only add a deref.
+#[allow(clippy::large_enum_variant)]
 enum SpacePlan {
     Existing(SpaceRow),
     New { label: String },
@@ -217,6 +219,23 @@ pub fn check_call(
     let Some(run_arg) = run_arg.filter(|v| !v.is_null()) else {
         return Ok(None);
     };
+    // A run of a shared App never mints a grant: the child run it would start is not the App's,
+    // so it would carry neither the App's limit nor its secret partition.
+    match store.run_shared_app_id(facts.run_id) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            return Err(refuse(
+                "app_run",
+                "a shared App's run cannot start another run through a grant",
+            ))
+        }
+        Err(_) => {
+            return Err(refuse(
+                "app_run_unavailable",
+                "the run's App could not be read, so this grant is refused",
+            ))
+        }
+    }
     if facts.owner.trim().is_empty() {
         return Err(refuse("run_invalid", "the call has no owner"));
     }
@@ -275,6 +294,10 @@ pub fn check_call(
         let row = store
             .get_space(owner, &id)
             .map_err(|_| refuse("space_not_found", "no such Space among yours"))?;
+        // An App's Spaces are the App's, not the owner's: a run grant cannot name one.
+        if store.is_shared_app_space(&row) {
+            return Err(refuse("space_not_found", "no such Space among yours"));
+        }
         if row.agent_urn.as_deref() != Some(agent_urn.as_str()) {
             return Err(refuse(
                 "space_agent_mismatch",

@@ -742,6 +742,16 @@ impl SessionSecurityContext {
         self
     }
 
+    /// Run this session under an App's limit: a forbid of the limit denies a call that the
+    /// agent's own rules allow, for tools, file paths and every other request this point sees.
+    pub fn with_app_limit(mut self, gate: Arc<vam_security::app_limit::AppLimitGate>) -> Self {
+        self.pdp = Arc::new(vam_security::app_limit::AppLimitedPdp::new(
+            self.pdp.clone(),
+            gate,
+        ));
+        self
+    }
+
     /// `Tool` entities for one request. Legacy sessions pass none. In
     /// permissions mode a tool with no row yields [`None`], which the caller
     /// must treat as a denial.
@@ -810,6 +820,7 @@ impl SessionSecurityContext {
             // The diagnostic can name a path; the record never does.
             by::PATH_LIMB => ("path".to_string(), "path limit".to_string()),
             by::HOST_ERROR => ("host".to_string(), String::new()),
+            by::APP_LIMIT => ("app".to_string(), "app limit".to_string()),
             _ => match target_row {
                 Some(row) => (row.deciding_scope.clone(), row.deciding_rule.clone()),
                 None => (
@@ -1538,6 +1549,11 @@ impl SessionSecurityContext {
         let mut outcome = self.pdp.evaluate(&eval_request);
         // What made the decision, for the run's record. Evidence only.
         let mut decided_by = crate::run_facts::decided_by::CEDAR_RULE;
+        if matches!(&outcome, DecisionOutcome::Deny { matching_policies, .. }
+            if matching_policies.iter().any(|p| p == vam_security::app_limit::APP_LIMIT_POLICY_ID))
+        {
+            decided_by = crate::run_facts::decided_by::APP_LIMIT;
+        }
 
         // Two-pass Cedar Suspend: Deny without hitl_approved, shadow Allow with hitl_approved → Suspend.
         if matches!(outcome, DecisionOutcome::Deny { .. }) {
@@ -1672,10 +1688,20 @@ impl SessionSecurityContext {
             if let Err(path_diag) =
                 self.evaluate_fs_path_limb(&tool_name, &eval_context, &canonical_args_json)
             {
-                decided_by = crate::run_facts::decided_by::PATH_LIMB;
+                let by_limit =
+                    path_diag.starts_with(vam_security::app_limit::APP_LIMIT_REASON_PREFIX);
+                decided_by = if by_limit {
+                    crate::run_facts::decided_by::APP_LIMIT
+                } else {
+                    crate::run_facts::decided_by::PATH_LIMB
+                };
                 outcome = DecisionOutcome::Deny {
                     diagnostic_message: path_diag,
-                    matching_policies: vec![],
+                    matching_policies: if by_limit {
+                        vec![vam_security::app_limit::APP_LIMIT_POLICY_ID.to_string()]
+                    } else {
+                        vec![]
+                    },
                 };
             }
         }
@@ -1999,7 +2025,7 @@ impl SessionSecurityContext {
         }
         let (connection_id, _) =
             vam_spec::validation::parse_mcp_adapter_id(&catalog_entry.entrypoint)?;
-        let owner = store.session_owner_user_id(&self.session_id).ok()?;
+        let owner = store.session_secret_principal(&self.session_id).ok()?;
         let conn =
             crate::mcp_registry::visible_mcp_connection(store, &owner, &connection_id).ok()?;
         if conn.auth_mode != crate::mcp_registry::McpAuthMode::Oauth

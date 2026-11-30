@@ -1,0 +1,7 @@
+piece: shared-app-guarded
+kind: app
+# A shared App owned by the publisher on the released agent whose write_file waits for approval.
+requires: [org-publisher, agent-with-guarded-tool]
+agent: agent-with-guarded-tool
+body:
+  name: "{{name}}"

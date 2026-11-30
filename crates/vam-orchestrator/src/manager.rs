@@ -1203,7 +1203,7 @@ async fn handle_create_session(
         let overlay_root = session_dir.join("catalog-skills");
         std::fs::create_dir_all(&overlay_root).map_err(OrchestratorError::Io)?;
         let mcp_session_owner = store
-            .session_owner_user_id(&session_id)
+            .session_secret_principal(&session_id)
             .unwrap_or_else(|_| crate::users::LOCAL_USER_ID.to_string());
         // Write synthetic `hosted-<broker>` skills before Drive9 image build so the
         // guest catalog can `load_skill` them (seed_hsp after materialize is host-only).
@@ -1356,7 +1356,7 @@ async fn handle_create_session(
         let catalog_cache_seed = catalog_cache.clone();
         let workspace_manager_catalog = workspace_manager.clone();
         let mcp_owner_catalog = store
-            .session_owner_user_id(&session_id)
+            .session_secret_principal(&session_id)
             .unwrap_or_else(|_| crate::users::LOCAL_USER_ID.to_string());
         let catalog_seed = tokio::task::spawn_blocking(move || -> Result<(), OrchestratorError> {
             let layout = workspace_manager_catalog.layout();

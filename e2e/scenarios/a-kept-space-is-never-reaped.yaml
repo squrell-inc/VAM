@@ -1,0 +1,25 @@
+id: a-kept-space-is-never-reaped
+title: A Space an App key marks keep survives a reap pass past the idle TTL
+description: >
+  The App key sets keep on one of two Spaces under a zero-second TTL. After a reap pass the kept Space is still readable and the other is gone.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/retention", status: 200, body: { mode: idle_ttl, idleTtlSeconds: 0 } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-keep }, remember: { field: spaceId, as: kept } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-drop }, remember: { field: spaceId, as: dropped } }
+  - identity-request: { as: shared-app, credential: app-key, method: put, path: "/v1/apps/{{app:shared-app}}/spaces/{{kept}}", status: 200, body: { keep: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/admin/reap", status: 200 }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{kept}}", status: 200, fields: { keep: true, expiresAt: { absent: true } } }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{dropped}}", status: 404 }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+status: active

@@ -3483,3 +3483,535 @@ mod access_admin_tests {
         assert!(text(&out).0.contains(UID1));
     }
 }
+
+mod apps_tests {
+    use super::run_vam_against;
+    use httpmock::Method::{GET, POST};
+    use httpmock::MockServer;
+
+    const APP: &str = "app_k3q7xw2m5b4n6a7c3d2e3f4g5h";
+    const URN: &str = "urn:vam:agent:local.vam.dev/acme/probe";
+
+    fn app_json(extra: serde_json::Value) -> String {
+        let mut v = serde_json::json!({"appId": APP, "name": "billing", "kind": "shared",
+            "agentUrn": URN, "agentVersion": "1.0.0", "ownerUserId": "dev"});
+        if let (Some(m), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+            m.extend(e.clone());
+        }
+        v.to_string()
+    }
+
+    fn text(out: &std::process::Output) -> (String, String) {
+        (
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    }
+
+    #[test]
+    fn create_posts_the_body_with_an_idempotency_key_and_prints_the_app() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v1/apps")
+                .header_exists("Idempotency-Key")
+                .json_body(serde_json::json!({"name": "billing", "agentUrn": URN, "agentVersion": "1.0.0"}));
+            then.status(201).body(app_json(serde_json::json!({})));
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "create",
+                "billing",
+                "--agent",
+                URN,
+                "--version",
+                "1.0.0",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        let (stdout, _) = text(&out);
+        assert!(
+            stdout.contains(APP) && stdout.contains("version 1.0.0"),
+            "{stdout}"
+        );
+    }
+
+    #[test]
+    fn create_without_a_version_sends_none() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v1/apps")
+                .json_body(serde_json::json!({"name": "billing", "agentUrn": URN}));
+            then.status(201).body(app_json(serde_json::json!({})));
+        });
+        let out = run_vam_against(&server, &["apps", "create", "billing", "--agent", URN]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+    }
+
+    #[test]
+    fn list_prints_a_table_and_passes_kind() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(GET)
+                .path("/v1/apps")
+                .query_param("kind", "shared");
+            then.status(200).body(format!(
+                "{{\"apps\":[{}]}}",
+                app_json(serde_json::json!({}))
+            ));
+        });
+        let out = run_vam_against(&server, &["apps", "list", "--kind", "shared"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        let (stdout, _) = text(&out);
+        assert!(
+            stdout.contains("APP") && stdout.contains("billing") && stdout.contains("active"),
+            "{stdout}"
+        );
+    }
+
+    #[test]
+    fn list_of_nothing_says_so() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/v1/apps");
+            then.status(200).body("{}");
+        });
+        let out = run_vam_against(&server, &["apps", "list"]);
+        assert!(text(&out).0.contains("no apps"));
+    }
+
+    #[test]
+    fn show_and_deactivate_call_their_routes() {
+        let server = MockServer::start();
+        let show = server.mock(|when, then| {
+            when.method(GET).path(format!("/v1/apps/{APP}"));
+            then.status(200).body(app_json(serde_json::json!({})));
+        });
+        let off = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!("/v1/apps/{APP}/deactivate"))
+                .header_exists("Idempotency-Key");
+            then.status(200).body(app_json(
+                serde_json::json!({"deactivatedAt": "2026-01-01T00:00:00Z"}),
+            ));
+        });
+        let out = run_vam_against(&server, &["apps", "show", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        assert!(text(&out).0.contains("state active"));
+        show.assert();
+        let out = run_vam_against(&server, &["apps", "deactivate", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        assert!(text(&out).0.contains("deactivated 2026-01-01"));
+        off.assert();
+    }
+
+    fn key_json(extra: serde_json::Value) -> serde_json::Value {
+        let mut v = serde_json::json!({"keyId": {"urn": "key-abc"}, "name": "backend",
+            "targetKind": "app", "targetId": APP, "holder": "http", "userId": "dev"});
+        if let (Some(m), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+            m.extend(e.clone());
+        }
+        v
+    }
+
+    #[test]
+    fn keys_issue_posts_name_and_expiry_and_prints_the_secret_once() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!("/v1/apps/{APP}/keys"))
+                .json_body(serde_json::json!({"name": "billing-backend", "expiresAt": "2999-01-01T00:00:00Z"}));
+            then.status(201).body(
+                serde_json::json!({"key": key_json(serde_json::json!({"expiresAt": "2999-01-01T00:00:00Z"})),
+                    "secret": "vam_sk_dev_abc123"})
+                .to_string(),
+            );
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "keys",
+                "issue",
+                APP,
+                "--name",
+                "billing-backend",
+                "--expires-at",
+                "2999-01-01T00:00:00Z",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        let (stdout, _) = text(&out);
+        assert!(stdout.contains("secret vam_sk_dev_abc123"), "{stdout}");
+        assert!(
+            stdout.contains("shown once") && stdout.contains("never in a browser"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("expires 2999-01-01"), "{stdout}");
+    }
+
+    #[test]
+    fn keys_issue_defaults_the_name_and_has_no_expiry() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!("/v1/apps/{APP}/keys"))
+                .json_body(serde_json::json!({"name": "backend"}));
+            then.status(201).body(
+                serde_json::json!({"key": key_json(serde_json::json!({})), "secret": "vam_sk_dev_x"})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "keys", "issue", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        assert!(text(&out).0.contains("expires never"));
+    }
+
+    #[test]
+    fn keys_issue_sends_the_named_capabilities() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!("/v1/apps/{APP}/keys"))
+                .json_body(serde_json::json!({"name": "backend", "capabilities": ["spaces:read", "runs:start"]}));
+            then.status(201).body(
+                serde_json::json!({"key": key_json(serde_json::json!({})), "secret": "vam_sk_dev_x"})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "keys",
+                "issue",
+                APP,
+                "--capability",
+                "spaces:read",
+                "--capability",
+                "runs:start",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+    }
+
+    #[test]
+    fn spaces_list_show_and_get_or_create_call_the_app_routes() {
+        let server = MockServer::start();
+        let list = server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path(format!("/v1/apps/{APP}/spaces"))
+                .query_param("pageSize", "2");
+            then.status(200).body(
+                serde_json::json!({"spaces": [{"spaceId": "sp_abc", "name": "untitled", "appId": APP, "lastActiveAt": "2026-01-01T00:00:00Z"}]})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(
+            &server,
+            &["apps", "spaces", "list", APP, "--page-size", "2"],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        list.assert();
+        let (stdout, _) = text(&out);
+        assert!(
+            stdout.contains("sp_abc") && stdout.contains("LAST ACTIVE"),
+            "{stdout}"
+        );
+        let show = server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path(format!("/v1/apps/{APP}/spaces/sp_abc"));
+            then.status(200).body(
+                serde_json::json!({"spaceId": "sp_abc", "appId": APP, "name": "x", "threads": [{"threadId": "th_1", "name": "t"}]})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "spaces", "show", APP, "sp_abc"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        show.assert();
+        assert!(text(&out).0.contains("thread th_1 t"));
+        let post = server.mock(|when, then| {
+            when.method(POST)
+                .path(format!("/v1/apps/{APP}/spaces"))
+                .json_body(serde_json::json!({"ref": "customer-1", "label": "Acme"}));
+            then.status(201)
+                .body(serde_json::json!({"spaceId": "sp_new", "appId": APP}).to_string());
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "spaces",
+                "get-or-create",
+                APP,
+                "customer-1",
+                "--label",
+                "Acme",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        post.assert();
+        assert!(text(&out).0.contains("space sp_new"));
+    }
+
+    #[test]
+    fn pin_and_runs_list_call_the_app_routes() {
+        let server = MockServer::start();
+        let pin = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/version"))
+                .json_body(serde_json::json!({"agentVersion": "1.1.0"}));
+            then.status(200).body(
+                serde_json::json!({"appId": APP, "name": "n", "kind": "shared", "agentUrn": "urn:a", "agentVersion": "1.1.0", "ownerUserId": "u"})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "pin", APP, "1.1.0"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        pin.assert();
+        assert!(text(&out).0.contains("version 1.1.0"));
+        let runs = server.mock(|when, then| {
+            when.method(GET)
+                .path("/v1/runs")
+                .query_param("appId", APP)
+                .query_param("spaceId", "sp_abc");
+            then.status(200).body(
+                serde_json::json!({"statuses": [{"runId": {"urn": "urn:vam:run:x/y/run-1"}, "spaceId": "sp_abc", "state": "RUN_STATE_SUCCEEDED", "appId": APP}]})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "runs", "list", APP, "--space", "sp_abc"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        runs.assert();
+        let (stdout, _) = text(&out);
+        assert!(
+            stdout.contains("run-1") && stdout.contains("succeeded") && stdout.contains("STATE"),
+            "{stdout}"
+        );
+    }
+
+    #[test]
+    fn limit_and_stage_call_the_app_routes() {
+        let server = MockServer::start();
+        let set = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/limit"))
+                .json_body(serde_json::json!({"policy": "forbid (principal in App::\"x\", action, resource);"}));
+            then.status(200).body(
+                serde_json::json!({"appId": APP, "seq": 1, "policy": "forbid", "digest": "sha256:ab", "setBy": "u", "setAt": 1})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "limit",
+                "set",
+                APP,
+                "--policy",
+                "forbid (principal in App::\"x\", action, resource);",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        set.assert();
+        assert!(text(&out).0.contains("sha256:ab"));
+        let hist = server.mock(|when, then| {
+            when.method(GET).path(format!("/v1/apps/{APP}/limit/history"));
+            then.status(200).body(
+                serde_json::json!({"entries": [{"seq": 1, "digest": "sha256:ab", "setBy": "u", "setAt": 1}]}).to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "limit", "show", APP, "--history"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        hist.assert();
+        assert!(text(&out).0.contains("SEQ"));
+        let clear = server.mock(|when, then| {
+            when.method(httpmock::Method::DELETE)
+                .path(format!("/v1/apps/{APP}/limit"));
+            then.status(200).body(r#"{"cleared":true}"#);
+        });
+        let out = run_vam_against(&server, &["apps", "limit", "clear", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        clear.assert();
+        let stage = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/stage"))
+                .json_body(serde_json::json!({"stage": "prod"}));
+            then.status(200).body(r#"{"stage":"prod"}"#);
+        });
+        let out = run_vam_against(&server, &["apps", "stage", APP, "prod"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        stage.assert();
+    }
+
+    #[test]
+    fn retention_and_space_keep_and_delete_call_the_app_routes() {
+        let server = MockServer::start();
+        let set = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/retention"))
+                .json_body(serde_json::json!({"mode": "idle_ttl", "idleTtlSeconds": 172800}));
+            then.status(200)
+                .body(r#"{"appId":"x","mode":"idle_ttl","idleTtlSeconds":172800}"#);
+        });
+        let out = run_vam_against(
+            &server,
+            &["apps", "retention", "set", APP, "idle_ttl", "--days", "2"],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        set.assert();
+        let del = server.mock(|when, then| {
+            when.method(httpmock::Method::DELETE)
+                .path(format!("/v1/apps/{APP}/spaces/sp_abc"));
+            then.status(200).body(r#"{"deleted":true}"#);
+        });
+        let out = run_vam_against(&server, &["apps", "spaces", "delete", APP, "sp_abc"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        del.assert();
+    }
+
+    #[test]
+    fn app_secrets_set_list_and_rm_call_the_app_routes() {
+        let server = MockServer::start();
+        let set = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/secrets/api-token"))
+                .json_body(serde_json::json!({"value": "s3cret"}));
+            then.status(200)
+                .body(r#"{"name":"api-token","kind":"inference","fingerprint":"ab12"}"#);
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "secrets",
+                "set",
+                APP,
+                "api-token",
+                "--value",
+                "s3cret",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        set.assert();
+        assert!(!text(&out).0.contains("s3cret"));
+        let list = server.mock(|when, then| {
+            when.method(GET).path(format!("/v1/apps/{APP}/secrets"));
+            then.status(200).body(
+                r#"{"secrets":[{"name":"api-token","kind":"inference","fingerprint":"ab12"}]}"#,
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "secrets", "list", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        list.assert();
+        assert!(text(&out).0.contains("api-token") && text(&out).0.contains("FINGERPRINT"));
+        let rm = server.mock(|when, then| {
+            when.method(httpmock::Method::DELETE)
+                .path(format!("/v1/apps/{APP}/secrets/api-token"));
+            then.status(200).body(r#"{"name":"api-token"}"#);
+        });
+        let out = run_vam_against(&server, &["apps", "secrets", "rm", APP, "api-token"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        rm.assert();
+    }
+
+    #[test]
+    fn keys_list_prints_state_and_never_a_secret() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path(format!("/v1/apps/{APP}/keys"));
+            then.status(200).body(
+                serde_json::json!({"keys": [
+                    key_json(serde_json::json!({})),
+                    key_json(serde_json::json!({"keyId": {"urn": "key-dead"}, "revokedAt": "2026-01-01T00:00:00Z"})),
+                    key_json(serde_json::json!({"keyId": {"urn": "key-old"}, "expiresAt": "2001-01-01T00:00:00Z"})),
+                ]})
+                .to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "keys", "list", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        let (stdout, _) = text(&out);
+        let row = |id: &str| {
+            stdout
+                .lines()
+                .find(|l| l.contains(id))
+                .unwrap_or("")
+                .to_string()
+        };
+        assert!(row("key-abc").contains("live"), "{stdout}");
+        assert!(row("key-dead").contains("revoked"), "{stdout}");
+        assert!(row("key-old").contains("expired"), "{stdout}");
+        assert!(!stdout.contains("secret"));
+    }
+
+    #[test]
+    fn reassign_puts_the_user_and_says_to_reassign_before_deactivating() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/owner"))
+                .json_body(serde_json::json!({"userId": "bob", "revokeKeys": true}));
+            then.status(200).body(
+                serde_json::json!({
+                    "app": serde_json::from_str::<serde_json::Value>(&app_json(serde_json::json!({"ownerUserId": "bob"}))).unwrap(),
+                    "keys": [key_json(serde_json::json!({"revokedAt": "2026-01-01T00:00:00Z"}))],
+                    "spacesMoved": 2, "grantsRevoked": 1
+                })
+                .to_string(),
+            );
+        });
+        let out = run_vam_against(
+            &server,
+            &["apps", "reassign", APP, "--to", "bob", "--revoke-keys"],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        let (stdout, _) = text(&out);
+        assert!(stdout.contains("owner bob"), "{stdout}");
+        assert!(
+            stdout.contains("spaces moved 2") && stdout.contains("grants revoked 1"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("key key-abc revoked"), "{stdout}");
+        assert!(
+            stdout.contains("Reassign before deactivating the previous owner"),
+            "{stdout}"
+        );
+    }
+
+    #[test]
+    fn reassign_with_keep_keys_sends_false_and_without_a_choice_is_refused() {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/owner"))
+                .json_body(serde_json::json!({"userId": "bob", "revokeKeys": false}));
+            then.status(200).body(
+                serde_json::json!({"app": serde_json::from_str::<serde_json::Value>(&app_json(serde_json::json!({}))).unwrap(),
+                    "keys": [key_json(serde_json::json!({}))]})
+                .to_string(),
+            );
+        });
+        let out = run_vam_against(
+            &server,
+            &["apps", "reassign", APP, "--to", "bob", "--keep-keys"],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        m.assert();
+        assert!(text(&out).0.contains("live, moved with the App"));
+        let out = run_vam_against(&server, &["apps", "reassign", APP, "--to", "bob"]);
+        assert!(!out.status.success());
+        assert!(text(&out).1.contains("--keep-keys"), "{:?}", text(&out));
+    }
+}

@@ -168,6 +168,7 @@ impl QueuedCaller {
                 self.source,
                 Some(crate::api::run_start::RunSource::Trigger { .. })
             );
+        let mut app_id: Option<String> = None;
         let scopes = if grant_holder {
             self.scopes.clone()
         } else if self.session_token || self.key_id.is_empty() {
@@ -181,7 +182,13 @@ impl QueuedCaller {
                     "API key has been revoked".to_string(),
                 ));
             }
-            crate::keys::effective_scopes(&key, role)
+            if key.target_kind.as_deref() == Some(crate::keys::TARGET_KIND_APP) {
+                // An App key keeps its capabilities and its App when its message starts later.
+                app_id = key.target_id.clone();
+                crate::keys::app_key_scopes(&key, role)
+            } else {
+                crate::keys::effective_scopes(&key, role)
+            }
         };
         let run_owner = if crate::owner::is_bootstrap_key(&self.key_id) {
             crate::users::OPERATOR_USER_ID.to_string()
@@ -209,6 +216,7 @@ impl QueuedCaller {
             name: self.name.clone(),
             session_token: self.session_token,
             key_owner_user_id: self.owner_user_id.clone(),
+            app_id,
         })
     }
 }
@@ -237,6 +245,14 @@ pub fn request_from_resolved(resolved: &RunSpec, prompt_only: bool) -> RunSpec {
     let mut spec = resolved.clone();
     spec.run_id = None;
     spec.inbox_mode = 0;
+    // A shared App's pin may have moved while the message waited: the restart takes the App's
+    // current pin (`app_runs::resolve`), not the version the first run started on.
+    if !spec.app_id.is_empty() {
+        if let Some(r) = spec.agent_ref.as_mut() {
+            r.version = None;
+            r.digest = None;
+        }
+    }
     if prompt_only {
         spec.playbook_ref = None;
         if let Some(inputs) = spec.inputs.as_mut() {

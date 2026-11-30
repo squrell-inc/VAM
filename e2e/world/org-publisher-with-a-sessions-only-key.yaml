@@ -1,0 +1,5 @@
+piece: org-publisher-with-a-sessions-only-key
+kind: org
+# A Publisher whose key was minted with an explicit scope list that holds sessions:write but not runs:write.
+role: Publisher
+scopes: [sessions:write, notifications:read, node:read]

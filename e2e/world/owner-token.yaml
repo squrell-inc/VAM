@@ -1,0 +1,6 @@
+piece: owner-token
+kind: secret
+# A secret in the vault scope of the publisher's own user (not the org's): only that user's sessions resolve it today.
+requires: [org-publisher]
+scope: user
+owner: org-publisher

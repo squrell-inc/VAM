@@ -78,6 +78,7 @@ pub fn stamp_caller_context(
         space_id,
         thread_id,
         run_source,
+        app_id: String::new(),
         tenant_id,
         user_id,
         agent_urn,
@@ -88,7 +89,17 @@ pub fn stamp_caller_context(
     })
 }
 
+/// The id a tool call is made as: the run's owner, or for a shared-App run the App itself, so a
+/// secret or connection lookup keyed on it can never reach the owner's own.
 fn stamp_user_id(store: &SqliteWorkflowStore, session_id: &str, run_id: &str) -> String {
+    if !run_id.trim().is_empty() {
+        match store.run_shared_app_id(run_id) {
+            Ok(Some(app_id)) => return app_id,
+            Ok(None) => {}
+            // Fail closed: no id at all, never the owner's, when the run's App cannot be read.
+            Err(_) => return String::new(),
+        }
+    }
     if !run_id.trim().is_empty() {
         if let Ok(owner) = store.run_owner_user_id(run_id) {
             if !owner.trim().is_empty() {
@@ -307,6 +318,35 @@ mod tests {
             ..Default::default()
         };
         assert!(assert_identity_satisfied(Some(&req), Some(&stamped)).is_ok());
+    }
+
+    #[test]
+    fn stamped_context_has_an_empty_app_id() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        store.create_user("alice", "alice").unwrap();
+        store
+            .create_session_with_owner(
+                "sess-alice",
+                None,
+                "vm",
+                "alice--assistant",
+                "storage-default",
+                "alice",
+            )
+            .unwrap();
+        store
+            .persist_run_spec_with_owner(
+                "run-alice",
+                "{}",
+                Some("sess-alice"),
+                "urn:vam:agent:local.vam.dev/acme/tester",
+                None,
+                "User::\"alice\"",
+                "alice",
+            )
+            .unwrap();
+        let caller = stamp_caller_context(&store, "sess-alice", "run-alice", None, None).unwrap();
+        assert!(caller.app_id.is_empty());
     }
 
     #[test]

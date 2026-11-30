@@ -1,0 +1,7 @@
+piece: shared-app-owner-token
+kind: app
+# A shared App owned by the publisher on an agent whose skill needs the publisher's own user secret.
+requires: [org-publisher, agent-with-owner-token-skill]
+agent: agent-with-owner-token-skill
+body:
+  name: "{{name}}"

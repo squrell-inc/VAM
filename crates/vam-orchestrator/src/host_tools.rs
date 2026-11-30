@@ -790,7 +790,7 @@ impl SessionSecurityContext {
         // before invoking the adapter. Scoped satisfaction is checked against
         // the session owner's vault; decrypt stays org-only for now.
         if let Some(vault) = vault {
-            if let Ok(owner) = store.session_owner_user_id(&self.session_id) {
+            if let Ok(owner) = store.session_secret_principal(&self.session_id) {
                 if let Err(e) =
                     crate::secret_requirements::admit_requirements(vault, &owner, &required_secrets)
                 {

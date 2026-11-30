@@ -2095,7 +2095,7 @@ pub fn mcp_model_description(
     tool_name: &str,
 ) -> Option<String> {
     let owner = store
-        .session_owner_user_id(session_id)
+        .session_secret_principal(session_id)
         .unwrap_or_else(|_| crate::users::LOCAL_USER_ID.to_string());
     let connections = store.list_visible_mcp_connections(&owner).ok()?;
     for conn in connections {

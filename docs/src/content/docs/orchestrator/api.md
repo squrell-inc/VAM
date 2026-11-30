@@ -19,6 +19,13 @@ proves:
   - api-key-cannot-change-a-password
   - new-password-equal-to-current-is-refused
   - password-change-needs-an-idempotency-key
+  - a-developer-creates-a-shared-app-pinned-to-a-released-version
+  - an-app-cannot-be-created-for-an-agent-the-owner-may-not-use
+  - a-first-run-makes-a-personal-app-and-nothing-else-changes
+  - an-app-key-cannot-reach-the-owners-other-agents-or-keys
+  - a-revoked-app-key-starts-nothing
+  - an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs
+  - crates/vam-orchestrator/tests/apps_api.rs
   - crates/vam-orchestrator/tests/rate_limit_api_tests.rs
   - crates/vam-orchestrator/src/paging_store_tests.rs::sessions_page_newest_first_and_a_new_session_does_not_shift_the_next_page
   - crates/vam-orchestrator/src/paging_store_tests.rs::runs_page_newest_first_by_rowid_cursor
@@ -51,6 +58,7 @@ request and response shapes, is the OpenAPI file the node serves.
 | Catalog | `/v1/agents`, `/v1/skills`, `/v1/playbooks`, `/v1/policies`, `/v1/agent-checks`. `PUT /v1/agents` takes `catalog:write` or `agents:draft`; the rest of the writes take `catalog:write` (see [Member agents](/orchestrator/member-agents/)) |
 | Sessions | `/v1/sessions`, and `pause`, `resume`, `terminate`, `snapshots` under `/v1/sessions/{id}` |
 | Runs | `/v1/runs` (an agent or playbook by reference only: `inlineAgent` and `inlinePlaybook` are refused with 400, so save with `PUT /v1/agents` or `PUT /v1/playbooks` first), and `messages`, `stop`, `cancel`, `events` under `/v1/runs/{id}` |
+| Apps | `/v1/apps`, `/v1/apps/{id}`, `/v1/apps/{id}/deactivate` (see [Apps](#apps)) |
 | Approvals | `/v1/approvals`, `/v1/approvals/{id}/decide` |
 | Secrets | `/v1/secrets`, `/v1/org/secrets` |
 | Node | `/v1/health`, `/v1/node` |
@@ -236,6 +244,108 @@ current draft digest, the content a release would freeze). `base` is the highest
 `tokensPerSuccess` and `approvalsPerRun`, each absent when either side lacks the value, plus
 `duplicates` with whichever sides have it. Auth and visibility are the outcomes route's. The
 release endpoint is unchanged.
+
+## Apps
+
+An App is the owner-side unit a Space belongs to. A personal App is made for you the first time
+you use an agent (a first run or `POST /v1/spaces`); you never create one, and `GET /v1/apps`
+lists it with `kind: personal`. A shared App is made on purpose and pins one released version of
+an agent. The routes below take `sessions:write` unless they say otherwise.
+
+- `POST /v1/apps {name, agentUrn, agentVersion?}` needs an `Idempotency-Key` header; a retry
+  returns the first App. `agentVersion` is a released `X.Y.Z`, stored exact; left out, the latest
+  released version is pinned. A draft or any prerelease (`1.0.1-draft`) is 400, and so is a `kind`
+  field. Agent access is checked before anything is written: an agent hidden from you answers 404
+  as a missing version does, and one you must ask for answers 403 `agent_access_required`.
+- `GET /v1/apps?kind=&pageSize=&pageToken=` lists your Apps, oldest first. A `users:admin` caller
+  may pass `ownerUserId=` for another user's.
+- `GET /v1/apps/{id}` reads one. A foreign id is 404, as a missing one is; `users:admin` reads any.
+- `POST /v1/apps/{id}/deactivate` stamps `deactivatedAt` and revokes the App's keys in the same
+  transaction. It is idempotent, owner or `users:admin`, and a personal App is 400.
+- `PUT /v1/apps/{id}/owner {userId, revokeKeys?}` needs `users:admin` and moves a shared App to an
+  active user who may use its agent. The App, its Spaces and its App keys move in one transaction,
+  or nothing does; `revokeKeys` revokes the live keys instead. The old owner's run grants on the
+  App's Spaces end. The target who cannot see the agent is 404, one who must ask for it is 403
+  `agent_access_required`; a deactivated user or the operator is 403; a personal App is 400. The
+  same owner is a 200 no-op. **Reassign before deactivating the previous owner**: deactivating a
+  user revokes every key they own, App keys included.
+
+- `PUT /v1/apps/{id}/version {agentVersion}` (owner or `users:admin`, `sessions:write`) moves a
+  shared App's pin to another released `X.Y.Z`. Access to that version is checked as the App's owner
+  before anything is written: a missing version is 404, a draft or prerelease or a personal App is
+  400, a deactivated App is 409. Every Space of the App follows at its next run; a run already
+  started keeps its version.
+
+- `PUT /v1/apps/{id}/limit {policy}`, `GET`, `DELETE /v1/apps/{id}/limit` and
+  `GET /v1/apps/{id}/limit/history` (owner or `users:admin`, `sessions:write`) manage the App's
+  **limit**: a forbid-only Cedar policy that takes tools, files or egress hosts away from the App's
+  runs. Each policy must be a plain `forbid` scoped `principal in App::"<this app>"`; a `permit`,
+  an `unless`, a template or another App's scope is 400 and nothing is stored. The owner may change
+  the limit while the App is `staging`; after `PUT /v1/apps/{id}/stage {stage: "prod"}` (org admin
+  only) only an org admin may. Every change is kept in the history with its digest. An App key
+  cannot read or change the limit. An agent or org policy that names an `App` is refused at publish.
+
+- `PUT /v1/apps/{id}/secrets/{name} {value, kind?, allowedDestinations?}`, `GET /v1/apps/{id}/secrets`,
+  `GET` and `DELETE /v1/apps/{id}/secrets/{name}` (owner or `users:admin`, `sessions:write`) manage
+  the App's **own secrets**. A run of a shared App reads its secrets, connected accounts and tool
+  credentials from the App's own vault partition and never from its owner's, so nothing the owner
+  stored or connected for themselves is reachable from it; org-level rows (the node's model keys,
+  an admin's connector client) stay visible as for every run. Values are write-only: no route
+  returns one. A personal App keeps using its owner's secrets (400 on these routes). Moving the
+  App to another owner leaves its secrets in place. Once an App is `prod`, only an org admin can write or delete its secrets (403 for the owner), as for its limit.
+- `PUT /v1/apps/{id}/retention {mode, idleTtlSeconds?}` and `GET` set and read how long a shared App's idle Spaces live: `keep`, or `idle_ttl` of 0 to 30 days (the default for a shared App is 30 days; a personal App keeps). The owner may change it while the App is staging, an org admin always. A Space read of an App now carries `keep`, `expiresAt` (the earliest time the reaper may delete it, null for `keep` or a kept Space) and `reapBlocked` (a run is live or parked on it). `PUT /v1/apps/{id}/spaces/{space} {keep}` (App key with `spaces:create`) keeps a Space; `DELETE` on the same path (App key with `spaces:create`, or the owner) erases the Space and its workspace at once, 409 while a run is live on it. The node reaps every minute: a Space of a live shared App goes once idle past the App's TTL (not kept, no live, queued or parked run, workspace not locked), and every Space of a deactivated App goes 30 days after deactivation, kept or not; each deletion writes a `space.reaped` audit event with ids only. `POST /v1/admin/reap` (org admin) runs one pass at once and answers `{reaped, spaceIds}`. Erasing a Space removes its threads, its create key and its workspace; the run records and metering of its runs stay for audit.
+
+### App keys
+
+An App key lets an App's backend read its own App. It is an `http` key bound to one shared App.
+**Backend only: never put one in a browser or an app.**
+
+- `POST /v1/apps/{id}/keys {name, expiresAt?, capabilities?}` (the App's owner only, not even
+  `users:admin`) returns the key and its `secret` once; only a hash is stored. `capabilities` is a
+  subset of `runs:start`, `spaces:create` and `spaces:read`; left out or empty, the key gets all
+  three, and it can never get more. The key you mint with must hold the base scope of each
+  capability it grants (`runs:write` for `runs:start`, `sessions:write` for the Space ones), else
+  403; an unknown name is 400. A key has no expiry unless
+  `expiresAt` (in the future) is given. An App holds at most 25 live keys (409 past that). A
+  personal App has no keys (400); a deactivated App takes none (409). An `Idempotency-Key` header
+  is accepted and ignored, so a retry mints a second key.
+- `GET /v1/apps/{id}/keys` lists the App's keys, live and revoked, with no secret. Revoke one with
+  `DELETE /v1/keys/{id}`.
+- `POST /v1/apps/{id}/spaces {ref, label?}` returns the App's Space for a ref, making it on first
+  use (201, then 200). The ref is your own id for a user, channel or ticket: 1 to 256 bytes of
+  UTF-8, no NUL, compared by exact bytes. Only `app:{appId}:` plus the SHA-256 of the ref is
+  stored; the ref is never stored, logged or returned, so keep your own record of what it means.
+  Only the App's key calls it: with `spaces:create` an unknown ref is made, with `spaces:read`
+  alone it is 404, and the owner's own key is 403. `label` defaults to `untitled` and an existing
+  Space keeps its label. A deactivated App makes no new Space (409).
+- `GET /v1/apps/{id}/spaces` (paged like other lists) and `GET /v1/apps/{id}/spaces/{space}` (with
+  its threads) read them, for the App's key (`spaces:read`) and the App's owner. A Space of another
+  App is 404. An App's Spaces are the App's, not the owner's workspaces: `GET /v1/spaces` does not
+  list them and the personal Space, thread and file routes answer 404 for them. The owner reads
+  them here and changes none. A caller's own `Idempotency-Key` may not start with `app:`.
+- `POST /v1/runs` with an App key (`runs:start`) starts a run in one of the App's own Spaces.
+  `spec.spaceId` is required (400 `an App run names no Space`); a Space of another App, or a
+  personal one, is 404. The request may name only the App's agent and its pinned version (another
+  agent 403, another version 409), and a missing agent and version are filled from the App. `spec.appId` is a
+  request to check, never a fact: another App is 403. The run belongs to the App's owner, who
+  reads and approves it as any run of theirs, and the owner's access to the agent is checked at
+  each start. No other key starts a run in an App's Space: the owner's key, a run grant and a queued
+  message all get 404. A run is stamped with its App and Space (`appId` and `spaceId` on the run,
+  `GET /v1/runs?appId=&spaceId=`); the key lists only its own App's runs, and reads `GET
+  /v1/runs/{urn}` and `/events` for them (the urn percent-encoded) and no other run view
+  (receipt, evidence, trajectory, cancel, stop, messages are 403).
+- **What the key reaches.** `GET /v1/apps/{its own id}`, `GET` and `POST /v1/apps/{its own id}/spaces`,
+  `GET /v1/apps/{its own id}/spaces/{sp_...}`, `POST /v1/runs`, `GET /v1/runs`, and `GET
+  /v1/runs/{urn}` and `/events` of its own App's runs. Every other method and path, the
+  owner's agents, keys, other Spaces, other Apps, `/v1/me` and unknown paths included, answers 403
+  `an App key reaches only its own App`, before the route's handler runs and after the key's own
+  rate limit is charged. The check works on the raw path: an encoded, doubled-slash, trailing-slash,
+  dot-segment, upper-case or `;`-suffixed variant is refused, and so is HEAD. The key's scopes are
+  the three capabilities `runs:start`, `spaces:create` and `spaces:read`, never a role's scopes.
+- **When it stops.** A revoked key is 403 `API key has been revoked`; one past its `expiresAt` is
+  403 `API key has expired`; a key whose App is deactivated, deleted or owned by someone else, or
+  whose owner is deactivated, is 403. A target kind vamd does not know is 401. Deactivating the App
+  revokes its keys.
 
 ## Not proved here
 

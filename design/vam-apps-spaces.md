@@ -804,9 +804,11 @@ different later version (`vam_dir.rs:292-330`, called from
 fills it in. **There is no call that changes a Space's pin**, and `yanked`
 is a catalog channel value with no behaviour (`catalog.rs:31`; DX-94 open).
 
-**Not on main:** `apps` table, App keys, a Cedar `App` entity
-(`vam-security/schema/vam.cedarschema:1-14` has `Agent, User, Tool, Host,
-Path, Workspace`), agent access (on `feat/agent-access`, Phase 5).
+**Not on main:** `apps` table, App keys, the App proto fields and a Cedar
+`App` entity (the proto and Cedar entity landed in Phase 0, PRs 161 and 164; the
+`apps` table and App keys landed in Phase 2 on `feat/apps-spaces`, not yet in `main`;
+until then `vam-security/schema/vam.cedarschema:1-14` has `Agent, User, Tool, Host,
+Path, Workspace`). Agent access is in `main` (released 2026-11-28).
 
 ### 2. What is stale in this doc, and the replacement
 
@@ -899,10 +901,24 @@ CREATE UNIQUE INDEX apps_personal ON apps(owner_user_id, agent_urn) WHERE kind =
   Reads (`GET /v1/spaces`, `Space.app_id`) return such a Space with an
   empty `app_id` and never fail on it; the startup pass skips it.
 - App keys are `api_keys` rows: `holder 'http'`, `target_kind 'app'`,
-  `target_id` the App id, scopes `runs:start`, `spaces:create`,
-  `spaces:read`. Grants keep `target_kind 'space'`.
+  `target_id` the App id, stored capabilities `runs:start`, `spaces:create`,
+  `spaces:read`. Grants keep `target_kind 'space'`. As built in P2: each
+  capability is kept only while the owner's live role holds its base scope, and an
+  App key's reach comes from a default-deny route allowlist (`app_key_allowlist()` in
+  `api/auth.rs`, one row in P2: `GET /v1/apps/{its own id}`), never from role defaults.
 
 #### 4.2 Get-or-create a shared-App Space by caller ref
+
+*As built in Phase 3:* an App Space is the App's, not the owner's workspace. It is stored with the
+App's owner and `app_id`, but `space_for_route` answers 404 for it on every personal route and
+`GET /v1/spaces` hides it; the owner reads it through `GET /v1/apps/{id}/spaces` and
+`/{space}` (paged, read-only) and only the App's key calls `POST`. The ref is 1 to 256 bytes of
+UTF-8 with no NUL, by exact bytes. The key stored is `app:{app_id}:` plus the hex SHA-256 of
+the ref; `create_space_once` refuses a caller's key that starts `app:`. Minting an App key needs
+`sessions:write` and `runs:write` (the base scope of each capability it grants; `keys:admin` is
+operator-only) and an optional `capabilities` list can only narrow. Environments (dev, UAT,
+prod) are separate Apps on one node with their own owners; promotion is moving the pin to a
+released version and stays DX-92.
 
 `POST /v1/apps/{id}/spaces {ref, label?}` returns the same Space for the same
 `(app, ref)`. It reuses `create_space_once` (`spaces.rs:309-341`) unchanged
@@ -920,11 +936,28 @@ in shape:
   `spaces:read`, an unknown ref is `not found`, a known ref returns its Space.
 - Owner reassignment (D1) moves `apps.owner_user_id`, every
   `spaces.owner_user_id` with that `app_id`, and their `space_create_keys`
-  rows in one transaction. Workspace directories do not move (they are
-  `sp_…` only).
+  rows in one transaction. As built in P2, the same transaction moves the App's
+  App keys (or revokes them with `revokeKeys`) and revokes the old owner's grants on
+  those Spaces. Deactivating a user revokes their App keys, so reassign first.
+  Workspace directories do not move (they are `sp_…` only).
 
 Rejected: a new `app_space_refs` table. It duplicates `space_create_keys`
 and its lock-protected get-or-create.
+
+*As built in Phase 4:* `api/app_runs.rs` resolves the App of a run once, in `start_run`. An App key
+(`runs:start`) must name one of its own App's Spaces (no default Space exists for a shared App); the
+agent and the pin come from the App row, a request may only repeat them, and `spec.app_id` is
+stamped from the key, never trusted from the body. A personal caller (owner key, grant, queued
+message) that resolves to a shared App's Space gets 404 after `resolve_place`. A queued message of an
+App key keeps its App and its capabilities. Runs carry `runs.app_id` and `runs.space_id`
+(`RunStatus.app_id`), `GET /v1/runs?appId=&spaceId=` filters, and the App key lists and reads only
+its own App's runs (status and events; the handler refuses every other run view that an encoded
+`%2F` could reach). `PUT /v1/apps/{id}/version` moves the pin; an App run re-pins an older
+workspace through `WorkspaceAgentBind.repin`. **Moved to Phase 5:** AS-4.5 (no owner secrets in a
+shared-App run): tool-time secret resolution keys on the session owner (`manager.rs`,
+`host_tools.rs`), so it lands with the App's secret bindings.
+
+*As built in Phase 5:* an App limit is a forbid-only Cedar policy scoped `principal in App::"<id>"`. It is validated on set (no permit, `unless`, template, other-App scope or non-schema policy), stored with a digest and full history, and changed by the owner only while the App is `staging`; once `prod`, only an org admin. The PEP wraps the session PDP (`AppLimitedPdp`) and the egress authorizer, so a limit can only turn an Allow into a Deny (`decided_by app_limit`, scope `app`). Layer order: org policy, agent policy, playbook guard, App limit, approval. A shared-App run takes its secrets and connections from the App's own vault partition (write-only through `/v1/apps/{id}/secrets`), never the owner's; org rows stay visible as for every run. The limit is read once at session spawn. Shared-App runs cannot mint run grants or list the owner's notifications, and host-side web fetch honours the limit. A catalog `app` kind is deferred until after image lane I2.
 
 ### 5. Version pin
 
@@ -1038,8 +1071,9 @@ harness H2-H4 wait for it (D5).
 #### P2 — Apps
 
 - **AS-2.1** `apps` table and store (`apps.rs`).
-- **AS-2.2** Personal App get-or-create for `(owner, agent)` in
-  `start_run`; fill `spaces.app_id` (§4.1).
+- **AS-2.2** Personal App get-or-create for `(owner, agent)` inside the
+  `spaces.rs` store functions every run path uses (as built in P2, so `start_run`
+  is untouched until P4); fill `spaces.app_id` (§4.1).
 - **AS-2.5** `/v1/apps` create (agent access checked), list, get,
   deactivate; `PUT /v1/apps/{id}/owner` for org admins; `vam apps`.
 - **AS-2.7** App keys: `POST /v1/apps/{id}/keys`; the bearer path reads
@@ -1261,3 +1295,91 @@ harness H2-H4 wait for it (D5).
    read data that exists today (`run_metering`, `spaces.last_active_at`)
    and add no metering. Cost is the estimate from model prices, not an
    invoice; the docs say so.
+
+#### AS-0.4 Policy audit (2026-11-28)
+
+Generated against the tree at the W2 commit (AS-0.3 and AS-0.4). Cedar is
+`cedar-policy =4.12.0`.
+
+1. **Verdict.** No existing policy changes meaning. The principal stays the
+   `Agent` entity. `principal == Agent::"x"` compares the entity uid and
+   ignores ancestors, so an `Agent` that now has an `App` parent still
+   matches; the HITL overlay test
+   (`hitl_overlay_principal_equality_still_matches_an_agent_with_an_app_parent`)
+   proves it, with the same matching policy ids with and without an App.
+   Unconstrained `principal` is unchanged. No policy anywhere uses
+   `principal in` except the App limits the new tests write.
+2. **The list** (re-run
+   `grep -rn "principal ==\|principal in" crates examples brokers`):
+   - Production: the HITL overlay,
+     `crates/vam-security/src/advertise.rs:232, :241`
+     (`hitl_execute_overlay`, `:213-251`).
+   - Examples (13 statements, all `== Agent::`):
+     `examples/sqlite-assistant/policy.cedar:8,28,34`;
+     `examples/jira-assistant/policy.cedar:8,26`;
+     `examples/linear-mcp-assistant/policy.cedar:10,29`;
+     `examples/chaos-assistant/policy.cedar:8,14,20,26,32,38`.
+     `bun-assistant`, `hsp-echo-ts` and `hsp-files-ts` use plain `principal`.
+   - Tests only, `== Agent::`:
+     `crates/vam-security/src/advertise.rs:479, :484`;
+     `crates/vam-security/tests/pdp_tests.rs:11, :301`;
+     `crates/vam-orchestrator/src/security.rs:3280, :4345`;
+     `crates/vam-orchestrator/tests/hsp_catalog.rs:177`;
+     `crates/vam-orchestrator/tests/adversarial_vsock_tests.rs:1027`;
+     `crates/vam-cli/tests/cli_tests.rs:307, :312`.
+   - Tests only, `== User::` (bundle digest tests):
+     `crates/vam-orchestrator/src/catalog_publish.rs:1695, :1929, :2001, :2008`;
+     `crates/vam-orchestrator/tests/api_tests.rs:6567, :6588`.
+   - Generated, unconstrained `principal` (not `==`): egress
+     `crates/vam-security/src/platform_policy.rs:122-170` (`principal,` at
+     `:126`); `crates/vam-orchestrator/src/policy_legacy.rs:510`;
+     `crates/vam-orchestrator/src/host_tools.rs:4662`.
+   - `crates/vam-security/src/legacy_shapes.rs:41` mentions `principal ==` in
+     a doc comment only.
+
+   The six sites the breakdown's "tests only" list omitted, all `==`, none
+   changing meaning: `hsp_catalog.rs:177`, `adversarial_vsock_tests.rs:1027`,
+   `cli_tests.rs:307, :312`, `api_tests.rs:6567, :6588`.
+3. **The App-limit shape rule.** Forbid-only, written
+   `forbid (principal in App::"app_<26 base32>", ...)`, never `==`. Strict
+   validation already rejects `principal == App::...`
+   (`app_forbid_policy_validates_against_the_default_schema`). Checking that
+   a limit contains no permit is P5 (AS-5.1).
+4. **Notes for P5.**
+   a. Egress evaluates with the fixed principal `Agent::"egress"`
+      (`platform_policy.rs:184`, request built in `evaluate_egress`, `:177`,
+      engine built per call at `:178`). An App egress limit must be compiled
+      into that run's set and evaluated with `evaluate_in_app`; it cannot rely
+      on `principal in` from an agent policy.
+   b. `legacy_shapes::principal_scope` treats `in` as `Unknown`
+      (`legacy_shapes.rs:222-239`, `Unknown` at `:234` and `:237`). That is
+      fine because App limits never pass through that converter.
+   c. The schema now accepts `App::` in agent and org policies
+      (`catalog_publish.rs:1459`, `:1487`, `:1541` compile against the same
+      schema). It stays inert until a principal has an App parent (P5), and
+      P5 refuses it at publish (Q6).
+   d. The PEP holds `Arc<dyn PolicyDecisionPoint>`
+      (`crates/vam-orchestrator/src/security.rs:643`). `evaluate_in_app` is an
+      inherent method of `CedarPolicyEngine` and `ArcSwapPolicyEngine`, so it
+      is not callable through that trait object. P5 chooses a downcast to the
+      concrete engine or a defaulted trait method.
+5. **Rejected alternative.** A fourth Tool attribute `app_rule` beside
+   `agent_rule/source_rule/org_rule` (`pdp.rs:96-104`,
+   `vam.cedarschema:6-11`): a breaking schema change for every
+   `ToolEntity::new` caller and every Tool entity JSON. The hierarchy
+   (`Agent in [App]`) stays the plan.
+6. **What W2 proved.** In `crates/vam-security/tests/pdp_tests.rs`:
+   `app_forbid_denies_a_tool_the_owner_permits_in_that_app_only`,
+   `app_forbid_does_not_apply_without_an_app_or_in_another_app`,
+   `hitl_overlay_principal_equality_still_matches_an_agent_with_an_app_parent`,
+   `app_evaluation_fails_closed_for_user_principals_and_malformed_ids`,
+   `app_forbid_policy_validates_against_the_default_schema`,
+   `agent_ids_with_quotes_cannot_escape_the_entity_json`,
+   `arc_swap_engine_evaluates_in_app_and_follows_hot_reload`,
+   `evaluate_ignores_apps_and_keeps_the_legacy_store`,
+   `app_evaluation_denies_on_a_schema_without_app`. On Cedar 4.12.0 a dangling
+   `App` parent is accepted, but the `App` entity is still supplied so the
+   store stays valid if a later Cedar refuses dangling parents. A `User`
+   entity with an `App` parent is rejected by the schema, so a `User` cannot
+   be placed in an App. `evaluate` is unchanged: same checks, order, messages
+   and entity store.

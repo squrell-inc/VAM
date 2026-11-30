@@ -1,0 +1,24 @@
+id: an-app-key-cannot-open-another-apps-space
+title: An App key cannot open another App's Space, even one the same owner holds
+description: >
+  Two Apps of one owner. Each App key reaches only its own App's routes, and the owner's own key gets 404 for a Space read under the wrong App.
+tags: [apps, workspace, permissions]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+  - { piece: shared-app, as: other }
+when:
+  - identity-request: { as: other, credential: app-key, method: post, path: "/v1/apps/{{app:other}}/spaces", status: 201, body: { ref: x }, remember: { field: spaceId, as: so } }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{so}}", status: 404 }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:other}}/spaces/{{so}}", status: 403, contains: "an App key reaches only its own App" }
+  - identity-request: { as: other, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{so}}", status: 403 }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{so}}", status: 404 }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:other}}/spaces/{{so}}", status: 200 }
+guards:
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+status: active

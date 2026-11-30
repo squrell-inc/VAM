@@ -30,7 +30,7 @@ fn ts(seconds: i64) -> Timestamp {
     Timestamp { seconds, nanos: 0 }
 }
 
-fn space_message(row: &SpaceRow) -> Space {
+pub(crate) fn space_message(row: &SpaceRow) -> Space {
     Space {
         space_id: row.space_id.clone(),
         name: row.label.clone(),
@@ -39,6 +39,7 @@ fn space_message(row: &SpaceRow) -> Space {
         created_at: Some(ts(row.created_at)),
         last_active_at: Some(ts(row.last_active_at)),
         created_by_grant_id: row.created_by_grant_id.clone().unwrap_or_default(),
+        app_id: row.app_id.clone().unwrap_or_default(),
     }
 }
 

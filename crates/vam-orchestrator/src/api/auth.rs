@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use vam_security::{CedarPolicyEngine, PolicyDecisionPoint, PolicyMode};
@@ -47,6 +47,15 @@ impl AuthContext {
             .scopes
             .iter()
             .any(|s| s == crate::keys::USERS_ADMIN_SCOPE)
+    }
+
+    /// The id of the App this key is bound to: `Some` only for an App key (`target_kind` is
+    /// exactly `app`). Session tokens and ordinary keys have no target and give `None`.
+    pub fn app_key(&self) -> Option<&str> {
+        match self.key.record.target_kind.as_deref() {
+            Some(crate::keys::TARGET_KIND_APP) => self.key.record.target_id.as_deref(),
+            _ => None,
+        }
     }
 
     /// True when the caller holds `keys:admin` (bootstrap / operator).
@@ -119,6 +128,205 @@ where
                     .into_response()
             })
     }
+}
+
+/// What an App key hears on every route it may not reach.
+pub const APP_KEY_REFUSAL: &str = "an App key reaches only its own App";
+
+/// Longest raw path an App key may send, in bytes.
+const APP_KEY_PATH_MAX: usize = 256;
+
+/// One segment of an allowlisted path: a literal, the key's own App id, or a Space id (the
+/// handler checks that the Space belongs to the App).
+enum Seg {
+    Lit(&'static str),
+    OwnApp,
+    SpaceId,
+    /// One run id as a client sends it: the URN with `:` and `/` percent-encoded.
+    RunId,
+}
+
+struct Row {
+    method: Method,
+    segs: &'static [Seg],
+}
+
+/// Default deny: the only routes an App key may call. One row per route; `OwnApp` matches the
+/// key's own App id. Later phases add rows here and nowhere else.
+fn app_key_allowlist() -> [Row; 10] {
+    [
+        Row {
+            method: Method::GET,
+            segs: &[Seg::Lit("v1"), Seg::Lit("apps"), Seg::OwnApp],
+        },
+        Row {
+            method: Method::GET,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("apps"),
+                Seg::OwnApp,
+                Seg::Lit("spaces"),
+            ],
+        },
+        Row {
+            method: Method::POST,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("apps"),
+                Seg::OwnApp,
+                Seg::Lit("spaces"),
+            ],
+        },
+        Row {
+            method: Method::GET,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("apps"),
+                Seg::OwnApp,
+                Seg::Lit("spaces"),
+                Seg::SpaceId,
+            ],
+        },
+        // Keeps or erases one of the App's own Spaces; the handler needs `spaces:create`.
+        Row {
+            method: Method::PUT,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("apps"),
+                Seg::OwnApp,
+                Seg::Lit("spaces"),
+                Seg::SpaceId,
+            ],
+        },
+        Row {
+            method: Method::DELETE,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("apps"),
+                Seg::OwnApp,
+                Seg::Lit("spaces"),
+                Seg::SpaceId,
+            ],
+        },
+        // Starts a run in one of the App's own Spaces; `start_run` narrows it (`app_runs`).
+        Row {
+            method: Method::POST,
+            segs: &[Seg::Lit("v1"), Seg::Lit("runs")],
+        },
+        // Reads its own App's runs: the list is forced to the App, a status or events read of a
+        // run stamped with another App (or none) is a 404.
+        Row {
+            method: Method::GET,
+            segs: &[Seg::Lit("v1"), Seg::Lit("runs")],
+        },
+        Row {
+            method: Method::GET,
+            segs: &[Seg::Lit("v1"), Seg::Lit("runs"), Seg::RunId],
+        },
+        Row {
+            method: Method::GET,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("runs"),
+                Seg::RunId,
+                Seg::Lit("events"),
+            ],
+        },
+    ]
+}
+
+/// Every byte is printable ASCII and none is `\`, `;`, `?` or `#`. A `%` is allowed only as the
+/// two escapes a run id needs (`%3A` for `:` and `%2F` for `/`), so no other escape can decode
+/// into a different path; only a run id segment accepts them ([`is_run_segment`]).
+fn raw_path_bytes_ok(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            match bytes.get(i + 1..i + 3) {
+                Some(b"3A" | b"3a" | b"2F" | b"2f") => {
+                    i += 3;
+                    continue;
+                }
+                _ => return false,
+            }
+        }
+        if !(0x21..=0x7e).contains(&b) || matches!(b, b'\\' | b';' | b'?' | b'#') {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A run id segment: letters, digits, `.`, `_`, `-`, and the encoded `:` and `/` of a URN.
+fn is_run_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg.len() <= 200
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'%'))
+}
+
+/// True when an App key bound to `own_app` may send `method` to the raw request path.
+///
+/// Works on the raw path and refuses anything that could decode, normalise or trim into another
+/// id before it asks for byte equality, because axum decodes `%xx` for handlers and the
+/// handlers trim ids: the matcher must never accept a path the handler would read differently.
+/// Everything must hold: `own_app` has the App id shape; the path starts with `/`, is at most
+/// 256 bytes, and every byte is printable ASCII (`0x21..=0x7e`) other than `% \ ; ? #`; no
+/// segment is empty, `.` or `..`; and some row has the exact method (HEAD and OPTIONS fail), the
+/// same segment count, byte-equal literals (case sensitive) and `own_app` in the `OwnApp` slot.
+pub(crate) fn app_key_allows(method: &Method, raw_path: &str, own_app: &str) -> bool {
+    if !crate::spaces::has_id_shape(own_app, crate::apps::APP_PREFIX) {
+        return false;
+    }
+    let bytes = raw_path.as_bytes();
+    if bytes.first() != Some(&b'/') || bytes.len() > APP_KEY_PATH_MAX {
+        return false;
+    }
+    if !raw_path_bytes_ok(bytes) {
+        return false;
+    }
+    let segments: Vec<&str> = raw_path[1..].split('/').collect();
+    if segments
+        .iter()
+        .any(|s| s.is_empty() || *s == "." || *s == "..")
+    {
+        return false;
+    }
+    app_key_allowlist().iter().any(|row| {
+        row.method == *method
+            && row.segs.len() == segments.len()
+            && row.segs.iter().zip(&segments).all(|(seg, got)| match seg {
+                Seg::Lit(lit) => lit == got,
+                Seg::OwnApp => *got == own_app,
+                Seg::SpaceId => crate::spaces::is_space_id(got),
+                Seg::RunId => is_run_segment(got),
+            })
+    })
+}
+
+/// Inner layer, wired just before `key_layer`, so the order is bearer, key limits, narrowing,
+/// router. An App key is refused here unless the allowlist has its method and path, before the
+/// router's handler runs; the refusal is charged to the key's bucket and marked authenticated,
+/// so it never costs the caller's IP. A request with no `AuthContext` (the public routes) and
+/// every other key pass through. It runs after route matching, so unknown paths are refused too.
+pub async fn app_key_narrowing_layer(req: Request<Body>, next: Next) -> Response {
+    let refuse = match req
+        .extensions()
+        .get::<AuthContext>()
+        .and_then(|a| a.app_key())
+    {
+        Some(own) => !app_key_allows(req.method(), req.uri().path(), own),
+        None => false,
+    };
+    if refuse {
+        let err: crate::api::error::ApiError =
+            OrchestratorError::PermissionDenied(APP_KEY_REFUSAL.to_string()).into();
+        return err.into_response();
+    }
+    next.run(req).await
 }
 
 pub async fn bearer_auth_middleware(
@@ -292,6 +500,293 @@ mod tests {
             .expect("keys:admin bypass");
         pdp.authorize(&operator, "GrantPublish", PUBLISH_GRANT_SCOPE)
             .expect("keys:admin bypass");
+    }
+
+    // ----- App key narrowing -----
+
+    const APP: &str = "app_abcdefghijklmnopqrstuvwxyz";
+
+    fn good_path() -> String {
+        format!("/v1/apps/{APP}")
+    }
+
+    #[test]
+    fn app_key_allows_only_get_of_its_own_app() {
+        assert!(app_key_allows(&Method::GET, &good_path(), APP));
+        for method in [
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::PATCH,
+            Method::HEAD,
+            Method::OPTIONS,
+            Method::TRACE,
+            Method::CONNECT,
+        ] {
+            assert!(!app_key_allows(&method, &good_path(), APP), "{method}");
+        }
+        let other = "app_zyxwvutsrqponmlkjihgfedcba";
+        let long = format!("/v1/apps/{APP}/{}", "a".repeat(300));
+        let bad: Vec<String> = vec![
+            "/v1/apps".into(),
+            "/v1/apps/".into(),
+            "/v1".into(),
+            "/".into(),
+            "".into(),
+            format!("/v1/apps/{APP}/"),
+            format!("/v1/apps/{APP}/keys"),
+            format!("/v1/apps/{APP}/owner"),
+            format!("/v1/apps/{APP}/deactivate"),
+            format!("//v1/apps/{APP}"),
+            format!("/v1//apps/{APP}"),
+            format!("/v1/apps//{APP}"),
+            format!("/v1/apps/./{APP}"),
+            format!("/v1/apps/{APP}/.."),
+            format!("/v1/apps/{APP}/."),
+            format!("/v1/apps/%61{}", &APP[1..]),
+            format!("/v1/apps/{APP}%2f"),
+            format!("/v1/apps/%2e%2e/{APP}"),
+            format!("/v1/apps/{APP};x"),
+            format!("/v1/apps/{APP}\\x"),
+            format!("/v1/apps/{APP}\t"),
+            format!("/v1/apps/{APP} "),
+            format!("/v1/apps/ {APP}"),
+            format!("/v1/apps/{APP}\u{e9}"),
+            format!("/v1/apps/{}", APP.to_uppercase()),
+            format!("/v1/apps/{APP}x"),
+            format!("/v1/apps/x{APP}"),
+            format!("/v1/apps/{other}"),
+            format!("/V1/apps/{APP}"),
+            format!("/v1/Apps/{APP}"),
+            format!("v1/apps/{APP}"),
+            format!("/v1/apps/{APP}?x=1"),
+            format!("/v1/apps/{APP}#f"),
+            long,
+        ];
+        for path in &bad {
+            assert!(!app_key_allows(&Method::GET, path, APP), "{path:?}");
+        }
+        // An own id that is not the App id shape never matches, not even itself.
+        for own in [
+            "",
+            "app_",
+            "app_short",
+            "APP_abcdefghijklmnopqrstuvwxyz",
+            "sp_abcdefghijklmnopqrstuvwxyz",
+        ] {
+            assert!(
+                !app_key_allows(&Method::GET, &format!("/v1/apps/{own}"), own),
+                "{own:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_single_byte_edit_of_the_good_path_is_allowed() {
+        let good = good_path();
+        let bytes = good.as_bytes();
+        let allowed = |candidate: &[u8]| {
+            std::str::from_utf8(candidate)
+                .map(|p| p != good && app_key_allows(&Method::GET, p, APP))
+                .unwrap_or(false)
+        };
+        let mut tried = 0usize;
+        for i in 0..=bytes.len() {
+            for b in 0x00u8..=0x7f {
+                let mut v = bytes.to_vec();
+                v.insert(i, b);
+                tried += 1;
+                assert!(
+                    !allowed(&v),
+                    "insert {b:#04x} at {i}: {:?}",
+                    String::from_utf8_lossy(&v)
+                );
+            }
+        }
+        for i in 0..bytes.len() {
+            let mut v = bytes.to_vec();
+            v.remove(i);
+            tried += 1;
+            assert!(
+                !allowed(&v),
+                "delete at {i}: {:?}",
+                String::from_utf8_lossy(&v)
+            );
+            for b in [b'%', b'\\', b';', b'?', b'#', b' ', b'\t', 0u8] {
+                let mut v = bytes.to_vec();
+                v[i] = b;
+                tried += 1;
+                assert!(!allowed(&v), "replace at {i} with {b:#04x}");
+            }
+        }
+        assert!(tried > 4000, "{tried}");
+        assert!(
+            app_key_allows(&Method::GET, &good, APP),
+            "the original still passes"
+        );
+    }
+
+    #[test]
+    fn the_allowlist_is_exactly_the_pinned_table() {
+        let render = |row: &Row| {
+            let segs: Vec<String> = row
+                .segs
+                .iter()
+                .map(|s| match s {
+                    Seg::Lit(l) => (*l).to_string(),
+                    Seg::OwnApp => "{own}".to_string(),
+                    Seg::SpaceId => "{space}".to_string(),
+                    Seg::RunId => "{run}".to_string(),
+                })
+                .collect();
+            format!("{} /{}", row.method, segs.join("/"))
+        };
+        let table: Vec<String> = app_key_allowlist().iter().map(render).collect();
+        // A new row fails here until this list is edited on purpose, in a reviewed change.
+        assert_eq!(
+            table,
+            vec![
+                "GET /v1/apps/{own}".to_string(),
+                "GET /v1/apps/{own}/spaces".to_string(),
+                "POST /v1/apps/{own}/spaces".to_string(),
+                "GET /v1/apps/{own}/spaces/{space}".to_string(),
+                "PUT /v1/apps/{own}/spaces/{space}".to_string(),
+                "DELETE /v1/apps/{own}/spaces/{space}".to_string(),
+                "POST /v1/runs".to_string(),
+                "GET /v1/runs".to_string(),
+                "GET /v1/runs/{run}".to_string(),
+                "GET /v1/runs/{run}/events".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_app_key_reads_runs_only_by_an_encoded_run_id() {
+        let run = "urn%3Avam%3Arun%3Alocal.vam.dev%2Facme%2Frun-18ec7f5";
+        assert!(app_key_allows(&Method::GET, "/v1/runs", APP));
+        assert!(app_key_allows(
+            &Method::GET,
+            &format!("/v1/runs/{run}"),
+            APP
+        ));
+        assert!(app_key_allows(
+            &Method::GET,
+            &format!("/v1/runs/{run}/events"),
+            APP
+        ));
+        assert!(app_key_allows(&Method::POST, "/v1/runs", APP));
+        for (method, path) in [
+            (Method::POST, format!("/v1/runs/{run}")),
+            (Method::POST, format!("/v1/runs/{run}/stop")),
+            (Method::POST, format!("/v1/runs/{run}/cancel")),
+            (Method::POST, format!("/v1/runs/{run}/messages")),
+            (Method::GET, format!("/v1/runs/{run}/receipt")),
+            (Method::GET, format!("/v1/runs/{run}/evidence")),
+            (Method::GET, format!("/v1/runs/{run}/trajectory")),
+            (Method::DELETE, "/v1/runs".to_string()),
+            // A literal slash makes more segments; any other escape is refused outright.
+            (
+                Method::GET,
+                "/v1/runs/urn:vam:run:local.vam.dev/acme/run-1".to_string(),
+            ),
+            (Method::GET, "/v1/runs/run%41".to_string()),
+            (Method::GET, "/v1/runs/%2e%2e".to_string()),
+            (Method::GET, "/v1/runs/a%252Fb".to_string()),
+            (Method::GET, "/v1/runs/%".to_string()),
+            (Method::GET, "/v1/runs/%3".to_string()),
+            (Method::GET, "/v1/runs/..".to_string()),
+            (Method::GET, "/v1/runs/a;b".to_string()),
+            (Method::GET, format!("/v1/runs/{}", "a".repeat(201))),
+        ] {
+            assert!(!app_key_allows(&method, &path, APP), "{method} {path}");
+        }
+    }
+
+    fn app_context(app_id: &str) -> AuthContext {
+        let mut ctx = auth_with_scopes(&["runs:start"]);
+        ctx.key.record.target_kind = Some("app".to_string());
+        ctx.key.record.target_id = Some(app_id.to_string());
+        ctx
+    }
+
+    fn stub(ctx: Option<AuthContext>) -> axum::Router {
+        use axum::routing::{get, post};
+        let router = axum::Router::new()
+            .route("/v1/apps/{id}", get(|| async { "app" }))
+            .route(
+                "/v1/me",
+                get(|| async { "me" }).post(|| async { "me-post" }),
+            )
+            .route("/v1/health", post(|| async { "health" }))
+            .layer(axum::middleware::from_fn(app_key_narrowing_layer));
+        match ctx {
+            None => router,
+            Some(ctx) => router.layer(axum::middleware::from_fn(
+                move |mut req: Request<Body>, next: Next| {
+                    let ctx = ctx.clone();
+                    async move {
+                        req.extensions_mut().insert(ctx);
+                        next.run(req).await
+                    }
+                },
+            )),
+        }
+    }
+
+    async fn status_of(router: &axum::Router, method: &str, uri: &str) -> (StatusCode, String) {
+        use tower::ServiceExt;
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn the_layer_passes_no_context_and_an_ordinary_key_and_refuses_an_app_key() {
+        // No AuthContext (a public route): passes.
+        let open = stub(None);
+        assert_eq!(status_of(&open, "GET", "/v1/me").await.0, StatusCode::OK);
+        // An ordinary key: passes everywhere, including routes an App key never reaches.
+        let ordinary = stub(Some(auth_with_scopes(&["runs:write"])));
+        assert_eq!(
+            status_of(&ordinary, "GET", "/v1/me").await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status_of(&ordinary, "GET", &good_path()).await.0,
+            StatusCode::OK
+        );
+        // An App key: its own App only, 403 with the one text everywhere else, the method
+        // router's 405 and the router's 404 included.
+        let app = stub(Some(app_context(APP)));
+        assert_eq!(
+            status_of(&app, "GET", &good_path()).await,
+            (StatusCode::OK, "app".into())
+        );
+        for (method, uri) in [
+            ("GET", "/v1/me"),
+            ("POST", "/v1/me"),
+            ("POST", good_path().as_str()),
+            ("GET", "/v1/apps/app_zyxwvutsrqponmlkjihgfedcba"),
+            ("GET", "/v1/nope"),
+            ("POST", "/v1/health"),
+        ] {
+            let (status, body) = status_of(&app, method, uri).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert!(body.contains(APP_KEY_REFUSAL), "{body}");
+        }
     }
 }
 
