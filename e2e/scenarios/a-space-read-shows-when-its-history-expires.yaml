@@ -1,0 +1,24 @@
+id: a-space-read-shows-when-its-history-expires
+title: A Space read shows expiresAt for an idle_ttl App and none for a keep App
+description: >
+  Under idle_ttl the Space read carries expiresAt. After the owner switches the App to keep, expiresAt is absent.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/retention", status: 200, body: { mode: idle_ttl, idleTtlSeconds: 86400 } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-2 }, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{sp}}", status: 200, fields: { expiresAt: { present: true } } }
+then:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/retention", status: 200, body: { mode: keep } }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{sp}}", status: 200, fields: { expiresAt: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+status: pending
+expectFail: { step: when.0, class: product }

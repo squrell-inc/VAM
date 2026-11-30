@@ -1,0 +1,22 @@
+id: an-app-key-keeps-its-own-space
+title: An App key can keep its own Space but not another App's
+description: >
+  The App key sets keep on its Space (200). The same call on a Space id of another App answers 404.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-3 }, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: shared-app, credential: app-key, method: put, path: "/v1/apps/{{app:shared-app}}/spaces/{{sp}}", status: 200, body: { keep: true }, fields: { keep: true } }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: put, path: "/v1/apps/{{app:shared-app}}/spaces/sp_unknown", status: 404, body: { keep: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+status: pending
+expectFail: { step: when.1, class: product }

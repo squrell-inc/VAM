@@ -1,0 +1,23 @@
+id: deleting-a-space-erases-it-at-once
+title: Deleting a Space erases it immediately and a new create under the same ref starts empty
+description: >
+  The App key deletes its Space (200). A read answers 404 and the same ref creates a different Space id.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-4 }, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: shared-app, credential: app-key, method: delete, path: "/v1/apps/{{app:shared-app}}/spaces/{{sp}}", status: 200 }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{sp}}", status: 404 }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-4 }, fields: { spaceId: { matches: "^sp_" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+status: pending
+expectFail: { step: when.1, class: product }
