@@ -310,6 +310,7 @@ impl From<OrchestratorError> for ApiError {
                 retryable: false,
             },
             OrchestratorError::DependenciesUnavailable(msg) => ApiError {
+                denials: Vec::new(),
                 status: StatusCode::BAD_GATEWAY,
                 code: VamErrorCode::Unavailable,
                 message: msg,
