@@ -542,7 +542,10 @@ fn check_any_image(
             }
         }
     }
-    Err(first.expect("held is not empty"))
+    match first {
+        Some(e) => Err(e),
+        None => check(BASE.get()),
+    }
 }
 
 /// The image an agent release writes in when the author named none: the node's `vam/base`
