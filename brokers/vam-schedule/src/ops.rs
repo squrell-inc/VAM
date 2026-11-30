@@ -334,12 +334,17 @@ fn grant_info(g: Option<&RunGrant>) -> Result<GrantInfo, ToolErr> {
         Ok(OnBusy::Skip) => "SKIP",
         _ => "QUEUE",
     };
-    let target = json!({
+    let mut target = json!({
         "agentUrn": t.agent_urn,
         "space": label(&t.space_name, &t.space_id),
         "thread": label(&t.thread_name, &t.thread_id),
         "onBusy": on_busy,
     });
+    // The Space's pin when the schedule was made: display only, and only when vamd said it. The
+    // schedule does not bind it; each fire follows the pin and records what it ran (`fires`).
+    if !t.agent_version.is_empty() {
+        target["spaceAgentVersion"] = json!(t.agent_version);
+    }
     let space_label = label(&t.space_name, &t.space_id);
     let scope = match SpaceOrigin::try_from(t.space_origin) {
         Ok(SpaceOrigin::Existing) if !t.space_id.is_empty() => {
@@ -452,6 +457,13 @@ fn fire_json(f: &FireRow) -> Value {
     );
     if let Some(r) = &f.run_id {
         m.insert("runId".into(), json!(r));
+    }
+    // Absent (not null) for fires made before the columns existed or that started no run.
+    if let Some(v) = &f.agent_version {
+        m.insert("agentVersion".into(), json!(v));
+    }
+    if let Some(t) = &f.thread_id {
+        m.insert("threadId".into(), json!(t));
     }
     m.insert("missedCount".into(), json!(f.missed_count));
     m.insert("attempts".into(), json!(f.attempts));
@@ -1423,6 +1435,8 @@ mod tests {
                     fire_at: 1011,
                     outcome: "skipped_busy".into(),
                     run_id: None,
+                    agent_version: None,
+                    thread_id: None,
                 }),
                 missed: None,
                 next_fire_at: None,
@@ -1440,6 +1454,66 @@ mod tests {
         assert_eq!(fires[0]["outcome"], "skipped_busy");
         assert!(out.to_string().contains("\"outcome\":\"skipped_busy\""));
         assert_eq!(out["lastOutcome"], "skipped_busy");
+    }
+
+    #[test]
+    fn the_creation_pin_is_shown_on_a_new_row_and_absent_when_vamd_sent_none() {
+        let r = rig();
+        let mut g = grant("PIN1", "2026-03-01T00:00:00Z");
+        g.target.as_mut().unwrap().agent_version = "1.2.0".into();
+        let out = create(&r.ctx(), &admin(), &create_args(), Some(&g)).unwrap();
+        assert_eq!(out["target"]["spaceAgentVersion"], "1.2.0");
+        let got = get(
+            &r.ctx(),
+            &admin(),
+            &obj(json!({"scheduleId": out["scheduleId"]})),
+        )
+        .unwrap();
+        assert_eq!(got["target"]["spaceAgentVersion"], "1.2.0");
+        // No pin sent (an older vamd, or a Space with none yet): the key is absent, not null.
+        let plain = make(&r, &admin(), "PIN2");
+        assert!(
+            plain["target"].get("spaceAgentVersion").is_none(),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    fn get_shows_the_version_and_thread_a_fire_resolved_and_omits_them_for_older_fires() {
+        let r = rig();
+        make(&r, &admin(), "V1");
+        for (i, k) in ["a", "b"].iter().enumerate() {
+            r.store
+                .begin_fire(sid("V1"), 1000 + i as i64, "scheduled", k, None, 5)
+                .unwrap();
+        }
+        // The newer fire resolved a version; the older one is a fire from before the columns.
+        r.store
+            .settle(&crate::store::Settle {
+                schedule_id: sid("V1").into(),
+                fire: Some(crate::store::SettledFire {
+                    fire_at: 1001,
+                    outcome: "accepted".into(),
+                    run_id: Some("urn:vam:run:r1".into()),
+                    agent_version: Some("1.1.0".into()),
+                    thread_id: Some("th_9".into()),
+                }),
+                missed: None,
+                next_fire_at: Some(2000),
+                state: "active".into(),
+                reason: None,
+                enabled: true,
+                revoke: None,
+                now: 9,
+                expected_version: 0,
+            })
+            .unwrap();
+        let out = get(&r.ctx(), &admin(), &obj(json!({"scheduleId": sid("V1")}))).unwrap();
+        let fires = out["fires"].as_array().unwrap();
+        assert_eq!(fires[0]["agentVersion"], "1.1.0");
+        assert_eq!(fires[0]["threadId"], "th_9");
+        assert!(fires[1].get("agentVersion").is_none() && fires[1].get("threadId").is_none());
+        assert!(out.to_string().contains("\"agentVersion\":\"1.1.0\""));
     }
 
     #[test]

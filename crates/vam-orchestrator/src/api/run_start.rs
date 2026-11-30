@@ -116,6 +116,9 @@ pub enum StartOutcome {
         thread_label: String,
         thread_id: String,
         session_id: String,
+        /// The agent version the run resolved (the Space's pin at start); empty when the spec
+        /// names none.
+        agent_version: String,
     },
     /// The idempotency key was seen: the run it started.
     Existing { run_id: String },
@@ -194,6 +197,7 @@ impl StartOutcome {
                 thread_label,
                 thread_id,
                 session_id,
+                ..
             } => {
                 let resp = CreateRunResponse {
                     status: Some(build_run_status(state, &run_id)?),
@@ -658,6 +662,14 @@ pub async fn start_run(
     let spec_json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec)
         .map_err(OrchestratorError::Core)?;
 
+    // The version this run resolved, for the caller's record (a trigger fire reports it).
+    let agent_version = spec
+        .agent_ref
+        .as_ref()
+        .and_then(|r| r.version.as_ref())
+        .map(|v| vam_storage::WorkspaceAgentVersion::from_spec(v).label())
+        .unwrap_or_default();
+
     let session_id = format!("sess-run-{}", uuid_like());
     state.store.persist_run_spec_with_origin(
         &run_id,
@@ -804,5 +816,6 @@ pub async fn start_run(
         thread_label,
         thread_id: thread_ref,
         session_id,
+        agent_version,
     })
 }

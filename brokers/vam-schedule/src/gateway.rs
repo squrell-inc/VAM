@@ -33,14 +33,22 @@ pub struct FireRequest {
 /// What the gateway answered, typed. Wave 3 maps these onto the design's outcome table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FireOutcome {
+    // `agent_version` and `thread_id` are what the run resolved; empty when the gateway did not
+    // say (an older `vamd`, or a run that has not started yet).
     Accepted {
         run_id: String,
+        agent_version: String,
+        thread_id: String,
     },
     Queued {
         run_id: String,
+        agent_version: String,
+        thread_id: String,
     },
     Duplicate {
         run_id: String,
+        agent_version: String,
+        thread_id: String,
     },
     Busy {
         reason: BusyReason,
@@ -141,13 +149,27 @@ impl GatewayClient {
                 .map_err(status_error)?
                 .into_inner();
             let run_id = resp.run_id.map(|r| r.urn).unwrap_or_default();
+            let agent_version = resp.agent_version;
+            let thread_id = resp.thread_id;
             let outcome = RunTriggerOutcome::try_from(resp.outcome)
                 .map_err(|_| GatewayError::BadResponse(format!("outcome {}", resp.outcome)))?;
             let retry_after_ms = u32::try_from(resp.retry_after_ms).unwrap_or(0);
             Ok(match outcome {
-                RunTriggerOutcome::Accepted => FireOutcome::Accepted { run_id },
-                RunTriggerOutcome::Queued => FireOutcome::Queued { run_id },
-                RunTriggerOutcome::Duplicate => FireOutcome::Duplicate { run_id },
+                RunTriggerOutcome::Accepted => FireOutcome::Accepted {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
+                RunTriggerOutcome::Queued => FireOutcome::Queued {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
+                RunTriggerOutcome::Duplicate => FireOutcome::Duplicate {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
                 RunTriggerOutcome::Busy => FireOutcome::Busy {
                     reason: BusyReason::try_from(resp.busy_reason)
                         .unwrap_or(BusyReason::Unspecified),

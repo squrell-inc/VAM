@@ -70,12 +70,20 @@ async fn every_outcome_is_typed_and_the_request_arrives_whole() {
         got,
         vec![
             FireOutcome::Accepted {
-                run_id: run_id.clone()
+                run_id: run_id.clone(),
+                agent_version: String::new(),
+                thread_id: String::new(),
             },
             FireOutcome::Queued {
-                run_id: run_id.clone()
+                run_id: run_id.clone(),
+                agent_version: String::new(),
+                thread_id: String::new(),
             },
-            FireOutcome::Duplicate { run_id },
+            FireOutcome::Duplicate {
+                run_id,
+                agent_version: String::new(),
+                thread_id: String::new(),
+            },
             FireOutcome::Busy {
                 reason: BusyReason::Skipped,
                 retry_after_ms: 0

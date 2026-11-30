@@ -9445,6 +9445,46 @@ mod gateway {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
+    async fn an_accepted_fire_names_the_agent_version_its_run_resolved() {
+        let _p = lock();
+        let w = world("QUEUE", false).await;
+        let first = fire(&w, "kv1").await;
+        assert_eq!(outcome(&first), RunTriggerOutcome::Accepted, "{first:?}");
+        assert_eq!(first.agent_version, "1.0.0", "{first:?}");
+        assert_eq!(first.thread_id, w.thread);
+        // A replay of the same key started nothing and says no version.
+        let again = fire(&w, "kv1").await;
+        assert_eq!(outcome(&again), RunTriggerOutcome::Duplicate);
+        assert_eq!(again.agent_version, "");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_fire_on_a_withdrawn_pin_is_denied_as_agent_unavailable_and_the_pin_stays() {
+        let _p = lock();
+        let w = world("QUEUE", false).await;
+        // The Space is pinned to 1.0.0, which its publisher then withdraws.
+        w.store
+            .backfill_space_agent_version(LOCAL_USER_ID, &w.space, "1.0.0")
+            .unwrap();
+        let pin = vam_storage::WorkspaceAgentVersion {
+            major: 1,
+            minor: 0,
+            patch: 0,
+            prerelease: String::new(),
+        };
+        w.store.yank_agent_version(INBOX_AGENT, &pin).unwrap();
+        let later = fire(&w, "ky2").await;
+        assert_eq!(deny(&later), DenyReason::AgentUnavailable, "{later:?}");
+        assert_eq!(later.agent_version, "");
+        assert!(later.run_id.is_none());
+        // The pin is not moved on the owner's behalf.
+        let row = w.store.get_space(LOCAL_USER_ID, &w.space).unwrap();
+        assert_eq!(row.agent_version.as_deref(), Some("1.0.0"));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn a_fire_starts_once_then_queues_then_says_already_queued_and_stamps_the_event() {
         let _p = lock();
         let w = world("QUEUE", false).await;

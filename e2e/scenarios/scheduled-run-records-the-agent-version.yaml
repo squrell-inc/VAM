@@ -38,7 +38,7 @@ mock:
           when: { once: { in: PT1H } }
           run:
             message: "e2e-step:fired Write fired.txt mock-script:scheduled-run-records-the-agent-version"
-            workspace: { mode: SAME }
+            workspace: { mode: NEW, name: hourly-space }
             thread: { mode: NEW, name: hourly-note }
             onBusy: QUEUE
   - when: { step: create }
@@ -51,5 +51,4 @@ mock:
     reply: { toolCall: { name: schedule_get, args: { scheduleId: "{{last:sch_}}" } } }
   - when: { step: get }
     reply: { text: Read. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

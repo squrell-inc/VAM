@@ -175,6 +175,8 @@ enum End {
     Delivered {
         outcome: &'static str,
         run_id: String,
+        agent_version: String,
+        thread_id: String,
         /// QUEUED or DUPLICATE: the run may still be waiting, so the grant outlives `not_after`.
         keep_grant_until_not_after: bool,
     },
@@ -192,20 +194,38 @@ enum Answer {
 
 fn classify(answer: Result<FireOutcome, GatewayError>) -> Answer {
     match answer {
-        Ok(FireOutcome::Accepted { run_id }) => Answer::End(End::Delivered {
+        Ok(FireOutcome::Accepted {
+            run_id,
+            agent_version,
+            thread_id,
+        }) => Answer::End(End::Delivered {
             outcome: "accepted",
             run_id,
+            agent_version,
+            thread_id,
             keep_grant_until_not_after: false,
         }),
-        Ok(FireOutcome::Queued { run_id }) => Answer::End(End::Delivered {
+        Ok(FireOutcome::Queued {
+            run_id,
+            agent_version,
+            thread_id,
+        }) => Answer::End(End::Delivered {
             outcome: "queued",
             run_id,
+            agent_version,
+            thread_id,
             keep_grant_until_not_after: true,
         }),
         // A DUPLICATE may be the earlier QUEUED fire seen again after a crash: treat it like QUEUED.
-        Ok(FireOutcome::Duplicate { run_id }) => Answer::End(End::Delivered {
+        Ok(FireOutcome::Duplicate {
+            run_id,
+            agent_version,
+            thread_id,
+        }) => Answer::End(End::Delivered {
             outcome: "duplicate",
             run_id,
+            agent_version,
+            thread_id,
             keep_grant_until_not_after: true,
         }),
         Ok(FireOutcome::Busy {
@@ -227,6 +247,11 @@ fn classify(answer: Result<FireOutcome, GatewayError>) -> Answer {
             busy: false,
         },
     }
+}
+
+/// An empty answer from the gateway is "not said", stored as NULL.
+fn non_empty(s: String) -> Option<String> {
+    (!s.is_empty()).then_some(s)
 }
 
 fn deny_word(r: DenyReason) -> String {
@@ -594,14 +619,21 @@ impl Scheduler {
             fire_at,
             outcome: outcome.to_string(),
             run_id,
+            agent_version: None,
+            thread_id: None,
         };
         match end {
             End::Delivered {
                 outcome,
                 run_id,
+                agent_version,
+                thread_id,
                 keep_grant_until_not_after,
             } => {
-                s.fire = Some(fire(outcome, Some(run_id)));
+                let mut f = fire(outcome, Some(run_id));
+                f.agent_version = non_empty(agent_version);
+                f.thread_id = non_empty(thread_id);
+                s.fire = Some(f);
                 if once {
                     // Q4: a QUEUED fire is discarded by a revoke, so its grant waits for `not_after`.
                     let not_before = if keep_grant_until_not_after { na } else { 0 };
@@ -785,6 +817,8 @@ mod tests {
     fn accepted() -> Result<FireOutcome, GatewayError> {
         Ok(FireOutcome::Accepted {
             run_id: "run1".into(),
+            agent_version: String::new(),
+            thread_id: String::new(),
         })
     }
     fn unavailable(ms: u32) -> Result<FireOutcome, GatewayError> {
@@ -892,6 +926,46 @@ mod tests {
         // Not due again until 11:00.
         r.sched.run_pass().await;
         assert_eq!(r.gw.fires().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_accepted_fire_records_the_version_and_thread_it_resolved() {
+        let r = rig("2026-01-01T10:00:05Z");
+        add(&r, "sch_v", "cron", "2026-01-01T10:00:00Z");
+        r.gw.script(vec![Ok(FireOutcome::Accepted {
+            run_id: "run1".into(),
+            agent_version: "1.2.0".into(),
+            thread_id: "th_7".into(),
+        })]);
+        r.sched.run_pass().await;
+        let f = &r.store.fires_for("sch_v").unwrap()[0];
+        assert_eq!(f.agent_version.as_deref(), Some("1.2.0"));
+        assert_eq!(f.thread_id.as_deref(), Some("th_7"));
+        // An answer that names none (an older vamd) stores NULL, not an empty string.
+        let r = rig("2026-01-01T10:00:05Z");
+        add(&r, "sch_w", "cron", "2026-01-01T10:00:00Z");
+        r.gw.script(vec![accepted()]);
+        r.sched.run_pass().await;
+        let f = &r.store.fires_for("sch_w").unwrap()[0];
+        assert_eq!((f.agent_version.clone(), f.thread_id.clone()), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_fire_on_a_withdrawn_pin_is_denied_and_the_row_needs_attention() {
+        // vamd maps a withdrawn pin to AGENT_UNAVAILABLE: the grant is kept, nothing advances.
+        let r = rig("2026-01-01T10:00:05Z");
+        add(&r, "sch_y", "cron", "2026-01-01T10:00:00Z");
+        r.gw.script(vec![Ok(FireOutcome::Denied {
+            reason: DenyReason::AgentUnavailable,
+        })]);
+        r.sched.run_pass().await;
+        let s = sched_row(&r, "sch_y");
+        assert_eq!((s.state.as_str(), s.enabled), ("needs_attention", false));
+        assert_eq!(s.state_reason.as_deref(), Some("agent_unavailable"));
+        let f = &r.store.fires_for("sch_y").unwrap()[0];
+        assert_eq!(f.outcome.as_deref(), Some("denied"));
+        assert_eq!(f.agent_version, None);
+        assert!(pending(&r).is_empty());
     }
 
     /// A user's write (an `Edit`) that lands while the gateway call is in flight.
@@ -1052,11 +1126,24 @@ mod tests {
         for (outcome, at_once) in [("accepted", true), ("queued", false), ("duplicate", false)] {
             let r = rig("2026-01-01T10:00:02Z");
             add(&r, "sch_o", "once", "2026-01-01T10:00:00Z");
-            let run_id = "run1".to_string();
+            let (run_id, agent_version, thread_id) =
+                ("run1".to_string(), String::new(), String::new());
             r.gw.script(vec![Ok(match outcome {
-                "accepted" => FireOutcome::Accepted { run_id },
-                "queued" => FireOutcome::Queued { run_id },
-                _ => FireOutcome::Duplicate { run_id },
+                "accepted" => FireOutcome::Accepted {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
+                "queued" => FireOutcome::Queued {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
+                _ => FireOutcome::Duplicate {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
             })]);
             r.sched.run_pass().await;
             let s = sched_row(&r, "sch_o");
@@ -1380,6 +1467,8 @@ mod tests {
         );
         r.gw.script(vec![Ok(FireOutcome::Duplicate {
             run_id: "run1".into(),
+            agent_version: String::new(),
+            thread_id: String::new(),
         })]);
         r.sched.run_pass().await;
         let reqs = r.gw.fires();
