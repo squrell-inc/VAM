@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: schedule-lifecycle
-current_phase: 0   # W0 to W5 done on the lane; release PR to main only on the owner's word
+current_phase: 0   # W0 to W6 done on the lane (W4 removed by W6); release PR to main only on the owner's word
 base_branch: feat/scheduler-lifecycle
 wave_branches: feat/scheduler-lifecycle-wN-<slug>   # cut from the base; PRs target the base
 design_docs:
@@ -76,7 +76,7 @@ Done phase sections are deleted; git history keeps them.
 - [x] W3 fix C
 - [x] W4 fix B (removed by W6)
 - [x] W5 docs, `main` merged once, release readiness
-- [~] W6 remove the user-direct route (W4) and restore decision 5
+- [x] W6 remove the user-direct route (W4) and restore decision 5
 
 **Scenario delta**
 
@@ -96,7 +96,7 @@ Done phase sections are deleted; git history keeps them.
 | 3 | fix C: per-fire version and thread columns | `scheduled-run-records-the-agent-version`, `revoked-schedule-keeps-its-history` | vam | Sonnet | S, low | 2 (migration order) | [x] | |
 | 4 | fix B: user-direct Invoke (removed by W6) | none | vam | Sonnet medium | L, medium-high | 2, 3 | [x] | |
 | 5 | docs, merge `main` once, CI full, release PR | all four | vam | Sonnet low | S | 1 to 4 | [x] | |
-| 6 | remove W4: revert its merge, restore `work-outside-chat` decision 5, drop its scenario | none (main's chat-path schedule scenarios unchanged) | vam | Opus | S, low | 5 | [~] | |
+| 6 | remove W4: revert its merge, restore `work-outside-chat` decision 5, drop its scenario | none (main's chat-path schedule scenarios unchanged) | vam | Opus | S, low | 5 | [x] | 247 |
 
 W1 and W2 run in parallel after W0. App waves (Squrell-App): AW1 can start now; AW2 after W4;
 release VAM first.
