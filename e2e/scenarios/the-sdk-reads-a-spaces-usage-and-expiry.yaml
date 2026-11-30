@@ -1,0 +1,23 @@
+id: the-sdk-reads-a-spaces-usage-and-expiry
+title: The SDK reads a Space's expiry, keeps it, and reads its usage
+description: >
+  Under an idle TTL the script reads expiresAt on a new Space, sets keep so expiresAt goes away, runs one message and reads the App's usage with that Space listed.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/retention", status: 200, body: { mode: idle_ttl, idleTtlSeconds: 3600 } }
+  - node-script: { script: sdk/typescript/e2e/usage.mjs, as: shared-app, exit: ok, sends: [ask], contains: ["expiresAt set", "keep true", "expiresAt cleared", "usage lists sdk-u"] }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200, contains: sdk-u }
+guards:
+  - vam:sdk/typescript/src/**
+  - vam:crates/vam-orchestrator/src/app_quota.rs
+mock:
+  - when: { step: ask }
+    reply: { text: ok }
+status: pending
+expectFail: { step: when.1, class: product }
