@@ -164,7 +164,7 @@ The broker sends the token as proof that it holds the grant. `vamd` revokes the 
 
 ### `CheckRunGrants`
 
-The broker sends up to 100 grant tokens and gets one answer per token, in request order: `deny_reason` is `UNSPECIFIED` for a live grant and otherwise the reason a fire would be denied with (`REVOKED`, `EXPIRED`, `OWNER_DISABLED`, `WRONG_BROKER`, `INVALID_REQUEST`). An entry with `error` set could not be checked now; ask again later. It changes nothing: nothing is revoked, discarded or counted as a fire.
+The broker sends up to 100 grant tokens and gets one answer per token, in request order: `deny_reason` is `UNSPECIFIED` for a live grant and otherwise the reason a fire would be denied with (`REVOKED`, `EXPIRED`, `OWNER_DISABLED`, `WRONG_BROKER`, `INVALID_REQUEST`). `UNSPECIFIED` reports the grant lookup only: a later check of a fire, such as the tool approval, can still deny it. An entry with `error` set could not be checked now; ask again later. It changes nothing: nothing is revoked, discarded or counted as a fire.
 
 It runs the same checks as a fire before it looks at any token (the socket decides the broker; the approval, tier, permission and peer uid), and each token goes through the same grant lookup. A caller that fails the first checks gets `PERMISSION_DENIED` for the whole call, more than 100 tokens get `INVALID_ARGUMENT`, and a grant that belongs to another broker answers `WRONG_BROKER`. The schedule broker uses it to show a revoked schedule as revoked ([Schedule Broker](/hosted/schedule/#a-revoked-grant-reads-as-revoked)). An older `vamd` answers `UNIMPLEMENTED`.
 

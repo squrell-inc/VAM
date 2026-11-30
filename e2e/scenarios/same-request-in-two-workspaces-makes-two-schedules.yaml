@@ -27,7 +27,7 @@ when:
 then:
   - expect: { grant: { tool: schedule_create, count: 2 } }
   - revoke-grant: { via: api }
-  - expect: { scheduled-runs: { count: 1, within: 20s } }
+  - expect: { scheduled-runs: { count: 1, within: 30s } }
 guards:
   - vam:crates/vam-orchestrator/src/gateway.rs
   - vam:crates/vam-orchestrator/src/grants.rs

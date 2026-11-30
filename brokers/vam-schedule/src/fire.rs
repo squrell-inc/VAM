@@ -39,8 +39,9 @@ pub const MAX_IN_FLIGHT: usize = 4;
 pub const IDLE_CAP_SECS: i64 = 30;
 /// How often queued revokes are retried.
 pub const REVOKE_EVERY_SECS: i64 = 60;
-/// Most schedules one grant sweep looks at.
-const SWEEP_MAX_ROWS: usize = 10_000;
+/// Most schedules one grant sweep looks at (five `CheckRunGrants` calls), so a slow gateway
+/// holds the loop for a bounded time; the next pass carries on from where this one stopped.
+const SWEEP_MAX_ROWS: usize = 500;
 /// A single due time this late or less is a normal fire, not a catch-up (two idle caps).
 pub const ON_TIME_SLACK_SECS: i64 = 60;
 /// First backoff step and its cap.
@@ -271,6 +272,8 @@ pub struct Scheduler {
     wake: Arc<Notify>,
     jitter: Jitter,
     grants: GrantSync,
+    /// The last schedule id the grant sweep checked; empty starts from the top.
+    sweep_after: Arc<std::sync::Mutex<String>>,
 }
 
 impl Scheduler {
@@ -282,6 +285,7 @@ impl Scheduler {
             wake: Arc::new(Notify::new()),
             jitter: Arc::new(rand::random::<f64>),
             grants: GrantSync::default(),
+            sweep_after: Arc::new(std::sync::Mutex::new(String::new())),
         }
     }
 
@@ -317,11 +321,18 @@ impl Scheduler {
         let mut set: JoinSet<(String, bool)> = JoinSet::new();
         let mut inflight: HashSet<String> = HashSet::new();
         let mut last_revoke = i64::MIN;
+        // The grant sweep runs beside the loop, one at a time, so a slow gateway never delays a
+        // due fire, a wake or shutdown. Its writes are guarded by grant id and state, so a fire
+        // or user change that lands meanwhile wins.
+        let mut sweep: Option<tokio::task::JoinHandle<()>> = None;
         loop {
             let now = self.now();
             if now.saturating_sub(last_revoke) >= REVOKE_EVERY_SECS {
                 self.revoke_pass().await;
-                self.grant_sweep().await;
+                if sweep.as_ref().is_none_or(|h| h.is_finished()) {
+                    let me = self.clone();
+                    sweep = Some(tokio::spawn(async move { me.grant_sweep().await }));
+                }
                 last_revoke = now;
             }
             if let Err(e) = self.dispatch_due(&mut set, &mut inflight) {
@@ -356,6 +367,9 @@ impl Scheduler {
             }
         }
         set.abort_all();
+        if let Some(h) = sweep {
+            h.abort();
+        }
     }
 
     /// One pass for tests: start every due fire (4 at a time) and wait for them all.
@@ -430,17 +444,31 @@ impl Scheduler {
     /// still live, and end the rows whose grant was revoked or has expired (state truth: a fire
     /// would be denied anyway). Does nothing once an older `vamd` has answered `UNIMPLEMENTED`.
     pub async fn grant_sweep(&self) {
-        let rows = match self.store.grants_to_check(SWEEP_MAX_ROWS) {
+        let after = self
+            .sweep_after
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let rows = match self.store.grants_to_check(&after, SWEEP_MAX_ROWS) {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(error = %e, "grant sweep: reading the schedules failed");
                 return;
             }
         };
+        // A short page means the end of the table: the next pass starts from the top again.
+        let next = if rows.len() < SWEEP_MAX_ROWS {
+            String::new()
+        } else {
+            rows.last()
+                .map(|r| r.schedule_id.clone())
+                .unwrap_or_default()
+        };
         let ended = self
             .grants
             .reconcile(&self.store, self.gateway.as_ref(), self.now(), &rows)
             .await;
+        *self.sweep_after.lock().unwrap_or_else(|p| p.into_inner()) = next;
         if ended > 0 {
             tracing::info!(ended, "grant sweep ended schedules whose grant is gone");
         }
@@ -1692,7 +1720,7 @@ mod tests {
                 expected_version: a.version,
             })
             .unwrap());
-        assert_eq!(r.store.grants_to_check(10).unwrap().len(), 3);
+        assert_eq!(r.store.grants_to_check("", 10).unwrap().len(), 3);
         answers(
             &r,
             vec![Ok(vec![
@@ -1706,7 +1734,7 @@ mod tests {
         assert_eq!(sched_row(&r, "sch_b").state, "active");
         assert_eq!(sched_row(&r, "sch_c").state, "active");
         // An ended row is not asked about again.
-        assert_eq!(r.store.grants_to_check(10).unwrap().len(), 2);
+        assert_eq!(r.store.grants_to_check("", 10).unwrap().len(), 2);
     }
 
     #[tokio::test]

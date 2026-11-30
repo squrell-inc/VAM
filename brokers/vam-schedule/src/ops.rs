@@ -43,6 +43,8 @@ const DEFAULT_LIST_LIMIT: usize = 50;
 pub(crate) const MAX_LIST_LIMIT: usize = 200;
 const RECENT_FIRES: usize = 10;
 const CLIENT_REQUEST_ID_MAX: usize = 128;
+/// The reason on the revoke a create queues for a grant it did not store (a replay).
+pub const DUPLICATE_CREATE: &str = "duplicate create";
 
 /// A typed tool error: the code, and a message that starts with the code's name so the model
 /// (which only sees the message) can repair its call.
@@ -502,7 +504,7 @@ pub fn create(
         .as_ref()
         .map(|(target_scope, space_label)| RequestScope {
             target_scope: target_scope.clone(),
-            digest: request_digest(args, catch_up),
+            digest: request_digest(args, &title, catch_up),
             space_label: space_label.clone(),
         });
 
@@ -564,7 +566,7 @@ pub fn create(
 
 /// SHA-256 of the request's canonical JSON without `clientRequestId`, with the catch-up default
 /// filled in: two creates with the same digest ask for the same schedule.
-fn request_digest(args: &Map<String, Value>, catch_up: &str) -> String {
+fn request_digest(args: &Map<String, Value>, title: &str, catch_up: &str) -> String {
     fn canonical(v: &Value) -> Value {
         match v {
             Value::Object(m) => {
@@ -582,6 +584,7 @@ fn request_digest(args: &Map<String, Value>, catch_up: &str) -> String {
     }
     let mut m = args.clone();
     m.remove("clientRequestId");
+    m.insert("title".into(), json!(title));
     m.insert("catchUp".into(), json!(catch_up));
     let text = canonical(&Value::Object(m)).to_string();
     format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
@@ -592,7 +595,7 @@ fn give_up_extra(ctx: &Ctx<'_>, extra: &GrantInfo, now: i64) -> Result<(), ToolE
     ctx.store.queue_revoke(&PendingRevoke {
         grant_id: extra.id.clone(),
         token: extra.token.clone(),
-        reason: "duplicate create".into(),
+        reason: DUPLICATE_CREATE.into(),
         created_at: now,
         not_before: 0,
     })?;
@@ -1144,6 +1147,35 @@ mod tests {
         a.insert("clientRequestId".into(), json!(client_request_id));
         a.insert("title".into(), json!(title));
         a
+    }
+
+    #[test]
+    fn a_retry_that_only_pads_the_title_replays_and_a_new_title_conflicts() {
+        let r = rig();
+        let g = |id: &str| grant_in(id, "sp_1", SpaceOrigin::Existing);
+        let first = create(
+            &r.ctx(),
+            &admin(),
+            &scoped_args("req-t", "Nightly"),
+            Some(&g("T1")),
+        )
+        .unwrap();
+        let again = create(
+            &r.ctx(),
+            &admin(),
+            &scoped_args("req-t", "  Nightly "),
+            Some(&g("T2")),
+        )
+        .unwrap();
+        assert_eq!(first["scheduleId"], again["scheduleId"]);
+        assert_eq!(again["existing"], true);
+        let other = create(
+            &r.ctx(),
+            &admin(),
+            &scoped_args("req-t", "Weekly"),
+            Some(&g("T3")),
+        );
+        assert_eq!(other.unwrap_err().code, VamErrorCode::AlreadyExists);
     }
 
     fn revoked_grants(r: &Rig) -> Vec<String> {
