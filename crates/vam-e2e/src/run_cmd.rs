@@ -492,6 +492,14 @@ pub fn node_env(firecracker: bool) -> Result<Vec<(String, String)>, String> {
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         require_root_for_jailer(euid_from_status(&status))?;
         extra_env.extend(lane_assets()?);
+        // The extra images the lane built (`firecracker-assets.sh`): vamd starts from a cleared
+        // environment, so the folder is passed on by name.
+        if let Some(dir) = std::env::var("VAMD_IMAGES_DIR")
+            .ok()
+            .filter(|d| std::path::Path::new(d).is_dir())
+        {
+            extra_env.push(("VAMD_IMAGES_DIR".to_string(), dir));
+        }
         extra_env.extend(lane_diag_env_from(|k| std::env::var(k).ok()));
     } else {
         if let Ok(v) = std::env::var("VAMD_PROCESS_GUEST_BIN") {

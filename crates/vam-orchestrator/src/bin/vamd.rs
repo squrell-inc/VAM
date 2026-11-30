@@ -752,6 +752,33 @@ async fn main() {
     let manager_shutdown = manager.clone();
     let manager_sweeper = manager.clone();
 
+    // Extra images bake one at a time in the background, never while the node is full.
+    {
+        let busy_store = store.clone();
+        let busy: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+            busy_store
+                .load_all_sessions()
+                .map(|all| {
+                    all.iter()
+                        .filter(|s| {
+                            !matches!(
+                                s.observed_state,
+                                vam_orchestrator::session::ObservedState::Terminated
+                                    | vam_orchestrator::session::ObservedState::Failed
+                            )
+                        })
+                        .count()
+                        >= vam_orchestrator::golden_queue::SESSION_CAP
+                })
+                .unwrap_or(true)
+        });
+        tokio::spawn(vam_orchestrator::golden_queue::run(
+            vmm_factory.clone(),
+            drive9_root.clone(),
+            busy,
+        ));
+    }
+
     let manager_handle = tokio::spawn(run_manager_loop(
         store.clone(),
         vault.clone(),

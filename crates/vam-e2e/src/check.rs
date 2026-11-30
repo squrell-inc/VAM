@@ -633,6 +633,17 @@ fn check_scenario(
                         format!("{pos}: `state` belongs with `step` (a step state), not a gate"),
                     ));
                 }
+                if e.node
+                    .as_ref()
+                    .and_then(|n| n.within.as_deref())
+                    .is_some_and(|d| crate::engine::parse_duration(d).is_none())
+                {
+                    errors.push(CheckError::new(
+                        p,
+                        "expect",
+                        format!("{pos}: `node.within` must look like `30s`"),
+                    ));
+                }
                 if e.node.as_ref().is_some_and(|n| n.fields.is_empty()) {
                     errors.push(CheckError::new(
                         p,

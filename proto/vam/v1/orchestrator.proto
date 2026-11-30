@@ -144,6 +144,10 @@ message NodeImage {
   // `verifying` while the node hashes the rootfs, then `ready`, or `unverified` when the
   // manifest is missing or does not match the image.
   string state = 7;
+  // The golden snapshot of this image at the default size: `queued`, `baking`, `baked`,
+  // `failed`, `evicted` or `over_budget`. Empty when the node bakes no snapshots (a process node,
+  // `VAM_SNAPSHOT_RESTORE=0`, `VAMD_GOLDEN_BACKGROUND=off` for an extra image).
+  string golden = 8;
 }
 
 message NodeRuntime {

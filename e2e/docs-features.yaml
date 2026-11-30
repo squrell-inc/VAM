@@ -53,6 +53,7 @@ features:
       - skill-uses-python-pandas-and-git-on-the-standard-base
       - node-reports-the-standard-base-it-boots
       - node-reports-each-image-it-holds
+      - an-installed-image-is-baked-before-its-first-run
   - id: skill-requires-runtime-refused-at-install
     area: "Install and node"
     surface: "skill manifest requiresRuntime (>=X[.Y[.Z]], =X, *)"

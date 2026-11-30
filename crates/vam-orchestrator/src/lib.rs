@@ -40,6 +40,7 @@ pub mod evidence;
 pub mod first_key;
 pub mod gateway;
 pub mod golden;
+pub mod golden_queue;
 pub mod grants;
 pub mod guest_stream;
 pub mod hitl;
