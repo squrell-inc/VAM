@@ -198,12 +198,16 @@ export class AppClient {
     }
   }
 
-  /** Follow a run to its end and return its final state. */
-  async wait(runId: string, o: FollowOptions = {}): Promise<string> {
-    for await (const _ of this.follow(runId, o)) {
-      // drain
+  /**
+   * Follow a run to its end. Returns its final state and, when it finished, the agent's final
+   * `answer` (from the run's `run.completed` event).
+   */
+  async wait(runId: string, o: FollowOptions = {}): Promise<{ state: string; answer: string | undefined }> {
+    let answer: string | undefined;
+    for await (const ev of this.follow(runId, o)) {
+      if (ev.eventType?.endsWith("run.completed")) answer = answerOf(ev.payload);
     }
-    return (await this.getRun(runId)).state;
+    return { state: (await this.getRun(runId)).state, answer };
   }
 
   /** Approvals waiting on a run. Needs `ownerToken`. */
@@ -257,6 +261,15 @@ export class AppClient {
 
 export function createClient(opts: ClientOptions): AppClient {
   return new AppClient(opts);
+}
+
+function answerOf(payload: string | undefined): string | undefined {
+  try {
+    const v = JSON.parse(payload ?? "") as { answer?: unknown };
+    return typeof v.answer === "string" ? v.answer : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
