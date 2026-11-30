@@ -96,6 +96,7 @@ jobs:
       - name: Pack the tarball
         run: |
           npm run build
+          mkdir -p "$RUNNER_TEMP/pack"
           npm pack --pack-destination "$RUNNER_TEMP/pack"
           ls -l "$RUNNER_TEMP/pack"
           npm pack --dry-run --json | node -e 'const f=JSON.parse(require("fs").readFileSync(0,"utf8"))[0].files.map(x=>x.path); const bad=f.filter(p=>!(p==="package.json"||p==="README.md"||p.startsWith("LICENSE-")||p.startsWith("dist/"))); if(bad.length){console.error("unexpected files:",bad);process.exit(1)}'
