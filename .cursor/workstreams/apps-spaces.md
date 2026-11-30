@@ -3,7 +3,7 @@
 ```yaml
 status: active          # active | paused | done
 slug: apps-spaces
-current_phase: 6 (Phases 0, 2, 3 and 4 closed 2026-11-29, Phase 5 built 2026-11-30)
+current_phase: 7 (Phases 0, 2, 3 and 4 closed 2026-11-29, Phases 5 and 6 built 2026-11-30)
 base_branch: feat/apps-spaces
 design_docs:
   - design/vam-apps-spaces.md   # read "Amendment 2026-11-28" first; it supersedes the phase list
@@ -205,14 +205,15 @@ pieces (none exists, so no clash): `shared-app`, and the variants below.
 | P5 | `an-app-limit-denies-an-egress-host-its-owner-may-reach` | `shared-app-egress-probe` | — |
 | P5 | `a-shared-app-run-reads-no-owner-secrets` | `shared-app-owner-token`, `agent-with-owner-token-skill` | AS-4.5 |
 | P5 | `a-shared-app-reads-only-its-own-vault-secrets` | same, App secret set by API | — |
-| P6 | `a-space-read-shows-when-its-history-expires` | `shared-app-with-idle-ttl` (new) | proposed (Q9) |
-| P6 | `an-app-key-keeps-its-own-space` | `shared-app-with-idle-ttl` | proposed (Q9) |
-| P6 | `an-app-reports-runs-tokens-and-cost-per-space` | `shared-app`, two Spaces | proposed (Q9) |
-| P6 | `an-idle-shared-space-is-reaped-within-its-ttl` | `shared-app-with-idle-ttl` | — |
+| P6 | `a-space-read-shows-when-its-history-expires` | `shared-app` | AS-6.5 |
+| P6 | `an-app-key-keeps-its-own-space` | `shared-app` | AS-6.5 |
+| P6 | `an-app-reports-runs-tokens-and-cost-per-space` | `shared-app`, two Spaces | AS-6.6 |
+| P6 | `an-idle-shared-space-is-reaped-within-its-ttl` | `shared-app` | uses `POST /v1/admin/reap` |
 | P6 | `a-kept-space-is-never-reaped` | `shared-app` | — |
-| P6 | `a-space-with-a-parked-run-is-not-reaped` | `shared-app`, `agent-with-guarded-tool` | — |
+| P6 | `a-space-with-a-parked-run-is-not-reaped` | `shared-app-guarded`, `agent-with-guarded-tool` | — |
 | P6 | `deleting-a-space-erases-it-at-once` | `shared-app` | — |
-| P6 | `an-app-over-its-run-quota-is-refused-with-a-typed-reason` | `shared-app-with-a-run-quota` (new) | the typed reason comes from S1's `QUOTA` |
+| P6 | `erasing-a-space-scrubs-what-its-runs-held` | `shared-app-guarded` | added after the review |
+| P6 | `an-app-over-its-space-rate-is-refused-with-a-typed-reason` | `shared-app` | the run cap is a unit test; see hand-off 2 |
 | P7 | `the-sdk-creates-a-space-runs-and-follows-events` | `shared-app` | — |
 | P7 | `the-sdk-answers-an-approval-and-the-run-resumes` | `shared-app`, `agent-with-guarded-tool` | — |
 | P7 | `the-example-app-gives-two-visitors-two-private-spaces` | `shared-app` | — |
@@ -740,14 +741,15 @@ owner could use.
 
 **Goal:** Idle Spaces are reaped, quotas refuse with typed reasons.  
 **Depends on:** Phases 3 and 4  
-**Plan:** not drafted  
+**Plan:** built 2026-11-30 (defaults: shared Apps idle_ttl 30 days; 10 concurrent runs, 30 Space creates a minute)  
+**Hand-off from P6:** (1) The concurrent-run cap is soft: count-then-insert in `start_run`, and runs resumed from an approval are not re-counted. (2) No process scenario holds a run in flight long enough to prove the run cap; it has a unit test only. (3) HSP `RATE_LIMITED` for quota refusals is not wired (HTTP 429 only). (4) Erase scrubs prompts, results, queued messages and notifications but not the run event log or `sessions` rows; the run rows stay for usage. (5) The reaper skips Spaces whose workspace lock is held; a lock that is never released blocks reaping forever. (6) No reactivation path exists for a deactivated App, so its 30-day grace only delays erasure. (7) Personal Spaces are not reaped or erasable through App routes.  
 **Exit:** idle Spaces reaped within the 30-day cap; quotas refuse with typed
 reasons; erasure immediate.
 
-- [ ] AS-6.1 Retention policy and `spaces.keep`
-- [ ] AS-6.2 Reaper (skips locked and parked)
-- [ ] AS-6.3 Erasure and deactivation
-- [ ] AS-6.4 Quotas
+- [x] AS-6.1 Retention policy and `spaces.keep`
+- [x] AS-6.2 Reaper (skips locked and parked)
+- [x] AS-6.3 Erasure and deactivation
+- [x] AS-6.4 Quotas
 
 ### Phase 7 — Integrator kit and Apps screens
 
@@ -787,3 +789,4 @@ Work that must not be pulled into this tracker.
 | 2026-11-29 | 3 | Phase 3 built: W0 scenarios (PR 186), W1 mint rule, `capabilities` narrowing, reassign guard, CLI `--keep-keys`/`--revoke-keys` (PR 187), W2 App Spaces by ref, App routes, surface guard and allowlist rows (PR 191), W3 CLI `vam apps spaces`, docs, close. Decided: an App Space is the App's, not the owner's workspace; owner reads only; environments stay two Apps on one node. Scoreboard: 7 scenarios green (1 in W1, 6 in W2), guarded set green, 0 red, 1 fix cycle (route-sweep test), disk cleaned twice |
 | 2026-11-29 | 4 | Phase 4 built: W0 scenarios (PR 196), W1 resolution step and App key `POST /v1/runs` (PR 197), W2 pin-move route, run stamping and filters, App key run reads, workspace re-pin, chat-as-App-key runner step (PR 199), W3 CLI `vam apps pin` and `vam apps runs list`, docs, Opus review (GO with fixes, all applied: an App key never picks a run id, its idempotency key sees only its own App's runs, repin only for shared-App Spaces, queued App messages take the current pin, no playbookRef for App runs, no owner steering of an App run, 404 before agent access for an App Space), close. AS-4.5 (owner secrets) moved to P5. Scoreboard: 6 scenarios green (5 new, 1 changed), 0 red, wall about 3 h |
 | 2026-11-30 | 5 | Phase 5 built: W0 scenarios (PR 205), W1 limit store, validation and routes (PR 206), W2 PEP enforcement for tools, paths and egress (PR 207), W3 App vault secrets, secret principal and Opus review fixes (PR 208). Hybrid C: limit is forbid-only, digest-pinned, with history; the owner changes it only in staging, an admin on prod. Closes AS-4.5. Scoreboard: 6 scenarios green, 0 red |
+| 2026-11-30 | 6 | Phase 6 built: W0 scenarios (PR 211), W1 retention, `spaces.keep`, `expiresAt` and Space erase (PR 213), W2 reaper on the 60 s sweeper with the deactivated-App cascade and `POST /v1/admin/reap` (PR 214), W3 per-App quotas with typed 429, usage read, Opus review fixes (PR 215): erase now scrubs run content and refuses a held workspace lock, a queued message at the run cap stays queued, usage keeps erased Spaces, a Space erased mid-start cannot gain a run. Scoreboard: 9 scenarios green, 0 red |
