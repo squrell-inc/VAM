@@ -21,6 +21,8 @@ use crate::output::{self, ExitCode};
 
 const STATE_DIR: &str = "/var/lib/vam";
 const ASSETS_DIR: &str = "/var/lib/vam/assets";
+/// Where the node holds its extra images (`VAMD_IMAGES_DIR`): one folder per image.
+pub(crate) const IMAGES_DIR: &str = "/var/lib/vam/images";
 const ENV_FILE: &str = "/etc/vam/vamd.env";
 const UNIT_FILE: &str = "/etc/systemd/system/vamd.service";
 const DEFAULT_PORT: u16 = 8080;
@@ -36,6 +38,8 @@ pub struct Options {
     pub host_name: Option<String>,
     pub checkout: Option<PathBuf>,
     pub kit: Option<PathBuf>,
+    /// Curated images to build and hold beside the base (`--image vam/python,vam/node`).
+    pub images: Vec<String>,
     /// First-party brokers to install and register (`--broker`).
     pub brokers: Vec<super::node_broker::Broker>,
     /// The global `--host` and `--token`, used to register the brokers.
@@ -698,6 +702,7 @@ pub async fn run_install(o: Options) -> Result<()> {
     step_state_dir(&root)?;
     step_assets(&root).await?;
     step_base(&root, &o).await?;
+    step_images(&root, &o)?;
 
     // Everything the node needs is in place: the jailer rules can now be judged for real.
     let after = node_init::run_checks(&root, Some(&vamd));
@@ -719,7 +724,11 @@ pub async fn run_install(o: Options) -> Result<()> {
         .host_name
         .clone()
         .or_else(|| env_value(&existing, "VAMD_TLS_SANS"));
-    let env_text = env_file_text(sans.as_deref());
+    let mut env_text = env_file_text(sans.as_deref());
+    // A node that holds extra images keeps saying so on every later init, with or without --image.
+    if !o.images.is_empty() || env_value(&existing, "VAMD_IMAGES_DIR").is_some() {
+        env_text.push_str(&format!("VAMD_IMAGES_DIR={IMAGES_DIR}\n"));
+    }
     if write_if_changed(&env_path, env_text.as_bytes(), 0o600)? {
         done("env-file", &format!("wrote {} (0600)", env_path.display()));
     } else {
@@ -794,6 +803,228 @@ pub async fn run_install(o: Options) -> Result<()> {
     println!("  vam node status");
     println!("Or open the app at https://{host}:{DEFAULT_PORT}/ and sign in with the key.");
     Ok(())
+}
+
+/// A curated image `vam node init --image` can build: the short name `build-rootfs.sh --image`
+/// takes, and the pins keys that name its image and revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CuratedImage {
+    Python,
+    Node,
+}
+
+impl CuratedImage {
+    pub(crate) fn short(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+            Self::Node => "node",
+        }
+    }
+    fn revision_key(self) -> &'static str {
+        match self {
+            Self::Python => "PYTHON_IMAGE_REVISION",
+            Self::Node => "NODE_IMAGE_REVISION",
+        }
+    }
+    pub(crate) fn name(self) -> String {
+        format!("vam/{}", self.short())
+    }
+}
+
+/// `vam/python`, `vam/python:1` and `python` name the same image; anything else is refused.
+pub(crate) fn parse_images(names: &[String]) -> Result<Vec<CuratedImage>> {
+    let mut out = Vec::new();
+    for raw in names {
+        let bare = raw.trim().split(':').next().unwrap_or("");
+        let bare = bare.strip_prefix("vam/").unwrap_or(bare);
+        let image = match bare {
+            "python" => CuratedImage::Python,
+            "node" => CuratedImage::Node,
+            _ => bail!("unknown image `{raw}`: this release builds vam/python and vam/node"),
+        };
+        if !out.contains(&image) {
+            out.push(image);
+        }
+    }
+    Ok(out)
+}
+
+/// `KEY=value` from a pins file.
+fn pin_in(pins: &Path, key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(pins).ok()?;
+    text.lines().find_map(|l| {
+        let v = l.strip_prefix(key)?.strip_prefix('=')?;
+        Some(v.trim().trim_matches(['"', '\'']).to_string())
+    })
+}
+
+/// The folder an image lives in: `<images dir>/vam-python@1`.
+fn image_dir(root: &Path, image: CuratedImage, revision: &str) -> PathBuf {
+    under(root, IMAGES_DIR).join(format!("vam-{}@{revision}", image.short()))
+}
+
+/// Build each requested image into its folder under the images directory, from the kit or the
+/// checkout the base was built from. A folder whose stamp matches is left alone.
+fn step_images(root: &Path, o: &Options) -> Result<()> {
+    if o.images.is_empty() {
+        return Ok(());
+    }
+    let images = parse_images(&o.images)?;
+    let exe = std::env::current_exe().ok();
+    let source = pick_source(
+        o.kit.as_deref(),
+        o.checkout.as_deref(),
+        std::env::current_dir().ok().as_deref(),
+        exe.as_deref(),
+    );
+    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let (builder_dir, pins, stamp_base, runtime, from_kit) = match &source {
+        Source::Kit(dir) => {
+            let kit = Kit::load(dir)?;
+            let runtime = kit.runtime(exe.as_deref())?;
+            let stamp = kit.stamp(&sha256_path(&runtime)?);
+            (kit.dir.clone(), kit.dir.join("pins"), stamp, Some(runtime), true)
+        }
+        Source::Checkout(c) => {
+            if root != Path::new("/") {
+                bail!("refusing to build images from a checkout under --root: pass --kit DIR");
+            }
+            (c.clone(), c.join("scripts/base/pins"), build_stamp(c), None, false)
+        }
+        Source::None => bail!(
+            "images need a recipe to build from: run from a node bundle, pass --kit DIR or pass --checkout DIR"
+        ),
+    };
+    for image in images {
+        let revision = pin_in(&pins, image.revision_key())
+            .filter(|r| !r.is_empty())
+            .ok_or_else(|| anyhow!("{} has no {}", pins.display(), image.revision_key()))?;
+        let dir = image_dir(root, image, &revision);
+        let want = format!("{stamp_base}\nimage:{}", image.short());
+        let stamp_file = dir.join("rootfs.stamp");
+        let built = dir.join("rootfs.ext4").is_file() && dir.join("rootfs.base.json").is_file();
+        let have = std::fs::read_to_string(&stamp_file).ok();
+        let step = format!("image {}", image.name());
+        if built && have.as_deref().is_some_and(|h| h.trim() == want) {
+            unchanged(&step, &format!("{} matches its recipe", dir.display()));
+            continue;
+        }
+        std::fs::create_dir_all(&dir)?;
+        println!("building {} (this takes a while) ...", image.name());
+        let mut cmd = Command::new("bash");
+        if from_kit {
+            cmd.arg(abs(&builder_dir).join("build-rootfs.sh"));
+        } else {
+            cmd.arg("scripts/build-rootfs.sh");
+        }
+        cmd.arg("--image").arg(image.short());
+        if let Some(r) = &runtime {
+            cmd.arg("--runtime").arg(abs(r));
+        }
+        let status = cmd
+            .current_dir(&builder_dir)
+            .env("VAM_ROOTFS_OUT", abs(&dir.join("rootfs.ext4")))
+            .status()
+            .context("run build-rootfs.sh (needs docker and e2fsprogs)")?;
+        if !status.success() {
+            bail!(
+                "build-rootfs.sh --image {} failed ({status})",
+                image.short()
+            );
+        }
+        write_if_changed(&stamp_file, want.as_bytes(), 0o644)?;
+        done(&step, &format!("built into {}", dir.display()));
+    }
+    Ok(())
+}
+
+/// `--check` lines for the requested images: each folder holds a rootfs and a manifest whose
+/// digest matches it.
+pub(crate) fn image_lines(root: &Path, names: &[String]) -> Vec<Line> {
+    let images = match parse_images(names) {
+        Ok(i) => i,
+        Err(e) => {
+            return vec![node_init::problem(
+                "image",
+                node_init::Status::Wrong,
+                format!("{e:#}"),
+                "name vam/python, vam/node, or both",
+            )]
+        }
+    };
+    images
+        .into_iter()
+        .map(|image| {
+            let check = format!("image-{}", image.short());
+            let fix = format!("run `vam node init --image {}` to build it", image.name());
+            let prefix = format!("vam-{}@", image.short());
+            let found = std::fs::read_dir(under(root, IMAGES_DIR))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with(&prefix))
+                        && p.join("rootfs.ext4").is_file()
+                });
+            let Some(dir) = found else {
+                return node_init::problem(
+                    &check,
+                    node_init::Status::Missing,
+                    format!(
+                        "no {} image under {}",
+                        image.name(),
+                        under(root, IMAGES_DIR).display()
+                    ),
+                    fix,
+                );
+            };
+            let manifest = dir.join("rootfs.base.json");
+            let digest = std::fs::read_to_string(&manifest)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v["digest"].as_str().map(str::to_string));
+            let Some(digest) = digest else {
+                return node_init::problem(
+                    &check,
+                    node_init::Status::Missing,
+                    format!(
+                        "{} is missing or has no digest: the node would report no runtimes",
+                        manifest.display()
+                    ),
+                    fix,
+                );
+            };
+            let want = digest
+                .trim()
+                .strip_prefix("sha256:")
+                .unwrap_or(digest.trim())
+                .to_ascii_lowercase();
+            match sha256_path(&dir.join("rootfs.ext4")) {
+                Ok(actual) if actual == want => node_init::good(
+                    &check,
+                    format!("{} (digest matches its manifest)", dir.display()),
+                ),
+                Ok(actual) => node_init::problem(
+                    &check,
+                    node_init::Status::Wrong,
+                    format!(
+                        "{} has sha256 {actual}, its manifest says {want}",
+                        dir.display()
+                    ),
+                    fix,
+                ),
+                Err(e) => node_init::problem(
+                    &check,
+                    node_init::Status::Wrong,
+                    format!("{} cannot be read: {e}", dir.display()),
+                    fix,
+                ),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -913,6 +1144,7 @@ esac\n",
             host_name: Some("node.example".into()),
             checkout: None,
             kit: None,
+            images: Vec::new(),
             brokers: vec![],
             api_host: None,
             api_token: None,
@@ -969,6 +1201,7 @@ esac\n",
             host_name: None,
             checkout: None,
             kit: None,
+            images: Vec::new(),
             brokers: vec![],
             api_host: None,
             api_token: None,
@@ -1069,5 +1302,44 @@ esac\n",
         assert_ne!(old, new);
         assert!(new.contains("ExecStart=/opt/vam-2/vamd\n"));
         assert_eq!(old.replace("vam-1", "vam-2"), new);
+    }
+
+    #[test]
+    fn image_names_parse_in_every_spelling_and_unknown_ones_are_refused() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let got = parse_images(&names(&["vam/python:1", "node", "vam/node"])).unwrap();
+        assert_eq!(got, [CuratedImage::Python, CuratedImage::Node]);
+        let e = parse_images(&names(&["vam/java"])).unwrap_err().to_string();
+        assert!(e.contains("vam/java") && e.contains("vam/python"));
+    }
+
+    #[test]
+    fn a_requested_image_is_checked_for_its_folder_and_its_digest() {
+        let t = tempfile::tempdir().unwrap();
+        let names = vec!["vam/node".to_string()];
+        let lines = image_lines(t.path(), &names);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].status, node_init::Status::Missing);
+        assert!(lines[0].fix.contains("--image vam/node"));
+
+        let dir = image_dir(t.path(), CuratedImage::Node, "1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rootfs.ext4"), b"image").unwrap();
+        let sha = sha256_bytes(b"image");
+        std::fs::write(
+            dir.join("rootfs.base.json"),
+            format!("{{\"name\":\"vam/node:1\",\"digest\":\"sha256:{sha}\"}}"),
+        )
+        .unwrap();
+        assert_eq!(
+            image_lines(t.path(), &names)[0].status,
+            node_init::Status::Ok
+        );
+
+        std::fs::write(dir.join("rootfs.ext4"), b"changed").unwrap();
+        assert_eq!(
+            image_lines(t.path(), &names)[0].status,
+            node_init::Status::Wrong
+        );
     }
 }

@@ -19,7 +19,7 @@ asset="$out/vam-node-$v-$tgt.tar.gz"
 [ -f "$asset" ] && ok "named vam-node-<v>-<target>.tar.gz" || bad "no $asset"
 listing="$(tar -tzf "$asset" | sed "s#^vam-node-$v-$tgt/##" | sort)"
 for want in vamd vam vam-web-broker vam-schedule-broker vam-notify-broker vam-runtime scripts/assets.pins LICENSE-APACHE LICENSE-MIT NOTICE README.md \
-  share/vam/base/build-rootfs.sh share/vam/base/Dockerfile share/vam/base/pins share/vam/base/resolve-pins.sh share/vam/base/manifest.json; do
+  share/vam/base/build-rootfs.sh share/vam/base/Dockerfile share/vam/base/pins share/vam/base/resolve-pins.sh share/vam/base/images/python/Dockerfile share/vam/base/images/node/Dockerfile share/vam/base/manifest.json; do
   expect_match "holds $want" "^$(printf '%s' "$want" | sed 's/\./\\./g')\$" "$listing"
 done
 expect_nomatch "has one top directory" "^(\.\.|/)" "$(tar -tzf "$asset")"
@@ -29,7 +29,7 @@ d="$x/vam-node-$v-$tgt"
 kit="$d/share/vam/base"
 expect_eq "the manifest names the base" "vam/base:2" "$(jq -r .name "$kit/manifest.json")"
 expect_eq "the manifest names the version" "$v" "$(jq -r .version "$kit/manifest.json")"
-expect_eq "the manifest lists exactly the kit files" "Dockerfile build-rootfs.sh pins resolve-pins.sh" "$(jq -r '.files | keys | join(" ")' "$kit/manifest.json")"
+expect_eq "the manifest lists exactly the kit files" "Dockerfile build-rootfs.sh images/node/Dockerfile images/python/Dockerfile pins resolve-pins.sh" "$(jq -r '.files | keys | join(" ")' "$kit/manifest.json")"
 expect_ok "every manifest sha256 matches its file" bash -c "cd '$kit' && jq -r '.files | to_entries[] | \"\\(.value)  \\(.key)\"' manifest.json | sha256sum -c -"
 [ -x "$d/vamd" ] && [ -x "$kit/build-rootfs.sh" ] && ok "binaries and build-rootfs.sh are executable" || bad "mode lost"
 cmp -s "$d/vam-runtime" "$t_tmp/vam-runtime" && ok "vam-runtime is the file given" || bad "vam-runtime differs"

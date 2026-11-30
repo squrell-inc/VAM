@@ -115,6 +115,8 @@ The node reports its base at `GET /v1/node` and `vam node status`: the name, whe
 
 A node can hold more images beside the default one: put each in `VAMD_IMAGES_DIR` (default `/var/lib/vam/images`), a folder with `rootfs.ext4` and `rootfs.base.json`. `GET /v1/node` lists every image under `status.images`, the default first and flagged `default`, each with its runtimes and a `state` (`verifying` while the node hashes it, then `ready`, or `unverified` when the manifest does not match). Every run still boots the default image. A skill refused for a runtime is told which images the node holds.
 
+To add the curated images, run `vam node init --image vam/python,vam/node`. It builds each from the same kit or checkout as the base (Docker and e2fsprogs needed) into `/var/lib/vam/images/vam-python@1/` and `vam-node@1/`, and writes `VAMD_IMAGES_DIR` to the env file. `vam/python:1` adds scipy, scikit-learn and matplotlib to the base's Python set; `vam/node:1` adds Node.js 24 LTS and npm. Neither installs packages in the guest: a skill brings its own by lockfile. `vam node init --check --image vam/node` verifies that the image is there and matches its manifest.
+
 ### `requiresRuntime`
 
 A skill whose scripts need a runtime or version the base may lack sets `requiresRuntime` in its `manifest.json`, for example `{ "python": ">=3.12", "git": "*" }`. The node checks it when the skill package is installed and again at release, and refuses a skill the base cannot run, with a message naming the base and the runtime (for example, a skill needing `java >=21` is refused by `vam/base:2`). So a skill fails at install, not halfway through a run. See [Skills: `requiresRuntime`](/authoring/skill-manifest/#requiresruntime).

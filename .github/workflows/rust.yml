@@ -28,10 +28,12 @@ on:
         type: boolean
         default: false
       base:
-        description: "Guest base the firecracker job builds and boots: standard (Debian slim, Python, git, Bun) or minimal (the deprecated busybox image)"
+        description: "Guest base the firecracker job builds and boots: standard (Debian slim, Python, git, Bun), python (vam/python:1), node (vam/node:1) or minimal (the deprecated busybox image)"
         type: choice
         options:
           - standard
+          - python
+          - node
           - minimal
         default: standard
 
@@ -354,7 +356,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vam-assets
-          key: fc-assets-${{ inputs.base || 'standard' }}-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
+          key: fc-assets-${{ inputs.base || 'standard' }}-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
           restore-keys: fc-assets-${{ inputs.base || 'standard' }}-
       - name: Check assets (cheap, first)
         env:
@@ -378,6 +380,9 @@ jobs:
             . scripts/base/pins
             pull "debian:${DEBIAN_TAG}@${DEBIAN_DIGEST}"
           fi
+          # The node image on every lane run that does not boot it already, held beside the default,
+          # so its build, boot and report are exercised (the default image is unchanged).
+          case "$VAM_BASE" in standard|python) export VAM_EXTRA_IMAGES=node ;; esac
           scripts/e2e/firecracker-assets.sh --env-file "$GITHUB_ENV" 2>&1 | tee "$RUNNER_TEMP/assets.log"
           # Runner disk: the Docker image, layers and the export staging tree are not needed
           # again. The ext4 image is what the lane boots.
