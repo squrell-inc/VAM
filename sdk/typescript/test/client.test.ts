@@ -85,6 +85,16 @@ test("follow yields each event once, in order, and ends after the terminal state
   assert.match(calls[3]?.url ?? "", /events\?after=2$/);
 });
 
+test("wait returns the final state and the agent's answer", async () => {
+  const { f } = fake([
+    { status: 200, body: { status: { state: "RUN_STATE_SUCCEEDED" } } },
+    { status: 200, body: { events: [{ sequence: "4", eventType: "vam.v1.run.completed", payload: "{\"answer\":\"hi\"}" }] } },
+    { status: 200, body: { status: { state: "RUN_STATE_SUCCEEDED" } } },
+  ]);
+  const done = await createClient(opts(f)).wait("urn:vam:run:h/o/r1", { pollMs: 1 });
+  assert.deepEqual(done, { state: "RUN_STATE_SUCCEEDED", answer: "hi" });
+});
+
 test("a quota refusal is a QuotaError with the reason and delay", async () => {
   const { f } = fake([
     {

@@ -9,7 +9,7 @@ given:
   - agent-plain
   - shared-app
 when:
-  - node-script: { script: examples/app-sdk/e2e/two-visitors.mjs, as: shared-app, exit: ok, sends: [ask], contains: ["visitor a replied", "visitor b replied", "spaces differ", "visitor b cannot read a"], timeout: 90 }
+  - node-script: { script: examples/app-sdk/e2e/two-visitors.mjs, as: shared-app, exit: ok, sends: [ask], contains: ["visitor a replied", "visitor b replied", "spaces differ", "visitor b cannot read a", "a keeps one space"], timeout: 90 }
 then:
   - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200 }
 guards:
@@ -18,5 +18,4 @@ guards:
 mock:
   - when: { step: ask }
     reply: { text: hello visitor }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

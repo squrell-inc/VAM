@@ -11,6 +11,7 @@ const vam = createClient({ baseUrl: process.env.VAM_URL!, appKey: process.env.VA
 const { space } = await vam.space(hash(session.id));          // same ref, same Space
 const run = await vam.startRun({ spaceId: space.spaceId, prompt: "Summarise my last order" });
 for await (const ev of vam.follow(run.runId)) console.log(ev.eventType);
+// or: const { state, answer } = await vam.wait(run.runId);
 ```
 
 Calls: `space`, `getSpace`, `listSpaces`, `keepSpace`, `deleteSpace`, `usage`, `startRun`, `getRun`,
