@@ -285,6 +285,15 @@ an agent. The routes below take `sessions:write` unless they say otherwise.
   only) only an org admin may. Every change is kept in the history with its digest. An App key
   cannot read or change the limit. An agent or org policy that names an `App` is refused at publish.
 
+- `PUT /v1/apps/{id}/secrets/{name} {value, kind?, allowedDestinations?}`, `GET /v1/apps/{id}/secrets`,
+  `GET` and `DELETE /v1/apps/{id}/secrets/{name}` (owner or `users:admin`, `sessions:write`) manage
+  the App's **own secrets**. A run of a shared App reads its secrets, connected accounts and tool
+  credentials from the App's own vault partition and never from its owner's, so nothing the owner
+  stored or connected for themselves is reachable from it; org-level rows (the node's model keys,
+  an admin's connector client) stay visible as for every run. Values are write-only: no route
+  returns one. A personal App keeps using its owner's secrets (400 on these routes). Moving the
+  App to another owner leaves its secrets in place.
+
 ### App keys
 
 An App key lets an App's backend read its own App. It is an `http` key bound to one shared App.

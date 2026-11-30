@@ -3855,6 +3855,51 @@ mod apps_tests {
     }
 
     #[test]
+    fn app_secrets_set_list_and_rm_call_the_app_routes() {
+        let server = MockServer::start();
+        let set = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/secrets/api-token"))
+                .json_body(serde_json::json!({"value": "s3cret"}));
+            then.status(200)
+                .body(r#"{"name":"api-token","kind":"inference","fingerprint":"ab12"}"#);
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "secrets",
+                "set",
+                APP,
+                "api-token",
+                "--value",
+                "s3cret",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        set.assert();
+        assert!(!text(&out).0.contains("s3cret"));
+        let list = server.mock(|when, then| {
+            when.method(GET).path(format!("/v1/apps/{APP}/secrets"));
+            then.status(200).body(
+                r#"{"secrets":[{"name":"api-token","kind":"inference","fingerprint":"ab12"}]}"#,
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "secrets", "list", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        list.assert();
+        assert!(text(&out).0.contains("api-token") && text(&out).0.contains("FINGERPRINT"));
+        let rm = server.mock(|when, then| {
+            when.method(httpmock::Method::DELETE)
+                .path(format!("/v1/apps/{APP}/secrets/api-token"));
+            then.status(200).body(r#"{"name":"api-token"}"#);
+        });
+        let out = run_vam_against(&server, &["apps", "secrets", "rm", APP, "api-token"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        rm.assert();
+    }
+
+    #[test]
     fn keys_list_prints_state_and_never_a_secret() {
         let server = MockServer::start();
         server.mock(|when, then| {

@@ -361,3 +361,31 @@ fn skills_list_packages_and_manifests_and_a_released_package_hides_its_manifest(
         .unwrap();
     assert!(skill_names(&bob).contains(&"bob-pkg-wip:draft".to_string()));
 }
+
+#[test]
+fn only_a_run_of_a_shared_app_has_a_shared_app_id() {
+    let store = store();
+    let shared = store
+        .create_shared_app_once("alice", "k", "n", "urn:agent:a", "1.0.0")
+        .unwrap();
+    let personal = {
+        let conn = store.connection.lock().unwrap();
+        crate::apps::ensure_personal_app_in(&conn, "alice", "urn:agent:a").unwrap()
+    };
+    let run = |name: &str| ResourceId {
+        urn: format!("urn:vam:run:local.vam.dev/acme/{name}"),
+    };
+    for (name, app) in [("s", &shared.app_id), ("p", &personal)] {
+        store.create_run(&run(name)).unwrap();
+        store
+            .stamp_run_place(&run(name).urn, Some(app), "sp_1")
+            .unwrap();
+    }
+    store.create_run(&run("none")).unwrap();
+    assert_eq!(
+        store.run_shared_app_id(&run("s").urn).unwrap().as_deref(),
+        Some(shared.app_id.as_str())
+    );
+    assert_eq!(store.run_shared_app_id(&run("p").urn).unwrap(), None);
+    assert_eq!(store.run_shared_app_id(&run("none").urn).unwrap(), None);
+}

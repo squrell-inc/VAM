@@ -2025,7 +2025,7 @@ impl SessionSecurityContext {
         }
         let (connection_id, _) =
             vam_spec::validation::parse_mcp_adapter_id(&catalog_entry.entrypoint)?;
-        let owner = store.session_owner_user_id(&self.session_id).ok()?;
+        let owner = store.session_secret_principal(&self.session_id).ok()?;
         let conn =
             crate::mcp_registry::visible_mcp_connection(store, &owner, &connection_id).ok()?;
         if conn.auth_mode != crate::mcp_registry::McpAuthMode::Oauth

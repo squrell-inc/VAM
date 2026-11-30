@@ -114,7 +114,7 @@ pub fn declared_effect(
             .and_then(|tool| tool.effect.clone());
     }
     if let Some((connection_id, export)) = vam_spec::validation::parse_mcp_adapter_id(adapter_id) {
-        let owner = store.session_owner_user_id(session_id).ok()?;
+        let owner = store.session_secret_principal(session_id).ok()?;
         let conn =
             crate::mcp_registry::visible_mcp_connection(store, &owner, &connection_id).ok()?;
         // The owner's declaration: the class and, optionally, a verify read.
