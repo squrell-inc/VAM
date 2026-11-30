@@ -42,9 +42,12 @@ if [ "$fc" -eq 1 ]; then
   done
   if [ -z "${VAM_E2E_SKIP_BUILD:-}" ]; then
     # The default vamd: no process-guest feature, so the node reports guestMode: vm.
-    cargo build -q -p vam-orchestrator -p vam-e2e
+    cargo build -q -p vam-orchestrator -p vam-cli -p vam-e2e
     mkdir -p "$target_dir/e2e-bin-vm"
     cp -f "$target_dir/debug/vamd" "$target_dir/e2e-bin-vm/vamd"
+    # The `vam` CLI for `cli` steps (the image scenarios build drafts with it).
+    cp -f "$target_dir/debug/vam" "$target_dir/e2e-bin-vm/vam"
+    export VAM_E2E_CLI="$target_dir/e2e-bin-vm/vam"
     export VAM_E2E_VAMD="$target_dir/e2e-bin-vm/vamd"
     # The effects test broker (built by vam-orchestrator): the kill-mid-task row reads its ledger.
     cp -f "$target_dir/debug/hsp-echo-broker" "$target_dir/e2e-bin-vm/hsp-echo-broker"

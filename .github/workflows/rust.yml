@@ -485,6 +485,7 @@ jobs:
           mapfile -t VENV < <(env | grep -E '^VAMD?_[A-Za-z0-9_]*=')
           sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$PWD/target/e2e-bin-vm/vamd" \
             VAM_E2E_TEST_BROKER="$PWD/target/e2e-bin-vm/hsp-echo-broker" \
+            VAM_E2E_CLI="$PWD/target/e2e-bin-vm/vam" \
             scripts/e2e/run.sh --firecracker --out "$RUNNER_TEMP/e2e-fc" 2>&1 | tee "$RUNNER_TEMP/vmlogs/scenarios.log"
       # Mock bench trials on the vm node: prove the real-model path's plumbing (task on the
       # microVM lane, `inputs.model`, results file) without a key or a cent. One `--bench` call per
