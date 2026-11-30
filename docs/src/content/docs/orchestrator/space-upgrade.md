@@ -8,6 +8,7 @@ proves:
   - space-upgrade-can-be-rolled-back
   - member-cannot-move-another-members-space
   - thread-that-used-a-removed-tool-continues-in-a-new-thread
+  - thread-that-never-used-the-removed-tool-keeps-going
   - yanked-version-refuses-new-runs-and-asks-to-upgrade
 description: How a Space moves to a newer agent version, goes back, and is told to move off a withdrawn version, with the routes, the refusals and the commands.
 ---
@@ -49,7 +50,9 @@ A move writes the audit record `vam.v1.space.agent_version_changed` and an `agen
 
 ## Threads after a move
 
-The host does not assemble a model's tool catalog; the guest does. So the host compares what shapes it: the agent's skills and its overlay. When a move changes either, every live thread of the Space is marked, and its next message continues in one new thread linked by `parentThread`. The old thread stays, with `freshStart` and `continuedBy`. Its log is never rewritten. A rollback clears the marks. No conversation is carried into the new thread. This marks more threads than strictly needed when a skill changed but the thread never used its tools.
+The host marks only the threads the move can hurt. It records the permission targets each thread's runs called, and when a move changes only the agent's skill refs it compares the skill tools of the two versions (name and a digest of the whole tool definition). A live thread is marked when it called a skill tool the new version removed or changed. A thread that never used one keeps going in the same thread.
+
+Two cases still mark every live thread: a change to the overlay, and a version the host cannot read. A thread with no record of any call is marked too, since the host cannot say what it used. A marked thread's next message continues in one new thread linked by `parentThread`. The old thread stays, with `freshStart` and `continuedBy`. Its log is never rewritten. A rollback clears the marks. No conversation is carried into the new thread.
 
 ## Withdrawing a version
 

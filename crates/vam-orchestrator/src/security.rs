@@ -881,6 +881,12 @@ impl SessionSecurityContext {
         let Ok(Some(run_id)) = store.find_run_id_for_session(&self.session_id) else {
             return;
         };
+        // Every call that reached the model's history counts, denied or not: a denial leaves
+        // the call in the thread, and the thread check must still see the tool it named.
+        if !decision.target.is_empty() {
+            let thread_id = crate::change_proposal::run_facts(store, &run_id).thread_id;
+            store.record_thread_tool_use(&thread_id, &decision.target);
+        }
         store.record_run_decision(&run_id, &decision);
     }
 
@@ -1666,6 +1672,16 @@ impl SessionSecurityContext {
             }
         }
 
+        // propose_change: Cedar allowed the call. The host checks the proposal, builds the card
+        // from its own templates and parks the call for the run's owner to decide. It never
+        // allows what Cedar refused, and a proposal is decided each time.
+        if tool_name == vam_spec::outbox::PROPOSE_CHANGE_TOOL && outcome.is_allowed() {
+            outcome = self.gate_propose_change(store, &request, &computed_digest, outcome);
+            if !outcome.is_allowed() {
+                decided_by = crate::run_facts::decided_by::GATE;
+            }
+        }
+
         // run_step: Cedar allowed the call. When the step's arguments are
         // templated and any value is not user-supplied, the person approves the
         // resolved arguments first. This only adds a step; it never allows what
@@ -2400,6 +2416,87 @@ impl SessionSecurityContext {
                 approval_request_id: request_id,
                 diagnostic_message: "The agent is waiting for the user's answer".to_string(),
             },
+            Err(e) => deny(format!("failed to register HITL suspend: {e}")),
+        }
+    }
+
+    /// Decide a `propose_change` call after Cedar allowed it: refuse (with a message the model
+    /// can act on) or park it as a change-proposal approval.
+    fn gate_propose_change(
+        &self,
+        store: &SqliteWorkflowStore,
+        request: &ToolIntentRequest,
+        args_digest: &str,
+        _allowed: DecisionOutcome,
+    ) -> DecisionOutcome {
+        let deny = |message: String| DecisionOutcome::Deny {
+            diagnostic_message: message,
+            matching_policies: vec![],
+        };
+        let run_id = request
+            .lease
+            .as_ref()
+            .and_then(|l| l.run_id.as_ref())
+            .map(|r| r.urn.as_str())
+            .unwrap_or("");
+        let args = request.arguments.clone().unwrap_or_default();
+        let now = unix_timestamp();
+        let checked =
+            match crate::change_proposal::plan(store, &self.session_id, run_id, &args, now) {
+                Ok(checked) => checked,
+                Err(message) => return deny(message),
+            };
+        let planned = checked.planned.clone();
+        let Some(approval) = crate::hitl::change_proposal_approval(&planned.card) else {
+            return deny("propose_change could not build its card".to_string());
+        };
+        let Some(key) = lease_attempt_key(request.lease.as_ref()) else {
+            return deny("HITL suspend requires an active execution lease".to_string());
+        };
+        let requested = serde_json::json!({
+            "jig": "vam.change_proposal",
+            "data": planned.card,
+            "proposal": {
+                "change": planned.change,
+                "target": planned.target,
+                "reason": planned.reason,
+            },
+        });
+        let request_id = self.allocate_hitl_request_id();
+        let timeout_secs = store
+            .tool_hitl_timeout_secs()
+            .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
+        let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        match store.register_hitl_suspend_custom(
+            &key,
+            &self.session_id,
+            &ResourceId {
+                urn: request_id.clone(),
+            },
+            vam_spec::outbox::PROPOSE_CHANGE_TOOL,
+            &requested.to_string(),
+            args_digest,
+            Some(expires_at),
+            Some(&approval),
+        ) {
+            Ok(()) => {
+                // The row follows the park, keyed by the approval; if it cannot be written the
+                // run is already parked and the person's decision still resumes it.
+                let _ = store.insert_change_proposal(
+                    &request_id,
+                    run_id,
+                    &checked.facts,
+                    &checked.agent_urn,
+                    &planned,
+                    now,
+                );
+                store.set_proposal_session(&request_id, &self.session_id);
+                DecisionOutcome::Suspend {
+                    approval_request_id: request_id,
+                    diagnostic_message: "The agent is waiting for a person to decide its proposal"
+                        .to_string(),
+                }
+            }
             Err(e) => deny(format!("failed to register HITL suspend: {e}")),
         }
     }

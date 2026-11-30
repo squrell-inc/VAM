@@ -310,7 +310,7 @@ fn stricter_rule(left: ScopeRule, right: ScopeRule) -> ScopeRule {
     }
 }
 
-fn load_skills(
+pub(crate) fn load_skills(
     store: &SqliteWorkflowStore,
     spec: &AgentSpec,
     owner: &str,
@@ -327,6 +327,60 @@ fn load_skills(
         }
     }
     Ok(skills)
+}
+
+/// Every skill of the spec at the version its ref pins. Unlike [`load_skills`], a ref that does
+/// not load is an error: a diff built on a missing skill would hide the tools it offered.
+fn load_skills_pinned(
+    store: &SqliteWorkflowStore,
+    spec: &AgentSpec,
+    owner: &str,
+) -> Result<Vec<SkillManifest>, OrchestratorError> {
+    let mut skills = Vec::new();
+    for skill_ref in &spec.skill_refs {
+        let Some(urn) = ref_urn(skill_ref) else {
+            return Err(OrchestratorError::NotFound(
+                "a skill ref names no skill".into(),
+            ));
+        };
+        skills.push(store.get_skill_manifest_any(urn, skill_ref.version.as_ref(), owner, false)?);
+    }
+    Ok(skills)
+}
+
+/// The skill tools a spec offers, as `skill:<slug>/<tool>` with a digest of the whole tool
+/// definition. The host assembles skill tools itself, so this is exact for them; builtin, MCP
+/// and hosted tools do not come from skill refs.
+pub(crate) fn skill_tool_digests(
+    store: &SqliteWorkflowStore,
+    spec: &AgentSpec,
+    owner: &str,
+) -> Result<std::collections::BTreeMap<String, String>, OrchestratorError> {
+    use prost::Message;
+    use sha2::{Digest, Sha256};
+    let mut out = std::collections::BTreeMap::new();
+    for skill in load_skills_pinned(store, spec, owner)? {
+        let slug = skill
+            .resource_id
+            .as_ref()
+            .map(|id| id.urn.as_str())
+            .and_then(|urn| urn.rsplit('/').next())
+            .unwrap_or("");
+        if slug.is_empty() {
+            continue;
+        }
+        for tool in &skill.tools {
+            if skill_catalog_entry(slug, tool).is_some() {
+                let digest = format!("{:x}", Sha256::digest(tool.encode_to_vec()));
+                // Legacy-mode sessions record the bare tool name as the call target.
+                out.insert(tool.name.clone(), digest.clone());
+                // A skill tool on a hosted adapter is recorded as `builtin:<name>`.
+                out.insert(format!("builtin:{}", tool.name), digest.clone());
+                out.insert(format!("skill:{slug}/{}", tool.name), digest);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn tool_catalog(

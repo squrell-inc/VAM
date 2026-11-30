@@ -5,6 +5,7 @@ pub mod approve;
 pub mod catalog;
 pub mod catalog_import;
 pub mod catalog_validate;
+pub mod change_requests;
 pub mod config;
 pub mod connector_kit;
 pub mod connectors;

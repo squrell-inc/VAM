@@ -5,7 +5,7 @@ use crate::events::{hitl_decided_json, hitl_expired_json, hitl_paused_json};
 use crate::hitl::{
     default_amendable_schema, render_approval_message, render_approval_message_with_description,
     validate_amended_args, validate_gate_response, validate_requested_args_size, HitlApprover,
-    APPROVAL_KIND_GATE, APPROVAL_KIND_QUESTION,
+    APPROVAL_KIND_GATE,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::HashSet;
@@ -675,6 +675,7 @@ impl SqliteWorkflowStore {
             crate::notifications::initialize_schema(&connection)?;
             crate::denials::initialize_schema(&connection)?;
             crate::fix_requests::initialize_schema(&connection)?;
+            crate::change_proposal::initialize_schema(&connection)?;
             crate::contacts::initialize_schema(&connection)?;
             crate::node_notify::initialize_schema(&connection)?;
             crate::connectors::initialize_schema(&connection)?;
@@ -1097,6 +1098,7 @@ impl SqliteWorkflowStore {
                 (SELECT COALESCE(owner_user_id, 'local') FROM runs WHERE run_id = ?2),
                 ?15, ?16, ?17,
                 CASE WHEN ?8 = 'ask_user' THEN 'question'
+                     WHEN ?8 = 'propose_change' THEN 'change_proposal'
                      WHEN substr(?17, 1, 7) = 'reauth:' THEN 'reauth'
                      ELSE 'tool_call' END, ?18)",
             params![
@@ -1401,7 +1403,7 @@ impl SqliteWorkflowStore {
                 output_json,
                 agent_summary: None,
             })
-        } else if stored.kind == APPROVAL_KIND_QUESTION {
+        } else if crate::hitl::is_answer_kind(&stored.kind) {
             // A question is answered (SUBMITTED, checked against the jig) or
             // declined (REJECTED). Nothing else, and never a grant.
             match decision {
@@ -1879,7 +1881,7 @@ impl SqliteWorkflowStore {
         };
         let mut out = StopRejection::default();
         for (request_id, step_id, attempt_id, session_id, kind, args_digest, revision) in pending {
-            let decision = if kind == crate::hitl::APPROVAL_KIND_QUESTION {
+            let decision = if crate::hitl::is_answer_kind(&kind) {
                 "CANCELLED"
             } else {
                 "REJECTED"

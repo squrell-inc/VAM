@@ -7,6 +7,7 @@ pub mod auth;
 pub mod catalog_auth;
 pub mod catalog_owner;
 pub mod catalog_release;
+pub mod change_requests;
 mod composition;
 pub mod connectors;
 pub mod contacts;
@@ -188,6 +189,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/access-requests",
             get(agent_access::get_access_requests),
+        )
+        .route(
+            "/v1/change-requests",
+            get(change_requests::get_change_requests),
+        )
+        .route(
+            "/v1/change-requests/{id}/decide",
+            post(change_requests::post_decide),
         )
         .route("/v1/me/access", get(agent_access::get_my_access))
         .route("/v1/catalog/agents", get(agent_access::get_catalog_agents))
@@ -1909,6 +1918,8 @@ async fn decide_approval(
             principal: auth.key.record.principal.clone(),
             surface: request_surface(&headers).to_string(),
             allow_remember: true,
+            users_admin: auth.has_users_admin(),
+            can_write_drafts: catalog_auth::require_agent_draft_write(&auth).is_ok(),
         },
         request_id,
         decide::DecideInput {
@@ -1981,6 +1992,7 @@ pub(crate) fn stored_to_approval_request(stored: &crate::error::StoredApproval) 
             kind: match stored.kind.as_str() {
                 "gate" => vam_spec::v1::ApprovalKind::Gate as i32,
                 "question" => vam_spec::v1::ApprovalKind::Question as i32,
+                "change_proposal" => vam_spec::v1::ApprovalKind::ChangeProposal as i32,
                 _ => vam_spec::v1::ApprovalKind::ToolCall as i32,
             },
             target: stored.target.clone(),
@@ -4297,7 +4309,7 @@ fn hitl_resume_kind(decision: Option<&str>, approval_kind: &str) -> HitlResumeKi
     {
         return HitlResumeKind::Gate;
     }
-    if approval_kind == crate::hitl::APPROVAL_KIND_QUESTION && decision == Some("SUBMITTED") {
+    if crate::hitl::is_answer_kind(approval_kind) && decision == Some("SUBMITTED") {
         return HitlResumeKind::Answered;
     }
     match decision {

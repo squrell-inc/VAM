@@ -97,7 +97,9 @@ async fn run_react_loop(
         && !crate::instruction::attached_playbooks(inputs).is_empty();
     let allowed_names = match crate::pep::list_advertised_tools().await {
         // `show` only with `human.jig`; the host refuses it otherwise too.
-        Ok(names) => crate::outbox::allowed_for(names, harness.human.jig),
+        Ok(names) => {
+            crate::outbox::allowed_for(names, harness.human.jig, harness.human.propose_change)
+        }
         Err(e) => {
             tracing::error!(
                 "Failed to list advertised tools from host PEP; fail-closed to empty allowlist: {}",
@@ -260,7 +262,7 @@ async fn run_react_loop(
         // A question's answer is the last message; there is no nudge after it.
         // An answer needs no nudge of its own. It carries a note only when the host recorded other
         // decisions while the run was parked (a gate decided at the same time).
-        let resume_nudge = if tool_name == vam_spec::outbox::ASK_USER_TOOL {
+        let resume_nudge = if vam_spec::outbox::parks_for_answer(&tool_name) {
             hitl_decisions_note(inputs).unwrap_or_default()
         } else {
             hitl_resume_note(inputs).unwrap_or_else(default_hitl_resume_nudge)
@@ -301,9 +303,9 @@ async fn run_react_loop(
         }
         // A question's answer is the human decision itself: it is the tool result,
         // and nothing is re-authorized or executed.
-        let observed = if tool_name == vam_spec::outbox::ASK_USER_TOOL {
+        let observed = if vam_spec::outbox::parks_for_answer(&tool_name) {
             Ok(hitl_answer(inputs).unwrap_or_else(|| {
-                "tool_error: ask_user: the answer was lost; ask again".to_string()
+                format!("tool_error: {tool_name}: the answer was lost; ask again")
             }))
         } else {
             execute_hitl_approved_tool_observation(
@@ -2277,7 +2279,7 @@ fn apply_hitl_checkpoint_restore(
     *nudge_count = checkpoint.nudge_count;
     // A question's answer is input, never the task's final answer.
     *last_answer_candidate =
-        if observation.trim().is_empty() || tool_name == vam_spec::outbox::ASK_USER_TOOL {
+        if observation.trim().is_empty() || vam_spec::outbox::parks_for_answer(tool_name) {
             checkpoint.last_answer_candidate.clone()
         } else {
             observation
@@ -2346,7 +2348,7 @@ fn apply_hitl_resume_fallback(
             tool_call_id: String::new(),
         });
     }
-    if !observation.trim().is_empty() && tool_name != vam_spec::outbox::ASK_USER_TOOL {
+    if !observation.trim().is_empty() && !vam_spec::outbox::parks_for_answer(tool_name) {
         *last_answer_candidate = observation;
     }
     *force_finalize = true;
@@ -2431,7 +2433,7 @@ fn hitl_resume_note(inputs: Option<&Struct>) -> Option<String> {
 /// happen, so the note says that instead of "already executed". It keeps the opening words so a
 /// rule keyed on "Human approval was granted" still matches.
 fn resume_nudge_after(tool_name: &str, observation: &str, nudge: String) -> String {
-    if tool_name == vam_spec::outbox::ASK_USER_TOOL
+    if vam_spec::outbox::parks_for_answer(tool_name)
         || !crate::loop_detect::is_error_result(observation)
     {
         return nudge;
@@ -6145,9 +6147,9 @@ mod tests {
                 .map(|t| t.name)
                 .collect()
         };
-        let on = names(crate::outbox::allowed_for(advertised.clone(), true));
+        let on = names(crate::outbox::allowed_for(advertised.clone(), true, false));
         assert!(on.contains(&"post_message".to_string()) && on.contains(&"show".to_string()));
-        let off = names(crate::outbox::allowed_for(advertised, false));
+        let off = names(crate::outbox::allowed_for(advertised, false, false));
         assert!(off.contains(&"post_message".to_string()) && !off.contains(&"show".to_string()));
         // An agent that denies post_message (not advertised) does not see it.
         let denied = names(vec!["read_file".to_string()]);

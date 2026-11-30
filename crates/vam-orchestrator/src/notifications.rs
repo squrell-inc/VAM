@@ -63,10 +63,12 @@ pub enum Kind {
     AccessRequested,
     AccessDecided,
     AgentUpdated,
+    ChangeRequested,
+    ChangeDecided,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 18] = [
         Kind::ApprovalPending,
         Kind::QuestionAsked,
         Kind::GateOpened,
@@ -83,6 +85,8 @@ impl Kind {
         Kind::AccessRequested,
         Kind::AccessDecided,
         Kind::AgentUpdated,
+        Kind::ChangeRequested,
+        Kind::ChangeDecided,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -103,6 +107,8 @@ impl Kind {
             Kind::AccessRequested => "access.requested",
             Kind::AccessDecided => "access.decided",
             Kind::AgentUpdated => "agent.updated",
+            Kind::ChangeRequested => "change.requested",
+            Kind::ChangeDecided => "change.decided",
         }
     }
 
@@ -119,11 +125,13 @@ impl Kind {
             | Kind::GateOpened
             | Kind::ConnectionNeedsReauth
             | Kind::FixRequested
-            | Kind::AccessRequested => Severity::Action,
+            | Kind::AccessRequested
+            | Kind::ChangeRequested => Severity::Action,
             Kind::RunFinished
             | Kind::ReportArrived
             | Kind::TriggerFired
             | Kind::AccessDecided
+            | Kind::ChangeDecided
             | Kind::AgentUpdated => Severity::Info,
             Kind::DelegationStopped
             | Kind::DelegationExpired
@@ -138,13 +146,20 @@ impl Kind {
     pub fn is_decision(self) -> bool {
         matches!(
             self,
-            Kind::ApprovalPending | Kind::QuestionAsked | Kind::GateOpened | Kind::AccessRequested
+            Kind::ApprovalPending
+                | Kind::QuestionAsked
+                | Kind::GateOpened
+                | Kind::AccessRequested
+                | Kind::ChangeRequested
         )
     }
 
     fn action_verb(self) -> &'static str {
         match self {
-            Kind::ApprovalPending | Kind::GateOpened | Kind::AccessRequested => "decide",
+            Kind::ApprovalPending
+            | Kind::GateOpened
+            | Kind::AccessRequested
+            | Kind::ChangeRequested => "decide",
             Kind::QuestionAsked => "answer",
             Kind::GrantExpiring => "renew",
             _ => "open",
@@ -186,6 +201,10 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::AccessDecided => format!("Your access to {agent} was {detail}"),
         // `detail` is the version the Space now runs.
         Kind::AgentUpdated => format!("{agent} now runs version {detail}"),
+        // `detail` is the change name (a closed list); the target is in the request.
+        Kind::ChangeRequested => format!("{agent} proposes a change: {detail}"),
+        // `detail` is `approved`, `refused` or `failed`.
+        Kind::ChangeDecided => format!("Your proposed change for {agent} was {detail}"),
     };
     let mut body = match kind {
         Kind::ApprovalPending => format!("Tool: {detail}"),
@@ -194,6 +213,8 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::AccessRequested => "Open the request to approve or deny it.".to_string(),
         Kind::AccessDecided => "Open the agent to see its access.".to_string(),
         Kind::AgentUpdated => "Open the Space to see the change.".to_string(),
+        Kind::ChangeRequested => "Open the change request to approve or refuse it.".to_string(),
+        Kind::ChangeDecided => "Open the change request to see the outcome.".to_string(),
         _ => detail.to_string(),
     };
     if let Some(at) = expires_at {
@@ -865,6 +886,110 @@ pub(crate) fn record_access_decided(
 }
 
 impl SqliteWorkflowStore {
+    /// `change.requested` to the people a queued proposal went to. Best effort.
+    pub fn raise_change_requested(&self, proposal_id: &str) {
+        let Ok(Some(row)) = self.get_change_row(proposal_id) else {
+            return;
+        };
+        let who = if row.routed_to == "org_admin" {
+            vam_spec::v1::FixWho::OrgAdmin
+        } else {
+            vam_spec::v1::FixWho::AgentOwner
+        };
+        let mut recipients =
+            crate::denials::fix_recipients(self, who, &row.agent_urn).unwrap_or_default();
+        if who == vam_spec::v1::FixWho::AgentOwner {
+            recipients.retain(|u| *u != row.requester_user_id);
+        }
+        let Ok(mut c) = self.connection.lock() else {
+            return;
+        };
+        let kind = Kind::ChangeRequested;
+        let agent_label = agent_label_of(&row.agent_urn);
+        let (title, body) = render(kind, &agent_label, &row.change, None);
+        for user in recipients {
+            let note = NewNotification {
+                user_id: crate::owner::resolved_owner(&user).to_string(),
+                kind,
+                severity: kind.severity(),
+                subject_key: row.proposal_id.clone(),
+                run_id: None,
+                space_id: None,
+                thread_id: None,
+                approval_id: None,
+                grant_id: None,
+                receipt_digest: None,
+                agent_urn: row.agent_urn.clone(),
+                agent_label: agent_label.clone(),
+                via: None,
+                title: title.clone(),
+                body: body.clone(),
+                action: json!({
+                    "verb": kind.action_verb(),
+                    "target": { "kind": "change_request", "id": row.proposal_id },
+                    "api": "GET /v1/change-requests",
+                }),
+            };
+            let r = c
+                .transaction()
+                .map_err(OrchestratorError::from)
+                .and_then(|tx| {
+                    record(&tx, &note)?;
+                    tx.commit().map_err(OrchestratorError::from)
+                });
+            if let Err(e) = r {
+                tracing::warn!(proposal_id, "change.requested not recorded: {e}");
+            }
+        }
+    }
+
+    /// `change.decided` to the requester, and closes every admin's `change.requested`.
+    pub fn raise_change_decided(&self, row: &crate::change_proposal::ChangeRow) {
+        let Ok(mut c) = self.connection.lock() else {
+            return;
+        };
+        let kind = Kind::ChangeDecided;
+        let agent_label = agent_label_of(&row.agent_urn);
+        let (title, body) = render(kind, &agent_label, &row.state, None);
+        let note = NewNotification {
+            user_id: crate::owner::resolved_owner(&row.requester_user_id).to_string(),
+            kind,
+            severity: kind.severity(),
+            subject_key: format!("{}:{}", row.proposal_id, row.state),
+            run_id: None,
+            space_id: None,
+            thread_id: None,
+            approval_id: None,
+            grant_id: None,
+            receipt_digest: None,
+            agent_urn: row.agent_urn.clone(),
+            agent_label,
+            via: None,
+            title,
+            body,
+            action: json!({
+                "verb": kind.action_verb(),
+                "target": { "kind": "change_request", "id": row.proposal_id },
+                "api": "GET /v1/change-requests?scope=mine",
+            }),
+        };
+        let r = c
+            .transaction()
+            .map_err(OrchestratorError::from)
+            .and_then(|tx| {
+                let _ = tx.execute(
+                    "UPDATE notifications SET resolved_at = ?2, resolved_reason = 'acted', updated_at = ?2
+                     WHERE kind = 'change.requested' AND subject_key = ?1 AND resolved_at IS NULL",
+                    params![row.proposal_id, now()],
+                );
+                record(&tx, &note)?;
+                tx.commit().map_err(OrchestratorError::from)
+            });
+        if let Err(e) = r {
+            tracing::warn!(proposal_id = %row.proposal_id, "change.decided not recorded: {e}");
+        }
+    }
+
     /// `agent.updated` to a Space owner after its agent version moved: `info`, verb `open`, so a
     /// second app window or Slack refreshes. One record per change (the subject holds the
     /// version and a timestamp). Best effort: a failure is logged and never fails the upgrade.
