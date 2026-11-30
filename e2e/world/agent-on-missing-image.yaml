@@ -1,0 +1,18 @@
+piece: agent-on-missing-image
+kind: agent
+release: false
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that names an image the node does not hold
+    description: Agent that names an image the node does not hold
+    role: Tester
+    systemInstructions: Use read_file and write_file when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    imageRef: vam/ghost:9
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }

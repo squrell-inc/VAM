@@ -1,0 +1,18 @@
+piece: agent-asking-for-more-than-the-cap
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that asks for 4 vCPU and 2048 MiB
+    description: Agent that asks for more machine than the node's cap allows
+    role: Tester
+    systemInstructions: Use read_file and write_file when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    resourceRequirements: { vcpuCount: 4, memoryMib: 2048 }
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }

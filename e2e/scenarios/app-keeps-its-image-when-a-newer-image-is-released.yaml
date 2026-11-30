@@ -1,0 +1,26 @@
+id: app-keeps-its-image-when-a-newer-image-is-released
+title: An App pinned to an agent version keeps that version's image after a newer version names another image
+description: >
+  The App is pinned to 1.0.0, which names `vam/node:1`. A second version drops the image
+  (standard base). A run through the App still reports `vam/node:1` until the pin moves.
+tags: [apps, release]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - agent-on-node-image
+  - shared-app-on-node-image
+when:
+  - edit-agent-draft: { piece: agent-on-node-image, set: { imageRef: "vam/base:2" } }
+  - release-agent: { piece: agent-on-node-image, version: 1.1.0 }
+  - identity-request: { as: shared-app-on-node-image, credential: app-key, method: post, path: "/v1/runs", status: 202, body: { spec: { input: "Say hello" } } }
+then:
+  - expect:
+      receipt:
+        fields:
+          receipt.image.imageUrn: { contains: node }
+guards:
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/app_runs.rs
+status: pending
+expectFail: { step: when.0, class: product }

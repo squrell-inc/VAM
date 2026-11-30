@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: vam-image
-current_phase: 1
+current_phase: 2
 base_branch: feat/vam-image
 design_docs:
   - design/vam-image.md                 # the plan of record for this tracker
@@ -415,7 +415,17 @@ its agent version's image at a host-chosen VM size inside operator caps; agent r
 `requiresRuntime` against the agent's image; the receipt and `RunStatus` name the image.  
 **Depends on:** Phase 1; Apps and Spaces Phase 4 merged (one `start_run` resolution) and the
 hot files handed over (Q16); agent access released to `main`.  
-**Plan:** not drafted  
+**Plan:** approved by the owner 2026-11-30 (all ten recommended answers): plan page
+https://claude.ai/artifact/ViEtYer4gGQ8VYFYqMbe1P, source project file `vam-image/i2-plan.md`.
+Waves: **W0** sync `feat/apps-spaces` into the lane (PR 216) and write the scenarios below as
+pending; **W1** `image_ref = 24` (free), short form, `extends`, release checks, legacy default
+and warnings; **W2** per-run rootfs, golden key, VM size, snapshot lease, bake on release and
+App create (plan to the owner first: `manager.rs`, concurrency); **W3** receipt, run status,
+docs, tracker close. Decisions: honour `resource_requirements` inside caps; `imageRef` resolves
+to node-held curated images (image packages wait for I3); size classes `2x512,2x1024,4x2048`,
+cap default `4x2048`; a run before its bake boots cold and never waits; a second concurrent
+restore on another image cold-boots (CID 3 unchanged); no `imageRef` boots
+`legacy_default_image`; release PR to main after I2, with I3 a follow-up lane (owner's call).  
 **Exit:** on one node, an agent with `imageRef: vam/node:1` runs on it and one without runs
 on `vam/base:2`, each restoring from its own golden snapshot on the second run; the receipt
 names the image; a request above the cap runs at the cap and records `vm.clamped: true`; an
@@ -433,7 +443,7 @@ released before I2 keeps the node's old default image.
 - [ ] `legacy_default_image` recorded on the first I2 start; pre-I2 agent versions without
   `imageRef` boot it; release warns on a drop to the standard base
 
-**Scenario delta** (draft)
+**Scenario delta** (W0 wrote these as pending, plus `an-evicted-snapshot-is-rebaked-and-a-leased-one-is-kept`; the release steps carry no `contains`, so the refusal text is checked in W1)
 
 | Scenario | Change | Layer | Given | Why |
 |---|---|---|---|---|

@@ -1,0 +1,24 @@
+id: an-evicted-snapshot-is-rebaked-and-a-leased-one-is-kept
+title: Under a small golden budget a snapshot a run is restoring from is kept, and an evicted pinned one is baked again in the background
+tags: [release]
+needs: firecracker
+given:
+  - org-admin
+  - agent-on-node-image
+when:
+  - expect:
+      node:
+        within: 180s
+        fields:
+          status.images.name=vam/node:1.golden: baked
+then:
+  - chat: "e2e-step:hello Say hello"
+  - expect: { event: session.booted, fields: { data.bootPath: restore } }
+guards:
+  - vam:crates/vam-orchestrator/src/golden.rs
+  - vam:crates/vam-orchestrator/src/golden_queue.rs
+mock:
+  - when: { step: hello }
+    reply: { text: Hello from the mock. }
+status: pending
+expectFail: { step: then.1, class: product }

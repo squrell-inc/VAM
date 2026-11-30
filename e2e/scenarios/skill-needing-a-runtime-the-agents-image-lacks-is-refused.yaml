@@ -1,0 +1,19 @@
+id: skill-needing-a-runtime-the-agents-image-lacks-is-refused
+title: An agent whose image lacks a runtime one of its skills needs is refused at release
+description: >
+  The Java skill is held on the node (a skill releases when any held image meets its runtime
+  need), but the agent runs on the base, which has no Java. Releasing the agent is refused, naming
+  the skill, the runtime and the agent's image.
+tags: [release]
+needs: process
+given:
+  - org-admin
+  - skill-needs-java
+  - agent-needing-java-on-the-base
+when:
+  - release-agent: { piece: agent-needing-java-on-the-base, version: 1.0.0, refused: true }
+guards:
+  - vam:crates/vam-orchestrator/src/api/catalog_release.rs
+  - vam:crates/vam-orchestrator/src/node_base.rs
+status: pending
+expectFail: { step: when.0, class: product }
