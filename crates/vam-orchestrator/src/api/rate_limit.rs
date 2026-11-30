@@ -34,6 +34,7 @@ pub const REASON_KEY: &str = "key-rate";
 pub const REASON_KEY_CREATE: &str = "key-create-rate";
 pub const REASON_IP_AUTH: &str = "ip-auth-rate";
 pub const REASON_PASSWORD_ATTEMPT: &str = "password-attempt-rate";
+pub const REASON_MCP_OAUTH: &str = "mcp-oauth-rate";
 
 /// Wrong `currentPassword` tries one user may make in a burst on `POST /v1/me/password`.
 pub const PASSWORD_ATTEMPT_BURST: u32 = 5;
