@@ -15,8 +15,6 @@ proves:
   - revoked-grant-shows-the-schedule-revoked
   - revoked-schedule-keeps-its-history
   - scheduled-run-records-the-agent-version
-  - schedule-made-by-the-user-runs-in-the-chosen-workspace
-  - crates/vam-orchestrator/tests/user_invoke_api.rs
   - brokers/vam-schedule/tests/fire_loop.rs
   - brokers/vam-schedule/tests/log_redaction.rs
   - brokers/vam-schedule/src/when.rs::floor_cases
@@ -99,30 +97,6 @@ When a fire is skipped on a busy Space, `vamd` tells the owner once per grant an
 
 `active`, `needs_attention`, `revoked`, `expired`, `completed` and `deleting`. A revoked or expired schedule can only be repaired by an `update` with a new `run`. A completed or deleting one cannot be changed.
 
-## Made by the user directly
-
-The agent path asks the user to approve `schedule_create` in chat. A signed-in user can also make a schedule without an agent run, because the manifest lists four tools in `runRequestPermission.userTools`: `schedule_create`, `schedule_list`, `schedule_get` and `schedule_delete`. A tool outside that list is 403 on this route (`schedule_update` and `schedule_run_now` stay with the agent).
-
-```
-POST /v1/brokers/vam.schedule/tools/schedule_create:invoke
-Authorization: Bearer <login session token>
-Idempotency-Key: <required>
-
-{ "arguments": { "title": "...", "when": { "once": { "in": "PT8S" } },
-    "run": { "message": "...",
-             "workspace": { "mode": "ID", "id": "sp_..." },
-             "thread": { "mode": "NEW", "name": "..." },
-             "agentUrn": "urn:vam:agent:..." } } }
-```
-
-* **Who may call.** A user session only. An API key (even the user's own), an App key and a `broker:` grant are refused. The user's own request is the approval, so there is no card.
-* **The same checks as the agent path.** `vamd` runs the code the agent path runs (`grants::check_call`, then `mint`), with no run to read: the loop guard and the shared-App check are skipped for that reason alone. `workspace` must be mode `ID` with an `sp_` id of a Space the user owns (another user's id, a missing one and an App's Space all answer 404 `space_not_found`; `SAME` and `NEW` are 400, since a direct call has no calling workspace and creates none). `thread` is a `th_` id of that Space or `NEW`. `agentUrn` is required and must be the Space's own agent. The live-grant cap, the expiry cap and the rest are unchanged.
-* **The caller is the user plus the target agent**, so the row shows in that agent's chat as if the agent had made it. `schedule_list`, `schedule_get` and `schedule_delete` take a top-level `"agentUrn"` next to `arguments` for the same reason.
-* **Idempotency.** The `Idempotency-Key` header is required and is sent to the broker as the invoke's idempotency key. A retry with the same key returns the first answer and issues no second grant; the same key with another body is 409. Use `clientRequestId` in `arguments` as well to make a retry across keys answer `existing: true` (see below).
-* **Answer.** `{ "tool", "brokerId", "item", "resolved" }`: `item` is the broker's answer (the schedule, with the target below), and `resolved` carries the ids the grant bound: `grantId`, `agentUrn`, `spaceId`, `spaceName`, `threadId`, `threadName` and `spaceAgentVersion` (the pin now, display only). A broker refusal is returned with its status (400, 404 or 409) and the grant it minted is withdrawn.
-
-A schedule made this way is a schedule like any other: the stored target names the chosen Space, the run starts there on the version the Space pins, and the ledger records it. Rows made after this change also carry `target.spaceId` and `target.threadId` (next to `agentUrn`), so a client can match on ids instead of a label. The grant list (`GET /v1/keys?holder=broker`) names them too, as `targetId`, `targetThreadId` and `targetAgentUrn`. A grant made this way has no source run: `issuedVia` is `user` and `sourceRunId` is empty.
-
 ## Which agent version a schedule runs
 
 A schedule follows its Space's pinned agent version. The grant binds the Space, the thread and the agent, never a version, so each fire starts on whatever the Space is pinned to at that moment. When the Space is upgraded or rolled back, the schedule moves with it at its next fire. Nothing is asked of the schedule and nothing breaks.
@@ -199,7 +173,7 @@ The binary takes `--socket`, `--state-dir`, `--gateway-socket` and `--min-interv
 
 * **No gateway socket, no fires.** Without `--gateway-socket` the tools work but the fire loop does not run. Due times are caught up when the broker is next started with the flag.
 * **One process per store.** The state directory is mode `0700` and holds an exclusive lock. A second broker on the same directory exits.
-* **The manifest** is first party tier, needs no secrets or egress domains, requires the user and agent identity, and declares `schedule_create` and `schedule_update` as grant tools and `schedule_create`, `schedule_list`, `schedule_get` and `schedule_delete` as user tools, with 60 requests per minute, 5000 per day and 50 active grants per user.
+* **The manifest** is first party tier, needs no secrets or egress domains, requires the user and agent identity, and declares `schedule_create` and `schedule_update` as grant tools, with 60 requests per minute, 5000 per day and 50 active grants per user.
 * **Per agent.** After registering, allow the schedule tools on each agent that may schedule work. The script prints a reminder. The user's approval of `schedule_create` is what issues the grant.
 
 Logs carry schedule ids and outcome names. They never carry the token or the message, even at trace level.

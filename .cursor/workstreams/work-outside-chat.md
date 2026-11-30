@@ -60,10 +60,6 @@ approved by the owner 2026-10-29, with the five §7 defaults).
    `run_request_permission.grant_tools`, after the permission decision, and
    only when the arguments carry `run`. If the broker's Invoke fails, `vamd`
    revokes the grant it just minted.
-   *Amended 2026-11-30 (`schedule-lifecycle`, decision 1):* a tool a broker
-   manifest lists in `user_tools` may also be invoked directly by an
-   authenticated user session (never a `broker:` holder); the user's own
-   request is the decision, and the grant rules above otherwise stand.
 6. **Loop guard.** No grant is issued inside a broker-started run: inside a
    triggered run `vamd` refuses the Invoke of any tool in
    `loop_guarded_tools` (⊇ `grant_tools`), read from the authoritative

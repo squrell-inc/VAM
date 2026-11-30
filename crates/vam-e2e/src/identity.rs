@@ -567,18 +567,6 @@ impl Engine {
         Ok(out)
     }
 
-    /// The `fields` of an `expect` with the placeholders of their values expanded (`{{<as>}}` of
-    /// an `identity-request`'s `remember`, `{{urn:<piece>}}`, `{<alias>.userId}`).
-    pub(super) fn expand_fields(
-        &self,
-        fields: &std::collections::BTreeMap<String, serde_yaml::Value>,
-    ) -> Result<std::collections::BTreeMap<String, serde_yaml::Value>, Fail> {
-        fields
-            .iter()
-            .map(|(k, v)| Ok((k.clone(), self.expand_value(v)?)))
-            .collect()
-    }
-
     fn expand_value(&self, v: &serde_yaml::Value) -> Result<serde_yaml::Value, Fail> {
         use serde_yaml::Value as Y;
         Ok(match v {
@@ -766,9 +754,6 @@ impl Engine {
         };
         let bearer =
             bearer.ok_or_else(|| scenario(format!("{shown} for `{}`", x.as_), "none yet"))?;
-        if !matches!(x.credential, Credential::AppKey) {
-            self.ctx.actor = Some(x.as_.clone());
-        }
         let method = match x.method.to_lowercase().as_str() {
             "get" => reqwest::Method::GET,
             "post" => reqwest::Method::POST,

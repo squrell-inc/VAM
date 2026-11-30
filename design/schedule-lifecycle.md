@@ -29,10 +29,8 @@ names another workspace.
 
 ## Target flow
 
-1. **Create.** The user (app) or the agent (tool) asks for a schedule with an explicit workspace
-   (`sp_` id or NEW), thread (`th_` id or NEW) and agent urn. The grant is minted once, bound to
-   that target. `target_json` gains `spaceId`, `threadId`, `agentUrn`, `spaceAgentVersion` on new
-   rows only; `ApiKeyRecord` gains additive `target_thread_id` and `target_agent_urn`.
+1. **Create.** Unchanged: the agent calls `schedule_create` in chat, the user approves on the
+   tool-approval card, and the grant is minted once, bound to that Space and thread.
 2. **Dedupe.** Scope is the Space id, or `new`. Same scope and digest: `existing:true`. Same scope,
    different digest: distinct `ALREADY_EXISTS` naming the first schedule. Different scope: an
    independent schedule. `GrantTarget.space_origin` (UNSPECIFIED, EXISTING, CREATED) carries the
@@ -53,33 +51,17 @@ names another workspace.
 | Issue | Chosen | Rejected | Why |
 |---|---|---|---|
 | A | Pull (`CheckRunGrants`, sweep, reconcile on read) | `vamd` pushes `OnRunGrantRevoked` | Push is immediate but every broker must implement it and a down broker loses the push. |
-| B | User-direct broker Invoke | The app asks the agent in chat to call `schedule_create` | Chat adds no surface but the result depends on the model. |
+| B | The app lists and revokes by exact ids; creation stays in chat | A user-direct broker route | A route would give brokers a user API and bypass the approval card (HSP design). |
 | C | Record the version per fire | Pin in the grant, deny on mismatch | Breaks every schedule on each upgrade. |
 | D | Scope by workspace | Always refuse a different target | Fails the independence check. |
 
-## User-direct Invoke and the amendment to locked decision 5
+## How a schedule is created
 
-`work-outside-chat` locked decision 5 reads: grants are issued only on `Invoke` of a tool in the
-approved `run_request_permission.grant_tools`, after the permission decision, and only when the
-arguments carry `run`.
-
-**Amendment (this design, tracker decision 1).** A tool that a broker manifest lists in a new
-`user_tools` list may also be invoked directly by an authenticated user session:
-
-- Route: `POST /v1/brokers/{id}/tools/{tool}:invoke`, `Idempotency-Key` required.
-- Auth: an authenticated user session only. Never a `broker:` holder, never another holder's key.
-  A tool not in `user_tools` is refused.
-- Decision: the user's own request is the permission decision. `grants::check_call` and `mint` are
-  reused with run-less facts (no run exists), so the same checks apply: `grant_tools` membership,
-  `max_active_grants_per_user`, expiry cap and the Space, thread and agent resolution. The loop guard
-  and the shared-App check read a run, so they are skipped for that reason alone.
-- Arguments: workspace must be mode `ID` with an `sp_` id the caller owns (SAME has no calling place;
-  NEW is not offered), thread a `th_` id of it or NEW, agent urn required and the Space's own.
-- Unchanged: a grant is never minted outside an Invoke; a failed broker Invoke revokes the grant
-  just minted; the agent path (permission card, then Invoke) is as before.
-
-The text of decision 5 is amended in `.cursor/workstreams/work-outside-chat.md`, and the amendment
-is locked decision 1 of the `schedule-lifecycle` tracker.
+Unchanged from `main`: only the agent creates a schedule. It calls `schedule_create` with `run`,
+the user approves on the in-chat tool-approval card, and `vamd` mints the grant bound to that
+Space and thread (`work-outside-chat` locked decision 5, unchanged). There is no user-direct broker
+route; brokers have no users and no API (`design/agent-access.md`). The app lists and revokes
+schedules by exact ids and does not create them.
 
 ## Compatibility
 
@@ -98,11 +80,10 @@ Written `pending` in wave 0, one per check; the build waves turn them green and 
 | `revoked-schedule-keeps-its-history` | 1 | the earlier fires stay listed after revoke |
 | `same-request-in-two-workspaces-makes-two-schedules` | 2 | two schedules; revoking one leaves the other firing; a same-scope retry is `existing:true` |
 | `scheduled-run-records-the-agent-version` | 3 | the ledger records the version and thread; the grant binds none |
-| `schedule-made-by-the-user-runs-in-the-chosen-workspace` | 4 | the stored target and a test run resolve to the chosen workspace and version |
 
 ## Waves and ordering
 
-W0 spec (this). W1 (A) and W2 (D) in parallel after W0. W3 (C) after W2 for migration order. W4 (B)
-after W2 and W3 (new grant-minting surface, the largest and riskiest). W5 docs, merge `main` once,
+W0 spec (this). W1 (A) and W2 (D) in parallel after W0. W3 (C) after W2 for migration order. W4 was
+removed by W6 (it added a user-direct route against the HSP design). W5 docs, merge `main` once,
 CI full, release PR. App work follows VAM: AW1 (remove the in-memory create, pass real ids, filter by
-exact id) can start now; AW2 (create command, confirmation, per-fire version) after W4. Release VAM first.
+exact id) can start now; AW2 was removed by AW3. Release VAM first.

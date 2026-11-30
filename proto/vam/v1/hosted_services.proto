@@ -113,10 +113,6 @@ message RunRequestPermission {
   repeated string loop_guarded_tools = 4;  // subset of tools, superset of grant_tools. Refused inside a triggered run.
   string surface = 5;                      // receipt surface, [a-z]{3,16}; not cli|app|api|system
   int32 max_active_grants_per_user = 6;    // per owner and broker; 0 = 50
-  // Subset of tools. A signed-in user may also call these directly through
-  // `POST /v1/brokers/{id}/tools/{tool}:invoke` (never a `broker:` holder). A tool that is also
-  // in grant_tools mints its grant on that call, with no run to bind it to.
-  repeated string user_tools = 7;
 }
 
 // ---------------------------------------------------------------------------

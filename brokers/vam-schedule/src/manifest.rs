@@ -13,8 +13,7 @@ pub const MANIFEST_JSON: &str = r#"{
     "surface": "schedule",
     "maxRequestsPerMinute": 60,
     "maxRequestsPerDay": 5000,
-    "maxActiveGrantsPerUser": 50,
-    "userTools": ["schedule_create", "schedule_list", "schedule_get", "schedule_delete"]
+    "maxActiveGrantsPerUser": 50
   },
   "tools": [
     { "toolName": "schedule_create", "sideEffect": "SIDE_EFFECT_CLASS_MUTABLE_EXTERNAL" },
