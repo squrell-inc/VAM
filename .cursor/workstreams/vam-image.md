@@ -482,12 +482,27 @@ builds in a builder microVM with egress limited to the package mirrors, produces
 the list matches. Contributed and installed as `vam-marketplace` listings of kind `image`,
 pinned by tag; org-private drafts by members with publish rights.  
 **Depends on:** Phase 2.  
-**Plan:** not drafted  
+**Plan:** approved by the owner 2026-11-30 (all twelve recommended answers): plan page
+https://claude.ai/artifact/PKnLZwz6FUMKyj6Dmf3c2Y, source project file `vam-image/i3-plan.md`. Lane branch
+`feat/vam-image-lite` (from main 2b8f7c0); wave PRs merge into it once CI is green (standing OK), the release
+PR to main needs the owner's word. Waves: **W0** per-scenario node env in the e2e runner (`nodeEnv`) and the
+scenarios below as pending; **W1** `vamfile-lite/1` parser and linter in `vam-spec`, `vam image check`; **W2**
+`vam image lock` (apt from `snapshot.debian.org` verified against the Debian `InRelease`, pip, npm); **W3**
+`ArtifactKind::Image`, `image.json`, import at tag, manifest VM floor into `vm_size::resolve`, live install
+states (`queued`, `building`, `ready`, `failed`), extends release check; **W4** builder microVM, mke2fs, SBOM
+(plan to the owner first); **W5** TEST, list comparison, admission, golden bake, queue, timeout, quota; **W6**
+drafts (`vam image build`, `vam image release`, publish rights); **W7** `vam-marketplace` kind, CI, sample
+listing, docs. W1, W2, W3 run in parallel after W0. Decisions: grammar and lock types in `vam-spec`, builder in
+`vam-orchestrator/src/image_build/`, `vam-build` stays design-only for I4; `RUNTIME` is python, node and
+`java@21` (Debian `openjdk-21-jre-headless`); builder 2 vCPU, 2 GiB, 20 min, queue of one, 4 GiB work quota,
+2 GiB image cap, env-tunable.  
 **Exit:** a Lite listing at a pinned tag builds on a node and an agent with that `imageRef`
 runs on it; a recipe with `RUN` or an unhashed package is refused before any build; a build
 cannot reach a host outside the mirrors; a failing TEST admits nothing; marketplace CI rejects
 a PR whose resolved package list drifts from `packages.txt`.
 
+- [x] W0 `nodeEnv`: a scenario starts the node with its own `VAMD_*` or `VAM_*` env and the runner restarts it
+  back for the next scenario (proved by `a-scenario-can-start-the-node-with-its-own-env`)
 - [ ] Grammar parser and linter (`vam image check`), `vam image lock`
 - [ ] Builder microVM (jailed Firecracker, mirrors-only egress, output drive), host ext4
   conversion with fixed UUID, seed and time, runtime injection, SBOM
@@ -498,7 +513,7 @@ a PR whose resolved package list drifts from `packages.txt`.
   diff) and contribution docs (in that repository)
 - [ ] `docs/…/build/` pages updated to Lite (drop `ENTRYPOINT`, `apk` to `apt`)
 
-**Scenario delta** (draft)
+**Scenario delta** (W0 wrote these as pending; the fixture marketplace `marketplace-image` holds the five listings, with placeholder locks until W2. The draft pieces `image-draft-*` became listings of that marketplace, and the two refusals that need a draft use the CLI)
 
 | Scenario | Change | Layer | Given | Why |
 |---|---|---|---|---|
@@ -509,6 +524,12 @@ a PR whose resolved package list drifts from `packages.txt`.
 | `image-whose-test-fails-is-not-admitted` | new | firecracker | `image-draft-failing-test` (new) | TEST gates admission |
 | `image-listing-with-a-moved-tag-is-refused` | new | process | `marketplace-with-image-listing` | pin rule |
 | `node-refuses-to-build-a-recipe-from-a-bare-url` | new | process | `org-admin` | decision 9 |
+| `image-draft-by-a-member-without-publish-rights-is-refused` | new | process | `org-member`, `org-publisher` | who may build |
+| `a-second-image-build-waits-for-the-first` | new | firecracker | `marketplace-image` | build queue of one |
+| `an-image-floor-raises-the-run-size` | new | firecracker | `marketplace-image`, `agent-on-listed-image` | VM floor |
+| `a-scenario-can-start-the-node-with-its-own-env` | new, active | process | `org-admin` | W0 harness |
+
+`run-gets-the-vm-size-it-asked-for-within-the-cap` (I2) uses the new `nodeEnv`. `agent-released-before-i2-keeps-the-nodes-old-default-image` stays pending: the node records its legacy default once, at its first start, so a restart with another default does not change it; it needs a node whose state is fresh.
 
 **Open questions** (each with a default)
 

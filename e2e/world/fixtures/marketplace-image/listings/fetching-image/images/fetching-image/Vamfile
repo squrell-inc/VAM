@@ -1,0 +1,4 @@
+# syntax=vamfile-lite/1
+FROM vam/base:2
+PACKAGES apt vam-fixture-probe=1.0
+TEST true

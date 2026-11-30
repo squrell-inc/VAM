@@ -1,0 +1,11 @@
+{
+  "name": "vam-fixture/unhashed-image",
+  "version": "1.0.0",
+  "description": "Image without a lock",
+  "from": "vam/base:2",
+  "runtimes": [],
+  "vm": {
+    "minVcpu": 1,
+    "minMemory": 512
+  }
+}

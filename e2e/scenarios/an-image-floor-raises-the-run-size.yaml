@@ -1,0 +1,36 @@
+id: an-image-floor-raises-the-run-size
+title: An agent on an image with a 1024 MiB VM floor runs at 1024 MiB even when it asks for less
+description: >
+  The `pdf-tools` recipe says `VM min-memory=1024`. An agent that names it and asks for 512 MiB
+  runs on the next size class at or above the floor, and the receipt records the memory the run
+  got.
+tags: [chat, release, slow]
+needs: firecracker
+given:
+  - org-admin
+  - marketplace-image
+  - agent-on-listed-image
+when:
+  - marketplace-add: { piece: marketplace-image, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-image, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-image, listing: pdf-tools, as: org-admin }
+  - expect:
+      node:
+        within: 20m
+        fields:
+          status.images.name=vam-fixture/pdf-tools:1.state: ready
+  - chat: "e2e-step:hello Say hello"
+then:
+  - expect: { run: succeeded }
+  - expect:
+      receipt:
+        fields:
+          receipt.image.memoryMib: 1024
+guards:
+  - vam:crates/vam-orchestrator/src/vm_size.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+mock:
+  - when: { step: hello }
+    reply: { text: Hello from the mock. }
+status: pending
+expectFail: { step: when.0, class: product }
