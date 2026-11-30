@@ -34,6 +34,132 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/apps/{id}/owner", put(reassign_app))
         .route("/v1/apps/{id}/version", put(set_app_version))
+        .route(
+            "/v1/apps/{id}/limit",
+            put(set_app_limit)
+                .get(get_app_limit)
+                .delete(clear_app_limit),
+        )
+        .route("/v1/apps/{id}/limit/history", get(app_limit_history))
+        .route("/v1/apps/{id}/stage", put(set_app_stage))
+}
+
+fn limit_json(app_id: &str, l: &crate::apps::AppLimit) -> serde_json::Value {
+    serde_json::json!({
+        "appId": app_id,
+        "seq": l.seq,
+        "policy": l.policy_text,
+        "digest": l.digest,
+        "setBy": l.set_by,
+        "setAt": l.set_at,
+    })
+}
+
+fn json_ok(value: serde_json::Value) -> Result<Response, ApiError> {
+    Ok(json_http_response(StatusCode::OK, value.to_string()))
+}
+
+/// `PUT /v1/apps/{id}/limit` `{policy}`: sets the App's limit, a forbid-only Cedar policy scoped
+/// to this App (anything that could add authority is 400). The owner may while the App is
+/// `staging`; a `prod` App's limit changes only through an org admin (403).
+async fn set_app_limit(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "SetAppLimit", SCOPE)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| bad(&format!("invalid JSON body: {e}")))?;
+    let text = value
+        .get("policy")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| bad("policy is required"))?;
+    let id = id.trim();
+    let current =
+        state
+            .store
+            .set_app_limit(auth.owner_user_id(), id, auth.has_users_admin(), Some(text))?;
+    let current = current.ok_or_else(|| bad("the limit was not stored"))?;
+    json_ok(limit_json(id, &current))
+}
+
+/// `GET /v1/apps/{id}/limit`: the current limit; 404 when none is set.
+async fn get_app_limit(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "GetAppLimit", SCOPE)?;
+    let id = id.trim();
+    match state
+        .store
+        .get_app_limit(auth.owner_user_id(), id, auth.has_users_admin())?
+    {
+        Some(l) => json_ok(limit_json(id, &l)),
+        None => Err(OrchestratorError::NotFound("the App has no limit".into()).into()),
+    }
+}
+
+/// `DELETE /v1/apps/{id}/limit`: clears the limit (kept in the history). Same roles as set.
+async fn clear_app_limit(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "ClearAppLimit", SCOPE)?;
+    let id = id.trim();
+    state
+        .store
+        .set_app_limit(auth.owner_user_id(), id, auth.has_users_admin(), None)?;
+    json_ok(serde_json::json!({ "appId": id, "cleared": true }))
+}
+
+/// `GET /v1/apps/{id}/limit/history`: every change, oldest first, clears included.
+async fn app_limit_history(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "GetAppLimit", SCOPE)?;
+    let id = id.trim();
+    let entries =
+        state
+            .store
+            .app_limit_history(auth.owner_user_id(), id, auth.has_users_admin())?;
+    json_ok(serde_json::json!({
+        "entries": entries.iter().map(|l| limit_json(id, l)).collect::<Vec<_>>(),
+    }))
+}
+
+/// `PUT /v1/apps/{id}/stage` `{stage}`: `staging` or `prod`. Org admin only.
+async fn set_app_stage(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "SetAppStage", SCOPE)?;
+    if !auth.has_users_admin() {
+        return Err(OrchestratorError::PermissionDenied(
+            "only an org admin changes an App's stage".into(),
+        )
+        .into());
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| bad(&format!("invalid JSON body: {e}")))?;
+    let stage = value
+        .get("stage")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| bad("stage is required"))?;
+    let id = id.trim();
+    state.store.set_app_stage(id, stage)?;
+    json_ok(serde_json::json!({ "appId": id, "stage": stage }))
 }
 
 fn ts(seconds: i64) -> Timestamp {

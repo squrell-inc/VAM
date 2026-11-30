@@ -33,6 +33,15 @@ pub enum AppsCmd {
     /// Move a shared App's pin to another released version of its agent. Every Space of the App
     /// follows at its next run; a run already started keeps the version it started with.
     Pin(PinArgs),
+    /// An App's limit: a forbid-only Cedar policy that takes tools, files or hosts away from its
+    /// runs. It can never add authority. The owner sets it while the App is staging; once it is
+    /// prod only an org admin may.
+    Limit {
+        #[command(subcommand)]
+        command: LimitCmd,
+    },
+    /// Move a shared App between staging and prod (org admin only).
+    Stage(StageArgs),
     /// An App's runs, newest first: the runs its key started, owned by the App's owner.
     Runs {
         #[command(subcommand)]
@@ -52,6 +61,46 @@ pub enum SpacesCmd {
     /// Get the Space for a ref, or make it. Only an App key (set as the token) may call this;
     /// the owner's own key may not. The ref is yours and is never stored: only its hash is.
     GetOrCreate(SpacesGetOrCreateArgs),
+}
+
+#[derive(Subcommand)]
+pub enum LimitCmd {
+    /// Set the limit from a Cedar file or text. Every `forbid` must be scoped
+    /// `principal in App::"<this app>"`; a permit or an unless is refused.
+    Set(LimitSetArgs),
+    /// Show the current limit, or every change with --history.
+    Show(LimitShowArgs),
+    /// Clear the limit (the history keeps it).
+    Clear(ShowArgs),
+}
+
+#[derive(Args)]
+pub struct LimitSetArgs {
+    /// The App id (`app_...`).
+    pub id: String,
+    /// A file holding the Cedar policy.
+    #[arg(long, conflicts_with = "policy")]
+    pub file: Option<std::path::PathBuf>,
+    /// The Cedar policy text.
+    #[arg(long)]
+    pub policy: Option<String>,
+}
+
+#[derive(Args)]
+pub struct LimitShowArgs {
+    /// The App id (`app_...`).
+    pub id: String,
+    /// List every change, oldest first.
+    #[arg(long)]
+    pub history: bool,
+}
+
+#[derive(Args)]
+pub struct StageArgs {
+    /// The App id (`app_...`).
+    pub id: String,
+    /// `staging` or `prod`.
+    pub stage: String,
 }
 
 #[derive(Subcommand)]
@@ -459,6 +508,45 @@ fn app_path(id: &str) -> String {
     format!("/v1/apps/{}", encode_path_segment(id.trim()))
 }
 
+fn print_limit(body: &str) {
+    if output::is_json() {
+        client::print_json(body);
+    } else {
+        println!("{}", format_limit(body));
+    }
+}
+
+fn format_limit(body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    format!(
+        "Limit {} of {} ({})\n{}",
+        v["seq"],
+        clean(v["appId"].as_str().unwrap_or("")),
+        clean(v["digest"].as_str().unwrap_or("none")),
+        v["policy"].as_str().unwrap_or("")
+    )
+}
+
+fn format_limit_history(body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let rows: Vec<Vec<String>> = v["entries"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|e| {
+                    vec![
+                        e["seq"].to_string(),
+                        clean(e["digest"].as_str().unwrap_or("cleared")),
+                        clean(e["setBy"].as_str().unwrap_or("")),
+                        e["setAt"].to_string(),
+                    ]
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    table(&["SEQ", "DIGEST", "SET BY", "AT"], &rows)
+}
+
 fn print_app(body: &str) {
     if output::is_json() {
         client::print_json(body);
@@ -598,6 +686,52 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: AppsCmd) -> R
             let body = json!({ "agentVersion": a.version.trim() });
             let path = format!("{}/version", app_path(&a.id));
             print_app(&c.put_raw_json(&path, &body.to_string(), None).await?);
+        }
+        AppsCmd::Limit { command } => match command {
+            LimitCmd::Set(a) => {
+                let text = match (&a.file, &a.policy) {
+                    (Some(f), None) => std::fs::read_to_string(f)
+                        .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", f.display()))?,
+                    (None, Some(t)) => t.clone(),
+                    _ => anyhow::bail!("give the limit with --file or --policy"),
+                };
+                let body = json!({ "policy": text });
+                let path = format!("{}/limit", app_path(&a.id));
+                let out = c.put_raw_json(&path, &body.to_string(), None).await?;
+                print_limit(&out);
+            }
+            LimitCmd::Show(a) => {
+                let base = format!("{}/limit", app_path(&a.id));
+                if a.history {
+                    let out = c.get(&format!("{base}/history")).await?;
+                    if output::is_json() {
+                        client::print_json(&out);
+                    } else {
+                        println!("{}", format_limit_history(&out));
+                    }
+                } else {
+                    print_limit(&c.get(&base).await?);
+                }
+            }
+            LimitCmd::Clear(a) => {
+                let path = format!("{}/limit", app_path(&a.id));
+                let out = c.delete(&path, None).await?;
+                if output::is_json() {
+                    client::print_json(&out);
+                } else {
+                    println!("Limit cleared for {}", a.id.trim());
+                }
+            }
+        },
+        AppsCmd::Stage(a) => {
+            let body = json!({ "stage": a.stage.trim() });
+            let path = format!("{}/stage", app_path(&a.id));
+            let out = c.put_raw_json(&path, &body.to_string(), None).await?;
+            if output::is_json() {
+                client::print_json(&out);
+            } else {
+                println!("{} is now {}", a.id.trim(), a.stage.trim());
+            }
         }
         AppsCmd::Runs {
             command: RunsCmd::List(a),

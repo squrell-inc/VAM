@@ -3800,6 +3800,61 @@ mod apps_tests {
     }
 
     #[test]
+    fn limit_and_stage_call_the_app_routes() {
+        let server = MockServer::start();
+        let set = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/limit"))
+                .json_body(serde_json::json!({"policy": "forbid (principal in App::\"x\", action, resource);"}));
+            then.status(200).body(
+                serde_json::json!({"appId": APP, "seq": 1, "policy": "forbid", "digest": "sha256:ab", "setBy": "u", "setAt": 1})
+                    .to_string(),
+            );
+        });
+        let out = run_vam_against(
+            &server,
+            &[
+                "apps",
+                "limit",
+                "set",
+                APP,
+                "--policy",
+                "forbid (principal in App::\"x\", action, resource);",
+            ],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        set.assert();
+        assert!(text(&out).0.contains("sha256:ab"));
+        let hist = server.mock(|when, then| {
+            when.method(GET).path(format!("/v1/apps/{APP}/limit/history"));
+            then.status(200).body(
+                serde_json::json!({"entries": [{"seq": 1, "digest": "sha256:ab", "setBy": "u", "setAt": 1}]}).to_string(),
+            );
+        });
+        let out = run_vam_against(&server, &["apps", "limit", "show", APP, "--history"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        hist.assert();
+        assert!(text(&out).0.contains("SEQ"));
+        let clear = server.mock(|when, then| {
+            when.method(httpmock::Method::DELETE)
+                .path(format!("/v1/apps/{APP}/limit"));
+            then.status(200).body(r#"{"cleared":true}"#);
+        });
+        let out = run_vam_against(&server, &["apps", "limit", "clear", APP]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        clear.assert();
+        let stage = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/stage"))
+                .json_body(serde_json::json!({"stage": "prod"}));
+            then.status(200).body(r#"{"stage":"prod"}"#);
+        });
+        let out = run_vam_against(&server, &["apps", "stage", APP, "prod"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        stage.assert();
+    }
+
+    #[test]
     fn keys_list_prints_state_and_never_a_secret() {
         let server = MockServer::start();
         server.mock(|when, then| {

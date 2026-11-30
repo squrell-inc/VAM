@@ -72,6 +72,15 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         CREATE UNIQUE INDEX IF NOT EXISTS apps_personal
             ON apps(owner_user_id, agent_urn) WHERE kind = 'personal';
         CREATE INDEX IF NOT EXISTS idx_apps_owner ON apps(owner_user_id, created_at, app_id);
+        CREATE TABLE IF NOT EXISTS app_limits (
+            app_id TEXT NOT NULL REFERENCES apps(app_id),
+            seq INTEGER NOT NULL,
+            policy_text TEXT,
+            digest TEXT,
+            set_by TEXT NOT NULL,
+            set_at INTEGER NOT NULL,
+            PRIMARY KEY (app_id, seq)
+        );
         CREATE TABLE IF NOT EXISTS app_create_keys (
             owner_user_id TEXT NOT NULL,
             idempotency_key TEXT NOT NULL,
@@ -80,7 +89,47 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         );
         ",
     )?;
+    // `staging` (the default) or `prod`. A prod App's limit changes only through an org admin.
+    let _ = connection.execute(
+        "ALTER TABLE apps ADD COLUMN stage TEXT NOT NULL DEFAULT 'staging'",
+        [],
+    );
     Ok(())
+}
+
+/// One entry of an App's limit history. A cleared limit has no text and no digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppLimit {
+    pub seq: i64,
+    pub policy_text: Option<String>,
+    pub digest: Option<String>,
+    pub set_by: String,
+    pub set_at: i64,
+}
+
+pub const STAGE_STAGING: &str = "staging";
+pub const STAGE_PROD: &str = "prod";
+
+fn limit_from_row(row: &Row<'_>) -> rusqlite::Result<AppLimit> {
+    Ok(AppLimit {
+        seq: row.get(0)?,
+        policy_text: row.get(1)?,
+        digest: row.get(2)?,
+        set_by: row.get(3)?,
+        set_at: row.get(4)?,
+    })
+}
+
+fn latest_limit_in(conn: &Connection, app_id: &str) -> Result<Option<AppLimit>, OrchestratorError> {
+    Ok(conn
+        .query_row(
+            "SELECT seq, policy_text, digest, set_by, set_at FROM app_limits \
+             WHERE app_id = ?1 ORDER BY seq DESC LIMIT 1",
+            params![app_id],
+            limit_from_row,
+        )
+        .optional()?
+        .filter(|l| l.policy_text.is_some()))
 }
 
 fn now() -> i64 {
@@ -317,6 +366,139 @@ impl SqliteWorkflowStore {
         )?;
         tx.commit()?;
         get_app_in(&conn, viewer, app_id, org_admin)
+    }
+
+    /// The App's stage, `staging` or `prod`.
+    pub fn app_stage(&self, app_id: &str) -> Result<String, OrchestratorError> {
+        let conn = self.apps_conn()?;
+        conn.query_row(
+            "SELECT stage FROM apps WHERE app_id = ?1",
+            params![app_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(not_found_app)
+    }
+
+    /// Moves a shared App between `staging` and `prod`. The caller has checked the viewer is an
+    /// org admin; a personal App is 400.
+    pub fn set_app_stage(&self, app_id: &str, stage: &str) -> Result<AppRow, OrchestratorError> {
+        if stage != STAGE_STAGING && stage != STAGE_PROD {
+            return Err(OrchestratorError::InvalidContract(
+                "stage must be staging or prod".into(),
+            ));
+        }
+        let conn = self.apps_conn()?;
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        let app = get_app_in(&tx, "", app_id, true)?;
+        if app.kind == "personal" {
+            return Err(OrchestratorError::InvalidContract(
+                "a personal app has no stage".into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE apps SET stage = ?2 WHERE app_id = ?1",
+            params![app_id, stage],
+        )?;
+        tx.commit()?;
+        get_app_in(&conn, "", app_id, true)
+    }
+
+    /// Sets (`Some(text)`) or clears (`None`) the limit of a shared, active App. The text is
+    /// validated as forbid-only and scoped to this App. The App's owner may do this while it is
+    /// `staging`; once it is `prod` only an org admin may (403 otherwise). Every change is a new
+    /// history row, so the earlier limit stays readable. Returns the new current limit.
+    pub fn set_app_limit(
+        &self,
+        viewer: &str,
+        app_id: &str,
+        org_admin: bool,
+        text: Option<&str>,
+    ) -> Result<Option<AppLimit>, OrchestratorError> {
+        let conn = self.apps_conn()?;
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        let app = get_app_in(&tx, viewer, app_id, org_admin)?;
+        if app.kind == "personal" {
+            return Err(OrchestratorError::InvalidContract(
+                "a personal app has no limit; it runs with its owner's authority".into(),
+            ));
+        }
+        if app.deactivated_at.is_some() {
+            return Err(OrchestratorError::Conflict(
+                "the App is deactivated; its limit cannot change".into(),
+            ));
+        }
+        let stage: String = tx.query_row(
+            "SELECT stage FROM apps WHERE app_id = ?1",
+            params![app_id],
+            |r| r.get(0),
+        )?;
+        if stage == STAGE_PROD && !org_admin {
+            return Err(OrchestratorError::PermissionDenied(
+                "a prod App's limit can be changed only by an org admin".into(),
+            ));
+        }
+        let digest = match text {
+            Some(t) => Some(
+                vam_security::app_limit::validate_app_limit(t, app_id)
+                    .map_err(OrchestratorError::InvalidContract)?
+                    .digest,
+            ),
+            None => None,
+        };
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM app_limits WHERE app_id = ?1",
+            params![app_id],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO app_limits (app_id, seq, policy_text, digest, set_by, set_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![app_id, seq, text, digest, viewer, now()],
+        )?;
+        let current = latest_limit_in(&tx, app_id)?;
+        tx.commit()?;
+        Ok(current)
+    }
+
+    /// The App's current limit, if one is set (the owner or an org admin reads it).
+    pub fn get_app_limit(
+        &self,
+        viewer: &str,
+        app_id: &str,
+        org_admin: bool,
+    ) -> Result<Option<AppLimit>, OrchestratorError> {
+        let conn = self.apps_conn()?;
+        get_app_in(&conn, viewer, app_id, org_admin)?;
+        latest_limit_in(&conn, app_id)
+    }
+
+    /// Every limit change of the App, oldest first, clears included.
+    pub fn app_limit_history(
+        &self,
+        viewer: &str,
+        app_id: &str,
+        org_admin: bool,
+    ) -> Result<Vec<AppLimit>, OrchestratorError> {
+        let conn = self.apps_conn()?;
+        get_app_in(&conn, viewer, app_id, org_admin)?;
+        let mut stmt = conn.prepare(
+            "SELECT seq, policy_text, digest, set_by, set_at FROM app_limits \
+             WHERE app_id = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt
+            .query_map(params![app_id], limit_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// The text of the App's current limit for the policy point, with no viewer check.
+    pub fn current_app_limit_text(
+        &self,
+        app_id: &str,
+    ) -> Result<Option<String>, OrchestratorError> {
+        let conn = self.apps_conn()?;
+        Ok(latest_limit_in(&conn, app_id)?.and_then(|l| l.policy_text))
     }
 
     /// Mints an App key for a shared, active App of `owner` and returns the record with the
@@ -740,6 +922,69 @@ mod tests {
         assert!(matches!(
             s.set_app_version("alice", &app.app_id, false, "1.3.0"),
             Err(OrchestratorError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn a_limit_is_validated_kept_in_history_and_guarded_by_stage() {
+        let s = store();
+        let app = s
+            .create_shared_app_once("alice", "k", "n", "urn:agent:a", "1.0.0")
+            .unwrap();
+        let id = app.app_id.clone();
+        let forbid = |action: &str| {
+            format!(
+                "forbid (principal in App::\"{id}\", action == Action::\"{action}\", resource);"
+            )
+        };
+        // A permit is refused and nothing is stored.
+        let permit = format!("permit (principal in App::\"{id}\", action, resource);");
+        assert!(matches!(
+            s.set_app_limit("alice", &id, false, Some(&permit)),
+            Err(OrchestratorError::InvalidContract(_))
+        ));
+        assert!(s.get_app_limit("alice", &id, false).unwrap().is_none());
+        // Staging: the owner sets, a stranger sees nothing.
+        let first = s
+            .set_app_limit("alice", &id, false, Some(&forbid("WriteFile")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.seq, 1);
+        assert!(matches!(
+            s.set_app_limit("bob", &id, false, Some(&forbid("ReadFile"))),
+            Err(OrchestratorError::NotFound(_))
+        ));
+        // Prod: the owner is refused, an admin may change it, and the digest changes.
+        s.set_app_stage(&id, STAGE_PROD).unwrap();
+        assert!(matches!(
+            s.set_app_limit("alice", &id, false, Some(&forbid("ReadFile"))),
+            Err(OrchestratorError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            s.set_app_limit("alice", &id, false, None),
+            Err(OrchestratorError::PermissionDenied(_))
+        ));
+        let second = s
+            .set_app_limit("admin", &id, true, Some(&forbid("ReadFile")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.seq, 2);
+        assert_ne!(first.digest, second.digest);
+        // Clear keeps the history and leaves no current limit.
+        s.set_app_limit("admin", &id, true, None).unwrap();
+        assert!(s.get_app_limit("alice", &id, false).unwrap().is_none());
+        assert!(s.current_app_limit_text(&id).unwrap().is_none());
+        let history = s.app_limit_history("alice", &id, false).unwrap();
+        assert_eq!(history.len(), 3);
+        assert!(history[2].policy_text.is_none());
+        // A personal App has no limit.
+        let personal = {
+            let conn = s.connection.lock().unwrap();
+            ensure_personal_app_in(&conn, "alice", "urn:agent:a").unwrap()
+        };
+        assert!(matches!(
+            s.set_app_limit("alice", &personal, false, Some(&forbid("WriteFile"))),
+            Err(OrchestratorError::InvalidContract(_))
         ));
     }
 

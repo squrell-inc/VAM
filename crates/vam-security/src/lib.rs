@@ -10,6 +10,7 @@ use thiserror::Error;
 use vam_spec::v1::{Signature, SignedEnvelope, Version};
 
 pub mod advertise;
+pub mod app_limit;
 pub mod audit;
 pub mod engine;
 pub mod legacy_shapes;

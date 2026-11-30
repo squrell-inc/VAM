@@ -276,6 +276,15 @@ an agent. The routes below take `sessions:write` unless they say otherwise.
   400, a deactivated App is 409. Every Space of the App follows at its next run; a run already
   started keeps its version.
 
+- `PUT /v1/apps/{id}/limit {policy}`, `GET`, `DELETE /v1/apps/{id}/limit` and
+  `GET /v1/apps/{id}/limit/history` (owner or `users:admin`, `sessions:write`) manage the App's
+  **limit**: a forbid-only Cedar policy that takes tools, files or egress hosts away from the App's
+  runs. Each policy must be a plain `forbid` scoped `principal in App::"<this app>"`; a `permit`,
+  an `unless`, a template or another App's scope is 400 and nothing is stored. The owner may change
+  the limit while the App is `staging`; after `PUT /v1/apps/{id}/stage {stage: "prod"}` (org admin
+  only) only an org admin may. Every change is kept in the history with its digest. An App key
+  cannot read or change the limit. An agent or org policy that names an `App` is refused at publish.
+
 ### App keys
 
 An App key lets an App's backend read its own App. It is an `http` key bound to one shared App.
