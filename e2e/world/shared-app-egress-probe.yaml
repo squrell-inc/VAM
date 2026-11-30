@@ -1,0 +1,7 @@
+piece: shared-app-egress-probe
+kind: app
+# A shared App owned by the publisher on the agent that offers the egress probe tool.
+requires: [org-publisher, agent-with-egress-probe]
+agent: agent-with-egress-probe
+body:
+  name: "{{name}}"

@@ -1,0 +1,29 @@
+id: an-app-limit-denies-a-tool-its-owner-may-use
+title: A forbid in the App's limit stops its run from writing a file that its owner's own run may write
+description: >
+  An org admin sets a limit on the shared App that forbids writing files. The App key's run is denied write_file, with a decision that names the App limit, and no file is written. The owner's run of the same agent is unaffected.
+tags: [apps]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - agent-with-write-file
+  - shared-app-write-file
+when:
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/apps/{{app:shared-app-write-file}}/limit", status: 200, body: { policy: "forbid (principal in App::\"{{app:shared-app-write-file}}\", action == Action::\"WriteFile\", resource);" } }
+  - identity-request: { as: shared-app-write-file, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-write-file}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:ask Write the note", app: shared-app-write-file, space: "{{sp}}", wait: true }
+then:
+  - expect: { event: policy.decided, tool: write_file, fields: { disposition: DENY, data.reason: { contains: app limit } } }
+  - expect: { file: { path: note.txt, present: false } }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-security/src/engine.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+mock:
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e } } }
+  - when: { step: ask }
+    reply: { text: tried }
+status: pending
+expectFail: { step: when.0, class: product }

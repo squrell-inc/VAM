@@ -1,0 +1,7 @@
+piece: shared-app-write-file
+kind: app
+# A shared App owned by the publisher on an agent that may write files.
+requires: [org-publisher, agent-with-write-file]
+agent: agent-with-write-file
+body:
+  name: "{{name}}"

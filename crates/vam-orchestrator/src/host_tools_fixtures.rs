@@ -152,8 +152,9 @@ impl HostToolAdapter for SecretFormsAdapter {
             .required_secrets
             .first()
             .ok_or_else(|| "secret_forms requires required_secrets".to_string())?;
-        let value = vault
-            .decrypt_secret_not_connection(requirement.name.as_str())
+        // The session owner's own row first, then the org's, like every other tool path.
+        let (value, _) = vault
+            .decrypt_secret_for_host_call(ctx.caller_user_id, requirement.name.as_str())
             .map_err(|_| format!("secret `{}` is not bound", requirement.name))?;
         let wanted = ctx.config.get("forms").map(String::as_str);
         let forms: Vec<&str> = match wanted {
