@@ -522,7 +522,7 @@ jobs:
           for f in /tmp/vam-fc-golden-bake-vm-*.stdout*; do
             [ -s "$f" ] || continue
             echo "::group::bake console $f (last checkpoint: $(grep -a 'bake:' "$f" | tail -n 1 | tr -d '\r' || true))"
-            grep -a "guest-agent" "$f" | tr -d '\r' | tail -n 60
+            grep -a "guest-agent" "$f" | tr -d '\r' | tail -n 60 || true
             echo "::endgroup::"
           done
           for f in /tmp/vam-fc-golden-soak-bake-*.stdout*; do
