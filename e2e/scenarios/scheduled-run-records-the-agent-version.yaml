@@ -1,0 +1,55 @@
+id: scheduled-run-records-the-agent-version
+title: A scheduled run records the agent version it ran with, and the schedule does not bind one
+tags: [schedule, triggers]
+needs: process
+description: >
+  The agent makes a schedule and the user approves it. A test run through schedule_run_now starts a run and the schedule's fire ledger names the agent version and thread that run resolved. The grant itself carries no version.
+given:
+  - org-member
+  - agent-with-schedule-tools
+  - schedule-broker
+when:
+  - chat: { text: "e2e-step:create Write a note in an hour", as: org-member }
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: { as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:now Run that schedule now", thread: continue, as: org-member }
+  - expect: { approval: pending, tool: schedule_run_now }
+  - approve: { as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:get Read that schedule", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: '"agentVersion":"' } }
+  - expect: { thread: { role: tool, contains: '"threadId":"th_' } }
+  - expect: { grant: { tool: schedule_create, fields: { target.agentVersion: { absent: true } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/gateway.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:brokers/vam-schedule/src/fire.rs
+mock:
+  - when: { step: create, stepStart: true }
+    reply:
+      toolCall:
+        name: schedule_create
+        args:
+          title: Hourly note
+          when: { once: { in: PT1H } }
+          run:
+            message: "e2e-step:fired Write fired.txt mock-script:scheduled-run-records-the-agent-version"
+            workspace: { mode: SAME }
+            thread: { mode: NEW, name: hourly-note }
+            onBusy: QUEUE
+  - when: { step: create }
+    reply: { text: Scheduled. }
+  - when: { step: now, stepStart: true }
+    reply: { toolCall: { name: schedule_run_now, args: { scheduleId: "{{last:sch_}}" } } }
+  - when: { step: now }
+    reply: { text: Started. }
+  - when: { step: get, stepStart: true }
+    reply: { toolCall: { name: schedule_get, args: { scheduleId: "{{last:sch_}}" } } }
+  - when: { step: get }
+    reply: { text: Read. }
+status: pending
+expectFail: { step: then.0, class: product }

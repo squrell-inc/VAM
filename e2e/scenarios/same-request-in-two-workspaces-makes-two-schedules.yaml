@@ -1,0 +1,83 @@
+id: same-request-in-two-workspaces-makes-two-schedules
+title: The same schedule request in two workspaces makes two schedules, and a retry in one returns the first
+tags: [schedule, triggers]
+needs: process
+description: >
+  Two chats (two workspaces) ask for the same schedule with the same client request id. Each gets its own schedule and grant. Revoking one leaves the other firing. A retry in the same workspace answers existing and makes no third grant.
+given:
+  - org-member
+  - agent-with-schedule-tools
+  - schedule-broker
+when:
+  - chat: { text: "e2e-step:one Schedule the note in twelve seconds", as: org-member }
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: { as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:retry Schedule the note again", thread: continue, as: org-member }
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: { as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: '"existing":true' } }
+  - expect: { grant: { tool: schedule_create, count: 1 } }
+  - chat: { text: "e2e-step:two Schedule the note in twelve seconds", as: org-member }
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: { as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: '"existing":false' } }
+then:
+  - expect: { grant: { tool: schedule_create, count: 2 } }
+  - revoke-grant: { via: api }
+  - expect: { scheduled-runs: { count: 1, within: 20s } }
+guards:
+  - vam:crates/vam-orchestrator/src/gateway.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:brokers/vam-schedule/src/fire.rs
+mock:
+  - when: { step: one, stepStart: true }
+    reply:
+      toolCall:
+        name: schedule_create
+        args:
+          title: Shared note
+          clientRequestId: note-req-1
+          when: { once: { in: PT12S } }
+          run:
+            message: "e2e-step:fired Write fired.txt mock-script:same-request-in-two-workspaces-makes-two-schedules"
+            workspace: { mode: SAME }
+            thread: { mode: NEW, name: shared-note }
+            onBusy: QUEUE
+  - when: { step: retry, stepStart: true }
+    reply:
+      toolCall:
+        name: schedule_create
+        args:
+          title: Shared note
+          clientRequestId: note-req-1
+          when: { once: { in: PT12S } }
+          run:
+            message: "e2e-step:fired Write fired.txt mock-script:same-request-in-two-workspaces-makes-two-schedules"
+            workspace: { mode: SAME }
+            thread: { mode: NEW, name: shared-note }
+            onBusy: QUEUE
+  - when: { step: two, stepStart: true }
+    reply:
+      toolCall:
+        name: schedule_create
+        args:
+          title: Shared note
+          clientRequestId: note-req-1
+          when: { once: { in: PT12S } }
+          run:
+            message: "e2e-step:fired Write fired.txt mock-script:same-request-in-two-workspaces-makes-two-schedules"
+            workspace: { mode: SAME }
+            thread: { mode: NEW, name: shared-note }
+            onBusy: QUEUE
+  - when: { step: one }
+    reply: { text: Scheduled. }
+  - when: { step: retry }
+    reply: { text: Retried. }
+  - when: { step: two }
+    reply: { text: Scheduled. }
+status: pending
+expectFail: { step: when.14, class: product }

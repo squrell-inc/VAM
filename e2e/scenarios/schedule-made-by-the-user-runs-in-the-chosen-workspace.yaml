@@ -1,0 +1,33 @@
+id: schedule-made-by-the-user-runs-in-the-chosen-workspace
+title: A schedule the user makes directly runs in the workspace the user chose
+tags: [schedule, triggers, members]
+needs: process
+description: >
+  The signed-in user makes a Space, then creates a schedule for it through the broker's user-invocable schedule_create, naming the workspace id, a new thread and the agent. The stored target names that workspace, the run starts there with the version the Space pins, and a broker holder key is refused the same call.
+given:
+  - org-member
+  - agent-with-schedule-tools
+  - schedule-broker
+when:
+  - login: { as: org-member }
+  - identity-request: { as: org-member, credential: session, method: post, path: /v1/spaces, status: 200, body: { agentUrn: "{{urn:agent-with-schedule-tools}}", label: chosen }, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: org-member, credential: session, method: post, path: "/v1/brokers/vam.schedule/tools/schedule_create:invoke", status: 200, body: { arguments: { title: Chosen note, when: { once: { in: PT8S } }, run: { message: "e2e-step:fired Write fired.txt mock-script:schedule-made-by-the-user-runs-in-the-chosen-workspace", workspace: { spaceId: "{{sp}}" }, thread: { mode: NEW, name: chosen-note }, agentUrn: "{{urn:agent-with-schedule-tools}}" } } }, contains: "sch_" }
+  - wait-scheduled-run: { within: 30s, label: fired }
+  - expect: { run: succeeded }
+  - expect: { file: { path: fired.txt, present: true } }
+  - expect: { receipt: { fields: { receipt.run.spaceId: "{{sp}}" } } }
+then:
+  - expect: { grant: { tool: schedule_create, fields: { target.spaceId: "{{sp}}" } } }
+  - expect: { receipt: { fields: { receipt.run.agentVersion: { present: true } } } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/brokers/vam.schedule/tools/schedule_create:invoke", status: 403, body: { arguments: { title: Not allowed, when: { once: { in: PT8S } }, run: { message: "e2e-step:fired", workspace: { spaceId: "{{sp}}" }, thread: { mode: NEW }, agentUrn: "{{urn:agent-with-schedule-tools}}" } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/gateway.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:brokers/vam-schedule/src/fire.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+mock:
+  - when: { step: fired, stepStart: true }
+    reply: { text: done }
+status: pending
+expectFail: { step: when.2, class: product }

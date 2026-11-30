@@ -1,0 +1,123 @@
+# Workstream: Schedule lifecycle
+
+```yaml
+status: active
+slug: schedule-lifecycle
+current_phase: 0
+base_branch: feat/scheduler-lifecycle
+wave_branches: feat/scheduler-lifecycle-wN-<slug>   # cut from the base; PRs target the base
+design_docs:
+  - design/schedule-lifecycle.md
+  - docs/src/content/docs/hosted/schedule.md
+  - docs/src/content/docs/hosted/triggered-runs.md
+```
+
+## Goal
+
+A schedule's broker row, its grant and the app's view agree through create, run, revoke and delete.
+Ids and versions are explicit; nothing is inferred from labels; old rows are never rewritten. Four
+issues (A to D in `design/schedule-lifecycle.md`): a revoked grant leaves the broker row active (A),
+the app's schedule dialog is a stub (B), no version is recorded for a scheduled run (C), the same
+request in two workspaces collides (D).
+
+## Out of scope
+
+- Any backfill or rewrite of existing schedule rows (legacy rows keep legacy matching).
+- Binding an agent version in the grant.
+- Pushing revocations from `vamd` to brokers (the rejected alternative to the pull-based sweep).
+- Squrell-App work (its own repo; AW1 and AW2 are listed in the design doc for ordering only).
+
+## Locked decisions
+
+Do not re-litigate without editing this list. Decision 5 of `work-outside-chat.md` is amended by
+decision 1 below; edit both together.
+
+1. **User-direct Invoke (amends `work-outside-chat` decision 5).** Grants are still issued only on
+   `Invoke`, after a permission decision. A tool a broker manifest lists in `user_tools` may also be
+   invoked directly by an authenticated user session (`POST /v1/brokers/{id}/tools/{tool}:invoke`,
+   `Idempotency-Key` required); the user's own request is the decision. Never a `broker:` holder,
+   never an API key of any other holder. Loop guard, `max_active_grants_per_user` and the rate
+   limits apply unchanged.
+2. **Pull, not push.** `vamd` answers `HostedTriggerGateway.CheckRunGrants`; the broker sweeps every
+   60 s and reconciles on list and get. An older `vamd` answering `UNIMPLEMENTED` turns the sweep off.
+3. **Execution was never at risk.** The gateway already denies a revoked grant; the fix is state
+   truth (revoked, disabled, no next fire, history kept).
+4. **No version in the grant.** A fire records the resolved agent version and thread in new nullable
+   fire columns; an upgrade or rollback moves the schedule at its next fire. A yanked pin makes the
+   row `needs_attention`.
+5. **Scope is the workspace.** Dedupe scope is the Space id, or `new`; the same scope and digest is
+   `existing:true`; the same scope with another digest is `ALREADY_EXISTS` naming the first schedule;
+   another scope is an independent schedule.
+6. **Additive only.** Proto changes are additive (update the proto baseline); migrations are
+   additive; a broker downgrade after them is refused (`StoreTooNew`) and the release notes say so.
+7. **No legacy backfill.** Old rows are never rewritten.
+
+## Status legend
+
+- `[ ]` not started
+- `[~]` in progress
+- `[x]` done (code + tests, or merged)
+
+## Phases
+
+### Done phases
+
+Done phase sections are deleted; git history keeps them.
+
+| Phase | Name | Done |
+|---|---|---|
+
+### Phase 0 — Schedule lifecycle fixes
+
+**Goal:** Fixes A to D land as waves on `feat/scheduler-lifecycle`, each turning its named scenarios green.  
+**Depends on:** none  
+**Plan:** approved (owner plan, 2026-11-30)  
+**Exit:** the five scenarios `active` and green in process mode; existing schedule and trigger scenarios green unchanged; proto baseline updated; `scripts/ci/local.sh --fast --base origin/feat/scheduler-lifecycle`; one release PR to `main` only on the owner's word.
+
+- [~] W0 spec (this wave): tracker, design doc, decision amendment, pending scenarios
+- [ ] W1 fix A
+- [ ] W2 fix D
+- [ ] W3 fix C
+- [ ] W4 fix B
+- [ ] W5 docs, release
+
+**Scenario delta**
+
+| Scenario | Change | Layer | Given | Why |
+|---|---|---|---|---|
+| `revoked-grant-shows-the-schedule-revoked` | new | process | `schedule-broker` | A: revoked, disabled, no next fire |
+| `revoked-schedule-keeps-its-history` | new | process | `schedule-broker` | A: fires kept, no later run |
+| `schedule-made-by-the-user-runs-in-the-chosen-workspace` | new | process | `schedule-broker` | B: user-direct Invoke, chosen Space |
+| `scheduled-run-records-the-agent-version` | new | process | `schedule-broker` | C: version and thread per fire |
+| `same-request-in-two-workspaces-makes-two-schedules` | new | process | `schedule-broker` | D: scope is the workspace |
+
+**Waves** (model: Sonnet low by default)
+
+| Wave | Items | Turns green | Repo | Model | Size, risk | Depends on | Status | PR |
+|---|---|---|---|---|---|---|---|---|
+| 0 | tracker, design, decision 1, scenarios | none (pending, red for the right reason) | vam | Sonnet low | S, low | none | [~] | |
+| 1 | fix A: `CheckRunGrants`, `grant_sweep`, `mark_grant_ended` | `revoked-grant-shows-the-schedule-revoked`, `revoked-schedule-keeps-its-history` | vam | Sonnet | M, low-med | 0 | [ ] | |
+| 2 | fix D: `GrantTarget.space_origin`, scoped dedupe migration | `same-request-in-two-workspaces-makes-two-schedules` | vam | Sonnet | M, medium | 0 | [ ] | |
+| 3 | fix C: per-fire version and thread columns | `scheduled-run-records-the-agent-version` | vam | Sonnet | S, low | 2 (migration order) | [ ] | |
+| 4 | fix B: user-direct Invoke, `user_tools`, target fields | `schedule-made-by-the-user-runs-in-the-chosen-workspace` | vam | Sonnet medium | L, medium-high | 2, 3 | [ ] | |
+| 5 | docs, merge `main` once, CI full, release PR | all five | vam | Sonnet low | S | 1 to 4 | [ ] | |
+
+W1 and W2 run in parallel after W0. App waves (Squrell-App): AW1 can start now; AW2 after W4;
+release VAM first.
+
+**Open questions** (each with a default)
+
+- Push instead of pull for A? Default: pull (decision 2).
+- App asks the agent in chat instead of user-direct Invoke for B? Default: user-direct (decision 1).
+
+**Phase close:** unit suites on the merged base; release PR on the owner's word.
+
+## Explicitly later
+
+- Immediate push of revocations (`OnRunGrantRevoked`) if a 60 s lag proves too slow.
+
+## Progress log
+
+| Date | Phase | What landed (end with the scoreboard: scenarios green, red, fix cycles, wall time) |
+|---|---|---|
+| 2026-11-30 | 0 | Tracker opened; wave 0 spec: design doc, decision 5 amendment, five scenarios pending. |
