@@ -1256,16 +1256,6 @@ pub fn check_member_code_exchange(req: &CodeExchangeRequest) -> Result<(), Orche
     check_code_exchange_with(req, true)
 }
 
-/// The web build's callback: the exact origin in `VAMD_WEB_OAUTH_ORIGIN` plus `/oauth/callback`, and
-/// nothing a caller supplies. Unset: no web callback is allowed.
-pub fn web_oauth_redirect_allowed(uri: &str) -> bool {
-    let Ok(origin) = std::env::var("VAMD_WEB_OAUTH_ORIGIN") else {
-        return false;
-    };
-    let origin = origin.trim().trim_end_matches('/');
-    !origin.is_empty() && uri == format!("{origin}/oauth/callback")
-}
-
 fn check_code_exchange_with(
     req: &CodeExchangeRequest,
     allow_web: bool,
