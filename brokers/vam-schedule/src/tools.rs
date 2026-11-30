@@ -112,7 +112,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             "title": {"type": "string", "maxLength": 200, "description": "A short name the user will recognise."},
             "when": when_schema(),
             "catchUp": catch_up_schema(),
-            "clientRequestId": {"type": "string", "description": "Optional. Repeat the same value, with the same request, when retrying a create so it is not made twice. It is scoped to the workspace the schedule runs in: the same value for another workspace makes another schedule. The same value and workspace with a different request answers ALREADY_EXISTS naming the first schedule."},
+            "clientRequestId": {"type": "string", "description": "Optional. Repeat the same value, with the same request, when retrying a create so it is not made twice. It is scoped to the existing workspace the schedule runs in: the same value for another existing workspace makes another schedule. Every workspace.mode NEW request shares one scope, even when each creates a different workspace. In a scope, the same value with the same request answers the first schedule, and with a different request answers ALREADY_EXISTS naming the first schedule, so use a new value for each distinct schedule."},
             "run": run_schema()
         },
         "required": ["title", "when", "run"],
@@ -145,7 +145,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
         spec(
             SCHEDULE_CREATE,
-            "Create a schedule: a run that starts by itself at a time, with no one in the chat. The user approves this call once and that approval covers every fire, so fill `run` completely from the user's words and your run context: the agent, the Space (workspace), the thread, the message, what to do if the Space is busy, and an expiry. Use when.once.in for relative asks (\"in two hours\"), when.once.at for a date and time, when.cron for repeats. Answers the schedule id, the next fire time and where it will run. A retry with the same clientRequestId, workspace and request answers the first schedule with existing:true.",
+            "Create a schedule: a run that starts by itself at a time, with no one in the chat. The user approves this call once and that approval covers every fire, so fill `run` completely from the user's words and your run context: the agent, the Space (workspace), the thread, the message, what to do if the Space is busy, and an expiry. Use when.once.in for relative asks (\"in two hours\"), when.once.at for a date and time, when.cron for repeats. Answers the schedule id, the next fire time and where it will run. A retry with the same clientRequestId, workspace and request answers the first schedule with existing:true; all workspace.mode NEW requests share one scope, so give each distinct schedule its own clientRequestId.",
             &create,
             SideEffectClass::MutableExternal,
         ),

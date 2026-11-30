@@ -88,7 +88,11 @@ impl ScheduleBroker {
         let Ok(due) = self.store.due_revokes(i64::MAX) else {
             return;
         };
-        let Some(r) = due.into_iter().find(|r| r.grant_id == g.grant_id) else {
+        // Only the extra grant this create queued (`ops::duplicate`). A deferred row for the
+        // same grant belongs to a stored schedule (a queued one-off fire still needs it).
+        let Some(r) = due.into_iter().find(|r| {
+            r.grant_id == g.grant_id && r.reason == ops::DUPLICATE_CREATE && r.not_before == 0
+        }) else {
             return;
         };
         if self.gateway.revoke(&r.token).await.is_ok() {
@@ -115,10 +119,16 @@ impl ScheduleBroker {
                 .get_visible(&id, &caller.user_id, &caller.agent_urn)
                 .map(|d| d.into_iter().collect::<Vec<_>>())
         } else {
+            // The same rows the list will show: with `enabledOnly`, paused rows must not use up
+            // the budget and leave a shown row unchecked.
+            let enabled_only = args
+                .get("enabledOnly")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
             self.store.list_visible(
                 &caller.user_id,
                 &caller.agent_urn,
-                false,
+                enabled_only,
                 ops::MAX_LIST_LIMIT,
             )
         };

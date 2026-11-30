@@ -3,7 +3,7 @@ title: A scheduled run records the agent version it ran with, and the schedule d
 tags: [schedule, triggers]
 needs: process
 description: >
-  The agent makes a schedule and the user approves it. A test run through schedule_run_now starts a run and the schedule's fire ledger names the agent version and thread that run resolved. The grant itself carries no version.
+  The agent makes a schedule and the user approves it. A test run through schedule_run_now starts a run and the schedule's fire ledger names the agent version and thread that run resolved. A fire follows the Space's pin; the version a grant names at creation is display only, and `/v1/keys` does not show a grant's target, so this scenario checks the fire ledger.
 given:
   - org-member
   - agent-with-schedule-tools
@@ -21,8 +21,8 @@ when:
   - expect: { run: succeeded }
 then:
   - expect: { thread: { role: tool, contains: '"agentVersion":"' } }
+  - expect: { thread: { role: tool, contains: '"agentVersion":""', absent: true } }
   - expect: { thread: { role: tool, contains: '"threadId":"th_' } }
-  - expect: { grant: { tool: schedule_create, fields: { target.agentVersion: { absent: true } } } }
 guards:
   - vam:crates/vam-orchestrator/src/gateway.rs
   - vam:crates/vam-orchestrator/src/grants.rs

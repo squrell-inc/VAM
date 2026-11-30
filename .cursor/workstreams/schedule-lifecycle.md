@@ -77,6 +77,7 @@ Done phase sections are deleted; git history keeps them.
 - [x] W4 fix B (removed by W6)
 - [x] W5 docs, `main` merged once, release readiness
 - [x] W6 remove the user-direct route (W4) and restore decision 5
+- [x] W7 review fixes on the release PR
 
 **Scenario delta**
 
@@ -92,7 +93,8 @@ Done phase sections are deleted; git history keeps them.
 | Wave | Items | Turns green | Repo | Model | Size, risk | Depends on | Status | PR |
 |---|---|---|---|---|---|---|---|---|
 | 0 | tracker, design, decision 1, scenarios | none (pending, red for the right reason) | vam | Sonnet low | S, low | none | [x] | |
-| 1 | fix A: `CheckRunGrants`, `grant_sweep`, `mark_grant_ended` | `revoked-grant-shows-the-schedule-revoked`, `revoked-schedule-keeps-its-history` | vam | Sonnet | M, low-med | 2 | fix D: `GrantTarget.space_origin`, scoped dedupe migration | `same-request-in-two-workspaces-makes-two-schedules` | vam | Sonnet | M, medium | 0 | [x] | |
+| 1 | fix A: `CheckRunGrants`, `grant_sweep`, `mark_grant_ended` | `revoked-grant-shows-the-schedule-revoked`, `revoked-schedule-keeps-its-history` | vam | Sonnet | M, low-med | 0 | [x] | |
+| 2 | fix D: `GrantTarget.space_origin`, scoped dedupe migration | `same-request-in-two-workspaces-makes-two-schedules` | vam | Sonnet | M, medium | 0 | [x] | |
 | 3 | fix C: per-fire version and thread columns | `scheduled-run-records-the-agent-version`, `revoked-schedule-keeps-its-history` | vam | Sonnet | S, low | 2 (migration order) | [x] | |
 | 4 | fix B: user-direct Invoke (removed by W6) | none | vam | Sonnet medium | L, medium-high | 2, 3 | [x] | |
 | 5 | docs, merge `main` once, CI full, release PR | all four | vam | Sonnet low | S | 1 to 4 | [x] | |
@@ -122,3 +124,4 @@ release VAM first.
 | 2026-11-30 | 0 | W4 (fix B) landed: `RunRequestPermission.user_tools` (field 7, subset gate: never added by a presented manifest); `POST /v1/brokers/{id}/tools/{tool}:invoke` for a user session only (key, App key and `broker:` holder refused), `Idempotency-Key` required and replayed (24 h, per user, broker and tool), `grants::check_call` and `mint` with run-less `CallFacts` (workspace mode ID with an `sp_` id, thread ID or NEW, agent required and the Space's own); answer `{tool, brokerId, item, resolved}`; `target.spaceId` and `target.threadId` on new schedule rows; `ApiKeyRecord.target_thread_id` (17) and `target_agent_urn` (18). `schedule-made-by-the-user-runs-in-the-chosen-workspace` active and green: request shape `workspace: { mode: ID, id }`, the missing write_file mock rules added, `{{var}}` placeholders expanded in `grant` and `receipt` fields, `target` built from the grant row's id fields and `receipt.run` read beside the receipt (spaceId, threadId from the run's status, agentVersion from the receipt's pin) by the runner; no `then` edited. |
 | 2026-11-30 | 0 | W5 (release readiness): `origin/main` merged into the lane once (merge commit, no conflicts in text); no proto field or broker migration number collided (ours stay `space_origin` 9, `agent_version` 10 and 9, `user_tools` 7, `target_thread_id` 17, `target_agent_urn` 18; migrations 3 and 4); `proto/vam/v1/baseline/vam_descriptor.bin` regenerated on the merged tree; docs checked against the final behaviour. Release notes are in the W5 PR. W0 to W5 done; the release PR to `main` waits for the owner. |
 | 2026-11-30 | 0 | W6: W4 removed. It added a user-direct broker route and amended `work-outside-chat` decision 5, against the HSP design (brokers have no users and no API; users reach brokers only through approved agent tool calls). Merge reverted, decision 5 restored to `main`'s text, its scenario deleted, proto baseline regenerated. Creation stays in chat. |
+| 2026-11-30 | 0 | W7 (release review): the sweep walks the table with a cursor, 500 rows per pass; a create replay revokes only its own extra grant; a grant end settles a waiting BUSY retry `denied`; `enabledOnly` applies to the read check; the request digest hashes the trimmed title; docs on the shared NEW scope and on `UNSPECIFIED`; two scenario checks tightened (no empty `agentVersion`; the grant-version check `/v1/keys` cannot see removed) and one window widened to 30 s. Run-now ledger rows keyed by second (pre-existing key) left for later. |

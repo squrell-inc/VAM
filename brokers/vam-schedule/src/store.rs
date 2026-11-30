@@ -637,14 +637,20 @@ pub struct GrantRef {
 
 impl Store {
     /// The grants of the `active` and `needs_attention` schedules (the ones a revoke has not
-    /// ended yet), oldest id first.
-    pub fn grants_to_check(&self, limit: usize) -> Result<Vec<GrantRef>, ScheduleError> {
+    /// ended yet) whose id sorts after `after`, in id order. The sweep passes the last id it
+    /// checked, so successive passes walk the whole table under a per-pass cap.
+    pub fn grants_to_check(
+        &self,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<GrantRef>, ScheduleError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT schedule_id, grant_id, grant_token FROM schedules
-             WHERE state IN ('active', 'needs_attention') ORDER BY schedule_id LIMIT ?1",
+             WHERE state IN ('active', 'needs_attention') AND schedule_id > ?1
+             ORDER BY schedule_id LIMIT ?2",
         )?;
-        let rows = stmt.query_map([limit as i64], |r| {
+        let rows = stmt.query_map(params![after, limit as i64], |r| {
             Ok(GrantRef {
                 schedule_id: r.get(0)?,
                 grant_id: r.get(1)?,
@@ -658,7 +664,9 @@ impl Store {
     /// is disabled with no next fire and `reason` says why. The fires stay and no revoke is
     /// queued (the grant is already gone). Applies only to the row's own grant while it is
     /// `active` or `needs_attention`, so a re-bind or a delete that landed meanwhile wins.
-    /// Bumps `version`; returns whether the row changed.
+    /// A scheduled fire waiting on a BUSY retry can no longer run, so it is settled `denied`
+    /// (what the fire itself would have recorded); settled fires and a fire still in flight
+    /// (no outcome yet) are left alone. Bumps `version`; returns whether the row changed.
     pub fn mark_grant_ended(
         &self,
         schedule_id: &str,
@@ -667,12 +675,22 @@ impl Store {
         reason: &str,
         now: i64,
     ) -> Result<bool, ScheduleError> {
-        let n = self.conn().execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let n = tx.execute(
             "UPDATE schedules SET state = ?3, state_reason = ?4, enabled = 0, next_fire_at = NULL,
                backoff_until = NULL, attempts = 0, version = version + 1, updated_at = ?5
              WHERE schedule_id = ?1 AND grant_id = ?2 AND state IN ('active', 'needs_attention')",
             params![schedule_id, grant_id, state, reason, now],
         )?;
+        if n > 0 {
+            tx.execute(
+                "UPDATE fires SET outcome = 'denied' WHERE schedule_id = ?1 AND kind = 'scheduled'
+                   AND outcome = ?2",
+                params![schedule_id, OUTCOME_BUSY_RETRY],
+            )?;
+        }
+        tx.commit()?;
         Ok(n > 0)
     }
 }
@@ -1151,7 +1169,54 @@ mod tests {
             .mark_grant_ended("sch_a", "rg_sch_a", "revoked", "revoked", 30)
             .unwrap());
         assert_eq!(s.get_schedule("sch_a").unwrap().unwrap().state, "expired");
-        assert!(s.grants_to_check(10).unwrap().is_empty());
+        assert!(s.grants_to_check("", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn mark_grant_ended_settles_a_waiting_busy_retry_and_nothing_else() {
+        let s = Store::open_in_memory().unwrap();
+        s.insert_schedule(&plain("sch_a")).unwrap();
+        s.begin_fire("sch_a", 10, "scheduled", "k1", None, 10)
+            .unwrap();
+        s.begin_fire("sch_a", 20, "scheduled", "k2", None, 20)
+            .unwrap();
+        s.conn()
+            .execute(
+                "UPDATE fires SET outcome = CASE fire_at WHEN 10 THEN 'accepted' ELSE ?1 END",
+                [OUTCOME_BUSY_RETRY],
+            )
+            .unwrap();
+        assert!(s
+            .mark_grant_ended("sch_a", "rg_sch_a", "revoked", "revoked", 30)
+            .unwrap());
+        let mut outcomes: Vec<_> = s
+            .fires_for("sch_a")
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.fire_at, f.outcome))
+            .collect();
+        outcomes.sort();
+        assert_eq!(
+            outcomes,
+            vec![(10, Some("accepted".into())), (20, Some("denied".into()))]
+        );
+    }
+
+    #[test]
+    fn grants_to_check_walks_past_the_page_cap() {
+        let s = Store::open_in_memory().unwrap();
+        for id in ["sch_a", "sch_b", "sch_c"] {
+            s.insert_schedule(&plain(id)).unwrap();
+        }
+        let ids = |after: &str| -> Vec<String> {
+            s.grants_to_check(after, 2)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.schedule_id)
+                .collect()
+        };
+        assert_eq!(ids(""), ["sch_a", "sch_b"]);
+        assert_eq!(ids("sch_b"), ["sch_c"]);
     }
 
     fn tables(s: &Store) -> Vec<String> {
