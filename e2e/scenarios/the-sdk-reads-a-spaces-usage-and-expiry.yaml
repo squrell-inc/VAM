@@ -12,12 +12,11 @@ when:
   - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/retention", status: 200, body: { mode: idle_ttl, idleTtlSeconds: 3600 } }
   - node-script: { script: sdk/typescript/e2e/usage.mjs, as: shared-app, exit: ok, sends: [ask], contains: ["expiresAt set", "keep true", "expiresAt cleared", "usage lists sdk-u"] }
 then:
-  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200, contains: sdk-u }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200, contains: "\"runs\":1" }
 guards:
   - vam:sdk/typescript/src/**
   - vam:crates/vam-orchestrator/src/app_quota.rs
 mock:
   - when: { step: ask }
     reply: { text: ok }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

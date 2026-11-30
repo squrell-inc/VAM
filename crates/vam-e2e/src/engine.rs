@@ -2562,7 +2562,7 @@ impl Engine {
             Step::ConnectorNode(x) => self.connector_node(x),
             Step::PublishSkill(p) => self.publish_skill_step(p),
             Step::Cli(x) => self.cli_step(x),
-            Step::NodeScript(x) => self.node_script_step(x),
+            Step::NodeScript(x) => self.node_script_step(x, s),
             Step::ConnectorConnect(x) => self.connector_connect(x),
             Step::ConnectorCheck(x) => self.connector_check(x),
             Step::ApiCall(x) => self.api_call(x),

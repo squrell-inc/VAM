@@ -11,12 +11,11 @@ given:
 when:
   - node-script: { script: sdk/typescript/e2e/follow.mjs, as: shared-app, exit: ok, sends: [ask], contains: ["space created sdk-1", "same space on replay", "run SUCCEEDED", "events followed"], absent: ["VAM_APP_KEY"] }
 then:
-  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200, contains: sdk-1 }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200, contains: "\"runs\":1" }
 guards:
   - vam:sdk/typescript/src/**
   - vam:crates/vam-orchestrator/src/api/app_spaces.rs
 mock:
   - when: { step: ask }
     reply: { text: hello from the app }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active
