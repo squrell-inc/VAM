@@ -270,6 +270,10 @@ pub fn router(state: AppState) -> Router {
             mcp_connections::oauth_tokens_route(),
         )
         .route(
+            "/v1/mcp/connections/{id}/oauth/code",
+            mcp_connections::oauth_code_route(),
+        )
+        .route(
             "/v1/hosted/brokers",
             put(put_hosted_broker).get(list_hosted_brokers),
         )

@@ -1247,6 +1247,29 @@ const MAX_CODE_LEN: usize = 4096;
 
 /// Checks a code exchange body before anything is read or sent. Messages never quote a value.
 pub fn check_code_exchange(req: &CodeExchangeRequest) -> Result<(), OrchestratorError> {
+    check_code_exchange_with(req, false)
+}
+
+/// [`check_code_exchange`] for a member's own connection, which the web build signs in too: its
+/// redirect URI may also be the configured web callback (exactly that origin and path).
+pub fn check_member_code_exchange(req: &CodeExchangeRequest) -> Result<(), OrchestratorError> {
+    check_code_exchange_with(req, true)
+}
+
+/// The web build's callback: the exact origin in `VAMD_WEB_OAUTH_ORIGIN` plus `/oauth/callback`, and
+/// nothing a caller supplies. Unset: no web callback is allowed.
+pub fn web_oauth_redirect_allowed(uri: &str) -> bool {
+    let Ok(origin) = std::env::var("VAMD_WEB_OAUTH_ORIGIN") else {
+        return false;
+    };
+    let origin = origin.trim().trim_end_matches('/');
+    !origin.is_empty() && uri == format!("{origin}/oauth/callback")
+}
+
+fn check_code_exchange_with(
+    req: &CodeExchangeRequest,
+    allow_web: bool,
+) -> Result<(), OrchestratorError> {
     let bad = |what: &str| OrchestratorError::InvalidContract(format!("code exchange: {what}"));
     if req.code.trim().is_empty()
         || req.code.len() > MAX_CODE_LEN
@@ -1267,7 +1290,9 @@ pub fn check_code_exchange(req: &CodeExchangeRequest) -> Result<(), Orchestrator
             "`codeVerifier` must be 43-128 characters of letters, digits, `-`, `.`, `_`, `~`",
         ));
     }
-    if !redirect_uri_is_the_apps(&req.redirect_uri) {
+    if !(redirect_uri_is_the_apps(&req.redirect_uri)
+        || allow_web && web_oauth_redirect_allowed(&req.redirect_uri))
+    {
         return Err(bad(
             "`redirectUri` must be the app's: `squrell://oauth` or `http://127.0.0.1:<port>/<path>`",
         ));

@@ -4975,6 +4975,74 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
 
+  /v1/mcp/connections/{id}/oauth/code:
+    post:
+      summary: Exchange a sign-in code for a member's own MCP connection
+      description: |
+        For a client that cannot call the provider itself (the web build: providers send no CORS
+        headers). The body is `{ code, codeVerifier, redirectUri }` and names no endpoint and no client:
+        vamd posts the code to the token endpoint and client id stored on the caller's own row (a
+        row connected with `authMode=oauth`, registered `dcr` or `cimd`, so a public client: no
+        secret is sent), with the row's resource, and keeps both tokens in the vault as the token
+        upsert does. No token is in the answer. A refresh token is required.
+
+        `redirectUri` is `squrell://oauth`, a loopback `http://127.0.0.1:<port>/<path>`, or the
+        web callback the node is configured with (`VAMD_WEB_OAUTH_ORIGIN` + `/oauth/callback`).
+        The member's own connection only (user scope). Every refusal is decided before the code
+        leaves the node. The exchange is recorded under the Idempotency-Key before it is sent:
+        a repeat is a 409 and sends nothing. A connector that uses the admin's client answers 400
+        (use `POST /v1/connectors/{id}/connection/oauth/code`).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, codeVerifier, redirectUri]
+              properties:
+                code: {type: string}
+                codeVerifier: {type: string}
+                redirectUri: {type: string}
+      responses:
+        "200":
+          description: Tokens stored; the connection metadata and binding ids, never token values.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpsertMcpOauthTokensResponse"
+        "400":
+          description: Body, redirect URI or row unsuitable (not oauth, not registered dcr or cimd, an admin-client connector), or the provider refused the code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: No such connection for this caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "409":
+          description: This Idempotency-Key already sent its code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "502":
+          description: The provider could not be reached, or issued no refresh token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
   /v1/hosted/brokers:
     get:
       summary: List hosted brokers
