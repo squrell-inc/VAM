@@ -218,7 +218,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     Ok(())
 }
 
-pub(crate) fn now() -> i64 {
+pub fn now() -> i64 {
     crate::catalog::unix_timestamp()
 }
 

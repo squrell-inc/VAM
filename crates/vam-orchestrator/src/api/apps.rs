@@ -34,6 +34,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/apps/{id}/owner", put(reassign_app))
         .route("/v1/apps/{id}/version", put(set_app_version))
+        .route("/v1/admin/reap", post(reap_now))
         .route(
             "/v1/apps/{id}/retention",
             put(set_app_retention).get(get_app_retention),
@@ -702,6 +703,23 @@ async fn reassign_app(
     };
     let (code, json) = json_response("vam.v1.ReassignAppResponse", &resp)?;
     Ok(json_http_response(code, json))
+}
+
+/// `POST /v1/admin/reap`: one reaper pass now (org admin). The node runs the same pass every
+/// minute; this makes it testable and lets an admin act at once.
+async fn reap_now(State(state): State<AppState>, auth: AuthContext) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    if !auth.has_users_admin() {
+        return Err(OrchestratorError::PermissionDenied(
+            "only an org admin runs the reaper".into(),
+        )
+        .into());
+    }
+    let layout = vam_storage::Drive9Layout::new(crate::api::drive9_root());
+    let reaped = state
+        .store
+        .reap_expired_spaces(crate::spaces::now(), &layout)?;
+    json_ok(serde_json::json!({ "reaped": reaped.len(), "spaceIds": reaped }))
 }
 
 fn retention_json(app_id: &str, r: crate::app_retention::Retention) -> serde_json::Value {

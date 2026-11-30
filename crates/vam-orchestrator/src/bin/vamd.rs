@@ -901,6 +901,13 @@ async fn main() {
                 }
                 Err(e) => tracing::error!("[vamd] gate timeout sweeper error: {}", e),
             }
+            match store_sweeper
+                .reap_expired_spaces(vam_orchestrator::spaces::now(), &sweeper_layout)
+            {
+                Ok(reaped) if reaped.is_empty() => {}
+                Ok(reaped) => tracing::info!("[vamd] reaped {} idle Space(s)", reaped.len()),
+                Err(e) => tracing::error!("[vamd] Space reaper error: {e}"),
+            }
             match sweep_expired_approvals(&store_sweeper, &manager_sweeper, &sweeper_layout).await {
                 Ok(0) => {}
                 Ok(expired) => {
