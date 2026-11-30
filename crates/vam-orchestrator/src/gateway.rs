@@ -795,12 +795,14 @@ async fn fire_inner(
             run_id,
             workspace_id,
             thread_id,
+            agent_version,
             ..
         }) => RequestRunTriggerResponse {
             outcome: RunTriggerOutcome::Accepted as i32,
             run_id: Some(ResourceId { urn: run_id }),
             space_id: workspace_id,
             thread_id,
+            agent_version,
             ..Default::default()
         },
         Ok(StartOutcome::Queued {
@@ -874,6 +876,18 @@ async fn fire_inner(
 fn map_api_error(err: crate::api::error::ApiError) -> RequestRunTriggerResponse {
     use axum::http::StatusCode;
     match err.status {
+        // The Space's pin was withdrawn by its publisher: the fire is refused and the schedule
+        // needs attention. The pin is never moved here.
+        _ if err
+            .denials
+            .iter()
+            .any(|d| d.reason == vam_spec::v1::DenialReason::VersionStale as i32) =>
+        {
+            denied(
+                DenyReason::AgentUnavailable,
+                "the agent version pinned to the grant's Space was withdrawn",
+            )
+        }
         StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => denied(
             DenyReason::AgentUnavailable,
             "the grant's agent or playbook is not available",

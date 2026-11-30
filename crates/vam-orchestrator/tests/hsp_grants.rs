@@ -402,6 +402,40 @@ fn all_outbox(fx: &Fx) -> String {
 }
 
 #[tokio::test]
+async fn the_grant_target_shows_the_spaces_pin_for_display_and_the_digest_ignores_it() {
+    let fx = fixture(0).await;
+    let run = serde_json::json!({
+        "message": "write the report",
+        "workspace": { "mode": "SAME" },
+        "thread": { "mode": "ID", "id": fx.calling_thread }
+    });
+    // No pin yet: empty.
+    let r = fx.arm(run.clone()).await;
+    assert!(!failed(&r), "{r:?}");
+    let t0 = fx.seen.lock().unwrap()[0]
+        .run_grant
+        .clone()
+        .unwrap()
+        .target
+        .unwrap();
+    assert_eq!(t0.agent_version, "");
+    // Pinned: the target names the pin, and the bound request (its digest) is the same.
+    fx.store
+        .backfill_space_agent_version(OWNER, &fx.calling_space, "1.2.0")
+        .unwrap();
+    let r = fx.arm(run).await;
+    assert!(!failed(&r), "{r:?}");
+    let t1 = fx.seen.lock().unwrap()[1]
+        .run_grant
+        .clone()
+        .unwrap()
+        .target
+        .unwrap();
+    assert_eq!(t1.agent_version, "1.2.0");
+    assert_eq!(t0.request_digest, t1.request_digest);
+}
+
+#[tokio::test]
 async fn an_approved_call_with_run_issues_a_bound_grant() {
     let fx = fixture(0).await;
     let r = fx

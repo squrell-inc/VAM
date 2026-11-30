@@ -633,6 +633,8 @@ pub fn mint<'a>(
             playbook_ref: plan.playbook.map(|(_, reference)| reference),
             request_digest: constraints.digest(),
             space_origin: space_origin as i32,
+            // Display only (not in the digest): the pin now; the fire follows the pin then.
+            agent_version: space.agent_version.clone().unwrap_or_default(),
         }),
     };
     Ok((grant, guard))

@@ -88,6 +88,13 @@ CREATE UNIQUE INDEX schedules_scoped_request
   ON schedules(owner_user_id, creator_agent_urn, scoped_request_id, target_scope)
   WHERE scoped_request_id IS NOT NULL;
 "#,
+    // 4: what each fire resolved (design/schedule-lifecycle.md, C). `agent_version` is the Space
+    // pin the started run used and `thread_id` the thread it ran in; both stay NULL for a fire
+    // that started no run and for every fire made before this migration (no backfill).
+    r#"
+ALTER TABLE fires ADD COLUMN agent_version TEXT;
+ALTER TABLE fires ADD COLUMN thread_id TEXT;
+"#,
 ];
 
 /// A schedule to insert (wave 4's `schedule_create`, and the tests).
@@ -145,6 +152,10 @@ pub struct FireRow {
     pub attempts: i64,
     pub first_attempt_at: Option<i64>,
     pub last_attempt_at: Option<i64>,
+    /// The agent version the started run resolved; NULL for older fires and fires with no run.
+    pub agent_version: Option<String>,
+    /// The thread the started run ran in; NULL as above.
+    pub thread_id: Option<String>,
 }
 
 /// Nominal times a catch-up folded into one `missed` row: keyed at the oldest one.
@@ -160,6 +171,8 @@ pub struct SettledFire {
     pub fire_at: i64,
     pub outcome: String,
     pub run_id: Option<String>,
+    pub agent_version: Option<String>,
+    pub thread_id: Option<String>,
 }
 
 /// Everything one transaction writes when a fire ends: the ledger row, the schedule's advance
@@ -182,7 +195,7 @@ pub struct Settle {
 }
 
 const SCHEDULE_COLS: &str = "schedule_id, grant_id, grant_token, kind, expression, timezone, catch_up, enabled, state, state_reason, next_fire_at, backoff_until, attempts, version";
-const FIRE_COLS: &str = "schedule_id, fire_at, kind, idempotency_key, outcome, run_id, missed_count, attempts, first_attempt_at, last_attempt_at";
+const FIRE_COLS: &str = "schedule_id, fire_at, kind, idempotency_key, outcome, run_id, missed_count, attempts, first_attempt_at, last_attempt_at, agent_version, thread_id";
 
 fn schedule_row(r: &Row<'_>) -> rusqlite::Result<ScheduleRow> {
     Ok(ScheduleRow {
@@ -215,6 +228,8 @@ fn fire_row(r: &Row<'_>) -> rusqlite::Result<FireRow> {
         attempts: r.get(7)?,
         first_attempt_at: r.get(8)?,
         last_attempt_at: r.get(9)?,
+        agent_version: r.get(10)?,
+        thread_id: r.get(11)?,
     })
 }
 
@@ -480,9 +495,18 @@ impl Store {
         let tx = conn.transaction()?;
         if let Some(f) = &s.fire {
             tx.execute(
-                "UPDATE fires SET outcome = ?3, run_id = ?4, last_attempt_at = ?5
+                "UPDATE fires SET outcome = ?3, run_id = ?4, last_attempt_at = ?5,
+                   agent_version = ?6, thread_id = ?7
                  WHERE schedule_id = ?1 AND fire_at = ?2 AND kind = 'scheduled'",
-                params![s.schedule_id, f.fire_at, f.outcome, f.run_id, s.now],
+                params![
+                    s.schedule_id,
+                    f.fire_at,
+                    f.outcome,
+                    f.run_id,
+                    s.now,
+                    f.agent_version,
+                    f.thread_id
+                ],
             )?;
         }
         if let (None, Some(m)) = (&s.fire, s.missed) {
@@ -557,18 +581,30 @@ impl Store {
 
     /// Record how a run-now ended on its own ledger row (kind `run_now`). The schedule row is not
     /// touched: a run now never advances or completes a schedule.
+    #[allow(clippy::too_many_arguments)]
     pub fn finish_run_now(
         &self,
         schedule_id: &str,
         fire_at: i64,
         outcome: &str,
         run_id: Option<&str>,
+        agent_version: Option<&str>,
+        thread_id: Option<&str>,
         now: i64,
     ) -> Result<(), ScheduleError> {
         self.conn().execute(
-            "UPDATE fires SET outcome = ?3, run_id = ?4, last_attempt_at = ?5
+            "UPDATE fires SET outcome = ?3, run_id = ?4, last_attempt_at = ?5,
+               agent_version = ?6, thread_id = ?7
              WHERE schedule_id = ?1 AND fire_at = ?2 AND kind = 'run_now'",
-            params![schedule_id, fire_at, outcome, run_id, now],
+            params![
+                schedule_id,
+                fire_at,
+                outcome,
+                run_id,
+                now,
+                agent_version,
+                thread_id
+            ],
         )?;
         Ok(())
     }
@@ -1214,6 +1250,82 @@ mod tests {
         let s = Store::open(&path).unwrap();
         assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len() as u32);
         assert!(s.get_schedule("old").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_version_migration_is_additive_and_old_fires_stay_null() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("db");
+        {
+            // A store as the previous release left it: migrations 1 to 3 only.
+            let c = Connection::open(&path).unwrap();
+            for (i, sql) in MIGRATIONS.iter().take(3).enumerate() {
+                c.execute_batch(sql).unwrap();
+                c.execute_batch(&format!("PRAGMA user_version = {};", i + 1))
+                    .unwrap();
+            }
+            legacy_insert(&c, "old", "req-1", "assistant (sp_1)");
+            c.execute(
+                "INSERT INTO fires (schedule_id, fire_at, kind, idempotency_key, outcome, run_id)
+                 VALUES ('old', 5, 'scheduled', 'k', 'accepted', 'run_old')",
+                [],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len() as u32);
+        assert!(MIGRATIONS.len() >= 4);
+        let old = s.fires_for("old").unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].run_id.as_deref(), Some("run_old"));
+        assert_eq!(
+            (old[0].agent_version.clone(), old[0].thread_id.clone()),
+            (None, None)
+        );
+        // A new fire stores both; a run-now stores both on its own row.
+        s.begin_fire("old", 10, "scheduled", "k2", None, 10)
+            .unwrap();
+        s.settle(&Settle {
+            schedule_id: "old".into(),
+            fire: Some(SettledFire {
+                fire_at: 10,
+                outcome: "accepted".into(),
+                run_id: Some("run_new".into()),
+                agent_version: Some("2.0.0".into()),
+                thread_id: Some("th_a".into()),
+            }),
+            missed: None,
+            next_fire_at: Some(20),
+            state: "active".into(),
+            reason: None,
+            enabled: true,
+            revoke: None,
+            now: 11,
+            expected_version: 0,
+        })
+        .unwrap();
+        s.begin_fire("old", 12, "run_now", "k3", None, 12).unwrap();
+        s.finish_run_now(
+            "old",
+            12,
+            "accepted",
+            Some("run_rn"),
+            Some("2.0.0"),
+            Some("th_b"),
+            13,
+        )
+        .unwrap();
+        let all = s.fires_for("old").unwrap();
+        assert_eq!(all.len(), 3);
+        let by = |at: i64| all.iter().find(|f| f.fire_at == at).unwrap().clone();
+        assert_eq!(by(5).agent_version, None);
+        assert_eq!(by(10).agent_version.as_deref(), Some("2.0.0"));
+        assert_eq!(by(10).thread_id.as_deref(), Some("th_a"));
+        assert_eq!(by(12).thread_id.as_deref(), Some("th_b"));
+        drop(s);
+        // A reopen applies nothing more and keeps the columns.
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.fires_for("old").unwrap().len(), 3);
     }
 
     #[test]

@@ -13,6 +13,8 @@ proves:
   - same-request-in-two-workspaces-makes-two-schedules
   - skipped-schedule-is-told-once-a-day
   - revoked-grant-shows-the-schedule-revoked
+  - revoked-schedule-keeps-its-history
+  - scheduled-run-records-the-agent-version
   - brokers/vam-schedule/tests/fire_loop.rs
   - brokers/vam-schedule/tests/log_redaction.rs
   - brokers/vam-schedule/src/when.rs::floor_cases
@@ -83,7 +85,7 @@ One loop sleeps until the earliest due time, for at most 30 seconds, and wakes e
 | `BUSY` with `ACTIVE_RUN` | Retries with the same key until `not_after`, then records `skipped_busy`. |
 | `RATE_LIMITED`, `UNAVAILABLE`, or no answer | Retries with the same key: exponential backoff with full jitter, from 2 seconds up to 5 minutes, never sooner than `retry_after_ms`. The backoff is stored, so it survives a restart. At `not_after` it gives up with `failed_unavailable`. |
 | `DENIED` `REVOKED` or `EXPIRED` | The schedule becomes `revoked` or `expired` and is disabled. |
-| `DENIED` for any other reason | The schedule becomes `needs_attention` with the reason and is disabled. The grant is kept: fix the cause and resume with `schedule_update`. |
+| `DENIED` for any other reason | The schedule becomes `needs_attention` with the reason and is disabled. The grant is kept: fix the cause and resume with `schedule_update`. A Space pinned to a withdrawn (yanked) agent version answers `DENIED` `AGENT_UNAVAILABLE`, so the reason is `agent_unavailable`; the schedule does not move the pin. |
 
 A fire is not the only way the broker learns that a grant is gone; see [A revoked grant reads as revoked](#a-revoked-grant-reads-as-revoked).
 
@@ -94,6 +96,18 @@ When a fire is skipped on a busy Space, `vamd` tells the owner once per grant an
 ### States
 
 `active`, `needs_attention`, `revoked`, `expired`, `completed` and `deleting`. A revoked or expired schedule can only be repaired by an `update` with a new `run`. A completed or deleting one cannot be changed.
+
+## Which agent version a schedule runs
+
+A schedule follows its Space's pinned agent version. The grant binds the Space, the thread and the agent, never a version, so each fire starts on whatever the Space is pinned to at that moment. When the Space is upgraded or rolled back, the schedule moves with it at its next fire. Nothing is asked of the schedule and nothing breaks.
+
+What the schedule keeps is a record:
+
+* **Per fire.** When `vamd` starts the run it reports the version the run resolved and the thread it runs in. `schedule_get` shows them on each fire as `agentVersion` and `threadId`, so an upgrade or rollback is visible in the history. A fire that started no run (skipped, denied, or still queued behind a live run) has neither, and neither do fires made before this was recorded.
+* **At creation.** A schedule made now shows the Space's pin at that time as `target.spaceAgentVersion`. It is for display only: it is not part of the grant, it is not checked at fire time, and it does not change when the Space does. It is absent when the Space has no pin yet and on older schedules.
+* **A withdrawn pin.** If the Space is pinned to a version its publisher has withdrawn, `vamd` refuses the fire as `AGENT_UNAVAILABLE` and the schedule becomes `needs_attention`. Moving the Space to a released version (the Space upgrade or rollback) and then resuming the schedule with `schedule_update` starts it again. The broker never moves the pin.
+
+An older `vamd` does not report the version, so those fields stay absent.
 
 ## Who sees a schedule
 
