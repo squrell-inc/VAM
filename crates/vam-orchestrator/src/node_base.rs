@@ -504,7 +504,160 @@ fn base_label(base: &LoadedBase) -> String {
 /// Refuse a skill whose `requiresRuntime` the node's base cannot meet. A skill without one is
 /// never affected. Uses the installed base; see [`check_against`].
 pub fn check_requires_runtime(manifest: &SkillManifest) -> Result<(), OrchestratorError> {
-    check_against(BASE.get(), manifest)
+    check_any_image(|base| check_against(base, manifest))
+}
+
+/// Every image the node holds: the default first, then each extra that is not the default.
+fn held_bases() -> Vec<LoadedBase> {
+    let extra = IMAGES.read().unwrap_or_else(|e| e.into_inner());
+    let default = BASE.get();
+    default
+        .cloned()
+        .into_iter()
+        .chain(
+            extra
+                .iter()
+                .filter(|e| !default.is_some_and(|d| is_default_digest(d, &e.base)))
+                .map(|e| e.base.clone()),
+        )
+        .collect()
+}
+
+/// A skill is accepted when any image the node holds meets it (design 3.1: the agent's own image
+/// is checked when the agent is released). With one image or none this is the plain check; when
+/// none passes, the refusal is the default image's, which names every held image.
+fn check_any_image(
+    check: impl Fn(Option<&LoadedBase>) -> Result<(), OrchestratorError>,
+) -> Result<(), OrchestratorError> {
+    let held = held_bases();
+    if held.len() < 2 {
+        return check(BASE.get());
+    }
+    let mut first = None;
+    for base in &held {
+        match check(Some(base)) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                first.get_or_insert(e);
+            }
+        }
+    }
+    Err(first.expect("held is not empty"))
+}
+
+/// The image an agent release writes in when the author named none: the node's `vam/base`
+/// image, as a short ref. `None` when the node holds no such image (a node booted on a custom
+/// default keeps the version without an image, which boots the node's legacy default).
+pub fn standard_base_ref() -> Option<vam_spec::v1::ResourceRef> {
+    held_bases()
+        .iter()
+        .find(|b| b.name.starts_with("vam/base:"))
+        .and_then(|b| vam_spec::image_ref::short_to_ref(&b.name).ok())
+}
+
+/// Warnings for a release that drops an agent to the standard base. A version released before
+/// images has no `imageRef` and boots the node's legacy default image; if the new version names
+/// the standard base (or the release wrote it in) and that is not the legacy default, the
+/// author is told which `imageRef` keeps the old machine.
+pub fn image_drop_warnings(
+    store: &crate::SqliteWorkflowStore,
+    previous: Option<&vam_spec::v1::AgentSpec>,
+    released: &vam_spec::v1::AgentSpec,
+) -> Vec<String> {
+    let Some(previous) = previous else {
+        return Vec::new();
+    };
+    if previous.image_ref.is_some() {
+        return Vec::new();
+    }
+    let Some(legacy) = store.legacy_default_image().ok().flatten() else {
+        return Vec::new();
+    };
+    let now = released
+        .image_ref
+        .as_ref()
+        .and_then(vam_spec::image_ref::ref_to_short);
+    if legacy.starts_with("vam/base:") || now.as_deref() == Some(legacy.as_str()) {
+        return Vec::new();
+    }
+    let boots = now.unwrap_or_else(|| "the standard base".to_string());
+    vec![format!(
+        "this version boots {boots}; the previous version named no image and ran on this \
+         node's old default image {legacy}. Set imageRef to \"{legacy}\" to keep that machine"
+    )]
+}
+
+/// Agent release (called while the draft is frozen): the image the agent names must be held by
+/// this node and must meet the `requiresRuntime` and interpreters of every skill it pins. An
+/// agent that names none gets the standard base written in, so the released version always says
+/// which machine it boots. An extending agent with no image of its own inherits its parent's at
+/// merge time and is left alone.
+pub fn seal_agent_image(
+    store: &crate::SqliteWorkflowStore,
+    agent: &mut vam_spec::v1::AgentSpec,
+    owner_user_id: &str,
+) -> Result<(), OrchestratorError> {
+    let urn = agent
+        .resource_id
+        .as_ref()
+        .map(|r| r.urn.clone())
+        .unwrap_or_default();
+    let Some(image_ref) = agent.image_ref.clone() else {
+        if agent.extends.is_none() {
+            agent.image_ref = standard_base_ref();
+        }
+        return Ok(());
+    };
+    let held = held_bases();
+    let short = vam_spec::image_ref::ref_to_short(&image_ref).ok_or_else(|| {
+        OrchestratorError::InvalidContract(format!("agent {urn}: imageRef is not an image ref"))
+    })?;
+    let Some(image) = held.iter().find(|b| b.name == short) else {
+        let names: Vec<&str> = held.iter().map(|b| b.name.as_str()).collect();
+        let have = if names.is_empty() {
+            "this node reports no images".to_string()
+        } else {
+            format!("this node holds: {}", names.join(", "))
+        };
+        return Err(OrchestratorError::InvalidContract(format!(
+            "agent {urn} names image {short}, which this node does not hold; {have}. Set imageRef to one of them"
+        )));
+    };
+    let skills = agent
+        .skill_refs
+        .iter()
+        .chain(
+            agent
+                .overlay
+                .iter()
+                .filter_map(|o| o.skills.as_ref())
+                .flat_map(|s| s.add.iter()),
+        )
+        .collect::<Vec<_>>();
+    for skill in skills {
+        let skill_urn = skill
+            .resource_id
+            .as_ref()
+            .map(|r| r.urn.as_str())
+            .unwrap_or("");
+        let manifest = match store.get_skill_manifest_any(
+            skill_urn,
+            skill.version.as_ref(),
+            owner_user_id,
+            false,
+        ) {
+            Ok(m) => m,
+            Err(OrchestratorError::NotFound(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        check_against(Some(image), &manifest).map_err(|e| match e {
+            OrchestratorError::InvalidContract(msg) => OrchestratorError::InvalidContract(format!(
+                "agent {urn} runs on image {short}: {msg}. Set imageRef to an image that has it"
+            )),
+            other => other,
+        })?;
+    }
+    Ok(())
 }
 
 /// The check against an explicit base (`None`: the node has no base manifest).
@@ -638,7 +791,7 @@ pub fn check_draft_package(
     urn: &str,
     owner_user_id: &str,
 ) -> Result<(), OrchestratorError> {
-    check_draft_package_against(BASE.get(), store, urn, owner_user_id)
+    check_any_image(|base| check_draft_package_against(base, store, urn, owner_user_id))
 }
 
 fn check_draft_package_against(
@@ -669,7 +822,7 @@ pub fn check_draft_skill(
     urn: &str,
     owner_user_id: &str,
 ) -> Result<(), OrchestratorError> {
-    check_draft_skill_against(BASE.get(), store, urn, owner_user_id)
+    check_any_image(|base| check_draft_skill_against(base, store, urn, owner_user_id))
 }
 
 fn check_draft_skill_against(
@@ -1096,5 +1249,54 @@ mod node_base_tests {
         let note = held_images_note(Some(&default), &extra);
         assert!(note.contains("vam/base:2 (the default; every run boots it): python 3.13.5"));
         assert!(note.contains("vam/node:1: node 24.1.0"));
+    }
+}
+
+#[cfg(test)]
+mod image_drop_tests {
+    use super::*;
+    use vam_spec::image_ref::short_to_ref;
+    use vam_spec::v1::AgentSpec;
+
+    fn agent(image: Option<&str>) -> AgentSpec {
+        AgentSpec {
+            image_ref: image.map(|i| short_to_ref(i).unwrap()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dropping_from_the_legacy_default_to_the_base_warns_once() {
+        let store = crate::SqliteWorkflowStore::in_memory().expect("store");
+        store.initialize_operator_allowed_models_schema().unwrap();
+        store.record_legacy_default_image("vam/node:1").unwrap();
+        let w = image_drop_warnings(&store, Some(&agent(None)), &agent(Some("vam/base:2")));
+        assert_eq!(w.len(), 1);
+        assert!(
+            w[0].contains("vam/node:1") && w[0].contains("vam/base:2"),
+            "{w:?}"
+        );
+        // The new version keeps the old machine: no warning.
+        assert!(
+            image_drop_warnings(&store, Some(&agent(None)), &agent(Some("vam/node:1"))).is_empty()
+        );
+        // The previous version already named an image, and a first release has no previous.
+        assert!(image_drop_warnings(
+            &store,
+            Some(&agent(Some("vam/base:2"))),
+            &agent(Some("vam/base:2"))
+        )
+        .is_empty());
+        assert!(image_drop_warnings(&store, None, &agent(Some("vam/base:2"))).is_empty());
+    }
+
+    #[test]
+    fn a_node_whose_default_was_the_base_never_warns() {
+        let store = crate::SqliteWorkflowStore::in_memory().expect("store");
+        store.initialize_operator_allowed_models_schema().unwrap();
+        store.record_legacy_default_image("vam/base:2").unwrap();
+        assert!(
+            image_drop_warnings(&store, Some(&agent(None)), &agent(Some("vam/base:2"))).is_empty()
+        );
     }
 }

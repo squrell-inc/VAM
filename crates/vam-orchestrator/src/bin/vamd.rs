@@ -836,6 +836,15 @@ async fn main() {
         }
     }
 
+    // The image this node booted before agents named one; an agent version released without an
+    // `imageRef` boots it (design/vam-image.md 3.2). Recorded once.
+    if let Some(base) = vam_orchestrator::node_base::report() {
+        match store.record_legacy_default_image(&base.name) {
+            Ok(name) => tracing::info!("legacy default image: {name}"),
+            Err(e) => tracing::warn!("could not record the legacy default image: {e}"),
+        }
+    }
+
     let pdp = Arc::new(ControlPlanePdp::new().or_exit("control-plane Cedar PDP failed to compile"));
 
     let draining = Arc::new(AtomicBool::new(false));

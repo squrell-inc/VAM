@@ -649,6 +649,9 @@ message ReleaseSuggestion {
 
 message ReleaseAgentResponse {
   AgentSpec spec = 1;
+  // Advice that does not stop the release, such as a version that drops to the standard base
+  // from a previous version that ran on this node's old default image.
+  repeated string warnings = 2;
 }
 
 message ReleasePlaybookResponse {
