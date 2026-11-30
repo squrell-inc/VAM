@@ -394,6 +394,22 @@ pub fn render_markdown(doc: &Value) -> String {
         if let Some(image) = r.get("image") {
             field(&mut out, "Kernel digest", get(image, "kernelDigest"));
             field(&mut out, "Rootfs digest", get(image, "rootfsDigest"));
+            field(&mut out, "Image", get(image, "imageName"));
+            if let (Some(v), Some(m)) = (
+                image.get("vcpu").and_then(Value::as_i64),
+                image.get("memoryMib").and_then(Value::as_i64),
+            ) {
+                let clamped = image
+                    .get("clamped")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let note = if clamped {
+                    " (cut to the node's cap)"
+                } else {
+                    ""
+                };
+                out.push_str(&format!("VM size: {v} vCPU, {m} MiB{note}\n"));
+            }
             if let Some(s) = get(image, "statement") {
                 out.push_str(&format!("{s}\n"));
             }
