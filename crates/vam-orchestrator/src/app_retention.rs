@@ -13,6 +13,9 @@ use crate::workflow::SqliteWorkflowStore;
 /// The longest an idle Space may live (30 days).
 pub const MAX_IDLE_TTL_SECS: i64 = 30 * 24 * 3600;
 
+/// How long a deactivated App's Spaces live before the reaper erases them (30 days).
+pub const DEACTIVATION_GRACE_SECS: i64 = 30 * 24 * 3600;
+
 /// Run states in which a Space is in use.
 const LIVE_RUN_STATES: &str = "('PENDING','RUNNING','SUSPENDING','PAUSED')";
 
@@ -187,6 +190,106 @@ impl SqliteWorkflowStore {
     }
 }
 
+impl SqliteWorkflowStore {
+    /// Deletes every Space of a shared App that is idle past its App's TTL: not kept, no live or
+    /// parked run, workspace not locked. Returns the ids erased. Each erase is its own
+    /// transaction that re-checks the Space, so a run starting meanwhile blocks it.
+    pub fn reap_expired_spaces(
+        &self,
+        now: i64,
+        layout: &vam_storage::Drive9Layout,
+    ) -> Result<Vec<String>, OrchestratorError> {
+        type Candidate = (
+            String,
+            String,
+            String,
+            i64,
+            Option<String>,
+            i64,
+            Option<i64>,
+        );
+        let candidates: Vec<Candidate> = {
+            let conn = self.spaces_conn()?;
+            let mut stmt = conn.prepare(
+                "SELECT s.space_id, s.owner_user_id, a.app_id, s.last_active_at, a.retention_json, \
+                 s.keep, a.deactivated_at \
+                 FROM spaces s JOIN apps a ON a.app_id = s.app_id WHERE a.kind = 'shared'",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut reaped = Vec::new();
+        for (space_id, owner, app_id, last_active_at, retention, keep, deactivated_at) in candidates
+        {
+            // A deactivated App's Spaces go once its grace has passed, kept or not; the Spaces
+            // of a live App go when idle past the App's TTL.
+            let reason = match deactivated_at {
+                Some(at) if at + DEACTIVATION_GRACE_SECS <= now => "app_deactivated",
+                Some(_) => continue,
+                None => {
+                    let policy = Retention::from_stored(retention.as_deref(), true);
+                    match policy.expires_at(last_active_at, keep != 0) {
+                        Some(at) if at <= now => "idle_ttl",
+                        _ => continue,
+                    }
+                }
+            };
+            match vam_storage::read_workspace_lock_holder(layout, &space_id) {
+                Ok(None) => {}
+                Ok(Some(_)) => continue,
+                Err(e) => {
+                    tracing::warn!(space_id, "reaper skipped a Space: lock unreadable: {e}");
+                    continue;
+                }
+            }
+            let erased = {
+                let conn = self.spaces_conn()?;
+                let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+                let still_idle = tx
+                    .query_row(
+                        "SELECT last_active_at, keep FROM spaces WHERE space_id = ?1",
+                        params![space_id],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+                    )
+                    .optional()?
+                    .is_some_and(|(at, keep_now)| at == last_active_at && keep_now == keep);
+                if still_idle && !space_blocked_in(&tx, &space_id)? {
+                    erase_space_rows(&tx, &space_id)?;
+                    tx.commit()?;
+                    true
+                } else {
+                    false
+                }
+            };
+            if erased {
+                remove_space_tree_in(layout, &space_id);
+                let payload = serde_json::json!({
+                    "spaceId": space_id, "appId": app_id, "ownerUserId": owner,
+                    "reason": reason,
+                })
+                .to_string();
+                if let Err(e) =
+                    self.record_audit_event("space-retention", "space.reaped", payload.as_bytes())
+                {
+                    tracing::warn!(space_id, "audit of a reaped Space failed: {e}");
+                }
+                reaped.push(space_id);
+            }
+        }
+        Ok(reaped)
+    }
+}
+
 fn not_found() -> OrchestratorError {
     OrchestratorError::NotFound("space not found".into())
 }
@@ -229,7 +332,11 @@ pub(crate) fn erase_space_rows(
 /// rows are already gone and the next storage sweep collects what is left.
 pub fn remove_space_tree(space_id: &str) {
     let layout = vam_storage::Drive9Layout::new(crate::api::drive9_root());
-    if let Err(e) = vam_storage::remove_workspace_tree(&layout, space_id) {
+    remove_space_tree_in(&layout, space_id);
+}
+
+pub fn remove_space_tree_in(layout: &vam_storage::Drive9Layout, space_id: &str) {
+    if let Err(e) = vam_storage::remove_workspace_tree(layout, space_id) {
         tracing::warn!(
             space_id,
             "workspace tree of an erased Space not removed: {e}"

@@ -376,4 +376,41 @@ mod tests {
         ));
         assert!(s.create_space_once("alice", "Xapp:1", AGENT, "x").is_ok());
     }
+
+    #[test]
+    fn the_reaper_erases_idle_spaces_spares_kept_ones_and_follows_a_deactivated_app() {
+        use crate::app_retention::{Retention, DEACTIVATION_GRACE_SECS};
+        let s = store();
+        people(&s);
+        let app = shared(&s, "alice", "k1");
+        s.set_app_retention("alice", &app, false, Retention::IdleTtl(0))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = vam_storage::Drive9Layout::new(dir.path());
+        let (idle, _) = s
+            .get_or_create_app_space("alice", &app, "idle", "x", true)
+            .unwrap();
+        let (kept, _) = s
+            .get_or_create_app_space("alice", &app, "kept", "x", true)
+            .unwrap();
+        s.set_app_space_keep("alice", &app, &kept.space_id, true)
+            .unwrap();
+        let t = now();
+        let reaped = s.reap_expired_spaces(t + 1, &layout).unwrap();
+        assert_eq!(reaped, vec![idle.space_id.clone()]);
+        assert!(s.get_app_space("alice", &app, &idle.space_id).is_err());
+        assert!(s.get_app_space("alice", &app, &kept.space_id).is_ok());
+        // The erased Space's create key went with it: the same ref makes a new Space.
+        let (again, made) = s
+            .get_or_create_app_space("alice", &app, "idle", "x", true)
+            .unwrap();
+        assert!(made && again.space_id != idle.space_id);
+        // A deactivated App's Spaces, kept ones too, go once the grace has passed.
+        s.deactivate_app("alice", &app, false).unwrap();
+        assert!(s.reap_expired_spaces(t + 10, &layout).unwrap().is_empty());
+        let gone = s
+            .reap_expired_spaces(t + DEACTIVATION_GRACE_SECS + 10, &layout)
+            .unwrap();
+        assert_eq!(gone.len(), 2);
+    }
 }
