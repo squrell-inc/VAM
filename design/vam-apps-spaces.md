@@ -957,6 +957,8 @@ workspace through `WorkspaceAgentBind.repin`. **Moved to Phase 5:** AS-4.5 (no o
 shared-App run): tool-time secret resolution keys on the session owner (`manager.rs`,
 `host_tools.rs`), so it lands with the App's secret bindings.
 
+*As built in Phase 5:* an App limit is a forbid-only Cedar policy scoped `principal in App::"<id>"`. It is validated on set (no permit, `unless`, template, other-App scope or non-schema policy), stored with a digest and full history, and changed by the owner only while the App is `staging`; once `prod`, only an org admin. The PEP wraps the session PDP (`AppLimitedPdp`) and the egress authorizer, so a limit can only turn an Allow into a Deny (`decided_by app_limit`, scope `app`). Layer order: org policy, agent policy, playbook guard, App limit, approval. A shared-App run takes its secrets and connections from the App's own vault partition (write-only through `/v1/apps/{id}/secrets`), never the owner's; org rows stay visible as for every run. The limit is read once at session spawn. Shared-App runs cannot mint run grants or list the owner's notifications, and host-side web fetch honours the limit. A catalog `app` kind is deferred until after image lane I2.
+
 ### 5. Version pin
 
 - **App pin authoritative (AS-2.6, kept).** A shared App holds
