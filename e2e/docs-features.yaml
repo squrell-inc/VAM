@@ -52,6 +52,17 @@ features:
     proves:
       - skill-uses-python-pandas-and-git-on-the-standard-base
       - node-reports-the-standard-base-it-boots
+      - node-reports-each-image-it-holds
+      - an-installed-image-is-baked-before-its-first-run
+  - id: agent-names-its-image
+    area: "Install and node"
+    surface: "AgentSpec imageRef (short form vam/node:1); agent release checks the held image and the skills' runtimes; RunStatus machine; receipt image block; VAMD_VM_SIZES, VAMD_VM_MAX"
+    dev: [authoring/agent-spec, getting-started/installation]
+    arch: []
+    proves:
+      - agent-naming-an-image-the-node-lacks-is-refused-at-release
+      - skill-needing-a-runtime-the-agents-image-lacks-is-refused
+      - receipt-names-the-image-the-run-booted
   - id: skill-requires-runtime-refused-at-install
     area: "Install and node"
     surface: "skill manifest requiresRuntime (>=X[.Y[.Z]], =X, *)"
@@ -59,6 +70,16 @@ features:
     arch: []
     proves:
       - skill-needing-a-runtime-the-base-lacks-is-refused-at-install
+  - id: skill-packages-from-a-hashed-lockfile
+    area: "Skills"
+    surface: "skill lockfiles (requirements.txt, pylock.toml, package-lock.json), VAMD_PACKAGE_MIRRORS, record packages[]"
+    dev: [authoring/skill-packages]
+    arch: [runtime/tools]
+    proves:
+      - skill-imports-a-package-from-its-hashed-lockfile
+      - skill-imports-an-npm-package-from-its-lockfile
+      - skill-with-a-source-only-package-is-refused-when-published
+      - second-agent-with-the-same-lockfile-reuses-the-cached-packages
   - id: golden-snapshot-bake-and-restore
     area: "Install and node"
     surface: "config VAM_SNAPSHOT_RESTORE, VAM_RESEED_TIMEOUT_SECS, VAM_BAKE_READY_TIMEOUT_SECS, VAM_SNAPSHOT_ROOT"
@@ -616,7 +637,7 @@ features:
       - an-app-reports-runs-tokens-and-cost-per-space
   - id: app-typescript-sdk
     area: "Apps and Spaces"
-    surface: "npm package @vam/app-sdk (sdk/typescript); examples/app-sdk"
+    surface: "npm package @squrell/app-sdk (sdk/typescript); examples/app-sdk"
     dev: [integrations/apps]
     arch: []
     proves:

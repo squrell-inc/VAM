@@ -365,6 +365,17 @@ message RunStatus {
   RunSource source = 22;                  // absent for a person
   int32 resumes = 23;                     // Times the task was picked up again after a crash or restart.
   string app_id = 24;
+  RunMachine machine = 25;                // The image and VM size the run booted; absent before images.
+}
+
+// The machine a run booted (design/vam-image.md 3.2): the agent version's image and the VM size
+// the node gave it inside the operator's caps.
+message RunMachine {
+  string image = 1;                       // Short name, "vam/node:1"
+  string image_urn = 2;                   // urn:vam:image:<registry>/<namespace>/<name>
+  int32 vcpu = 3;
+  int32 memory_mib = 4;
+  bool clamped = 5;                       // The request was above the cap and the run got the cap.
 }
 
 // What started a run when it was not a person.

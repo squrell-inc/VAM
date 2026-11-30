@@ -19,7 +19,7 @@ proves:
 
 An **App** lets a product you build use one of your agents for its own customers. Your backend
 holds an **App key**, makes one **Space** per customer, and starts runs in it. This page shows
-the calls with the TypeScript SDK (`@vam/app-sdk`, in `sdk/typescript` of the repository) and what
+the calls with the TypeScript SDK (`@squrell/app-sdk`, in `sdk/typescript` of the repository) and what
 limits apply.
 
 The SDK is for backends. It throws when it loads where a browser's `window` exists, because the
@@ -41,7 +41,7 @@ state, never secrets. A key can be narrowed with `--capability`: `runs:start`, `
 ## Create a Space, run, follow
 
 ```ts
-import { createClient } from "@vam/app-sdk";
+import { createClient } from "@squrell/app-sdk";
 
 const vam = createClient({
   baseUrl: process.env.VAM_URL!,

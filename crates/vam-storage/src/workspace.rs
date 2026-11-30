@@ -71,8 +71,25 @@ fn make_read_only(root: &Path) -> std::io::Result<()> {
     fs::set_permissions(root, fs::Permissions::from_mode(0o555))
 }
 
+/// True for a skill's derived package trees: `<skill>/node_modules` and `<skill>/.vam/python`.
+/// They are host-authoritative (fetched from the lockfile into the node's package cache), staged
+/// by hard link, and never part of a turn commit.
+pub(crate) fn is_derived_tree_dir(
+    name: &std::ffi::OsStr,
+    parent: Option<&std::ffi::OsStr>,
+) -> bool {
+    name == "node_modules" || (name == "python" && parent.is_some_and(|p| p == ".vam"))
+}
+
 /// Undoes [`make_read_only`] so the tree can be rewritten or removed.
 fn make_writable(root: &Path) {
+    make_writable_in(root, false);
+}
+
+/// `shared`: inside a derived package tree, whose files are hard links into the node's package
+/// cache. Their mode is left alone: a chmod would reach the cache's inode, and removing a file
+/// needs only a writable directory.
+fn make_writable_in(root: &Path, shared: bool) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(md) = fs::symlink_metadata(root) else {
         return;
@@ -82,12 +99,16 @@ fn make_writable(root: &Path) {
     }
     if md.is_dir() {
         let _ = fs::set_permissions(root, fs::Permissions::from_mode(0o755));
+        let inner_shared = shared
+            || root
+                .file_name()
+                .is_some_and(|n| is_derived_tree_dir(n, root.parent().and_then(|p| p.file_name())));
         if let Ok(rd) = fs::read_dir(root) {
             for e in rd.flatten() {
-                make_writable(&e.path());
+                make_writable_in(&e.path(), inner_shared);
             }
         }
-    } else {
+    } else if !shared {
         let _ = fs::set_permissions(root, fs::Permissions::from_mode(0o644));
     }
 }
@@ -320,6 +341,37 @@ fn copy_dir_all(
     Ok(())
 }
 
+/// Copies a staged catalog skill into a materialized `skills/` directory. Its derived package
+/// trees are hard-linked (a copy where a link is not possible): a skill's packages can be
+/// hundreds of megabytes and are never written by the host again.
+fn copy_skill_dir(
+    src: impl AsRef<std::path::Path>,
+    dst: impl AsRef<std::path::Path>,
+) -> std::io::Result<()> {
+    copy_skill_dir_in(src.as_ref(), dst.as_ref(), false)
+}
+
+fn copy_skill_dir_in(src: &Path, dst: &Path, link: bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            let derived = link || is_derived_tree_dir(&entry.file_name(), src.file_name());
+            copy_skill_dir_in(&entry.path(), &to, derived)?;
+        } else if ty.is_file() {
+            if to.symlink_metadata().is_ok() {
+                std::fs::remove_file(&to)?;
+            }
+            if !link || std::fs::hard_link(entry.path(), &to).is_err() {
+                std::fs::copy(entry.path(), &to)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn workspace_lock_path(layout: &Drive9Layout, workspace_id: &str) -> PathBuf {
     layout.workspace_dir(workspace_id).join("write.lock")
 }
@@ -351,14 +403,36 @@ pub fn skills_digest(seed_dir: Option<&Path>) -> String {
         .unwrap_or_else(|| "none".to_string())
 }
 
+/// True when `current` is a skill directory directly under `base` whose package trees the host
+/// derived from its lockfile (it carries `.vam/deps.key`). Those trees stay out of the digest:
+/// the marker names them by content address.
+fn has_deps_key(base: &Path, current: &Path) -> bool {
+    current.parent() == Some(base) && current.join(".vam").join("deps.key").is_file()
+}
+
 fn collect_skills_entries(
     base: &Path,
     current: &Path,
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), Drive9Error> {
+    let derived = has_deps_key(base, current);
     for entry in fs::read_dir(current)? {
         let entry = entry?;
         let path = entry.path();
+        if derived && path.is_dir() && entry.file_name() == "node_modules" {
+            continue;
+        }
+        if derived && path.is_dir() && entry.file_name() == ".vam" {
+            // Only `.vam/deps.key` counts; `.vam/python` is derived.
+            let key = path.join("deps.key");
+            if let Ok(bytes) = fs::read(&key) {
+                let rel = key
+                    .strip_prefix(base)
+                    .map_err(|_| Drive9Error::Layout("skills path escaped base".to_string()))?;
+                out.push((rel.to_string_lossy().replace('\\', "/"), bytes));
+            }
+            continue;
+        }
         if path.is_dir() {
             collect_skills_entries(base, &path, out)?;
         } else if path.is_file() {
@@ -712,7 +786,7 @@ impl WorkspaceManager {
                     let entry = entry?;
                     let path = entry.path();
                     if path.is_dir() {
-                        copy_dir_all(&path, mat_skills.join(entry.file_name()))?;
+                        copy_skill_dir(&path, mat_skills.join(entry.file_name()))?;
                     }
                 }
             }
@@ -1568,6 +1642,61 @@ mod tests {
     };
     use std::path::Path;
     use tempfile::tempdir;
+
+    #[test]
+    fn skills_digest_reads_deps_key_not_the_derived_trees() {
+        let dir = tempdir().unwrap();
+        let skills = dir.path().join("skills");
+        let skill = skills.join("a");
+        fs::create_dir_all(skill.join(".vam/python/pkg")).unwrap();
+        fs::create_dir_all(skill.join("node_modules/x")).unwrap();
+        fs::write(skill.join("SKILLS.md"), "s").unwrap();
+        fs::write(skill.join(".vam/deps.key"), "python:k1\n").unwrap();
+        fs::write(skill.join(".vam/python/pkg/m.py"), "x = 1").unwrap();
+        fs::write(skill.join("node_modules/x/i.js"), "1").unwrap();
+        let first = skills_digest_from_dir(&skills);
+        // Different bytes in the derived trees: same digest.
+        fs::write(skill.join(".vam/python/pkg/m.py"), "x = 2").unwrap();
+        fs::write(skill.join("node_modules/x/i.js"), "2").unwrap();
+        assert_eq!(first, skills_digest_from_dir(&skills));
+        // A different key: different digest.
+        fs::write(skill.join(".vam/deps.key"), "python:k2\n").unwrap();
+        assert_ne!(first, skills_digest_from_dir(&skills));
+    }
+
+    #[test]
+    fn skills_digest_still_reads_node_modules_without_a_deps_key() {
+        let dir = tempdir().unwrap();
+        let skill = dir.path().join("a");
+        fs::create_dir_all(skill.join("lib/node_modules")).unwrap();
+        fs::write(skill.join("SKILLS.md"), "s").unwrap();
+        fs::write(skill.join("lib/node_modules/i.js"), "1").unwrap();
+        let first = skills_digest_from_dir(dir.path());
+        fs::write(skill.join("lib/node_modules/i.js"), "2").unwrap();
+        assert_ne!(first, skills_digest_from_dir(dir.path()));
+    }
+
+    #[test]
+    fn copy_skill_dir_links_derived_trees_and_copies_the_rest() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(src.join(".vam/python")).unwrap();
+        fs::write(src.join("manifest.json"), "m").unwrap();
+        fs::write(src.join(".vam/python/m.py"), "x").unwrap();
+        let dst = dir.path().join("dst");
+        copy_skill_dir(&src, &dst).unwrap();
+        assert_eq!(
+            fs::metadata(dst.join(".vam/python/m.py")).unwrap().nlink(),
+            2
+        );
+        assert_eq!(fs::metadata(dst.join("manifest.json")).unwrap().nlink(), 1);
+        // Sealing and unsealing leaves the shared inode's mode alone.
+        make_read_only(&dst).unwrap();
+        make_writable(&dst);
+        let mode = fs::metadata(src.join(".vam/python/m.py")).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o444);
+    }
 
     #[test]
     fn copy_dir_all_replaces_read_only_and_hard_linked_files() {
