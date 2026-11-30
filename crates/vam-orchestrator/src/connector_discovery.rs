@@ -80,6 +80,15 @@ pub trait MetadataFetcher {
     fn get_json(&self, url: &Url) -> Result<Value, DiscoveryError>;
     /// Whether `url`'s host resolves only to public addresses (no request is made).
     fn check_public_host(&self, url: &Url) -> Result<(), DiscoveryError>;
+    /// One JSON `POST` (client registration), guarded like [`Self::get_json`]. `Unreachable` for a
+    /// network failure, a status other than 200 or 201, or an answer that is not JSON. The default
+    /// refuses, so a fetcher that only reads metadata cannot register by accident.
+    fn post_json(&self, url: &Url, _body: &Value) -> Result<Value, DiscoveryError> {
+        let host = url.host_str().unwrap_or("the provider");
+        Err(DiscoveryError::Unreachable(format!(
+            "{host}: this fetcher cannot register a client"
+        )))
+    }
 }
 
 /// The syntax rules for every URL discovery fetches or pins.
@@ -135,6 +144,121 @@ pub fn discover(
     let token = check_endpoint(&found.token_endpoint, "token endpoint")?;
     fetcher.check_public_host(&token)?;
     Ok(found)
+}
+
+/// What a member's browser needs to start a sign-in, read by the node on its behalf: the
+/// endpoints [`discover`] pins (no secret is kept, so no secret method is chosen) plus the fields
+/// only the sign-in needs. The registration endpoint stays on the node: [`register_client`] finds
+/// it again itself, so a caller never names one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientDiscovery {
+    /// The resource identifier the protected-resource document named (the MCP URL).
+    pub resource: String,
+    pub endpoints: Discovered,
+    pub scopes_supported: Vec<String>,
+    pub registration_supported: bool,
+    /// The provider accepts a Client ID Metadata Document as a client id.
+    pub cimd_supported: bool,
+    registration_endpoint: Option<String>,
+}
+
+/// [`discover`] for a member's public client, with the extras a sign-in reads.
+pub fn discover_for_client(
+    mcp_url: &str,
+    fetcher: &dyn MetadataFetcher,
+) -> Result<ClientDiscovery, DiscoveryError> {
+    let started = Instant::now();
+    let mcp = check_endpoint(mcp_url, "connector's MCP URL")?;
+    let issuer = protected_resource_issuer(mcp_url, &mcp, fetcher, started)?;
+    let meta = authorization_server_metadata(&issuer, fetcher, started)?;
+    let endpoints = pin_endpoints(&issuer, &meta, false)?;
+    let token = check_endpoint(&endpoints.token_endpoint, "token endpoint")?;
+    fetcher.check_public_host(&token)?;
+    // A registration endpoint that is unusable reads as "not offered": the member can still use a
+    // client the provider already knows, and nothing is dialed here.
+    let registration_endpoint = meta
+        .get("registration_endpoint")
+        .and_then(Value::as_str)
+        .and_then(|raw| check_endpoint(raw, "registration endpoint").ok())
+        .map(|u| u.to_string());
+    let scopes_supported = meta
+        .get("scopes_supported")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 128 && !s.contains(char::is_whitespace))
+                .take(64)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(ClientDiscovery {
+        resource: mcp_url.to_string(),
+        scopes_supported,
+        registration_supported: registration_endpoint.is_some(),
+        cimd_supported: meta
+            .get("client_id_metadata_document_supported")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        registration_endpoint,
+        endpoints,
+    })
+}
+
+/// RFC 7591 dynamic registration of a public native client. The node reads the provider's metadata
+/// itself, so the registration endpoint is the provider's own and never the caller's. Returns the
+/// `client_id`. A secret the provider sends back is dropped: the client is public, and a secret
+/// that never leaves the node is not one the member's sign-in could use.
+pub fn register_client(
+    mcp_url: &str,
+    redirect_uri: &str,
+    client_name: &str,
+    scopes: &[String],
+    fetcher: &dyn MetadataFetcher,
+) -> Result<String, DiscoveryError> {
+    let found = discover_for_client(mcp_url, fetcher)?;
+    let endpoint = found
+        .registration_endpoint
+        .ok_or_else(|| unsuitable("the provider does not offer dynamic client registration"))?;
+    let url = check_endpoint(&endpoint, "registration endpoint")?;
+    fetcher.check_public_host(&url)?;
+    let mut body = serde_json::json!({
+        "client_name": client_name,
+        "redirect_uris": [redirect_uri],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+        "application_type": "native",
+    });
+    if !scopes.is_empty() {
+        body["scope"] = Value::String(scopes.join(" "));
+    }
+    let answer = fetcher.post_json(&url, &body)?;
+    let id = answer
+        .get("client_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if id.is_empty() || id.len() > 256 || id.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(unsuitable(
+            "the provider's registration answer holds no usable client id",
+        ));
+    }
+    // A provider that lists the redirect URIs it registered must list ours: a client that holds
+    // another one would end the sign-in at the provider with an error the member cannot read.
+    if let Some(listed) = answer.get("redirect_uris").and_then(Value::as_array) {
+        if !listed
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|u| u == redirect_uri)
+        {
+            return Err(unsuitable(
+                "the provider registered the client without the redirect URL it was given",
+            ));
+        }
+    }
+    Ok(id.to_string())
 }
 
 fn out_of_time(started: Instant) -> Result<(), DiscoveryError> {
@@ -374,11 +498,11 @@ fn pin_endpoints(
 /// The production fetcher: pinned to public addresses, no redirects, no proxy, bounded.
 pub struct GuardedFetcher;
 
-fn classify(e: PinError) -> DiscoveryError {
+fn classify(e: PinError, host: &str) -> DiscoveryError {
     match e {
-        PinError::Rejected(_) => unsuitable("the provider's host is not a public address"),
+        PinError::Rejected(_) => unsuitable(format!("{host} is not a public address")),
         PinError::Resolution(_) => {
-            DiscoveryError::Unreachable("the provider's host could not be resolved".into())
+            DiscoveryError::Unreachable(format!("{host} could not be resolved"))
         }
     }
 }
@@ -405,7 +529,7 @@ fn pin(url: &Url) -> Result<PinnedUrl, DiscoveryError> {
         &SystemResolver,
         &is_restricted_ip_strict,
     )
-    .map_err(classify)
+    .map_err(|e| classify(e, url.host_str().unwrap_or("the provider")))
 }
 
 /// Unit-test answers for [`GuardedFetcher`], by exact URL, so a route test reads no network.
@@ -456,11 +580,28 @@ impl MetadataFetcher for GuardedFetcher {
     }
 
     fn get_json(&self, url: &Url) -> Result<Value, DiscoveryError> {
+        self.send_json(url, None)
+    }
+
+    fn post_json(&self, url: &Url, body: &Value) -> Result<Value, DiscoveryError> {
+        self.send_json(url, Some(body))
+    }
+}
+
+impl GuardedFetcher {
+    /// `GET` (no body) or `POST` of a JSON body, through the pin. The answer is JSON, at most 64 KiB.
+    fn send_json(&self, url: &Url, body: Option<&Value>) -> Result<Value, DiscoveryError> {
         let host = url.host_str().unwrap_or("the provider").to_string();
         let unreachable = |why: &str| DiscoveryError::Unreachable(format!("{host}: {why}"));
         #[cfg(test)]
-        if let Some(answer) = test_seam::lookup(url.as_str()) {
-            return answer.ok_or_else(|| unreachable("the request failed"));
+        {
+            let key = match body {
+                Some(_) => format!("POST {url}"),
+                None => url.to_string(),
+            };
+            if let Some(answer) = test_seam::lookup(&key) {
+                return answer.ok_or_else(|| unreachable("the request failed"));
+            }
         }
         // Test-node seam: a URL the node was told about reaches the runner's loopback mock.
         #[cfg(feature = "process-guest")]
@@ -474,23 +615,36 @@ impl MetadataFetcher for GuardedFetcher {
                 (client(Some(&pinned))?, pinned.final_url.clone())
             }
         };
-        let response = http
-            .get(target)
+        let request = match body {
+            Some(b) => http.post(target).json(b),
+            None => http.get(target),
+        };
+        let response = request
             .header("accept", "application/json")
             .send()
             .map_err(|_| unreachable("the request failed"))?;
-        if response.status().as_u16() != 200 {
-            return Err(unreachable("the provider did not answer with metadata"));
+        let status = response.status().as_u16();
+        let ok = if body.is_some() {
+            status == 200 || status == 201
+        } else {
+            status == 200
+        };
+        if !ok {
+            return Err(unreachable(if body.is_some() {
+                "the provider refused the registration"
+            } else {
+                "the provider did not answer with metadata"
+            }));
         }
-        let mut body = Vec::new();
+        let mut raw = Vec::new();
         response
             .take(MAX_BODY_BYTES + 1)
-            .read_to_end(&mut body)
+            .read_to_end(&mut raw)
             .map_err(|_| unreachable("the answer could not be read"))?;
-        if body.len() as u64 > MAX_BODY_BYTES {
+        if raw.len() as u64 > MAX_BODY_BYTES {
             return Err(unreachable("the answer is too large"));
         }
-        serde_json::from_slice(&body).map_err(|_| unreachable("the answer is not JSON"))
+        serde_json::from_slice(&raw).map_err(|_| unreachable("the answer is not JSON"))
     }
 }
 
@@ -506,6 +660,9 @@ mod tests {
         answers: BTreeMap<String, Value>,
         asked: RefCell<Vec<String>>,
         private_hosts: Vec<&'static str>,
+        /// Registration answers by exact URL, and the bodies posted.
+        posts: BTreeMap<String, Value>,
+        posted: RefCell<Vec<(String, Value)>>,
     }
 
     impl Fake {
@@ -517,6 +674,8 @@ mod tests {
                     .collect(),
                 asked: RefCell::new(vec![]),
                 private_hosts: vec![],
+                posts: BTreeMap::new(),
+                posted: RefCell::new(vec![]),
             }
         }
     }
@@ -525,6 +684,15 @@ mod tests {
         fn get_json(&self, url: &Url) -> Result<Value, DiscoveryError> {
             self.asked.borrow_mut().push(url.to_string());
             self.answers
+                .get(url.as_str())
+                .cloned()
+                .ok_or_else(|| DiscoveryError::Unreachable("no answer".into()))
+        }
+        fn post_json(&self, url: &Url, body: &Value) -> Result<Value, DiscoveryError> {
+            self.posted
+                .borrow_mut()
+                .push((url.to_string(), body.clone()));
+            self.posts
                 .get(url.as_str())
                 .cloned()
                 .ok_or_else(|| DiscoveryError::Unreachable("no answer".into()))
@@ -1024,5 +1192,106 @@ mod tests {
         );
         let e = discover(MCP, true, &f).unwrap_err().to_string();
         assert!(!e.contains("s3cr3t-value"), "{e}");
+    }
+
+    const REG_URL: &str = "https://auth.box.example/register";
+    const REDIRECT: &str = "https://app.example.com/oauth/callback";
+
+    fn with_registration() -> Fake {
+        let mut meta = asm();
+        meta["registration_endpoint"] = json!(REG_URL);
+        meta["scopes_supported"] = json!(["read", "write", "has space", ""]);
+        meta["client_id_metadata_document_supported"] = json!(true);
+        with(fake(), AS_URL, meta)
+    }
+
+    #[test]
+    fn client_discovery_reports_endpoints_scopes_and_what_registration_is_offered() {
+        let d = discover_for_client(MCP, &with_registration()).unwrap();
+        assert_eq!(d.resource, MCP);
+        assert_eq!(d.endpoints.token_endpoint, "https://auth.box.example/token");
+        assert_eq!(d.scopes_supported, vec!["read", "write"]);
+        assert!(d.registration_supported && d.cimd_supported);
+        // A provider without a registration endpoint is still discovered.
+        let d = discover_for_client(MCP, &fake()).unwrap();
+        assert!(!d.registration_supported && !d.cimd_supported);
+        assert!(d.scopes_supported.is_empty());
+    }
+
+    #[test]
+    fn client_discovery_keeps_every_guard_of_discovery() {
+        // PKCE S256 is required, and a private token host is refused.
+        let mut meta = asm();
+        meta["code_challenge_methods_supported"] = json!(["plain"]);
+        assert!(matches!(
+            discover_for_client(MCP, &with(fake(), AS_URL, meta)),
+            Err(DiscoveryError::Unsuitable(_))
+        ));
+        let mut f = fake();
+        f.private_hosts = vec!["auth.box.example"];
+        assert!(matches!(
+            discover_for_client(MCP, &f),
+            Err(DiscoveryError::Unsuitable(_))
+        ));
+        // A registration endpoint that is not https is "not offered", not dialed.
+        let mut meta = asm();
+        meta["registration_endpoint"] = json!("http://auth.box.example/register");
+        let d = discover_for_client(MCP, &with(fake(), AS_URL, meta)).unwrap();
+        assert!(!d.registration_supported);
+    }
+
+    #[test]
+    fn registration_posts_a_public_native_client_to_the_providers_own_endpoint() {
+        let mut f = with_registration();
+        f.posts.insert(
+            REG_URL.into(),
+            json!({ "client_id": "cid-1", "client_secret": "must-not-matter", "redirect_uris": [REDIRECT] }),
+        );
+        let id = register_client(MCP, REDIRECT, "Squrell VAM", &["read".into()], &f).unwrap();
+        assert_eq!(id, "cid-1");
+        let posted = f.posted.borrow();
+        assert_eq!(posted.len(), 1);
+        assert_eq!(posted[0].0, REG_URL);
+        let b = &posted[0].1;
+        assert_eq!(b["token_endpoint_auth_method"], "none");
+        assert_eq!(b["application_type"], "native");
+        assert_eq!(b["redirect_uris"], json!([REDIRECT]));
+        assert_eq!(b["scope"], "read");
+    }
+
+    #[test]
+    fn registration_refuses_what_it_cannot_use_and_posts_nothing_it_should_not() {
+        // No registration endpoint: nothing is posted.
+        let f = fake();
+        assert!(matches!(
+            register_client(MCP, REDIRECT, "n", &[], &f),
+            Err(DiscoveryError::Unsuitable(_))
+        ));
+        assert!(f.posted.borrow().is_empty());
+        // No client id, an unusable one, or an answer that drops our redirect URL.
+        for answer in [
+            json!({}),
+            json!({ "client_id": "" }),
+            json!({ "client_id": "has space" }),
+            json!({ "client_id": "x", "redirect_uris": ["https://other.example/cb"] }),
+        ] {
+            let mut f = with_registration();
+            f.posts.insert(REG_URL.into(), answer);
+            assert!(matches!(
+                register_client(MCP, REDIRECT, "n", &[], &f),
+                Err(DiscoveryError::Unsuitable(_))
+            ));
+        }
+        // A provider that refuses is unreachable (retryable), carrying no body.
+        let f = with_registration();
+        assert!(matches!(
+            register_client(MCP, REDIRECT, "n", &[], &f),
+            Err(DiscoveryError::Unreachable(_))
+        ));
+        // A private registration host is refused before the post.
+        let mut f = with_registration();
+        f.private_hosts = vec!["auth.box.example"];
+        let _ = register_client(MCP, REDIRECT, "n", &[], &f);
+        assert!(f.posted.borrow().is_empty());
     }
 }
