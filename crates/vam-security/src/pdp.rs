@@ -288,6 +288,12 @@ impl EvaluationContext {
 
 pub trait PolicyDecisionPoint: Send + Sync {
     fn evaluate(&self, req: &EvaluationRequest) -> DecisionOutcome;
+    /// Evaluates with the request's agent principal placed under `App::"<app_id>"`, so a limit
+    /// written `forbid (principal in App::"...", ...)` can match. A point that has no notion of
+    /// Apps evaluates as usual.
+    fn evaluate_in_app(&self, req: &EvaluationRequest, _app_id: &str) -> DecisionOutcome {
+        self.evaluate(req)
+    }
     fn mode(&self) -> PolicyMode;
     fn generation(&self) -> u64;
     fn policy_bundle_digest(&self) -> String;
