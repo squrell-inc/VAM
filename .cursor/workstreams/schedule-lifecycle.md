@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: schedule-lifecycle
-current_phase: 0
+current_phase: 0   # W0 to W5 done on the lane; release PR to main only on the owner's word
 base_branch: feat/scheduler-lifecycle
 wave_branches: feat/scheduler-lifecycle-wN-<slug>   # cut from the base; PRs target the base
 design_docs:
@@ -76,12 +76,12 @@ Done phase sections are deleted; git history keeps them.
 **Plan:** approved (owner plan, 2026-11-30)  
 **Exit:** the five scenarios `active` and green in process mode; existing schedule and trigger scenarios green unchanged; proto baseline updated; `scripts/ci/local.sh --fast --base origin/feat/scheduler-lifecycle`; one release PR to `main` only on the owner's word.
 
-- [~] W0 spec (this wave): tracker, design doc, decision amendment, pending scenarios
-- [ ] W1 fix A
+- [x] W0 spec: tracker, design doc, decision amendment, pending scenarios
+- [x] W1 fix A
 - [x] W2 fix D
 - [x] W3 fix C
 - [x] W4 fix B
-- [ ] W5 docs, release
+- [x] W5 docs, `main` merged once, release readiness
 
 **Scenario delta**
 
@@ -97,12 +97,11 @@ Done phase sections are deleted; git history keeps them.
 
 | Wave | Items | Turns green | Repo | Model | Size, risk | Depends on | Status | PR |
 |---|---|---|---|---|---|---|---|---|
-| 0 | tracker, design, decision 1, scenarios | none (pending, red for the right reason) | vam | Sonnet low | S, low | none | [~] | |
-| 1 | fix A: `CheckRunGrants`, `grant_sweep`, `mark_grant_ended` | `revoked-grant-shows-the-schedule-revoked`, `revoked-schedule-keeps-its-history` | vam | Sonnet | M, low-med | 0 | [ ] | |
-| 2 | fix D: `GrantTarget.space_origin`, scoped dedupe migration | `same-request-in-two-workspaces-makes-two-schedules` | vam | Sonnet | M, medium | 0 | [x] | |
+| 0 | tracker, design, decision 1, scenarios | none (pending, red for the right reason) | vam | Sonnet low | S, low | none | [x] | |
+| 1 | fix A: `CheckRunGrants`, `grant_sweep`, `mark_grant_ended` | `revoked-grant-shows-the-schedule-revoked`, `revoked-schedule-keeps-its-history` | vam | Sonnet | M, low-med | 2 | fix D: `GrantTarget.space_origin`, scoped dedupe migration | `same-request-in-two-workspaces-makes-two-schedules` | vam | Sonnet | M, medium | 0 | [x] | |
 | 3 | fix C: per-fire version and thread columns | `scheduled-run-records-the-agent-version`, `revoked-schedule-keeps-its-history` | vam | Sonnet | S, low | 2 (migration order) | [x] | |
 | 4 | fix B: user-direct Invoke, `user_tools`, target fields | `schedule-made-by-the-user-runs-in-the-chosen-workspace` | vam | Sonnet medium | L, medium-high | 2, 3 | [x] | |
-| 5 | docs, merge `main` once, CI full, release PR | all five | vam | Sonnet low | S | 1 to 4 | [ ] | |
+| 5 | docs, merge `main` once, CI full, release PR | all five | vam | Sonnet low | S | 1 to 4 | [x] | |
 
 W1 and W2 run in parallel after W0. App waves (Squrell-App): AW1 can start now; AW2 after W4;
 release VAM first.
@@ -127,3 +126,4 @@ release VAM first.
 | 2026-11-30 | 0 | W2 (fix D) landed: `GrantTarget.space_origin` (field 9, the next free number), migration 3 (`scoped_request_id`, `target_scope`, `request_digest`, partial unique index), scoped replay in `schedule_create` (broker-side request digest; the grant's digest names a fresh thread id on every `thread: NEW`), the extra grant of a replay withdrawn at once; scenario `same-request-in-two-workspaces-makes-two-schedules` active and green; e2e `grant count` counts live grants, `revoke-grant` acts as the run's identity. |
 | 2026-11-30 | 0 | W3 (fix C) landed: `GrantTarget.agent_version` (field 10, display only, not in the digest) and `RequestRunTriggerResponse.agent_version` (field 9); migration 4 adds nullable `fires.agent_version` and `fires.thread_id` (no backfill); `schedule_get` fires show `agentVersion` and `threadId`, `target.spaceAgentVersion` on new rows; a yanked pin is `DENIED AGENT_UNAVAILABLE`, so the row is `needs_attention` and the pin is not moved. `scheduled-run-records-the-agent-version` active and green (its schedule now runs in a NEW workspace: a run-now into the busy calling Space is QUEUED and a queued fire has no version yet). `revoked-schedule-keeps-its-history` active and green (monthly cron plus a run-now fire; `then.1` reads `accepted`, the recorded word, not `started`). |
 | 2026-11-30 | 0 | W4 (fix B) landed: `RunRequestPermission.user_tools` (field 7, subset gate: never added by a presented manifest); `POST /v1/brokers/{id}/tools/{tool}:invoke` for a user session only (key, App key and `broker:` holder refused), `Idempotency-Key` required and replayed (24 h, per user, broker and tool), `grants::check_call` and `mint` with run-less `CallFacts` (workspace mode ID with an `sp_` id, thread ID or NEW, agent required and the Space's own); answer `{tool, brokerId, item, resolved}`; `target.spaceId` and `target.threadId` on new schedule rows; `ApiKeyRecord.target_thread_id` (17) and `target_agent_urn` (18). `schedule-made-by-the-user-runs-in-the-chosen-workspace` active and green: request shape `workspace: { mode: ID, id }`, the missing write_file mock rules added, `{{var}}` placeholders expanded in `grant` and `receipt` fields, `target` built from the grant row's id fields and `receipt.run` read beside the receipt (spaceId, threadId from the run's status, agentVersion from the receipt's pin) by the runner; no `then` edited. |
+| 2026-11-30 | 0 | W5 (release readiness): `origin/main` merged into the lane once (merge commit, no conflicts in text); no proto field or broker migration number collided (ours stay `space_origin` 9, `agent_version` 10 and 9, `user_tools` 7, `target_thread_id` 17, `target_agent_urn` 18; migrations 3 and 4); `proto/vam/v1/baseline/vam_descriptor.bin` regenerated on the merged tree; docs checked against the final behaviour. Release notes are in the W5 PR. W0 to W5 done; the release PR to `main` waits for the owner. |

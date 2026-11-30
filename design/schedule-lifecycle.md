@@ -1,6 +1,6 @@
 # Schedule lifecycle
 
-Proposal for open work. Tracker: `.cursor/workstreams/schedule-lifecycle.md`. What the node does
+Built on the lane (W0 to W5, 2026-11-30); ships on the release to `main`, then this doc is deleted. Tracker: `.cursor/workstreams/schedule-lifecycle.md`. What the node does
 today is in `docs/src/content/docs/hosted/schedule.md` and `hosted/triggered-runs.md`.
 
 ## Problem
