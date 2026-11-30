@@ -13,6 +13,7 @@ pub mod connector_listing;
 pub mod encoding;
 pub mod extends;
 pub mod harness;
+pub mod image_dir;
 pub mod image_ref;
 pub mod jig;
 pub mod marketplace;
@@ -32,6 +33,7 @@ pub mod skill_frontmatter;
 pub mod text_tool_calls;
 pub mod thread_context;
 pub mod validation;
+pub mod vamfile_lite;
 
 pub use extends::{merge_agent_chain, AgentMergeError, MergedAgent, MAX_EXTENDS_DEPTH};
 pub use playbook::required_skill_refs;

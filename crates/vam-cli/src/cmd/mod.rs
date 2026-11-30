@@ -15,6 +15,7 @@ mod dry_run;
 pub mod evidence;
 pub mod fix;
 pub mod health;
+pub mod image;
 pub mod keys;
 pub mod login;
 pub mod marketplace;
