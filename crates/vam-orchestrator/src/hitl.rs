@@ -22,6 +22,17 @@ pub const APPROVAL_KIND_GATE: &str = "gate";
 /// stop of a parked run already cancels one).
 pub const APPROVAL_KIND_QUESTION: &str = "question";
 
+/// Persisted `approvals.kind` for a `propose_change` call: the agent proposes one change from a
+/// closed list and a person decides it. Answered like a question (SUBMITTED with a response
+/// checked against `vam.change_proposal`), so it shares every question path except the ones that
+/// speak for the question wording or reach a notification surface.
+pub const APPROVAL_KIND_CHANGE_PROPOSAL: &str = "change_proposal";
+
+/// True for a kind a person answers with a response (a question or a change proposal).
+pub fn is_answer_kind(kind: &str) -> bool {
+    kind == APPROVAL_KIND_QUESTION || kind == APPROVAL_KIND_CHANGE_PROPOSAL
+}
+
 /// Reserved Cedar entity type for a future HITL reviewer principal.
 /// Not minted or selected in this slice.
 pub const REVIEWER_CEDAR_TYPE: &str = "Reviewer";
@@ -396,6 +407,17 @@ pub fn question_approval(jig: &str, data: &Value) -> Option<StartPlaybookApprova
         amendable_schema: builtin.result_schema().clone(),
         message,
         locked_reason: None,
+    })
+}
+
+/// What a change-proposal approval stores: the jig's result schema and the card's title.
+pub fn change_proposal_approval(card: &Value) -> Option<StartPlaybookApproval> {
+    let builtin = vam_spec::jig::builtin("vam.change_proposal").ok()?;
+    let title = card.get("title").and_then(Value::as_str)?;
+    Some(StartPlaybookApproval {
+        amendable_schema: builtin.result_schema().clone(),
+        message: title.to_string(),
+        locked_reason: Some("a change the agent proposes is decided each time".to_string()),
     })
 }
 

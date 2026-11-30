@@ -59,12 +59,16 @@ pub enum Kind {
     TriggerFired,
     TriggerSkipped,
     ConnectionNeedsReauth,
+    FixRequested,
     AccessRequested,
     AccessDecided,
+    AgentUpdated,
+    ChangeRequested,
+    ChangeDecided,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 18] = [
         Kind::ApprovalPending,
         Kind::QuestionAsked,
         Kind::GateOpened,
@@ -77,8 +81,12 @@ impl Kind {
         Kind::TriggerFired,
         Kind::TriggerSkipped,
         Kind::ConnectionNeedsReauth,
+        Kind::FixRequested,
         Kind::AccessRequested,
         Kind::AccessDecided,
+        Kind::AgentUpdated,
+        Kind::ChangeRequested,
+        Kind::ChangeDecided,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -95,8 +103,12 @@ impl Kind {
             Kind::TriggerFired => "trigger.fired",
             Kind::TriggerSkipped => "trigger.skipped",
             Kind::ConnectionNeedsReauth => "connection.needs_reauth",
+            Kind::FixRequested => "fix.requested",
             Kind::AccessRequested => "access.requested",
             Kind::AccessDecided => "access.decided",
+            Kind::AgentUpdated => "agent.updated",
+            Kind::ChangeRequested => "change.requested",
+            Kind::ChangeDecided => "change.decided",
         }
     }
 
@@ -112,10 +124,15 @@ impl Kind {
             | Kind::QuestionAsked
             | Kind::GateOpened
             | Kind::ConnectionNeedsReauth
-            | Kind::AccessRequested => Severity::Action,
-            Kind::RunFinished | Kind::ReportArrived | Kind::TriggerFired | Kind::AccessDecided => {
-                Severity::Info
-            }
+            | Kind::FixRequested
+            | Kind::AccessRequested
+            | Kind::ChangeRequested => Severity::Action,
+            Kind::RunFinished
+            | Kind::ReportArrived
+            | Kind::TriggerFired
+            | Kind::AccessDecided
+            | Kind::ChangeDecided
+            | Kind::AgentUpdated => Severity::Info,
             Kind::DelegationStopped
             | Kind::DelegationExpired
             | Kind::GrantExpiring
@@ -129,13 +146,20 @@ impl Kind {
     pub fn is_decision(self) -> bool {
         matches!(
             self,
-            Kind::ApprovalPending | Kind::QuestionAsked | Kind::GateOpened | Kind::AccessRequested
+            Kind::ApprovalPending
+                | Kind::QuestionAsked
+                | Kind::GateOpened
+                | Kind::AccessRequested
+                | Kind::ChangeRequested
         )
     }
 
     fn action_verb(self) -> &'static str {
         match self {
-            Kind::ApprovalPending | Kind::GateOpened | Kind::AccessRequested => "decide",
+            Kind::ApprovalPending
+            | Kind::GateOpened
+            | Kind::AccessRequested
+            | Kind::ChangeRequested => "decide",
             Kind::QuestionAsked => "answer",
             Kind::GrantExpiring => "renew",
             _ => "open",
@@ -143,7 +167,7 @@ impl Kind {
     }
 }
 
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
@@ -170,10 +194,17 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::TriggerFired => format!("{agent}: a scheduled run was queued"),
         Kind::TriggerSkipped => format!("{agent}: a scheduled run was skipped"),
         Kind::ConnectionNeedsReauth => format!("Reconnect {agent} to continue"),
+        Kind::FixRequested => format!("{agent}: a fix was requested"),
         // `detail` is the requester's username (a host-owned id), never their message.
         Kind::AccessRequested => format!("{detail} asks to use {agent}"),
         // `detail` is `approved`, `denied` or `revoked`.
         Kind::AccessDecided => format!("Your access to {agent} was {detail}"),
+        // `detail` is the version the Space now runs.
+        Kind::AgentUpdated => format!("{agent} now runs version {detail}"),
+        // `detail` is the change name (a closed list); the target is in the request.
+        Kind::ChangeRequested => format!("{agent} proposes a change: {detail}"),
+        // `detail` is `approved`, `refused` or `failed`.
+        Kind::ChangeDecided => format!("Your proposed change for {agent} was {detail}"),
     };
     let mut body = match kind {
         Kind::ApprovalPending => format!("Tool: {detail}"),
@@ -181,6 +212,9 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::GateOpened => format!("Step: {detail}"),
         Kind::AccessRequested => "Open the request to approve or deny it.".to_string(),
         Kind::AccessDecided => "Open the agent to see its access.".to_string(),
+        Kind::AgentUpdated => "Open the Space to see the change.".to_string(),
+        Kind::ChangeRequested => "Open the change request to approve or refuse it.".to_string(),
+        Kind::ChangeDecided => "Open the change request to see the outcome.".to_string(),
         _ => detail.to_string(),
     };
     if let Some(at) = expires_at {
@@ -528,13 +562,27 @@ pub fn record_connection_needs_reauth(
             via: None,
             title,
             body: clip(&body, MAX_BODY_CHARS),
-            action: json!({
-                "verb": kind.action_verb(),
-                "target": { "kind": "connector", "id": connector_id },
-                "api": "GET /v1/connectors",
-            }),
+            action: connection_needs_reauth_action(kind, connector_id),
         },
     )
+}
+
+/// The action of a `connection.needs_reauth` row. It carries the typed denial
+/// (CONNECTOR_NOT_CONNECTED, fix CONNECT_CONNECTOR by the member) so a client draws the connect
+/// card from the same type a refused tool call carries. It lives in the action JSON: no column.
+fn connection_needs_reauth_action(kind: Kind, connector_id: &str) -> Value {
+    let mut action = json!({
+        "verb": kind.action_verb(),
+        "target": { "kind": "connector", "id": connector_id },
+        "api": "GET /v1/connectors",
+    });
+    let denial = crate::denials::connector_not_connected_denial(connector_id);
+    if let (Some(denial), Some(object)) =
+        (crate::denials::denial_json(&denial), action.as_object_mut())
+    {
+        object.insert("denial".to_string(), denial);
+    }
+    action
 }
 
 /// Resolves the owner's open `connection.needs_reauth` row for a connector (`acted` on a
@@ -838,6 +886,154 @@ pub(crate) fn record_access_decided(
 }
 
 impl SqliteWorkflowStore {
+    /// `change.requested` to the people a queued proposal went to. Best effort.
+    pub fn raise_change_requested(&self, proposal_id: &str) {
+        let Ok(Some(row)) = self.get_change_row(proposal_id) else {
+            return;
+        };
+        let who = if row.routed_to == "org_admin" {
+            vam_spec::v1::FixWho::OrgAdmin
+        } else {
+            vam_spec::v1::FixWho::AgentOwner
+        };
+        let mut recipients =
+            crate::denials::fix_recipients(self, who, &row.agent_urn).unwrap_or_default();
+        if who == vam_spec::v1::FixWho::AgentOwner {
+            recipients.retain(|u| *u != row.requester_user_id);
+        }
+        let Ok(mut c) = self.connection.lock() else {
+            return;
+        };
+        let kind = Kind::ChangeRequested;
+        let agent_label = agent_label_of(&row.agent_urn);
+        let (title, body) = render(kind, &agent_label, &row.change, None);
+        for user in recipients {
+            let note = NewNotification {
+                user_id: crate::owner::resolved_owner(&user).to_string(),
+                kind,
+                severity: kind.severity(),
+                subject_key: row.proposal_id.clone(),
+                run_id: None,
+                space_id: None,
+                thread_id: None,
+                approval_id: None,
+                grant_id: None,
+                receipt_digest: None,
+                agent_urn: row.agent_urn.clone(),
+                agent_label: agent_label.clone(),
+                via: None,
+                title: title.clone(),
+                body: body.clone(),
+                action: json!({
+                    "verb": kind.action_verb(),
+                    "target": { "kind": "change_request", "id": row.proposal_id },
+                    "api": "GET /v1/change-requests",
+                }),
+            };
+            let r = c
+                .transaction()
+                .map_err(OrchestratorError::from)
+                .and_then(|tx| {
+                    record(&tx, &note)?;
+                    tx.commit().map_err(OrchestratorError::from)
+                });
+            if let Err(e) = r {
+                tracing::warn!(proposal_id, "change.requested not recorded: {e}");
+            }
+        }
+    }
+
+    /// `change.decided` to the requester, and closes every admin's `change.requested`.
+    pub fn raise_change_decided(&self, row: &crate::change_proposal::ChangeRow) {
+        let Ok(mut c) = self.connection.lock() else {
+            return;
+        };
+        let kind = Kind::ChangeDecided;
+        let agent_label = agent_label_of(&row.agent_urn);
+        let (title, body) = render(kind, &agent_label, &row.state, None);
+        let note = NewNotification {
+            user_id: crate::owner::resolved_owner(&row.requester_user_id).to_string(),
+            kind,
+            severity: kind.severity(),
+            subject_key: format!("{}:{}", row.proposal_id, row.state),
+            run_id: None,
+            space_id: None,
+            thread_id: None,
+            approval_id: None,
+            grant_id: None,
+            receipt_digest: None,
+            agent_urn: row.agent_urn.clone(),
+            agent_label,
+            via: None,
+            title,
+            body,
+            action: json!({
+                "verb": kind.action_verb(),
+                "target": { "kind": "change_request", "id": row.proposal_id },
+                "api": "GET /v1/change-requests?scope=mine",
+            }),
+        };
+        let r = c
+            .transaction()
+            .map_err(OrchestratorError::from)
+            .and_then(|tx| {
+                let _ = tx.execute(
+                    "UPDATE notifications SET resolved_at = ?2, resolved_reason = 'acted', updated_at = ?2
+                     WHERE kind = 'change.requested' AND subject_key = ?1 AND resolved_at IS NULL",
+                    params![row.proposal_id, now()],
+                );
+                record(&tx, &note)?;
+                tx.commit().map_err(OrchestratorError::from)
+            });
+        if let Err(e) = r {
+            tracing::warn!(proposal_id = %row.proposal_id, "change.decided not recorded: {e}");
+        }
+    }
+
+    /// `agent.updated` to a Space owner after its agent version moved: `info`, verb `open`, so a
+    /// second app window or Slack refreshes. One record per change (the subject holds the
+    /// version and a timestamp). Best effort: a failure is logged and never fails the upgrade.
+    pub fn raise_agent_updated(&self, owner: &str, space_id: &str, agent_urn: &str, version: &str) {
+        let Ok(mut c) = self.connection.lock() else {
+            return;
+        };
+        let kind = Kind::AgentUpdated;
+        let agent_label = agent_label_of(agent_urn);
+        let (title, body) = render(kind, &agent_label, version, None);
+        let note = NewNotification {
+            user_id: crate::owner::resolved_owner(owner).to_string(),
+            kind,
+            severity: kind.severity(),
+            subject_key: format!("{space_id}:{version}:{}", crate::catalog::unix_timestamp()),
+            run_id: None,
+            space_id: Some(space_id.to_string()),
+            thread_id: None,
+            approval_id: None,
+            grant_id: None,
+            receipt_digest: None,
+            agent_urn: agent_urn.to_string(),
+            agent_label,
+            via: None,
+            title,
+            body,
+            action: json!({
+                "verb": kind.action_verb(),
+                "target": { "kind": "space", "id": space_id },
+                "api": format!("GET /v1/spaces/{space_id}"),
+            }),
+        };
+        let r = c
+            .transaction()
+            .map_err(OrchestratorError::from)
+            .and_then(|tx| {
+                record(&tx, &note)?;
+                tx.commit().map_err(OrchestratorError::from)
+            });
+        if let Err(e) = r {
+            tracing::warn!(space_id, "agent.updated not recorded: {e}");
+        }
+    }
+
     /// Raises `connection.needs_reauth` for the owner of a connector connection that just moved
     /// to needs-reconnect. Best effort: a failure is logged, never fails the caller.
     pub fn raise_connection_needs_reauth(&self, owner: &str, connector_id: &str, name: &str) {
@@ -1035,7 +1231,7 @@ pub fn record_run_finished(
     Ok(true)
 }
 
-fn agent_label_of(agent_urn: &str) -> String {
+pub(crate) fn agent_label_of(agent_urn: &str) -> String {
     agent_urn
         .rsplit('/')
         .next()
@@ -1332,10 +1528,17 @@ impl Row {
         );
         put("title", json!(self.title));
         put("body", json!(self.body));
-        put(
-            "action",
-            serde_json::from_str::<Value>(&self.action).unwrap_or(Value::Null),
-        );
+        // A typed denial in the action is lifted to its own field, so a client reads it at
+        // `denial` and the action keeps the verb, target and route it always had.
+        let mut action = serde_json::from_str::<Value>(&self.action).unwrap_or(Value::Null);
+        if let Some(denial) = action.as_object_mut().and_then(|a| a.remove("denial")) {
+            put("denial", denial);
+        }
+        // A fix request's typed payload is lifted the same way: `fixRequest` is the admin's card.
+        if let Some(fix_request) = action.as_object_mut().and_then(|a| a.remove("fixRequest")) {
+            put("fixRequest", fix_request);
+        }
+        put("action", action);
         put("count", json!(self.count));
         put("createdAt", json!(self.created_at));
         put("updatedAt", json!(self.updated_at));
@@ -2563,5 +2766,39 @@ mod tests {
             migrate_key_scopes(&c).unwrap();
             assert!(!get("k1").contains("notifications"));
         }
+    }
+
+    #[test]
+    fn a_needs_reauth_notification_carries_the_connect_denial_in_one_field() {
+        let s = store();
+        let outcome = {
+            let c = s.connection.lock().unwrap();
+            record_connection_needs_reauth(&c, "u", "microsoft-365", "Microsoft 365").unwrap()
+        };
+        let RecordOutcome::Inserted(id) = outcome else {
+            panic!("expected an insert")
+        };
+        let json = s.get_notification("u", &id).unwrap().to_json();
+        let denial = &json["denial"];
+        assert_eq!(denial["reason"], "CONNECTOR_NOT_CONNECTED");
+        assert_eq!(denial["subject"], "microsoft-365");
+        assert_eq!(denial["fix"]["change"], "CONNECT_CONNECTOR");
+        assert_eq!(denial["fix"]["who"], "SELF");
+        assert_eq!(denial["fix"]["callerCanApply"], true);
+        // The action keeps what it always had; the denial is not repeated inside it.
+        assert_eq!(json["action"]["verb"], "open");
+        assert_eq!(json["action"]["target"]["id"], "microsoft-365");
+        assert!(json["action"].get("denial").is_none());
+        // A notification of another kind has no denial field.
+        let other = s
+            .get_notification("u", &{
+                let RecordOutcome::Inserted(id) = put(&s, &new("u", "k", "a1")) else {
+                    panic!()
+                };
+                id
+            })
+            .unwrap()
+            .to_json();
+        assert!(other.get("denial").is_none());
     }
 }

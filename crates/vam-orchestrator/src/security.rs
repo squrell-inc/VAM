@@ -344,7 +344,41 @@ forbid (principal, action == Action::"WriteFile", resource)
 when { context has path && context.path like "/mnt/drive9/skills/*" };
 "#;
 
-fn version_text(version: &vam_spec::v1::Version) -> String {
+/// The scope and rule that decided a call, for the run's record and for the denial. The
+/// diagnostic can name a path; this never does.
+pub(crate) fn deciding_of(
+    decided_by: &str,
+    guard_reason: Option<&str>,
+    target_row: Option<&crate::session_targets::SessionToolTarget>,
+    outcome: &DecisionOutcome,
+) -> (String, String) {
+    use crate::run_facts::decided_by as by;
+    match decided_by {
+        by::PLAYBOOK_GUARD => (
+            "playbook".to_string(),
+            guard_reason.unwrap_or_default().to_string(),
+        ),
+        // The diagnostic can name a path; the record never does.
+        by::PATH_LIMB => ("path".to_string(), "path limit".to_string()),
+        by::HOST_ERROR => ("host".to_string(), String::new()),
+        by::APP_LIMIT => ("app".to_string(), "app limit".to_string()),
+        _ => match target_row {
+            Some(row) => (row.deciding_scope.clone(), row.deciding_rule.clone()),
+            None => (
+                "policy".to_string(),
+                match outcome {
+                    DecisionOutcome::Allow { matching_policies }
+                    | DecisionOutcome::Deny {
+                        matching_policies, ..
+                    } => matching_policies.join(","),
+                    DecisionOutcome::Suspend { .. } => String::new(),
+                },
+            ),
+        },
+    }
+}
+
+pub(crate) fn version_text(version: &vam_spec::v1::Version) -> String {
     if version.prerelease.is_empty() {
         format!("{}.{}.{}", version.major, version.minor, version.patch)
     } else {
@@ -803,7 +837,6 @@ impl SessionSecurityContext {
         args_digest: &str,
         constraint_rule: Option<String>,
     ) {
-        use crate::run_facts::decided_by as by;
         let (disposition, approval_request_id) = match outcome {
             DecisionOutcome::Allow { .. } => ("allowed", None),
             DecisionOutcome::Deny { .. } => ("denied", None),
@@ -812,29 +845,8 @@ impl SessionSecurityContext {
                 ..
             } => ("asked", Some(approval_request_id.clone())),
         };
-        let (deciding_scope, deciding_rule) = match decided_by {
-            by::PLAYBOOK_GUARD => (
-                "playbook".to_string(),
-                guard_reason.unwrap_or_default().to_string(),
-            ),
-            // The diagnostic can name a path; the record never does.
-            by::PATH_LIMB => ("path".to_string(), "path limit".to_string()),
-            by::HOST_ERROR => ("host".to_string(), String::new()),
-            by::APP_LIMIT => ("app".to_string(), "app limit".to_string()),
-            _ => match target_row {
-                Some(row) => (row.deciding_scope.clone(), row.deciding_rule.clone()),
-                None => (
-                    "policy".to_string(),
-                    match outcome {
-                        DecisionOutcome::Allow { matching_policies }
-                        | DecisionOutcome::Deny {
-                            matching_policies, ..
-                        } => matching_policies.join(","),
-                        DecisionOutcome::Suspend { .. } => String::new(),
-                    },
-                ),
-            },
-        };
+        let (deciding_scope, deciding_rule) =
+            deciding_of(decided_by, guard_reason, target_row, outcome);
         // A call that passes only because an earlier ask was approved.
         let via_grant =
             outcome.is_allowed() && eval_request.context.hitl_approved == Some(true) && {
@@ -880,6 +892,12 @@ impl SessionSecurityContext {
         let Ok(Some(run_id)) = store.find_run_id_for_session(&self.session_id) else {
             return;
         };
+        // Every call that reached the model's history counts, denied or not: a denial leaves
+        // the call in the thread, and the thread check must still see the tool it named.
+        if !decision.target.is_empty() {
+            let thread_id = crate::change_proposal::run_facts(store, &run_id).thread_id;
+            store.record_thread_tool_use(&thread_id, &decision.target);
+        }
         store.record_run_decision(&run_id, &decision);
     }
 
@@ -1106,7 +1124,11 @@ impl SessionSecurityContext {
                         "call id '{call_id}' was already used for a different call; \
                          nothing was sent"
                     ),
-                    details: vec![],
+                    details: vec![crate::denials::pack_any(&crate::denials::plain_denial(
+                        // The model supplied this name: no subject, as at the catalog miss.
+                        "",
+                        crate::denials::Text::BuiltIn,
+                    ))],
                     retryable: false,
                 }),
                 capability_token: None,
@@ -1203,7 +1225,11 @@ impl SessionSecurityContext {
                             "Tool '{}' is not present in the host-authoritative tool catalog",
                             tool_name
                         ),
-                        details: vec![],
+                        // The name is the model's; no subject is trusted.
+                        details: vec![crate::denials::pack_any(&crate::denials::plain_denial(
+                            "",
+                            crate::denials::Text::BuiltIn,
+                        ))],
                         retryable: false,
                     }),
                     capability_token: None,
@@ -1291,7 +1317,10 @@ impl SessionSecurityContext {
                         "Skill tamper detected: tool '{}' script digest mismatch (expected {}, observed {})",
                         tool_name, catalog_entry.digest, observed_script_digest
                     ),
-                    details: vec![],
+                    details: vec![crate::denials::pack_any(&crate::denials::plain_denial(
+                        &tool_name,
+                        crate::denials::Text::BuiltIn,
+                    ))],
                     retryable: false,
                 }),
                 capability_token: None,
@@ -1522,7 +1551,10 @@ impl SessionSecurityContext {
                     error: Some(ErrorStatus {
                         code: 7, // PERMISSION_DENIED
                         message: reason,
-                        details: vec![],
+                        details: vec![crate::denials::pack_any(&crate::denials::plain_denial(
+                            &tool_name,
+                            crate::denials::Text::BuiltIn,
+                        ))],
                         retryable: false,
                     }),
                     capability_token: None,
@@ -1656,6 +1688,16 @@ impl SessionSecurityContext {
             }
         }
 
+        // propose_change: Cedar allowed the call. The host checks the proposal, builds the card
+        // from its own templates and parks the call for the run's owner to decide. It never
+        // allows what Cedar refused, and a proposal is decided each time.
+        if tool_name == vam_spec::outbox::PROPOSE_CHANGE_TOOL && outcome.is_allowed() {
+            outcome = self.gate_propose_change(store, &request, &computed_digest, outcome);
+            if !outcome.is_allowed() {
+                decided_by = crate::run_facts::decided_by::GATE;
+            }
+        }
+
         // run_step: Cedar allowed the call. When the step's arguments are
         // templated and any value is not user-supplied, the person approves the
         // resolved arguments first. This only adds a step; it never allows what
@@ -1782,6 +1824,29 @@ impl SessionSecurityContext {
             crate::egress::emit_ocsf(&ocsf_event);
         }
 
+        // The typed denial, built once from the final outcome: the event and the refusal carry
+        // the same one. Evidence and explanation only; it cannot change the outcome.
+        let denial: Option<vam_spec::v1::Denial> = matches!(outcome, DecisionOutcome::Deny { .. })
+            .then(|| {
+                let (scope, _) = deciding_of(
+                    decided_by,
+                    guard_rule.as_deref().or(guard_denial.as_deref()),
+                    target_row.as_ref(),
+                    &outcome,
+                );
+                crate::denials::policy_denial(
+                    store,
+                    &self.session_id,
+                    &self.agent_urn,
+                    &tool_name,
+                    decided_by,
+                    &scope,
+                    target_row.as_ref(),
+                )
+            });
+        let denial_event = denial
+            .as_ref()
+            .and_then(|d| crate::denials::event_denial(store, &self.session_id, run_id, d));
         emit_policy_decided(
             store,
             run_id,
@@ -1789,6 +1854,7 @@ impl SessionSecurityContext {
             decision_str,
             &computed_digest,
             workspace_path.as_deref(),
+            denial_event.as_ref(),
         );
         self.record_pep_decision(
             store,
@@ -1994,7 +2060,7 @@ impl SessionSecurityContext {
                     error: Some(ErrorStatus {
                         code: 7, // PERMISSION_DENIED
                         message: diagnostic_message,
-                        details: vec![],
+                        details: denial.iter().map(crate::denials::pack_any).collect(),
                         retryable: false,
                     }),
                     capability_token: None,
@@ -2376,6 +2442,87 @@ impl SessionSecurityContext {
                 approval_request_id: request_id,
                 diagnostic_message: "The agent is waiting for the user's answer".to_string(),
             },
+            Err(e) => deny(format!("failed to register HITL suspend: {e}")),
+        }
+    }
+
+    /// Decide a `propose_change` call after Cedar allowed it: refuse (with a message the model
+    /// can act on) or park it as a change-proposal approval.
+    fn gate_propose_change(
+        &self,
+        store: &SqliteWorkflowStore,
+        request: &ToolIntentRequest,
+        args_digest: &str,
+        _allowed: DecisionOutcome,
+    ) -> DecisionOutcome {
+        let deny = |message: String| DecisionOutcome::Deny {
+            diagnostic_message: message,
+            matching_policies: vec![],
+        };
+        let run_id = request
+            .lease
+            .as_ref()
+            .and_then(|l| l.run_id.as_ref())
+            .map(|r| r.urn.as_str())
+            .unwrap_or("");
+        let args = request.arguments.clone().unwrap_or_default();
+        let now = unix_timestamp();
+        let checked =
+            match crate::change_proposal::plan(store, &self.session_id, run_id, &args, now) {
+                Ok(checked) => checked,
+                Err(message) => return deny(message),
+            };
+        let planned = checked.planned.clone();
+        let Some(approval) = crate::hitl::change_proposal_approval(&planned.card) else {
+            return deny("propose_change could not build its card".to_string());
+        };
+        let Some(key) = lease_attempt_key(request.lease.as_ref()) else {
+            return deny("HITL suspend requires an active execution lease".to_string());
+        };
+        let requested = serde_json::json!({
+            "jig": "vam.change_proposal",
+            "data": planned.card,
+            "proposal": {
+                "change": planned.change,
+                "target": planned.target,
+                "reason": planned.reason,
+            },
+        });
+        let request_id = self.allocate_hitl_request_id();
+        let timeout_secs = store
+            .tool_hitl_timeout_secs()
+            .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
+        let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        match store.register_hitl_suspend_custom(
+            &key,
+            &self.session_id,
+            &ResourceId {
+                urn: request_id.clone(),
+            },
+            vam_spec::outbox::PROPOSE_CHANGE_TOOL,
+            &requested.to_string(),
+            args_digest,
+            Some(expires_at),
+            Some(&approval),
+        ) {
+            Ok(()) => {
+                // The row follows the park, keyed by the approval; if it cannot be written the
+                // run is already parked and the person's decision still resumes it.
+                let _ = store.insert_change_proposal(
+                    &request_id,
+                    run_id,
+                    &checked.facts,
+                    &checked.agent_urn,
+                    &planned,
+                    now,
+                );
+                store.set_proposal_session(&request_id, &self.session_id);
+                DecisionOutcome::Suspend {
+                    approval_request_id: request_id,
+                    diagnostic_message: "The agent is waiting for a person to decide its proposal"
+                        .to_string(),
+                }
+            }
             Err(e) => deny(format!("failed to register HITL suspend: {e}")),
         }
     }

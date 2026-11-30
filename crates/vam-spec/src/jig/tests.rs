@@ -45,6 +45,7 @@ fn registry_loads() {
         names,
         [
             "vam.approve",
+            "vam.change_proposal",
             "vam.gate_default",
             "vam.playbook_start",
             "vam.progress",
@@ -671,4 +672,22 @@ fn bind_args_prefills_state_and_never_sets_decision() {
     ir["state"]["decision"] = json!("");
     let bound = bind_args(&ir, &json!({"decision":"approve"}));
     assert_eq!(bound["state"]["decision"], "");
+}
+
+#[test]
+fn change_proposal_card_takes_host_fields_and_a_capped_reason() {
+    let ok = json!({
+        "change": "ALLOW_HOST", "title": "Allow this agent to reach api.example.com",
+        "target": "api.example.com", "risk": "medium",
+        "effect": "Takes effect on the next release.", "reason": "needs the price list"
+    });
+    assert!(check_data("vam.change_proposal", &ok).is_ok());
+    let mut long = ok.clone();
+    long["reason"] = json!("x".repeat(281));
+    assert!(check_data("vam.change_proposal", &long).is_err());
+    let mut other = ok.clone();
+    other["change"] = json!("RAISE_LIMIT");
+    assert!(check_data("vam.change_proposal", &other).is_err());
+    assert!(check_result("vam.change_proposal", &ok, &json!({"decision": "approve"})).is_ok());
+    assert!(check_result("vam.change_proposal", &ok, &json!({"decision": "always"})).is_err());
 }

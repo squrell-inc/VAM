@@ -218,7 +218,12 @@ impl Engine {
             let q = e
                 .listed_approvals(&run_id, key.as_deref())?
                 .into_iter()
-                .rfind(|c| c["kind"].as_str() == Some("APPROVAL_KIND_QUESTION"));
+                .rfind(|c| {
+                    matches!(
+                        c["kind"].as_str(),
+                        Some("APPROVAL_KIND_QUESTION" | "APPROVAL_KIND_CHANGE_PROPOSAL")
+                    )
+                });
             Ok(match q {
                 Some(c) => {
                     found = Some(c);
