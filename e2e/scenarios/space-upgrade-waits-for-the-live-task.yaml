@@ -1,0 +1,32 @@
+id: space-upgrade-waits-for-the-live-task
+title: A Space with a live task refuses the upgrade with a typed busy denial that names the run, and nothing changes
+description: >
+  A task is running in the Space (the mock holds it). The upgrade call is answered 409 space_busy with a SPACE_BUSY denial whose fix stops that run. After the run is stopped the same call succeeds.
+tags: [chat, members]
+needs: process
+given:
+  - org-member
+  - agent-with-shell
+mock:
+  - when: { step: first }
+    reply: { text: Bound. }
+  - when: { step: slow, toolName: run }
+    reply: { text: done }
+  - when: { step: slow, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 20" } } }
+when:
+  - chat: { text: "e2e-step:first Bind the space", as: org-member, draft: false }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - edit-agent-draft: { piece: agent-with-shell, set: { description: Second release } }
+  - release-agent: { piece: agent-with-shell, version: 1.1.0 }
+  - chat: { text: "e2e-step:slow Work slowly", as: org-member, wait: false }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 409, body: { version: latest }, contains: "space_busy", fields: { denial.reason: SPACE_BUSY, denial.fix.change: STOP_RUN } }
+  - stop: {}
+then:
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { version: latest }, fields: { agentVersion: 1.1.0 } }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/inbox.rs
+status: active

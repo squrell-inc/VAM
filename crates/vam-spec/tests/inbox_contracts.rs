@@ -95,6 +95,15 @@ fn send_and_stop_messages_round_trip() {
 }
 
 #[test]
+fn change_proposal_kind_is_four() {
+    assert_eq!(ApprovalKind::ChangeProposal as i32, 4);
+    assert_eq!(
+        ApprovalKind::try_from(4).unwrap().as_str_name(),
+        "APPROVAL_KIND_CHANGE_PROPOSAL"
+    );
+}
+
+#[test]
 fn question_kind_and_waiting_for() {
     assert_eq!(ApprovalKind::Question as i32, 3);
     assert_eq!(

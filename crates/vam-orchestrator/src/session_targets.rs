@@ -115,7 +115,26 @@ pub struct SessionToolTarget {
     pub locked_reason: String,
 }
 
+/// A scope label reads `<origin>: <rule>` (`agent draft: tools:* default deny`); true when the
+/// rule part is exactly `rule`.
+fn label_rule_is(label: &str, rule: &str) -> bool {
+    label == rule
+        || label
+            .strip_suffix(rule)
+            .is_some_and(|origin| origin.ends_with(": "))
+}
+
 impl SessionToolTarget {
+    /// The agent's deny is its own default (`tools.default: deny`, or a tool that needs an
+    /// explicit allow rule), not a rule that names the tool. Read from the agent label the
+    /// permissions resolver wrote; a test pins the wording against the resolver.
+    pub fn agent_deny_is_default(&self) -> bool {
+        self.agent_rule == ScopeRule::Deny
+            && [DEFAULT_DENY_RULE, NOTIFICATIONS_OPT_IN_RULE]
+                .iter()
+                .any(|rule| label_rule_is(&self.agent_label, rule))
+    }
+
     /// The `Tool` entity for a Cedar request. All four attributes are set.
     pub fn entity(&self) -> ToolEntity {
         ToolEntity::new(
@@ -295,6 +314,8 @@ pub fn targets_for_agent(
 
 /// Origin text of the agent decision the host grants the outbox tools.
 /// Label of the forced deny for a tool that needs an explicit allow rule.
+/// The rule label `vam_security::resolve_tool` writes for `tools.default: deny`.
+const DEFAULT_DENY_RULE: &str = "tools:* default deny";
 const NOTIFICATIONS_OPT_IN_RULE: &str = "opt-in tool (needs an explicit allow rule)";
 const OUTBOX_DEFAULT_RULE: &str = "conversation tool (host default)";
 
@@ -962,6 +983,31 @@ mod tests {
             by_name(&rows, "notifications_list").agent_rule,
             ScopeRule::Allow
         );
+    }
+
+    #[test]
+    fn a_default_deny_is_told_apart_from_a_rule_that_names_the_tool() {
+        let cat = [entry("run", "builtin", "", 1, false)];
+        let (rows, _) = targets_for_agent(Some(&deny_by_default()), &draft(), &cat, &[]);
+        let row = by_name(&rows, "run");
+        assert_eq!(row.agent_rule, ScopeRule::Deny);
+        assert!(row.agent_deny_is_default(), "{}", row.agent_label);
+        let mut permissions = deny_by_default();
+        permissions.tools.as_mut().unwrap().rules = vec![PermissionRule {
+            target: "builtin:run".to_string(),
+            decision: PermissionDecision::Deny as i32,
+        }];
+        let (rows, _) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+        let row = by_name(&rows, "run");
+        assert_eq!(row.agent_rule, ScopeRule::Deny);
+        assert!(!row.agent_deny_is_default(), "{}", row.agent_label);
+        // A rule whose label merely mentions the default is not the default.
+        let mut named = row.clone();
+        named.agent_label = format!("agent draft: {DEFAULT_DENY_RULE} for x");
+        assert!(!named.agent_deny_is_default());
+        // An agent that allows it by default is not a default deny.
+        let (rows, _) = targets_for_agent(Some(&defaults()), &draft(), &cat, &[]);
+        assert!(!by_name(&rows, "run").agent_deny_is_default());
     }
 
     #[test]

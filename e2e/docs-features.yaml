@@ -871,6 +871,44 @@ features:
       - slack-decision-needs-the-handle-and-the-linked-account
       - restarted-approval-keeps-one-notification
       - skipped-schedule-is-told-once-a-day
+  - id: typed-denials-and-fix-requests
+    area: "Notifications"
+    surface: "Denial in error bodies, policy.decided, egress.decided; POST /v1/fix-requests; fix.requested; CLI Fix:/Ask: lines, vam fix request"
+    dev: [orchestrator/denials]
+    arch: [orchestrator/api, orchestrator/notifications]
+    proves:
+      - denied-tool-tells-the-model-who-can-allow-it
+      - fix-line-ignores-text-the-tool-wrote
+      - egress-refuses-an-ungranted-host
+      - missing-secret-refusal-names-the-secret-to-set
+      - member-asks-an-org-admin-to-enable-a-connector
+      - member-cannot-file-a-fix-request-for-someone-elses-denial
+      - cli-prints-the-fix-from-the-error-body
+  - id: agent-proposed-changes
+    area: "Notifications"
+    surface: "Tool propose_change, harness switch human.proposeChange, approval kind change_proposal; GET /v1/change-requests, POST /v1/change-requests/{id}/decide; notifications change.requested, change.decided; CLI vam change-requests ls|approve|refuse"
+    dev: [orchestrator/change-proposals]
+    arch: []
+    proves:
+      - proposal-for-a-released-agent-says-when-it-takes-effect
+      - proposal-for-an-undeclared-host-is-refused
+      - proposal-for-an-undeclared-connector-is-refused
+      - proposal-cannot-be-approved-from-a-notification
+      - proposal-the-member-cannot-apply-goes-to-the-admin
+  - id: space-upgrade-and-yank
+    area: "Workspaces and storage"
+    surface: "API GET /v1/spaces agentVersion, latestVersion; POST /v1/spaces/{id}/agent-version; POST /v1/agents/{urn}/versions/{v}/yank; notification agent.updated; CLI vam space show|upgrade"
+    dev: [orchestrator/space-upgrade]
+    arch: []
+    proves:
+      - space-shows-a-newer-released-version
+      - owner-moves-a-space-to-the-latest-version-and-the-next-run-uses-it
+      - space-upgrade-waits-for-the-live-task
+      - space-upgrade-can-be-rolled-back
+      - member-cannot-move-another-members-space
+      - thread-that-used-a-removed-tool-continues-in-a-new-thread
+      - thread-that-never-used-the-removed-tool-keeps-going
+      - yanked-version-refuses-new-runs-and-asks-to-upgrade
   - id: broker-triggered-runs-run-grants-and-gateway
     area: "Hosted brokers"
     surface: "run grants, HostedTriggerGateway, run source on the receipt"

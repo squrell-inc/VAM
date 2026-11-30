@@ -1,0 +1,24 @@
+id: agent-proposes-connecting-and-the-member-approves
+title: An agent proposes connecting a connector and the member approves from the card
+description: >
+  The run needs a connector the member has not connected. The agent calls propose_change CONNECT_CONNECTOR for a connector its skill declares. The run parks on an approval of kind change_proposal with host-written card text and the agent's reason labelled as the agent's. The member approves, the connect flow completes, and the run resumes.
+tags: [approval, members]
+needs: process
+given:
+  - org-member
+  - agent-that-may-propose-changes
+when:
+  - chat: { text: "e2e-step:ask Look up the prices", as: org-member }
+  - expect: { approval: pending, tool: propose_change, fields: { kind: APPROVAL_KIND_CHANGE_PROPOSAL } }
+  - approve: latest
+then:
+  - expect: { run: succeeded }
+guards:
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/hitl.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+mock:
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: "api.example.com", reason: "needs the price list" } } }
+status: pending
+expectFail: { step: when.1, class: product }

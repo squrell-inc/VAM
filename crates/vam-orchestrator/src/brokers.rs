@@ -1129,19 +1129,35 @@ pub async fn spawn_session_brokers(
 
         let store_egress = store_clone_54.clone();
         let session_id_egress = session_id_clone_54.clone();
+        let principal_egress = resolved_principal.clone();
+        let denials_egress = EgressDenialCache::default();
         let egress_cb: vam_network::EgressDecisionCallback =
             Arc::new(move |domain, port, disposition, policy_id| {
-                crate::events::append_egress_decided(
+                let blocked = disposition.eq_ignore_ascii_case("DENY")
+                    || disposition.eq_ignore_ascii_case("BLOCK")
+                    || disposition.eq_ignore_ascii_case("DENIED");
+                // The denial is built from the session binding and the host's own rules; the
+                // host name is the guest's and is only ever a normalized, capped subject.
+                let denial = blocked
+                    .then(|| {
+                        denials_egress.denial(
+                            &store_egress,
+                            &session_id_egress,
+                            principal_egress.as_deref(),
+                            domain,
+                            policy_id,
+                        )
+                    })
+                    .flatten();
+                crate::events::append_egress_decided_with_denial(
                     &store_egress,
                     &session_id_egress,
                     domain,
                     port,
                     disposition,
                     policy_id,
+                    denial.as_ref(),
                 );
-                let blocked = disposition.eq_ignore_ascii_case("DENY")
-                    || disposition.eq_ignore_ascii_case("BLOCK")
-                    || disposition.eq_ignore_ascii_case("DENIED");
                 if blocked {
                     let ocsf = vam_telemetry::ocsf::from_egress_block(
                         &session_id_egress,
@@ -1249,6 +1265,52 @@ pub async fn spawn_session_brokers(
     Ok(())
 }
 
+/// The typed denial of each refused host of one session, built once. A guest that retries a
+/// refused host gets the same denial (and the same `decision_ref`) and does not write a row per
+/// attempt; the cache holds at most [`EGRESS_DENIAL_HOSTS`] hosts, and a later host gets a denial
+/// built each time (without a stored row past the cap).
+#[derive(Default)]
+struct EgressDenialCache {
+    seen: std::sync::Mutex<std::collections::HashMap<String, Option<vam_spec::v1::Denial>>>,
+}
+
+const EGRESS_DENIAL_HOSTS: usize = crate::denials::MAX_DENIAL_ROWS_PER_SESSION;
+
+impl EgressDenialCache {
+    fn denial(
+        &self,
+        store: &SqliteWorkflowStore,
+        session_id: &str,
+        principal_urn: Option<&str>,
+        host: &str,
+        policy_label: &str,
+    ) -> Option<vam_spec::v1::Denial> {
+        let key = format!("{}\u{0}{policy_label}", host.trim().to_ascii_lowercase());
+        if let Ok(seen) = self.seen.lock() {
+            if let Some(known) = seen.get(&key) {
+                return known.clone();
+            }
+            if seen.len() >= EGRESS_DENIAL_HOSTS {
+                // Over the cap: still explain the refusal, but write no new row.
+                drop(seen);
+                return crate::denials::egress_denial_without_row(
+                    store,
+                    session_id,
+                    principal_urn,
+                    host,
+                    policy_label,
+                );
+            }
+        }
+        let built =
+            crate::denials::egress_denial(store, session_id, principal_urn, host, policy_label);
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.insert(key, built.clone());
+        }
+        built
+    }
+}
+
 /// Where a host rule came from, for the rule name on `egress.decided`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EgressRuleOrigin {
@@ -1272,6 +1334,9 @@ pub(crate) struct SessionEgressAuthorizer {
     origin: EgressRuleOrigin,
     /// The App's limit, when the run is a shared App's. It only ever denies.
     app_limit: Option<Arc<vam_security::app_limit::AppLimitGate>>,
+    /// The agent's owner can allow a host its default refuses: a permissions agent that is not a
+    /// marketplace install. Read once at build; it only words the guest-facing refusal.
+    owner_can_allow: bool,
 }
 
 /// The limit of the shared App a session's run belongs to, if it has one. A stored limit that no
@@ -1315,11 +1380,17 @@ impl SessionEgressAuthorizer {
                 EgressRuleOrigin::Agent,
             ),
         };
+        let owner_can_allow = origin == EgressRuleOrigin::Agent
+            && crate::security::session_agent_urn(store, session_id, principal_urn)
+                .ok()
+                .flatten()
+                .is_some_and(|urn| matches!(store.agent_is_installed(&urn), Ok(false)));
         match policy {
             Ok(policy) => Self {
                 policy: Some(policy),
                 origin,
                 app_limit: None,
+                owner_can_allow,
             },
             Err(message) => {
                 eprintln!(
@@ -1329,6 +1400,7 @@ impl SessionEgressAuthorizer {
                     policy: None,
                     origin,
                     app_limit: None,
+                    owner_can_allow: false,
                 }
             }
         }
@@ -1379,6 +1451,7 @@ impl vam_network::EgressAuthorizer for SessionEgressAuthorizer {
         let Some(policy) = &self.policy else {
             return Deny {
                 rule: "egress policy unavailable".to_string(),
+                owner_can_allow: false,
             };
         };
         match vam_security::evaluate_egress(policy, host) {
@@ -1395,6 +1468,7 @@ impl vam_network::EgressAuthorizer for SessionEgressAuthorizer {
                         .as_ref()
                         .map(|gate| gate.reason())
                         .unwrap_or_default(),
+                    owner_can_allow: false,
                 }
             }
             Ok(decision) if decision.allowed => Allow {
@@ -1407,15 +1481,20 @@ impl vam_network::EgressAuthorizer for SessionEgressAuthorizer {
             {
                 Deny {
                     rule: self.label("internet:*"),
+                    owner_can_allow: self.owner_can_allow,
                 }
             }
             Ok(decision) => Deny {
+                // Only the default `internet:*` is the owner's to widen; a rule that names the
+                // host is their choice, and the guest is not told otherwise.
+                owner_can_allow: self.owner_can_allow && decision.deciding_rule == "internet:*",
                 rule: self.label(&decision.deciding_rule),
             },
             Err(err) => {
                 eprintln!("[orchestrator] ERROR egress policy evaluation failed for {host}: {err}");
                 Deny {
                     rule: "egress policy error".to_string(),
+                    owner_can_allow: false,
                 }
             }
         }
@@ -1609,6 +1688,7 @@ mod egress_authorizer_tests {
             ),
             origin: EgressRuleOrigin::Agent,
             app_limit: None,
+            owner_can_allow: true,
         }
     }
 
@@ -1620,6 +1700,7 @@ mod egress_authorizer_tests {
             ),
             origin: EgressRuleOrigin::SecretDestination,
             app_limit: None,
+            owner_can_allow: false,
         }
     }
 
@@ -1632,6 +1713,8 @@ mod egress_authorizer_tests {
     fn deny(rule: &str) -> EgressAuthorization {
         EgressAuthorization::Deny {
             rule: rule.to_string(),
+            // Only the agent's own default is the owner's to widen.
+            owner_can_allow: rule == "agent rule internet:*",
         }
     }
 
@@ -1776,7 +1859,7 @@ mod egress_authorizer_tests {
         let gate = Arc::new(vam_security::app_limit::AppLimitGate::new(APP, &limit).unwrap());
         let authorizer = legacy_authorizer(&["a.test", "b.test"]).with_app_limit(Some(gate));
         match authorizer.authorize("a.test") {
-            EgressAuthorization::Deny { rule } => assert!(rule.contains("App limit"), "{rule}"),
+            EgressAuthorization::Deny { rule, .. } => assert!(rule.contains("App limit"), "{rule}"),
             other => panic!("{other:?}"),
         }
         assert!(matches!(
@@ -1811,6 +1894,7 @@ mod egress_authorizer_tests {
             policy: Some("this is not cedar".to_string()),
             origin: EgressRuleOrigin::Agent,
             app_limit: None,
+            owner_can_allow: false,
         };
         assert_eq!(broken.authorize("example.com"), deny("egress policy error"));
     }
@@ -2146,5 +2230,93 @@ mod mock_scripts_load_tests {
             .expect("loads")
             .expect("scripted mode on");
         assert_eq!(scripts.ids().collect::<Vec<_>>(), vec!["smoke"]);
+    }
+}
+
+#[cfg(test)]
+mod egress_denial_cache_tests {
+    use super::{EgressDenialCache, EGRESS_DENIAL_HOSTS};
+    use crate::workflow::SqliteWorkflowStore;
+    use vam_spec::v1::{AgentSpec, ResourceId};
+
+    const URN: &str = "urn:vam:agent:hub.example.dev/acme/helper";
+    const LABEL: &str = "rule=agent rule internet:*; active-policy:terminate";
+
+    fn rows(st: &SqliteWorkflowStore) -> i64 {
+        st.connection
+            .lock()
+            .expect("lock")
+            .query_row("SELECT COUNT(*) FROM denials", [], |r| r.get(0))
+            .expect("count")
+    }
+
+    fn setup() -> SqliteWorkflowStore {
+        let st = SqliteWorkflowStore::in_memory().expect("store");
+        for user in ["owner1", "other1"] {
+            st.create_user_with_role(user, user, crate::users::UserRole::Member)
+                .expect("user");
+        }
+        let spec = AgentSpec {
+            resource_id: Some(ResourceId { urn: URN.into() }),
+            display_name: "Helper".into(),
+            role: "assistant".into(),
+            instruction_source: Some(
+                vam_spec::v1::agent_spec::InstructionSource::SystemInstructions("x".into()),
+            ),
+            ..Default::default()
+        };
+        st.publish_agent_draft_with_owner(&spec, "owner1")
+            .expect("agent");
+        st.create_session("s1", None, "vm-s1", "ws", "storage-default")
+            .expect("session");
+        st.connection
+            .lock()
+            .expect("lock")
+            .execute(
+                "UPDATE sessions SET owner_user_id = 'other1' WHERE session_id = 's1'",
+                [],
+            )
+            .expect("owner");
+        st
+    }
+
+    #[test]
+    fn a_repeated_host_gets_the_same_reference_and_one_row() {
+        let st = setup();
+        let cache = EgressDenialCache::default();
+        let a = cache
+            .denial(&st, "s1", Some(URN), "Example.com", LABEL)
+            .expect("denial");
+        assert!(a.decision_ref.starts_with("dnl_"), "{a:?}");
+        let b = cache
+            .denial(&st, "s1", Some(URN), "example.com", LABEL)
+            .expect("denial");
+        assert_eq!(a.decision_ref, b.decision_ref);
+        assert_eq!(rows(&st), 1);
+    }
+
+    #[test]
+    fn the_cache_holds_at_most_the_cap_and_later_hosts_get_no_row() {
+        let st = setup();
+        let cache = EgressDenialCache::default();
+        assert_eq!(EGRESS_DENIAL_HOSTS, 64);
+        for i in 0..EGRESS_DENIAL_HOSTS {
+            let d = cache
+                .denial(&st, "s1", Some(URN), &format!("h{i}.example.com"), LABEL)
+                .expect("denial");
+            assert!(d.decision_ref.starts_with("dnl_"));
+        }
+        assert_eq!(rows(&st), EGRESS_DENIAL_HOSTS as i64);
+        let over = cache
+            .denial(&st, "s1", Some(URN), "over.example.com", LABEL)
+            .expect("denial");
+        assert!(over.fix.is_some() && over.decision_ref.is_empty());
+        assert_eq!(rows(&st), EGRESS_DENIAL_HOSTS as i64);
+        assert_eq!(cache.seen.lock().expect("lock").len(), EGRESS_DENIAL_HOSTS);
+        // A host already held still answers with its reference.
+        let again = cache
+            .denial(&st, "s1", Some(URN), "h0.example.com", LABEL)
+            .expect("denial");
+        assert!(again.decision_ref.starts_with("dnl_"));
     }
 }

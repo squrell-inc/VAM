@@ -318,6 +318,8 @@ impl Default for Reliability {
 pub struct Human {
     pub ask_policy: String,
     pub jig: bool,
+    /// Self-aware S3: with it on, the agent is offered `propose_change`. Off by default.
+    pub propose_change: bool,
 }
 
 impl Default for Human {
@@ -325,6 +327,7 @@ impl Default for Human {
         Self {
             ask_policy: "gate".into(),
             jig: false,
+            propose_change: false,
         }
     }
 }
@@ -378,6 +381,8 @@ fn rule_for(path: &str) -> Rule {
         | "context.reminders"
         // Built in AR-3.9: with it on, the agent is offered `show`.
         | "human.jig"
+        // Built in self-aware S3: with it on, the agent is offered `propose_change`.
+        | "human.proposeChange"
         // Built in AR-4.7: one verify read after a confirmed non-idempotent call that declares one.
         | "calls.verifyReads"
         // Built in AR-4.8: one fallback to another allowlisted model after the provider's retries fail.
@@ -917,6 +922,14 @@ mod tests {
     }
 
     #[test]
+    fn propose_change_is_a_free_switch_that_is_off_by_default() {
+        let on = resolve(json!({"human": {"proposeChange": true}})).unwrap();
+        assert!(on.harness.human.propose_change);
+        assert_eq!(on.overrides["human"]["proposeChange"], json!(true));
+        assert!(!resolve(json!({})).unwrap().harness.human.propose_change);
+    }
+
+    #[test]
     fn human_jig_is_a_free_switch_and_ask_policy_is_not_built() {
         let on = resolve(json!({"human": {"jig": true}})).unwrap();
         assert!(on.harness.human.jig);
@@ -1110,13 +1123,14 @@ mod tests {
 
     #[test]
     fn base_digest_is_the_published_one() {
-        // Changed when `reliability.journal` became fixed `true` (the effect journal is always on);
-        // runs recorded before that keep the digest they ran under.
+        // Changed when `reliability.journal` became fixed `true` (the effect journal is always on)
+        // and when `human.proposeChange` was added (self-aware S3); runs recorded before keep the
+        // digest they ran under.
         let r = resolve(json!({})).unwrap();
         let rec = Harness::record(&r).unwrap();
         assert_eq!(
             rec["digest"],
-            "sha256:e657c4d4831c72db5721b7406940a183c0b849b0efc8ddd5265bd63b4b682430"
+            "sha256:74507df1e11fc9270701c19cd6aa43fda0370068cf7c437b8f1ebd3609647fea"
         );
         let named = resolve(json!({"profile": "base"})).unwrap();
         assert_eq!(Harness::record(&named).unwrap()["digest"], rec["digest"]);

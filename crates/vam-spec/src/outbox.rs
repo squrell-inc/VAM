@@ -14,9 +14,39 @@ pub const POST_MESSAGE_TOOL: &str = "post_message";
 pub const SHOW_TOOL: &str = "show";
 /// Ask the user a question and wait for the answer (AR-3.10).
 pub const ASK_USER_TOOL: &str = "ask_user";
+/// Propose one change from a closed list; a person approves it (self-aware S3). Offered only
+/// when the run's harness has `human.proposeChange` on.
+pub const PROPOSE_CHANGE_TOOL: &str = "propose_change";
+/// The changes `propose_change` may name: `FixChange` names, nothing else.
+pub const PROPOSE_CHANGES: &[&str] = &[
+    "CONNECT_CONNECTOR",
+    "SET_SECRET",
+    "ALLOW_TOOL",
+    "ALLOW_HOST",
+    "ENABLE_CONNECTOR",
+];
+/// Longest `reason` of a proposal, in characters.
+pub const MAX_PROPOSAL_REASON_CHARS: usize = 280;
+/// Proposals one run may make.
+pub const MAX_PROPOSALS_PER_RUN: usize = 3;
+/// After a refusal, the same (change, target) in the same thread waits this long.
+pub const PROPOSAL_COOLDOWN_SECS: i64 = 24 * 60 * 60;
+/// The harness switch (`human.proposeChange`) that offers the tool; off by default.
+pub const PROPOSE_CHANGE_SWITCH: &str = "human.proposeChange";
+
 /// The outbox tools. `ask_user` never posts: the host turns it into a question
 /// approval and the run waits for input.
-pub const OUTBOX_TOOLS: &[&str] = &[POST_MESSAGE_TOOL, SHOW_TOOL, ASK_USER_TOOL];
+pub const OUTBOX_TOOLS: &[&str] = &[
+    POST_MESSAGE_TOOL,
+    SHOW_TOOL,
+    ASK_USER_TOOL,
+    PROPOSE_CHANGE_TOOL,
+];
+
+/// The tools whose call parks the run until a person answers (a question or a proposal).
+pub fn parks_for_answer(name: &str) -> bool {
+    name == ASK_USER_TOOL || name == PROPOSE_CHANGE_TOOL
+}
 /// The built-in jigs `ask_user` may use. `vam.question` is always offered; the
 /// others only when the run has `human.jig` (Q11).
 pub const ASK_JIGS: &[&str] = &["vam.question", "vam.approve"];
@@ -103,6 +133,15 @@ mod tests {
     fn wire(args: &Struct) -> Value {
         let json = crate::harness::struct_to_json(args);
         serde_json::from_str(&json.to_string()).expect("round trip")
+    }
+
+    #[test]
+    fn propose_changes_are_the_closed_list() {
+        assert_eq!(PROPOSE_CHANGES.len(), 5);
+        assert!(!PROPOSE_CHANGES.contains(&"RAISE_LIMIT"));
+        assert!(is_outbox_tool(PROPOSE_CHANGE_TOOL));
+        assert!(parks_for_answer(ASK_USER_TOOL) && parks_for_answer(PROPOSE_CHANGE_TOOL));
+        assert!(!parks_for_answer(SHOW_TOOL));
     }
 
     #[test]

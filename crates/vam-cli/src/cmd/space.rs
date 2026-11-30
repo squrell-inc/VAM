@@ -21,6 +21,25 @@ pub enum SpaceCmd {
         /// Label for the Space (any characters)
         label: String,
     },
+    /// Show a Space: its agent, pinned, previous and latest version
+    Show {
+        /// Space id (`sp_…`)
+        space: String,
+    },
+    /// Move a Space to another version of its agent (default: the latest release)
+    Upgrade {
+        /// Space id (`sp_…`)
+        space: String,
+        /// A version like 1.3.0
+        #[arg(long, conflicts_with_all = ["latest", "rollback"])]
+        to: Option<String>,
+        /// The newest release (the default)
+        #[arg(long, conflicts_with = "rollback")]
+        latest: bool,
+        /// Go back to the version before the last change
+        #[arg(long)]
+        rollback: bool,
+    },
     /// Rename a Space (the id stays)
     Rename {
         /// Space id (`sp_…`)
@@ -104,6 +123,13 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: SpaceCmd) -> 
     match cmd {
         SpaceCmd::Ls => ls(&c).await,
         SpaceCmd::Create { agent, label } => create(&c, &agent, &label).await,
+        SpaceCmd::Show { space } => show(&c, &space).await,
+        SpaceCmd::Upgrade {
+            space,
+            to,
+            latest: _,
+            rollback,
+        } => upgrade(&c, &space, to, rollback).await,
         SpaceCmd::Rename { space, label } => rename(&c, &space, &label).await,
     }
 }
@@ -163,6 +189,83 @@ async fn rename(c: &Client, space: &str, label: &str) -> Result<()> {
     print_space(&resp)
 }
 
+async fn show(c: &Client, space: &str) -> Result<()> {
+    require_space_id(space)?;
+    let id = client::encode_path_segment(space.trim());
+    let path = format!("/v1/spaces/{id}");
+    let body = c.get(&path).await.with_context(|| format!("GET {path}"))?;
+    if output::is_json() {
+        client::print_json(&body);
+        return Ok(());
+    }
+    let v: Value = serde_json::from_str(&body).context("parse space JSON")?;
+    for line in render_show(&v) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// The lines of `vam space show`: agent and the version fields, all user-safe text.
+pub(crate) fn render_show(v: &Value) -> Vec<String> {
+    let text = |key: &str| clean(v[key].as_str().unwrap_or(""));
+    let or_dash = |s: String| if s.is_empty() { "-".to_string() } else { s };
+    let mut lines = vec![
+        format!("space    {} ({})", text("spaceId"), text("name")),
+        format!("agent    {}", or_dash(text("agentUrn"))),
+        format!("pinned   {}", or_dash(text("agentVersion"))),
+        format!("previous {}", or_dash(text("previousAgentVersion"))),
+        format!("latest   {}", or_dash(text("latestVersion"))),
+    ];
+    if v["pinnedVersionYanked"].as_bool().unwrap_or(false) {
+        lines.push(format!(
+            "note     version {} was withdrawn by its publisher; upgrade to continue: vam space upgrade {}",
+            text("agentVersion"),
+            text("spaceId")
+        ));
+    } else if v["updateAvailable"].as_bool().unwrap_or(false) {
+        lines.push(format!(
+            "note     an update is available: vam space upgrade {}",
+            text("spaceId")
+        ));
+    }
+    lines
+}
+
+async fn upgrade(c: &Client, space: &str, to: Option<String>, rollback: bool) -> Result<()> {
+    require_space_id(space)?;
+    let id = client::encode_path_segment(space.trim());
+    let path = format!("/v1/spaces/{id}/agent-version");
+    let body = if rollback {
+        json!({ "rollback": true })
+    } else {
+        json!({ "version": to.as_deref().map(str::trim).filter(|v| !v.is_empty()).unwrap_or("latest") })
+    }
+    .to_string();
+    // A fresh key per invocation: a retried HTTP call replays, a second command is a new move.
+    let key = client::new_idempotency_key();
+    let resp = c
+        .post_raw_json(&path, &body, &key)
+        .await
+        .with_context(|| format!("POST {path}"))?;
+    if output::is_json() {
+        client::print_json(&resp);
+        return Ok(());
+    }
+    let v: Value = serde_json::from_str(&resp).context("parse space JSON")?;
+    println!(
+        "{} now runs {}",
+        clean(v["spaceId"].as_str().unwrap_or("?")),
+        clean(v["agentVersion"].as_str().unwrap_or("?"))
+    );
+    for thread in v["threadsStartingFresh"].as_array().into_iter().flatten() {
+        println!(
+            "thread {} used tools this version may not have; its next message continues in a new thread",
+            clean(thread.as_str().unwrap_or("?"))
+        );
+    }
+    Ok(())
+}
+
 fn print_space(body: &str) -> Result<()> {
     if output::is_json() {
         client::print_json(body);
@@ -203,6 +306,21 @@ mod tests {
             place_line(SP, "", TH, ""),
             format!("space {SP} · thread {TH}")
         );
+    }
+
+    #[test]
+    fn show_lists_the_versions_and_says_when_to_upgrade() {
+        let v = json!({"spaceId": SP, "name": "n", "agentUrn": "urn:a", "agentVersion": "1.0.0",
+            "latestVersion": "1.1.0", "updateAvailable": true});
+        let lines = render_show(&v);
+        assert!(lines.contains(&"pinned   1.0.0".to_string()));
+        assert!(lines.contains(&"previous -".to_string()));
+        assert!(lines
+            .last()
+            .unwrap()
+            .contains(&format!("vam space upgrade {SP}")));
+        let yanked = json!({"spaceId": SP, "agentVersion": "1.0.0", "pinnedVersionYanked": true});
+        assert!(render_show(&yanked).last().unwrap().contains("withdrawn"));
     }
 
     #[test]

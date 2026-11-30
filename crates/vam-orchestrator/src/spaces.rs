@@ -123,6 +123,11 @@ pub struct SpaceRow {
     pub app_id: Option<String>,
     /// A kept Space is never reaped for being idle.
     pub keep: bool,
+    /// The pinned agent version label (`1.2.0`, `1.0.0-draft`). NULL until a run binds it or a
+    /// read backfills it from `workspace.json`; once set the row is the authority.
+    pub agent_version: Option<String>,
+    /// The pin before the last change, for a rollback.
+    pub previous_agent_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,13 +139,21 @@ pub struct ThreadRow {
     pub created_via: String,
     pub created_by_grant_id: Option<String>,
     pub created_at: i64,
+    /// An upgrade left this thread's history calling tools the new version may not have: the
+    /// next message continues in a new thread (see `continue_thread_fresh`).
+    pub fresh_start: bool,
+    /// The thread this one continues, when an upgrade started it fresh.
+    pub parent_thread: Option<String>,
+    /// The thread that continues this one after an upgrade.
+    pub continued_by: Option<String>,
 }
 
 pub(crate) const SPACE_COLUMNS: &str =
     "space_id, owner_user_id, agent_urn, label, is_default, default_key, \
-     default_thread_id, created_via, created_by_grant_id, created_at, last_active_at, app_id, keep";
-const THREAD_COLUMNS: &str =
-    "space_id, thread_id, label, state, created_via, created_by_grant_id, created_at";
+     default_thread_id, created_via, created_by_grant_id, created_at, last_active_at, \
+     agent_version, previous_agent_version, app_id, keep";
+const THREAD_COLUMNS: &str = "space_id, thread_id, label, state, created_via, \
+     created_by_grant_id, created_at, fresh_start, parent_thread, continued_by";
 
 pub(crate) fn space_from_row(row: &Row<'_>) -> rusqlite::Result<SpaceRow> {
     Ok(SpaceRow {
@@ -155,8 +168,10 @@ pub(crate) fn space_from_row(row: &Row<'_>) -> rusqlite::Result<SpaceRow> {
         created_by_grant_id: row.get(8)?,
         created_at: row.get(9)?,
         last_active_at: row.get(10)?,
-        app_id: row.get(11)?,
-        keep: row.get::<_, i64>(12)? != 0,
+        agent_version: row.get(11)?,
+        previous_agent_version: row.get(12)?,
+        app_id: row.get(13)?,
+        keep: row.get::<_, i64>(14)? != 0,
     })
 }
 
@@ -169,6 +184,9 @@ fn thread_from_row(row: &Row<'_>) -> rusqlite::Result<ThreadRow> {
         created_via: row.get(4)?,
         created_by_grant_id: row.get(5)?,
         created_at: row.get(6)?,
+        fresh_start: row.get::<_, i64>(7)? != 0,
+        parent_thread: row.get(8)?,
+        continued_by: row.get(9)?,
     })
 }
 
@@ -211,11 +229,65 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         );
         ",
     )?;
-    let _ = connection.execute(
-        "ALTER TABLE spaces ADD COLUMN keep INTEGER NOT NULL DEFAULT 0",
-        [],
-    );
+    add_column_if_missing(connection, "spaces", "agent_version", "TEXT")?;
+    add_column_if_missing(connection, "spaces", "previous_agent_version", "TEXT")?;
+    // Set when an upgrade left this thread's history calling a tool the new version lacks.
+    add_column_if_missing(
+        connection,
+        "threads",
+        "fresh_start",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    // The permission targets a thread's runs called (allowed calls only), so an upgrade can mark
+    // just the threads that used a tool the new version removed or changed.
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS thread_tool_use (
+            thread_id TEXT NOT NULL,
+            target TEXT NOT NULL,
+            PRIMARY KEY (thread_id, target)
+        );
+        CREATE TABLE IF NOT EXISTS thread_tool_use_since (
+            started_at INTEGER NOT NULL
+        );
+        INSERT INTO thread_tool_use_since (started_at)
+            SELECT CAST(strftime('%s','now') AS INTEGER)
+            WHERE NOT EXISTS (SELECT 1 FROM thread_tool_use_since);",
+    )?;
+    add_column_if_missing(connection, "threads", "parent_thread", "TEXT")?;
+    add_column_if_missing(connection, "threads", "continued_by", "TEXT")?;
+    add_column_if_missing(connection, "spaces", "keep", "INTEGER NOT NULL DEFAULT 0")?;
     crate::app_quota::init_schema(connection)?;
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS space_version_keys (
+            owner_user_id TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            space_id TEXT NOT NULL,
+            PRIMARY KEY (owner_user_id, idempotency_key)
+        );",
+    )?;
+    Ok(())
+}
+
+/// `ALTER TABLE ADD COLUMN`, once: `CREATE TABLE IF NOT EXISTS` does not add columns to a table
+/// an earlier node already made.
+pub(crate) fn add_column_if_missing(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), OrchestratorError> {
+    let mut stmt = connection.prepare(&format!("PRAGMA table_info({table})"))?;
+    let exists = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .any(|name| name == column);
+    if !exists {
+        connection.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -487,6 +559,132 @@ impl SqliteWorkflowStore {
             params![space_id, t, thread_id],
         )?;
         get_thread_in(&conn, owner, space_id, &thread_id)
+    }
+
+    /// After an upgrade that changed the tool surface: marks every live thread of the Space
+    /// that has history to continue in a new thread. Returns the marked ids.
+    pub fn mark_threads_fresh_start(
+        &self,
+        owner: &str,
+        space_id: &str,
+    ) -> Result<Vec<String>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        get_space_in(&conn, owner, space_id)?;
+        let mut stmt = conn.prepare(
+            "SELECT thread_id FROM threads WHERE space_id = ?1 AND state = 'live' \
+             AND fresh_start = 0 ORDER BY created_at, thread_id",
+        )?;
+        let ids = stmt
+            .query_map(params![space_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for id in &ids {
+            conn.execute(
+                "UPDATE threads SET fresh_start = 1 WHERE space_id = ?1 AND thread_id = ?2",
+                params![space_id, id],
+            )?;
+        }
+        Ok(ids)
+    }
+
+    /// Notes that a thread's run called `target`. Best effort: a failure is ignored.
+    pub fn record_thread_tool_use(&self, thread_id: &str, target: &str) {
+        if thread_id.is_empty() || target.is_empty() {
+            return;
+        }
+        if let Ok(conn) = self.spaces_conn() {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO thread_tool_use (thread_id, target) VALUES (?1, ?2)",
+                params![thread_id, target],
+            );
+        }
+    }
+
+    /// After an upgrade that changed only skill tools: marks the live threads of the Space that
+    /// called a target in `changed`, and the threads with no record of any call (the host cannot
+    /// say what they used, so replay is the unsafe choice). Returns the marked ids.
+    pub fn mark_threads_fresh_start_using(
+        &self,
+        owner: &str,
+        space_id: &str,
+        changed: &std::collections::BTreeSet<String>,
+    ) -> Result<Vec<String>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        get_space_in(&conn, owner, space_id)?;
+        let mut stmt = conn.prepare(
+            "SELECT thread_id, created_at FROM threads WHERE space_id = ?1 AND state = 'live' \
+             AND fresh_start = 0 ORDER BY created_at, thread_id",
+        )?;
+        let candidates = stmt
+            .query_map(params![space_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        // Calls are recorded from this moment; a thread older than it has history we did not
+        // record, so its record says nothing about what it used.
+        let since: i64 = conn
+            .query_row(
+                "SELECT MIN(started_at) FROM thread_tool_use_since",
+                [],
+                |r| r.get::<_, Option<i64>>(0),
+            )?
+            .unwrap_or(0);
+        let mut marked = Vec::new();
+        for (id, created_at) in candidates {
+            let mut used_stmt =
+                conn.prepare("SELECT target FROM thread_tool_use WHERE thread_id = ?1")?;
+            let used = used_stmt
+                .query_map(params![id], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            if created_at < since || used.is_empty() || used.iter().any(|t| changed.contains(t)) {
+                conn.execute(
+                    "UPDATE threads SET fresh_start = 1 WHERE space_id = ?1 AND thread_id = ?2",
+                    params![space_id, id],
+                )?;
+                marked.push(id);
+            }
+        }
+        Ok(marked)
+    }
+
+    /// A rollback to the surface the threads were written under clears the marks.
+    pub fn clear_threads_fresh_start(
+        &self,
+        owner: &str,
+        space_id: &str,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        get_space_in(&conn, owner, space_id)?;
+        conn.execute(
+            "UPDATE threads SET fresh_start = 0 WHERE space_id = ?1 AND continued_by IS NULL",
+            params![space_id],
+        )?;
+        Ok(())
+    }
+
+    /// The thread that continues a marked thread: the one an earlier message already started,
+    /// else a new thread linked back by `parent_thread`. The old thread's log is not touched.
+    pub fn continue_thread_fresh(
+        &self,
+        owner: &str,
+        space_id: &str,
+        thread_id: &str,
+    ) -> Result<ThreadRow, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let old = get_thread_in(&conn, owner, space_id, thread_id)?;
+        if let Some(next) = old.continued_by.as_deref() {
+            return get_thread_in(&conn, owner, space_id, next);
+        }
+        let new_id = mint_id(THREAD_PREFIX);
+        conn.execute(
+            "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at, \
+             parent_thread) VALUES (?1, ?2, ?3, 'live', 'api', ?4, ?5)",
+            params![space_id, new_id, old.label, now(), thread_id],
+        )?;
+        conn.execute(
+            "UPDATE threads SET continued_by = ?3 WHERE space_id = ?1 AND thread_id = ?2",
+            params![space_id, thread_id, new_id],
+        )?;
+        get_thread_in(&conn, owner, space_id, &new_id)
     }
 
     /// Marks the Space as used now.

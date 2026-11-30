@@ -379,6 +379,19 @@ pub async fn start_run(
     } else {
         String::new()
     };
+    // A thread an upgrade marked continues in a new, linked thread.
+    let place = if place.thread.fresh_start {
+        crate::spaces::Place {
+            thread: state.store.continue_thread_fresh(
+                caller.owner_user_id.as_str(),
+                &place.space.space_id,
+                &place.thread.thread_id,
+            )?,
+            space: place.space,
+        }
+    } else {
+        place
+    };
     let workspace_id = place.space.space_id.clone();
     let thread_ref = place.thread.thread_id.clone();
     let thread_label = place.thread.label.clone();
@@ -386,6 +399,14 @@ pub async fn start_run(
     spec.thread_ref = thread_ref.clone();
     spec.space_id = workspace_id.clone();
     spec.thread_id = thread_ref.clone();
+
+    // From here until this function returns, a Space upgrade waits: it would otherwise move the
+    // pin between the busy check below and the run becoming visible to it.
+    let _starting = crate::space_upgrade::begin_start(&workspace_id);
+    // The Space row may have been re-pinned since `resolve_place` read it.
+    let space_row = state
+        .store
+        .get_space(caller.owner_user_id.as_str(), &workspace_id)?;
 
     // A live task on this workspace takes the message as a steer or a queued message
     // (same thread); any other answer is today's retryable refusal.
@@ -417,7 +438,30 @@ pub async fn start_run(
         state.store.check_run_quota(&spec.app_id)?;
     }
 
-    let workspace_meta = read_bound_workspace_meta(&workspace_id)?;
+    let mut workspace_meta = read_bound_workspace_meta(&workspace_id)?;
+    // The Space row is the authority for the pin: `workspace.json` keeps the version last run
+    // here and is moved at session start. A row with no version takes the file's (lazy backfill).
+    // An App run's pin is the App's (it re-pins the workspace on the spec), not the Space row's.
+    if !spec.app_id.is_empty() {
+    } else if let Some(pin) = space_row
+        .agent_version
+        .as_deref()
+        .and_then(crate::space_upgrade::parse_version_label)
+    {
+        if let Some(meta) = workspace_meta.as_mut() {
+            meta.agent_version = Some(pin);
+        }
+    } else if let Some(label) = workspace_meta
+        .as_ref()
+        .and_then(|m| m.agent_version.as_ref())
+        .map(|v| v.label())
+    {
+        state.store.backfill_space_agent_version(
+            caller.owner_user_id.as_str(),
+            &workspace_id,
+            &label,
+        )?;
+    }
 
     if let (Some(bound), Some(requested)) = (
         workspace_meta.as_ref().and_then(|m| m.agent_urn.as_deref()),
@@ -460,6 +504,34 @@ pub async fn start_run(
             workspace_meta.as_ref(),
             &workspace_id,
         )?;
+    }
+
+    // A new run on a version its publisher withdrew is refused. A session that is already
+    // running finishes on it: admitted reads do not come through here.
+    if let (Some(urn), Some(version)) = (
+        requested_urn
+            .as_deref()
+            .or_else(|| workspace_meta.as_ref().and_then(|m| m.agent_urn.as_deref())),
+        spec.agent_ref.as_ref().and_then(|r| r.version.as_ref()),
+    ) {
+        let pin = vam_storage::WorkspaceAgentVersion::from_spec(version);
+        if !pin.is_draft()
+            && matches!(
+                state.store.agent_version_channel(urn, &pin)?,
+                Some(channel) if channel == "yanked"
+            )
+        {
+            let latest = state
+                .store
+                .latest_released_agent_version(urn)?
+                .map(|v| v.label());
+            return Err(OrchestratorError::AgentVersionYanked {
+                workspace_id: workspace_id.clone(),
+                version: pin.label(),
+                latest,
+            }
+            .into());
+        }
     }
 
     let agent = if let Some(urn) = requested_urn {

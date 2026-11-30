@@ -67,7 +67,10 @@ fn space_json(
     owner: &str,
     row: &SpaceRow,
 ) -> Result<serde_json::Value, ApiError> {
-    let (_, json) = json_response("vam.v1.Space", &space_message(row))?;
+    let (_, json) = json_response(
+        "vam.v1.Space",
+        &space_message(row, &super::space_upgrade::VersionView::default()),
+    )?;
     let mut value: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
     let threads = state.store.list_thread_rows(owner, &row.space_id)?;
     let retention = match row.app_id.as_deref() {
@@ -110,7 +113,10 @@ fn space_row_json(
     retention: &crate::app_retention::Retention,
     row: &SpaceRow,
 ) -> Result<serde_json::Value, ApiError> {
-    let (_, json) = json_response("vam.v1.Space", &space_message(row))?;
+    let (_, json) = json_response(
+        "vam.v1.Space",
+        &space_message(row, &super::space_upgrade::VersionView::default()),
+    )?;
     let mut value: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
     let blocked = state.store.space_reap_blocked(&row.space_id)?;
     if let Some(object) = value.as_object_mut() {
