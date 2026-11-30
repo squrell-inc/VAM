@@ -9636,6 +9636,46 @@ export interface components {
             /** @description How session guests run: `vm` (Firecracker microVMs, every normal node) or `process` (host processes with no isolation; E9 test nodes only). */
             guestMode?: string;
             build?: components["schemas"]["NodeBuild"];
+            base?: components["schemas"]["NodeBase"];
+            /** @description Every machine image this node holds, the default first. `base` is the default image. */
+            images?: components["schemas"]["NodeImage"][];
+        };
+        NodeRuntime: {
+            name?: string;
+            version?: string;
+        };
+        /** @description The default image this node boots, from its `<image>.base.json`. */
+        NodeBase: {
+            /** @example vam/base:2 */
+            name?: string;
+            version?: string;
+            /** @description `sha256:<64 hex>` of the rootfs image. */
+            digest?: string;
+            /** @description True when a VM node's rootfs hash matches `digest`. */
+            verified?: boolean;
+            runtimes?: components["schemas"]["NodeRuntime"][];
+        };
+        /** @description A machine image this node holds, found in `VAMD_IMAGES_DIR` or the default image. */
+        NodeImage: {
+            /** @example vam/python:1 */
+            name?: string;
+            version?: string;
+            digest?: string;
+            verified?: boolean;
+            /** @description Empty until the node has verified the image. */
+            runtimes?: components["schemas"]["NodeRuntime"][];
+            /** @description True for the image every run boots. Omitted on the others. */
+            default?: boolean;
+            /**
+             * @description `verifying` while the node hashes the image; `unverified` when its manifest is missing or does not match.
+             * @enum {string}
+             */
+            state?: "verifying" | "ready" | "unverified";
+            /**
+             * @description Golden snapshot (the saved, booted VM that makes cold start fast). Extra images bake one at a time in the background after the node is ready. `failed` is retried at the next node start; `over_budget` means it did not fit under `VAMD_GOLDEN_MAX_BYTES`; `evicted` means it was removed to make room. Omitted until the node has a state to report.
+             * @enum {string}
+             */
+            golden?: "queued" | "baking" | "baked" | "failed" | "evicted" | "over_budget";
         };
         /** @description The build this node runs (`vamd --version`, as data). */
         NodeBuild: {
@@ -9935,6 +9975,20 @@ export interface components {
             preferredModels?: components["schemas"]["ModelPreference"][];
             /** @example true */
             allowAnyPlaybook?: boolean;
+            /** @description The VAM image every run of this version boots. Authors may write the short form
+             *     `"vam/node:1"`; it is stored as a `ResourceRef` (`urn:vam:image:<registry>/<namespace>/<name>`
+             *     at an exact version). Release refuses an image the node does not hold or one that lacks a
+             *     runtime a pinned skill needs, and writes the standard base in when none is named. A version
+             *     with none was released before images and boots the node's old default image.
+             *      */
+            imageRef?: {
+                resourceId?: components["schemas"]["ResourceId"];
+                version?: {
+                    major?: number;
+                    minor?: number;
+                    patch?: number;
+                };
+            };
         };
         PutAgentRequest: {
             spec: components["schemas"]["AgentSpec"];
@@ -10439,6 +10493,27 @@ export interface components {
             /** @description True when a marketplace installed the row; nobody but the import changes it. */
             readOnly?: boolean;
             origin?: components["schemas"]["CatalogOrigin"];
+            /** @description The language packages the skill's lockfile brings, one entry per ecosystem. Absent when the skill has no lockfile. */
+            packages?: components["schemas"]["SkillPackageSet"][];
+        };
+        /** @description What a skill's lockfile resolved to on this node. */
+        SkillPackageSet: {
+            /** @enum {string} */
+            ecosystem?: "python" | "js";
+            /** @description Packages the lockfile locks. */
+            count?: number;
+            /**
+             * Format: int64
+             * @description Unpacked size on the node.
+             */
+            bytes?: number;
+            /** @description Content address of the cached tree (64 hex characters). */
+            cacheKey?: string;
+            /**
+             * @description `mirror` when the packages were fetched for this upload, `cache` when the node already held them.
+             * @enum {string}
+             */
+            source?: "mirror" | "cache";
         };
         PublishSkillPackageResponse: {
             package?: components["schemas"]["SkillPackageRecord"];
@@ -10669,6 +10744,18 @@ export interface components {
             waitingFor?: "WAITING_FOR_UNSPECIFIED" | "WAITING_FOR_APPROVAL" | "WAITING_FOR_GATE" | "WAITING_FOR_INPUT" | "WAITING_FOR_REAUTH";
             /** @description Times the task was picked up again after a crash or restart. Absent or 0 when it never was. */
             resumes?: number;
+            machine?: components["schemas"]["RunMachine"];
+        };
+        /** @description The image and VM size the run booted. Absent for a run recorded before images. */
+        RunMachine: {
+            /** @example vam/node:1 */
+            image?: string;
+            /** @example urn:vam:image:vam.squrell.dev/vam/node */
+            imageUrn?: string;
+            vcpu?: number;
+            memoryMib?: number;
+            /** @description The request was above the operator's cap and the run got the cap. */
+            clamped?: boolean;
         };
         CreateRunResponse: {
             status?: components["schemas"]["RunStatus"];
