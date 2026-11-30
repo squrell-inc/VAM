@@ -174,7 +174,13 @@ impl SqliteWorkflowStore {
     ) -> Result<(), OrchestratorError> {
         let conn = self.spaces_conn()?;
         let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
-        crate::apps::get_app_in(&tx, owner, app_id, false)?;
+        let app = crate::apps::get_app_in(&tx, owner, app_id, false)?;
+        if app.kind != "shared" {
+            return Err(OrchestratorError::InvalidContract(
+                "only a shared App's Spaces are erased here; a personal Space has its own rules"
+                    .into(),
+            ));
+        }
         let row = get_space_in(&tx, owner, space_id).map_err(|_| not_found())?;
         if row.app_id.as_deref() != Some(app_id) {
             return Err(not_found());
@@ -319,6 +325,21 @@ pub(crate) fn erase_space_rows(
     conn: &rusqlite::Connection,
     space_id: &str,
 ) -> Result<(), OrchestratorError> {
+    // Content goes now: the prompts and results of the Space's runs, queued messages and
+    // notifications. The run rows stay with their state and metering, so usage and billing
+    // still add up; they no longer carry anything a customer said.
+    conn.execute(
+        "DELETE FROM run_inbox WHERE run_id IN (SELECT run_id FROM runs WHERE space_id = ?1)",
+        params![space_id],
+    )?;
+    conn.execute(
+        "UPDATE runs SET spec_json = NULL, result_json = NULL WHERE space_id = ?1",
+        params![space_id],
+    )?;
+    conn.execute(
+        "DELETE FROM notifications WHERE space_id = ?1",
+        params![space_id],
+    )?;
     conn.execute("DELETE FROM threads WHERE space_id = ?1", params![space_id])?;
     conn.execute(
         "DELETE FROM space_create_keys WHERE space_id = ?1",

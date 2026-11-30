@@ -2592,6 +2592,34 @@ impl SqliteWorkflowStore {
         Ok(())
     }
 
+    /// Like [`Self::stamp_run_place`], but refuses (NotFound) when the Space no longer exists, in
+    /// the same lock, so a Space erased after the run resolved it never gains the run.
+    pub fn stamp_run_place_in_live_space(
+        &self,
+        run_id: &str,
+        app_id: Option<&str>,
+        space_id: &str,
+    ) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let alive: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM spaces WHERE space_id = ?1",
+            rusqlite::params![space_id],
+            |r| r.get(0),
+        )?;
+        if alive == 0 {
+            return Err(OrchestratorError::NotFound("space not found".into()));
+        }
+        connection.execute(
+            "UPDATE runs SET app_id = ?2, space_id = ?3
+             WHERE run_id = ?1 AND app_id IS NULL AND space_id IS NULL",
+            rusqlite::params![run_id, app_id, space_id],
+        )?;
+        Ok(())
+    }
+
     /// The App a run was stamped with; None for a run from before Apps or a personal run whose
     /// Space has no App row yet.
     /// The shared App a run belongs to; `None` for a personal run, whose Space sits under the

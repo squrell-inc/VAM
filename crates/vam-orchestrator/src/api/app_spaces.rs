@@ -27,6 +27,7 @@ pub fn routes() -> Router<AppState> {
             "/v1/apps/{id}/spaces",
             get(list_app_spaces).post(get_or_create_app_space),
         )
+        .route("/v1/apps/{id}/usage", get(app_usage))
         .route(
             "/v1/apps/{id}/spaces/{space}",
             get(get_app_space)
@@ -253,6 +254,18 @@ async fn delete_app_space(
         state.pdp.authorize(&auth, "DeleteAppSpace", OWNER_SCOPE)?;
     }
     let space = space.trim().to_string();
+    // A held workspace lock means a VM may still write (a run ended but its session is not
+    // finished): erasing now would leave a half-rebuilt tree.
+    let layout = vam_storage::Drive9Layout::new(crate::api::drive9_root());
+    if matches!(
+        vam_storage::read_workspace_lock_holder(&layout, &space),
+        Ok(Some(_)) | Err(_)
+    ) {
+        return Err(OrchestratorError::Conflict(
+            "the Space's workspace is still in use; try again in a moment".into(),
+        )
+        .into());
+    }
     state
         .store
         .delete_app_space(auth.owner_user_id(), &id, &space)?;
@@ -260,5 +273,55 @@ async fn delete_app_space(
     Ok(json_http_response(
         StatusCode::OK,
         serde_json::json!({ "spaceId": space, "deleted": true }).to_string(),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+struct UsageQuery {
+    #[serde(rename = "spaceId")]
+    space_id: Option<String>,
+    since: Option<i64>,
+    until: Option<i64>,
+}
+
+/// `GET /v1/apps/{id}/usage?spaceId=&since=&until=`: runs, tokens and spend per Space of the
+/// App, from the run metering already kept. Read-only: the App key (`spaces:read`) or the owner.
+/// VAM enforces no per-Space cap; this lets a client bill or cap its own customers.
+async fn app_usage(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    Query(q): Query<UsageQuery>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    let id = id.trim().to_string();
+    check_own_app(&auth, &id)?;
+    authorize_read(&state, &auth, "GetAppUsage")?;
+    let rows = state.store.app_usage(
+        auth.owner_user_id(),
+        &id,
+        q.space_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        q.since,
+        q.until,
+    )?;
+    let spaces: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|u| {
+            serde_json::json!({
+                "spaceId": u.space_id,
+                "runs": u.runs,
+                "promptTokens": u.prompt_tokens,
+                "completionTokens": u.completion_tokens,
+                "spendMicro": u.spend_micro,
+                "erased": u.erased,
+            })
+        })
+        .collect();
+    Ok(json_http_response(
+        StatusCode::OK,
+        serde_json::json!({ "appId": id, "spaces": spaces }).to_string(),
     ))
 }

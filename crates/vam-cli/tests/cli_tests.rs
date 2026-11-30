@@ -3881,6 +3881,33 @@ mod apps_tests {
     }
 
     #[test]
+    fn quota_and_usage_call_the_app_routes() {
+        let server = MockServer::start();
+        let set = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/quota"))
+                .json_body(serde_json::json!({"maxConcurrentRuns": 4}));
+            then.status(200)
+                .body(r#"{"appId":"x","maxConcurrentRuns":4,"spaceCreatesPerMinute":30}"#);
+        });
+        let out = run_vam_against(
+            &server,
+            &["apps", "quota", "set", APP, "--max-concurrent-runs", "4"],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        set.assert();
+        let usage = server.mock(|when, then| {
+            when.method(GET)
+                .path(format!("/v1/apps/{APP}/usage"))
+                .query_param("since", "100");
+            then.status(200).body(r#"{"appId":"x","spaces":[]}"#);
+        });
+        let out = run_vam_against(&server, &["apps", "usage", APP, "--since", "100"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        usage.assert();
+    }
+
+    #[test]
     fn app_secrets_set_list_and_rm_call_the_app_routes() {
         let server = MockServer::start();
         let set = server.mock(|when, then| {

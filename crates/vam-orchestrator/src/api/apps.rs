@@ -35,6 +35,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/apps/{id}/owner", put(reassign_app))
         .route("/v1/apps/{id}/version", put(set_app_version))
         .route("/v1/admin/reap", post(reap_now))
+        .route("/v1/apps/{id}/quota", put(set_app_quota).get(get_app_quota))
         .route(
             "/v1/apps/{id}/retention",
             put(set_app_retention).get(get_app_retention),
@@ -722,6 +723,47 @@ async fn reap_now(State(state): State<AppState>, auth: AuthContext) -> Result<Re
     json_ok(serde_json::json!({ "reaped": reaped.len(), "spaceIds": reaped }))
 }
 
+fn quota_json(app_id: &str, q: crate::app_quota::AppQuota) -> serde_json::Value {
+    let mut value = q.to_json();
+    value["appId"] = app_id.into();
+    value
+}
+
+/// `PUT /v1/apps/{id}/quota` `{maxConcurrentRuns?, spaceCreatesPerMinute?}`: the App's caps (each
+/// 1 to 100000; defaults 10 and 30). The owner while the App is staging, an org admin always.
+async fn set_app_quota(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "SetAppQuota", SCOPE)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| bad(&format!("invalid JSON body: {e}")))?;
+    let id = id.trim();
+    let set =
+        state
+            .store
+            .set_app_quota(auth.owner_user_id(), id, auth.has_users_admin(), &value)?;
+    json_ok(quota_json(id, set))
+}
+
+/// `GET /v1/apps/{id}/quota`: the App's caps, the defaults when none were set.
+async fn get_app_quota(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "GetAppQuota", SCOPE)?;
+    let id = id.trim();
+    state
+        .store
+        .get_app(auth.owner_user_id(), id, auth.has_users_admin())?;
+    json_ok(quota_json(id, state.store.app_quota(id)?))
+}
+
 fn retention_json(app_id: &str, r: crate::app_retention::Retention) -> serde_json::Value {
     let mut value = r.to_json();
     value["appId"] = app_id.into();
@@ -744,10 +786,14 @@ async fn set_app_retention(
         .get("mode")
         .and_then(|v| v.as_str())
         .ok_or_else(|| bad("mode is required"))?;
-    let retention = crate::app_retention::Retention::parse(
-        mode,
-        value.get("idleTtlSeconds").and_then(|v| v.as_i64()),
-    )?;
+    let ttl = match value.get("idleTtlSeconds") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .ok_or_else(|| bad("idleTtlSeconds must be a whole number of seconds"))?,
+        ),
+    };
+    let retention = crate::app_retention::Retention::parse(mode, ttl)?;
     let id = id.trim();
     let set = state.store.set_app_retention(
         auth.owner_user_id(),

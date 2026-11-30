@@ -3647,6 +3647,47 @@ paths:
         "200": { description: "`{appId, mode, idleTtlSeconds?}`." }
         "404": { description: No such App. }
 
+  /v1/apps/{id}/quota:
+    put:
+      summary: Set a shared App's caps
+      description: "`maxConcurrentRuns` (default 10) and `spaceCreatesPerMinute` (default 30), each 1 to 100000; a missing field keeps its value. The owner while the App is staging, an org admin always. Over a cap the API answers 429 with `app_run_quota` or `app_space_rate` at the start of the message."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                maxConcurrentRuns: { type: integer, minimum: 1, maximum: 100000 }
+                spaceCreatesPerMinute: { type: integer, minimum: 1, maximum: 100000 }
+      responses:
+        "200": { description: "`{appId, maxConcurrentRuns, spaceCreatesPerMinute}`." }
+        "400": { description: Out of range, or a personal App. }
+        "403": { description: The App is prod and the caller is not an org admin. }
+        "404": { description: No such App. }
+    get:
+      summary: Read an App's caps
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{appId, maxConcurrentRuns, spaceCreatesPerMinute}`." }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/usage:
+    get:
+      summary: Runs, tokens and spend per Space of an App
+      description: From the run metering already kept. App key with `spaces:read`, or the owner.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: spaceId, in: query, schema: { type: string } }
+        - { name: since, in: query, description: Unix seconds, schema: { type: integer } }
+        - { name: until, in: query, description: Unix seconds, schema: { type: integer } }
+      responses:
+        "200": { description: "`{appId, spaces: [{spaceId, runs, promptTokens, completionTokens, spendMicro}]}`." }
+        "404": { description: No such App. }
+
   /v1/apps/{id}/secrets:
     get:
       summary: List a shared App's own secrets

@@ -190,7 +190,9 @@ async fn start_queued(state: &AppState, row: &InboxRow) -> bool {
         Err(err) => {
             let err = err.into_api();
             // The same answer by status, for a refusal the HTTP path reports as a conflict.
-            if err.status == StatusCode::CONFLICT && err.retryable {
+            if (err.status == StatusCode::CONFLICT || err.status == StatusCode::TOO_MANY_REQUESTS)
+                && err.retryable
+            {
                 return false;
             }
             fail(
