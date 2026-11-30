@@ -39,6 +39,7 @@ A broker that may ask for runs declares `run_request_permission` in its manifest
 |---|---|
 | `grant_tools` | Tools whose `Invoke` may carry a `RunGrant`. Must be non-empty and a subset of the broker's tools. |
 | `loop_guarded_tools` | Tools refused inside a run a broker started. Must be a subset of the tools and contain every grant tool. |
+| `user_tools` | Tools a signed-in user may also call directly, with `POST /v1/brokers/{id}/tools/{tool}:invoke` (see [Host API](/orchestrator/api/)). Must be a subset of the broker's tools. A presented manifest may drop one, never add one. |
 | `surface` | The receipt surface for these runs: 3 to 16 lowercase letters, not `cli`, `app`, `api` or `system`. |
 | `max_requests_per_minute`, `max_requests_per_day` | Gateway rate limits per broker. 0 means 60 and 1440. |
 | `max_active_grants_per_user` | Live grants per user and broker. 0 means 50. |

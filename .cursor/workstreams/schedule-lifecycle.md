@@ -36,8 +36,10 @@ decision 1 below; edit both together.
    `Invoke`, after a permission decision. A tool a broker manifest lists in `user_tools` may also be
    invoked directly by an authenticated user session (`POST /v1/brokers/{id}/tools/{tool}:invoke`,
    `Idempotency-Key` required); the user's own request is the decision. Never a `broker:` holder,
-   never an API key of any other holder. Loop guard, `max_active_grants_per_user` and the rate
-   limits apply unchanged.
+   never an API key of any other holder. `max_active_grants_per_user`, the expiry cap and the grant
+   checks apply unchanged; the loop guard and the shared-App check read a run, so a call with no run
+   skips them for that reason alone. `user_tools` may only be dropped, never added, by a presented
+   manifest (the subset gate).
 2. **Pull, not push.** `vamd` answers `HostedTriggerGateway.CheckRunGrants`; the broker sweeps every
    60 s and reconciles on list and get. An older `vamd` answering `UNIMPLEMENTED` turns the sweep off.
 3. **Execution was never at risk.** The gateway already denies a revoked grant; the fix is state
@@ -78,7 +80,7 @@ Done phase sections are deleted; git history keeps them.
 - [ ] W1 fix A
 - [x] W2 fix D
 - [x] W3 fix C
-- [ ] W4 fix B
+- [x] W4 fix B
 - [ ] W5 docs, release
 
 **Scenario delta**
@@ -99,7 +101,7 @@ Done phase sections are deleted; git history keeps them.
 | 1 | fix A: `CheckRunGrants`, `grant_sweep`, `mark_grant_ended` | `revoked-grant-shows-the-schedule-revoked`, `revoked-schedule-keeps-its-history` | vam | Sonnet | M, low-med | 0 | [ ] | |
 | 2 | fix D: `GrantTarget.space_origin`, scoped dedupe migration | `same-request-in-two-workspaces-makes-two-schedules` | vam | Sonnet | M, medium | 0 | [x] | |
 | 3 | fix C: per-fire version and thread columns | `scheduled-run-records-the-agent-version`, `revoked-schedule-keeps-its-history` | vam | Sonnet | S, low | 2 (migration order) | [x] | |
-| 4 | fix B: user-direct Invoke, `user_tools`, target fields | `schedule-made-by-the-user-runs-in-the-chosen-workspace` | vam | Sonnet medium | L, medium-high | 2, 3 | [ ] | |
+| 4 | fix B: user-direct Invoke, `user_tools`, target fields | `schedule-made-by-the-user-runs-in-the-chosen-workspace` | vam | Sonnet medium | L, medium-high | 2, 3 | [x] | |
 | 5 | docs, merge `main` once, CI full, release PR | all five | vam | Sonnet low | S | 1 to 4 | [ ] | |
 
 W1 and W2 run in parallel after W0. App waves (Squrell-App): AW1 can start now; AW2 after W4;
@@ -124,3 +126,4 @@ release VAM first.
 | 2026-11-30 | 0 | W1 (fix A): `CheckRunGrants` on the trigger gateway, broker `grant_sweep` and reconcile on list and get, `Store::mark_grant_ended`; `revoked-grant-shows-the-schedule-revoked` active and green. `revoked-schedule-keeps-its-history` stays pending: a completed one-off has already withdrawn its grant and records `accepted`, so its `when.6` and `then.1` need an owner decision (see the W1 PR). |
 | 2026-11-30 | 0 | W2 (fix D) landed: `GrantTarget.space_origin` (field 9, the next free number), migration 3 (`scoped_request_id`, `target_scope`, `request_digest`, partial unique index), scoped replay in `schedule_create` (broker-side request digest; the grant's digest names a fresh thread id on every `thread: NEW`), the extra grant of a replay withdrawn at once; scenario `same-request-in-two-workspaces-makes-two-schedules` active and green; e2e `grant count` counts live grants, `revoke-grant` acts as the run's identity. |
 | 2026-11-30 | 0 | W3 (fix C) landed: `GrantTarget.agent_version` (field 10, display only, not in the digest) and `RequestRunTriggerResponse.agent_version` (field 9); migration 4 adds nullable `fires.agent_version` and `fires.thread_id` (no backfill); `schedule_get` fires show `agentVersion` and `threadId`, `target.spaceAgentVersion` on new rows; a yanked pin is `DENIED AGENT_UNAVAILABLE`, so the row is `needs_attention` and the pin is not moved. `scheduled-run-records-the-agent-version` active and green (its schedule now runs in a NEW workspace: a run-now into the busy calling Space is QUEUED and a queued fire has no version yet). `revoked-schedule-keeps-its-history` active and green (monthly cron plus a run-now fire; `then.1` reads `accepted`, the recorded word, not `started`). |
+| 2026-11-30 | 0 | W4 (fix B) landed: `RunRequestPermission.user_tools` (field 7, subset gate: never added by a presented manifest); `POST /v1/brokers/{id}/tools/{tool}:invoke` for a user session only (key, App key and `broker:` holder refused), `Idempotency-Key` required and replayed (24 h, per user, broker and tool), `grants::check_call` and `mint` with run-less `CallFacts` (workspace mode ID with an `sp_` id, thread ID or NEW, agent required and the Space's own); answer `{tool, brokerId, item, resolved}`; `target.spaceId` and `target.threadId` on new schedule rows; `ApiKeyRecord.target_thread_id` (17) and `target_agent_urn` (18). `schedule-made-by-the-user-runs-in-the-chosen-workspace` active and green: request shape `workspace: { mode: ID, id }`, the missing write_file mock rules added, `{{var}}` placeholders expanded in `grant` and `receipt` fields, `target` built from the grant row's id fields and `receipt.run` read beside the receipt (spaceId, threadId from the run's status, agentVersion from the receipt's pin) by the runner; no `then` edited. |

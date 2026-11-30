@@ -71,8 +71,10 @@ arguments carry `run`.
   A tool not in `user_tools` is refused.
 - Decision: the user's own request is the permission decision. `grants::check_call` and `mint` are
   reused with run-less facts (no run exists), so the same checks apply: `grant_tools` membership,
-  `max_active_grants_per_user`, rate limits, expiry cap, and the loop guard.
-- Arguments: workspace must be an `sp_` id or NEW, thread a `th_` id or NEW, agent urn required.
+  `max_active_grants_per_user`, expiry cap and the Space, thread and agent resolution. The loop guard
+  and the shared-App check read a run, so they are skipped for that reason alone.
+- Arguments: workspace must be mode `ID` with an `sp_` id the caller owns (SAME has no calling place;
+  NEW is not offered), thread a `th_` id of it or NEW, agent urn required and the Space's own.
 - Unchanged: a grant is never minted outside an Invoke; a failed broker Invoke revokes the grant
   just minted; the agent path (permission card, then Invoke) is as before.
 

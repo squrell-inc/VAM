@@ -730,6 +730,15 @@ fn validate_run_request_permission(
             );
         }
     }
+    for (i, tool) in permission.user_tools.iter().enumerate() {
+        if !tool_names.contains(tool.as_str()) {
+            errors.push(
+                format!("{PATH}.user_tools[{i}]"),
+                format!("user tool '{tool}' is not an exported tool"),
+                "user_tools_subset",
+            );
+        }
+    }
     let surface = permission.surface.as_str();
     let charset_ok =
         (3..=16).contains(&surface.len()) && surface.bytes().all(|b| b.is_ascii_lowercase());
@@ -5922,6 +5931,15 @@ mod tests {
         let mut p = good_permission();
         p.loop_guarded_tools = vec![];
         assert!(!violations(&run_request_manifest(Some(p))).is_empty());
+
+        // A user tool must be an exported tool; a grant tool may also be one.
+        let mut p = good_permission();
+        p.user_tools = vec!["arm".to_string()];
+        assert!(run_request_manifest(Some(p)).validate().is_ok());
+        let mut p = good_permission();
+        p.user_tools = vec!["missing".to_string()];
+        assert!(violations(&run_request_manifest(Some(p)))
+            .contains(&"run_request_permission.user_tools[0]".to_string()));
 
         for bad in [
             "ab",
