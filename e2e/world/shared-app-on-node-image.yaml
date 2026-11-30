@@ -1,0 +1,7 @@
+piece: shared-app-on-node-image
+kind: app
+# A shared App owned by the publisher, pinned to the agent that names vam/node:1, with one App key.
+requires: [org-publisher, agent-on-node-image]
+agent: agent-on-node-image
+body:
+  name: "{{name}}"

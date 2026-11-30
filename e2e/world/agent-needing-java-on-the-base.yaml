@@ -1,0 +1,16 @@
+piece: agent-needing-java-on-the-base
+kind: agent
+release: false
+requires: [skill-needs-java]
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent on the base with a skill that needs Java
+    description: Agent on the standard base whose skill needs Java 21
+    role: Tester
+    systemInstructions: Finish with task_complete.
+    allowAnyPlaybook: true
+    imageRef: "vam/base:2"
+    skillRefs:
+      - resourceId: { urn: "{{urn:skill-needs-java}}" }
+        version: { major: 1, minor: 0, patch: 0 }
