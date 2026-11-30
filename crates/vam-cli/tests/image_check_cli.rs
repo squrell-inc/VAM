@@ -31,11 +31,7 @@ fn listing(vamfile: &str, lock: bool) -> tempfile::TempDir {
     write(
         d.path(),
         "image.json",
-<<<<<<< HEAD
         r#"{"urn":"urn:vam:image:acme.example/acme/jq-box","version":"1.0.0","description":"jq","runtimes":[]}"#,
-=======
-        r#"{"name":"acme/jq-box","version":"1.0.0","description":"jq","runtimes":[]}"#,
->>>>>>> 5604305ef49cf0fdd4faf0db09b127483a95cc32
     );
     d
 }
