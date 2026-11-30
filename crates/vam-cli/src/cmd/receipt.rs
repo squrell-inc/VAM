@@ -403,7 +403,11 @@ pub fn render_markdown(doc: &Value) -> String {
                     .get("clamped")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let note = if clamped { " (cut to the node's cap)" } else { "" };
+                let note = if clamped {
+                    " (cut to the node's cap)"
+                } else {
+                    ""
+                };
                 out.push_str(&format!("VM size: {v} vCPU, {m} MiB{note}\n"));
             }
             if let Some(s) = get(image, "statement") {

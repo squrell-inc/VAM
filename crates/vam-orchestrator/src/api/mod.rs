@@ -2781,7 +2781,13 @@ fn build_run_status(state: &AppState, run_id: &str) -> Result<RunStatus, ApiErro
 
 /// The image and VM size the run booted; absent for a run recorded before images.
 fn run_machine_of(state: &AppState, run_id: &str) -> Option<vam_spec::v1::RunMachine> {
-    let fact = state.store.run_facts(run_id).ok()?.images.into_iter().next()?;
+    let fact = state
+        .store
+        .run_facts(run_id)
+        .ok()?
+        .images
+        .into_iter()
+        .next()?;
     let urn = vam_spec::image_ref::short_to_ref(&fact.image)
         .ok()
         .and_then(|r| r.resource_id)
@@ -3847,9 +3853,10 @@ async fn record_run_isolation_fact(store: &SqliteWorkflowStore, run_id: &str, se
             .as_ref()
             .and_then(|m| crate::node_base::rootfs_of(&m.image).ok().flatten());
         let digests = move || match run_rootfs {
-            Some(rootfs) => {
-                crate::golden::image_digests_of(&crate::golden::resolve_guest_kernel_path(), &rootfs)
-            }
+            Some(rootfs) => crate::golden::image_digests_of(
+                &crate::golden::resolve_guest_kernel_path(),
+                &rootfs,
+            ),
             None => crate::golden::image_digests(),
         };
         match tokio::task::spawn_blocking(digests).await {
