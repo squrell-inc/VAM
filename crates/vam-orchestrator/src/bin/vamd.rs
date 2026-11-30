@@ -686,6 +686,8 @@ async fn main() {
     {
         tracing::warn!("base manifest load failed: {e}");
     }
+    // The other images this node holds; a VM image is verified on its own thread.
+    vam_orchestrator::node_base::install_images_from_env(vm_node);
     vam_orchestrator::isolation::install(vam_orchestrator::isolation::IsolationInputs {
         guest_mode: vam_orchestrator::guest_mode(),
         use_jailer: use_jl,
