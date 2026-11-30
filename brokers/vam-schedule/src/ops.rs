@@ -37,7 +37,7 @@ const IDENTITY_KEYS: &[&str] = &[
 const TITLE_MAX: usize = 200;
 const PREVIEW_CHARS: usize = 200;
 const DEFAULT_LIST_LIMIT: usize = 50;
-const MAX_LIST_LIMIT: usize = 200;
+pub(crate) const MAX_LIST_LIMIT: usize = 200;
 const RECENT_FIRES: usize = 10;
 const CLIENT_REQUEST_ID_MAX: usize = 128;
 
@@ -388,9 +388,15 @@ fn item(d: &Detail, last_outcome: Option<String>) -> Map<String, Value> {
     if let Some(r) = &d.state_reason {
         m.insert("stateReason".into(), json!(r));
     }
-    if let Some(n) = d.next_fire_at {
-        m.insert("nextFireAt".into(), json!(rfc(n)));
-        m.insert("nextFireLocal".into(), json!(local_label(n, &d.timezone)));
+    // `null` (not absent) when nothing is scheduled: a revoked, completed or paused row says so.
+    match d.next_fire_at {
+        Some(n) => {
+            m.insert("nextFireAt".into(), json!(rfc(n)));
+            m.insert("nextFireLocal".into(), json!(local_label(n, &d.timezone)));
+        }
+        None => {
+            m.insert("nextFireAt".into(), Value::Null);
+        }
     }
     m.insert("expiresAt".into(), json!(rfc(d.grant_expires_at)));
     m.insert(

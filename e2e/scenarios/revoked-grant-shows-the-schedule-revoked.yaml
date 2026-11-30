@@ -46,5 +46,4 @@ mock:
     reply: { toolCall: { name: schedule_get, args: { scheduleId: "{{last:sch_}}" } } }
   - when: { step: get }
     reply: { text: Read. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
