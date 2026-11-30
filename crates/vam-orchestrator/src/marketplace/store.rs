@@ -199,6 +199,28 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             released_by TEXT,
             PRIMARY KEY (urn, major, minor, patch, prerelease)
         );
+        -- I3: the image listings marketplaces installed. Same release columns; `spec_bytes` is the
+        -- recipe directory (image.json, Vamfile, Vamfile.lock, packages.txt, COPY sources) as a
+        -- tar.gz, which the build reads. `digest` is the directory's content digest.
+        CREATE TABLE IF NOT EXISTS image_releases (
+            urn TEXT NOT NULL,
+            major INTEGER NOT NULL,
+            minor INTEGER NOT NULL,
+            patch INTEGER NOT NULL,
+            prerelease TEXT NOT NULL DEFAULT '',
+            channel TEXT NOT NULL DEFAULT 'released',
+            revision INTEGER NOT NULL DEFAULT 1,
+            digest TEXT NOT NULL,
+            spec_bytes BLOB NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            owner_user_id TEXT NOT NULL,
+            catalog_tier TEXT NOT NULL DEFAULT 'marketplace'
+                CHECK(catalog_tier IN ('user', 'platform', 'marketplace')),
+            release_note TEXT,
+            released_by TEXT,
+            PRIMARY KEY (urn, major, minor, patch, prerelease)
+        );
         ",
     )?;
     // The preconfigured Squrell marketplace is there from the first boot. `INSERT OR IGNORE`
