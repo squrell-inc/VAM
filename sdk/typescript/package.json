@@ -1,0 +1,25 @@
+{
+  "name": "@vam/app-sdk",
+  "version": "0.1.0",
+  "description": "Backend SDK for VAM Apps: create a Space by ref, start a run, follow its events, answer approvals.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "gen": "openapi-typescript ../../docs/api/openapi.yaml -o src/generated/openapi.d.ts",
+    "check:gen": "npm run gen && git diff --exit-code -- src/generated/openapi.d.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && mkdir -p dist/generated && cp src/generated/openapi.d.ts dist/generated/",
+    "test": "node --test \"test/*.test.ts\"",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "openapi-typescript": "7.4.4",
+    "typescript": "5.8.3"
+  }
+}

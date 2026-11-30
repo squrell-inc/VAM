@@ -8,14 +8,14 @@
 //! child of `engine`; the format is in `scenario.rs`.
 
 use super::{Engine, Fail};
-use crate::scenario::{Class, CliExit, NodeScript};
+use crate::scenario::{Class, CliExit, NodeScript, Scenario};
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 impl Engine {
     /// `node-script: { script, as, ownerAs, args, exit, contains, absent, timeout }`
-    pub(super) fn node_script_step(&mut self, x: &NodeScript) -> Result<(), Fail> {
+    pub(super) fn node_script_step(&mut self, x: &NodeScript, s: &Scenario) -> Result<(), Fail> {
         let what = format!("`{}` runs and ends as the scenario names", x.script);
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let script = root.join(&x.script);
@@ -39,7 +39,14 @@ impl Engine {
             })?),
             None => None,
         };
-        let app_id = self.expand(&format!("{{{{app:{}}}}}", x.as_), false)?;
+        let app_id = self.expand_draft_urns(&format!("{{{{app:{}}}}}", x.as_), false)?;
+        // The mock model reads `e2e-step:<label>` and `mock-script:<scenario>` in the prompt; a
+        // script appends this text to every prompt it sends (empty for a real model).
+        let mock_script = if self.model == super::MOCK_MODEL {
+            format!("mock-script:{}", s.id)
+        } else {
+            String::new()
+        };
         let mut cmd = Command::new("node");
         cmd.arg(&script);
         for a in &x.args {
@@ -51,6 +58,8 @@ impl Engine {
             .env("VAM_URL", self.api.base())
             .env("VAM_APP_KEY", &app_key)
             .env("VAM_APP_ID", &app_id)
+            .env("VAM_MODEL", &self.model)
+            .env("VAM_MOCK_SCRIPT", mock_script)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(o) = &owner {
@@ -105,7 +114,7 @@ impl Engine {
         for s in secrets {
             shown = shown.replace(s, "[key]");
         }
-        let shown: String = shown.chars().take(600).collect();
+        let shown: String = shown.chars().take(1500).collect();
         let Some(status) = status else {
             return Err(Fail::new(
                 Class::Product,
