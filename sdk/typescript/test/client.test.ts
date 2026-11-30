@@ -161,5 +161,44 @@ test("usage passes its filters", async () => {
 test("the SDK refuses to load where a window exists", () => {
   assert.throws(() => refuseInBrowser({ window: {} }), /backend/);
   assert.throws(() => refuseInBrowser({ document: {} }), /backend/);
+  assert.throws(() => refuseInBrowser({ importScripts: () => {} }), /backend/);
   assert.doesNotThrow(() => refuseInBrowser({}));
+});
+
+test("listSpaces follows the page token", async () => {
+  const { f, calls } = fake([
+    { status: 200, body: { spaces: [{ spaceId: "sp_1" }], nextPageToken: "t2" } },
+    { status: 200, body: { spaces: [{ spaceId: "sp_2" }] } },
+  ]);
+  const all = await createClient(opts(f)).listSpaces();
+  assert.deepEqual(all.map((s) => s.spaceId), ["sp_1", "sp_2"]);
+  assert.match(calls[1]?.url ?? "", /pageToken=t2$/);
+});
+
+test("follow returns without throwing when aborted", async () => {
+  const ac = new AbortController();
+  ac.abort();
+  const { f, calls } = fake([]);
+  const seen: unknown[] = [];
+  for await (const e of createClient(opts(f)).follow("urn:vam:run:h/o/r1", { signal: ac.signal })) seen.push(e);
+  assert.equal(seen.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test("follow stops with a timeout error when the deadline passes", async () => {
+  const f = (async (_u: string, init: RequestInit) =>
+    new Promise((_r, reject) => init.signal?.addEventListener("abort", () => reject(new Error("aborted"))))) as unknown as typeof fetch;
+  const keepAlive = setInterval(() => {}, 1000); // a real stalled socket keeps the loop alive too
+  try {
+    await assert.rejects(
+      (async () => {
+        for await (const _ of createClient(opts(f)).follow("urn:vam:run:h/o/r1", { timeoutMs: 30 })) {
+          // none
+        }
+      })(),
+      /timed out/,
+    );
+  } finally {
+    clearInterval(keepAlive);
+  }
 });

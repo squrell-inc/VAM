@@ -7,7 +7,6 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
-use vam_spec::v1::ListSpacesResponse;
 
 use crate::api::auth::AuthContext;
 use crate::api::error::{json_response, ApiError};
@@ -104,6 +103,30 @@ fn space_json(
     Ok(value)
 }
 
+/// A list row: the Space message plus `keep`, `expiresAt` and `reapBlocked` (no threads), so a
+/// list shows when each Space may expire without one read per Space.
+fn space_row_json(
+    state: &AppState,
+    retention: &crate::app_retention::Retention,
+    row: &SpaceRow,
+) -> Result<serde_json::Value, ApiError> {
+    let (_, json) = json_response("vam.v1.Space", &space_message(row))?;
+    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+    let blocked = state.store.space_reap_blocked(&row.space_id)?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("keep".into(), row.keep.into());
+        object.insert("reapBlocked".into(), blocked.into());
+        let expires = retention
+            .expires_at(row.last_active_at, row.keep)
+            .filter(|_| !blocked);
+        object.insert(
+            "expiresAt".into(),
+            expires.map_or(serde_json::Value::Null, |t| t.into()),
+        );
+    }
+    Ok(value)
+}
+
 async fn list_app_spaces(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -128,12 +151,13 @@ async fn list_app_spaces(
         ),
         _ => String::new(),
     };
-    let resp = ListSpacesResponse {
-        spaces: rows.iter().map(space_message).collect(),
-        next_page_token,
-    };
-    let (code, json) = json_response("vam.v1.ListSpacesResponse", &resp)?;
-    Ok(json_http_response(code, json))
+    let retention = state.store.app_retention(&id)?;
+    let spaces = rows
+        .iter()
+        .map(|row| space_row_json(&state, &retention, row))
+        .collect::<Result<Vec<_>, _>>()?;
+    let body = serde_json::json!({ "spaces": spaces, "nextPageToken": next_page_token });
+    Ok(json_http_response(StatusCode::OK, body.to_string()))
 }
 
 async fn get_app_space(

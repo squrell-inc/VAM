@@ -13,6 +13,7 @@ when:
   - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/retention", status: 200, body: { mode: idle_ttl, idleTtlSeconds: 86400 } }
   - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-2 }, remember: { field: spaceId, as: sp } }
   - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{sp}}", status: 200, fields: { expiresAt: { present: true } } }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces", status: 200, contains: "\"expiresAt\"" }
 then:
   - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/retention", status: 200, body: { mode: keep } }
   - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/spaces/{{sp}}", status: 200, fields: { expiresAt: { absent: true } } }
