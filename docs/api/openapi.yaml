@@ -4894,6 +4894,122 @@ paths:
               schema:
                 $ref: "#/components/schemas/RefreshMcpResponse"
 
+  /v1/mcp/oauth/discover:
+    post:
+      summary: Read an MCP server's OAuth endpoints for a sign-in
+      description: |
+        The node reads the OAuth metadata of a remote MCP server for the member's app (RFC 9728
+        protected-resource metadata, then RFC 8414 or OpenID Connect authorization-server metadata).
+        The web build cannot do this itself: most providers send no CORS headers. The fetch is the
+        connector discovery's: `https` and a DNS name on port 443 only, every address public, pinned,
+        no redirects, no proxy, at most 64 KiB per answer, 20 s in all. Nothing is stored. The
+        provider must offer PKCE with S256. The provider's registration endpoint is not returned:
+        `POST /v1/mcp/oauth/register` finds it itself. Needs `secrets:write`. At most 12 calls a
+        minute per member across this route and `register`; a refused call is a 429.
+        A metadata document the node cannot use is a 409 and a provider it cannot reach is a
+        retryable 502; both name the host and never quote a response body.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mcpUrl]
+              properties:
+                mcpUrl:
+                  type: string
+      responses:
+        "200":
+          description: The endpoints and what the provider offers.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  resource:
+                    type: string
+                  authorizationServer:
+                    type: string
+                  authorizationEndpoint:
+                    type: string
+                  tokenEndpoint:
+                    type: string
+                  revocationEndpoint:
+                    type: [string, "null"]
+                  scopesSupported:
+                    type: array
+                    items:
+                      type: string
+                  registrationSupported:
+                    type: boolean
+                  cimdSupported:
+                    type: boolean
+        "409":
+          description: The provider's metadata is unusable (not https, no S256, a private host, a different issuer).
+        "429":
+          description: Too many discovery or registration calls from this member.
+        "502":
+          description: The provider could not be reached (retryable).
+
+  /v1/mcp/oauth/register:
+    post:
+      summary: Register a public OAuth client at an MCP server's provider
+      description: |
+        Dynamic client registration (RFC 7591) for the member's app, made by the node for the same
+        reason as `discover`. The node reads the provider's metadata itself and posts to the
+        registration endpoint it names; a caller cannot name one. The client is a public native
+        client (`token_endpoint_auth_method: none`); a secret in the provider's answer is dropped.
+        `redirectUri` must be `squrell://oauth`, a loopback `http://127.0.0.1:<port>/<path>`, or the
+        node's web callback (`<VAMD_WEB_OAUTH_ORIGIN>/oauth/callback`; unset, the web callback is
+        refused). Nothing is stored: the app saves the connection afterwards. Needs `secrets:write`
+        and shares `discover`'s rate limit. Errors as for `discover`; a provider without dynamic
+        registration is a 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mcpUrl, redirectUri]
+              properties:
+                mcpUrl:
+                  type: string
+                redirectUri:
+                  type: string
+                clientName:
+                  type: string
+                  maxLength: 64
+                scopes:
+                  type: array
+                  maxItems: 32
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: The registered client.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  clientId:
+                    type: string
+                  redirectUri:
+                    type: string
+                  registrationMethod:
+                    type: string
+                    enum: [dcr]
+        "400":
+          description: A redirect URL that is not the app's, or an invalid field.
+        "409":
+          description: The provider offers no dynamic registration, or its answer is unusable.
+        "429":
+          description: Too many discovery or registration calls from this member.
+        "502":
+          description: The provider could not be reached (retryable).
+
   /v1/mcp/connections/{id}/oauth/tokens:
     put:
       summary: Upsert OAuth tokens for an MCP connection

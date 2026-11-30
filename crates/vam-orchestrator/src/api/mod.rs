@@ -18,6 +18,7 @@ mod inbox;
 pub mod login;
 pub mod marketplaces;
 pub mod mcp_connections;
+pub mod mcp_oauth;
 pub mod me;
 pub mod node_notify;
 pub mod notifications;
@@ -269,6 +270,8 @@ pub fn router(state: AppState) -> Router {
             "/v1/mcp/connections/{id}/oauth/tokens",
             mcp_connections::oauth_tokens_route(),
         )
+        .route("/v1/mcp/oauth/discover", mcp_oauth::discover_route())
+        .route("/v1/mcp/oauth/register", mcp_oauth::register_route())
         .route(
             "/v1/mcp/connections/{id}/oauth/code",
             mcp_connections::oauth_code_route(),
