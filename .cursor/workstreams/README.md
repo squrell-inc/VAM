@@ -25,6 +25,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `apps-spaces` | Apps and Spaces: shared Apps with keys and limits, a Space per end user, secret bindings, quotas, retention, integrator kit (`design/vam-apps-spaces.md`, amendment 2026-11-28) | active | 8 (P0, P2, P3, P4 closed 2026-11-29, P5, P6 and P7 built 2026-11-30) |
 | `self-aware` | Self-aware: typed denials with a suggested fix, one-click agent version upgrade, agent-proposed changes, App version follow (`design/self-aware.md`) | active | S1 and S2 (plans not drafted) |
 | `vam-image` | VAM image: curated bases, skill lockfiles, `imageRef`, Vamfile Lite via the marketplace, full Vamfile later (`design/vam-image.md`) | active | 1 (plan not drafted) |
+| `schedule-lifecycle` | Schedule lifecycle: revoke shows on the schedule, user-direct create in the chosen workspace, version per fire, one schedule per workspace (`design/schedule-lifecycle.md`); branch `feat/scheduler-lifecycle` | active | 0 (W0 spec) |
 
 ## Backlog (no tracker)
 
