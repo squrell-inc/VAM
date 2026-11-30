@@ -8887,6 +8887,181 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/mcp/oauth/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read an MCP server's OAuth endpoints for a sign-in
+         * @description The node reads the OAuth metadata of a remote MCP server for the member's app (RFC 9728
+         *     protected-resource metadata, then RFC 8414 or OpenID Connect authorization-server metadata).
+         *     The web build cannot do this itself: most providers send no CORS headers. The fetch is the
+         *     connector discovery's: `https` and a DNS name on port 443 only, every address public, pinned,
+         *     no redirects, no proxy, at most 64 KiB per answer, 20 s in all. Nothing is stored. The
+         *     provider must offer PKCE with S256. The provider's registration endpoint is not returned:
+         *     `POST /v1/mcp/oauth/register` finds it itself. Needs `secrets:write`. At most 12 calls a
+         *     minute per member across this route and `register`; a refused call is a 429.
+         *     A metadata document the node cannot use is a 409 and a provider it cannot reach is a
+         *     retryable 502; both name the host and never quote a response body.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        mcpUrl: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description The endpoints and what the provider offers. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            resource?: string;
+                            authorizationServer?: string;
+                            authorizationEndpoint?: string;
+                            tokenEndpoint?: string;
+                            revocationEndpoint?: string | null;
+                            scopesSupported?: string[];
+                            registrationSupported?: boolean;
+                            cimdSupported?: boolean;
+                        };
+                    };
+                };
+                /** @description The provider's metadata is unusable (not https, no S256, a private host, a different issuer). */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too many discovery or registration calls from this member. */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The provider could not be reached (retryable). */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/mcp/oauth/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register a public OAuth client at an MCP server's provider
+         * @description Dynamic client registration (RFC 7591) for the member's app, made by the node for the same
+         *     reason as `discover`. The node reads the provider's metadata itself and posts to the
+         *     registration endpoint it names; a caller cannot name one. The client is a public native
+         *     client (`token_endpoint_auth_method: none`); a secret in the provider's answer is dropped.
+         *     `redirectUri` must be `squrell://oauth`, a loopback `http://127.0.0.1:<port>/<path>`, or the
+         *     node's web callback (`<VAMD_WEB_OAUTH_ORIGIN>/oauth/callback`; unset, the web callback is
+         *     refused). Nothing is stored: the app saves the connection afterwards. Needs `secrets:write`
+         *     and shares `discover`'s rate limit. Errors as for `discover`; a provider without dynamic
+         *     registration is a 409.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        mcpUrl: string;
+                        redirectUri: string;
+                        clientName?: string;
+                        scopes?: string[];
+                    };
+                };
+            };
+            responses: {
+                /** @description The registered client. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            clientId?: string;
+                            redirectUri?: string;
+                            /** @enum {string} */
+                            registrationMethod?: "dcr";
+                        };
+                    };
+                };
+                /** @description A redirect URL that is not the app's, or an invalid field. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The provider offers no dynamic registration, or its answer is unusable. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too many discovery or registration calls from this member. */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The provider could not be reached (retryable). */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/mcp/connections/{id}/oauth/tokens": {
         parameters: {
             query?: never;
