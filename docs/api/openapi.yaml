@@ -4994,6 +4994,10 @@ components:
           type: string
           enum: [verifying, ready, unverified]
           description: '`verifying` while the node hashes the image; `unverified` when its manifest is missing or does not match.'
+        golden:
+          type: string
+          enum: [queued, baking, baked, failed, evicted, over_budget]
+          description: 'Golden snapshot (the saved, booted VM that makes cold start fast). Extra images bake one at a time in the background after the node is ready. `failed` is retried at the next node start; `over_budget` means it did not fit under `VAMD_GOLDEN_MAX_BYTES`; `evicted` means it was removed to make room. Omitted until the node has a state to report.'
 
     NodeBuild:
       type: object

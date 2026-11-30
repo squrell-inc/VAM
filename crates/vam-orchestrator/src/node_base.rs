@@ -221,6 +221,8 @@ impl ImageState {
 struct HeldImage {
     base: LoadedBase,
     state: ImageState,
+    /// The rootfs file, for an image found as a folder (what a golden bake boots).
+    rootfs: Option<PathBuf>,
 }
 
 /// The images beside the default one. Written at startup and by the verify threads.
@@ -297,7 +299,11 @@ fn scan_images(dir: &Path, vm_node: bool) -> (Vec<HeldImage>, Vec<(usize, PathBu
             // A process node reports the manifest it was given, its runtimes as given.
             (_, false) => ImageState::Ready,
         };
-        held.push(HeldImage { base, state });
+        held.push(HeldImage {
+            base,
+            state,
+            rootfs: f.rootfs.clone(),
+        });
     }
     (held, to_hash)
 }
@@ -370,6 +376,7 @@ fn image_to_proto(b: &LoadedBase, state: ImageState, default: bool) -> NodeImage
         runtimes: runtimes_to_proto(b),
         default,
         state: state.as_str().to_string(),
+        golden: crate::golden_queue::state_of(&b.name).unwrap_or_default(),
     }
 }
 
@@ -396,6 +403,47 @@ fn images_of(default: Option<&LoadedBase>, extra: &[HeldImage]) -> Vec<NodeImage
         out.push(image_to_proto(&e.base, e.state, false));
     }
     out
+}
+
+/// An extra image the golden queue may bake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BakeCandidate {
+    pub name: String,
+    pub rootfs: PathBuf,
+    /// Bare lowercase sha256 of the rootfs, as in a snapshot's `key.json`.
+    pub rootfs_hash: String,
+}
+
+/// The images the golden queue works through: `(still_verifying, candidates)`. A candidate is a
+/// verified folder image that is not the default image under another name.
+pub fn bake_candidates() -> (bool, Vec<BakeCandidate>) {
+    let extra = IMAGES.read().unwrap_or_else(|e| e.into_inner());
+    let verifying = extra.iter().any(|i| i.state == ImageState::Verifying);
+    let default = BASE.get();
+    let out = extra
+        .iter()
+        .filter(|i| i.state == ImageState::Ready && i.base.verified)
+        .filter(|i| !default.is_some_and(|d| is_default_digest(d, &i.base)))
+        .filter_map(|i| {
+            Some(BakeCandidate {
+                name: i.base.name.clone(),
+                rootfs: i.rootfs.clone()?,
+                rootfs_hash: normalize_digest(&i.base.digest),
+            })
+        })
+        .collect();
+    (verifying, out)
+}
+
+/// The rootfs hashes of every image this node holds, the default included. A snapshot whose
+/// rootfs is not in this set is a leftover and goes first when the disk budget is tight.
+pub fn held_rootfs_hashes() -> std::collections::HashSet<String> {
+    let extra = IMAGES.read().unwrap_or_else(|e| e.into_inner());
+    extra
+        .iter()
+        .map(|i| normalize_digest(&i.base.digest))
+        .chain(BASE.get().map(|b| normalize_digest(&b.digest)))
+        .collect()
 }
 
 /// `GET /v1/node` `status.images`: the default image first, then each held image.
@@ -947,6 +995,7 @@ mod node_base_tests {
                     .collect(),
             },
             state,
+            rootfs: None,
         }
     }
 
