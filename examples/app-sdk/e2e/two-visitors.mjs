@@ -9,7 +9,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const app = join(here, "..");
 const sdk = join(app, "..", "..", "sdk", "typescript");
 // What `npm install` does for a `file:` dependency, without needing npm or a network.
-const link = join(app, "node_modules", "@vam", "app-sdk");
+const link = join(app, "node_modules", "@squrell", "app-sdk");
 if (!existsSync(link)) {
   mkdirSync(dirname(link), { recursive: true });
   symlinkSync(sdk, link, "dir");

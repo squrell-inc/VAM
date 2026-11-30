@@ -1,0 +1,142 @@
+name: SDK release
+
+# Publishes @squrell/app-sdk (sdk/typescript/) to npm. Never on a push to a branch or on a merge.
+# Two ways to start it:
+#   - push a tag `sdk-v<version>` (for example sdk-v0.1.0 or sdk-v0.2.0-rc.1) from main, or
+#   - run it by hand (workflow_dispatch) with a version; `dry_run` defaults to true.
+# `verify` runs the same checks as the sdk job in rust.yml and packs the tarball. `publish` runs only
+# when it is not a dry run, after the owner approves the protected `npm-publish` environment, and
+# publishes the exact tarball `verify` packed, with npm provenance (signed by this workflow's OIDC
+# identity). A version with a prerelease part (0.2.0-rc.1) goes to the `next` dist-tag, so
+# `npm i @squrell/app-sdk` never picks it up; a plain version goes to `latest`.
+# Same rules as the release workflows: top-level `permissions: {}`, every action pinned by full SHA,
+# no caches, inputs reach the shell only through `env:`.
+run-name: "sdk release ${{ inputs.version || github.ref_name }} (dry run: ${{ inputs.dry_run || false }})"
+
+on:
+  push:
+    tags:
+      - "sdk-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish: 0.1.0 or 0.2.0-rc.1 (sdk/typescript/package.json at the commit must already say it)"
+        type: string
+        required: true
+      dry_run:
+        description: "Check and pack only; never publish"
+        type: boolean
+        required: true
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: sdk-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: verify and pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      dist_tag: ${{ steps.ver.outputs.dist_tag }}
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+      - name: Work out the version and the dist-tag
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            version="${REF_NAME#sdk-v}"
+          else
+            version="$INPUT_VERSION"
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::'$version' is not a version like 0.1.0 or 0.2.0-rc.1"; exit 1; }
+          pkg="$(node -p 'require("./package.json").version')"
+          [ "$pkg" = "$version" ] || { echo "::error::package.json says $pkg but the release says $version"; exit 1; }
+          if [[ "$version" == *-* ]]; then tag=next; else tag=latest; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: The commit is on main (no release from a side branch)
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$SHA" origin/main || { echo "::error::$SHA is not on main"; exit 1; }
+      - name: This version is not on npm yet
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          if npm view "@squrell/app-sdk@$VERSION" version >/dev/null 2>&1; then
+            echo "::error::@squrell/app-sdk@$VERSION is already on npm; bump package.json"; exit 1
+          fi
+      - run: npm ci --no-audit --no-fund
+      - name: Types match docs/api/openapi.yaml
+        run: npm run check:gen
+      - run: npm run typecheck
+      - run: npm test
+      - name: Pack the tarball
+        run: |
+          npm run build
+          mkdir -p "$RUNNER_TEMP/pack"
+          npm pack --pack-destination "$RUNNER_TEMP/pack"
+          ls -l "$RUNNER_TEMP/pack"
+          npm pack --dry-run --json | node -e 'const f=JSON.parse(require("fs").readFileSync(0,"utf8"))[0].files.map(x=>x.path); const bad=f.filter(p=>!(p==="package.json"||p==="README.md"||p.startsWith("LICENSE-")||p.startsWith("dist/"))); if(bad.length){console.error("unexpected files:",bad);process.exit(1)}'
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sdk-tarball
+          path: ${{ runner.temp }}/pack/*.tgz
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: publish to npm
+    needs: verify
+    if: ${{ github.event_name == 'push' || !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Approval gate: add required reviewers on this environment (Settings, Environments).
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: sdk-tarball
+          path: ${{ runner.temp }}/pack
+      - name: Publish with provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          [ -n "$NODE_AUTH_TOKEN" ] || { echo "::error::secret NPM_TOKEN is not set"; exit 1; }
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/pack/*.tgz)
+          [ "${#files[@]}" -eq 1 ] || { echo "::error::expected one tarball"; exit 1; }
+          npm publish "${files[0]}" --access public --provenance --tag "$DIST_TAG"
+          echo "Published @squrell/app-sdk@$VERSION to dist-tag $DIST_TAG" >> "$GITHUB_STEP_SUMMARY"

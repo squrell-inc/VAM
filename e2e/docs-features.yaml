@@ -616,7 +616,7 @@ features:
       - an-app-reports-runs-tokens-and-cost-per-space
   - id: app-typescript-sdk
     area: "Apps and Spaces"
-    surface: "npm package @vam/app-sdk (sdk/typescript); examples/app-sdk"
+    surface: "npm package @squrell/app-sdk (sdk/typescript); examples/app-sdk"
     dev: [integrations/apps]
     arch: []
     proves:
