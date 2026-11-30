@@ -1,0 +1,27 @@
+id: proposal-for-a-released-agent-says-when-it-takes-effect
+title: An approved allow is written to the agent's draft and the agent is told it takes effect on the next release
+description: >
+  The run turns the harness switch on. The agent proposes ALLOW_TOOL for the run builtin. The run parks on an approval of kind change_proposal. The owner approves it with the answer step. The host writes the rule to the agent's draft permissions, not to the running release, and the agent's tool result says it takes effect on the next release.
+tags: [approval]
+needs: process
+given:
+  - org-admin
+  - agent-that-may-propose-changes
+when:
+  - chat: { text: "e2e-step:ask Run the tests", harness: { human: { proposeChange: true } } }
+  - expect: { approval: pending, tool: propose_change, fields: { kind: APPROVAL_KIND_CHANGE_PROPOSAL, approvalMessage: "Allow this agent to use the tool run" } }
+  - answer: { response: { decision: approve } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "next release" } }
+  - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/agents/{{urn:agent-that-may-propose-changes}}/permissions", status: 200, contains: "builtin:run" }
+guards:
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+mock:
+  - when: { step: ask, toolName: propose_change }
+    reply: { text: "Proposed. Waiting on the owner." }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_TOOL, target: run, reason: "needs to run the tests" } } }
+status: active

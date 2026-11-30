@@ -7,11 +7,13 @@ pub mod auth;
 pub mod catalog_auth;
 pub mod catalog_owner;
 pub mod catalog_release;
+pub mod change_requests;
 mod composition;
 pub mod connectors;
 pub mod contacts;
 pub mod decide;
 pub mod error;
+pub mod fix_requests;
 mod inbox;
 pub mod login;
 pub mod marketplaces;
@@ -35,6 +37,7 @@ pub(crate) mod resume_decisions;
 pub mod resume_run;
 pub mod run_start;
 pub mod skill_packages;
+pub mod space_upgrade;
 pub mod spaces;
 mod stop;
 pub mod telemetry_stream;
@@ -42,6 +45,7 @@ pub mod threads;
 pub mod users_admin;
 pub mod users_keys_admin;
 pub mod workspace_files;
+mod yank;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -186,6 +190,14 @@ pub fn router(state: AppState) -> Router {
             "/v1/access-requests",
             get(agent_access::get_access_requests),
         )
+        .route(
+            "/v1/change-requests",
+            get(change_requests::get_change_requests),
+        )
+        .route(
+            "/v1/change-requests/{id}/decide",
+            post(change_requests::post_decide),
+        )
         .route("/v1/me/access", get(agent_access::get_my_access))
         .route("/v1/catalog/agents", get(agent_access::get_catalog_agents))
         .route("/v1/policies", put(put_policy).get(list_policies))
@@ -212,7 +224,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/workspaces/{id}/files", workspace_files::list_route())
         .merge(workspace_files::path_routes())
         .merge(spaces::routes())
+        .merge(space_upgrade::routes())
         .merge(notifications::routes())
+        .merge(fix_requests::routes())
         .merge(contacts::routes())
         .merge(node_notify::routes())
         .merge(connectors::routes())
@@ -652,6 +666,9 @@ async fn post_agent_wildcard(
     if let Some(urn) = agent_access::access_urn(&path) {
         return agent_access::post_access(&state, &auth, &urn, &headers, &body);
     }
+    if let Some((urn, version)) = yank::yank_target(&path) {
+        return yank::yank_agent_version(&state, &auth, &urn, &version, &headers, &body).await;
+    }
     catalog_release::release_agent_wildcard(state, auth, path, headers, body).await
 }
 
@@ -723,6 +740,7 @@ pub(crate) async fn refuse_catalog_delete(
     state.pdp.authorize(auth, "PutCatalog", "catalog:write")?;
     let urn = percent_decode_path(rest.trim_start_matches('/'));
     let not_deletable = || ApiError {
+        denials: Vec::new(),
         status: StatusCode::METHOD_NOT_ALLOWED,
         code: vam_spec::v1::VamErrorCode::Unimplemented,
         message: format!("{noun} '{urn}' cannot be deleted: the catalog keeps every release"),
@@ -1359,6 +1377,7 @@ async fn terminate_session(
             .await
         {
             return Err(ApiError {
+                denials: Vec::new(),
                 status: StatusCode::GATEWAY_TIMEOUT,
                 code: vam_spec::v1::VamErrorCode::Unavailable,
                 message: "stop_pending: the run has ended; its workspace is still being settled"
@@ -1395,6 +1414,7 @@ async fn terminate_session(
         }
         if !settled {
             return Err(ApiError {
+                denials: Vec::new(),
                 status: StatusCode::GATEWAY_TIMEOUT,
                 code: vam_spec::v1::VamErrorCode::Unavailable,
                 message: "stop_pending: the session is stopped; its workspace is still being \
@@ -1898,6 +1918,8 @@ async fn decide_approval(
             principal: auth.key.record.principal.clone(),
             surface: request_surface(&headers).to_string(),
             allow_remember: true,
+            users_admin: auth.has_users_admin(),
+            can_write_drafts: catalog_auth::require_agent_draft_write(&auth).is_ok(),
         },
         request_id,
         decide::DecideInput {
@@ -1970,6 +1992,7 @@ pub(crate) fn stored_to_approval_request(stored: &crate::error::StoredApproval) 
             kind: match stored.kind.as_str() {
                 "gate" => vam_spec::v1::ApprovalKind::Gate as i32,
                 "question" => vam_spec::v1::ApprovalKind::Question as i32,
+                "change_proposal" => vam_spec::v1::ApprovalKind::ChangeProposal as i32,
                 _ => vam_spec::v1::ApprovalKind::ToolCall as i32,
             },
             target: stored.target.clone(),
@@ -2376,7 +2399,9 @@ async fn resolve_secret_requirements(
 /// Run-create admission: collect `required_secrets` across the agent's
 /// `skill_refs` and fail fast with binding + scope when required secrets are
 /// missing from the caller's vault. Missing skills are skipped here; skill
-/// resolution reports them separately.
+/// resolution reports them separately. A skill is read from its published package
+/// first (the one the guest runs), then from the legacy `skills` table. The refusal
+/// carries one typed denial per missing secret.
 fn admit_run_secret_requirements(
     state: &AppState,
     owner_user_id: &str,
@@ -2392,6 +2417,14 @@ fn admit_run_secret_requirements(
         if urn.is_empty() {
             continue;
         }
+        if let Some(from_package) = crate::skill_package_resolve::skill_required_secrets(
+            &state.store,
+            skill_ref,
+            owner_user_id,
+        )? {
+            requirements.extend(from_package);
+            continue;
+        }
         match state.store.get_skill(urn) {
             Ok(skill) => {
                 for tool in &skill.tools {
@@ -2402,9 +2435,28 @@ fn admit_run_secret_requirements(
             Err(e) => return Err(e.into()),
         }
     }
-    crate::secret_requirements::admit_requirements(&state.vault, owner_user_id, &requirements)
-        .map_err(ApiError::from)?;
-    Ok(())
+    match crate::secret_requirements::admit_requirements(&state.vault, owner_user_id, &requirements)
+    {
+        Ok(()) => Ok(()),
+        Err(OrchestratorError::MissingRequiredSecrets(missing)) => {
+            let agent_urn = agent
+                .resource_id
+                .as_ref()
+                .map(|r| r.urn.as_str())
+                .unwrap_or_default();
+            let denials = crate::denials::secret_missing_denials(
+                &state.store,
+                owner_user_id,
+                agent_urn,
+                &missing.items,
+            );
+            Err(
+                ApiError::from(OrchestratorError::MissingRequiredSecrets(missing))
+                    .with_denials(denials),
+            )
+        }
+        Err(other) => Err(other.into()),
+    }
 }
 
 pub(crate) fn to_proto_secret(meta: &StoreSecretMetadata) -> HostSecretMetadata {
@@ -3475,6 +3527,12 @@ fn prepare_thread_context(
                 .and_then(|r| r.version)
                 .map(|version| vam_storage::WorkspaceAgentVersion::from_spec(&version))
         });
+    // The run's pin came from the Space row, which is the authority; a file that still holds
+    // the version last run here moves to it (an upgrade or a rollback in between).
+    if let Some(pin) = agent_version.as_ref() {
+        vam_storage::repin_workspace_json(materialized, pin)
+            .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    }
     vam_storage::ensure_workspace_json(
         materialized,
         workspace_id,
@@ -4251,7 +4309,7 @@ fn hitl_resume_kind(decision: Option<&str>, approval_kind: &str) -> HitlResumeKi
     {
         return HitlResumeKind::Gate;
     }
-    if approval_kind == crate::hitl::APPROVAL_KIND_QUESTION && decision == Some("SUBMITTED") {
+    if crate::hitl::is_answer_kind(approval_kind) && decision == Some("SUBMITTED") {
         return HitlResumeKind::Answered;
     }
     match decision {

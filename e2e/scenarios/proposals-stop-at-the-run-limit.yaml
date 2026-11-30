@@ -1,0 +1,23 @@
+id: proposals-stop-at-the-run-limit
+title: A fourth proposal in one run is refused, and a refused target waits 24 hours
+description: >
+  Three proposals per run are accepted; the fourth is answered with a typed rate refusal. After a refusal, the same change and target in the same thread is refused for 24 hours.
+tags: [approval, members]
+needs: process
+given:
+  - org-member
+  - agent-that-may-propose-changes
+when:
+  - chat: { text: "e2e-step:ask Try four times", as: org-member }
+  - expect: { approval: pending, tool: propose_change }
+then:
+  - expect: { run: succeeded }
+guards:
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/hitl.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+mock:
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: "api.example.com", reason: "needs the price list" } } }
+status: pending
+expectFail: { step: when.1, class: product }

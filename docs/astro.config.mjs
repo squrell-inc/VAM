@@ -154,6 +154,9 @@ export default defineConfig({
 									{ label: 'Agent access', slug: 'orchestrator/agent-access' },
 									{ label: 'Users, keys and ownership', slug: 'orchestrator/user-isolation' },
 									{ label: 'Notifications', slug: 'orchestrator/notifications' },
+									{ label: 'Denials and fixes', slug: 'orchestrator/denials' },
+									{ label: 'Space upgrade', slug: 'orchestrator/space-upgrade' },
+									{ label: 'Agent-proposed changes', slug: 'orchestrator/change-proposals' },
 								],
 							},
 							{

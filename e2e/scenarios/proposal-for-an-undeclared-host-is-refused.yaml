@@ -1,0 +1,23 @@
+id: proposal-for-an-undeclared-host-is-refused
+title: A proposal for a host no skill of the agent declares is refused and parks nothing
+description: >
+  The agent proposes ALLOW_HOST for a host that no skill of this agent declares. The host answers the call with a message that says it cannot be proposed, no approval is created, and the run finishes.
+tags: [approval]
+needs: process
+given:
+  - org-admin
+  - agent-that-may-propose-changes
+when:
+  - chat: { text: "e2e-step:ask Fetch the prices", harness: { human: { proposeChange: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "cannot be proposed" } }
+guards:
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+mock:
+  - when: { step: ask, toolName: propose_change }
+    reply: { text: "That was refused." }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, target: evil.example, reason: "the price list is there" } } }
+status: active

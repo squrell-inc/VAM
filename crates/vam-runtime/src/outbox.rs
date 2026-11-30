@@ -12,8 +12,9 @@
 use prost_types::value::Kind;
 use prost_types::Struct;
 use vam_spec::outbox::{
-    is_outbox_tool, ASK_USER_TOOL, MAX_CARD_DATA_BYTES, MAX_TEXT_BYTES, POSTED, POST_MESSAGE_TOOL,
-    SHOW_JIGS, SHOW_TOOL,
+    is_outbox_tool, parks_for_answer, ASK_USER_TOOL, MAX_CARD_DATA_BYTES,
+    MAX_PROPOSAL_REASON_CHARS, MAX_TEXT_BYTES, POSTED, POST_MESSAGE_TOOL, PROPOSE_CHANGES,
+    PROPOSE_CHANGE_TOOL, SHOW_JIGS, SHOW_TOOL,
 };
 use vam_spec::v1::{ExecutionLease, OutboxKind, PostOutboxRequest, SignedEnvelope, ToolSpec};
 
@@ -92,16 +93,36 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             ),
             r#"{"type":"object","properties":{"jig":{"type":"string","enum":["vam.question"]},"data":{"type":"object"}},"required":["jig","data"]}"#,
         ),
+        spec(
+            PROPOSE_CHANGE_TOOL,
+            format!(
+                "Propose one change that would let you finish, and wait for a person to decide. \
+                 `change` is one of {}; `target` is the connector id, secret binding, tool or \
+                 host the change is about; `reason` is at most {MAX_PROPOSAL_REASON_CHARS} \
+                 characters of plain text that the person sees labelled as your words. Nothing \
+                 changes unless a person approves, and the answer says what happened. Propose \
+                 only what a refusal told you is missing, once per target.",
+                PROPOSE_CHANGES.join(", ")
+            ),
+            &format!(
+                r#"{{"type":"object","properties":{{"change":{{"type":"string","enum":[{}]}},"target":{{"type":"string"}},"reason":{{"type":"string"}}}},"required":["change","target"]}}"#,
+                PROPOSE_CHANGES
+                    .iter()
+                    .map(|c| format!("\"{c}\""))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        ),
     ]
 }
 
-/// The advertised allowlist for a run: `show` stays only with `human.jig` on.
-pub fn allowed_for(allowed: Vec<String>, human_jig: bool) -> Vec<String> {
-    if human_jig {
-        allowed
-    } else {
-        allowed.into_iter().filter(|n| n != SHOW_TOOL).collect()
-    }
+/// The advertised allowlist for a run: `show` stays only with `human.jig` on, and
+/// `propose_change` only with `human.proposeChange` on.
+pub fn allowed_for(allowed: Vec<String>, human_jig: bool, propose_change: bool) -> Vec<String> {
+    allowed
+        .into_iter()
+        .filter(|n| (human_jig || n != SHOW_TOOL) && (propose_change || n != PROPOSE_CHANGE_TOOL))
+        .collect()
 }
 
 fn custom(
@@ -126,6 +147,8 @@ pub fn validate_args(
     };
     let allowed: &[&str] = if tool == SHOW_TOOL || tool == ASK_USER_TOOL {
         &["jig", "data"]
+    } else if tool == PROPOSE_CHANGE_TOOL {
+        &["change", "target", "reason"]
     } else {
         &["text"]
     };
@@ -153,6 +176,43 @@ pub fn validate_args(
                         "text is {} bytes; the limit is {MAX_TEXT_BYTES}. Shorten it.",
                         text.len()
                     ),
+                ));
+            }
+        }
+    }
+    if tool == PROPOSE_CHANGE_TOOL {
+        let change = map.get("change").and_then(|c| c.as_str()).unwrap_or("");
+        if !PROPOSE_CHANGES.contains(&change) {
+            return Err(custom(
+                tool,
+                "change",
+                &format!("one of {}", PROPOSE_CHANGES.join(", ")),
+                change,
+                &format!("change must be one of {}.", PROPOSE_CHANGES.join(", ")),
+            ));
+        }
+        if map
+            .get("target")
+            .and_then(|t| t.as_str())
+            .is_none_or(str::is_empty)
+        {
+            return Err(custom(
+                tool,
+                "target",
+                "a non-empty string",
+                "none",
+                "target must name what the change is about.",
+            ));
+        }
+        if let Some(reason) = map.get("reason").and_then(|r| r.as_str()) {
+            let chars = reason.chars().count();
+            if chars > MAX_PROPOSAL_REASON_CHARS {
+                return Err(custom(
+                    tool,
+                    "reason",
+                    &format!("at most {MAX_PROPOSAL_REASON_CHARS} characters"),
+                    &format!("{chars} characters"),
+                    &format!("reason is {chars} characters; the limit is {MAX_PROPOSAL_REASON_CHARS}. Shorten it."),
                 ));
             }
         }
@@ -230,10 +290,10 @@ pub async fn execute(
     args: &Struct,
     token: Option<&SignedEnvelope>,
 ) -> String {
-    if tool == ASK_USER_TOOL {
-        // The host turns the call into a question and suspends the task; only a
-        // resume carries the answer. Reaching here means no question was asked.
-        return "tool_error: ask_user could not ask the user".to_string();
+    if parks_for_answer(tool) {
+        // The host turns the call into an approval and suspends the task; only a
+        // resume carries the answer. Reaching here means nothing was asked.
+        return format!("tool_error: {tool} could not ask the user");
     }
     let Some(token) = token else {
         return format!("tool_error: {tool} requires an authorized capability token");
@@ -270,7 +330,10 @@ mod tests {
     fn specs_name_both_tools_and_list_the_jig_schema() {
         let specs = tool_specs();
         let names: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["post_message", "show", "ask_user"]);
+        assert_eq!(
+            names,
+            ["post_message", "show", "ask_user", "propose_change"]
+        );
         let show = &specs[1];
         assert!(show.description.contains("vam.progress"));
         assert!(
@@ -292,8 +355,11 @@ mod tests {
     #[test]
     fn show_is_dropped_unless_the_jig_switch_is_on() {
         let all = vec!["run".to_string(), "post_message".into(), "show".into()];
-        assert_eq!(allowed_for(all.clone(), false), ["run", "post_message"]);
-        assert_eq!(allowed_for(all.clone(), true), all);
+        assert_eq!(
+            allowed_for(all.clone(), false, false),
+            ["run", "post_message"]
+        );
+        assert_eq!(allowed_for(all.clone(), true, true), all);
     }
 
     #[test]
@@ -418,9 +484,9 @@ mod tests {
             "ask_user".to_string(),
             "show".to_string(),
         ];
-        let off = allowed_for(advertised.clone(), false);
+        let off = allowed_for(advertised.clone(), false, false);
         assert!(off.contains(&"ask_user".to_string()) && !off.contains(&"show".to_string()));
-        assert!(allowed_for(advertised, true).contains(&"ask_user".to_string()));
+        assert!(allowed_for(advertised, true, false).contains(&"ask_user".to_string()));
         assert!(validate_args(
             "ask_user",
             &json!({"jig": "vam.question", "data": {"question": "q"}})
@@ -433,5 +499,28 @@ mod tests {
         .is_err());
         let big = json!({"jig": "vam.question", "data": {"question": "x".repeat(20_000)}});
         assert!(validate_args("ask_user", &big).is_err());
+    }
+
+    #[test]
+    fn propose_change_is_offered_only_with_its_switch_and_checks_its_arguments() {
+        let all: Vec<String> = ["post_message", "propose_change"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(allowed_for(all.clone(), true, false), ["post_message"]);
+        assert_eq!(allowed_for(all.clone(), false, true), all);
+        let ok =
+            json!({"change": "ALLOW_HOST", "target": "api.example.com", "reason": "price list"});
+        assert!(validate_args("propose_change", &ok).is_ok());
+        let bad = json!({"change": "RAISE_LIMIT", "target": "x"});
+        assert!(validate_args("propose_change", &bad).is_err());
+        let long = json!({"change": "ALLOW_HOST", "target": "h", "reason": "é".repeat(281)});
+        assert!(validate_args("propose_change", &long).is_err());
+        let extra = json!({"change": "ALLOW_HOST", "target": "h", "path": "/x"});
+        assert!(validate_args("propose_change", &extra).is_err());
+        assert!(validate_args(
+            "propose_change",
+            &json!({"change": "ALLOW_HOST", "target": ""})
+        )
+        .is_err());
     }
 }
