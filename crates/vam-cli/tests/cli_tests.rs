@@ -3855,6 +3855,32 @@ mod apps_tests {
     }
 
     #[test]
+    fn retention_and_space_keep_and_delete_call_the_app_routes() {
+        let server = MockServer::start();
+        let set = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT)
+                .path(format!("/v1/apps/{APP}/retention"))
+                .json_body(serde_json::json!({"mode": "idle_ttl", "idleTtlSeconds": 172800}));
+            then.status(200)
+                .body(r#"{"appId":"x","mode":"idle_ttl","idleTtlSeconds":172800}"#);
+        });
+        let out = run_vam_against(
+            &server,
+            &["apps", "retention", "set", APP, "idle_ttl", "--days", "2"],
+        );
+        assert!(out.status.success(), "{:?}", text(&out));
+        set.assert();
+        let del = server.mock(|when, then| {
+            when.method(httpmock::Method::DELETE)
+                .path(format!("/v1/apps/{APP}/spaces/sp_abc"));
+            then.status(200).body(r#"{"deleted":true}"#);
+        });
+        let out = run_vam_against(&server, &["apps", "spaces", "delete", APP, "sp_abc"]);
+        assert!(out.status.success(), "{:?}", text(&out));
+        del.assert();
+    }
+
+    #[test]
     fn app_secrets_set_list_and_rm_call_the_app_routes() {
         let server = MockServer::start();
         let set = server.mock(|when, then| {

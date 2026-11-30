@@ -153,7 +153,7 @@ struct Row {
 
 /// Default deny: the only routes an App key may call. One row per route; `OwnApp` matches the
 /// key's own App id. Later phases add rows here and nowhere else.
-fn app_key_allowlist() -> [Row; 8] {
+fn app_key_allowlist() -> [Row; 10] {
     [
         Row {
             method: Method::GET,
@@ -179,6 +179,27 @@ fn app_key_allowlist() -> [Row; 8] {
         },
         Row {
             method: Method::GET,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("apps"),
+                Seg::OwnApp,
+                Seg::Lit("spaces"),
+                Seg::SpaceId,
+            ],
+        },
+        // Keeps or erases one of the App's own Spaces; the handler needs `spaces:create`.
+        Row {
+            method: Method::PUT,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("apps"),
+                Seg::OwnApp,
+                Seg::Lit("spaces"),
+                Seg::SpaceId,
+            ],
+        },
+        Row {
+            method: Method::DELETE,
             segs: &[
                 Seg::Lit("v1"),
                 Seg::Lit("apps"),
@@ -629,6 +650,8 @@ mod tests {
                 "GET /v1/apps/{own}/spaces".to_string(),
                 "POST /v1/apps/{own}/spaces".to_string(),
                 "GET /v1/apps/{own}/spaces/{space}".to_string(),
+                "PUT /v1/apps/{own}/spaces/{space}".to_string(),
+                "DELETE /v1/apps/{own}/spaces/{space}".to_string(),
                 "POST /v1/runs".to_string(),
                 "GET /v1/runs".to_string(),
                 "GET /v1/runs/{run}".to_string(),

@@ -35,6 +35,10 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/apps/{id}/owner", put(reassign_app))
         .route("/v1/apps/{id}/version", put(set_app_version))
         .route(
+            "/v1/apps/{id}/retention",
+            put(set_app_retention).get(get_app_retention),
+        )
+        .route(
             "/v1/apps/{id}/limit",
             put(set_app_limit)
                 .get(get_app_limit)
@@ -698,6 +702,57 @@ async fn reassign_app(
     };
     let (code, json) = json_response("vam.v1.ReassignAppResponse", &resp)?;
     Ok(json_http_response(code, json))
+}
+
+fn retention_json(app_id: &str, r: crate::app_retention::Retention) -> serde_json::Value {
+    let mut value = r.to_json();
+    value["appId"] = app_id.into();
+    value
+}
+
+/// `PUT /v1/apps/{id}/retention` `{mode: keep|idle_ttl, idleTtlSeconds?}`: how long the App's idle
+/// Spaces live (at most 30 days). The owner while the App is staging, an org admin always.
+async fn set_app_retention(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "SetAppRetention", SCOPE)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| bad(&format!("invalid JSON body: {e}")))?;
+    let mode = value
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| bad("mode is required"))?;
+    let retention = crate::app_retention::Retention::parse(
+        mode,
+        value.get("idleTtlSeconds").and_then(|v| v.as_i64()),
+    )?;
+    let id = id.trim();
+    let set = state.store.set_app_retention(
+        auth.owner_user_id(),
+        id,
+        auth.has_users_admin(),
+        retention,
+    )?;
+    json_ok(retention_json(id, set))
+}
+
+/// `GET /v1/apps/{id}/retention`: the App's retention, its default when none was set.
+async fn get_app_retention(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "GetAppRetention", SCOPE)?;
+    let id = id.trim();
+    state
+        .store
+        .get_app(auth.owner_user_id(), id, auth.has_users_admin())?;
+    json_ok(retention_json(id, state.store.app_retention(id)?))
 }
 
 #[cfg(test)]

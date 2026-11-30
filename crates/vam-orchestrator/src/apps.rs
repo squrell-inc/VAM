@@ -227,7 +227,9 @@ fn app_keys_in(
 }
 
 impl SqliteWorkflowStore {
-    fn apps_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
+    pub(crate) fn apps_conn(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
         self.connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)

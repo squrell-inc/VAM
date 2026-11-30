@@ -121,6 +121,8 @@ pub struct SpaceRow {
     pub last_active_at: i64,
     /// The App this Space belongs to; `None` until filled, or while no agent is bound.
     pub app_id: Option<String>,
+    /// A kept Space is never reaped for being idle.
+    pub keep: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,7 +138,7 @@ pub struct ThreadRow {
 
 pub(crate) const SPACE_COLUMNS: &str =
     "space_id, owner_user_id, agent_urn, label, is_default, default_key, \
-     default_thread_id, created_via, created_by_grant_id, created_at, last_active_at, app_id";
+     default_thread_id, created_via, created_by_grant_id, created_at, last_active_at, app_id, keep";
 const THREAD_COLUMNS: &str =
     "space_id, thread_id, label, state, created_via, created_by_grant_id, created_at";
 
@@ -154,6 +156,7 @@ pub(crate) fn space_from_row(row: &Row<'_>) -> rusqlite::Result<SpaceRow> {
         created_at: row.get(9)?,
         last_active_at: row.get(10)?,
         app_id: row.get(11)?,
+        keep: row.get::<_, i64>(12)? != 0,
     })
 }
 
@@ -208,6 +211,10 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         );
         ",
     )?;
+    let _ = connection.execute(
+        "ALTER TABLE spaces ADD COLUMN keep INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
     Ok(())
 }
 

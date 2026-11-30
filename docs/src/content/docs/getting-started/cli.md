@@ -93,7 +93,7 @@ Fix: <the command to run>.
 
 **Idempotency.** Every mutating command accepts `--idempotency-key <KEY>`. Omit it and `vam` mints a new key. Pass the same key to retry that write without creating a second resource. `vam session create` also accepts `--idempotency` as an alias of `--idempotency-key`.
 
-Mutating commands: `vam keys create`, `vam keys revoke`, `vam secrets set`, `vam secrets delete`, `vam agent put`, `vam agent release`, `vam agent permissions set`, `vam agent migrate`, `vam playbook put`, `vam playbook release`, `vam policy put`, `vam policy release`, `vam skill put`, `vam skill publish`, `vam skill release`, `vam session create`, `vam session pause`, `vam session resume`, `vam session terminate`, `vam session snapshot`, `vam session restore`, `vam run`, `vam run start`, `vam run cancel`, `vam approve decide`, `vam users create`, `vam agent add`, `vam agent request`, `vam agent leave`, `vam agent access-policy`, `vam agent admins add`, `vam agent admins rm`, `vam access approve`, `vam access deny`, `vam access revoke`, `vam apps create`, `vam apps deactivate`, `vam apps keys issue`, `vam apps pin`, `vam apps limit set`, `vam apps limit clear`, `vam apps stage`, `vam apps secrets set`, `vam apps secrets rm` and `vam apps reassign`.
+Mutating commands: `vam keys create`, `vam keys revoke`, `vam secrets set`, `vam secrets delete`, `vam agent put`, `vam agent release`, `vam agent permissions set`, `vam agent migrate`, `vam playbook put`, `vam playbook release`, `vam policy put`, `vam policy release`, `vam skill put`, `vam skill publish`, `vam skill release`, `vam session create`, `vam session pause`, `vam session resume`, `vam session terminate`, `vam session snapshot`, `vam session restore`, `vam run`, `vam run start`, `vam run cancel`, `vam approve decide`, `vam users create`, `vam agent add`, `vam agent request`, `vam agent leave`, `vam agent access-policy`, `vam agent admins add`, `vam agent admins rm`, `vam access approve`, `vam access deny`, `vam access revoke`, `vam apps create`, `vam apps deactivate`, `vam apps keys issue`, `vam apps pin`, `vam apps limit set`, `vam apps limit clear`, `vam apps stage`, `vam apps retention set`, `vam apps spaces keep`, `vam apps spaces delete`, `vam apps secrets set`, `vam apps secrets rm` and `vam apps reassign`.
 
 **No TTY, no prompts.** When stdin is not a terminal, or `--json` is set, `vam` never prompts. It exits `2` and names the flag to use:
 
@@ -578,6 +578,9 @@ vam apps pin app_01 1.1.0                         # move the App's pin: every Sp
 vam apps limit set app_01 --file limit.cedar      # forbid-only Cedar scoped to the App; never adds authority
 vam apps limit show app_01 --history              # every change, with its digest
 vam apps stage app_01 prod                        # org admin: from now on only an admin changes the limit
+vam apps retention set app_01 idle_ttl --days 7   # idle Spaces are deleted after 7 days (at most 30)
+vam apps spaces keep app_01 sp_01                 # App key: this Space is never deleted for being idle
+vam apps spaces delete app_01 sp_01               # erase a Space and its workspace now
 printf %s "$TOKEN" | vam apps secrets set app_01 api-token   # the App's own secret; its runs never read yours
 vam apps secrets list app_01                      # names and fingerprints, never values
 vam apps runs list app_01 --space sp_...           # RUN SPACE STATE of the App's runs, newest first

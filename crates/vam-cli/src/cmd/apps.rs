@@ -42,6 +42,12 @@ pub enum AppsCmd {
     },
     /// Move a shared App between staging and prod (org admin only).
     Stage(StageArgs),
+    /// How long an App's idle Spaces live: `keep`, or `idle_ttl` (at most 30 days). The owner
+    /// sets it while the App is staging; once it is prod only an org admin may.
+    Retention {
+        #[command(subcommand)]
+        command: RetentionCmd,
+    },
     /// An App's own secrets. A shared App's runs read these and never the owner's own secrets or
     /// connected accounts. Values are write-only.
     Secrets {
@@ -67,6 +73,32 @@ pub enum SpacesCmd {
     /// Get the Space for a ref, or make it. Only an App key (set as the token) may call this;
     /// the owner's own key may not. The ref is yours and is never stored: only its hash is.
     GetOrCreate(SpacesGetOrCreateArgs),
+    /// Keep a Space: it is never deleted for being idle (App key only).
+    Keep(SpacesShowArgs),
+    /// Erase a Space and its workspace now.
+    Delete(SpacesShowArgs),
+}
+
+#[derive(Subcommand)]
+pub enum RetentionCmd {
+    /// Set `keep`, or `idle_ttl` with --days or --seconds (default and maximum 30 days).
+    Set(RetentionSetArgs),
+    /// Show the App's retention.
+    Show(ShowArgs),
+}
+
+#[derive(Args)]
+pub struct RetentionSetArgs {
+    /// The App id (`app_...`).
+    pub id: String,
+    /// `keep` or `idle_ttl`.
+    pub mode: String,
+    /// Idle days before a Space is deleted (with `idle_ttl`).
+    #[arg(long, conflicts_with = "seconds")]
+    pub days: Option<i64>,
+    /// Idle seconds before a Space is deleted (with `idle_ttl`).
+    #[arg(long)]
+    pub seconds: Option<i64>,
 }
 
 #[derive(Subcommand)]
@@ -741,6 +773,53 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: AppsCmd) -> R
             let path = format!("{}/version", app_path(&a.id));
             print_app(&c.put_raw_json(&path, &body.to_string(), None).await?);
         }
+        AppsCmd::Retention { command } => match command {
+            RetentionCmd::Set(a) => {
+                let mut body = json!({ "mode": a.mode.trim() });
+                if let Some(secs) = a.seconds.or(a.days.map(|d| d.saturating_mul(86_400))) {
+                    body["idleTtlSeconds"] = secs.into();
+                }
+                let path = format!("{}/retention", app_path(&a.id));
+                let out = c.put_raw_json(&path, &body.to_string(), None).await?;
+                print_json_or(&out);
+            }
+            RetentionCmd::Show(a) => {
+                let out = c.get(&format!("{}/retention", app_path(&a.id))).await?;
+                print_json_or(&out);
+            }
+        },
+        AppsCmd::Spaces {
+            command: SpacesCmd::Keep(a),
+        } => {
+            let path = format!(
+                "{}/spaces/{}",
+                app_path(&a.app),
+                encode_path_segment(a.space.trim())
+            );
+            let out = c
+                .put_raw_json(&path, &json!({ "keep": true }).to_string(), None)
+                .await?;
+            if output::is_json() {
+                client::print_json(&out);
+            } else {
+                println!("{}", format_app_space(&out));
+            }
+        }
+        AppsCmd::Spaces {
+            command: SpacesCmd::Delete(a),
+        } => {
+            let path = format!(
+                "{}/spaces/{}",
+                app_path(&a.app),
+                encode_path_segment(a.space.trim())
+            );
+            let out = c.delete(&path, None).await?;
+            if output::is_json() {
+                client::print_json(&out);
+            } else {
+                println!("Space {} erased", a.space.trim());
+            }
+        }
         AppsCmd::Limit { command } => match command {
             LimitCmd::Set(a) => {
                 let text = match (&a.file, &a.policy) {
@@ -861,4 +940,17 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: AppsCmd) -> R
         }
     }
     Ok(())
+}
+
+/// Prints a small JSON answer as indented text, or as it came with `--json`.
+fn print_json_or(body: &str) {
+    if output::is_json() {
+        client::print_json(body);
+    } else {
+        let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        );
+    }
 }

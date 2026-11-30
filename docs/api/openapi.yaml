@@ -3617,6 +3617,36 @@ paths:
         "403": { description: Not an org admin. }
         "404": { description: No such App. }
 
+  /v1/apps/{id}/retention:
+    put:
+      summary: Set how long a shared App's idle Spaces live
+      description: "`mode` is `keep` or `idle_ttl`; `idleTtlSeconds` (0 to 30 days, default 30 days) goes with `idle_ttl`. The owner while the App is staging, an org admin always."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode: { type: string, enum: [keep, idle_ttl] }
+                idleTtlSeconds: { type: integer, minimum: 0, maximum: 2592000 }
+      responses:
+        "200": { description: "`{appId, mode, idleTtlSeconds?}`." }
+        "400": { description: Bad mode or TTL, or a personal App. }
+        "403": { description: The App is prod and the caller is not an org admin. }
+        "404": { description: No such App. }
+    get:
+      summary: Read an App's retention
+      description: The stored policy, else the default (idle_ttl of 30 days for a shared App, keep for a personal one).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{appId, mode, idleTtlSeconds?}`." }
+        "404": { description: No such App. }
+
   /v1/apps/{id}/secrets:
     get:
       summary: List a shared App's own secrets
