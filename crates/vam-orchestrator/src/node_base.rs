@@ -555,6 +555,61 @@ pub fn standard_base_ref() -> Option<vam_spec::v1::ResourceRef> {
         .and_then(|b| vam_spec::image_ref::short_to_ref(&b.name).ok())
 }
 
+/// The image a run of `agent` boots, as a held image's short name (`vam/node:1`).
+///
+/// An agent version names one in `image_ref`; a version released before images names none and
+/// boots the node's legacy default image (the default itself when none was recorded). `None`
+/// when the node holds no images at all (no base manifest), so there is nothing to pick. An
+/// image the node does not hold is refused, naming what it does hold: a run never falls back to
+/// another machine.
+pub fn resolve_run_image(
+    store: &crate::SqliteWorkflowStore,
+    agent: &vam_spec::v1::AgentSpec,
+) -> Result<Option<String>, OrchestratorError> {
+    let held = held_bases();
+    if held.is_empty() {
+        return Ok(None);
+    }
+    let wanted = match agent.image_ref.as_ref() {
+        Some(r) => vam_spec::image_ref::ref_to_short(r).ok_or_else(|| {
+            OrchestratorError::InvalidContract("the agent's imageRef is not an image ref".into())
+        })?,
+        None => match store.legacy_default_image()? {
+            Some(name) => name,
+            None => held[0].name.clone(),
+        },
+    };
+    if held.iter().any(|b| b.name == wanted) {
+        return Ok(Some(wanted));
+    }
+    let names: Vec<&str> = held.iter().map(|b| b.name.as_str()).collect();
+    Err(OrchestratorError::Conflict(format!(
+        "this agent runs on image {wanted}, which this node no longer holds (it holds: {}); \
+         release the agent with an imageRef this node holds, or ask the operator to install {wanted}",
+        names.join(", ")
+    )))
+}
+
+/// The rootfs file of a held image that is an extra found as a folder. `None` for the default
+/// image and for an image known only by its manifest (a process node): the caller boots the
+/// node's default rootfs path then. `Err` when the node does not hold `name`.
+pub fn rootfs_of(name: &str) -> Result<Option<PathBuf>, OrchestratorError> {
+    let held = held_bases();
+    if !held.iter().any(|b| b.name == name) {
+        return Err(OrchestratorError::Conflict(format!(
+            "image {name} is not held by this node"
+        )));
+    }
+    if BASE.get().is_some_and(|b| b.name == name) {
+        return Ok(None);
+    }
+    let extra = IMAGES.read().unwrap_or_else(|e| e.into_inner());
+    Ok(extra
+        .iter()
+        .find(|e| e.base.name == name)
+        .and_then(|e| e.rootfs.clone()))
+}
+
 /// Warnings for a release that drops an agent to the standard base. A version released before
 /// images has no `imageRef` and boots the node's legacy default image; if the new version names
 /// the standard base (or the release wrote it in) and that is not the legacy default, the

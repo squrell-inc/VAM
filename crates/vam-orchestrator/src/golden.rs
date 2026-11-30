@@ -453,6 +453,26 @@ pub fn resolve_restore_candidate(
     storage_profile_id: &str,
     image_path: &Path,
 ) -> Result<GoldenRestoreCandidate, ColdBootReason> {
+    resolve_restore_candidate_for(
+        drive9_root,
+        storage_profile_id,
+        image_path,
+        &resolve_rootfs_path(),
+        GOLDEN_VCPU,
+        GOLDEN_MEM_MIB,
+    )
+}
+
+/// [`resolve_restore_candidate`] for any image and VM size: the run's own image and size pick
+/// the snapshot (VAM image I2).
+pub fn resolve_restore_candidate_for(
+    drive9_root: &Path,
+    storage_profile_id: &str,
+    image_path: &Path,
+    rootfs: &Path,
+    vcpu: u8,
+    mem_mib: usize,
+) -> Result<GoldenRestoreCandidate, ColdBootReason> {
     if !snapshot_restore_enabled() {
         return Err(ColdBootReason::RestoreDisabled);
     }
@@ -463,9 +483,8 @@ pub fn resolve_restore_candidate(
     }
     image_fits_golden_disk(image_path)?;
     let kernel = resolve_guest_kernel_path();
-    let rootfs = resolve_rootfs_path();
     let t_key = std::time::Instant::now();
-    let (key, cached) = compute_golden_key_traced(&kernel, &rootfs, GOLDEN_VCPU, GOLDEN_MEM_MIB)
+    let (key, cached) = compute_golden_key_traced(&kernel, rootfs, vcpu, mem_mib)
         .map_err(|e| ColdBootReason::NoValidKey(e.to_string()))?;
     eprintln!(
         "[orchestrator] golden key: {}ms cached={}",
@@ -2365,5 +2384,70 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(entries.len(), 1, "no new snapshot appeared: {entries:?}");
+    }
+}
+
+// ---- Leases (VAM image I2) ----
+//
+// A run that restores from a snapshot holds a lease on its key while it does, so a bake that
+// needs room cannot remove the files the restore is reading. Eviction treats a leased key like
+// the default key: it stays.
+
+static LEASES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Holds a golden key against eviction until dropped.
+#[derive(Debug)]
+pub struct GoldenLease {
+    key: String,
+}
+
+/// Lease `key` for as long as the returned guard lives.
+pub fn lease(key: &str) -> GoldenLease {
+    *LEASES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key.to_string())
+        .or_insert(0) += 1;
+    GoldenLease {
+        key: key.to_string(),
+    }
+}
+
+impl Drop for GoldenLease {
+    fn drop(&mut self) {
+        let mut leases = LEASES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = leases.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                leases.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// Every key leased right now.
+pub fn leased_keys() -> std::collections::HashSet<String> {
+    LEASES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+
+    #[test]
+    fn a_lease_holds_its_key_until_every_holder_drops() {
+        let a = lease("lease-test-key");
+        let b = lease("lease-test-key");
+        assert!(leased_keys().contains("lease-test-key"));
+        drop(a);
+        assert!(leased_keys().contains("lease-test-key"));
+        drop(b);
+        assert!(!leased_keys().contains("lease-test-key"));
     }
 }

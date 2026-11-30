@@ -63,6 +63,19 @@ pub(crate) async fn release_agent_wildcard(
         .and_then(|pin| state.store.get_agent_at_version(&urn, &pin.version).ok());
     let spec = state.store.release_agent_with_meta(&urn, &version, &meta)?;
     let warnings = crate::node_base::image_drop_warnings(&state.store, previous.as_ref(), &spec);
+    // Bake the snapshot this version will restore from, in the background, before its first run.
+    if let Some(short) = spec
+        .image_ref
+        .as_ref()
+        .and_then(vam_spec::image_ref::ref_to_short)
+    {
+        let request = spec
+            .resource_requirements
+            .as_ref()
+            .map(|r| (r.vcpu_count, r.memory_mib));
+        let size = crate::vm_size::SizeClasses::from_env().resolve(request, None);
+        crate::golden_queue::want(&short, size.size.vcpu, size.size.mem_mib);
+    }
     let resp = ReleaseAgentResponse {
         spec: Some(spec),
         warnings,
