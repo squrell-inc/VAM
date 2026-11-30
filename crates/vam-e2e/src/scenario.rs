@@ -1008,6 +1008,9 @@ pub struct ReceiptExpect {
 #[serde(deny_unknown_fields)]
 pub struct NodeExpect {
     pub fields: BTreeMap<String, serde_yaml::Value>,
+    /// Ask again until the fields hold, for at most this long (`90s`): the node reports
+    /// background work (an image's golden snapshot) after it is ready.
+    pub within: Option<String>,
 }
 
 /// `vmm: jailed`, or the map form with the jail's base directory.

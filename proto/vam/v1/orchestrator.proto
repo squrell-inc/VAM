@@ -102,6 +102,9 @@ message NodeStatus {
   NodeBase base = 15;
   // The build this node runs: `vamd --version`, as data.
   NodeBuild build = 16;
+  // Every image this node holds (`VAMD_IMAGES_DIR`), the default one flagged. `base` stays the
+  // default image as before. Absent on an older node.
+  repeated NodeImage images = 17;
 }
 
 // The build a `vamd` was made from (build info is read in the binary crate's build script).
@@ -125,6 +128,26 @@ message NodeBase {
   // the manifest it was given, unverified.
   bool verified = 4;
   repeated NodeRuntime runtimes = 5;  // Empty when a VM node's manifest is missing or unverified
+}
+
+// A machine image a node holds: the default `base` or one found in its images directory.
+message NodeImage {
+  string name = 1;       // E.g. "vam/python:1"
+  string version = 2;
+  string digest = 3;     // "sha256:<64 hex>" of the rootfs image
+  // True when a VM node's rootfs sha256 matches `digest`. A process node reports the
+  // manifest it was given, unverified.
+  bool verified = 4;
+  repeated NodeRuntime runtimes = 5;  // Empty until verified on a VM node
+  // True for the image every run boots (the same image as `base`).
+  bool default = 6;
+  // `verifying` while the node hashes the rootfs, then `ready`, or `unverified` when the
+  // manifest is missing or does not match the image.
+  string state = 7;
+  // The golden snapshot of this image at the default size: `queued`, `baking`, `baked`,
+  // `failed`, `evicted` or `over_budget`. Empty when the node bakes no snapshots (a process node,
+  // `VAM_SNAPSHOT_RESTORE=0`, `VAMD_GOLDEN_BACKGROUND=off` for an extra image).
+  string golden = 8;
 }
 
 message NodeRuntime {
@@ -498,6 +521,18 @@ message SkillPackageRecord {
   // True when a marketplace installed the row (M2).
   bool read_only = 12;
   CatalogOrigin origin = 13;
+  // The language packages the skill's lockfile brings, one entry per ecosystem
+  // (`python`, `js`); empty when the skill has no lockfile.
+  repeated SkillPackageSet packages = 14;
+}
+
+// What a skill's lockfile resolved to on this node (VAM image I1).
+message SkillPackageSet {
+  string ecosystem = 1;   // "python" or "js"
+  uint32 count = 2;       // Packages the lockfile locks
+  int64 bytes = 3;        // Unpacked size on the node
+  string cache_key = 4;   // Content address of the cached tree (64 hex)
+  string source = 5;      // "mirror" (fetched now) or "cache" (served from the node's cache)
 }
 
 message PublishSkillPackageRequest {
@@ -614,6 +649,9 @@ message ReleaseSuggestion {
 
 message ReleaseAgentResponse {
   AgentSpec spec = 1;
+  // Advice that does not stop the release, such as a version that drops to the standard base
+  // from a previous version that ran on this node's old default image.
+  repeated string warnings = 2;
 }
 
 message ReleasePlaybookResponse {

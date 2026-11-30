@@ -1,0 +1,23 @@
+id: a-marketplace-install-resolves-the-skills-packages
+title: A marketplace install fetches a skill's hashed packages at install time and refuses a source-only lockfile
+description: >
+  The admin adds a marketplace with two skill listings. The one whose requirements.txt hashes every
+  package installs, with its packages fetched from the node's package mirror at install time. The one
+  whose requirements.txt names a project the mirror holds only as a source archive is refused with a
+  reason that names the project, and nothing of it is installed.
+tags: [release, connectors]
+needs: process
+given:
+  - org-admin
+  - marketplace-lockfile
+when:
+  - marketplace-add: { piece: marketplace-lockfile, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-lockfile, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-lockfile, listing: pinned-report, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-lockfile, listing: source-only-report, as: org-admin, refused: true, contains: vamfixture-sdist-only }
+then:
+  - expect: { catalog: { kind: skill, urnPrefix: "urn:vam:skill:lockfile.community.example/", as: org-admin, count: 1 } }
+guards:
+  - vam:crates/vam-orchestrator/src/marketplace/import.rs
+  - vam:crates/vam-orchestrator/src/skill_package_deps.rs
+status: active

@@ -7,6 +7,9 @@ proves:
   - always-allow-and-always-deny-are-remembered
   - crates/vam-security/src/permissions.rs::default_deny_internet_allows_only_listed_hosts
   - member-draft-agent-refuses-a-skill-that-is-not-released
+  - agent-naming-an-image-the-node-lacks-is-refused-at-release
+  - skill-needing-a-runtime-the-agents-image-lacks-is-refused
+  - receipt-names-the-image-the-run-booted
 ---
 
 Read [Authoring model](/authoring/model/) first. It is the map of drafts, releases, floating references, skills, playbooks, and policies. This page is the field reference for `agent.json`.
@@ -359,6 +362,23 @@ Specs that have not moved to `permissions` still bind Cedar directly:
   - `networkMode`: `NETWORK_MODE_RESTRICTED_EGRESS` restricts network access exclusively through the host security proxy.
 
 ---
+
+### 9. Image and machine size (`imageRef`)
+
+An agent version names the VAM image its runs boot, so a skill that needs Node runs on an image that has it. Write the short form, `"imageRef": "vam/node:1"`; it is stored as an image reference (`urn:vam:image:...`) with an exact version. `GET /v1/node` lists the images a node holds under `status.images`.
+
+```json
+{
+  "imageRef": "vam/node:1",
+  "resourceRequirements": { "vcpuCount": 2, "memoryMib": 1024 }
+}
+```
+
+- **Release checks the image.** The node must hold it, and it must have every runtime and interpreter the agent's pinned skills need. A refusal names the image and what the node holds.
+- **Release writes the image in.** An agent that names none is released on the standard base (`vam/base:2`), so a released version always says which machine it boots. An agent that extends another inherits its parent's image unless it sets its own.
+- **Versions from before images** carry no `imageRef` and boot the image the node booted before agents could name one. Release warns when a new version drops from that image to the standard base, and names the `imageRef` that keeps it.
+- **Machine size** comes from `resourceRequirements` (`vcpuCount`, `memoryMib`), rounded up to the node's size classes and capped by the operator. A request above the cap runs at the cap. The run's status (`machine`) and receipt (`image`) record the image, vCPUs, memory and whether the request was cut down.
+- **An App** keeps its image: it is fixed by the agent version the App is pinned to, and moves only when the pin moves.
 
 ## Registering an Agent with `vam` CLI
 

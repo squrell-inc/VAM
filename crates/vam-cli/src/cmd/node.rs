@@ -48,6 +48,12 @@ pub enum NodeCmd {
         /// runtime is the `vam-runtime` beside `vam`.
         #[arg(long, value_name = "DIR", conflicts_with = "checkout")]
         kit: Option<std::path::PathBuf>,
+        /// Curated images to build and hold beside the base, so skills can name their
+        /// runtimes: `vam/python`, `vam/node` (comma separated or repeated). They are built
+        /// from the same kit or checkout into `/var/lib/vam/images/<name>@<revision>/` and
+        /// the node reads them from `VAMD_IMAGES_DIR`. With `--check`, each is verified.
+        #[arg(long = "image", value_delimiter = ',', value_name = "NAME")]
+        images: Vec<String>,
         /// First-party brokers to install and register with `vamd`: `web`, `schedule`,
         /// `notify` (comma separated or repeated). Default: none. Each binary must sit beside
         /// `vam`. Registration needs an API key (the admin key a first run mints, `--token`,
@@ -107,12 +113,13 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
         host_name,
         checkout,
         kit,
+        images,
         brokers,
     } = cmd
     {
         let brokers = super::node_broker::dedupe(&brokers);
         if check {
-            return super::node_init::run_check(root, vamd, kit, &brokers);
+            return super::node_init::run_check(root, vamd, kit, &brokers, &images);
         }
         return super::node_install::run_install(super::node_install::Options {
             root: root.unwrap_or_else(|| std::path::PathBuf::from("/")),
@@ -124,6 +131,7 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
             host_name,
             checkout,
             kit,
+            images,
             brokers,
             api_host: host,
             api_token: token,

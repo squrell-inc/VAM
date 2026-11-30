@@ -22,3 +22,16 @@ BUN_SHA256=e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76
 # What the manifest calls this base. Bump BASE_REVISION when the recipe changes.
 BASE_NAME=vam/base:2
 BASE_REVISION=1
+
+# The curated images built on top of this base (scripts/images/<name>/Dockerfile). Bump an
+# image's revision when its recipe changes.
+PYTHON_IMAGE_NAME=vam/python:1
+PYTHON_IMAGE_REVISION=1
+NODE_IMAGE_NAME=vam/node:1
+NODE_IMAGE_REVISION=1
+
+# Node.js 24 LTS (supported to April 2028): the release tag and the sha256 of
+# node-<tag>-linux-x64.tar.gz from the release's SHASUMS256.txt (read from nodejs.org by
+# scripts/base/resolve-pins.sh --write, which also hashed the download).
+NODE_VERSION=v24.22.3
+NODE_SHA256=061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2

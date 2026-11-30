@@ -1466,10 +1466,36 @@ async fn handle_create_session(
     }
     mark_shared(&timer, "spawn_blocking_tool_catalog");
 
-    let golden_candidate = match crate::golden::resolve_restore_candidate(
+    // The image and VM size this run asked for (VAM image I2). A session with no row boots the
+    // node's default image at the default size, as before. An image the node no longer holds
+    // fails the run here: it never falls back to another machine.
+    let run_image = store.session_image(&session_id).ok().flatten();
+    let (run_rootfs, run_vcpu, run_mem_mib) = match &run_image {
+        Some(i) => match crate::node_base::rootfs_of(&i.image) {
+            Ok(path) => (
+                path.unwrap_or_else(crate::golden::resolve_rootfs_path),
+                i.vcpu,
+                i.mem_mib,
+            ),
+            Err(e) => {
+                let _ =
+                    store.update_observed_state(&session_id, crate::session::ObservedState::Failed);
+                return Err(e);
+            }
+        },
+        None => (
+            crate::golden::resolve_rootfs_path(),
+            crate::golden::GOLDEN_VCPU,
+            crate::golden::GOLDEN_MEM_MIB,
+        ),
+    };
+    let golden_candidate = match crate::golden::resolve_restore_candidate_for(
         &drive9_root(),
         &storage_profile_id,
         &drive9_image_path,
+        &run_rootfs,
+        run_vcpu,
+        run_mem_mib,
     ) {
         Ok(candidate) => {
             eprintln!(
@@ -1504,6 +1530,10 @@ async fn handle_create_session(
         },
         None => None,
     };
+    // Hold the snapshot against eviction until the restore is done.
+    let golden_lease = golden_candidate
+        .as_ref()
+        .map(|g| crate::golden::lease(&g.meta.key));
     let cid = if let Some(ref golden) = golden_candidate {
         golden.guest_cid
     } else {
@@ -1735,6 +1765,7 @@ async fn handle_create_session(
         let vsock_clone = vsock_uds_path.clone();
         let vmm_factory_restore = vmm_factory.clone();
         let restore_res = tokio::task::spawn_blocking(move || -> Result<(), OrchestratorError> {
+            let _lease = golden_lease;
             let mut vmm = vmm_factory_restore(&vm_id_restore, golden_clone.guest_cid);
             crate::golden::restore_from_golden(
                 vmm.as_mut(),
@@ -1905,6 +1936,7 @@ async fn handle_create_session(
     let session_id_clone = session_id.clone();
     let timer_vmm = timer.clone();
 
+    let (cold_rootfs, cold_vcpu, cold_mem_mib) = (run_rootfs.clone(), run_vcpu, run_mem_mib);
     let start_res =
         tokio::task::spawn_blocking(move || -> Result<(u32, u64), OrchestratorError> {
             let vmm_t = std::time::Instant::now();
@@ -1916,7 +1948,7 @@ async fn handle_create_session(
             let started = (|| -> Result<(u32, u64), OrchestratorError> {
                 let kernel_path = resolve_guest_kernel_path();
                 set_kernel_shared(&timer_vmm, &kernel_path);
-                let rootfs_path = crate::golden::resolve_rootfs_path();
+                let rootfs_path = cold_rootfs;
                 let log_path =
                     std::env::temp_dir().join(format!("vam-fc-log-{}.log", vm_id_for_config));
                 let metrics_path =
@@ -1925,7 +1957,7 @@ async fn handle_create_session(
                 let config = vam_core::MicroVmConfigBuilder::new()
                     .with_kernel(kernel_path)
                     .with_rootfs(rootfs_path)
-                    .with_limits(2, 512)
+                    .with_limits(cold_vcpu, cold_mem_mib)
                     .with_guest_cid(cid)
                     .with_boot_arg(&format!(
                         "instance_id={} cid={} clocksource=kvm-clock",

@@ -118,6 +118,9 @@ pub(crate) fn freeze_agent(
     }
 
     freezer.finish()?;
+    // The agent's image must exist here and meet its skills; none named means the standard base,
+    // written in so the released version says which machine it boots (design/vam-image.md 3.2).
+    crate::node_base::seal_agent_image(store, &mut agent, owner)?;
     agent
         .validate()
         .map_err(|e| OrchestratorError::InvalidContract(e.to_string()))?;

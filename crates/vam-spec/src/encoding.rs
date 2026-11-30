@@ -44,7 +44,8 @@ pub fn json_to_proto<T: Message + Default>(proto_name: &str, json: &str) -> Resu
         .get_message_by_name(proto_name)
         .ok_or_else(|| format!("message '{}' not found in descriptor pool", proto_name))?;
 
-    let json = expand_permission_enum_json(&desc, json)?;
+    let json = expand_image_ref_shorthand(json)?;
+    let json = expand_permission_enum_json(&desc, &json)?;
     let mut deserializer = Deserializer::from_str(&json);
     let dynamic = DynamicMessage::deserialize(desc, &mut deserializer)
         .map_err(|e| format!("failed to deserialize JSON: {}", e))?;
@@ -62,6 +63,39 @@ pub fn json_to_proto<T: Message + Default>(proto_name: &str, json: &str) -> Resu
         T::decode(&*buf).map_err(|e| format!("failed to decode concrete message: {}", e))?;
 
     Ok(concrete)
+}
+
+/// Author JSON may write `"imageRef": "vam/node:1"`; the stored form is a `ResourceRef` object.
+/// Any object key `imageRef` holding a string is expanded, wherever the agent sits in the body.
+fn expand_image_ref_shorthand(json: &str) -> Result<std::borrow::Cow<'_, str>, String> {
+    if !json.contains("\"imageRef\"") {
+        return Ok(std::borrow::Cow::Borrowed(json));
+    }
+    let mut value: Value =
+        serde_json::from_str(json).map_err(|e| format!("failed to parse JSON: {e}"))?;
+    fn walk(v: &mut Value) -> Result<(), String> {
+        match v {
+            Value::Object(map) => {
+                if let Some(Value::String(short)) = map.get("imageRef") {
+                    let r = crate::image_ref::short_to_ref(short)?;
+                    let urn = r.resource_id.map(|i| i.urn).unwrap_or_default();
+                    let major = r.version.map(|v| v.major).unwrap_or_default();
+                    map.insert(
+                        "imageRef".into(),
+                        serde_json::json!({
+                            "resourceId": { "urn": urn },
+                            "version": { "major": major }
+                        }),
+                    );
+                }
+                map.values_mut().try_for_each(walk)
+            }
+            Value::Array(items) => items.iter_mut().try_for_each(walk),
+            _ => Ok(()),
+        }
+    }
+    walk(&mut value)?;
+    Ok(std::borrow::Cow::Owned(value.to_string()))
 }
 
 /// Author JSON for permission enums is design §IV.2 (`bySideEffect`, `ask`).
@@ -789,5 +823,22 @@ mod tests {
 
         let unknown = r#"{"message":"m","surprise":1}"#;
         assert!(json_to_proto::<RunGrantRequest>("vam.v1.RunGrantRequest", unknown).is_err());
+    }
+
+    #[test]
+    fn image_ref_short_form_decodes_to_a_ref_and_object_form_still_works() {
+        use crate::v1::AgentSpec;
+        let short =
+            r#"{"displayName":"A","role":"r","systemInstructions":"x","imageRef":"vam/node:1"}"#;
+        let spec: AgentSpec = json_to_proto("vam.v1.AgentSpec", short).unwrap();
+        assert_eq!(
+            crate::image_ref::ref_to_short(spec.image_ref.as_ref().unwrap()).as_deref(),
+            Some("vam/node:1")
+        );
+        let json = proto_to_json("vam.v1.AgentSpec", &spec).unwrap();
+        let again: AgentSpec = json_to_proto("vam.v1.AgentSpec", &json).unwrap();
+        assert_eq!(again.image_ref, spec.image_ref);
+        let bad = r#"{"displayName":"A","role":"r","systemInstructions":"x","imageRef":"nope"}"#;
+        assert!(json_to_proto::<AgentSpec>("vam.v1.AgentSpec", bad).is_err());
     }
 }

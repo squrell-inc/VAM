@@ -1839,12 +1839,23 @@ impl Engine {
 
     /// `expect: { node: { fields } }`: `GET /v1/node`, fields as dotted paths from its body.
     fn expect_node(&mut self, n: &crate::scenario::NodeExpect) -> Result<(), Fail> {
-        let r = self.api.get("/v1/node").map_err(conn)?;
-        let body = r.json();
-        let mut bad = field_problems(&body, &n.fields);
-        if !r.ok() {
-            bad.insert(0, format!("GET /v1/node answered {}", r.status));
-        }
+        let end = n
+            .within
+            .as_deref()
+            .and_then(parse_duration)
+            .map(|d| (Instant::now() + d).min(self.deadline));
+        let bad = loop {
+            let r = self.api.get("/v1/node").map_err(conn)?;
+            let body = r.json();
+            let mut bad = field_problems(&body, &n.fields);
+            if !r.ok() {
+                bad.insert(0, format!("GET /v1/node answered {}", r.status));
+            }
+            if bad.is_empty() || end.is_none_or(|e| Instant::now() >= e) {
+                break bad;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        };
         if bad.is_empty() {
             Ok(())
         } else {
