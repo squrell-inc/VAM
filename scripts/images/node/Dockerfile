@@ -40,13 +40,16 @@ RUN set -eux; \
     /usr/local/bin/node --version; \
     /usr/local/bin/npm --version
 
-# Nothing installs in the guest (locked decision 5): npm has no registry to reach, as pip has no
-# index, and a skill brings its packages by lockfile.
+# Nothing installs in the guest (locked decision 5): npm gets an unreachable registry and the
+# offline flag, as pip has no index, and a skill brings its packages by lockfile. The config is
+# read from npm's own global path (<prefix>/etc/npmrc, prefix /usr/local) and shown at build time.
 RUN set -eux; \
-    mkdir -p /usr/local/etc; printf 'offline=true\nfund=false\naudit=false\nupdate-notifier=false\n' > /usr/local/etc/npmrc; \
-    if HOME=/tmp npm install --no-save --prefix /tmp/npmprobe left-pad >/dev/null 2>&1; then echo "npm install must fail" >&2; exit 1; fi; \
+    mkdir -p /usr/local/etc; \
+    printf 'offline=true\nregistry=http://127.0.0.1:9/\nfund=false\naudit=false\nupdate-notifier=false\n' > /usr/local/etc/npmrc; \
+    HOME=/tmp npm config get globalconfig offline registry; \
+    if HOME=/tmp npm install --no-save --prefix /tmp/npmprobe left-pad >/tmp/npmprobe.log 2>&1; then cat /tmp/npmprobe.log; echo "npm install must fail" >&2; exit 1; fi; \
     node -e 'console.log(process.versions.node)'; \
-    rm -rf /tmp/npmprobe /root/.npm
+    rm -rf /tmp/npmprobe /tmp/npmprobe.log /root/.npm
 
 RUN set -eux; \
     apt-get clean; \
