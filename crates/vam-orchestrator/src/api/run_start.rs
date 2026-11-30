@@ -411,6 +411,12 @@ pub async fn start_run(
         inbox::Admit::Busy { kind, refusal } => return Err(StartError::Busy { kind, refusal }),
     }
 
+    // A new run of a shared App counts against the App's concurrent-run quota (steers and
+    // queued messages returned above).
+    if !spec.app_id.is_empty() {
+        state.store.check_run_quota(&spec.app_id)?;
+    }
+
     let workspace_meta = read_bound_workspace_meta(&workspace_id)?;
 
     if let (Some(bound), Some(requested)) = (

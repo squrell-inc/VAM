@@ -215,6 +215,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "ALTER TABLE spaces ADD COLUMN keep INTEGER NOT NULL DEFAULT 0",
         [],
     );
+    crate::app_quota::init_schema(connection)?;
     Ok(())
 }
 

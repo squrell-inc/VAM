@@ -181,6 +181,18 @@ impl From<OrchestratorError> for ApiError {
                 ),
                 retryable: false,
             },
+            OrchestratorError::QuotaExceeded {
+                reason,
+                limit,
+                retry_after_secs,
+            } => ApiError {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                code: VamErrorCode::ResourceExhausted,
+                message: format!(
+                    "{reason}: the App is over its limit of {limit}; try again in {retry_after_secs}s"
+                ),
+                retryable: true,
+            },
             OrchestratorError::AgentWorkspaceMismatch {
                 workspace_id,
                 bound,
