@@ -145,6 +145,8 @@ pub async fn process(ctx: &Ctx<'_>, candidates: &[BakeCandidate]) {
             continue;
         }
         let mut keep: HashSet<String> = ctx.default_key.iter().cloned().collect();
+        keep.extend(golden::leased_keys());
+        keep.extend(pinned_keys());
         keep.insert(key.clone());
         let room = ctx.max_bytes.saturating_sub(ctx.estimate_bytes);
         let report =
@@ -181,6 +183,130 @@ pub async fn process(ctx: &Ctx<'_>, candidates: &[BakeCandidate]) {
     }
 }
 
+// ---- Snapshots a run asks for (VAM image I2) ----
+//
+// A run picks its image and VM size, so the snapshot it wants may not be the default image at
+// the default size. `want` asks the queue to bake one: at agent release, and when a run finds
+// none (its first run boots cold, never waits, and the next one restores). A key a want names is
+// pinned: eviction removes it last of all, and when pinned keys alone fill the budget the bake is
+// reported `over_budget` and not retried, instead of thrashing.
+
+/// A snapshot to bake: an image the node holds, at a VM size.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Want {
+    pub name: String,
+    pub vcpu: u8,
+    pub mem_mib: usize,
+}
+
+impl Want {
+    /// The key `GET /v1/node` and the state map use: the plain image name at the default size.
+    pub fn label(&self) -> String {
+        if self.vcpu == golden::GOLDEN_VCPU && self.mem_mib == golden::GOLDEN_MEM_MIB {
+            self.name.clone()
+        } else {
+            format!("{}@{}x{}", self.name, self.vcpu, self.mem_mib)
+        }
+    }
+}
+
+static WANTS: LazyLock<std::sync::Mutex<Vec<Want>>> =
+    LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+static WANT_SIGNAL: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
+static PINNED: LazyLock<std::sync::Mutex<HashSet<String>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+
+/// Keys a want has named since this node started.
+pub fn pinned_keys() -> HashSet<String> {
+    PINNED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Ask the queue to bake this snapshot in the background. Cheap and safe to call on every run:
+/// a want already waiting is not added twice.
+pub fn want(name: &str, vcpu: u8, mem_mib: usize) {
+    let w = Want {
+        name: name.to_string(),
+        vcpu,
+        mem_mib,
+    };
+    let mut wants = WANTS.lock().unwrap_or_else(|e| e.into_inner());
+    if !wants.contains(&w) {
+        wants.push(w);
+        WANT_SIGNAL.notify_one();
+    }
+}
+
+fn take_wants() -> Vec<Want> {
+    std::mem::take(&mut *WANTS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// What one pass over wants needs; closures stand in for the node and the VMM in tests.
+pub struct WantCtx<'a> {
+    pub drive9_root: &'a Path,
+    pub max_bytes: u64,
+    pub default_key: Option<String>,
+    pub held_rootfs_hashes: HashSet<String>,
+    /// The golden key of an image at a size.
+    pub key_of: &'a (dyn Fn(&Want) -> Result<String, OrchestratorError> + Sync),
+    pub bake: &'a (dyn Fn(Want) -> BakeFuture + Sync),
+    pub busy: &'a (dyn Fn() -> bool + Sync),
+    pub poll: Duration,
+}
+
+/// Bakes each wanted snapshot that is missing, one at a time.
+pub async fn process_wants(ctx: &WantCtx<'_>, wants: &[Want]) {
+    let golden_base = golden::golden_root(ctx.drive9_root);
+    for w in wants {
+        while (ctx.busy)() {
+            tokio::time::sleep(ctx.poll).await;
+        }
+        let key = match (ctx.key_of)(w) {
+            Ok(k) => k,
+            Err(e) => {
+                tracing::warn!(image = %w.label(), "golden bake skipped, no key: {e}");
+                set_state(&w.label(), GoldenState::Failed);
+                continue;
+            }
+        };
+        PINNED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone());
+        if golden::golden_ready(ctx.drive9_root, &key) {
+            set_state(&w.label(), GoldenState::Baked);
+            continue;
+        }
+        let mut keep: HashSet<String> = ctx.default_key.iter().cloned().collect();
+        keep.extend(golden::leased_keys());
+        keep.extend(pinned_keys());
+        let estimate = (w.mem_mib as u64 + 64) * 1024 * 1024;
+        let room = ctx.max_bytes.saturating_sub(estimate);
+        let report =
+            golden::evict_golden_to_budget(&golden_base, room, &keep, &ctx.held_rootfs_hashes);
+        if report.bytes_after > room {
+            tracing::warn!(
+                image = %w.label(),
+                used = report.bytes_after,
+                budget = ctx.max_bytes,
+                "pinned golden snapshots fill the budget; not baked"
+            );
+            set_state(&w.label(), GoldenState::OverBudget);
+            continue;
+        }
+        set_state(&w.label(), GoldenState::Baking);
+        match (ctx.bake)(w.clone()).await {
+            Ok(_) => {
+                tracing::info!(image = %w.label(), key = %key, "golden snapshot baked");
+                set_state(&w.label(), GoldenState::Baked);
+            }
+            Err(e) => {
+                tracing::warn!(image = %w.label(), "golden bake failed: {e}");
+                set_state(&w.label(), GoldenState::Failed);
+            }
+        }
+    }
+}
+
 fn mark_evicted(owner: &HashMap<String, String>, removed: &[String]) {
     for key in removed {
         if let Some(name) = owner.get(key) {
@@ -190,7 +316,8 @@ fn mark_evicted(owner: &HashMap<String, String>, removed: &[String]) {
 }
 
 /// Starts after "Ready". Records the default image's state, waits for the other images to
-/// finish verifying, then bakes each. Returns when the queue is empty (or off).
+/// finish verifying, then bakes each, then serves `want`s for as long as the node runs. Returns
+/// at once when snapshots or background bakes are off.
 pub async fn run(
     vmm_factory: VmmFactory,
     drive9_root: PathBuf,
@@ -219,39 +346,83 @@ pub async fn run(
         tokio::time::sleep(Duration::from_secs(2)).await;
         waited += Duration::from_secs(2);
     };
-    if candidates.is_empty() {
-        return;
+    let budget = max_bytes_from(std::env::var(BUDGET_ENV).ok().as_deref());
+    if !candidates.is_empty() {
+        let key_of = |rootfs: &Path| {
+            golden::golden_key_for(rootfs, golden::GOLDEN_VCPU, golden::GOLDEN_MEM_MIB)
+        };
+        let bake_root = drive9_root.clone();
+        let bake_factory = vmm_factory.clone();
+        let bake = move |rootfs: PathBuf| -> BakeFuture {
+            let factory = bake_factory.clone();
+            let root = bake_root.clone();
+            Box::pin(async move {
+                golden::bake_golden_for(
+                    factory,
+                    &root,
+                    &rootfs,
+                    golden::GOLDEN_VCPU,
+                    golden::GOLDEN_MEM_MIB,
+                )
+                .await
+            })
+        };
+        let busy_fn = {
+            let busy = busy.clone();
+            move || busy()
+        };
+        let ctx = Ctx {
+            drive9_root: &drive9_root,
+            max_bytes: budget,
+            estimate_bytes: estimate_bytes(),
+            default_key: default_key.clone(),
+            held_rootfs_hashes: crate::node_base::held_rootfs_hashes(),
+            key_of: &key_of,
+            bake: &bake,
+            busy: &busy_fn,
+            poll: Duration::from_secs(5),
+        };
+        process(&ctx, &candidates).await;
     }
-    let key_of =
-        |rootfs: &Path| golden::golden_key_for(rootfs, golden::GOLDEN_VCPU, golden::GOLDEN_MEM_MIB);
-    let bake_root = drive9_root.clone();
-    let bake = move |rootfs: PathBuf| -> BakeFuture {
-        let factory = vmm_factory.clone();
-        let root = bake_root.clone();
-        Box::pin(async move {
-            golden::bake_golden_for(
-                factory,
-                &root,
-                &rootfs,
-                golden::GOLDEN_VCPU,
-                golden::GOLDEN_MEM_MIB,
-            )
-            .await
-        })
-    };
-    let busy_fn = move || busy();
-    let ctx = Ctx {
-        drive9_root: &drive9_root,
-        max_bytes: max_bytes_from(std::env::var(BUDGET_ENV).ok().as_deref()),
-        estimate_bytes: estimate_bytes(),
-        default_key,
-        held_rootfs_hashes: crate::node_base::held_rootfs_hashes(),
-        key_of: &key_of,
-        bake: &bake,
-        busy: &busy_fn,
-        poll: Duration::from_secs(5),
-    };
-    process(&ctx, &candidates).await;
+    // Then serve wants for as long as the node runs.
+    loop {
+        let _ = tokio::time::timeout(Duration::from_secs(30), WANT_SIGNAL.notified()).await;
+        let wants = take_wants();
+        if wants.is_empty() {
+            continue;
+        }
+        let key_of = |w: &Want| -> Result<String, OrchestratorError> {
+            let rootfs =
+                crate::node_base::rootfs_of(&w.name)?.unwrap_or_else(golden::resolve_rootfs_path);
+            golden::golden_key_for(&rootfs, w.vcpu, w.mem_mib)
+        };
+        let bake_root = drive9_root.clone();
+        let bake_factory = vmm_factory.clone();
+        let bake = move |w: Want| -> BakeFuture {
+            let factory = bake_factory.clone();
+            let root = bake_root.clone();
+            Box::pin(async move {
+                let rootfs = crate::node_base::rootfs_of(&w.name)?
+                    .unwrap_or_else(golden::resolve_rootfs_path);
+                golden::bake_golden_for(factory, &root, &rootfs, w.vcpu, w.mem_mib).await
+            })
+        };
+        let busy_fn = {
+            let busy = busy.clone();
+            move || busy()
+        };
+        let ctx = WantCtx {
+            drive9_root: &drive9_root,
+            max_bytes: budget,
+            default_key: default_key.clone(),
+            held_rootfs_hashes: crate::node_base::held_rootfs_hashes(),
+            key_of: &key_of,
+            bake: &bake,
+            busy: &busy_fn,
+            poll: Duration::from_secs(5),
+        };
+        process_wants(&ctx, &wants).await;
+    }
 }
 
 #[cfg(test)]
@@ -422,5 +593,99 @@ mod tests {
         assert_eq!(state_of("q5-a").as_deref(), Some("baked"));
         assert!(!golden::golden_ready(rig.dir.path(), "leftover"));
         assert!(golden::golden_ready(rig.dir.path(), "default-key"));
+    }
+
+    async fn run_wants(rig: &Rig, wants: &[Want], max_bytes: u64, default_key: Option<&str>) {
+        let root = rig.dir.path().to_path_buf();
+        let key_of = |w: &Want| -> Result<String, OrchestratorError> {
+            Ok(format!(
+                "wkey-{}-{}x{}",
+                w.name.replace('/', "_"),
+                w.vcpu,
+                w.mem_mib
+            ))
+        };
+        let baked = rig.baked.clone();
+        let bake_root = root.clone();
+        let bake = move |w: Want| -> BakeFuture {
+            let baked = baked.clone();
+            let root = bake_root.clone();
+            Box::pin(async move {
+                let key = format!("wkey-{}-{}x{}", w.name.replace('/', "_"), w.vcpu, w.mem_mib);
+                baked.lock().unwrap().push(key.clone());
+                write_snapshot(&root, &key, &format!("hash-{}", w.name), 300);
+                Ok(key)
+            })
+        };
+        let held: HashSet<String> = wants.iter().map(|w| format!("hash-{}", w.name)).collect();
+        let ctx = WantCtx {
+            drive9_root: &root,
+            max_bytes,
+            default_key: default_key.map(str::to_string),
+            held_rootfs_hashes: held,
+            key_of: &key_of,
+            bake: &bake,
+            busy: &|| false,
+            poll: Duration::from_millis(1),
+        };
+        process_wants(&ctx, wants).await;
+    }
+
+    #[tokio::test]
+    async fn a_wanted_size_bakes_once_and_shows_under_its_own_label() {
+        let rig = rig();
+        let w = Want {
+            name: "w1/img".into(),
+            vcpu: 2,
+            mem_mib: 1024,
+        };
+        run_wants(&rig, &[w.clone(), w.clone()], 1 << 30, None).await;
+        assert_eq!(rig.baked.lock().unwrap().len(), 1);
+        assert_eq!(state_of("w1/img@2x1024").as_deref(), Some("baked"));
+        assert_eq!(w.label(), "w1/img@2x1024");
+        let d = Want {
+            name: "w1/img".into(),
+            vcpu: golden::GOLDEN_VCPU,
+            mem_mib: golden::GOLDEN_MEM_MIB,
+        };
+        assert_eq!(d.label(), "w1/img");
+    }
+
+    #[tokio::test]
+    async fn a_leased_snapshot_survives_a_bake_that_needs_room() {
+        let rig = rig();
+        write_snapshot(rig.dir.path(), "leased-key", "hash-w2-old", 300);
+        let _lease = golden::lease("leased-key");
+        let one = golden::golden_bytes(&golden::golden_root(rig.dir.path()));
+        // Room for the leased snapshot and one more, nothing else.
+        let w = Want {
+            name: "w2/new".into(),
+            vcpu: 2,
+            mem_mib: 512,
+        };
+        run_wants(&rig, &[w], one + (576 << 20), None).await;
+        assert!(golden::golden_ready(rig.dir.path(), "leased-key"));
+    }
+
+    #[tokio::test]
+    async fn pinned_snapshots_that_fill_the_budget_report_over_budget_and_are_kept() {
+        let rig = rig();
+        let a = Want {
+            name: "w3/a".into(),
+            vcpu: 2,
+            mem_mib: 512,
+        };
+        let b = Want {
+            name: "w3/b".into(),
+            vcpu: 2,
+            mem_mib: 512,
+        };
+        // The budget holds one snapshot: the first want bakes, the second finds it pinned.
+        let one_snapshot = 3 * (300 * 1024 / 3) as u64 + (576u64 << 20);
+        run_wants(&rig, std::slice::from_ref(&a), one_snapshot, None).await;
+        run_wants(&rig, std::slice::from_ref(&b), one_snapshot, None).await;
+        assert_eq!(state_of("w3/a").as_deref(), Some("baked"));
+        assert_eq!(state_of("w3/b").as_deref(), Some("over_budget"));
+        assert!(golden::golden_ready(rig.dir.path(), "wkey-w3_a-2x512"));
     }
 }

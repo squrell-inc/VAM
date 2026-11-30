@@ -665,6 +665,16 @@ pub async fn start_run(
         .into());
     }
 
+    // The machine this run boots: the agent version's image and a VM size inside the operator's
+    // caps (VAM image I2). An image the node does not hold fails the run now, before any VM.
+    let run_image = match crate::node_base::resolve_run_image(&state.store, &agent) {
+        Ok(image) => image,
+        Err(e) => {
+            let _ = state.store.update_run_state(&run_id, "FAILED");
+            return Err(e.into());
+        }
+    };
+
     if let Err(e) = state.store.create_session_with_owner(
         &session_id,
         Some(&format!("run-session-{}", spec.idempotency_key)),
@@ -675,6 +685,27 @@ pub async fn start_run(
     ) {
         let _ = state.store.update_run_state(&run_id, "FAILED");
         return Err(e.into());
+    }
+
+    if let Some(image) = run_image {
+        let request = agent
+            .resource_requirements
+            .as_ref()
+            .map(|r| (r.vcpu_count, r.memory_mib));
+        let size = crate::vm_size::SizeClasses::from_env().resolve(request, None);
+        let row = crate::session_image::SessionImage {
+            image: image.clone(),
+            vcpu: size.size.vcpu,
+            mem_mib: size.size.mem_mib,
+            clamped: size.clamped,
+        };
+        if let Err(e) = state.store.set_session_image(&session_id, &row) {
+            let _ = state.store.update_run_state(&run_id, "FAILED");
+            return Err(e.into());
+        }
+        // The snapshot for this image and size, in the background if it is not there. This run
+        // boots cold if it is missing; the next one restores.
+        crate::golden_queue::want(&image, row.vcpu, row.mem_mib);
     }
 
     let manager = state.manager.clone();
