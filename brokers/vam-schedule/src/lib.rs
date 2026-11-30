@@ -16,6 +16,7 @@ pub mod idempotency;
 pub mod manage;
 pub mod manifest;
 pub mod ops;
+pub mod reconcile;
 pub mod serve;
 pub mod state;
 pub mod store;

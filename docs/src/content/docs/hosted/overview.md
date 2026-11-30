@@ -34,7 +34,7 @@ The broker serves `HostedBroker` (`hosted_services.proto:280-287`) with seven ca
 
 A broker that may ask `vamd` to start runs declares `run_request_permission` in its manifest (`hosted_services.proto:98`): the `grant_tools` whose `Invoke` may carry a `RunGrant`, the `loop_guarded_tools` that are refused inside a triggered run, a receipt `surface` and request limits. A limit left at 0 means the node default (for example 50 active grants per user, `vam-spec/src/validation.rs:661`), never unlimited. The operator approves the declaration with the same subset gate as secrets and egress domains.
 
-`vamd` serves `HostedTriggerGateway` (`hosted_services.proto:364`) to such a broker on a socket of its own, with `RequestRunTrigger` and `RevokeRunGrant`. The run starts as the user who approved the grant. `CallerContext` carries `space_id`, `thread_id` and `run_source` (`"broker:<id>"` for a triggered run). Proved by `trigger-starts-a-run-as-the-grant-owner`, `grant-token-is-refused-over-http` and `revoked-grant-starts-nothing`. See [Broker-Triggered Runs](/hosted/triggered-runs/) for grants, the gateway and what `vamd` checks on a fire.
+`vamd` serves `HostedTriggerGateway` (`hosted_services.proto:364`) to such a broker on a socket of its own, with `RequestRunTrigger`, `RevokeRunGrant` and `CheckRunGrants`. The run starts as the user who approved the grant. `CallerContext` carries `space_id`, `thread_id` and `run_source` (`"broker:<id>"` for a triggered run). Proved by `trigger-starts-a-run-as-the-grant-owner`, `grant-token-is-refused-over-http` and `revoked-grant-starts-nothing`. See [Broker-Triggered Runs](/hosted/triggered-runs/) for grants, the gateway and what `vamd` checks on a fire.
 
 ## Install the brokers with the node
 

@@ -667,8 +667,8 @@ impl Engine {
             })
             .map(String::from)
             .ok_or_else(|| product("a grant to revoke", "no grant is listed"))?;
-        // A grant is its owner's: revoke as the identity that ran the latest run (the bootstrap
-        // key when none was named), the one the grants were listed as.
+        // The grant belongs to the user whose run asked for it, so that user's key revokes it
+        // (the same one `list_grants` read it with; the bootstrap key when the run had none).
         let key = self.last_run().ok().and_then(|i| self.run_key(i));
         let r = self
             .api

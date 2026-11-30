@@ -15,8 +15,9 @@ use vam_spec::v1::hosted_trigger_gateway_server::{
     HostedTriggerGateway, HostedTriggerGatewayServer,
 };
 use vam_spec::v1::{
-    ErrorStatus, RequestRunTriggerRequest, RequestRunTriggerResponse, RevokeRunGrantRequest,
-    RevokeRunGrantResponse, RunTriggerOutcome, VamErrorCode,
+    CheckRunGrantsRequest, CheckRunGrantsResponse, ErrorStatus, RequestRunTriggerRequest,
+    RequestRunTriggerResponse, RevokeRunGrantRequest, RevokeRunGrantResponse, RunTriggerOutcome,
+    VamErrorCode,
 };
 
 pub const TOKEN: &str = "vam_rg_rg_ABC.topsecret";
@@ -30,6 +31,9 @@ pub struct FakeGateway {
     pub revokes: Arc<Mutex<Vec<String>>>,
     pub revoke_error: Arc<Mutex<bool>>,
     pub hang: Arc<Mutex<bool>>,
+    /// What `CheckRunGrants` answers (unset: `UNIMPLEMENTED`) and the tokens it was asked about.
+    pub checks: Arc<Mutex<Option<Result<CheckRunGrantsResponse, tonic::Status>>>>,
+    pub checked: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 #[tonic::async_trait]
@@ -66,6 +70,29 @@ impl HostedTriggerGateway for FakeGateway {
             None
         };
         Ok(tonic::Response::new(RevokeRunGrantResponse { error }))
+    }
+
+    async fn check_run_grants(
+        &self,
+        request: tonic::Request<CheckRunGrantsRequest>,
+    ) -> Result<tonic::Response<CheckRunGrantsResponse>, tonic::Status> {
+        self.check_run_grants_impl(request).await
+    }
+}
+
+impl FakeGateway {
+    async fn check_run_grants_impl(
+        &self,
+        request: tonic::Request<CheckRunGrantsRequest>,
+    ) -> Result<tonic::Response<CheckRunGrantsResponse>, tonic::Status> {
+        self.checked
+            .lock()
+            .unwrap()
+            .push(request.into_inner().run_grant);
+        match self.checks.lock().unwrap().clone() {
+            Some(r) => r.map(tonic::Response::new),
+            None => Err(tonic::Status::unimplemented("CheckRunGrants")),
+        }
     }
 }
 

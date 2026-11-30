@@ -591,6 +591,56 @@ impl Store {
     }
 }
 
+/// What the grant check needs of a schedule.
+#[derive(Debug, Clone)]
+pub struct GrantRef {
+    pub schedule_id: String,
+    pub grant_id: String,
+    pub token: GrantToken,
+}
+
+impl Store {
+    /// The grants of the `active` and `needs_attention` schedules (the ones a revoke has not
+    /// ended yet), oldest id first.
+    pub fn grants_to_check(&self, limit: usize) -> Result<Vec<GrantRef>, ScheduleError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT schedule_id, grant_id, grant_token FROM schedules
+             WHERE state IN ('active', 'needs_attention') ORDER BY schedule_id LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            Ok(GrantRef {
+                schedule_id: r.get(0)?,
+                grant_id: r.get(1)?,
+                token: GrantToken::new(r.get::<_, String>(2)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// The gateway says this schedule's grant is gone: `state` is `revoked` or `expired`, the row
+    /// is disabled with no next fire and `reason` says why. The fires stay and no revoke is
+    /// queued (the grant is already gone). Applies only to the row's own grant while it is
+    /// `active` or `needs_attention`, so a re-bind or a delete that landed meanwhile wins.
+    /// Bumps `version`; returns whether the row changed.
+    pub fn mark_grant_ended(
+        &self,
+        schedule_id: &str,
+        grant_id: &str,
+        state: &str,
+        reason: &str,
+        now: i64,
+    ) -> Result<bool, ScheduleError> {
+        let n = self.conn().execute(
+            "UPDATE schedules SET state = ?3, state_reason = ?4, enabled = 0, next_fire_at = NULL,
+               backoff_until = NULL, attempts = 0, version = version + 1, updated_at = ?5
+             WHERE schedule_id = ?1 AND grant_id = ?2 AND state IN ('active', 'needs_attention')",
+            params![schedule_id, grant_id, state, reason, now],
+        )?;
+        Ok(n > 0)
+    }
+}
+
 /// A schedule as the tools show it (list, get, update). Carries the token for the re-bind path;
 /// the tools never put it in an answer.
 #[derive(Debug, Clone)]
@@ -1019,6 +1069,54 @@ fn migrate(conn: &Connection) -> Result<(), ScheduleError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plain(id: &str) -> NewSchedule {
+        NewSchedule {
+            schedule_id: id.into(),
+            grant_id: format!("rg_{id}"),
+            token: GrantToken::new("t"),
+            grant_expires_at: 4_000_000_000,
+            target_json: "{}".into(),
+            message_preview: String::new(),
+            owner_user_id: "u".into(),
+            creator_agent_urn: "a".into(),
+            title: "t".into(),
+            kind: "cron".into(),
+            expression: "0 * * * *".into(),
+            timezone: "UTC".into(),
+            catch_up: "latest".into(),
+            next_fire_at: Some(10),
+            now: 0,
+        }
+    }
+
+    #[test]
+    fn mark_grant_ended_disables_bumps_the_version_keeps_fires_and_queues_nothing() {
+        let s = Store::open_in_memory().unwrap();
+        s.insert_schedule(&plain("sch_a")).unwrap();
+        s.begin_fire("sch_a", 10, "scheduled", "k", None, 10)
+            .unwrap();
+        let v = s.get_schedule("sch_a").unwrap().unwrap().version;
+        // Another grant id (a re-bind landed): untouched.
+        assert!(!s
+            .mark_grant_ended("sch_a", "rg_other", "revoked", "revoked", 20)
+            .unwrap());
+        assert!(s
+            .mark_grant_ended("sch_a", "rg_sch_a", "expired", "expired", 20)
+            .unwrap());
+        let r = s.get_schedule("sch_a").unwrap().unwrap();
+        assert_eq!((r.state.as_str(), r.enabled), ("expired", false));
+        assert_eq!((r.next_fire_at, r.version), (None, v + 1));
+        assert_eq!(r.state_reason.as_deref(), Some("expired"));
+        assert_eq!(s.fires_for("sch_a").unwrap().len(), 1);
+        assert!(s.due_revokes(i64::MAX).unwrap().is_empty());
+        // Already ended (or deleting): not rewritten.
+        assert!(!s
+            .mark_grant_ended("sch_a", "rg_sch_a", "revoked", "revoked", 30)
+            .unwrap());
+        assert_eq!(s.get_schedule("sch_a").unwrap().unwrap().state, "expired");
+        assert!(s.grants_to_check(10).unwrap().is_empty());
+    }
 
     fn tables(s: &Store) -> Vec<String> {
         let conn = s.conn();

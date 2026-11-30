@@ -98,7 +98,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Arc::new(SystemClock),
         );
         // A create or update wakes the loop so it re-reads the earliest time.
-        broker = broker.clone().with_wake(sched.wake_handle());
+        broker = broker
+            .clone()
+            .with_wake(sched.wake_handle())
+            .with_grant_sync(sched.grant_sync());
         tokio::spawn(sched.run(loop_shutdown))
     });
     let listener = bind_unix_listener(&socket)?;
