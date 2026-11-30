@@ -54,6 +54,15 @@ features:
       - node-reports-the-standard-base-it-boots
       - node-reports-each-image-it-holds
       - an-installed-image-is-baked-before-its-first-run
+  - id: agent-names-its-image
+    area: "Install and node"
+    surface: "AgentSpec imageRef (short form vam/node:1); agent release checks the held image and the skills' runtimes; RunStatus machine; receipt image block; VAMD_VM_SIZES, VAMD_VM_MAX"
+    dev: [authoring/agent-spec, getting-started/installation]
+    arch: []
+    proves:
+      - agent-naming-an-image-the-node-lacks-is-refused-at-release
+      - skill-needing-a-runtime-the-agents-image-lacks-is-refused
+      - receipt-names-the-image-the-run-booted
   - id: skill-requires-runtime-refused-at-install
     area: "Install and node"
     surface: "skill manifest requiresRuntime (>=X[.Y[.Z]], =X, *)"

@@ -13,14 +13,13 @@ given:
 when:
   - edit-agent-draft: { piece: agent-on-node-image, set: { imageRef: "vam/base:2" } }
   - release-agent: { piece: agent-on-node-image, version: 1.1.0 }
-  - identity-request: { as: shared-app-on-node-image, credential: app-key, method: post, path: "/v1/runs", status: 202, body: { spec: { input: "Say hello" } } }
+  - identity-request: { as: shared-app-on-node-image, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-on-node-image}}/spaces", status: 201, body: { ref: customer-1 }, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: shared-app-on-node-image, credential: app-key, method: post, path: /v1/runs, status: 202, body: { spec: { spaceId: "{{sp}}", inputs: { prompt: "e2e-step:hello Say hello", model: mock-model } } }, remember: { field: status.runId.urn, as: run } }
+  - identity-request: { as: org-publisher, credential: key, method: post, path: "/v1/runs/{{run}}/stop", status: 200 }
 then:
-  - expect:
-      receipt:
-        fields:
-          receipt.image.imageUrn: { contains: node }
+  - identity-request: { as: shared-app-on-node-image, credential: app-key, method: get, path: "/v1/runs/{{run}}", status: 200, fields: { status.machine.image: "vam/node:1" } }
 guards:
   - vam:crates/vam-orchestrator/src/api/run_start.rs
   - vam:crates/vam-orchestrator/src/api/app_runs.rs
-status: pending
-expectFail: { step: when.0, class: product }
+
+status: active

@@ -432,16 +432,24 @@ names the image; a request above the cap runs at the cap and records `vm.clamped
 App pinned to an agent version keeps its image when a newer image is released; an agent version
 released before I2 keeps the node's old default image.
 
-- [ ] `ArtifactKind::Image`, image package (`image.json`), curated images registered as
-  released under the Squrell domain, short-form `imageRef` resolution
-- [ ] `ResourceRef image_ref` on `AgentSpec`; inherited through `extends`; release refuses a
-  missing image or an unmet `requiresRuntime`
-- [ ] Per-run rootfs and golden key in `manager.rs`; typed refusal for an image no longer held
-- [ ] VM size resolution: request, image floor, size classes (`VAMD_VM_SIZES`), cap
-  (`VAMD_VM_MAX`)
-- [ ] Receipt and run status: image URN, version, package digest, node rootfs digest, VM size
-- [ ] `legacy_default_image` recorded on the first I2 start; pre-I2 agent versions without
-  `imageRef` boot it; release warns on a drop to the standard base
+- [ ] `ArtifactKind::Image`, image package (`image.json`): moved to I3 by the owner's answer 3
+  (2026-11-30). In I2 `imageRef` resolves to the curated images a node holds, as
+  `urn:vam:image:vam.squrell.dev/<ns>/<name>` at an exact version; `vam-spec/src/image_ref.rs`
+  holds the short form and the match against a held image
+- [x] `ResourceRef image_ref = 24` on `AgentSpec` (W1, PR 218); short form in author JSON;
+  inherited through `extends` (`merge_agent_chain`); release refuses a missing image or an unmet
+  `requiresRuntime` or interpreter; a skill installs when any held image meets it
+- [x] Per-run rootfs and golden key in `manager.rs`, restore under a lease; typed refusal for an
+  image no longer held (W2, PR 221)
+- [x] VM size resolution: request, size classes (`VAMD_VM_SIZES`), cap (`VAMD_VM_MAX`), `clamped`
+  (W2). The image floor (`VM min-memory`) waits for I3: a manifest has no floor yet
+- [x] Receipt `image` block (name, URN, version, vCPU, memory, clamped, node rootfs digest of the
+  run's own image) and `RunStatus.machine` (W3)
+- [x] `legacy_default_image` recorded once on the first start that knows images; pre-I2 versions
+  boot it; release warns (`ReleaseAgentResponse.warnings`) on a drop to the standard base (W1)
+- [x] Background bake for wanted (image, size) snapshots on agent release and on a run that
+  finds none; wanted keys pinned; leases keep a restoring snapshot (W2). App create has no
+  hook of its own: the App's first run and the agent release cover it
 
 **Scenario delta** (W0 wrote these as pending, plus `an-evicted-snapshot-is-rebaked-and-a-leased-one-is-kept`; the release steps carry no `contains`, so the refusal text is checked in W1)
 
@@ -536,3 +544,4 @@ a PR whose resolved package list drifts from `packages.txt`.
 | 2026-11-29 | 1 | I1b (skill packages, W0-W2) closed on PR 171 into `feat/vam-image`, CI green. I1a (W3 image store and `status.images`, W4 recipes, `vam node init --image` and lane, W5 golden queue) is on hold by the owner until Apps can use extra images (I2 needs Apps P4). Start I1a just before I2; first merge `main` (agent access, PR 160) into `feat/vam-image`. Open follow-up: install-time package resolution in `marketplace/import.rs` (now uncontested on `main`). |
 
 | 2026-11-30 | 1 I1a | I1a closed: W2b install-time package resolve in `marketplace/import.rs` (PR 202), W3 image store and `status.images` (PR 203, S5, S6), W4 recipes, `vam node init --image` and the lane (PR 204; the lane built and booted `vam/node:1`), W5 golden snapshot per image (PR 212, S7 active): serial background bakes after Ready, session-cap gate, `VAMD_GOLDEN_MAX_BYTES` LRU eviction, `VAMD_GOLDEN_BACKGROUND=off`. Runs still boot only the default image; the per-agent `imageRef` is I2. Open for I2: a golden restore reserves guest CID 3 so one restore runs at a time, and a snapshot used by a run needs a lease against eviction |
+| 2026-11-30 | 2 | I2 built on the lane: W0 sync of `feat/apps-spaces` (PR 216) and pending scenarios (PR 217); W1 `imageRef` and release checks (PR 218); W2 per-run image, VM size, lease and background bakes (PR 221); W3 receipt, `RunStatus.machine`, docs. Known limits: an extending agent with no image of its own is not checked at release; refusals are plain 4xx text until the self-aware lane (S1) owns the denial shape; image VM floors and the `image` artifact kind wait for I3; one golden restore at a time stays (CID 3), so a second concurrent run on another image cold-boots |

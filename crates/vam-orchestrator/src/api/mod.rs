@@ -2770,11 +2770,29 @@ fn build_run_status(state: &AppState, run_id: &str) -> Result<RunStatus, ApiErro
             .ok()
             .flatten()
             .unwrap_or_default(),
+        machine: run_machine_of(state, run_id),
         step_statuses,
         waiting_for: question::waiting_for(&state.store, run_id, state_enum as i32),
         // Times the task was picked up again after a guest crash or a restart (both kinds).
         resumes: state.store.run_resumes(run_id) as i32,
         ..Default::default()
+    })
+}
+
+/// The image and VM size the run booted; absent for a run recorded before images.
+fn run_machine_of(state: &AppState, run_id: &str) -> Option<vam_spec::v1::RunMachine> {
+    let fact = state.store.run_facts(run_id).ok()?.images.into_iter().next()?;
+    let urn = vam_spec::image_ref::short_to_ref(&fact.image)
+        .ok()
+        .and_then(|r| r.resource_id)
+        .map(|id| id.urn)
+        .unwrap_or_default();
+    Some(vam_spec::v1::RunMachine {
+        image: fact.image,
+        image_urn: urn,
+        vcpu: fact.vcpu as i32,
+        memory_mib: fact.mem_mib as i32,
+        clamped: fact.clamped,
     })
 }
 
@@ -3822,8 +3840,19 @@ fn record_run_heads_before(
 /// digests when it runs in a microVM. Evidence only: a failure is logged.
 async fn record_run_isolation_fact(store: &SqliteWorkflowStore, run_id: &str, session_id: &str) {
     let inputs = crate::isolation::current();
+    // The image this session booted: its own rootfs is the one whose digest the receipt carries.
+    let machine = store.session_image(session_id).ok().flatten();
     let images = if inputs.guest_mode == "vm" {
-        match tokio::task::spawn_blocking(crate::golden::image_digests).await {
+        let run_rootfs = machine
+            .as_ref()
+            .and_then(|m| crate::node_base::rootfs_of(&m.image).ok().flatten());
+        let digests = move || match run_rootfs {
+            Some(rootfs) => {
+                crate::golden::image_digests_of(&crate::golden::resolve_guest_kernel_path(), &rootfs)
+            }
+            None => crate::golden::image_digests(),
+        };
+        match tokio::task::spawn_blocking(digests).await {
             Ok(Ok(pair)) => Some(pair),
             Ok(Err(err)) => {
                 tracing::warn!("image digests unavailable for {run_id}: {err}");
@@ -3850,6 +3879,11 @@ async fn record_run_isolation_fact(store: &SqliteWorkflowStore, run_id: &str, se
         generation,
     ) {
         tracing::warn!("isolation write failed for {run_id}: {err}");
+    }
+    if let Some(machine) = machine {
+        if let Err(err) = store.record_run_image(run_id, session_id, &machine) {
+            tracing::warn!("run image write failed for {run_id}: {err}");
+        }
     }
 }
 

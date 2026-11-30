@@ -5909,6 +5909,23 @@ components:
         allowAnyPlaybook:
           type: boolean
           example: true
+        imageRef:
+          description: |
+            The VAM image every run of this version boots. Authors may write the short form
+            `"vam/node:1"`; it is stored as a `ResourceRef` (`urn:vam:image:<registry>/<namespace>/<name>`
+            at an exact version). Release refuses an image the node does not hold or one that lacks a
+            runtime a pinned skill needs, and writes the standard base in when none is named. A version
+            with none was released before images and boots the node's old default image.
+          type: object
+          properties:
+            resourceId:
+              $ref: "#/components/schemas/ResourceId"
+            version:
+              type: object
+              properties:
+                major: { type: integer }
+                minor: { type: integer }
+                patch: { type: integer }
 
     PutAgentRequest:
       type: object
@@ -7191,6 +7208,18 @@ components:
         resumes:
           type: integer
           description: "Times the task was picked up again after a crash or restart. Absent or 0 when it never was."
+        machine:
+          $ref: "#/components/schemas/RunMachine"
+
+    RunMachine:
+      type: object
+      description: The image and VM size the run booted. Absent for a run recorded before images.
+      properties:
+        image: { type: string, example: "vam/node:1" }
+        imageUrn: { type: string, example: "urn:vam:image:vam.squrell.dev/vam/node" }
+        vcpu: { type: integer }
+        memoryMib: { type: integer }
+        clamped: { type: boolean, description: "The request was above the operator's cap and the run got the cap." }
 
     CreateRunResponse:
       type: object
