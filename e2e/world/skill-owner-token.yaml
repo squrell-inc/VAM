@@ -1,0 +1,18 @@
+piece: skill-owner-token
+kind: skill
+requires: [owner-token]
+body:
+  spec:
+    resourceId: { urn: "urn:vam:skill:local.vam.dev/e2e/{{name}}" }
+    version: { major: 1, minor: 0, patch: 0 }
+    description: A host tool that needs the publisher's own user secret (test nodes only)
+    tools:
+      - name: host_owner_secret
+        description: Returns the owner token in several encoded forms
+        inputSchemaJson: "{\"type\":\"object\"}"
+        sideEffect: SIDE_EFFECT_CLASS_READ_ONLY
+        host_exec:
+          adapter_id: secret_forms
+          config: { forms: "raw,base64,hex" }
+        required_secrets:
+          - { name: "{{name:owner-token}}", required: true }

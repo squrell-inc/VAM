@@ -3180,15 +3180,28 @@ impl Engine {
                 )
             }
         };
+        let scope = match wp.scope.as_deref() {
+            None | Some("org") => 1,
+            Some("user") => 2,
+            Some(other) => {
+                return Err(Fail::new(
+                    Class::Scenario,
+                    "a secret scope of org or user",
+                    format!("scope `{other}` of secret piece `{alias}`"),
+                ))
+            }
+        };
+        let key = self.key_of(wp.owner.as_deref())?;
         let r = self
             .api
-            .put(
+            .put_as(
+                key.as_deref(),
                 "/v1/secrets",
                 &json!({
                     "bindingId": binding_id,
                     "value": value,
                     "kind": kind,
-                    "scope": 1,
+                    "scope": scope,
                     "allowedDestinations": destinations,
                 }),
             )

@@ -79,6 +79,11 @@ pub struct WorldPiece {
     pub binding_suffix: Option<String>,
     /// `secret` only: `egress` stores the value as an egress secret (default: inference).
     pub secret_kind: Option<String>,
+    /// `secret` only: `user` stores it in the vault scope of the `owner` identity (default: `org`).
+    pub scope: Option<String>,
+    /// `secret` only: alias of the `org` piece whose key writes the secret (default: the bootstrap
+    /// key). A user-scoped secret belongs to this identity's user.
+    pub owner: Option<String>,
     /// `secret` only: the hosts an egress secret is pinned to.
     #[serde(default)]
     pub allowed_destinations: Vec<String>,
