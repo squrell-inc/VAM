@@ -128,6 +128,7 @@ pub const APP_LIMIT_POLICY_ID: &str = "app-limit";
 /// permitted it".
 pub struct AppLimitGate {
     app_id: String,
+    digest: String,
     engine: CedarPolicyEngine,
 }
 
@@ -141,12 +142,18 @@ impl AppLimitGate {
             .map_err(|e| format!("the limit does not compile: {e}"))?;
         Ok(Self {
             app_id: app_id.to_string(),
+            digest: limit_digest(limit_text),
             engine,
         })
     }
 
     pub fn app_id(&self) -> &str {
         &self.app_id
+    }
+
+    /// `sha256:<hex>` of the limit text this gate enforces.
+    pub fn digest(&self) -> &str {
+        &self.digest
     }
 
     /// The reason text a denial by this limit carries.

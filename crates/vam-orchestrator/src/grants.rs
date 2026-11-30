@@ -219,6 +219,23 @@ pub fn check_call(
     let Some(run_arg) = run_arg.filter(|v| !v.is_null()) else {
         return Ok(None);
     };
+    // A run of a shared App never mints a grant: the child run it would start is not the App's,
+    // so it would carry neither the App's limit nor its secret partition.
+    match store.run_shared_app_id(facts.run_id) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            return Err(refuse(
+                "app_run",
+                "a shared App's run cannot start another run through a grant",
+            ))
+        }
+        Err(_) => {
+            return Err(refuse(
+                "app_run_unavailable",
+                "the run's App could not be read, so this grant is refused",
+            ))
+        }
+    }
     if facts.owner.trim().is_empty() {
         return Err(refuse("run_invalid", "the call has no owner"));
     }

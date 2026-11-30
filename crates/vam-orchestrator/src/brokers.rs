@@ -1280,7 +1280,7 @@ pub(crate) fn app_limit_for_session(
     store: &SqliteWorkflowStore,
     session_id: &str,
 ) -> Result<Option<Arc<vam_security::app_limit::AppLimitGate>>, OrchestratorError> {
-    let Some(run_id) = store.find_run_id_for_session(session_id).ok().flatten() else {
+    let Some(run_id) = store.find_run_id_for_session(session_id)? else {
         return Ok(None);
     };
     let Some(app_id) = store.run_app_id(&run_id)? else {

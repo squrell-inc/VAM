@@ -195,7 +195,7 @@ impl SqliteWorkflowStore {
     /// rows stay visible to every run. The owner still owns the session, its approvals and its
     /// budget: only secret and connection lookups use this.
     pub fn session_secret_principal(&self, session_id: &str) -> Result<String, OrchestratorError> {
-        if let Some(run_id) = self.find_run_id_for_session(session_id).ok().flatten() {
+        if let Some(run_id) = self.find_run_id_for_session(session_id)? {
             if let Some(app_id) = self.run_shared_app_id(&run_id)? {
                 return Ok(app_id);
             }
