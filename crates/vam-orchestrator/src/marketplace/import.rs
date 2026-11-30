@@ -245,6 +245,8 @@ struct Prepared {
 struct SkillPackage {
     archive: Vec<u8>,
     digest: String,
+    /// What the lockfile resolved to at install time (empty for a skill with none).
+    packages: Vec<vam_spec::v1::SkillPackageSet>,
 }
 
 fn prepare(
@@ -298,7 +300,19 @@ fn prepare(
             }
         }
         let skill = match &checked.spec {
-            CheckedSpec::Skill(_) => {
+            CheckedSpec::Skill(manifest) => {
+                // Same two checks as an upload: the default image must meet `requiresRuntime`, and
+                // the skill's hashed lockfile is fetched into the package cache now, so a bad or
+                // source-only lockfile refuses the install and the first run finds it cached.
+                crate::node_base::check_requires_runtime(manifest)
+                    .map_err(|e| fail(e.to_string()))?;
+                let resolved = crate::skill_package_deps::resolve_skill_dir(scratch.path())
+                    .map_err(|e| fail(e.to_string()))?;
+                crate::skill_package_deps::check_agent_total(
+                    resolved.iter().map(|r| r.bytes).sum(),
+                )
+                .map_err(|e| fail(e.to_string()))?;
+                let packages = crate::skill_package_deps::package_sets(&resolved);
                 let digest = vam_storage::skills_digest_from_dir(scratch.path());
                 if digest == "none" {
                     return Err(fail("the skill package is empty".into()));
@@ -307,7 +321,11 @@ fn prepare(
                 if archive.len() > crate::skill_package_admit::MAX_SKILL_PACKAGE_BYTES {
                     return Err(fail("the skill package is too large".into()));
                 }
-                Some(SkillPackage { archive, digest })
+                Some(SkillPackage {
+                    archive,
+                    digest,
+                    packages,
+                })
             }
             _ => None,
         };
@@ -980,6 +998,9 @@ fn write(
                 &crate::skill_packages::skill_blob_relpath(&owner, &s.digest),
                 &s.archive,
             )?;
+            if !s.packages.is_empty() {
+                store.put_skill_package_deps(&s.digest, &s.packages)?;
+            }
         }
     }
 

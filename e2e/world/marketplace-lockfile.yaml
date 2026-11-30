@@ -1,0 +1,7 @@
+piece: marketplace-lockfile
+kind: git-marketplace
+# An admin-added marketplace whose skill listings carry a lockfile: pinned-report, source-only-report.
+fixture: marketplace-lockfile
+url: https://lockfile.community.example/vam-marketplace
+publisherDomain: lockfile.community.example
+tags: [pinned-report-v1.0.0, source-only-report-v1.0.0]
