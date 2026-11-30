@@ -6,12 +6,16 @@
 //! strict schema validation. Anything that could widen authority (a `permit`, an `unless`, a
 //! scope that names another App or no App) is refused with a message the owner can read.
 
-use crate::engine::DEFAULT_CEDAR_SCHEMA;
+use crate::engine::{CedarPolicyEngine, DEFAULT_CEDAR_SCHEMA};
+use crate::pdp::{
+    DecisionOutcome, EvaluationContext, EvaluationRequest, PolicyDecisionPoint, PolicyMode,
+};
 use cedar_policy::{
     Effect, EntityUid, PolicySet, PrincipalConstraint, Schema, ValidationMode, Validator,
 };
 use sha2::{Digest, Sha256};
 use std::str::FromStr;
+use std::sync::Arc;
 
 /// Longest limit text accepted, in bytes.
 pub const APP_LIMIT_MAX_BYTES: usize = 16 * 1024;
@@ -112,6 +116,110 @@ pub fn validate_app_limit(text: &str, app_id: &str) -> Result<ValidatedLimit, St
     })
 }
 
+/// How every denial by an App limit begins, so a host can tell it from the agent's own rules.
+pub const APP_LIMIT_REASON_PREFIX: &str = "denied by the App limit of ";
+
+/// The policy id a denial by an App limit carries in `matching_policies`.
+pub const APP_LIMIT_POLICY_ID: &str = "app-limit";
+
+/// A run's App limit, ready to ask "does a forbid of the limit match this request?". Built from
+/// the stored text of a limit that passed [`validate_app_limit`]. The engine holds a blanket
+/// `permit` ahead of the limit, so a Deny means a forbid of the limit fired, never "nothing
+/// permitted it".
+pub struct AppLimitGate {
+    app_id: String,
+    engine: CedarPolicyEngine,
+}
+
+impl AppLimitGate {
+    /// Builds the gate. A text that no longer validates for `app_id` is an error, so the caller
+    /// can refuse the session instead of running it without its limit.
+    pub fn new(app_id: &str, limit_text: &str) -> Result<Self, String> {
+        validate_app_limit(limit_text, app_id)?;
+        let src = format!("permit (principal, action, resource);\n{limit_text}");
+        let engine = CedarPolicyEngine::from_default_schema(&src, PolicyMode::Enforce, 1)
+            .map_err(|e| format!("the limit does not compile: {e}"))?;
+        Ok(Self {
+            app_id: app_id.to_string(),
+            engine,
+        })
+    }
+
+    pub fn app_id(&self) -> &str {
+        &self.app_id
+    }
+
+    /// The reason text a denial by this limit carries.
+    pub fn reason(&self) -> String {
+        format!("{APP_LIMIT_REASON_PREFIX}{}", self.app_id)
+    }
+
+    /// `Some(reason)` when a forbid of the limit matches `req` for this App's agent.
+    pub fn forbids(&self, req: &EvaluationRequest) -> Option<String> {
+        match PolicyDecisionPoint::evaluate_in_app(&self.engine, req, &self.app_id) {
+            DecisionOutcome::Deny { .. } => Some(self.reason()),
+            _ => None,
+        }
+    }
+
+    /// `true` when a forbid of the limit matches an egress request to `host`.
+    pub fn forbids_egress(&self, host: &str) -> bool {
+        let req = EvaluationRequest {
+            principal: "Agent::\"egress\"".to_string(),
+            action: "Action::\"EgressRequest\"".to_string(),
+            resource: "Host::\"egress\"".to_string(),
+            context: EvaluationContext {
+                host: Some(host.to_string()),
+                ..Default::default()
+            },
+            entities: Vec::new(),
+        };
+        self.forbids(&req).is_some()
+    }
+}
+
+/// A decision point under an App limit: the inner point decides, and an Allow becomes a Deny
+/// when a forbid of the limit matches. The limit can only take authority away.
+pub struct AppLimitedPdp {
+    inner: Arc<dyn PolicyDecisionPoint>,
+    gate: Arc<AppLimitGate>,
+}
+
+impl AppLimitedPdp {
+    pub fn new(inner: Arc<dyn PolicyDecisionPoint>, gate: Arc<AppLimitGate>) -> Self {
+        Self { inner, gate }
+    }
+}
+
+impl PolicyDecisionPoint for AppLimitedPdp {
+    fn evaluate(&self, req: &EvaluationRequest) -> DecisionOutcome {
+        let out = self.inner.evaluate(req);
+        if out.is_allowed() {
+            if let Some(reason) = self.gate.forbids(req) {
+                return DecisionOutcome::Deny {
+                    diagnostic_message: reason,
+                    matching_policies: vec![APP_LIMIT_POLICY_ID.to_string()],
+                };
+            }
+        }
+        out
+    }
+    fn mode(&self) -> PolicyMode {
+        self.inner.mode()
+    }
+    fn generation(&self) -> u64 {
+        self.inner.generation()
+    }
+    fn policy_bundle_digest(&self) -> String {
+        // The limit is part of what decided, so it is part of the digest.
+        format!(
+            "{}+{}",
+            self.inner.policy_bundle_digest(),
+            self.gate.app_id()
+        )
+    }
+}
+
 /// Whether a policy text mentions the `App` entity type anywhere: agent and org policies must
 /// not (only an App limit may, and only in its scope). A text that does not parse reports
 /// `false`; the caller's own parse refuses it.
@@ -191,6 +299,91 @@ mod tests {
     fn empty_and_unparsable_text_is_refused() {
         assert!(validate_app_limit("  ", APP).is_err());
         assert!(validate_app_limit("forbid (", APP).is_err());
+    }
+
+    fn req(action: &str, resource: &str) -> EvaluationRequest {
+        EvaluationRequest {
+            principal: "Agent::\"urn:vam:agent:x\"".to_string(),
+            action: format!("Action::\"{action}\""),
+            resource: resource.to_string(),
+            context: EvaluationContext {
+                path: Some("/mnt/drive9/workspace/a".to_string()),
+                file_size_bytes: (action == "WriteFile").then_some(1),
+                ..Default::default()
+            },
+            entities: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_gate_fires_only_for_what_the_limit_forbids() {
+        let gate =
+            AppLimitGate::new(APP, &forbid("action == Action::\"WriteFile\", resource")).unwrap();
+        assert!(gate
+            .forbids(&req("WriteFile", "Path::\"/mnt/drive9/workspace/a\""))
+            .is_some());
+        assert!(gate
+            .forbids(&req("ReadFile", "Path::\"/mnt/drive9/workspace/a\""))
+            .is_none());
+        assert!(!gate.forbids_egress("a.test"));
+    }
+
+    #[test]
+    fn the_gate_matches_an_egress_host() {
+        let text = format!(
+            "forbid (principal in App::\"{APP}\", action == Action::\"EgressRequest\", resource) when {{ context.host == \"a.test\" }};"
+        );
+        let gate = AppLimitGate::new(APP, &text).unwrap();
+        assert!(gate.forbids_egress("a.test"));
+        assert!(!gate.forbids_egress("b.test"));
+    }
+
+    #[test]
+    fn a_limit_turns_an_allow_into_a_deny_and_never_a_deny_into_an_allow() {
+        struct Fixed(bool);
+        impl PolicyDecisionPoint for Fixed {
+            fn evaluate(&self, _: &EvaluationRequest) -> DecisionOutcome {
+                if self.0 {
+                    DecisionOutcome::Allow {
+                        matching_policies: vec![],
+                    }
+                } else {
+                    DecisionOutcome::Deny {
+                        diagnostic_message: "inner".into(),
+                        matching_policies: vec![],
+                    }
+                }
+            }
+            fn mode(&self) -> PolicyMode {
+                PolicyMode::Enforce
+            }
+            fn generation(&self) -> u64 {
+                1
+            }
+            fn policy_bundle_digest(&self) -> String {
+                "d".into()
+            }
+        }
+        let gate = Arc::new(
+            AppLimitGate::new(APP, &forbid("action == Action::\"WriteFile\", resource")).unwrap(),
+        );
+        let write = req("WriteFile", "Path::\"/mnt/drive9/workspace/a\"");
+        let read = req("ReadFile", "Path::\"/mnt/drive9/workspace/a\"");
+        let allow = AppLimitedPdp::new(Arc::new(Fixed(true)), gate.clone());
+        assert!(allow.evaluate(&write).is_denied());
+        assert!(allow.evaluate(&read).is_allowed());
+        let deny = AppLimitedPdp::new(Arc::new(Fixed(false)), gate);
+        assert!(deny.evaluate(&read).is_denied());
+        match allow.evaluate(&write) {
+            DecisionOutcome::Deny {
+                matching_policies,
+                diagnostic_message,
+            } => {
+                assert_eq!(matching_policies, vec![APP_LIMIT_POLICY_ID.to_string()]);
+                assert!(diagnostic_message.contains("App limit"));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

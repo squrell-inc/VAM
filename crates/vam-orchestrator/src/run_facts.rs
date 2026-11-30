@@ -40,6 +40,8 @@ pub mod decided_by {
     pub const GATE: &str = "gate";
     pub const SCRIPT_DIGEST_MISMATCH: &str = "script_digest_mismatch";
     pub const HOST_ERROR: &str = "host_error";
+    /// A forbid in the App's limit denied a call the agent's own rules allowed.
+    pub const APP_LIMIT: &str = "app_limit";
 }
 
 /// One tool decision, as the PEP made it. No arguments, paths or previews.

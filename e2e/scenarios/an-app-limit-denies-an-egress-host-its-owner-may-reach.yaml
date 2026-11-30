@@ -16,7 +16,7 @@ when:
   - identity-request: { as: shared-app-egress-probe, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-egress-probe}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
   - chat: { text: "e2e-step:probe Ask the origin", app: shared-app-egress-probe, space: "{{sp}}", wait: true }
 then:
-  - expect: { event: egress.decided, fields: { data.domain: oversize.e2e.test, data.disposition: DENY, data.reason: { contains: app limit } } }
+  - expect: { event: egress.decided, fields: { data.domain: oversize.e2e.test, data.disposition: DENY, data.policyId: { contains: App limit } } }
   - expect: { secret-absent: { secret: egress-token } }
 guards:
   - vam:crates/vam-orchestrator/src/security.rs
@@ -29,5 +29,4 @@ mock:
     reply: { toolCall: { name: host_egress_probe, args: {} } }
   - when: { step: probe, stepStart: true }
     reply: { toolCall: { name: load_skill, args: { skill: skill-egress-probe-an-app-limit-denies-an-egress-host-its-owner-may-reach } } }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

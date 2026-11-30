@@ -82,8 +82,7 @@ impl CedarPolicyEngine {
     /// in every mode (also Shadow), when the principal is not an `Agent` or `app_id`
     /// is not `app_` + 26 characters of `[a-z2-7]`.
     ///
-    /// This is an inherent method, not part of [`PolicyDecisionPoint`]. P5 decides how
-    /// the PEP reaches it (a downcast or a defaulted trait method).
+    /// The PEP reaches it through the defaulted [`PolicyDecisionPoint::evaluate_in_app`].
     pub fn evaluate_in_app(&self, req: &EvaluationRequest, app_id: &str) -> DecisionOutcome {
         self.evaluate_with(req, Some(app_id))
     }
@@ -237,6 +236,10 @@ impl CedarPolicyEngine {
 impl PolicyDecisionPoint for CedarPolicyEngine {
     fn evaluate(&self, req: &EvaluationRequest) -> DecisionOutcome {
         self.evaluate_with(req, None)
+    }
+
+    fn evaluate_in_app(&self, req: &EvaluationRequest, app_id: &str) -> DecisionOutcome {
+        self.evaluate_with(req, Some(app_id))
     }
 
     fn mode(&self) -> PolicyMode {
