@@ -11,7 +11,10 @@ use crate::golden::{GOLDEN_MEM_MIB, GOLDEN_VCPU};
 pub const SIZES_ENV: &str = "VAMD_VM_SIZES";
 pub const MAX_ENV: &str = "VAMD_VM_MAX";
 const DEFAULT_SIZES: &str = "2x512,2x1024,4x2048";
-const DEFAULT_MAX: &str = "4x2048";
+const DEFAULT_MAX_SIZE: VmSize = VmSize {
+    vcpu: 4,
+    mem_mib: 2048,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VmSize {
@@ -55,9 +58,7 @@ impl SizeClasses {
             .map(parse_list)
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| parse_list(DEFAULT_SIZES));
-        let max = max
-            .and_then(parse_one)
-            .unwrap_or_else(|| parse_one(DEFAULT_MAX).expect("default max"));
+        let max = max.and_then(parse_one).unwrap_or(DEFAULT_MAX_SIZE);
         classes.retain(|c| c.vcpu <= max.vcpu && c.mem_mib <= max.mem_mib);
         if classes.is_empty() {
             classes.push(max);
@@ -95,7 +96,8 @@ impl SizeClasses {
                 clamped: false,
             },
             None => Resolved {
-                size: *self.classes.last().expect("classes is never empty"),
+                // The largest class; `classes` is never empty.
+                size: self.classes.last().copied().unwrap_or(DEFAULT_MAX_SIZE),
                 clamped: true,
             },
         }
