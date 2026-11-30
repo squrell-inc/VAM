@@ -251,10 +251,10 @@ jobs:
         run: npm run check:gen
       - run: npm run typecheck
       - run: npm test
-      - name: Package builds and the tarball holds only dist and the README
+      - name: Package builds and the tarball holds only dist, the README and the licenses
         run: |
           npm run build
-          npm pack --dry-run --json | node -e 'const f=JSON.parse(require("fs").readFileSync(0,"utf8"))[0].files.map(x=>x.path); const bad=f.filter(p=>!(p==="package.json"||p==="README.md"||p.startsWith("dist/"))); if(bad.length){console.error("unexpected files:",bad);process.exit(1)}'
+          npm pack --dry-run --json | node -e 'const f=JSON.parse(require("fs").readFileSync(0,"utf8"))[0].files.map(x=>x.path); const bad=f.filter(p=>!(p==="package.json"||p==="README.md"||p.startsWith("LICENSE-")||p.startsWith("dist/"))); if(bad.length){console.error("unexpected files:",bad);process.exit(1)}'
 
   scenarios:
     name: scenarios (smoke)
