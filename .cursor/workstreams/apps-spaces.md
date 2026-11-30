@@ -3,7 +3,7 @@
 ```yaml
 status: active          # active | paused | done
 slug: apps-spaces
-current_phase: 7 (Phases 0, 2, 3 and 4 closed 2026-11-29, Phases 5 and 6 built 2026-11-30)
+current_phase: 8 (Phases 0, 2, 3 and 4 closed 2026-11-29, Phases 5, 6 and 7 built 2026-11-30)
 base_branch: feat/apps-spaces
 design_docs:
   - design/vam-apps-spaces.md   # read "Amendment 2026-11-28" first; it supersedes the phase list
@@ -756,14 +756,16 @@ reasons; erasure immediate.
 **Goal:** An outside developer can build on an App from TypeScript and manage it in Squrell-App.  
 **Depends on:** Phase 4 (Phases 5 and 6 for the docs' limits section)  
 **Plan:** https://claude.ai/artifact/QekBFBTxzRnm2KJBXySdN1 (30 Nov 2026; SDK in `sdk/typescript/`, Squrell-App lane branch `feat/apps-spaces`)  
+**As built:** `sdk/typescript` (`@vam/app-sdk`, in the VAM repo; types generated from `openapi.yaml`, CI `sdk` job), `examples/app-sdk`, docs `integrations/apps`, and Squrell-App `/apps` (PR 33 into its lane branch `feat/apps-spaces`). Runner step `node-script` runs repo Node scripts with an App key. The Space list now carries `keep`, `expiresAt` and `reapBlocked`.  
+**Hand-off from P7:** (1) The SDK is built and tested but not published to npm; a manual publish workflow is still to add, on Roshan's word. (2) The Squrell-App Apps writes (create App, issue and revoke key, move pin) go over HTTP; the desktop (Tauri) build has no dedicated write commands for them. (3) Retention and quota edits stay in the CLI; the screens only read them. (4) The two UI scenarios are Playwright specs against a stateful mock; no live spec against a real vamd. (5) Customer-facing Apps cannot answer approvals (D2); they wait for the owner.  
 **Exit:** TS SDK published (create Space, start run, follow
 `/v1/runs/{id}/events`, answer approvals); example app runs against a
 process-mode vamd; docs page live; Squrell-App Apps screens shipped.
 
-- [ ] AS-7.1 TypeScript SDK
-- [ ] AS-7.2 Example app
-- [ ] AS-7.3 Docs page
-- [ ] AS-7.4 Squrell-App Apps screens
+- [x] AS-7.1 TypeScript SDK
+- [x] AS-7.2 Example app
+- [x] AS-7.3 Docs page
+- [x] AS-7.4 Squrell-App Apps screens
 
 ## Explicitly later
 
