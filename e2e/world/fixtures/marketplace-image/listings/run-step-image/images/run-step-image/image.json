@@ -1,5 +1,5 @@
 {
-  "name": "vam-fixture/run-step-image",
+  "urn": "urn:vam:image:images.community.example/vam-fixture/run-step-image",
   "version": "1.0.0",
   "description": "Image with a RUN step",
   "from": "vam/base:2",

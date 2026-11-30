@@ -240,7 +240,17 @@ struct Prepared {
     checked: CheckedPackage,
     /// Skills: the package archive and its digest (`vam_storage::skills_digest_from_dir`).
     skill: Option<SkillPackage>,
+    /// Images: the recipe directory as an archive and its content digest.
+    image: Option<ImagePackage>,
 }
+
+struct ImagePackage {
+    archive: Vec<u8>,
+    digest: String,
+}
+
+/// The largest recipe archive a node keeps: the marketplace's per-artifact export cap.
+const IMAGE_ARCHIVE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 struct SkillPackage {
     archive: Vec<u8>,
@@ -329,11 +339,28 @@ fn prepare(
             }
             _ => None,
         };
+        let image = match &checked.spec {
+            CheckedSpec::Image(_) => {
+                let digest = vam_storage::skills_digest_from_dir(scratch.path());
+                if digest == "none" {
+                    return Err(fail("the image directory is empty".into()));
+                }
+                let archive = pack_tar_gz(scratch.path()).map_err(fail)?;
+                if archive.len() > IMAGE_ARCHIVE_MAX_BYTES {
+                    return Err(fail(format!(
+                        "the image directory is larger than {IMAGE_ARCHIVE_MAX_BYTES} bytes"
+                    )));
+                }
+                Some(ImagePackage { archive, digest })
+            }
+            _ => None,
+        };
         out.push(Prepared {
             kind,
             path: a.path.clone(),
             checked,
             skill,
+            image,
         });
     }
     check_listing_rules(&out, &listing.id)?;
@@ -605,6 +632,7 @@ fn table_of(kind: ArtifactKind) -> &'static str {
         ArtifactKind::Agent => "agents",
         ArtifactKind::Playbook => "playbooks",
         ArtifactKind::Connector => "connector_releases",
+        ArtifactKind::Image => "image_releases",
     }
 }
 
@@ -694,7 +722,8 @@ fn row_at(
 }
 
 /// The order artifacts are planned and written in: what others refer to comes first.
-const IMPORT_ORDER: [ArtifactKind; 4] = [
+const IMPORT_ORDER: [ArtifactKind; 5] = [
+    ArtifactKind::Image,
     ArtifactKind::Connector,
     ArtifactKind::Skill,
     ArtifactKind::Playbook,
@@ -792,6 +821,8 @@ fn plan_artifact(ctx: &mut PlanCtx<'_>, p: &Prepared) -> Result<Planned, Orchest
                 row: new_row,
             })
         }
+        // An image keeps the version its image.json declares; changed content needs a new version.
+        (CheckedSpec::Image(img), _) => plan_image(ctx, p, img, table, summary),
         // An agent, a playbook or a connector is versioned by the catalog: 1.0.0, then the next
         // patch whenever the content changes. Agents and playbooks are first frozen to the
         // listing's own releases.
@@ -818,7 +849,7 @@ fn plan_artifact(ctx: &mut PlanCtx<'_>, p: &Prepared) -> Result<Planned, Orchest
                     let digest = format!("{:x}", Sha256::digest(&bytes));
                     (bytes, digest)
                 }
-                CheckedSpec::Skill(_) => unreachable_spec(p)?,
+                CheckedSpec::Skill(_) | CheckedSpec::Image(_) => unreachable_spec(p)?,
             };
             let (version, new_row) = match existing(tx, row, listing, p.kind, table, &urn)? {
                 Some(l) if l.digest == digest => (l.version, None),
@@ -853,6 +884,63 @@ fn plan_artifact(ctx: &mut PlanCtx<'_>, p: &Prepared) -> Result<Planned, Orchest
         }
         (CheckedSpec::Skill(_), None) => unreachable_spec(p),
     }
+}
+
+/// An image: the version image.json declares, the recipe archive as the row, refused when the same
+/// version is installed with other content or an older version than the installed one arrives.
+fn plan_image(
+    ctx: &PlanCtx<'_>,
+    p: &Prepared,
+    img: &vam_spec::image_dir::CheckedImage,
+    table: &'static str,
+    summary: String,
+) -> Result<Planned, OrchestratorError> {
+    let (tx, row, listing) = (ctx.tx, ctx.row, ctx.listing);
+    let pkg = p
+        .image
+        .as_ref()
+        .ok_or_else(|| invalid(format!("image `{}` was not packed", p.path)))?;
+    let urn = p.checked.urn.clone();
+    let mut parts = img.version.split('.').filter_map(|n| n.parse::<i32>().ok());
+    let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(invalid(format!(
+            "image `{urn}` version `{}` is not major.minor.patch",
+            img.version
+        )));
+    };
+    let version = (a, b, c);
+    let latest = existing(tx, row, listing, p.kind, table, &urn)?;
+    let new_row = match row_at(tx, table, &urn, version)? {
+        Some(d) if d == pkg.digest => None,
+        Some(_) => {
+            return Err(conflict(format!(
+                "image `{urn}` {} is already installed with different content: the marketplace \
+                 must release the changed image under a new version",
+                img.version
+            )))
+        }
+        None => {
+            if let Some(l) = latest.filter(|l| version < l.version) {
+                return Err(conflict(format!(
+                    "image `{urn}` {} is older than the installed {}.{}.{}",
+                    img.version, l.version.0, l.version.1, l.version.2
+                )));
+            }
+            Some(NewRow {
+                spec_bytes: pkg.archive.clone(),
+                blob: None,
+            })
+        }
+    };
+    Ok(Planned {
+        kind: p.kind,
+        table,
+        urn,
+        version,
+        digest: pkg.digest.clone(),
+        summary_digest: summary,
+        row: new_row,
+    })
 }
 
 /// The id of an installed connector belongs to one URN: a connector whose id another installed

@@ -1,5 +1,5 @@
 {
-  "name": "vam-fixture/unhashed-image",
+  "urn": "urn:vam:image:images.community.example/vam-fixture/unhashed-image",
   "version": "1.0.0",
   "description": "Image without a lock",
   "from": "vam/base:2",

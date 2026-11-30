@@ -21,5 +21,4 @@ then:
 guards:
   - vam:crates/vam-orchestrator/src/marketplace/import.rs
   - vam:crates/vam-spec/src/vamfile_lite.rs
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

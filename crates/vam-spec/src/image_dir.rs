@@ -15,17 +15,22 @@ use crate::vamfile_lite::{self, ImageName, Recipe};
 pub const COPY_TOTAL_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A listing that passed [`check_dir`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CheckedImage {
+    /// `urn:vam:image:<domain>/<namespace>/<name>`.
+    pub urn: String,
+    /// `<namespace>/<name>`, the part of the URN after the domain.
     pub name: String,
+    /// `major.minor.patch`.
     pub version: String,
+    pub description: String,
     pub recipe: Recipe,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ImageJson {
-    name: String,
+    urn: String,
     version: String,
     #[serde(default)]
     description: String,
@@ -80,8 +85,10 @@ pub fn check_dir(dir: &Path) -> Result<CheckedImage, Vec<String>> {
 
     match (errors.is_empty(), meta, recipe) {
         (true, Some(m), Some(recipe)) => Ok(CheckedImage {
-            name: m.name,
+            name: name_of(&m.urn).unwrap_or_default().to_string(),
+            urn: m.urn,
             version: m.version,
+            description: m.description,
             recipe,
         }),
         _ => Err(errors),
@@ -108,11 +115,11 @@ fn check_meta(m: &ImageJson, recipe: Option<&Recipe>, errors: &mut Vec<String>) 
             && s.chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
     };
-    match m.name.split_once('/') {
+    match name_of(&m.urn).and_then(|n| n.split_once('/')) {
         Some((ns, leaf)) if slug(ns) && slug(leaf) => {}
         _ => errors.push(format!(
-            "image.json name '{}' must look like 'acme/pdf-tools' (namespace/name)",
-            m.name
+            "image.json urn '{}' must look like urn:vam:image:<domain>/<namespace>/<name>",
+            m.urn
         )),
     }
     let parts: Vec<&str> = m.version.split('.').collect();
@@ -198,6 +205,13 @@ fn check_copies(dir: &Path, r: &Recipe, errors: &mut Vec<String>) {
     }
 }
 
+/// `<namespace>/<name>` of an image URN: what follows the domain.
+pub fn name_of(urn: &str) -> Option<&str> {
+    let rest = urn.strip_prefix("urn:vam:image:")?;
+    let (domain, name) = rest.split_once('/')?;
+    (!domain.is_empty() && !name.is_empty()).then_some(name)
+}
+
 /// The `ImageName` a listing's recipe builds from, for a caller that needs it without the rest.
 pub fn from_of(checked: &CheckedImage) -> &ImageName {
     &checked.recipe.from
@@ -222,7 +236,7 @@ mod tests {
         write(
             dir,
             "image.json",
-            r#"{"name":"acme/jq-box","version":"1.0.0","description":"jq","from":"vam/base:2","runtimes":[],"vm":{"minMemory":1024}}"#,
+            r#"{"urn":"urn:vam:image:acme.example/acme/jq-box","version":"1.0.0","description":"jq","from":"vam/base:2","runtimes":[],"vm":{"minMemory":1024}}"#,
         );
     }
 
@@ -270,7 +284,7 @@ mod tests {
         write(
             d.path(),
             "image.json",
-            r#"{"name":"acme/jq-box","version":"1.0.0","description":"jq","from":"vam/node:1","runtimes":["java@21"],"vm":{"minMemory":512}}"#,
+            r#"{"urn":"urn:vam:image:acme.example/acme/jq-box","version":"1.0.0","description":"jq","from":"vam/node:1","runtimes":["java@21"],"vm":{"minMemory":512}}"#,
         );
         let e = check_dir(d.path()).expect_err("refused");
         assert_eq!(e.len(), 3, "{e:?}");
@@ -298,10 +312,10 @@ mod tests {
         write(
             d.path(),
             "image.json",
-            r#"{"name":"JqBox","version":"1","description":""}"#,
+            r#"{"urn":"urn:vam:image:acme.example/JqBox","version":"1","description":""}"#,
         );
         let e = check_dir(d.path()).expect_err("refused");
-        assert!(e.iter().any(|m| m.contains("namespace/name")));
+        assert!(e.iter().any(|m| m.contains("urn:vam:image:<domain>")));
         assert!(e.iter().any(|m| m.contains("major.minor.patch")));
         assert!(e.iter().any(|m| m.contains("needs a description")));
     }

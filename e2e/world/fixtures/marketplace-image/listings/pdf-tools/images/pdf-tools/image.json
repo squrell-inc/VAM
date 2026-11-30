@@ -1,5 +1,5 @@
 {
-  "name": "vam-fixture/pdf-tools",
+  "urn": "urn:vam:image:images.community.example/vam-fixture/pdf-tools",
   "version": "1.0.0",
   "description": "PDF tools",
   "from": "vam/base:2",
