@@ -98,6 +98,20 @@ fn secret_name(raw: &str) -> Result<String, OrchestratorError> {
     Ok(name)
 }
 
+/// A prod App's secrets change only through an org admin, like its limit.
+fn ensure_secret_writable(
+    state: &AppState,
+    auth: &AuthContext,
+    app: &AppRow,
+) -> Result<(), OrchestratorError> {
+    if state.store.app_stage(&app.app_id)? == crate::apps::STAGE_PROD && !auth.has_users_admin() {
+        return Err(OrchestratorError::PermissionDenied(
+            "a prod App's secrets can be changed only by an org admin".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// `PUT /v1/apps/{id}/secrets/{name}` `{value, kind?, allowedDestinations?}`: stores a value in
 /// the App's own vault partition. Runs of the App read it by that name; the owner's own secrets
 /// are never reachable from them. The value is write-only: no route returns it.
@@ -110,6 +124,7 @@ async fn put_app_secret(
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "PutAppSecret", SCOPE)?;
     let app = manageable_shared_app(&state, &auth, &id)?;
+    ensure_secret_writable(&state, &auth, &app)?;
     let name = secret_name(&name)?;
     let value: serde_json::Value =
         serde_json::from_str(&body).map_err(|e| bad(&format!("invalid JSON body: {e}")))?;
@@ -191,6 +206,7 @@ async fn delete_app_secret(
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "DeleteAppSecret", SCOPE)?;
     let app = manageable_shared_app(&state, &auth, &id)?;
+    ensure_secret_writable(&state, &auth, &app)?;
     let meta = state.vault.delete_secret_at(
         crate::secrets::SecretScope::User,
         &app.app_id,
