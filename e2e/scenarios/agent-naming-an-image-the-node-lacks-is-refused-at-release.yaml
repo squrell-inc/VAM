@@ -11,7 +11,6 @@ given:
 when:
   - release-agent: { piece: agent-on-missing-image, version: 1.0.0, refused: true }
 guards:
-  - vam:crates/vam-orchestrator/src/api/catalog_release.rs
+  - vam:crates/vam-orchestrator/src/catalog_freeze.rs
   - vam:crates/vam-orchestrator/src/node_base.rs
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

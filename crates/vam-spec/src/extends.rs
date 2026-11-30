@@ -76,6 +76,8 @@ pub struct MergedAgent {
     pub system_instructions: Option<String>,
     pub skills: Vec<ResourceRef>,
     pub capabilities: Vec<String>,
+    /// The nearest `image_ref` up the chain: a child's own, else its parent's.
+    pub image_ref: Option<ResourceRef>,
 }
 
 /// Why an `extends` chain could not be merged.
@@ -156,6 +158,7 @@ struct Accumulator {
     instructions: Option<String>,
     skills: Vec<ResourceRef>,
     granted: BTreeSet<String>,
+    image_ref: Option<ResourceRef>,
 }
 
 /// Merge `chain` from the root (no `extends`) through each child.
@@ -222,6 +225,7 @@ fn absorb_root(root: &AgentSpec) -> Accumulator {
         instructions,
         skills: root.skill_refs.clone(),
         granted: BTreeSet::new(),
+        image_ref: root.image_ref.clone(),
     }
 }
 
@@ -230,6 +234,9 @@ fn apply_child(
     child: &AgentSpec,
     skill_capabilities: &BTreeMap<String, Vec<String>>,
 ) -> Result<(), AgentMergeError> {
+    if child.image_ref.is_some() {
+        acc.image_ref = child.image_ref.clone();
+    }
     apply_instructions(acc, child.overlay.as_ref())?;
     apply_skills(acc, child.overlay.as_ref())?;
     apply_capabilities(acc, child.overlay.as_ref(), skill_capabilities)
@@ -333,6 +340,7 @@ fn finish(
         system_instructions: acc.instructions,
         skills: acc.skills,
         capabilities: capabilities.into_iter().collect(),
+        image_ref: acc.image_ref,
     })
 }
 
@@ -1017,5 +1025,68 @@ mod tests {
             previous = urn;
         }
         chain
+    }
+}
+
+#[cfg(test)]
+mod image_ref_tests {
+    use super::*;
+    use crate::image_ref::short_to_ref;
+    use crate::v1::agent_spec::InstructionSource;
+    use crate::v1::{ResourceId, Version};
+
+    fn root(image: Option<&str>) -> AgentSpec {
+        AgentSpec {
+            resource_id: Some(ResourceId {
+                urn: "urn:vam:agent:h/a/root".into(),
+            }),
+            display_name: "Root".into(),
+            role: "assistant".into(),
+            instruction_source: Some(InstructionSource::SystemInstructions("hi".into())),
+            image_ref: image.map(|i| short_to_ref(i).unwrap()),
+            ..Default::default()
+        }
+    }
+
+    fn child(image: Option<&str>) -> AgentSpec {
+        AgentSpec {
+            resource_id: Some(ResourceId {
+                urn: "urn:vam:agent:h/a/child".into(),
+            }),
+            display_name: "Child".into(),
+            role: "assistant".into(),
+            extends: Some(ResourceRef {
+                resource_id: Some(ResourceId {
+                    urn: "urn:vam:agent:h/a/root".into(),
+                }),
+                version: Some(Version {
+                    major: 1,
+                    ..Default::default()
+                }),
+                digest: Some(crate::v1::Digest {
+                    algorithm: 1,
+                    hex_hash: "aa".into(),
+                }),
+                locators: vec![],
+            }),
+            overlay: Some(AgentOverlay::default()),
+            image_ref: image.map(|i| short_to_ref(i).unwrap()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_child_inherits_the_parents_image_unless_it_sets_its_own() {
+        let none = BTreeMap::new();
+        let m = merge_agent_chain(&[root(Some("vam/node:1")), child(None)], &none).unwrap();
+        assert_eq!(m.image_ref, Some(short_to_ref("vam/node:1").unwrap()));
+        let m = merge_agent_chain(
+            &[root(Some("vam/node:1")), child(Some("vam/python:1"))],
+            &none,
+        )
+        .unwrap();
+        assert_eq!(m.image_ref, Some(short_to_ref("vam/python:1").unwrap()));
+        let m = merge_agent_chain(&[root(None), child(None)], &none).unwrap();
+        assert!(m.image_ref.is_none());
     }
 }

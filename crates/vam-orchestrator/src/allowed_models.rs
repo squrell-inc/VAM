@@ -66,7 +66,57 @@ impl SqliteWorkflowStore {
             "ALTER TABLE node_operator_settings ADD COLUMN default_gateway TEXT",
             [],
         );
+        let _ = connection.execute(
+            "ALTER TABLE node_operator_settings ADD COLUMN legacy_default_image TEXT",
+            [],
+        );
         Ok(())
+    }
+
+    /// The image this node booted before agents named one (`vam/node:1`, say), recorded on the
+    /// first start that knew about images. An agent version released before then has no
+    /// `imageRef` and boots this image. `None` until recorded.
+    pub fn legacy_default_image(&self) -> Result<Option<String>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let stored: Option<Option<String>> = connection
+            .query_row(
+                "SELECT legacy_default_image FROM node_operator_settings WHERE id = ?1",
+                params![SETTINGS_ROW_ID],
+                |row| row.get(0),
+            )
+            .optional_not_found()?;
+        Ok(stored.flatten().filter(|n| !n.is_empty()))
+    }
+
+    /// Record the default image once, on the first start that knows about images. Later starts
+    /// keep the first answer, so changing the node's default later cannot move old versions.
+    /// Returns the image on record.
+    pub fn record_legacy_default_image(&self, name: &str) -> Result<String, OrchestratorError> {
+        if let Some(existing) = self.legacy_default_image()? {
+            return Ok(existing);
+        }
+        let updated_at = unix_now_secs()?;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        connection.execute(
+            "
+            INSERT INTO node_operator_settings (id, allowed_models_json, updated_at, legacy_default_image)
+            VALUES (?1, '[]', ?2, ?3)
+            ON CONFLICT(id) DO UPDATE SET
+                legacy_default_image = COALESCE(NULLIF(legacy_default_image, ''), excluded.legacy_default_image),
+                updated_at = excluded.updated_at
+            ",
+            params![SETTINGS_ROW_ID, updated_at, name],
+        )?;
+        drop(connection);
+        Ok(self
+            .legacy_default_image()?
+            .unwrap_or_else(|| name.to_string()))
     }
 
     /// Tool-level HITL lifetime in seconds. Missing or invalid rows use
@@ -1153,5 +1203,29 @@ mod tests {
         assert_eq!(validate_gateway("vercel").unwrap(), "vercel");
         assert!(validate_gateway("anthropic").is_err());
         assert!(validate_gateway("").is_err());
+    }
+}
+
+#[cfg(test)]
+mod legacy_default_image_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_recorded_default_stays() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        store.initialize_operator_allowed_models_schema().unwrap();
+        assert_eq!(store.legacy_default_image().unwrap(), None);
+        assert_eq!(
+            store.record_legacy_default_image("vam/node:1").unwrap(),
+            "vam/node:1"
+        );
+        assert_eq!(
+            store.record_legacy_default_image("vam/base:2").unwrap(),
+            "vam/node:1"
+        );
+        assert_eq!(
+            store.legacy_default_image().unwrap().as_deref(),
+            Some("vam/node:1")
+        );
     }
 }

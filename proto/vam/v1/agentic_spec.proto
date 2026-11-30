@@ -62,6 +62,13 @@ message AgentSpec {
   // Rules as data (docs: security/permissions). Absent on legacy agents,
   // which keep `capability_policy` and `hitl_policy`.
   AgentPermissions permissions = 23;
+
+  // The VAM image every run of this version boots (design/vam-image.md section 3.2). Author JSON
+  // also accepts the short form "vam/node:1". A released version always names one, written in at
+  // release (the standard base when the author named none); a version with none was released
+  // before images and boots the node's legacy default image. An extending agent inherits its
+  // parent's unless it sets its own.
+  ResourceRef image_ref = 24;
 }
 
 // A rule is (target, decision). Author JSON is design §IV.2

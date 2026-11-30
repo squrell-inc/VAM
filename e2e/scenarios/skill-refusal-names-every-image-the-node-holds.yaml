@@ -21,5 +21,4 @@ guards:
   - vam:crates/vam-orchestrator/src/api/mod.rs
   - vam:crates/vam-orchestrator/src/skill_package_admit.rs
   - vam:crates/vam-orchestrator/src/node_base.rs
-status: pending
-expectFail: { step: then.1, class: product }
+status: active

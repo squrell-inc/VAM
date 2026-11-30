@@ -55,8 +55,18 @@ pub(crate) async fn release_agent_wildcard(
     require_release_authorization(&state.store, &auth, "agents", &urn, "agent")?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     let meta = release_meta(&note, &auth);
+    // Read before the release: the version this one follows.
+    let previous = state
+        .store
+        .latest_released_catalog_pin("agents", &urn)
+        .ok()
+        .and_then(|pin| state.store.get_agent_at_version(&urn, &pin.version).ok());
     let spec = state.store.release_agent_with_meta(&urn, &version, &meta)?;
-    let resp = ReleaseAgentResponse { spec: Some(spec) };
+    let warnings = crate::node_base::image_drop_warnings(&state.store, previous.as_ref(), &spec);
+    let resp = ReleaseAgentResponse {
+        spec: Some(spec),
+        warnings,
+    };
     let (code, json) = json_response("vam.v1.ReleaseAgentResponse", &resp)?;
     Ok(json_http_response(code, json))
 }
