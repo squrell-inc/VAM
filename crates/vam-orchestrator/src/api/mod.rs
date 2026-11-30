@@ -1919,6 +1919,7 @@ async fn decide_approval(
             surface: request_surface(&headers).to_string(),
             allow_remember: true,
             users_admin: auth.has_users_admin(),
+            can_write_drafts: catalog_auth::require_agent_draft_write(&auth).is_ok(),
         },
         request_id,
         decide::DecideInput {

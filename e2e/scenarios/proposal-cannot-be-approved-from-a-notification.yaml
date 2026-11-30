@@ -1,7 +1,7 @@
 id: proposal-cannot-be-approved-from-a-notification
 title: A proposal reaches no notification surface, so it cannot be decided from one
 description: >
-  Slack is on for the node and the owner's account is linked. The agent proposes a change and the run parks. Nothing is sent to Slack and the notification summary has nothing to act on, so the only way to decide is the app or the CLI. The owner then answers in the app.
+  Slack is on for the node and the owner's account is linked. The agent proposes a change and the run parks. Nothing is sent to Slack and the run's notification list holds no pending approval for it, so the only way to decide is the app or the CLI. The owner then answers in the app.
 tags: [approval, notifications]
 needs: process
 given:
@@ -15,7 +15,7 @@ when:
   - link-contact: { channel: slack, account: "T1/U1", verify: true }
   - chat: { text: "e2e-step:ask Run the tests", harness: { human: { proposeChange: true } } }
   - expect: { approval: pending, tool: propose_change, fields: { kind: APPROVAL_KIND_CHANGE_PROPOSAL } }
-  - expect: { notification-summary: { action: 0 } }
+  - expect: { notifications: { run: latest, kind: approval.pending, absent: true } }
   - answer: { response: { decision: deny } }
 then:
   - expect: { run: succeeded }

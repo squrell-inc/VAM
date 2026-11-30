@@ -510,6 +510,7 @@ pub async fn act_on(
         surface: handle.surface.clone(),
         allow_remember: false,
         users_admin: false,
+        can_write_drafts: false,
     };
     let input = crate::api::decide::DecideInput {
         decision,
