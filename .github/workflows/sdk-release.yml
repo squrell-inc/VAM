@@ -1,6 +1,6 @@
 name: SDK release
 
-# Publishes @vam/app-sdk (sdk/typescript/) to npm. Never on a push to a branch or on a merge.
+# Publishes @squrell/app-sdk (sdk/typescript/) to npm. Never on a push to a branch or on a merge.
 # Two ways to start it:
 #   - push a tag `sdk-v<version>` (for example sdk-v0.1.0 or sdk-v0.2.0-rc.1) from main, or
 #   - run it by hand (workflow_dispatch) with a version; `dry_run` defaults to true.
@@ -8,7 +8,7 @@ name: SDK release
 # when it is not a dry run, after the owner approves the protected `npm-publish` environment, and
 # publishes the exact tarball `verify` packed, with npm provenance (signed by this workflow's OIDC
 # identity). A version with a prerelease part (0.2.0-rc.1) goes to the `next` dist-tag, so
-# `npm i @vam/app-sdk` never picks it up; a plain version goes to `latest`.
+# `npm i @squrell/app-sdk` never picks it up; a plain version goes to `latest`.
 # Same rules as the release workflows: top-level `permissions: {}`, every action pinned by full SHA,
 # no caches, inputs reach the shell only through `env:`.
 run-name: "sdk release ${{ inputs.version || github.ref_name }} (dry run: ${{ inputs.dry_run || false }})"
@@ -85,8 +85,8 @@ jobs:
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          if npm view "@vam/app-sdk@$VERSION" version >/dev/null 2>&1; then
-            echo "::error::@vam/app-sdk@$VERSION is already on npm; bump package.json"; exit 1
+          if npm view "@squrell/app-sdk@$VERSION" version >/dev/null 2>&1; then
+            echo "::error::@squrell/app-sdk@$VERSION is already on npm; bump package.json"; exit 1
           fi
       - run: npm ci --no-audit --no-fund
       - name: Types match docs/api/openapi.yaml
@@ -138,4 +138,4 @@ jobs:
           files=("$RUNNER_TEMP"/pack/*.tgz)
           [ "${#files[@]}" -eq 1 ] || { echo "::error::expected one tarball"; exit 1; }
           npm publish "${files[0]}" --access public --provenance --tag "$DIST_TAG"
-          echo "Published @vam/app-sdk@$VERSION to dist-tag $DIST_TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published @squrell/app-sdk@$VERSION to dist-tag $DIST_TAG" >> "$GITHUB_STEP_SUMMARY"

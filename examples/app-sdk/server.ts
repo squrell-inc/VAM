@@ -6,7 +6,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
-import { QuotaError, createClient, type AppClient } from "@vam/app-sdk";
+import { QuotaError, createClient, type AppClient } from "@squrell/app-sdk";
 
 const COOKIE = "sid";
 

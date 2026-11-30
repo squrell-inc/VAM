@@ -5,7 +5,7 @@ their session cookie, and the App key stays in the backend.
 
 ```sh
 cd examples/app-sdk
-(cd ../../sdk/typescript && npm ci && npm run build)   # inside this repo; elsewhere: npm i @vam/app-sdk
+(cd ../../sdk/typescript && npm ci && npm run build)   # inside this repo; elsewhere: npm i @squrell/app-sdk
 npm install                      # links ../../sdk/typescript here
 VAM_URL=https://localhost:8443 VAM_APP_ID=app_... VAM_APP_KEY=... node server.ts
 ```
