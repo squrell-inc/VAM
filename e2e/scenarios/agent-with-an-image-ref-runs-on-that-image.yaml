@@ -28,5 +28,4 @@ mock:
     reply: { text: first reply }
   - when: { step: second }
     reply: { text: second reply }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active

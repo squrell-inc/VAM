@@ -464,6 +464,8 @@ released before I2 keeps the node's old default image.
 | `app-keeps-its-image-when-a-newer-image-is-released` | new | process | Apps P2 pieces | decision 4 |
 | `agent-released-before-i2-keeps-the-nodes-old-default-image` | new | firecracker | node defaulting to `vam/node:1`, pre-I2 `agent-with-builtins` | decision 5 migration |
 
+**Firecracker lane result (release PR 230, first microVM run)**: the lane found a real bug in W2, which is fixed. A restore staged the node's default rootfs under a snapshot baked from another image, so the guest crashed right after resume. The restore candidate now carries the rootfs it was baked from, and a unit test pins it. `agent-with-an-image-ref-runs-on-that-image` and `agent-without-an-image-ref-runs-on-the-standard-base` are active. `an-evicted-snapshot-is-rebaked-and-a-leased-one-is-kept` is deleted: its premise (a small golden budget) needs per-scenario node env the harness does not have, and eviction and the lease are proved by the `golden` and `golden_queue` unit tests. `run-gets-the-vm-size-it-asked-for-within-the-cap` (needs `VAMD_VM_MAX=2x1024`) and `agent-released-before-i2-keeps-the-nodes-old-default-image` (needs a node defaulting to `vam/node:1`) stay pending until the harness can start a node with its own env.
+
 **Open questions** (each with a default)
 
 - Owner question: does honouring `resource_requirements` conflict with DX locked

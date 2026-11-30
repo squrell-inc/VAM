@@ -42,6 +42,9 @@ pub struct GoldenRestoreCandidate {
     pub paths: GoldenSnapshotPaths,
     pub meta: GoldenKeyMeta,
     pub guest_cid: u32,
+    /// The rootfs of the image the snapshot was baked from. The restore stages this one: the
+    /// snapshot's memory is of this image, and any other rootfs under it is a crashed guest.
+    pub rootfs: PathBuf,
 }
 
 static JAILED_NODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -511,6 +514,7 @@ pub fn resolve_restore_candidate_for(
         guest_cid: meta.guest_cid,
         meta,
         paths,
+        rootfs: rootfs.to_path_buf(),
     })
 }
 
@@ -1186,6 +1190,7 @@ async fn soak_once(
     let restore_uds = vam_core::jail::vsock_uds_path(&restore_id);
     let _restore_sockets = BakeSockets(restore_uds.clone());
     let candidate = GoldenRestoreCandidate {
+        rootfs: resolve_rootfs_path(),
         meta: GoldenKeyMeta {
             key: "soak".into(),
             kernel_hash: String::new(),
@@ -1278,7 +1283,7 @@ pub fn restore_from_golden(
     vmm.stage_snapshot_restore(
         &golden.paths.vm_mem,
         &golden.paths.vm_state,
-        &resolve_rootfs_path(),
+        &golden.rootfs,
         disk_len,
     )
     .map_err(|e| OrchestratorError::Core(format!("restore stage: {}", e)))?;
@@ -2194,6 +2199,7 @@ mod tests {
         fs::write(&paths.vm_mem, b"m").unwrap();
         create_sparse_file(&paths.companion_disk, 8192).unwrap();
         let candidate = GoldenRestoreCandidate {
+            rootfs: PathBuf::from("/images/node/rootfs.ext4"),
             meta: GoldenKeyMeta {
                 key: "k".into(),
                 kernel_hash: String::new(),
@@ -2236,6 +2242,10 @@ mod tests {
             "the stand-in has the golden disk's length: {stage}"
         );
         assert!(stage.contains(&paths.vm_mem.display().to_string()));
+        assert!(
+            stage.contains("/images/node/rootfs.ext4"),
+            "the restore stages the rootfs the snapshot was baked from, not the node default: {stage}"
+        );
     }
 
     #[test]
@@ -2245,6 +2255,7 @@ mod tests {
         fs::create_dir_all(&paths.dir).unwrap();
         // No companion disk: the restore must fail (and the caller boots cold).
         let candidate = GoldenRestoreCandidate {
+            rootfs: resolve_rootfs_path(),
             meta: GoldenKeyMeta {
                 key: "k".into(),
                 kernel_hash: String::new(),
