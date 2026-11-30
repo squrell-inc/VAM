@@ -682,8 +682,8 @@ mod tests {
         };
         // The budget holds one snapshot: the first want bakes, the second finds it pinned.
         let one_snapshot = 3 * (300 * 1024 / 3) as u64 + (576u64 << 20);
-        run_wants(&rig, &[a.clone()], one_snapshot, None).await;
-        run_wants(&rig, &[b.clone()], one_snapshot, None).await;
+        run_wants(&rig, std::slice::from_ref(&a), one_snapshot, None).await;
+        run_wants(&rig, std::slice::from_ref(&b), one_snapshot, None).await;
         assert_eq!(state_of("w3/a").as_deref(), Some("baked"));
         assert_eq!(state_of("w3/b").as_deref(), Some("over_budget"));
         assert!(golden::golden_ready(rig.dir.path(), "wkey-w3_a-2x512"));
