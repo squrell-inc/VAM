@@ -190,6 +190,9 @@ struct Ctx {
     pieces: HashMap<String, PieceRec>,
     order: Vec<String>,
     runs: Vec<RunRec>,
+    /// The `org` alias of the latest `identity-request`: whose key reads a scheduled run when
+    /// the scenario made its schedule with no chat run of its own.
+    actor: Option<String>,
     last_refusal: Option<String>,
     /// The HTTP status of that refusal, when the step knows it.
     last_refusal_status: Option<u16>,
@@ -1902,12 +1905,41 @@ impl Engine {
             "receipt reports {}",
             serde_json::to_string(&x.fields).unwrap_or_default()
         );
-        let (_, body) = self.fetch_receipt(&what)?;
-        let bad = field_problems(&body, &x.fields);
+        let (_, mut body) = self.fetch_receipt(&what)?;
+        self.add_run_view(&mut body);
+        let fields = self.expand_fields(&x.fields)?;
+        let bad = field_problems(&body, &fields);
         if bad.is_empty() {
             Ok(())
         } else {
             Err(Fail::new(Class::Product, what, bad.join("; ")))
+        }
+    }
+
+    /// `receipt.run`: where the run ran, read for the checker beside the receipt (the receipt is
+    /// served and signed as it is; nothing here is added to it). `spaceId` and `threadId` are the
+    /// ones the node reports for the run; `agentVersion` is the receipt's own agent pin. A key
+    /// whose value the node did not report is left out, so `present` means something.
+    fn add_run_view(&self, body: &mut Value) {
+        let Ok(i) = self.last_run() else { return };
+        let run = &self.ctx.runs[i];
+        let mut view = serde_json::Map::new();
+        for (key, value) in [
+            ("spaceId", run.space_id.as_str()),
+            ("threadId", run.thread_id.as_str()),
+        ] {
+            if !value.is_empty() {
+                view.insert(key.into(), Value::String(value.to_string()));
+            }
+        }
+        if let Some(version) = body["receipt"]["pins"]["agent"]["version"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+        {
+            view.insert("agentVersion".into(), Value::String(version.to_string()));
+        }
+        if let Some(receipt) = body.get_mut("receipt").and_then(Value::as_object_mut) {
+            receipt.entry("run").or_insert(Value::Object(view));
         }
     }
 

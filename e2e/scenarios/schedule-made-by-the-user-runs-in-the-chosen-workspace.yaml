@@ -11,7 +11,7 @@ given:
 when:
   - login: { as: org-member }
   - identity-request: { as: org-member, credential: session, method: post, path: /v1/spaces, status: 200, body: { agentUrn: "{{urn:agent-with-schedule-tools}}", label: chosen }, remember: { field: spaceId, as: sp } }
-  - identity-request: { as: org-member, credential: session, method: post, path: "/v1/brokers/vam.schedule/tools/schedule_create:invoke", status: 200, body: { arguments: { title: Chosen note, when: { once: { in: PT8S } }, run: { message: "e2e-step:fired Write fired.txt mock-script:schedule-made-by-the-user-runs-in-the-chosen-workspace", workspace: { spaceId: "{{sp}}" }, thread: { mode: NEW, name: chosen-note }, agentUrn: "{{urn:agent-with-schedule-tools}}" } } }, contains: "sch_" }
+  - identity-request: { as: org-member, credential: session, method: post, path: "/v1/brokers/vam.schedule/tools/schedule_create:invoke", status: 200, body: { arguments: { title: Chosen note, when: { once: { in: PT8S } }, run: { message: "e2e-step:fired Write fired.txt mock-script:schedule-made-by-the-user-runs-in-the-chosen-workspace", workspace: { mode: ID, id: "{{sp}}" }, thread: { mode: NEW, name: chosen-note }, agentUrn: "{{urn:agent-with-schedule-tools}}" } } }, contains: "sch_" }
   - wait-scheduled-run: { within: 30s, label: fired }
   - expect: { run: succeeded }
   - expect: { file: { path: fired.txt, present: true } }
@@ -27,7 +27,8 @@ guards:
   - vam:brokers/vam-schedule/src/fire.rs
   - vam:crates/vam-orchestrator/src/host_tools.rs
 mock:
-  - when: { step: fired, stepStart: true }
+  - when: { step: fired, toolName: write_file }
     reply: { text: done }
-status: pending
-expectFail: { step: when.2, class: product }
+  - when: { step: fired, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: fired.txt, content: fired } } }
+status: active

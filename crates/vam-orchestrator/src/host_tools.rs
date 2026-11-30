@@ -3611,7 +3611,7 @@ async fn invoke_hosted_tool(
     let grant_facts = crate::grants::CallFacts {
         broker_id,
         tool: call.export_tool_name,
-        run_id: call.run_id,
+        run_id: Some(call.run_id),
         owner: &call.caller.user_id,
         calling_agent: &call.caller.agent_urn,
         calling_space_fallback: &call.caller.workspace_handle,
@@ -3882,14 +3882,17 @@ struct PackagedHsp {
     redirected: bool,
 }
 
-fn struct_to_value(s: &Struct) -> serde_json::Value {
+pub(crate) fn struct_to_value(s: &Struct) -> serde_json::Value {
     value_kind_to_json(&prost_types::Value {
         kind: Some(prost_types::value::Kind::StructValue(s.clone())),
     })
 }
 
 /// Redact every string and object key of a JSON value.
-fn redact_json(value: serde_json::Value, redactor: &SecretRedactor) -> serde_json::Value {
+pub(crate) fn redact_json(
+    value: serde_json::Value,
+    redactor: &SecretRedactor,
+) -> serde_json::Value {
     match value {
         serde_json::Value::String(text) => {
             serde_json::Value::String(redact_text_with(redactor, text))

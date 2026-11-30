@@ -38,6 +38,10 @@ message ApiKeyRecord {
   string issued_via = 14;
   string tool_name = 15;
   google.protobuf.Timestamp expires_at = 16;
+  // A grant's exact target ids (never parsed from `target_label`): the thread and agent it binds.
+  // The Space is `target_id`. Read from the grant's stored request; empty on http keys.
+  string target_thread_id = 17;
+  string target_agent_urn = 18;
 }
 
 message CreateApiKeyRequest {

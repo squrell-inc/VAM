@@ -123,6 +123,7 @@ pub mod timing;
 pub mod tls;
 pub mod trajectory;
 pub mod turn_commit;
+pub mod user_invoke;
 pub mod users;
 pub mod web_admission;
 pub mod web_sources;

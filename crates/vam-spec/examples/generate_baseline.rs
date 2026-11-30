@@ -336,6 +336,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         loop_guarded_tools: vec!["files.put".to_string()],
         surface: "files".to_string(),
         max_active_grants_per_user: 0,
+        user_tools: vec![],
     });
     save_fixture(
         "vam.v1.CapabilityManifest",

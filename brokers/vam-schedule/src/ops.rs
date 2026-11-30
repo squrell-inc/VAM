@@ -340,6 +340,14 @@ fn grant_info(g: Option<&RunGrant>) -> Result<GrantInfo, ToolErr> {
         "thread": label(&t.thread_name, &t.thread_id),
         "onBusy": on_busy,
     });
+    // The exact ids, for a client that must not match on a label. Only when vamd said them: a
+    // row made by an older `vamd` has none, and old rows are never rewritten.
+    if !t.space_id.is_empty() {
+        target["spaceId"] = json!(t.space_id);
+    }
+    if !t.thread_id.is_empty() {
+        target["threadId"] = json!(t.thread_id);
+    }
     // The Space's pin when the schedule was made: display only, and only when vamd said it. The
     // schedule does not bind it; each fire follows the pin and records what it ran (`fires`).
     if !t.agent_version.is_empty() {
@@ -1454,6 +1462,33 @@ mod tests {
         assert_eq!(fires[0]["outcome"], "skipped_busy");
         assert!(out.to_string().contains("\"outcome\":\"skipped_busy\""));
         assert_eq!(out["lastOutcome"], "skipped_busy");
+    }
+
+    #[test]
+    fn a_new_row_names_the_exact_space_thread_and_agent_ids() {
+        let r = rig();
+        let g = grant("IDS1", "2026-03-01T00:00:00Z");
+        let out = create(&r.ctx(), &admin(), &create_args(), Some(&g)).unwrap();
+        assert_eq!(out["target"]["spaceId"], "sp_1");
+        assert_eq!(out["target"]["threadId"], "th_1");
+        assert_eq!(out["target"]["agentUrn"], "urn:vam:agent:a");
+        // Read back from the store, the labels are still labels and the ids are the ids.
+        let got = get(
+            &r.ctx(),
+            &admin(),
+            &obj(json!({"scheduleId": out["scheduleId"]})),
+        )
+        .unwrap();
+        assert_eq!(got["target"]["spaceId"], "sp_1");
+        assert_eq!(got["target"]["space"], "assistant (sp_1)");
+        // A grant that names no ids (an older vamd) leaves the keys out: a row is never invented.
+        let mut bare = grant("IDS2", "2026-03-01T00:00:00Z");
+        let t = bare.target.as_mut().unwrap();
+        t.space_id.clear();
+        t.thread_id.clear();
+        let out = create(&r.ctx(), &admin(), &create_args(), Some(&bare)).unwrap();
+        assert!(out["target"].get("spaceId").is_none());
+        assert!(out["target"].get("threadId").is_none());
     }
 
     #[test]
