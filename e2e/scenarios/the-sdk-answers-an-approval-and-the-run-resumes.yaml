@@ -1,0 +1,24 @@
+id: the-sdk-answers-an-approval-and-the-run-resumes
+title: The SDK answers an approval with the owner's token and the run resumes; an App key cannot
+description: >
+  A run in an App Space parks on a guarded tool. The script sees the approval pending, finds that the App key is refused when it tries to decide, then decides with the owner token and follows the run to success.
+tags: [apps, approval]
+needs: process
+given:
+  - org-publisher
+  - agent-with-guarded-tool
+  - shared-app-guarded
+when:
+  - node-script: { script: sdk/typescript/e2e/approve.mjs, as: shared-app-guarded, ownerAs: org-publisher, exit: ok, sends: [ask], contains: ["approval pending write_file", "app key refused 403", "decided by owner", "run SUCCEEDED"] }
+then:
+  - expect: { event: tool.completed, tool: write_file }
+guards:
+  - vam:sdk/typescript/src/**
+  - vam:crates/vam-orchestrator/src/approvals/**
+mock:
+  - when: { step: ask, afterTool: write_file }
+    reply: { text: written }
+  - when: { step: ask }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e } } }
+status: pending
+expectFail: { step: when.0, class: product }

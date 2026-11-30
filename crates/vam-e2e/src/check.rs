@@ -1375,6 +1375,32 @@ fn check_scenario(
                     ));
                 }
             }
+            Step::NodeScript(x) => {
+                // The script sends model messages whose `e2e-step:` labels `sends` names.
+                chat_labels.extend(x.sends.iter().cloned());
+                if !app_aliases.contains(&x.as_) {
+                    errors.push(CheckError::new(
+                        p,
+                        "step-alias",
+                        format!("{pos}: `as: {}` is not an app piece in `given`", x.as_),
+                    ));
+                }
+                refer_org(errors, p, &pos, &org_aliases, x.owner_as.as_deref());
+                if x.script.is_empty() || x.script.starts_with('/') || x.script.contains("..") {
+                    errors.push(CheckError::new(
+                        p,
+                        "node-script",
+                        format!("{pos}: `script` is a path from the repo root, without `..`"),
+                    ));
+                }
+                if x.exit.is_none() {
+                    errors.push(CheckError::new(
+                        p,
+                        "node-script",
+                        format!("{pos}: a `node-script` step needs `exit: ok` or `exit: fail`"),
+                    ));
+                }
+            }
             Step::Flood(f) => {
                 refer_org(errors, p, &pos, &org_aliases, f.as_.as_deref());
                 if f.count == 0 || !f.path.starts_with('/') {
@@ -1419,9 +1445,12 @@ fn check_scenario(
     }
 
     // mock.
-    let sends_model = s
-        .steps()
-        .any(|(_, st)| matches!(st, Step::Chat(_) | Step::StartPlaybook(_)));
+    let sends_model = s.steps().any(|(_, st)| {
+        matches!(
+            st,
+            Step::Chat(_) | Step::StartPlaybook(_) | Step::NodeScript(_)
+        )
+    });
     if s.needs == Needs::Process && s.mock.is_empty() && sends_model {
         errors.push(CheckError::new(
             p,

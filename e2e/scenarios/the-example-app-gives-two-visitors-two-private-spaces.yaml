@@ -1,0 +1,22 @@
+id: the-example-app-gives-two-visitors-two-private-spaces
+title: The example app gives two visitor sessions two Spaces and neither reads the other's
+description: >
+  The example backend starts on a free port with one App key. Two sessions each send a message and get a reply; their Space ids differ, and a session that asks for the other's Space id is refused.
+tags: [apps]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - node-script: { script: examples/app-sdk/e2e/two-visitors.mjs, as: shared-app, exit: ok, sends: [ask], contains: ["visitor a replied", "visitor b replied", "spaces differ", "visitor b cannot read a"], timeout: 90 }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200 }
+guards:
+  - vam:examples/app-sdk/**
+  - vam:sdk/typescript/src/**
+mock:
+  - when: { step: ask }
+    reply: { text: hello visitor }
+status: pending
+expectFail: { step: when.0, class: product }

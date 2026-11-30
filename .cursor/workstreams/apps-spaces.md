@@ -755,7 +755,7 @@ reasons; erasure immediate.
 
 **Goal:** An outside developer can build on an App from TypeScript and manage it in Squrell-App.  
 **Depends on:** Phase 4 (Phases 5 and 6 for the docs' limits section)  
-**Plan:** not drafted  
+**Plan:** https://claude.ai/artifact/QekBFBTxzRnm2KJBXySdN1 (30 Nov 2026; SDK in `sdk/typescript/`, Squrell-App lane branch `feat/apps-spaces`)  
 **Exit:** TS SDK published (create Space, start run, follow
 `/v1/runs/{id}/events`, answer approvals); example app runs against a
 process-mode vamd; docs page live; Squrell-App Apps screens shipped.
