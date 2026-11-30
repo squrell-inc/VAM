@@ -71,6 +71,9 @@ pub struct RunCaller {
     /// The key record's own owner, which a queued message stores so its start reads the
     /// role exactly as the request did.
     pub key_owner_user_id: String,
+    /// The App this request's key is bound to; `Some` only for an App key. Set from the key, never
+    /// from the request body (see `app_runs`).
+    pub app_id: Option<String>,
 }
 
 impl RunCaller {
@@ -91,6 +94,7 @@ impl RunCaller {
             name: record.name.clone(),
             session_token: matches!(auth.key.source, crate::keys::AuthSource::Session),
             key_owner_user_id: record.owner_user_id.clone(),
+            app_id: auth.app_key().map(String::from),
         }
     }
 }
@@ -296,9 +300,45 @@ pub async fn start_run(
         .store
         .find_run_by_idempotency_key(caller.owner_user_id.as_str(), &spec.idempotency_key)?
     {
+        // An App key sees only its own App's runs, so a repeated key of the owner's other runs is
+        // not an answer for it.
+        if let Some(app) = caller.app_id.as_deref() {
+            if state.store.run_app_id(&existing_run_id)?.as_deref() != Some(app) {
+                return Err(OrchestratorError::Conflict(
+                    "that idempotency key is already used".into(),
+                )
+                .into());
+            }
+        }
         return Ok(StartOutcome::Existing {
             run_id: existing_run_id,
         });
+    }
+
+    // The App of the run: an App key is narrowed to its own App, Space and pin; anyone else's
+    // `app_id` is cleared.
+    super::app_runs::resolve(state, caller, &mut spec)?;
+    // A personal caller naming a shared App's Space is told it is not found before anything else
+    // (agent access included) can answer differently.
+    if caller.app_id.is_none() && !spec.space_id.trim().is_empty() {
+        if let Ok(space) = state
+            .store
+            .get_space(caller.owner_user_id.as_str(), spec.space_id.trim())
+        {
+            if state.store.is_shared_app_space(&space) {
+                return Err(OrchestratorError::NotFound("space not found".into()).into());
+            }
+        }
+    }
+    // A client's run id is honoured only to adopt a queued run's row; an App key never picks one.
+    if caller.app_id.is_some() {
+        let adopting = spec
+            .run_id
+            .as_ref()
+            .is_some_and(|r| state.store.queue_start_in_progress(&r.urn));
+        if !adopting {
+            spec.run_id = None;
+        }
     }
 
     let requested_urn = crate::run_context::requested_agent_urn(&spec);
@@ -330,6 +370,15 @@ pub async fn start_run(
             kind,
         },
     )?;
+    super::app_runs::check_place(state, caller, &place.space)?;
+    // The stamped App is the Space's: a personal run never carries a client's `app_id`.
+    // Only a shared App's Space is stamped on the spec (it re-pins the workspace to the App's
+    // pin); the run row's `app_id` column carries the personal App as well.
+    spec.app_id = if state.store.is_shared_app_space(&place.space) {
+        place.space.app_id.clone().unwrap_or_default()
+    } else {
+        String::new()
+    };
     // A thread an upgrade marked continues in a new, linked thread.
     let place = if place.thread.fresh_start {
         crate::spaces::Place {
@@ -383,10 +432,18 @@ pub async fn start_run(
         inbox::Admit::Busy { kind, refusal } => return Err(StartError::Busy { kind, refusal }),
     }
 
+    // A new run of a shared App counts against the App's concurrent-run quota (steers and
+    // queued messages returned above).
+    if !spec.app_id.is_empty() {
+        state.store.check_run_quota(&spec.app_id)?;
+    }
+
     let mut workspace_meta = read_bound_workspace_meta(&workspace_id)?;
     // The Space row is the authority for the pin: `workspace.json` keeps the version last run
     // here and is moved at session start. A row with no version takes the file's (lazy backfill).
-    if let Some(pin) = space_row
+    // An App run's pin is the App's (it re-pins the workspace on the spec), not the Space row's.
+    if !spec.app_id.is_empty() {
+    } else if let Some(pin) = space_row
         .agent_version
         .as_deref()
         .and_then(crate::space_upgrade::parse_version_label)
@@ -440,11 +497,14 @@ pub async fn start_run(
         }
     }
 
-    crate::catalog_resolve::apply_workspace_version_pin(
-        &mut spec,
-        workspace_meta.as_ref(),
-        &workspace_id,
-    )?;
+    // A shared App's pin is authoritative (`app_runs`): the workspace's older pin does not veto it.
+    if caller.app_id.is_none() {
+        crate::catalog_resolve::apply_workspace_version_pin(
+            &mut spec,
+            workspace_meta.as_ref(),
+            &workspace_id,
+        )?;
+    }
 
     // A new run on a version its publisher withdrew is refused. A session that is already
     // running finishes on it: admitted reads do not come through here.
@@ -633,6 +693,21 @@ pub async fn start_run(
         }
     }
     // Who asked and from where; evidence only, so a failure is logged.
+    // The App and Space the run belongs to, from the resolved Space, never from the request. A
+    // run of an App Space also marks the Space active.
+    if let Err(err) = state.store.stamp_run_place_in_live_space(
+        &run_id,
+        place.space.app_id.as_deref(),
+        &workspace_id,
+    ) {
+        let _ = state.store.update_run_state(&run_id, "FAILED");
+        return Err(err.into());
+    }
+    if caller.app_id.is_some() {
+        let _ = state
+            .store
+            .touch_space(caller.owner_user_id.as_str(), &workspace_id);
+    }
     if let Err(err) = state.store.record_run_request_for(&run_id, caller) {
         tracing::warn!("run request write failed for {run_id}: {err}");
     }

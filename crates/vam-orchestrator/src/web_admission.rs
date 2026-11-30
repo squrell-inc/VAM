@@ -330,6 +330,15 @@ pub async fn admit_public_web(
         crate::security::SessionPolicyMode::Permissions,
         &[],
     );
+    // A shared App's limit also bounds what its tools fetch from the host.
+    let app_limit =
+        crate::brokers::app_limit_for_session(store, &env.session_id).map_err(|_| {
+            Refusal::new(
+                "app_limit_unavailable",
+                "the App's limit could not be read, so this fetch is refused",
+            )
+        })?;
+    let authorizer = authorizer.with_app_limit(app_limit);
     check_agent_rule(&authorizer, &host)?;
     check_destination(&env.resolver, &url).await
 }

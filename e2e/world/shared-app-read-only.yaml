@@ -1,0 +1,8 @@
+piece: shared-app-read-only
+kind: app
+# A shared App like `shared-app`, whose one App key was minted with spaces:read only.
+requires: [org-publisher, agent-plain]
+agent: agent-plain
+capabilities: [spaces:read]
+body:
+  name: "{{name}}"

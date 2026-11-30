@@ -1186,7 +1186,7 @@ message Space {
   google.protobuf.Timestamp created_at = 5;
   google.protobuf.Timestamp last_active_at = 6;
   string created_by_grant_id = 7;
-  // 8 is claimed by Apps (app_id) on its lane.
+  string app_id = 8;               // app_...; empty until Apps fill it (a NULL row reads as the personal App)
   string agent_version = 9;           // pinned label (1.2.0, 1.0.0-draft); empty before the first run
   string previous_agent_version = 10; // the pin before the last change, for rollback
   string latest_version = 11;         // newest released, not yanked version the caller may run; empty for a draft pin
@@ -1211,6 +1211,58 @@ message ListSpacesRequest {
 message ListSpacesResponse {
   repeated Space spaces = 1;
   string next_page_token = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Apps
+// ---------------------------------------------------------------------------
+
+message App {
+  string app_id = 1;
+  string name = 2;
+  string kind = 3;                 // "personal" or "shared"
+  string agent_urn = 4;
+  string agent_version = 5;
+  string owner_user_id = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp deactivated_at = 8;  // absent while the App is active
+}
+
+// POST /v1/apps. `kind` is always shared (a `kind` field in the body is refused).
+message CreateAppRequest {
+  string name = 1;
+  string agent_urn = 2;
+  string agent_version = 3;        // X.Y.Z released; omitted = latest released
+}
+
+message ListAppsResponse {
+  repeated App apps = 1;
+  PaginationResponse pagination = 2;
+}
+
+// POST /v1/apps/{id}/keys. Returns CreateApiKeyResponse (the secret is shown once). The key is an
+// `http` key bound to the App; `expires_at` is optional and must be in the future. `capabilities`
+// narrows the key: empty means all of runs:start, spaces:create and spaces:read; otherwise exactly
+// the named ones. The minting credential must hold the base scope of each capability it grants
+// (runs:write for runs:start, sessions:write for the Space capabilities).
+message CreateAppKeyRequest {
+  string name = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  repeated string capabilities = 3;
+}
+
+// PUT /v1/apps/{id}/owner (users:admin). The App, its Spaces and its App keys move to `user_id`
+// in one transaction; `revoke_keys` revokes the App keys instead of moving them.
+message ReassignAppRequest {
+  string user_id = 1;              // user id or username of an active user who may use the agent
+  bool revoke_keys = 2;
+}
+
+message ReassignAppResponse {
+  App app = 1;
+  repeated ApiKeyRecord keys = 2;  // every App key, live or revoked, as it is after the move
+  int32 spaces_moved = 3;
+  int32 grants_revoked = 4;        // the old owner's run grants that pointed at the App's Spaces
 }
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,21 @@
+id: the-sdk-creates-a-space-runs-and-follows-events
+title: The TypeScript SDK creates a Space by ref, starts a run and follows its events to the end
+description: >
+  A Node script holding only the App key creates a Space by ref, starts a run in it and reads the run's event stream until it ends. A second create with the same ref returns the same Space.
+tags: [apps]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - node-script: { script: sdk/typescript/e2e/follow.mjs, as: shared-app, exit: ok, sends: [ask], contains: ["space created sdk-1", "same space on replay", "run SUCCEEDED", "events followed"], absent: ["VAM_APP_KEY"] }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200, contains: "\"runs\":1" }
+guards:
+  - vam:sdk/typescript/src/**
+  - vam:crates/vam-orchestrator/src/api/app_spaces.rs
+mock:
+  - when: { step: ask }
+    reply: { text: hello from the app }
+status: active

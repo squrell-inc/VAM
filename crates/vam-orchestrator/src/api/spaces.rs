@@ -31,7 +31,7 @@ fn ts(seconds: i64) -> Timestamp {
     Timestamp { seconds, nanos: 0 }
 }
 
-fn space_message(row: &SpaceRow, view: &VersionView) -> Space {
+pub(super) fn space_message(row: &SpaceRow, view: &VersionView) -> Space {
     Space {
         space_id: row.space_id.clone(),
         name: row.label.clone(),
@@ -40,6 +40,7 @@ fn space_message(row: &SpaceRow, view: &VersionView) -> Space {
         created_at: Some(ts(row.created_at)),
         last_active_at: Some(ts(row.last_active_at)),
         created_by_grant_id: row.created_by_grant_id.clone().unwrap_or_default(),
+        app_id: row.app_id.clone().unwrap_or_default(),
         agent_version: view.agent_version.clone(),
         previous_agent_version: view.previous_agent_version.clone(),
         latest_version: view.latest_version.clone(),

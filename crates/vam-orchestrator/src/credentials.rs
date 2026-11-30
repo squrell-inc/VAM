@@ -164,6 +164,12 @@ impl SqliteWorkflowStore {
         if record.holder() != transport.holder() {
             return Err(CredentialError::WrongTransport);
         }
+        // An `http` key with a target (an App key) is read by the bearer path only, which
+        // narrows it by route; no other transport may take it as a plain credential. Any stored
+        // target counts, an empty `target_kind` included: that fails closed, never as a plain key.
+        if matches!(transport, Transport::Http) && record.target_kind.is_some() {
+            return Err(CredentialError::WrongTransport);
+        }
         if record.revoked_at.is_some() {
             return Err(CredentialError::Revoked {
                 owner_user_id: record.owner_user_id,
@@ -857,5 +863,75 @@ mod tests {
             s.check_credential(&token, &broker()),
             Err(CredentialError::Revoked { .. })
         ));
+    }
+
+    #[test]
+    fn an_http_key_with_an_empty_target_kind_is_never_a_plain_credential() {
+        let s = store();
+        let alice = user(&s, "alice");
+        let plain = crate::keys::mint_api_key_secret();
+        s.create_api_key_owned(
+            "odd",
+            "odd",
+            &plain,
+            "User::\"o\"",
+            &["runs:write".to_string()],
+            &alice,
+        )
+        .unwrap();
+        s.connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE api_keys SET target_kind = '' WHERE key_id = 'odd'",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            s.check_credential(&plain, &Transport::Http),
+            Err(CredentialError::WrongTransport)
+        ));
+    }
+
+    #[test]
+    fn an_app_key_is_wrong_transport_over_http_and_over_a_broker() {
+        let s = store();
+        let alice = user(&s, "alice");
+        let app = s
+            .create_shared_app_once(&alice, "k", "app", "urn:agent:a", "1.0.0")
+            .unwrap();
+        let (record, secret) = s
+            .create_app_key(&alice, &app.app_id, "backend", None, None)
+            .unwrap();
+        assert!(matches!(
+            s.check_credential(&secret, &Transport::Http),
+            Err(CredentialError::WrongTransport)
+        ));
+        assert!(matches!(
+            s.check_credential(&secret, &broker()),
+            Err(CredentialError::WrongTransport)
+        ));
+        assert!(
+            s.get_api_key_for_owner(&record.key_id, &alice)
+                .unwrap()
+                .last_used_at
+                .is_none(),
+            "a refused credential check stamps nothing"
+        );
+        // The bearer path is the one reader of an App key.
+        s.authenticate_bearer(&secret).expect("bearer reads it");
+        // An ordinary http key is still fine on the http transport.
+        let plain = crate::keys::mint_api_key_secret();
+        s.create_api_key_owned(
+            "plain",
+            "plain",
+            &plain,
+            "User::\"p\"",
+            &["runs:write".to_string()],
+            &alice,
+        )
+        .unwrap();
+        s.check_credential(&plain, &Transport::Http)
+            .expect("ordinary http key");
     }
 }

@@ -244,6 +244,19 @@ impl From<OrchestratorError> for ApiError {
                 retryable: false,
                 denials: vec![crate::denials::inbox_full_denial(&run_id)],
             },
+            OrchestratorError::QuotaExceeded {
+                reason,
+                limit,
+                retry_after_secs,
+            } => ApiError {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                code: VamErrorCode::ResourceExhausted,
+                message: format!(
+                    "{reason}: the App is over its limit of {limit}; try again in {retry_after_secs}s"
+                ),
+                retryable: true,
+                denials: Vec::new(),
+            },
             OrchestratorError::AgentWorkspaceMismatch {
                 workspace_id,
                 bound,

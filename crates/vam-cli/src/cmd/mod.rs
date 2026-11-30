@@ -2,6 +2,7 @@ pub mod access;
 pub mod admins;
 mod agent_check;
 pub mod approve;
+pub mod apps;
 pub mod catalog;
 pub mod catalog_import;
 pub mod catalog_validate;

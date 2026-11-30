@@ -20,6 +20,7 @@ pub const TAGS: &[&str] = &[
     "schedule",
     "notifications",
     "connectors",
+    "apps",
     "slow",
 ];
 
@@ -238,6 +239,9 @@ pub enum Step {
     /// `cli: { args, root, exit, contains, absent }`: runs the built `vam` (`VAM_E2E_CLI`) on a
     /// scratch copy of a fixture tree, with no host and no key, and judges its exit and output.
     Cli(CliStep),
+    /// `node-script: { script, as, ownerAs, args, exit, contains, absent }`: runs a Node script of
+    /// the repo (an SDK scenario script) against the runner's vamd with an App key.
+    NodeScript(NodeScript),
     /// `edit-agent-draft: { piece, set }`: changes paths of the piece's draft.
     EditAgentDraft(crate::engine::outcomes::EditAgentDraft),
     /// `release-agent: { piece, version, refused }`: releases the draft as a version.
@@ -519,6 +523,7 @@ impl<'de> Deserialize<'de> for Step {
             "approve" => Step::Approve(val(v)?),
             "publish-skill" => Step::PublishSkill(val(v)?),
             "cli" => Step::Cli(val(v)?),
+            "node-script" => Step::NodeScript(val(v)?),
             "deny" => Step::Deny(val(v)?),
             "decide-gate" => Step::DecideGate(val(v)?),
             "start-playbook" => Step::StartPlaybook(val(v)?),
@@ -704,6 +709,11 @@ pub struct ChatFull {
     /// With `inlinePlaybook`: extra run `inputs` (what the playbook's input schema requires).
     #[serde(default)]
     pub inputs: BTreeMap<String, serde_yaml::Value>,
+    /// Alias of an `app` piece: the run starts with that App's key, in the Space named by
+    /// `space`, and names no agent (the App's pin decides).
+    pub app: Option<String>,
+    /// With `app`: the Space id, usually a remembered `{{var}}`.
+    pub space: Option<String>,
 }
 
 fn yes() -> bool {
@@ -740,6 +750,20 @@ impl Chat {
         match self {
             Chat::Text(_) => None,
             Chat::Full(f) => f.as_.as_deref(),
+        }
+    }
+    /// The `app` piece whose key starts the run, when set.
+    pub fn app(&self) -> Option<&str> {
+        match self {
+            Chat::Text(_) => None,
+            Chat::Full(f) => f.app.as_deref(),
+        }
+    }
+    /// The Space an `app` run starts in.
+    pub fn space(&self) -> Option<&str> {
+        match self {
+            Chat::Text(_) => None,
+            Chat::Full(f) => f.space.as_deref(),
         }
     }
     pub fn harness(&self) -> Option<&serde_yaml::Value> {
@@ -1066,6 +1090,39 @@ pub struct SetNode {
     pub default_model: Option<String>,
     /// `vercel` or `openrouter`: where a slash model id the catalog does not know goes.
     pub default_gateway: Option<String>,
+}
+
+/// `node-script`: runs `node <script>` from the repo root. The script gets `VAM_URL`, `VAM_APP_KEY`
+/// (the App key of the `app` piece `as`), `VAM_APP_ID`, `VAM_OWNER_TOKEN` (the key of the `org`
+/// piece `ownerAs`, when named) and `NODE_EXTRA_CA_CERTS`, and nothing else from the host. A
+/// script that does not exist yet is `product` (the phase adds it); a missing `node` is `env`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NodeScript {
+    /// Path of the script from the repo root, for example `sdk/typescript/e2e/follow.mjs`.
+    pub script: String,
+    /// Alias of the `app` piece whose key the script holds.
+    #[serde(rename = "as")]
+    pub as_: String,
+    /// Alias of the `org` piece whose key is `VAM_OWNER_TOKEN`.
+    pub owner_as: Option<String>,
+    /// Arguments after the script path.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// `ok` or `fail`; the exit the script must have.
+    pub exit: Option<CliExit>,
+    /// Text the combined output must contain.
+    #[serde(default)]
+    pub contains: Vec<String>,
+    /// Text the combined output must not contain.
+    #[serde(default)]
+    pub absent: Vec<String>,
+    /// The `e2e-step:<label>` labels of the model messages the script sends, so `check` can
+    /// match them with the scenario's `mock:` rules.
+    #[serde(default)]
+    pub sends: Vec<String>,
+    /// Seconds before the script is killed (default 60; a hang is `product`).
+    pub timeout: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

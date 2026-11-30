@@ -679,6 +679,11 @@ pub async fn spawn_session_brokers(
         budget.clone(),
     )?
     .with_policy_mode(resolved.mode);
+    // A run of a shared App also runs under that App's limit, for tools, files and egress.
+    let app_limit = app_limit_for_session(&store, &session_id)?;
+    if let Some(gate) = &app_limit {
+        sec_ctx = sec_ctx.with_app_limit(gate.clone());
+    }
     sec_ctx.configure_pep_telemetry(telemetry_capture, workspace_manager.chunk_store().clone());
     let sec_ctx = Arc::new(sec_ctx);
 
@@ -796,7 +801,12 @@ pub async fn spawn_session_brokers(
     let vault_clone_53 = vault.clone();
     let sec_ctx_clone_53 = sec_ctx.clone();
     let store_clone_53 = store.clone();
-    let session_owner_53 = session_owner.clone();
+    // Secrets and connections are read as this principal: the owner for a personal run, the App
+    // itself for a shared-App run. The owner still owns the session and its budget.
+    let secret_principal = store
+        .session_secret_principal(&session_id)
+        .unwrap_or_default();
+    let session_owner_53 = secret_principal.clone();
     let chunk_store_inf = workspace_manager.chunk_store().clone();
     let capture_inf = telemetry_capture;
     let recorder_53 = recorder.clone();
@@ -1041,10 +1051,11 @@ pub async fn spawn_session_brokers(
     });
 
     let session_mode = resolved.mode;
+    let app_limit_54 = app_limit.clone();
     let session_id_clone_54 = session_id.clone();
     let vault_clone_54 = vault.clone();
     let store_clone_54 = store.clone();
-    let session_owner_54 = session_owner.clone();
+    let session_owner_54 = secret_principal;
     store.register_session_ca(&session_id, Arc::clone(&session_ca));
     let session_ca_for_proxy = session_ca;
     tokio::spawn(async move {
@@ -1064,7 +1075,8 @@ pub async fn spawn_session_brokers(
             resolved_principal.as_deref(),
             session_mode,
             &allowed_domains,
-        );
+        )
+        .with_app_limit(app_limit_54);
         eprintln!(
             "[orchestrator] Egress Broker session {} bindings={} allowed_domains={:?}",
             session_id_clone_54,
@@ -1320,9 +1332,31 @@ pub(crate) struct SessionEgressAuthorizer {
     /// `None` when the policy could not be built.
     policy: Option<String>,
     origin: EgressRuleOrigin,
+    /// The App's limit, when the run is a shared App's. It only ever denies.
+    app_limit: Option<Arc<vam_security::app_limit::AppLimitGate>>,
     /// The agent's owner can allow a host its default refuses: a permissions agent that is not a
     /// marketplace install. Read once at build; it only words the guest-facing refusal.
     owner_can_allow: bool,
+}
+
+/// The limit of the shared App a session's run belongs to, if it has one. A stored limit that no
+/// longer builds is an error: the session does not start without its limit.
+pub(crate) fn app_limit_for_session(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Result<Option<Arc<vam_security::app_limit::AppLimitGate>>, OrchestratorError> {
+    let Some(run_id) = store.find_run_id_for_session(session_id)? else {
+        return Ok(None);
+    };
+    let Some(app_id) = store.run_app_id(&run_id)? else {
+        return Ok(None);
+    };
+    let Some(text) = store.current_app_limit_text(&app_id)? else {
+        return Ok(None);
+    };
+    vam_security::app_limit::AppLimitGate::new(&app_id, &text)
+        .map(|gate| Some(Arc::new(gate)))
+        .map_err(|e| OrchestratorError::Core(format!("App limit of {app_id} is unusable: {e}")))
 }
 
 impl SessionEgressAuthorizer {
@@ -1355,6 +1389,7 @@ impl SessionEgressAuthorizer {
             Ok(policy) => Self {
                 policy: Some(policy),
                 origin,
+                app_limit: None,
                 owner_can_allow,
             },
             Err(message) => {
@@ -1364,10 +1399,19 @@ impl SessionEgressAuthorizer {
                 Self {
                     policy: None,
                     origin,
+                    app_limit: None,
                     owner_can_allow: false,
                 }
             }
         }
+    }
+
+    pub(crate) fn with_app_limit(
+        mut self,
+        gate: Option<Arc<vam_security::app_limit::AppLimitGate>>,
+    ) -> Self {
+        self.app_limit = gate;
+        self
     }
 
     fn label(&self, rule: &str) -> String {
@@ -1411,6 +1455,22 @@ impl vam_network::EgressAuthorizer for SessionEgressAuthorizer {
             };
         };
         match vam_security::evaluate_egress(policy, host) {
+            Ok(decision)
+                if decision.allowed
+                    && self
+                        .app_limit
+                        .as_ref()
+                        .is_some_and(|gate| gate.forbids_egress(host)) =>
+            {
+                Deny {
+                    rule: self
+                        .app_limit
+                        .as_ref()
+                        .map(|gate| gate.reason())
+                        .unwrap_or_default(),
+                    owner_can_allow: false,
+                }
+            }
             Ok(decision) if decision.allowed => Allow {
                 rule: self.label(&decision.deciding_rule),
             },
@@ -1627,6 +1687,7 @@ mod egress_authorizer_tests {
                     .cedar,
             ),
             origin: EgressRuleOrigin::Agent,
+            app_limit: None,
             owner_can_allow: true,
         }
     }
@@ -1638,6 +1699,7 @@ mod egress_authorizer_tests {
                 crate::policy_legacy::compile_legacy_egress_policy(&destinations).expect("legacy"),
             ),
             origin: EgressRuleOrigin::SecretDestination,
+            app_limit: None,
             owner_can_allow: false,
         }
     }
@@ -1789,6 +1851,29 @@ mod egress_authorizer_tests {
     }
 
     #[test]
+    fn an_app_limit_denies_a_host_the_agent_may_reach_and_never_adds_one() {
+        const APP: &str = "app_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let limit = format!(
+            "forbid (principal in App::\"{APP}\", action == Action::\"EgressRequest\", resource) when {{ context.host == \"a.test\" }};"
+        );
+        let gate = Arc::new(vam_security::app_limit::AppLimitGate::new(APP, &limit).unwrap());
+        let authorizer = legacy_authorizer(&["a.test", "b.test"]).with_app_limit(Some(gate));
+        match authorizer.authorize("a.test") {
+            EgressAuthorization::Deny { rule, .. } => assert!(rule.contains("App limit"), "{rule}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            authorizer.authorize("b.test"),
+            EgressAuthorization::Allow { .. }
+        ));
+        // A host the agent never had stays refused.
+        assert!(matches!(
+            authorizer.authorize("c.test"),
+            EgressAuthorization::Deny { .. }
+        ));
+    }
+
+    #[test]
     fn an_unbuildable_policy_denies_everything() {
         let store = SqliteWorkflowStore::in_memory().expect("store");
         // No such session or agent: permissions mode cannot build, so it denies.
@@ -1808,6 +1893,7 @@ mod egress_authorizer_tests {
         let broken = SessionEgressAuthorizer {
             policy: Some("this is not cedar".to_string()),
             origin: EgressRuleOrigin::Agent,
+            app_limit: None,
             owner_can_allow: false,
         };
         assert_eq!(broken.authorize("example.com"), deny("egress policy error"));

@@ -891,6 +891,14 @@ impl SqliteWorkflowStore {
         // Unix time when a PAUSED run's keep-warm window ends. Null once parked
         // or while the run is not waiting.
         let _ = connection.execute("ALTER TABLE runs ADD COLUMN warm_until INTEGER", []);
+        // The App and Space a run was started in (NULL for rows before Apps). Stamped by the host
+        // at start, never from the request.
+        let _ = connection.execute("ALTER TABLE runs ADD COLUMN app_id TEXT", []);
+        let _ = connection.execute("ALTER TABLE runs ADD COLUMN space_id TEXT", []);
+        let _ = connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_runs_app ON runs(app_id, rowid) WHERE app_id IS NOT NULL",
+            [],
+        );
         // Closed active seconds. Parked HITL gaps are not added.
         let _ = connection.execute(
             "ALTER TABLE runs ADD COLUMN active_elapsed_secs INTEGER NOT NULL DEFAULT 0",
@@ -2528,6 +2536,18 @@ impl SqliteWorkflowStore {
         limit: usize,
         before_rowid: Option<i64>,
     ) -> Result<Vec<(String, String, i64)>, OrchestratorError> {
+        self.list_runs_page_filtered(owner_user_id, None, None, limit, before_rowid)
+    }
+
+    /// [`Self::list_runs_page_for_owner`] narrowed to runs stamped with `app_id` and/or `space_id`.
+    pub fn list_runs_page_filtered(
+        &self,
+        owner_user_id: &str,
+        app_id: Option<&str>,
+        space_id: Option<&str>,
+        limit: usize,
+        before_rowid: Option<i64>,
+    ) -> Result<Vec<(String, String, i64)>, OrchestratorError> {
         let connection = self
             .connection
             .lock()
@@ -2535,18 +2555,103 @@ impl SqliteWorkflowStore {
         let mut stmt = connection.prepare(
             "SELECT run_id, state, rowid FROM runs
              WHERE owner_user_id = ?1 AND rowid < ?2
+               AND (?4 IS NULL OR app_id = ?4) AND (?5 IS NULL OR space_id = ?5)
              ORDER BY rowid DESC LIMIT ?3",
         )?;
         let rows = stmt.query_map(
             rusqlite::params![
                 crate::owner::resolved_owner(owner_user_id),
                 before_rowid.unwrap_or(i64::MAX),
-                limit as i64
+                limit as i64,
+                app_id,
+                space_id
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(OrchestratorError::Database)
+    }
+
+    /// Stamps the App and Space a run started in. Called once by `start_run`, from the resolved
+    /// Space and never from the request.
+    pub fn stamp_run_place(
+        &self,
+        run_id: &str,
+        app_id: Option<&str>,
+        space_id: &str,
+    ) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        connection.execute(
+            "UPDATE runs SET app_id = ?2, space_id = ?3
+             WHERE run_id = ?1 AND app_id IS NULL AND space_id IS NULL",
+            rusqlite::params![run_id, app_id, space_id],
+        )?;
+        Ok(())
+    }
+
+    /// Like [`Self::stamp_run_place`], but refuses (NotFound) when the Space no longer exists, in
+    /// the same lock, so a Space erased after the run resolved it never gains the run.
+    pub fn stamp_run_place_in_live_space(
+        &self,
+        run_id: &str,
+        app_id: Option<&str>,
+        space_id: &str,
+    ) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let alive: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM spaces WHERE space_id = ?1",
+            rusqlite::params![space_id],
+            |r| r.get(0),
+        )?;
+        if alive == 0 {
+            return Err(OrchestratorError::NotFound("space not found".into()));
+        }
+        connection.execute(
+            "UPDATE runs SET app_id = ?2, space_id = ?3
+             WHERE run_id = ?1 AND app_id IS NULL AND space_id IS NULL",
+            rusqlite::params![run_id, app_id, space_id],
+        )?;
+        Ok(())
+    }
+
+    /// The App a run was stamped with; None for a run from before Apps or a personal run whose
+    /// Space has no App row yet.
+    /// The shared App a run belongs to; `None` for a personal run, whose Space sits under the
+    /// owner's personal App.
+    pub fn run_shared_app_id(&self, run_id: &str) -> Result<Option<String>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        Ok(connection
+            .query_row(
+                "SELECT r.app_id FROM runs r JOIN apps a ON a.app_id = r.app_id \
+                 WHERE r.run_id = ?1 AND a.kind = 'shared'",
+                [run_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
+    pub fn run_app_id(&self, run_id: &str) -> Result<Option<String>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let found: Option<Option<String>> = connection
+            .query_row(
+                "SELECT app_id FROM runs WHERE run_id = ?1",
+                [run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.flatten())
     }
 
     pub fn list_pending_approvals(

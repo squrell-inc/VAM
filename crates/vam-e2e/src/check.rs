@@ -185,6 +185,23 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                     ));
                 }
             }
+            PieceKind::App => {
+                let agent_ok = w.agent.as_deref().is_some_and(|a| {
+                    w.requires.iter().any(|r| r == a)
+                        && cat.piece(a).is_some_and(|x| x.kind == PieceKind::Agent)
+                });
+                let owner_ok = w
+                    .requires
+                    .iter()
+                    .any(|r| cat.piece(r).is_some_and(|x| x.kind == PieceKind::Org));
+                if !agent_ok || !owner_ok {
+                    errors.push(CheckError::new(
+                        &p,
+                        "piece-body",
+                        "an app piece needs `agent` (an agent piece in `requires`) and an org piece in `requires` (its owner)",
+                    ));
+                }
+            }
             PieceKind::Agent | PieceKind::Playbook | PieceKind::Skill => match w.urn() {
                 Some(u) if u.contains("{{name}}") => {}
                 // A playbook may carry a fixed urn so a mock script can name it, and an agent may with `fixedUrn`; each must be
@@ -348,6 +365,7 @@ fn check_scenario(
     // given: pieces exist, aliases unique.
     let mut aliases = BTreeSet::new();
     let mut org_aliases = BTreeSet::new();
+    let mut app_aliases = BTreeSet::new();
     let mut secret_aliases = BTreeSet::new();
     let mut mock_aliases = BTreeSet::new();
     // Pieces that hold a client secret value and tokens of their own (filebox, ticketdesk).
@@ -381,6 +399,9 @@ fn check_scenario(
         }
         if cat.piece(piece).is_some_and(|w| w.kind == PieceKind::Org) {
             org_aliases.insert(alias.to_string());
+        }
+        if cat.piece(piece).is_some_and(|w| w.kind == PieceKind::App) {
+            app_aliases.insert(alias.to_string());
         }
         if cat
             .piece(piece)
@@ -1138,7 +1159,17 @@ fn check_scenario(
                 refer_placeholders(errors, p, &pos, &org_aliases, &x.username);
             }
             Step::IdentityRequest(x) => {
-                refer_org(errors, p, &pos, &org_aliases, Some(&x.as_));
+                if x.credential == crate::engine::identity::Credential::AppKey {
+                    if !app_aliases.contains(&x.as_) {
+                        errors.push(CheckError::new(
+                            p,
+                            "step-alias",
+                            format!("{pos}: `as: {}` is not an app piece in `given`", x.as_),
+                        ));
+                    }
+                } else {
+                    refer_org(errors, p, &pos, &org_aliases, Some(&x.as_));
+                }
                 for text in [Some(&x.path), x.contains.as_ref(), x.lacks.as_ref()]
                     .into_iter()
                     .flatten()
@@ -1345,6 +1376,32 @@ fn check_scenario(
                     ));
                 }
             }
+            Step::NodeScript(x) => {
+                // The script sends model messages whose `e2e-step:` labels `sends` names.
+                chat_labels.extend(x.sends.iter().cloned());
+                if !app_aliases.contains(&x.as_) {
+                    errors.push(CheckError::new(
+                        p,
+                        "step-alias",
+                        format!("{pos}: `as: {}` is not an app piece in `given`", x.as_),
+                    ));
+                }
+                refer_org(errors, p, &pos, &org_aliases, x.owner_as.as_deref());
+                if x.script.is_empty() || x.script.starts_with('/') || x.script.contains("..") {
+                    errors.push(CheckError::new(
+                        p,
+                        "node-script",
+                        format!("{pos}: `script` is a path from the repo root, without `..`"),
+                    ));
+                }
+                if x.exit.is_none() {
+                    errors.push(CheckError::new(
+                        p,
+                        "node-script",
+                        format!("{pos}: a `node-script` step needs `exit: ok` or `exit: fail`"),
+                    ));
+                }
+            }
             Step::Flood(f) => {
                 refer_org(errors, p, &pos, &org_aliases, f.as_.as_deref());
                 if f.count == 0 || !f.path.starts_with('/') {
@@ -1389,9 +1446,12 @@ fn check_scenario(
     }
 
     // mock.
-    let sends_model = s
-        .steps()
-        .any(|(_, st)| matches!(st, Step::Chat(_) | Step::StartPlaybook(_)));
+    let sends_model = s.steps().any(|(_, st)| {
+        matches!(
+            st,
+            Step::Chat(_) | Step::StartPlaybook(_) | Step::NodeScript(_)
+        )
+    });
     if s.needs == Needs::Process && s.mock.is_empty() && sends_model {
         errors.push(CheckError::new(
             p,

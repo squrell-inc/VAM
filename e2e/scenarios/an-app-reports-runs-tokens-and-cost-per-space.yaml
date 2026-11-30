@@ -1,0 +1,22 @@
+id: an-app-reports-runs-tokens-and-cost-per-space
+title: The usage read lists runs and tokens per Space of the App
+description: >
+  Two Spaces exist; the usage route lists both with a run count each and answers 404 for another App.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-7 }, remember: { field: spaceId, as: sp1 } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-8 }, remember: { field: spaceId, as: sp2 } }
+then:
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200, contains: "{{sp1}}", fields: { "spaces.0.runs": 0, "spaces.1.runs": 0 } }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200 }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+status: active

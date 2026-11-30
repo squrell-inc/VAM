@@ -74,6 +74,19 @@ pub fn run(
         }
         Err(_) => return Err("notifications_list: the run could not be checked".to_string()),
     }
+    // The list is the owner's own. A run of a shared App is the App's: its callers are not the
+    // owner, so it never reads it.
+    match store.run_shared_app_id(run_id) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            return Err(
+                "notifications_list is refused here: a shared App's run cannot read its \
+                 owner's notifications"
+                    .to_string(),
+            )
+        }
+        Err(_) => return Err("notifications_list: the run could not be checked".to_string()),
+    }
     let owner = store
         .run_owner_user_id(run_id)
         .map_err(|_| "notifications_list: the run's owner could not be found".to_string())?;

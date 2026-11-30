@@ -569,6 +569,61 @@ features:
     arch: [telemetry/overview]
     proves:
       - crates/vam-orchestrator/tests/evidence_pack_test.rs
+  - id: shared-apps-create-list-show-deactivate
+    area: "Apps and Spaces"
+    surface: "CLI vam apps create/list/show/deactivate; API /v1/apps…"
+    dev: [getting-started/cli]
+    arch: [orchestrator/api]
+    proves:
+      - a-developer-creates-a-shared-app-pinned-to-a-released-version
+      - an-app-cannot-be-created-for-an-agent-the-owner-may-not-use
+      - a-first-run-makes-a-personal-app-and-nothing-else-changes
+      - crates/vam-orchestrator/tests/apps_api.rs
+  - id: app-keys-narrowing-and-reassign
+    area: "Apps and Spaces"
+    surface: "CLI vam apps keys issue/list, vam apps reassign; API /v1/apps/{id}/keys, /v1/apps/{id}/owner"
+    dev: [getting-started/cli]
+    arch: [orchestrator/api]
+    proves:
+      - an-app-key-cannot-reach-the-owners-other-agents-or-keys
+      - a-revoked-app-key-starts-nothing
+      - an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs
+      - crates/vam-orchestrator/tests/apps_api.rs
+  - id: app-limit-forbid-only
+    area: "Apps and Spaces"
+    surface: "CLI vam apps limit set/show; API /v1/apps/{id}/limit"
+    dev: [integrations/apps]
+    arch: []
+    proves:
+      - an-app-limit-denies-a-tool-its-owner-may-use
+      - an-app-limit-cannot-add-authority
+  - id: app-space-retention-and-erasure
+    area: "Apps and Spaces"
+    surface: "CLI vam apps retention; API /v1/apps/{id}/retention, PUT and DELETE on a Space"
+    dev: [integrations/apps]
+    arch: []
+    proves:
+      - an-idle-shared-space-is-reaped-within-its-ttl
+      - a-kept-space-is-never-reaped
+      - deleting-a-space-erases-it-at-once
+  - id: app-quotas-and-usage
+    area: "Apps and Spaces"
+    surface: "CLI vam apps quota/usage; API /v1/apps/{id}/quota, /v1/apps/{id}/usage"
+    dev: [integrations/apps]
+    arch: []
+    proves:
+      - an-app-over-its-space-rate-is-refused-with-a-typed-reason
+      - an-app-reports-runs-tokens-and-cost-per-space
+  - id: app-typescript-sdk
+    area: "Apps and Spaces"
+    surface: "npm package @vam/app-sdk (sdk/typescript); examples/app-sdk"
+    dev: [integrations/apps]
+    arch: []
+    proves:
+      - the-sdk-creates-a-space-runs-and-follows-events
+      - the-sdk-answers-an-approval-and-the-run-resumes
+      - the-sdk-reads-a-spaces-usage-and-expiry
+      - the-example-app-gives-two-visitors-two-private-spaces
   - id: workspaces-and-threads-multi-turn
     area: "Workspaces and storage"
     surface: "CLI vam thread ls/show, vam run --workspace; API /v1/workspaces/:id/threads…"

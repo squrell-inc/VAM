@@ -363,3 +363,38 @@ fn openapi_has_agent_access_routes() {
     assert!(responses["AgentNotFound"].is_mapping());
     assert!(responses["ReplayConflict"].is_mapping());
 }
+
+#[test]
+fn openapi_has_app_routes() {
+    let doc = load();
+    let paths = &doc["paths"];
+    for (path, methods) in [
+        ("/v1/apps", &["get", "post"][..]),
+        ("/v1/apps/{id}", &["get"]),
+        ("/v1/apps/{id}/deactivate", &["post"]),
+        ("/v1/apps/{id}/keys", &["get", "post"]),
+        ("/v1/apps/{id}/owner", &["put"]),
+    ] {
+        assert!(paths[path].is_mapping(), "missing path {path}");
+        for method in methods {
+            assert!(paths[path][*method].is_mapping(), "missing {method} {path}");
+        }
+    }
+    for schema in [
+        "App",
+        "CreateAppKeyRequest",
+        "ReassignAppRequest",
+        "ReassignAppResponse",
+    ] {
+        assert!(
+            doc["components"]["schemas"][schema].is_mapping(),
+            "missing schema {schema}"
+        );
+    }
+    let params = paths["/v1/apps"]["post"]["parameters"]
+        .as_sequence()
+        .expect("parameters");
+    assert!(params
+        .iter()
+        .any(|p| p["name"].as_str() == Some("Idempotency-Key")));
+}

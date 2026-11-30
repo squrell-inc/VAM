@@ -216,6 +216,13 @@ pub enum OrchestratorError {
     /// A run already holds its cap of undelivered inbox messages.
     #[error("inbox_full: run '{run_id}' already has {pending} undelivered messages")]
     InboxFull { run_id: String, pending: usize },
+    /// An App is over one of its quotas: `reason` is `app_run_quota` or `app_space_rate`.
+    #[error("{reason}: the App is over its limit of {limit}; try again in {retry_after_secs}s")]
+    QuotaExceeded {
+        reason: &'static str,
+        limit: i64,
+        retry_after_secs: u64,
+    },
     #[error("agent '{requested}' does not match workspace-bound agent '{bound}' on workspace '{workspace_id}'")]
     AgentWorkspaceMismatch {
         workspace_id: String,

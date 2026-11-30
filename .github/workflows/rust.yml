@@ -231,6 +231,31 @@ jobs:
   # Process-mode scenarios (docs: architecture/testing). The test-only vamd and
   # vam-runtime (process-guest) are built here and never reach the test job.
   # The full tier runs the smoke set; the fast tier only the scenarios its CI: line names.
+  sdk:
+    name: sdk (typescript)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !inputs.lane_only && github.event.pull_request.draft != true }}
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Types match docs/api/openapi.yaml
+        run: npm run check:gen
+      - run: npm run typecheck
+      - run: npm test
+      - name: Package builds and the tarball holds only dist and the README
+        run: |
+          npm run build
+          npm pack --dry-run --json | node -e 'const f=JSON.parse(require("fs").readFileSync(0,"utf8"))[0].files.map(x=>x.path); const bad=f.filter(p=>!(p==="package.json"||p==="README.md"||p.startsWith("dist/"))); if(bad.length){console.error("unexpected files:",bad);process.exit(1)}'
+
   scenarios:
     name: scenarios (smoke)
     runs-on: ubuntu-latest
@@ -251,6 +276,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      # The SDK scenarios run Node scripts that import the SDK's TypeScript source directly.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Put bun on the guest tool PATH
         run: sudo install -m 755 "$(command -v bun)" /usr/local/bin/bun
       - name: Marketplace fixture matches its stamp, and its Bun tests

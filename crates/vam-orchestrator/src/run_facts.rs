@@ -40,6 +40,8 @@ pub mod decided_by {
     pub const GATE: &str = "gate";
     pub const SCRIPT_DIGEST_MISMATCH: &str = "script_digest_mismatch";
     pub const HOST_ERROR: &str = "host_error";
+    /// A forbid in the App's limit denied a call the agent's own rules allowed.
+    pub const APP_LIMIT: &str = "app_limit";
 }
 
 /// One tool decision, as the PEP made it. No arguments, paths or previews.
@@ -701,6 +703,7 @@ mod run_facts {
             name: String::new(),
             session_token: false,
             key_owner_user_id: "u1".into(),
+            app_id: None,
         };
         new_run(&store, "urn:vam:run:local.vam.dev/acme/t1");
         store

@@ -514,6 +514,15 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   registrations, `DELETE /v1/hosted/brokers/{id}`, at cleanup, so a command that registers a
   broker leaks nothing into later scenarios); and in `files`: `count: n` (with `contains`, the text
   occurs exactly n times) and `exists: true|false`.
+- `node-script: { script, as, ownerAs, args, exit, sends, contains, absent, timeout }` runs `node <script>`
+  (a path from the repo root) with an empty environment plus `VAM_URL`, `VAM_APP_KEY` and `VAM_APP_ID`
+  (the `app` piece `as`), `VAM_MODEL` (the run's model), `VAM_MOCK_SCRIPT` (text to append to every
+  prompt so the mock finds the scenario's script; empty for a real model), `VAM_OWNER_TOKEN` (the key of the `org` piece `ownerAs`, only when named) and
+  `NODE_EXTRA_CA_CERTS`. `exit` is `ok` or `fail` and is required; `contains` and `absent` read the combined
+  output; `sends` lists the `e2e-step:<label>` labels of the model messages the script sends, so `check`
+  can match them with the `mock:` rules. Keys are scrubbed from the failure text. A script that is not in the
+  tree yet, a wrong exit, a missing text or a hang (`timeout`, 60 s by default) is `product`; a missing
+  `node` is `env`.
 - Piece kind `release-server`: `fixture` (the files of the release archive), `releaseTag`
   (default `v9.9.9`), `prerelease` (then `releases/latest` answers 404) and `tamper: sum` (one
   wrong `SHA256SUMS` line). The runner serves on loopback, with no network, GitHub's

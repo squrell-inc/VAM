@@ -1,0 +1,23 @@
+id: an-app-over-its-space-rate-is-refused-with-a-typed-reason
+title: An App over its Space-create quota is refused with HTTP 429 and a typed reason
+description: >
+  The owner sets spaceCreatesPerMinute to 1. The first create succeeds, a second ref answers 429 with reason app_space_rate, and a replay of the first ref still answers 200.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/quota", status: 200, body: { spaceCreatesPerMinute: 1, maxConcurrentRuns: 1 } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-5 }, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 429, body: { ref: cust-6 }, contains: app_space_rate }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 200, body: { ref: cust-5 } }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+  - vam:crates/vam-orchestrator/src/app_quota.rs
+status: active

@@ -195,7 +195,7 @@ fn state_of(store: &SqliteWorkflowStore, n: &Needed) -> ConnectorGate {
 
 /// The gate for one intent, without the token look: refusals and parks from stored state.
 pub fn gate(store: &SqliteWorkflowStore, session_id: &str, tool: &str) -> ConnectorGate {
-    let Ok(owner) = store.session_owner_user_id(session_id) else {
+    let Ok(owner) = store.session_secret_principal(session_id) else {
         return ConnectorGate::Clear;
     };
     gate_for(store, session_id, &owner, tool)
@@ -225,7 +225,7 @@ pub async fn precheck(
     session_id: &str,
     tool: &str,
 ) -> (ConnectorGate, bool) {
-    let Ok(owner) = store.session_owner_user_id(session_id) else {
+    let Ok(owner) = store.session_secret_principal(session_id) else {
         return (ConnectorGate::Clear, false);
     };
     precheck_with_outcome(
@@ -349,7 +349,7 @@ impl crate::security::SessionSecurityContext {
                         &connector_id,
                     ))
                 };
-                let Ok(owner) = store.session_owner_user_id(&self.session_id) else {
+                let Ok(owner) = store.session_secret_principal(&self.session_id) else {
                     return Some(refuse(message, not_connected()));
                 };
                 if run_id.is_empty() {

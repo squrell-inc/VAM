@@ -570,6 +570,17 @@ pub(super) async fn send_run_message(
     state
         .store
         .require_run_owner(run_id, auth.owner_user_id())?;
+    // A run of a shared App's Space takes no message from a personal key: the owner reads it and
+    // changes nothing (an App key sends through `POST /v1/runs`).
+    if let Some(app) = state.store.run_app_id(run_id)? {
+        if state
+            .store
+            .get_app(auth.owner_user_id(), &app, false)
+            .is_ok_and(|a| a.kind == "shared")
+        {
+            return Err(OrchestratorError::NotFound(format!("run {run_id} not found")).into());
+        }
+    }
     let req: SendRunMessageRequest = parse_json_body("vam.v1.SendRunMessageRequest", body)?;
     if let Some(named) = req.run_id.as_ref().filter(|r| !r.urn.is_empty()) {
         if named.urn != run_id {

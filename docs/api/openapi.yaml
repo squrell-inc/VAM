@@ -3260,6 +3260,489 @@ paths:
         "400": { description: Blank or bad label. }
         "404": { description: No such Space or thread for this caller. }
 
+  /v1/apps:
+    get:
+      summary: List the caller's Apps
+      description: |
+        The Apps the caller owns, oldest first: the personal App each agent gets on first use
+        and any shared App. `kind` filters (`personal` or `shared`). A `users:admin` caller may
+        pass `ownerUserId` to list another user's Apps. Scope `sessions:write`.
+      parameters:
+        - { name: kind, in: query, required: false, schema: { type: string, enum: [personal, shared] } }
+        - { name: ownerUserId, in: query, required: false, schema: { type: string } }
+        - { name: pageSize, in: query, required: false, schema: { type: integer } }
+        - { name: pageToken, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: Apps and the paging token.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  apps:
+                    type: array
+                    items: { $ref: "#/components/schemas/App" }
+                  pagination:
+                    type: object
+                    properties:
+                      nextPageToken: { type: string }
+        "400": { description: "A bad kind, pageSize or pageToken." }
+        "403": { description: "ownerUserId without users:admin." }
+
+    post:
+      summary: Create a shared App
+      description: |
+        A shared App pins one released version of an agent the caller may use. `agentVersion`
+        is `X.Y.Z`; omitted, the latest released version is stored exact. A draft or
+        prerelease pin is 400. The agent access rule applies before anything is written: an
+        agent hidden from the caller is 404, one they must ask for is 403
+        `agent_access_required`. `kind` is always `shared`; a `kind` field in the body is 400.
+        Requires an `Idempotency-Key` header: a retry returns the first App. Scope
+        `sessions:write`.
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, agentUrn]
+              properties:
+                name: { type: string }
+                agentUrn: { type: string }
+                agentVersion: { type: string, example: 1.0.0 }
+      responses:
+        "201":
+          description: The App.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/App" }
+        "400": { description: "Missing key, name or agent, a draft pin, or a kind field." }
+        "403": { description: The agent needs access first (`agent_access_required`). }
+        "404": { description: The agent or version is not in the catalog for the caller. }
+
+  /v1/apps/{id}:
+    get:
+      summary: Read one App
+      description: |
+        `id` is an `app_…` id the caller owns, or any App for a `users:admin` caller. A foreign
+        id answers 404 exactly as a missing one does.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The App.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/App" }
+        "404": { description: No such App for this caller. }
+
+  /v1/apps/{id}/deactivate:
+    post:
+      summary: Deactivate a shared App
+      description: |
+        Stamps `deactivatedAt`. The owner or a `users:admin` caller may do it. Idempotent: a
+        second call returns the same App. A personal App is 400. Scope `sessions:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The App with `deactivatedAt` set.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/App" }
+        "400": { description: A personal App cannot be deactivated. }
+        "404": { description: No such App for this caller. }
+
+  /v1/apps/{id}/spaces:
+    get:
+      summary: List a shared App's Spaces
+      description: |
+        The App's Spaces, oldest first, paged like the other lists. An App Space is the App's, not
+        the owner's workspace: it never appears in `GET /v1/spaces`, and the personal Space routes
+        answer 404 for it. The App key (capability `spaces:read`) and the App's owner (scope
+        `sessions:write`) read the list; a `users:admin` caller who is not the owner gets 404.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: pageSize, in: query, required: false, schema: { type: integer } }
+        - { name: pageToken, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: Spaces, each with its `appId`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  spaces:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        spaceId: { type: string, example: sp_k3q7xw2m5b4n6a7c3d2e3f4g5h }
+                        name: { type: string, description: The label. }
+                        workspaceId: { type: string, description: The same as spaceId. }
+                        agentUrn: { type: string }
+                        appId: { type: string }
+                        createdAt: { type: string, format: date-time }
+                        lastActiveAt: { type: string, format: date-time }
+                  nextPageToken: { type: string }
+        "403": { description: "An App key naming another App, or lacking `spaces:read`." }
+        "404": { description: No such App for this caller. }
+    post:
+      summary: Get or create a Space by ref
+      description: |
+        `{ref, label?}`. Returns the App's Space for this ref: 201 when this call made it, 200 when
+        it already existed. `ref` is the caller's own opaque id (a user, channel or ticket): 1 to
+        256 bytes of UTF-8, no NUL, compared by exact bytes. Only `app:{appId}:` plus the SHA-256
+        of the ref is stored; the ref is never stored, logged or returned. `label` defaults to
+        `untitled` and is ignored on an existing Space. Only the App's key calls this: with
+        `spaces:create` an unknown ref is made, with `spaces:read` alone it is 404, and the owner's
+        own key is 403. A deactivated App makes no new Space (409).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref]
+              properties:
+                ref: { type: string }
+                label: { type: string }
+      responses:
+        "200": { description: The existing Space. }
+        "201": { description: The new Space. }
+        "400": { description: A bad ref or label, or a personal App. }
+        "403": { description: The owner's key, a key without the capability, or another App. }
+        "404": { description: "No such App, or an unknown ref with only `spaces:read`." }
+        "409": { description: The App is deactivated. }
+
+  /v1/apps/{id}/spaces/{space}:
+    get:
+      summary: Read one of an App's Spaces
+      description: |
+        The Space and its threads. A Space of another App, another owner's Space and a missing id
+        all answer 404. Same callers as the list.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: space, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The Space with its `threads`. }
+        "403": { description: An App key naming another App. }
+        "404": { description: Not found for this App and caller. }
+
+  /v1/apps/{id}/keys:
+    post:
+      summary: Issue an App key
+      description: |
+        The owner of a shared, active App mints an `http` key bound to it (`targetKind` `app`,
+        `targetId` the App id, `issuedVia` `app`). The secret is in the response once and only
+        its hash is kept. The key carries the capabilities `runs:start`, `spaces:create` and
+        `spaces:read` (or the subset asked for), never a role's scopes, and reaches only `GET /v1/apps/{its own id}` and its own `/v1/apps/{id}/spaces` routes: every
+        other method and path answers 403 `an App key reaches only its own App`. A revoked,
+        expired, deactivated-App or wrong-owner key answers 403 with its own text. App keys are
+        for a backend, never a browser. `expiresAt` is optional and must be in the future; there
+        is no default expiry. An App holds at most 25 live keys. An `Idempotency-Key` header is
+        accepted and ignored: a retry mints a second key. Only the owner, not even a `users:admin`
+        caller, may mint. Scope `sessions:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: Idempotency-Key, in: header, required: false, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateAppKeyRequest" }
+      responses:
+        "201":
+          description: The key record and its secret (shown once).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateApiKeyResponse" }
+        "400": { description: "A bad name, an `expiresAt` in the past, or a personal App (it has no keys)." }
+        "404": { description: No such App for this caller (another owner's App is 404, an org admin's included). }
+        "409": { description: "The App is deactivated, or it already holds 25 live keys." }
+    get:
+      summary: List an App's keys
+      description: |
+        The owner's view of the App's keys, live and revoked, with no secret. Revoke one with
+        `DELETE /v1/keys/{id}`. Another owner's App is 404, even for `users:admin`. Scope
+        `sessions:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The App's keys.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListApiKeysResponse" }
+        "404": { description: No such App for this caller. }
+
+  /v1/apps/{id}/owner:
+    put:
+      summary: Reassign a shared App
+      description: |
+        `users:admin` only. Moves a shared App to an active user who may use its agent. The App,
+        its Spaces, their create keys and its App keys move in one transaction, or nothing does;
+        `revokeKeys` revokes the App's live keys instead of letting them follow. The previous
+        owner's run grants that point at the App's Spaces end. Reassign before deactivating the
+        previous owner: deactivating a user revokes every key they own, App keys included. A
+        target who cannot see the agent is 404, one who must ask for it is 403
+        `agent_access_required`, a deactivated user or the operator is 403, a personal App is
+        400. The same owner is a 200 no-op. Nobody is messaged.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReassignAppRequest" }
+      responses:
+        "200":
+          description: The App, its keys as they are after the move, and what moved.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReassignAppResponse" }
+        "400": { description: "No `userId`, or a personal App." }
+        "403": { description: "Not `users:admin`, a deactivated or operator target, or the target needs access to the agent first." }
+        "404": { description: "No such App, no such user, or the agent is hidden from the target." }
+        "409": { description: The move conflicted with existing rows; nothing changed. }
+
+  /v1/apps/{id}/version:
+    put:
+      summary: Move a shared App's pin
+      description: |
+        Moves a shared App to another released `X.Y.Z` of its agent (owner, or `users:admin`;
+        `sessions:write`). Access to that version is checked as the App's owner before anything is
+        written: a missing version is 404, a draft or prerelease is 400, a personal App is 400, a
+        deactivated App is 409. Every Space of the App follows at its next run, and an older
+        workspace pin is replaced; a run already started keeps the version it started with.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agentVersion]
+              properties:
+                agentVersion: { type: string, example: "1.1.0" }
+      responses:
+        "200":
+          description: The App with its new pin.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/App" }
+        "400": { description: "No `agentVersion`, a draft or prerelease, or a personal App." }
+        "403": { description: Not the owner's scope, or the owner must ask for access to the agent. }
+        "404": { description: No such App, or that version of the agent does not exist for the owner. }
+        "409": { description: The App is deactivated. }
+
+  /v1/apps/{id}/limit:
+    put:
+      summary: Set a shared App's limit
+      description: |
+        Sets the App's limit, a forbid-only Cedar policy that takes tools, files or egress hosts
+        away from runs of this App. Every policy must be a plain `forbid` scoped
+        `principal in App::"<this app>"`; a `permit`, an `unless`, a template or another App's
+        scope is 400 and nothing is stored. The owner may set it while the App is `staging`; once
+        it is `prod` only an org admin may (403 otherwise). Each change is a new history row.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [policy]
+              properties:
+                policy: { type: string }
+      responses:
+        "200": { description: "The new current limit: `appId`, `seq`, `policy`, `digest`, `setBy`, `setAt`." }
+        "400": { description: The policy could not widen authority or does not parse; or a personal App. }
+        "403": { description: The App is prod and the caller is not an org admin; or an App key. }
+        "404": { description: No such App. }
+        "409": { description: The App is deactivated. }
+    get:
+      summary: Show a shared App's limit
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The current limit. }
+        "404": { description: No such App, or no limit is set. }
+    delete:
+      summary: Clear a shared App's limit
+      description: Same roles as set. The cleared limit stays in the history.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{appId, cleared: true}`." }
+        "403": { description: The App is prod and the caller is not an org admin. }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/limit/history:
+    get:
+      summary: List every change of an App's limit
+      description: Oldest first, clears included (a clear has no `policy` and no `digest`).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{entries: [...]}`." }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/stage:
+    put:
+      summary: Move a shared App between staging and prod
+      description: Org admin only (`users:admin`). A prod App's limit then changes only through an org admin.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stage]
+              properties:
+                stage: { type: string, enum: [staging, prod] }
+      responses:
+        "200": { description: "`{appId, stage}`." }
+        "400": { description: Not staging or prod, or a personal App. }
+        "403": { description: Not an org admin. }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/retention:
+    put:
+      summary: Set how long a shared App's idle Spaces live
+      description: "`mode` is `keep` or `idle_ttl`; `idleTtlSeconds` (0 to 30 days, default 30 days) goes with `idle_ttl`. The owner while the App is staging, an org admin always."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode: { type: string, enum: [keep, idle_ttl] }
+                idleTtlSeconds: { type: integer, minimum: 0, maximum: 2592000 }
+      responses:
+        "200": { description: "`{appId, mode, idleTtlSeconds?}`." }
+        "400": { description: Bad mode or TTL, or a personal App. }
+        "403": { description: The App is prod and the caller is not an org admin. }
+        "404": { description: No such App. }
+    get:
+      summary: Read an App's retention
+      description: The stored policy, else the default (idle_ttl of 30 days for a shared App, keep for a personal one).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{appId, mode, idleTtlSeconds?}`." }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/quota:
+    put:
+      summary: Set a shared App's caps
+      description: "`maxConcurrentRuns` (default 10) and `spaceCreatesPerMinute` (default 30), each 1 to 100000; a missing field keeps its value. The owner while the App is staging, an org admin always. Over a cap the API answers 429 with `app_run_quota` or `app_space_rate` at the start of the message."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                maxConcurrentRuns: { type: integer, minimum: 1, maximum: 100000 }
+                spaceCreatesPerMinute: { type: integer, minimum: 1, maximum: 100000 }
+      responses:
+        "200": { description: "`{appId, maxConcurrentRuns, spaceCreatesPerMinute}`." }
+        "400": { description: Out of range, or a personal App. }
+        "403": { description: The App is prod and the caller is not an org admin. }
+        "404": { description: No such App. }
+    get:
+      summary: Read an App's caps
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{appId, maxConcurrentRuns, spaceCreatesPerMinute}`." }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/usage:
+    get:
+      summary: Runs, tokens and spend per Space of an App
+      description: From the run metering already kept. App key with `spaces:read`, or the owner.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: spaceId, in: query, schema: { type: string } }
+        - { name: since, in: query, description: Unix seconds, schema: { type: integer } }
+        - { name: until, in: query, description: Unix seconds, schema: { type: integer } }
+      responses:
+        "200": { description: "`{appId, spaces: [{spaceId, runs, promptTokens, completionTokens, spendMicro}]}`." }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/secrets:
+    get:
+      summary: List a shared App's own secrets
+      description: Names, kinds and fingerprints of the secrets stored for the App; never values. Owner or `users:admin`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{secrets: [{name, kind, fingerprint, allowedDestinations, createdAt, updatedAt, lastUsedAt}]}`." }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/secrets/{name}:
+    put:
+      summary: Store a value in a shared App's own vault
+      description: |
+        Stores `{value, kind?, allowedDestinations?}` under `name` in the App's own vault
+        partition (owner or `users:admin`). Runs of the App read their secrets and connected
+        accounts from this partition and never from the owner's, so an owner's own secrets are
+        invisible to them; org rows stay visible as for every run. The value is write-only. A
+        personal App is 400 (it uses its owner's secrets), a deactivated App 409.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: { type: string }
+                kind: { type: string, enum: [inference, egress] }
+                allowedDestinations: { type: array, items: { type: string } }
+      responses:
+        "200": { description: The secret's metadata (never the value). }
+        "400": { description: No value, a bad name or kind, or a personal App. }
+        "404": { description: No such App. }
+        "409": { description: The App is deactivated. }
+    get:
+      summary: Show one of a shared App's secrets (metadata only)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The secret's metadata. }
+        "404": { description: No such App or secret. }
+    delete:
+      summary: Remove one of a shared App's secrets
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The removed secret's metadata. }
+        "404": { description: No such App or secret. }
+
   /v1/workspaces/{id}/threads:
     get:
       summary: List a workspace's threads
@@ -3743,6 +4226,14 @@ paths:
         Launch an agent execution on a given workspace and thread.
         Threads maintain continuous conversational context across multiple runs.
 
+        An App key (`runs:start`) starts a run in one of its own App's Spaces: `spec.spaceId` is
+        required (400 `an App run names no Space`), a Space that is not that App's is 404, and the
+        request may name only the App's own agent and its pinned version (another agent is 403,
+        another version 409). The run belongs to the App's owner, is stamped with the App, and
+        the owner's access to the agent is checked at each start. `spec.appId` is a request to be
+        checked, never a fact: another App is 403. No other key starts a run in an App's Space
+        (404).
+
         When the thread has a live task (running, or parked on an approval), the request is a
         message to that task, not a new run: `202` with the live run's `status` and an `inbox`
         receipt `{seq, mode, runId}`. `inboxMode` `STEER` (the default) is delivered at the task's
@@ -3797,9 +4288,14 @@ paths:
       description: |
         Retrieve recorded agent runs and their current statuses, newest first, one page at a time
         (50 by default). While `pagination.nextPageToken` is not empty, pass it as `pageToken`.
+        `appId` and `spaceId` narrow the list to runs started in that App or Space (a run carries
+        the `appId` of the Space it ran in; runs from before Apps carry none). An App key lists
+        only its own App's runs, and asking for another App is 403.
       parameters:
         - $ref: "#/components/parameters/PageSize"
         - $ref: "#/components/parameters/PageToken"
+        - { name: appId, in: query, required: false, schema: { type: string } }
+        - { name: spaceId, in: query, required: false, schema: { type: string } }
       responses:
         "429":
           $ref: "#/components/responses/RateLimited"
@@ -4855,6 +5351,42 @@ components:
       example: "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
 
   schemas:
+    App:
+      type: object
+      properties:
+        appId: { type: string, example: app_k3q7xw2m5b4n6a7c3d2e3f4g5h }
+        name: { type: string }
+        kind: { type: string, enum: [personal, shared] }
+        agentUrn: { type: string }
+        agentVersion: { type: string, description: "Exact released X.Y.Z; absent for a personal App." }
+        ownerUserId: { type: string }
+        createdAt: { type: string, format: date-time }
+        deactivatedAt: { type: string, format: date-time, description: Absent while the App is active. }
+    CreateAppKeyRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, description: "1 to 80 printable characters." }
+        expiresAt: { type: string, format: date-time, description: "Optional; must be in the future. No default expiry." }
+        capabilities:
+          type: array
+          items: { type: string, enum: ["runs:start", "spaces:create", "spaces:read"] }
+          description: "Optional. Empty or absent gives all three; otherwise exactly the named ones. The minting key must hold the base scope of each (runs:write for runs:start, sessions:write for the Space capabilities), else 403. An unknown name is 400."
+    ReassignAppRequest:
+      type: object
+      required: [userId]
+      properties:
+        userId: { type: string, description: A user id or username. }
+        revokeKeys: { type: boolean, description: Revoke the App's live keys instead of moving them live. }
+    ReassignAppResponse:
+      type: object
+      properties:
+        app: { $ref: "#/components/schemas/App" }
+        keys:
+          type: array
+          items: { $ref: "#/components/schemas/ApiKeyRecord" }
+        spacesMoved: { type: integer }
+        grantsRevoked: { type: integer }
     ResourceId:
       type: object
       properties:

@@ -1,0 +1,7 @@
+piece: shared-app-of-a-member
+kind: app
+# A shared App owned by a plain member, on the released plain agent, with one App key.
+requires: [org-member, agent-plain]
+agent: agent-plain
+body:
+  name: "{{name}}"
