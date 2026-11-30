@@ -29,17 +29,11 @@ request in two workspaces collides (D).
 
 ## Locked decisions
 
-Do not re-litigate without editing this list. Decision 5 of `work-outside-chat.md` is amended by
-decision 1 below; edit both together.
+Do not re-litigate without editing this list.
 
-1. **User-direct Invoke (amends `work-outside-chat` decision 5).** Grants are still issued only on
-   `Invoke`, after a permission decision. A tool a broker manifest lists in `user_tools` may also be
-   invoked directly by an authenticated user session (`POST /v1/brokers/{id}/tools/{tool}:invoke`,
-   `Idempotency-Key` required); the user's own request is the decision. Never a `broker:` holder,
-   never an API key of any other holder. `max_active_grants_per_user`, the expiry cap and the grant
-   checks apply unchanged; the loop guard and the shared-App check read a run, so a call with no run
-   skips them for that reason alone. `user_tools` may only be dropped, never added, by a presented
-   manifest (the subset gate).
+1. **Creation stays in chat.** Only the agent creates a schedule: `schedule_create` with `run`,
+   approved on the in-chat tool-approval card. `work-outside-chat` decision 5 is unchanged. No
+   user-direct broker route, no `user_tools` (brokers have no users and no API).
 2. **Pull, not push.** `vamd` answers `HostedTriggerGateway.CheckRunGrants`; the broker sweeps every
    60 s and reconciles on list and get. An older `vamd` answering `UNIMPLEMENTED` turns the sweep off.
 3. **Execution was never at risk.** The gateway already denies a revoked grant; the fix is state
@@ -74,14 +68,15 @@ Done phase sections are deleted; git history keeps them.
 **Goal:** Fixes A to D land as waves on `feat/scheduler-lifecycle`, each turning its named scenarios green.  
 **Depends on:** none  
 **Plan:** approved (owner plan, 2026-11-30)  
-**Exit:** the five scenarios `active` and green in process mode; existing schedule and trigger scenarios green unchanged; proto baseline updated; `scripts/ci/local.sh --fast --base origin/feat/scheduler-lifecycle`; one release PR to `main` only on the owner's word.
+**Exit:** the four scenarios `active` and green in process mode; existing schedule and trigger scenarios green unchanged; proto baseline updated; `scripts/ci/local.sh --fast --base origin/feat/scheduler-lifecycle`; one release PR to `main` only on the owner's word.
 
 - [x] W0 spec: tracker, design doc, decision amendment, pending scenarios
 - [x] W1 fix A
 - [x] W2 fix D
 - [x] W3 fix C
-- [x] W4 fix B
+- [x] W4 fix B (removed by W6)
 - [x] W5 docs, `main` merged once, release readiness
+- [~] W6 remove the user-direct route (W4) and restore decision 5
 
 **Scenario delta**
 
@@ -89,7 +84,6 @@ Done phase sections are deleted; git history keeps them.
 |---|---|---|---|---|
 | `revoked-grant-shows-the-schedule-revoked` | new | process | `schedule-broker` | A: revoked, disabled, no next fire |
 | `revoked-schedule-keeps-its-history` | new | process | `schedule-broker` | A: fires kept, no later run |
-| `schedule-made-by-the-user-runs-in-the-chosen-workspace` | new | process | `schedule-broker` | B: user-direct Invoke, chosen Space |
 | `scheduled-run-records-the-agent-version` | new | process | `schedule-broker` | C: version and thread per fire |
 | `same-request-in-two-workspaces-makes-two-schedules` | new | process | `schedule-broker` | D: scope is the workspace |
 
@@ -100,8 +94,9 @@ Done phase sections are deleted; git history keeps them.
 | 0 | tracker, design, decision 1, scenarios | none (pending, red for the right reason) | vam | Sonnet low | S, low | none | [x] | |
 | 1 | fix A: `CheckRunGrants`, `grant_sweep`, `mark_grant_ended` | `revoked-grant-shows-the-schedule-revoked`, `revoked-schedule-keeps-its-history` | vam | Sonnet | M, low-med | 2 | fix D: `GrantTarget.space_origin`, scoped dedupe migration | `same-request-in-two-workspaces-makes-two-schedules` | vam | Sonnet | M, medium | 0 | [x] | |
 | 3 | fix C: per-fire version and thread columns | `scheduled-run-records-the-agent-version`, `revoked-schedule-keeps-its-history` | vam | Sonnet | S, low | 2 (migration order) | [x] | |
-| 4 | fix B: user-direct Invoke, `user_tools`, target fields | `schedule-made-by-the-user-runs-in-the-chosen-workspace` | vam | Sonnet medium | L, medium-high | 2, 3 | [x] | |
-| 5 | docs, merge `main` once, CI full, release PR | all five | vam | Sonnet low | S | 1 to 4 | [x] | |
+| 4 | fix B: user-direct Invoke (removed by W6) | none | vam | Sonnet medium | L, medium-high | 2, 3 | [x] | |
+| 5 | docs, merge `main` once, CI full, release PR | all four | vam | Sonnet low | S | 1 to 4 | [x] | |
+| 6 | remove W4: revert its merge, restore `work-outside-chat` decision 5, drop its scenario | none (main's chat-path schedule scenarios unchanged) | vam | Opus | S, low | 5 | [~] | |
 
 W1 and W2 run in parallel after W0. App waves (Squrell-App): AW1 can start now; AW2 after W4;
 release VAM first.
@@ -109,7 +104,6 @@ release VAM first.
 **Open questions** (each with a default)
 
 - Push instead of pull for A? Default: pull (decision 2).
-- App asks the agent in chat instead of user-direct Invoke for B? Default: user-direct (decision 1).
 
 **Phase close:** unit suites on the merged base; release PR on the owner's word.
 
@@ -127,3 +121,4 @@ release VAM first.
 | 2026-11-30 | 0 | W3 (fix C) landed: `GrantTarget.agent_version` (field 10, display only, not in the digest) and `RequestRunTriggerResponse.agent_version` (field 9); migration 4 adds nullable `fires.agent_version` and `fires.thread_id` (no backfill); `schedule_get` fires show `agentVersion` and `threadId`, `target.spaceAgentVersion` on new rows; a yanked pin is `DENIED AGENT_UNAVAILABLE`, so the row is `needs_attention` and the pin is not moved. `scheduled-run-records-the-agent-version` active and green (its schedule now runs in a NEW workspace: a run-now into the busy calling Space is QUEUED and a queued fire has no version yet). `revoked-schedule-keeps-its-history` active and green (monthly cron plus a run-now fire; `then.1` reads `accepted`, the recorded word, not `started`). |
 | 2026-11-30 | 0 | W4 (fix B) landed: `RunRequestPermission.user_tools` (field 7, subset gate: never added by a presented manifest); `POST /v1/brokers/{id}/tools/{tool}:invoke` for a user session only (key, App key and `broker:` holder refused), `Idempotency-Key` required and replayed (24 h, per user, broker and tool), `grants::check_call` and `mint` with run-less `CallFacts` (workspace mode ID with an `sp_` id, thread ID or NEW, agent required and the Space's own); answer `{tool, brokerId, item, resolved}`; `target.spaceId` and `target.threadId` on new schedule rows; `ApiKeyRecord.target_thread_id` (17) and `target_agent_urn` (18). `schedule-made-by-the-user-runs-in-the-chosen-workspace` active and green: request shape `workspace: { mode: ID, id }`, the missing write_file mock rules added, `{{var}}` placeholders expanded in `grant` and `receipt` fields, `target` built from the grant row's id fields and `receipt.run` read beside the receipt (spaceId, threadId from the run's status, agentVersion from the receipt's pin) by the runner; no `then` edited. |
 | 2026-11-30 | 0 | W5 (release readiness): `origin/main` merged into the lane once (merge commit, no conflicts in text); no proto field or broker migration number collided (ours stay `space_origin` 9, `agent_version` 10 and 9, `user_tools` 7, `target_thread_id` 17, `target_agent_urn` 18; migrations 3 and 4); `proto/vam/v1/baseline/vam_descriptor.bin` regenerated on the merged tree; docs checked against the final behaviour. Release notes are in the W5 PR. W0 to W5 done; the release PR to `main` waits for the owner. |
+| 2026-11-30 | 0 | W6: W4 removed. It added a user-direct broker route and amended `work-outside-chat` decision 5, against the HSP design (brokers have no users and no API; users reach brokers only through approved agent tool calls). Merge reverted, decision 5 restored to `main`'s text, its scenario deleted, proto baseline regenerated. Creation stays in chat. |
