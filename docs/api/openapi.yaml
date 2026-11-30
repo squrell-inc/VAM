@@ -3204,68 +3204,6 @@ paths:
         "400": { description: Missing key or agent, or a bad label. }
         "404": { description: The agent is unknown or not runnable by the caller. }
 
-  /v1/brokers/{id}/tools/{tool}:invoke:
-    post:
-      summary: Call a broker tool as the signed-in user
-      description: |
-        A signed-in user calls a tool its broker's manifest lists in
-        `runRequestPermission.userTools`. The call is for a user **session** only: an API key
-        (even the user's own), an App key and a `broker:` grant are refused (403 or 401), and a
-        tool that is not in `userTools` is 403. Requires scope `runs:write` and an
-        `Idempotency-Key` header, which is passed to the broker as the invoke's idempotency key
-        and replays the first answer (kept 24 hours, per user, broker and tool); the same key
-        with another body is 409.
-
-        For a tool that is also a grant tool (`schedule_create`) `arguments.run` is required and
-        is checked exactly as the agent path checks it (`grants::check_call`), with no run:
-        `run.workspace` must be `{ "mode": "ID", "id": "sp_..." }` (a Space the caller owns and
-        that is not an App's: any other id is 404; SAME and NEW are 400), `run.thread` is
-        `{ "mode": "ID", "id": "th_..." }` of that Space or `{ "mode": "NEW" }`, and
-        `run.agentUrn` is required and must be the Space's agent. The grant is minted after the
-        checks and revoked again if the broker refuses. Any other user tool takes a top-level
-        `agentUrn` (the agent whose rows it reads or changes). The broker sees the user and that
-        agent as the caller, so a row is visible to the agent in chat.
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: string }, example: vam.schedule }
-        - { name: tool, in: path, required: true, schema: { type: string }, description: "The tool name followed by `:invoke`.", example: "schedule_create:invoke" }
-        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                arguments: { type: object, description: "The tool's arguments, as the broker documents them." }
-                agentUrn: { type: string, description: "Required for a tool that mints no grant." }
-      responses:
-        "200":
-          description: The broker's item and, for a tool that minted a grant, the resolved ids.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  tool: { type: string }
-                  brokerId: { type: string }
-                  item: { type: object, description: "The broker's answer, with grant secrets redacted." }
-                  resolved:
-                    type: object
-                    properties:
-                      grantId: { type: string }
-                      agentUrn: { type: string }
-                      spaceId: { type: string }
-                      spaceName: { type: string }
-                      threadId: { type: string }
-                      threadName: { type: string }
-                      spaceAgentVersion: { type: string, description: "The Space's pin now; display only." }
-        "400": { description: "Missing key, bad body or `run` (`<code>: <advice>`)." }
-        "401": { description: No session. }
-        "403": { description: Not a user session, or the tool is not in `userTools`. }
-        "404": { description: "Unknown broker, or a Space, thread or agent the caller cannot see." }
-        "409": { description: The key was used for another request, or the broker refused as a conflict. }
-        "429": { description: The user already holds the broker's live-grant limit. }
-
   /v1/spaces/{id}:
     get:
       summary: Read one Space and its threads
@@ -5962,12 +5900,6 @@ components:
           type: string
         expiresAt:
           $ref: "#/components/schemas/Timestamp"
-        targetThreadId:
-          type: string
-          description: "A grant's thread id (`th_...`), read from the stored request. Empty on `http` keys."
-        targetAgentUrn:
-          type: string
-          description: "The agent a grant runs as. Empty on `http` keys."
 
     CreateApiKeyRequest:
       type: object

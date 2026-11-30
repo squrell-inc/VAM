@@ -551,14 +551,6 @@ fn run_request_permission_is_subset(
     {
         return false;
     }
-    // A user tool is a tool a person may call without an agent: adding one widens who can act.
-    if !presented
-        .user_tools
-        .iter()
-        .all(|tool| approved.user_tools.contains(tool))
-    {
-        return false;
-    }
     // Dropping a loop guard would widen what a triggered run may do.
     if !approved
         .loop_guarded_tools
@@ -1226,21 +1218,6 @@ mod tests {
         let mut p = permission();
         p.loop_guarded_tools = vec!["echo.ping".to_string()];
         assert!(!ok(Some(p)));
-
-        // A user tool may be dropped, never added.
-        let mut p = permission();
-        p.user_tools = vec!["echo.ping".to_string()];
-        assert!(!ok(Some(p)));
-        let mut with_user = permission();
-        with_user.user_tools = vec!["echo.ping".to_string(), "echo.status".to_string()];
-        let mut p = with_user.clone();
-        p.user_tools = vec!["echo.ping".to_string()];
-        assert!(run_request_permission_is_subset(Some(&p), Some(&with_user)));
-        p.user_tools.push("echo.other".to_string());
-        assert!(!run_request_permission_is_subset(
-            Some(&p),
-            Some(&with_user)
-        ));
 
         let mut p = permission();
         p.surface = "other".to_string();

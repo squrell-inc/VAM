@@ -46,7 +46,6 @@ pub mod spaces;
 mod stop;
 pub mod telemetry_stream;
 pub mod threads;
-pub mod user_invoke;
 pub mod users_admin;
 pub mod users_keys_admin;
 pub mod workspace_files;
@@ -229,7 +228,6 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/workspaces/{id}/files", workspace_files::list_route())
         .merge(workspace_files::path_routes())
         .merge(spaces::routes())
-        .merge(user_invoke::routes())
         .merge(apps::routes())
         .merge(app_spaces::routes())
         .merge(space_upgrade::routes())
@@ -2634,13 +2632,6 @@ pub(crate) fn to_proto_key_with_labels(
             }
             proto.target_label = label;
         }
-    }
-    // The exact ids the grant binds, for a client that filters on them instead of the label.
-    if let Some(thread_id) = constraints.get("thread_id").and_then(|v| v.as_str()) {
-        proto.target_thread_id = thread_id.to_string();
-    }
-    if let Some(agent_urn) = constraints.get("agent_urn").and_then(|v| v.as_str()) {
-        proto.target_agent_urn = agent_urn.to_string();
     }
     if let Some(message) = constraints.get("message").and_then(|v| v.as_str()) {
         proto.message_preview = message_preview(message);

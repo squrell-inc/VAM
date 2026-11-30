@@ -97,11 +97,8 @@ pub struct CallFacts<'a> {
     pub broker_id: &'a str,
     /// The tool's export name, as listed in `grant_tools`.
     pub tool: &'a str,
-    /// The calling run. `None` is a signed-in user's direct call (`user_invoke`): there is no run,
-    /// so the loop guard and the shared-App check have nothing to read and are skipped for that
-    /// reason only. Every other check is the same.
-    pub run_id: Option<&'a str>,
-    /// The run's owner (or the signed-in user): the grant belongs to this user.
+    pub run_id: &'a str,
+    /// The run's owner: the grant belongs to this user.
     pub owner: &'a str,
     pub calling_agent: &'a str,
     /// The calling session's workspace (= Space id), used when the run's spec has none.
@@ -197,25 +194,22 @@ pub fn check_call(
     let Some(permission) = manifest.run_request_permission.as_ref() else {
         return Ok(None);
     };
-    // Loop guard (decision 6): the authoritative `runs.source`, never the evidence table. A
-    // user's direct call has no run, so it cannot be inside a triggered one.
-    if let Some(run_id) = facts.run_id {
-        if permission
-            .loop_guarded_tools
-            .iter()
-            .any(|t| t == facts.tool)
-        {
-            match store.run_source(run_id) {
-                Ok(Some(source)) if source.starts_with("broker:") => {
-                    return Err(LOOP_GUARD_MESSAGE.to_string())
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    return Err(refuse(
-                        "loop_guard_unavailable",
-                        "the run's origin could not be read, so this tool is refused",
-                    ))
-                }
+    // Loop guard (decision 6): the authoritative `runs.source`, never the evidence table.
+    if permission
+        .loop_guarded_tools
+        .iter()
+        .any(|t| t == facts.tool)
+    {
+        match store.run_source(facts.run_id) {
+            Ok(Some(source)) if source.starts_with("broker:") => {
+                return Err(LOOP_GUARD_MESSAGE.to_string())
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return Err(refuse(
+                    "loop_guard_unavailable",
+                    "the run's origin could not be read, so this tool is refused",
+                ))
             }
         }
     }
@@ -227,21 +221,19 @@ pub fn check_call(
     };
     // A run of a shared App never mints a grant: the child run it would start is not the App's,
     // so it would carry neither the App's limit nor its secret partition.
-    if let Some(run_id) = facts.run_id {
-        match store.run_shared_app_id(run_id) {
-            Ok(None) => {}
-            Ok(Some(_)) => {
-                return Err(refuse(
-                    "app_run",
-                    "a shared App's run cannot start another run through a grant",
-                ))
-            }
-            Err(_) => {
-                return Err(refuse(
-                    "app_run_unavailable",
-                    "the run's App could not be read, so this grant is refused",
-                ))
-            }
+    match store.run_shared_app_id(facts.run_id) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            return Err(refuse(
+                "app_run",
+                "a shared App's run cannot start another run through a grant",
+            ))
+        }
+        Err(_) => {
+            return Err(refuse(
+                "app_run_unavailable",
+                "the run's App could not be read, so this grant is refused",
+            ))
         }
     }
     if facts.owner.trim().is_empty() {
@@ -293,14 +285,7 @@ pub fn check_call(
             id
         } else if ws_mode == PlaceMode::Unspecified as i32 || ws_mode == PlaceMode::Same as i32 {
             if call_space.is_empty() {
-                return Err(refuse(
-                    "space_not_found",
-                    if facts.run_id.is_some() {
-                        "this run has no Space to reuse"
-                    } else {
-                        "there is no calling Space; name one by its sp_ id"
-                    },
-                ));
+                return Err(refuse("space_not_found", "this run has no Space to reuse"));
             }
             call_space.clone()
         } else {
@@ -482,9 +467,9 @@ pub fn check_call(
 
 /// The calling run's Space and thread ids (empty when unknown).
 fn calling_place(store: &SqliteWorkflowStore, facts: &CallFacts<'_>) -> (String, String) {
-    let spec = facts
-        .run_id
-        .and_then(|run_id| store.get_run_spec_context(run_id).ok())
+    let spec = store
+        .get_run_spec_context(facts.run_id)
+        .ok()
         .and_then(|(json, _, _)| json)
         .and_then(|json| {
             vam_spec::encoding::json_to_proto::<RunSpec>("vam.v1.RunSpec", &json).ok()
@@ -607,12 +592,8 @@ pub fn mint<'a>(
             target_kind: "space".to_string(),
             target_id: space.space_id.clone(),
             constraints_json,
-            issued_via: if facts.run_id.is_some() {
-                "invoke".to_string()
-            } else {
-                "user".to_string()
-            },
-            source_run_id: facts.run_id.map(str::to_string),
+            issued_via: "invoke".to_string(),
+            source_run_id: Some(facts.run_id.to_string()),
             tool_name: Some(facts.tool.to_string()),
             scopes: vec![GRANT_SCOPE.to_string()],
             expires_at: plan.expires_at,

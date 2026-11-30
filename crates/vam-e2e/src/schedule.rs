@@ -208,24 +208,15 @@ impl Engine {
     /// The runs the node lists for the scenario's agents that the schedule broker started.
     fn scheduled_runs(&self) -> Result<Vec<Value>, Fail> {
         // A scheduled run belongs to whoever approved the grant: the identity of the run that
-        // created the schedule (the bootstrap key when that run had none). A schedule the user
-        // made directly (`identity-request`) has no run: it is the user who made the request.
-        let key = self.scheduler_key();
-        let mut urns: Vec<&str> = self
+        // created the schedule (the bootstrap key when that run had none).
+        let key = self.last_run().ok().and_then(|i| self.run_key(i));
+        let urns: Vec<&str> = self
             .ctx
             .runs
             .iter()
             .map(|r| r.agent_urn.as_str())
             .filter(|u| !u.is_empty())
             .collect();
-        // With no run yet, the agents the scenario gave are the ones a schedule can run as.
-        urns.extend(
-            self.ctx
-                .pieces
-                .values()
-                .filter(|p| p.kind == crate::world::PieceKind::Agent && !p.urn.is_empty())
-                .map(|p| p.urn.as_str()),
-        );
         let r = self
             .api
             .get_as(key.as_deref(), "/v1/runs?pageSize=1000")
@@ -249,27 +240,9 @@ impl Engine {
             .collect())
     }
 
-    /// The key scheduled runs are listed with: the latest run's identity, else the identity that
-    /// made the latest `identity-request`, else none (the bootstrap key).
-    pub(super) fn scheduler_key(&self) -> Option<String> {
-        if let Some(key) = self.last_run().ok().and_then(|i| self.run_key(i)) {
-            return Some(key);
-        }
-        let alias = self.ctx.actor.as_deref()?;
-        self.ctx.identities.get(alias).map(|s| s.0.clone())
-    }
-
     pub(super) fn wait_scheduled_run(&mut self, w: &WaitScheduledRun) -> Result<(), Fail> {
         let within = window(w.within.as_deref(), Duration::from_secs(30))?;
-        // The run that made the schedule, or (when the user made it directly, with no run) the
-        // user's identity alone.
-        let base = match self.ctx.runs.last() {
-            Some(run) => run.clone(),
-            None => crate::engine::RunRec {
-                identity: self.ctx.actor.clone(),
-                ..Default::default()
-            },
-        };
+        let base = self.ctx.runs[self.last_run()?].clone();
         let start = Instant::now();
         loop {
             let seen: Vec<String> = self.ctx.runs.iter().map(|r| r.run_id.clone()).collect();

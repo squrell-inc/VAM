@@ -28,7 +28,6 @@ proves:
   - a-revoked-app-key-starts-nothing
   - an-org-admin-reassigns-an-app-and-the-new-owner-gets-its-runs
   - crates/vam-orchestrator/tests/apps_api.rs
-  - crates/vam-orchestrator/tests/user_invoke_api.rs
   - crates/vam-orchestrator/tests/rate_limit_api_tests.rs
   - crates/vam-orchestrator/src/paging_store_tests.rs::sessions_page_newest_first_and_a_new_session_does_not_shift_the_next_page
   - crates/vam-orchestrator/src/paging_store_tests.rs::runs_page_newest_first_by_rowid_cursor
@@ -73,27 +72,6 @@ by their last segment (`api/mod.rs:1396-1416`).
 `GET /v1/keys` lists the caller's `http` keys (`keys:admin` lists every `http` key). `?holder=broker`
 lists the grants issued to brokers and `?holder=all` both; a grant is listed to its owner only, for
 every role, and any other `holder` is a 400 (`list_keys`, `api/mod.rs:460-490`).
-
-## Calling a broker tool as the user
-
-`POST /v1/brokers/{id}/tools/{tool}:invoke` lets a signed-in user call a tool of a hosted broker
-directly, with no agent run. It is open only for a tool the broker's manifest lists in
-`runRequestPermission.userTools`; any other tool is 403. The caller must hold a login session
-(scope `runs:write`): an API key, an App key and a `broker:` grant are refused. `Idempotency-Key`
-is required; it is passed to the broker as the invoke's idempotency key, and a retry with the same
-key returns the first answer without a second grant (the same key with another body is 409).
-
-The body is `{ "arguments": {...}, "agentUrn": "..." }`. For a tool that is also a grant tool
-(the schedule broker's `schedule_create`), `arguments.run` is required and checked exactly as the
-agent path checks it, with no calling run: `run.workspace` is `{ "mode": "ID", "id": "sp_..." }`
-of a Space the caller owns (another user's id, a missing id and an App's Space answer 404; `SAME`
-and `NEW` are 400), `run.thread` is a `th_` id of it or `NEW`, and `run.agentUrn` is required and
-must be the Space's agent. The grant is minted after those checks and withdrawn if the broker
-refuses. The answer is `{ "tool", "brokerId", "item", "resolved" }`: the broker's answer and, for a
-grant tool, the ids bound (`grantId`, `agentUrn`, `spaceId`, `threadId` and their names). A
-grant list row (`GET /v1/keys?holder=broker`) carries `targetThreadId` and `targetAgentUrn` next to
-`targetId`, so a client matches on ids. See [Schedule Broker](/hosted/schedule/) for the schedule
-tools.
 
 ## Health and node status
 

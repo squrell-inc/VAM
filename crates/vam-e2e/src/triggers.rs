@@ -276,29 +276,6 @@ fn is_grant(row: &Value) -> bool {
         .is_some_and(|h| h.starts_with("broker:"))
 }
 
-/// A grant row with its target as one object, `target.{spaceId, threadId, agentUrn}`, built from
-/// the exact-id fields of the key record (`targetId` for a Space, `targetThreadId`,
-/// `targetAgentUrn`), so a scenario names a grant's target the way the app reads it.
-fn with_target(mut row: Value) -> Value {
-    let text = |k: &str| row[k].as_str().filter(|s| !s.is_empty()).map(String::from);
-    let mut target = serde_json::Map::new();
-    if row["targetKind"].as_str() == Some("space") {
-        if let Some(id) = text("targetId") {
-            target.insert("spaceId".into(), Value::String(id));
-        }
-    }
-    if let Some(id) = text("targetThreadId") {
-        target.insert("threadId".into(), Value::String(id));
-    }
-    if let Some(urn) = text("targetAgentUrn") {
-        target.insert("agentUrn".into(), Value::String(urn));
-    }
-    if let Some(object) = row.as_object_mut() {
-        object.insert("target".into(), Value::Object(target));
-    }
-    row
-}
-
 /// Unix seconds of an RFC 3339 UTC time (`2026-11-30T14:09:45Z`, fraction allowed).
 fn rfc3339_unix(text: &str) -> Option<i64> {
     let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
@@ -584,7 +561,7 @@ impl Engine {
 
     /// The grants the user's keys list holds (`GET /v1/keys?holder=broker`).
     fn list_grants(&self) -> Result<Vec<Value>, Fail> {
-        let key = self.scheduler_key();
+        let key = self.last_run().ok().and_then(|i| self.run_key(i));
         let r = self
             .api
             .get_as(key.as_deref(), "/v1/keys?holder=broker")
@@ -619,7 +596,6 @@ impl Engine {
                                 .is_some_and(|at| at >= started)
                     })
                     .cloned()
-                    .map(with_target)
                     .collect()
             })
             .unwrap_or_default())
@@ -648,11 +624,6 @@ impl Engine {
             (Some(t), None, _) => format!("a grant issued through `{t}`"),
             (None, None, _) => "a grant".to_string(),
         };
-        let fields = x
-            .fields
-            .as_ref()
-            .map(|f| self.expand_fields(f))
-            .transpose()?;
         // A grant appears when the approved call returns: give it the settle time.
         let start = Instant::now();
         loop {
@@ -663,7 +634,7 @@ impl Engine {
                 (_, Some(n)) => rows.len() == n,
                 _ => !rows.is_empty(),
             };
-            let bad = match (met, rows.first(), &fields) {
+            let bad = match (met, rows.first(), &x.fields) {
                 (true, Some(row), Some(fields)) => field_problems(row, fields),
                 _ => Vec::new(),
             };
