@@ -206,7 +206,7 @@ impl SqliteWorkflowStore {
     }
 }
 
-/// Runs, tokens and spend of one Space of an App.
+/// Runs, tokens and spend of one Space of an App, including Spaces since erased.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpaceUsage {
     pub space_id: String,
@@ -214,6 +214,8 @@ pub struct SpaceUsage {
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
     pub spend_micro: i64,
+    /// The Space is gone (erased or reaped); its runs still count here.
+    pub erased: bool,
 }
 
 impl SqliteWorkflowStore {
@@ -230,14 +232,19 @@ impl SqliteWorkflowStore {
         let conn = self.apps_conn()?;
         get_app_in(&conn, owner, app_id, false)?;
         let mut stmt = conn.prepare(
-            "SELECT s.space_id, COUNT(r.run_id), COALESCE(SUM(m.prompt_tokens), 0), \
-             COALESCE(SUM(m.completion_tokens), 0), COALESCE(SUM(m.spend_micro), 0) \
-             FROM spaces s \
-             LEFT JOIN runs r ON r.space_id = s.space_id AND r.app_id = s.app_id \
+            "SELECT u.space_id, COUNT(r.run_id), COALESCE(SUM(m.prompt_tokens), 0), \
+             COALESCE(SUM(m.completion_tokens), 0), COALESCE(SUM(m.spend_micro), 0), \
+             EXISTS(SELECT 1 FROM spaces x WHERE x.space_id = u.space_id) \
+             FROM (SELECT space_id, created_at FROM spaces WHERE owner_user_id = ?1 AND app_id = ?2 \
+                   UNION \
+                   SELECT DISTINCT space_id, 0 FROM runs WHERE app_id = ?2 \
+                     AND space_id IS NOT NULL \
+                     AND space_id NOT IN (SELECT space_id FROM spaces)) u \
+             LEFT JOIN runs r ON r.space_id = u.space_id AND r.app_id = ?2 \
                AND (?3 IS NULL OR r.created_at >= ?3) AND (?4 IS NULL OR r.created_at < ?4) \
              LEFT JOIN run_metering m ON m.run_id = r.run_id \
-             WHERE s.owner_user_id = ?1 AND s.app_id = ?2 AND (?5 IS NULL OR s.space_id = ?5) \
-             GROUP BY s.space_id ORDER BY s.created_at, s.space_id",
+             WHERE (?5 IS NULL OR u.space_id = ?5) \
+             GROUP BY u.space_id ORDER BY u.created_at, u.space_id",
         )?;
         let rows = stmt.query_map(params![owner, app_id, since, until, space_id], |r| {
             Ok(SpaceUsage {
@@ -246,6 +253,7 @@ impl SqliteWorkflowStore {
                 prompt_tokens: r.get(2)?,
                 completion_tokens: r.get(3)?,
                 spend_micro: r.get(4)?,
+                erased: r.get::<_, i64>(5)? == 0,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

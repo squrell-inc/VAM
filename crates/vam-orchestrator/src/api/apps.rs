@@ -786,10 +786,14 @@ async fn set_app_retention(
         .get("mode")
         .and_then(|v| v.as_str())
         .ok_or_else(|| bad("mode is required"))?;
-    let retention = crate::app_retention::Retention::parse(
-        mode,
-        value.get("idleTtlSeconds").and_then(|v| v.as_i64()),
-    )?;
+    let ttl = match value.get("idleTtlSeconds") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .ok_or_else(|| bad("idleTtlSeconds must be a whole number of seconds"))?,
+        ),
+    };
+    let retention = crate::app_retention::Retention::parse(mode, ttl)?;
     let id = id.trim();
     let set = state.store.set_app_retention(
         auth.owner_user_id(),

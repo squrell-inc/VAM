@@ -1,7 +1,7 @@
 id: an-app-key-cannot-reach-the-owners-other-agents-or-keys
 title: An App key reads its own App and gets 403 on everything else of its owner
 description: >
-  The bearer path narrows an App key by route before any handler runs. The key reads GET /v1/apps/{its own id}; the owner's agents, keys, Spaces, Apps list and run start are all 403. The owner's own key still reads the App.
+  The bearer path narrows an App key by route before any handler runs. The key reads GET /v1/apps/{its own id}; the owner's agents, keys, Spaces, and Apps list are 403; the run start is open to the key since Phase 4 and refuses an empty body (400). The owner's own key still reads the App.
 tags: [apps, permissions]
 needs: process
 given:
@@ -14,7 +14,7 @@ when:
   - identity-request: { as: shared-app, credential: app-key, method: get, path: /v1/keys, status: 403 }
   - identity-request: { as: shared-app, credential: app-key, method: get, path: /v1/spaces, status: 403 }
   - identity-request: { as: shared-app, credential: app-key, method: get, path: /v1/apps, status: 403 }
-  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 403 }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 400 }
 then:
   - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}", status: 200 }
 guards:

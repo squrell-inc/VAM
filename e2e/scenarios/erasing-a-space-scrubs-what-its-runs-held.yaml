@@ -1,0 +1,30 @@
+id: erasing-a-space-scrubs-what-its-runs-held
+title: Erasing a Space removes what its runs held and keeps the usage count
+tags: [apps, workspace, approval]
+needs: process
+description: >
+  An App run finishes in a Space. The App key erases the Space. The Space reads 404, the run read no longer answers with the prompt or the result, and the usage read still lists the Space as erased with its run counted.
+given:
+  - org-publisher
+  - agent-with-guarded-tool
+  - shared-app-guarded
+when:
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-guarded}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:ask Write the note", app: shared-app-guarded, space: "{{sp}}", wait: true }
+  - expect: { approval: pending, tool: write_file }
+  - approve: latest
+  - expect: { run: succeeded }
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: delete, path: "/v1/apps/{{app:shared-app-guarded}}/spaces/{{sp}}", status: 200 }
+then:
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app-guarded}}/spaces/{{sp}}", status: 404 }
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: get, path: "/v1/runs?spaceId={{sp}}", status: 200, lacks: "Write the note" }
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app-guarded}}/usage", status: 200, contains: "{{sp}}", fields: { "spaces.0.runs": 1, "spaces.0.erased": true } }
+guards:
+  - vam:crates/vam-orchestrator/src/app_retention.rs
+  - vam:crates/vam-orchestrator/src/api/app_spaces.rs
+mock:
+  - when: { afterTool: write_file }
+    reply: { text: done }
+  - when: { step: ask }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e } } }
+status: active

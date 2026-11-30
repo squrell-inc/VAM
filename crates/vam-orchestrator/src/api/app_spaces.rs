@@ -254,6 +254,18 @@ async fn delete_app_space(
         state.pdp.authorize(&auth, "DeleteAppSpace", OWNER_SCOPE)?;
     }
     let space = space.trim().to_string();
+    // A held workspace lock means a VM may still write (a run ended but its session is not
+    // finished): erasing now would leave a half-rebuilt tree.
+    let layout = vam_storage::Drive9Layout::new(crate::api::drive9_root());
+    if matches!(
+        vam_storage::read_workspace_lock_holder(&layout, &space),
+        Ok(Some(_)) | Err(_)
+    ) {
+        return Err(OrchestratorError::Conflict(
+            "the Space's workspace is still in use; try again in a moment".into(),
+        )
+        .into());
+    }
     state
         .store
         .delete_app_space(auth.owner_user_id(), &id, &space)?;
@@ -304,6 +316,7 @@ async fn app_usage(
                 "promptTokens": u.prompt_tokens,
                 "completionTokens": u.completion_tokens,
                 "spendMicro": u.spend_micro,
+                "erased": u.erased,
             })
         })
         .collect();

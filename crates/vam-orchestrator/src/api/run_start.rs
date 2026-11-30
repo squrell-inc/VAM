@@ -623,11 +623,11 @@ pub async fn start_run(
     // Who asked and from where; evidence only, so a failure is logged.
     // The App and Space the run belongs to, from the resolved Space, never from the request. A
     // run of an App Space also marks the Space active.
-    if let Err(err) =
-        state
-            .store
-            .stamp_run_place(&run_id, place.space.app_id.as_deref(), &workspace_id)
-    {
+    if let Err(err) = state.store.stamp_run_place_in_live_space(
+        &run_id,
+        place.space.app_id.as_deref(),
+        &workspace_id,
+    ) {
         let _ = state.store.update_run_state(&run_id, "FAILED");
         return Err(err.into());
     }
