@@ -336,6 +336,15 @@ message GrantTarget {
   OnBusy on_busy = 6;
   ResourceRef playbook_ref = 7;
   string request_digest = 8;               // "sha256:<hex>" of the bound request (canonical JSON)
+  SpaceOrigin space_origin = 9;            // whether space_id existed or this issuance created it
+}
+
+// Where a grant's Space came from. A broker scopes duplicate detection by it: an EXISTING
+// space_id is the scope, a CREATED one is the scope "new". UNSPECIFIED: an older vamd.
+enum SpaceOrigin {
+  SPACE_ORIGIN_UNSPECIFIED = 0;
+  SPACE_ORIGIN_EXISTING = 1;
+  SPACE_ORIGIN_CREATED = 2;
 }
 
 // What a grant tool asks to run. vamd reads it from the tool arguments at key "run".

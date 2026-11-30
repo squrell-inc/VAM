@@ -63,6 +63,22 @@ impl ScheduleBroker {
         self
     }
 
+    /// A create that stored nothing queued the grant it was handed for withdrawal. Withdraw it
+    /// now rather than at the loop's next revoke pass, so a replay leaves no live extra grant;
+    /// a gateway that does not answer leaves it queued for the loop.
+    async fn revoke_unused(&self, grant: Option<&vam_spec::v1::RunGrant>) {
+        let Some(g) = grant else { return };
+        let Ok(due) = self.store.due_revokes(i64::MAX) else {
+            return;
+        };
+        let Some(r) = due.into_iter().find(|r| r.grant_id == g.grant_id) else {
+            return;
+        };
+        if self.gateway.revoke(&r.token).await.is_ok() {
+            let _ = self.store.finish_revoke_purge(&r.grant_id);
+        }
+    }
+
     async fn run_tool(&self, req: &InvokeRequest) -> Result<serde_json::Value, ToolErr> {
         let cc = req.caller_context.clone().unwrap_or_default();
         let caller = Caller {
@@ -84,7 +100,11 @@ impl ScheduleBroker {
         };
         let grant = req.run_grant.as_ref();
         match req.tool_name.as_str() {
-            tools::SCHEDULE_CREATE => ops::create(&ctx, &caller, args, grant),
+            tools::SCHEDULE_CREATE => {
+                let out = ops::create(&ctx, &caller, args, grant);
+                self.revoke_unused(grant).await;
+                out
+            }
             tools::SCHEDULE_LIST => ops::list(&ctx, &caller, args),
             tools::SCHEDULE_GET => ops::get(&ctx, &caller, args),
             tools::SCHEDULE_UPDATE => ops::update(&ctx, &caller, args, grant),

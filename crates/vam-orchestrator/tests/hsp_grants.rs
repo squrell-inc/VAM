@@ -25,7 +25,7 @@ use vam_security::PolicyMode;
 use vam_spec::v1::{
     CapabilityManifest, ErrorStatus, ExecuteHostToolRequest, ExecuteHostToolResponse,
     ExecutionLease, InvokeRequest, InvokeResponse, RegisterRequest, ResourceId,
-    RunRequestPermission, ToolExport, ToolIntentRequest, ToolResult,
+    RunRequestPermission, SpaceOrigin, ToolExport, ToolIntentRequest, ToolResult,
 };
 use vam_spec::validation::host_tool_digest;
 
@@ -421,6 +421,7 @@ async fn an_approved_call_with_run_issues_a_bound_grant() {
     assert_eq!(target.agent_urn, AGENT);
     assert_eq!(target.space_id, fx.calling_space);
     assert_eq!(target.space_name, "main");
+    assert_eq!(target.space_origin, SpaceOrigin::Existing as i32);
     assert!(target.thread_id.starts_with("th_"));
     assert_ne!(target.thread_id, fx.calling_thread);
     assert_eq!(target.thread_name, "daily report");
@@ -638,6 +639,7 @@ async fn another_agent_needs_a_new_space_or_one_bound_to_it() {
         .unwrap();
     assert_eq!(t.agent_urn, OTHER_AGENT);
     assert_eq!(t.space_name, "Other agent's space");
+    assert_eq!(t.space_origin, SpaceOrigin::Created as i32);
     let row = fx.store.get_space(OWNER, &t.space_id).unwrap();
     assert_eq!(row.agent_urn.as_deref(), Some(OTHER_AGENT));
     assert_eq!(row.created_via, "grant");
