@@ -10,6 +10,8 @@ proves:
   - generated-id-and-email-login-survive-a-restart
   - vamd-refuses-plain-http-by-default
   - api-rate-limits-a-flood
+  - member-asks-an-org-admin-to-enable-a-connector
+  - missing-secret-refusal-names-the-secret-to-set
   - node-reports-the-isolation-it-runs
   - node-status-shows-the-node-and-cli-versions
   - oversize-response-with-a-secret-never-reaches-the-guest
@@ -61,6 +63,7 @@ request and response shapes, is the OpenAPI file the node serves.
 | Apps | `/v1/apps`, `/v1/apps/{id}`, `/v1/apps/{id}/deactivate` (see [Apps](#apps)) |
 | Approvals | `/v1/approvals`, `/v1/approvals/{id}/decide` |
 | Secrets | `/v1/secrets`, `/v1/org/secrets` |
+| Fix requests | `POST /v1/fix-requests` |
 | Node | `/v1/health`, `/v1/node` |
 
 The run routes sit behind one wildcard, `/v1/runs/*rest` (`api/mod.rs:221-224`), and are told apart
@@ -117,6 +120,10 @@ a `pageToken` from another list, is a 400.
 Each error type maps to one status in `api/error.rs:37-250`: 400 bad request, 401 and 403 auth,
 404 missing or foreign row, 409 conflict (it also answers a member past the draft agent cap, see [Member agents](/orchestrator/member-agents/#error-messages)), 412 failed precondition, 502 upstream failure, 503
 node cannot take the call, 504 a stop still settling.
+
+A refusal that has a fix adds optional `denial` (the first) and `denials` (the list) to the error body. The message text is unchanged. Most errors have neither. See [Denials and fixes](/orchestrator/denials/).
+
+`POST /v1/fix-requests` takes `{"decisionRef"}` and asks the person who can apply a refusal's fix. It answers 201, or 200 for a repeat within 24 hours, and 404 for any reference that is not the caller's. Scope `runs:write`.
 
 ## Users, ids and login names
 
@@ -293,7 +300,8 @@ an agent. The routes below take `sessions:write` unless they say otherwise.
   an admin's connector client) stay visible as for every run. Values are write-only: no route
   returns one. A personal App keeps using its owner's secrets (400 on these routes). Moving the
   App to another owner leaves its secrets in place. Once an App is `prod`, only an org admin can write or delete its secrets (403 for the owner), as for its limit.
-- `PUT /v1/apps/{id}/retention {mode, idleTtlSeconds?}` and `GET` set and read how long a shared App's idle Spaces live: `keep`, or `idle_ttl` of 0 to 30 days (the default for a shared App is 30 days; a personal App keeps). The owner may change it while the App is staging, an org admin always. A Space read of an App now carries `keep`, `expiresAt` (the earliest time the reaper may delete it, null for `keep` or a kept Space) and `reapBlocked` (a run is live or parked on it). `PUT /v1/apps/{id}/spaces/{space} {keep}` (App key with `spaces:create`) keeps a Space; `DELETE` on the same path (App key with `spaces:create`, or the owner) erases the Space and its workspace at once, 409 while a run is live on it. The node reaps every minute: a Space of a live shared App goes once idle past the App's TTL (not kept, no live, queued or parked run, workspace not locked), and every Space of a deactivated App goes 30 days after deactivation, kept or not; each deletion writes a `space.reaped` audit event with ids only. `POST /v1/admin/reap` (org admin) runs one pass at once and answers `{reaped, spaceIds}`. Erasing a Space removes its threads, its create key and its workspace; the run records and metering of its runs stay for audit.
+- `PUT /v1/apps/{id}/retention {mode, idleTtlSeconds?}` and `GET` set and read how long a shared App's idle Spaces live: `keep`, or `idle_ttl` of 0 to 30 days (the default for a shared App is 30 days; a personal App keeps). The owner may change it while the App is staging, an org admin always. A Space read of an App now carries `keep`, `expiresAt` (the earliest time the reaper may delete it, null for `keep` or a kept Space) and `reapBlocked` (a run is live or parked on it). `PUT /v1/apps/{id}/spaces/{space} {keep}` (App key with `spaces:create`) keeps a Space; `DELETE` on the same path (App key with `spaces:create`, or the owner) erases the Space and its workspace at once, 409 while a run is live on it. The node reaps every minute: a Space of a live shared App goes once idle past the App's TTL (not kept, no live, queued or parked run, workspace not locked), and every Space of a deactivated App goes 30 days after deactivation, kept or not; each deletion writes a `space.reaped` audit event with ids only. `POST /v1/admin/reap` (org admin) runs one pass at once and answers `{reaped, spaceIds}`. Erasing a Space removes its threads, its create key, its workspace, the queued messages and notifications of its runs, and the prompts and results of those runs; the run rows stay with their state and metering so usage still adds up (the usage read marks such a Space `erased`). Erase answers 409 while a run is live on the Space or its workspace is still locked, and only works on a shared App's Spaces.
+- `PUT /v1/apps/{id}/quota {maxConcurrentRuns?, spaceCreatesPerMinute?}` and `GET` set and read an App's caps (each 1 to 100000; defaults 10 and 30; owner while staging, org admin always). A new run of a shared App while it already has that many running or pending runs (a run parked on an approval does not count), or a new Space create over the per-minute cap, answers 429 `ResourceExhausted` whose message starts `app_run_quota:` or `app_space_rate:` and names the limit and a retry delay. A replay of a known ref and a steer never count. A queued message that hits the run cap stays queued and starts when a slot frees. The run cap is a soft limit: parallel starts can pass it by a few, and runs resumed from an approval are not re-counted. `GET /v1/apps/{id}/usage?spaceId=&since=&until=` (App key with `spaces:read`, or the owner) lists per Space `runs`, `promptTokens`, `completionTokens` and `spendMicro` from the run metering, zero for a quiet Space. VAM enforces no per-Space cap; the integrator caps its own customers from this read.
 
 ### App keys
 

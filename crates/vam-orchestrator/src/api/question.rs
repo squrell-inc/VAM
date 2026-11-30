@@ -20,6 +20,7 @@ pub(super) fn waiting_for(store: &SqliteWorkflowStore, run_id: &str, state: i32)
     }
     match store.pending_approval_kind(run_id).as_deref() {
         Some(crate::hitl::APPROVAL_KIND_QUESTION) => WaitingFor::Input as i32,
+        Some(crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL) => WaitingFor::Approval as i32,
         Some(crate::hitl::APPROVAL_KIND_GATE) => WaitingFor::Gate as i32,
         Some(crate::hitl::APPROVAL_KIND_REAUTH) => WaitingFor::Reauth as i32,
         Some(_) => WaitingFor::Approval as i32,

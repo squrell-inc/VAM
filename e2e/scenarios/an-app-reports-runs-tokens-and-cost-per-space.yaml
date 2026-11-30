@@ -13,11 +13,10 @@ when:
   - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-7 }, remember: { field: spaceId, as: sp1 } }
   - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: cust-8 }, remember: { field: spaceId, as: sp2 } }
 then:
-  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200, fields: { "spaces.spaceId={{sp1}}.runs": 0 } }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200, contains: "{{sp1}}", fields: { "spaces.0.runs": 0, "spaces.1.runs": 0 } }
   - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200 }
 guards:
   - vam:crates/vam-orchestrator/src/spaces.rs
   - vam:crates/vam-orchestrator/src/apps.rs
   - vam:crates/vam-orchestrator/src/api/apps.rs
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

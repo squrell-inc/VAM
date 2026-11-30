@@ -292,6 +292,35 @@ pub fn read_workspace_meta_from_head(
     Ok(Some(meta))
 }
 
+/// Moves the version pinned in an existing `workspace.json` to `pin`, for a Space whose owner
+/// re-pinned it. The Space row is the authority for a Space's version; the file keeps the
+/// version last run here. Returns whether the file changed. A missing file, or one that is
+/// not bound to a version yet, is left for [`ensure_workspace_json`] to bind. Two draft pins
+/// match whatever their numbers, so they are not rewritten.
+pub fn repin_workspace_json(
+    materialized: &Path,
+    pin: &WorkspaceAgentVersion,
+) -> Result<bool, Drive9Error> {
+    let path = vam_root(materialized).join(WORKSPACE_JSON);
+    if !path.exists() {
+        return Ok(false);
+    }
+    let raw = fs::read_to_string(&path)?;
+    let mut meta: WorkspaceMeta = serde_json::from_str(&raw)
+        .map_err(|e| Drive9Error::Layout(format!("invalid workspace.json: {}", e)))?;
+    match meta.agent_version.as_ref() {
+        Some(bound) if !bound.matches(pin) => {}
+        _ => return Ok(false),
+    }
+    meta.agent_version = Some(pin.clone());
+    fs::write(
+        &path,
+        serde_json::to_string_pretty(&meta)
+            .map_err(|e| Drive9Error::Serialization(e.to_string()))?,
+    )?;
+    Ok(true)
+}
+
 pub fn ensure_workspace_json(
     materialized: &Path,
     workspace_id: &str,
@@ -900,6 +929,56 @@ mod tests {
         let timeline = read_timeline(mat, thread).unwrap();
         assert_eq!(timeline.len(), 1);
         assert_eq!(timeline[0].prompt, "old prompt");
+    }
+
+    #[test]
+    fn repin_moves_a_bound_version_and_leaves_the_rest() {
+        let dir = tempdir().unwrap();
+        let mat = dir.path();
+        let v1 = WorkspaceAgentVersion {
+            major: 1,
+            minor: 0,
+            patch: 0,
+            prerelease: String::new(),
+        };
+        let v2 = WorkspaceAgentVersion {
+            major: 1,
+            minor: 1,
+            patch: 0,
+            prerelease: String::new(),
+        };
+        assert!(!repin_workspace_json(mat, &v2).unwrap(), "no file yet");
+        ensure_workspace_json(
+            mat,
+            "assistant",
+            Some(WorkspaceAgentBind {
+                agent_urn: "urn:vam:agent:test",
+                agent_digest: "d",
+                agent_version: Some(&v1),
+                repin: false,
+            }),
+        )
+        .unwrap();
+        assert!(
+            !repin_workspace_json(mat, &v1).unwrap(),
+            "same pin is not rewritten"
+        );
+        assert!(repin_workspace_json(mat, &v2).unwrap());
+        let meta = ensure_workspace_json(mat, "assistant", None).unwrap();
+        assert_eq!(meta.agent_version, Some(v2.clone()));
+        assert_eq!(meta.agent_urn.as_deref(), Some("urn:vam:agent:test"));
+        // The bind now accepts the new version and still refuses the old one.
+        assert!(ensure_workspace_json(
+            mat,
+            "assistant",
+            Some(WorkspaceAgentBind {
+                agent_urn: "urn:vam:agent:test",
+                agent_digest: "d",
+                agent_version: Some(&v1),
+                repin: false,
+            }),
+        )
+        .is_err());
     }
 
     #[test]

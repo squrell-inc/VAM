@@ -514,6 +514,15 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   registrations, `DELETE /v1/hosted/brokers/{id}`, at cleanup, so a command that registers a
   broker leaks nothing into later scenarios); and in `files`: `count: n` (with `contains`, the text
   occurs exactly n times) and `exists: true|false`.
+- `node-script: { script, as, ownerAs, args, exit, sends, contains, absent, timeout }` runs `node <script>`
+  (a path from the repo root) with an empty environment plus `VAM_URL`, `VAM_APP_KEY` and `VAM_APP_ID`
+  (the `app` piece `as`), `VAM_MODEL` (the run's model), `VAM_MOCK_SCRIPT` (text to append to every
+  prompt so the mock finds the scenario's script; empty for a real model), `VAM_OWNER_TOKEN` (the key of the `org` piece `ownerAs`, only when named) and
+  `NODE_EXTRA_CA_CERTS`. `exit` is `ok` or `fail` and is required; `contains` and `absent` read the combined
+  output; `sends` lists the `e2e-step:<label>` labels of the model messages the script sends, so `check`
+  can match them with the `mock:` rules. Keys are scrubbed from the failure text. A script that is not in the
+  tree yet, a wrong exit, a missing text or a hang (`timeout`, 60 s by default) is `product`; a missing
+  `node` is `env`.
 - Piece kind `release-server`: `fixture` (the files of the release archive), `releaseTag`
   (default `v9.9.9`), `prerelease` (then `releases/latest` answers 404) and `tamper: sum` (one
   wrong `SHA256SUMS` line). The runner serves on loopback, with no network, GitHub's
@@ -779,6 +788,20 @@ open list, and after those and every decision it reads the whole list.
   wait 15 seconds between polls (the P7 line, host side only).
 - `medianToActSecs`: median of `actedAt - createdAt`; the scenario script's own pace, so recorded and never scored.
 - Both of the last two read `"unmeasured"` while no action record has been seen (the routes answer 404).
+
+### Fix requests (`crates/vam-e2e/src/fixes.rs`)
+
+- `fix-request: { from: latest-denial, as, tool, status, contains, fields, ref, remember, sameMessageAs }`
+  sends `POST /v1/fix-requests` with `{ "decisionRef": <ref> }` as `as` (the bootstrap key when omitted). The
+  reference is the `decisionRef` of the newest `policy.decided` or `egress.decided` event of the latest run that
+  carries a `denial` (at `denial` or `data.denial`) with one; the step waits for it up to the step budget, and a run
+  with none fails as `product`. `tool` only takes an event naming that tool. `ref: <text>` sends that literal
+  reference instead (one no denial has). `status` is one number or a list of allowed ones; `contains` and `fields`
+  judge the answer body. `remember: <name>` keeps the answer's `message`; `sameMessageAs: <name>` needs the answer's
+  `message` to equal the one kept (a member refused another member's reference gets the missing-reference text).
+- `expect: { notifications: { kind: fix.requested } }` is a known kind. As for every kind, rows are matched
+  only when their `runId` is one of the scenario's runs (or with `run: latest`); `notification-summary` has no such
+  filter.
 
 ## Channels (`crates/vam-e2e/src/channels.rs`)
 

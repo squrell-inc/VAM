@@ -73,6 +73,15 @@ impl Fx {
 }
 
 fn fixture(perms: Perms, jig: bool) -> Fx {
+    let overrides = if jig {
+        json!({"human": {"jig": true}})
+    } else {
+        json!({})
+    };
+    fixture_with(perms, overrides)
+}
+
+fn fixture_with(perms: Perms, overrides: serde_json::Value) -> Fx {
     let run = fresh_run();
     #[allow(non_snake_case)]
     let RUN = run.as_str();
@@ -124,11 +133,6 @@ fn fixture(perms: Perms, jig: bool) -> Fx {
         ..Default::default()
     };
     store.release_agent(AGENT, &pinned).expect("release");
-    let overrides = if jig {
-        json!({"human": {"jig": true}})
-    } else {
-        json!({})
-    };
     let resolved = vam_spec::harness::Harness::resolve(&overrides).expect("harness");
     let record = vam_spec::harness::Harness::record(&resolved).expect("record");
     let mut inputs = prost_types::Struct::default();
@@ -701,7 +705,10 @@ fn the_overlay_is_in_the_permissions_policy_and_a_forbid_beats_it() {
 fn the_catalog_entries_are_builtins_with_the_shared_digest() {
     let entries = catalog_entries();
     let names: Vec<_> = entries.iter().map(|e| e.tool_name.as_str()).collect();
-    assert_eq!(names, ["post_message", "show", "ask_user"]);
+    assert_eq!(
+        names,
+        ["post_message", "show", "ask_user", "propose_change"]
+    );
     for e in &entries {
         assert_eq!(e.command, "builtin");
         assert_eq!(e.digest, vam_spec::outbox::tool_digest(&e.tool_name));
@@ -1278,4 +1285,716 @@ mod tool_cards {
         assert_eq!(cards[0]["data"]["ir"]["root"], "root");
         assert_eq!(cards[0]["data"]["ir"]["nodes"]["root"]["type"], "List");
     }
+}
+
+// ---- typed denials on tool intents ------------------------------------------------------------
+
+fn denial_of(resp: &ToolIntentResponse) -> Option<vam_spec::v1::Denial> {
+    use prost::Message as _;
+    let any = resp
+        .error
+        .as_ref()?
+        .details
+        .iter()
+        .find(|a| a.type_url == crate::denials::DENIAL_TYPE_URL)?;
+    vam_spec::v1::Denial::decode(any.value.as_slice()).ok()
+}
+
+fn policy_decided(fx: &Fx, tool: &str) -> Vec<serde_json::Value> {
+    fx.store
+        .read_outbox_for_run(&fx.run, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event_type.ends_with("policy.decided"))
+        .filter_map(|e| serde_json::from_str::<serde_json::Value>(&e.payload).ok())
+        .filter(|p| p["tool_name"] == tool)
+        .collect()
+}
+
+/// The agent belongs to someone other than the session's owner (the member running it).
+fn owned_by_someone_else(fx: &Fx) {
+    fx.store
+        .create_user_with_role(
+            "someone-else",
+            "someone-else",
+            crate::users::UserRole::Member,
+        )
+        .unwrap();
+    fx.store
+        .connection
+        .lock()
+        .unwrap()
+        .execute("UPDATE agents SET owner_user_id = 'someone-else'", [])
+        .unwrap();
+}
+
+fn denied_run(fx: &Fx) -> ToolIntentResponse {
+    let resp = intent(fx, "run", &prost_types::Struct::default());
+    assert_eq!(resp.disposition, Disposition::Denied as i32);
+    resp
+}
+
+#[test]
+fn a_default_deny_names_the_agents_owner_and_the_event_carries_the_same_denial() {
+    use vam_spec::v1::{DenialReason, FixChange, FixWho};
+    let fx = default_deny();
+    let resp = denied_run(&fx);
+    let message = resp.error.as_ref().unwrap().message.clone();
+    assert!(!message.contains("Suggested fix"), "{message}");
+    let d = denial_of(&resp).expect("a denial");
+    assert_eq!(d.reason, DenialReason::PolicyRule as i32);
+    assert_eq!(d.subject, "run");
+    let fix = d.fix.as_ref().expect("a fix");
+    assert_eq!(fix.change, FixChange::AllowTool as i32);
+    assert_eq!(fix.who, FixWho::AgentOwner as i32);
+    assert_eq!(fix.target, format!("{AGENT}#builtin:run"));
+    assert_eq!(
+        fix.route.as_ref().unwrap().path,
+        format!("/v1/agents/{AGENT}/permissions")
+    );
+    // The caller owns the agent: the fix is theirs to apply, so no stored row.
+    assert!(fix.caller_can_apply);
+    assert!(d.decision_ref.is_empty());
+    assert_eq!(d.text, "The agent's owner can allow run for this agent.");
+    let event = &policy_decided(&fx, "run")[0];
+    assert_eq!(event["disposition"], "DENY");
+    assert_eq!(event["denial"]["reason"], "POLICY_RULE");
+    assert_eq!(event["denial"]["fix"]["who"], "AGENT_OWNER");
+    assert_eq!(event["denial"]["subject"], "run");
+}
+
+#[test]
+fn a_member_who_cannot_change_the_agent_gets_a_stored_reference() {
+    let fx = default_deny();
+    owned_by_someone_else(&fx);
+    let d = denial_of(&denied_run(&fx)).expect("a denial");
+    let fix = d.fix.as_ref().expect("a fix");
+    assert!(!fix.caller_can_apply);
+    assert!(d.decision_ref.starts_with("dnl_"), "{d:?}");
+    let event = &policy_decided(&fx, "run")[0];
+    assert_eq!(event["denial"]["decisionRef"], d.decision_ref.as_str());
+    let c = fx.store.connection.lock().unwrap();
+    let row: (
+        Option<String>,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = c
+        .query_row(
+            "SELECT run_id, session_id, caller_user_id, agent_urn, agent_version, target, change
+             FROM denials WHERE id = ?1",
+            [&d.decision_ref],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(row.0.as_deref(), Some(fx.run.as_str()), "the bound run");
+    assert_eq!(
+        (row.1.as_str(), row.2.as_str(), row.3.as_str()),
+        (SESSION, LOCAL_USER_ID, AGENT)
+    );
+    assert_eq!(
+        (row.4.as_str(), row.5.as_str(), row.6.as_str()),
+        ("1.1.0", "builtin:run", "ALLOW_TOOL")
+    );
+}
+
+#[test]
+fn a_failed_row_write_never_changes_the_refusal() {
+    let fx = default_deny();
+    owned_by_someone_else(&fx);
+    let with_row = denied_run(&fx);
+    fx.store
+        .connection
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TABLE denials;")
+        .unwrap();
+    let without = denied_run(&fx);
+    assert_eq!(
+        with_row.error.as_ref().unwrap().message,
+        without.error.as_ref().unwrap().message
+    );
+    assert_eq!(without.disposition, Disposition::Denied as i32);
+    let d = denial_of(&without).expect("a denial");
+    assert!(d.fix.is_some(), "the fix stays");
+    assert!(d.decision_ref.is_empty(), "no reference without a row");
+}
+
+#[test]
+fn an_explicit_agent_deny_is_text_only_so_no_request_can_be_made() {
+    let fx = fixture(
+        Perms::Rules(
+            ToolDefault::Deny,
+            vec![("builtin:run", PermissionDecision::Deny)],
+        ),
+        true,
+    );
+    owned_by_someone_else(&fx);
+    let d = denial_of(&denied_run(&fx)).expect("a denial");
+    assert!(d.fix.is_none());
+    assert!(d.decision_ref.is_empty());
+    assert_eq!(d.text, "The agent's owner has blocked run for this agent.");
+    let event = &policy_decided(&fx, "run")[0];
+    assert!(event["denial"].get("fix").is_none(), "{event}");
+}
+
+#[test]
+fn an_installed_agent_has_no_fix_and_the_text_names_its_publisher() {
+    let fx = default_deny();
+    owned_by_someone_else(&fx);
+    fx.store
+        .connection
+        .lock()
+        .unwrap()
+        .execute("UPDATE agents SET catalog_tier = 'marketplace'", [])
+        .unwrap();
+    let d = denial_of(&denied_run(&fx)).expect("a denial");
+    assert!(d.fix.is_none());
+    assert_eq!(
+        d.text,
+        "This agent was installed from acme. Its publisher sets which tools it may use."
+    );
+}
+
+#[test]
+fn a_tool_the_catalog_does_not_have_gets_a_denial_with_no_subject_and_no_fix() {
+    let fx = default_deny();
+    let resp = intent(&fx, "made_up_tool", &prost_types::Struct::default());
+    assert_eq!(resp.disposition, Disposition::Denied as i32);
+    let d = denial_of(&resp).expect("a denial");
+    assert_eq!(
+        d.subject, "",
+        "a model-chosen name is never trusted as a subject"
+    );
+    assert!(d.fix.is_none());
+    assert!(resp
+        .error
+        .as_ref()
+        .unwrap()
+        .message
+        .starts_with("Tool 'made_up_tool' is not present"));
+}
+
+#[test]
+fn the_event_carries_the_denial_only_for_the_run_the_session_is_bound_to() {
+    let fx = default_deny();
+    let d = crate::denials::plain_denial("run", crate::denials::Text::BuiltIn);
+    assert!(crate::denials::event_denial(&fx.store, SESSION, &fx.run, &d).is_some());
+    assert!(crate::denials::event_denial(
+        &fx.store,
+        SESSION,
+        "urn:vam:run:local.vam.dev/acme/another-run",
+        &d
+    )
+    .is_none());
+}
+
+#[test]
+fn an_allowed_call_has_no_denial() {
+    let fx = default_deny();
+    let ok = message_ok(&fx, "hi");
+    assert!(ok.error.is_none());
+    let events = policy_decided(&fx, "post_message");
+    assert_eq!(events.len(), 1);
+    assert!(events[0].get("denial").is_none());
+}
+
+fn gated(fx: &Fx, gate: crate::connector_park::ConnectorGate) -> ToolIntentResponse {
+    fx.ctx.handle_tool_intent_request_gated(
+        &fx.store,
+        ToolIntentRequest {
+            lease: Some(fx.lease()),
+            tool_name: "run".to_string(),
+            arguments: Some(prost_types::Struct::default()),
+            arguments_digest: None,
+            script_digest: Some(vam_spec::v1::Digest {
+                algorithm: 1,
+                hex_hash: vam_spec::outbox::tool_digest("run"),
+            }),
+            call_id: "call-gated".to_string(),
+        },
+        gate,
+    )
+}
+
+#[test]
+fn a_connector_that_is_not_enabled_names_the_org_admin_and_is_a_decision_on_the_run() {
+    use crate::connector_park::{ConnectorGate, RefuseKind};
+    let text = "Microsoft 365 is not enabled for this organization; ask your admin to enable \
+                Microsoft 365.";
+    let fx = default_deny();
+    let resp = gated(
+        &fx,
+        ConnectorGate::Refuse(
+            text.to_string(),
+            RefuseKind::NotEnabled {
+                id: "microsoft-365".into(),
+            },
+        ),
+    );
+    assert_eq!(resp.disposition, Disposition::Denied as i32);
+    assert_eq!(resp.error.as_ref().unwrap().message, text, "text unchanged");
+    let d = denial_of(&resp).expect("a denial");
+    assert_eq!(
+        d.reason,
+        vam_spec::v1::DenialReason::ConnectorDisabled as i32
+    );
+    assert_eq!(d.subject, "microsoft-365");
+    let fix = d.fix.as_ref().expect("a fix");
+    assert_eq!(fix.change, vam_spec::v1::FixChange::EnableConnector as i32);
+    assert_eq!(fix.who, vam_spec::v1::FixWho::OrgAdmin as i32);
+    assert_eq!(fix.target, "microsoft-365");
+    assert!(!fix.caller_can_apply, "the session owner is a member");
+    assert!(d.decision_ref.starts_with("dnl_"));
+    let event = &policy_decided(&fx, "run")[0];
+    assert_eq!(event["disposition"], "DENY");
+    assert_eq!(event["denial"]["fix"]["who"], "ORG_ADMIN");
+    assert_eq!(event["denial"]["decisionRef"], d.decision_ref.as_str());
+}
+
+#[test]
+fn a_connector_the_node_does_not_have_has_no_fix_and_no_subject() {
+    use crate::connector_park::{ConnectorGate, RefuseKind};
+    let fx = default_deny();
+    let text = "This tool needs a connector this server does not know; ask your admin.";
+    let resp = gated(
+        &fx,
+        ConnectorGate::Refuse(text.to_string(), RefuseKind::Unknown),
+    );
+    assert_eq!(resp.error.as_ref().unwrap().message, text);
+    let d = denial_of(&resp).expect("a denial");
+    assert_eq!(
+        d.reason,
+        vam_spec::v1::DenialReason::ConnectorDisabled as i32
+    );
+    assert!(d.fix.is_none());
+    assert_eq!(d.subject, "");
+    assert!(d.decision_ref.is_empty());
+    assert_eq!(
+        d.text,
+        "This tool needs a connector this server does not have. Ask an org admin to add it."
+    );
+    let event = &policy_decided(&fx, "run")[0];
+    assert!(event["denial"].get("fix").is_none());
+}
+
+#[test]
+fn a_connector_park_keeps_its_text_and_carries_a_connect_denial_without_a_row() {
+    use crate::connector_park::ConnectorGate;
+    let fx = default_deny();
+    let resp = gated(
+        &fx,
+        ConnectorGate::Park {
+            connector_id: "microsoft-365".into(),
+            name: "Microsoft 365".into(),
+            reconnect: false,
+        },
+    );
+    assert_eq!(resp.disposition, Disposition::Suspended as i32, "{resp:?}");
+    assert_eq!(
+        resp.error.as_ref().unwrap().message,
+        "Connect Microsoft 365 to continue"
+    );
+    let d = denial_of(&resp).expect("a denial");
+    assert_eq!(
+        d.reason,
+        vam_spec::v1::DenialReason::ConnectorNotConnected as i32
+    );
+    let fix = d.fix.as_ref().expect("a fix");
+    assert_eq!(fix.change, vam_spec::v1::FixChange::ConnectConnector as i32);
+    assert_eq!(fix.who, vam_spec::v1::FixWho::Self_ as i32);
+    assert!(fix.caller_can_apply);
+    assert!(d.decision_ref.is_empty(), "the member connects: no row");
+    let rows: i64 = fx
+        .store
+        .connection
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM denials", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    // A park is not a decision: no `policy.decided` for it.
+    assert!(policy_decided(&fx, "run").is_empty());
+}
+
+fn propose_args(change: &str, target: &str, reason: &str) -> prost_types::Struct {
+    vam_spec::harness::json_to_struct(
+        &json!({"change": change, "target": target, "reason": reason}),
+    )
+    .expect("object")
+}
+
+#[test]
+fn propose_change_is_refused_unless_the_run_turned_its_switch_on() {
+    let off = fixture_with(Perms::Rules(ToolDefault::Deny, vec![]), json!({}));
+    let resp = intent(
+        &off,
+        "propose_change",
+        &propose_args("ALLOW_HOST", "api.example.com", "x"),
+    );
+    assert_eq!(resp.disposition, Disposition::Denied as i32);
+    assert!(
+        format!("{resp:?}").contains("human.proposeChange"),
+        "{resp:?}"
+    );
+}
+
+#[test]
+fn propose_change_parks_a_change_proposal_with_a_host_written_card() {
+    let fx = fixture_with(
+        Perms::Rules(ToolDefault::Deny, vec![]),
+        json!({"human": {"proposeChange": true}}),
+    );
+    let resp = intent(
+        &fx,
+        "propose_change",
+        &propose_args("ALLOW_TOOL", "read_file", "needs the price list"),
+    );
+    assert_eq!(resp.disposition, Disposition::Suspended as i32, "{resp:?}");
+    let id = rid_of(&resp);
+    publish_question(&fx, &id);
+    assert_eq!(
+        fx.store.pending_approval_kind(&fx.run).as_deref(),
+        Some("change_proposal")
+    );
+    let stored = fx.store.get_approval(&id).expect("approval");
+    assert_eq!(
+        stored.approval_message,
+        "Allow this agent to use the tool read_file"
+    );
+    assert_eq!(
+        fx.store.change_proposal_state(&id).unwrap().as_deref(),
+        Some("pending")
+    );
+    let requested: serde_json::Value = serde_json::from_str(&stored.requested_args_json).unwrap();
+    assert_eq!(requested["jig"], "vam.change_proposal");
+    assert_eq!(requested["data"]["reason"], "needs the price list");
+    // A person answers with the jig's result; anything else is refused.
+    let bad = decide(
+        &fx,
+        &id,
+        "SUBMITTED",
+        None,
+        None,
+        Some(r#"{"decision":"always"}"#),
+        LOCAL_USER_ID,
+    );
+    assert!(bad.is_err());
+    let ok = decide(
+        &fx,
+        &id,
+        "SUBMITTED",
+        None,
+        None,
+        Some(r#"{"decision":"approve"}"#),
+        LOCAL_USER_ID,
+    );
+    assert!(ok.is_ok(), "{ok:?}");
+}
+
+#[test]
+fn propose_change_refuses_a_target_the_agent_does_not_declare() {
+    let fx = fixture_with(
+        Perms::Rules(ToolDefault::Deny, vec![]),
+        json!({"human": {"proposeChange": true}}),
+    );
+    for (change, target) in [
+        ("ALLOW_HOST", "evil.example"),
+        ("ALLOW_TOOL", "no_such_tool"),
+        ("ALLOW_TOOL", "propose_change"),
+        ("SET_SECRET", "ANY_SECRET"),
+        ("CONNECT_CONNECTOR", "microsoft-365"),
+        ("ENABLE_CONNECTOR", "microsoft-365"),
+    ] {
+        let resp = intent(&fx, "propose_change", &propose_args(change, target, ""));
+        assert_eq!(
+            resp.disposition,
+            Disposition::Denied as i32,
+            "{change} {target}"
+        );
+        assert!(
+            format!("{resp:?}").contains("cannot be proposed"),
+            "{resp:?}"
+        );
+    }
+    assert_eq!(fx.store.pending_approval_kind(&fx.run), None);
+}
+
+#[test]
+fn a_second_proposal_for_the_same_target_waits_for_the_first() {
+    let fx = fixture_with(
+        Perms::Rules(ToolDefault::Deny, vec![]),
+        json!({"human": {"proposeChange": true}}),
+    );
+    let first = intent(
+        &fx,
+        "propose_change",
+        &propose_args("ALLOW_TOOL", "read_file", ""),
+    );
+    assert_eq!(
+        first.disposition,
+        Disposition::Suspended as i32,
+        "{first:?}"
+    );
+    let again = intent(
+        &fx,
+        "propose_change",
+        &propose_args("ALLOW_TOOL", "read_file", ""),
+    );
+    assert_eq!(again.disposition, Disposition::Denied as i32);
+    assert!(
+        format!("{again:?}").contains("already waiting"),
+        "{again:?}"
+    );
+}
+
+#[test]
+fn propose_change_refuses_a_change_off_the_closed_list() {
+    let fx = fixture_with(
+        Perms::Rules(ToolDefault::Deny, vec![]),
+        json!({"human": {"proposeChange": true}}),
+    );
+    let resp = intent(&fx, "propose_change", &propose_args("RAISE_LIMIT", "x", ""));
+    assert_eq!(resp.disposition, Disposition::Denied as i32);
+    assert!(
+        format!("{resp:?}").contains("CONNECT_CONNECTOR"),
+        "{resp:?}"
+    );
+}
+
+#[test]
+fn the_run_cap_and_the_refusal_cooldown_are_enforced_from_stored_rows() {
+    use crate::change_proposal::{Planned, RunFacts};
+    let fx = fixture_with(Perms::Legacy, json!({}));
+    let facts = RunFacts {
+        requester: "u1".into(),
+        thread_id: "t1".into(),
+    };
+    let planned = |target: &str| Planned {
+        change: "ALLOW_HOST".into(),
+        target: target.into(),
+        reason: String::new(),
+        card: json!({}),
+    };
+    let now = 1_000_000;
+    for (i, host) in ["a.example", "b.example", "c.example"].iter().enumerate() {
+        assert!(fx
+            .store
+            .check_proposal_limits("run-x", &facts, "ALLOW_HOST", host, now)
+            .is_ok());
+        fx.store
+            .insert_change_proposal(
+                &format!("p{i}"),
+                "run-x",
+                &facts,
+                "urn:a",
+                &planned(host),
+                now,
+            )
+            .unwrap();
+    }
+    let err = fx
+        .store
+        .check_proposal_limits("run-x", &facts, "ALLOW_HOST", "d.example", now)
+        .unwrap_err();
+    assert!(err.contains("rate limited"), "{err}");
+    // Another run of the same thread: a refused target waits 24 hours, others do not.
+    fx.store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE change_proposals SET state = 'refused', decided_at = ?1 WHERE proposal_id = 'p0'",
+            [now],
+        )
+        .unwrap();
+    let cool = fx
+        .store
+        .check_proposal_limits("run-y", &facts, "ALLOW_HOST", "a.example", now + 60)
+        .unwrap_err();
+    assert!(cool.contains("refused"), "{cool}");
+    assert!(fx
+        .store
+        .check_proposal_limits("run-y", &facts, "ALLOW_HOST", "a.example", now + 25 * 3600)
+        .is_ok());
+    assert!(fx
+        .store
+        .check_proposal_limits("run-y", &facts, "ALLOW_HOST", "z.example", now + 60)
+        .is_ok());
+    let other_thread = RunFacts {
+        requester: "u1".into(),
+        thread_id: "t2".into(),
+    };
+    assert!(fx
+        .store
+        .check_proposal_limits("run-y", &other_thread, "ALLOW_HOST", "a.example", now + 60)
+        .is_ok());
+}
+
+/// Parks an `ALLOW_TOOL read_file` proposal and records the person's answer, as the route does.
+fn decided_proposal(answer: &str) -> (Fx, String, crate::error::StoredApproval) {
+    let fx = fixture_with(
+        Perms::Rules(ToolDefault::Deny, vec![]),
+        json!({"human": {"proposeChange": true}}),
+    );
+    let resp = intent(
+        &fx,
+        "propose_change",
+        &propose_args("ALLOW_TOOL", "read_file", ""),
+    );
+    assert_eq!(resp.disposition, Disposition::Suspended as i32, "{resp:?}");
+    let id = rid_of(&resp);
+    publish_question(&fx, &id);
+    decide(
+        &fx,
+        &id,
+        "SUBMITTED",
+        None,
+        None,
+        Some(answer),
+        LOCAL_USER_ID,
+    )
+    .expect("decided");
+    let stored = fx.store.get_approval(&id).expect("approval");
+    (fx, id, stored)
+}
+
+fn settled(
+    fx: &Fx,
+    stored: &crate::error::StoredApproval,
+    user: &str,
+    admin: bool,
+) -> serde_json::Value {
+    let approver = crate::change_proposal::Approver {
+        user_id: user,
+        users_admin: admin,
+        can_write_drafts: true,
+    };
+    let outcome = crate::change_proposal::settle(
+        &fx.store,
+        &approver,
+        &stored.request_id,
+        &stored.session_id,
+        stored.amended_args_json.as_deref(),
+        "SUBMITTED",
+    );
+    fx.store
+        .replace_stored_answer(&stored.request_id, &outcome.to_string())
+        .unwrap();
+    outcome
+}
+
+#[test]
+fn the_owner_approving_an_allow_writes_the_draft_and_the_agent_hears_it() {
+    let (fx, id, stored) = decided_proposal(r#"{"decision":"approve"}"#);
+    let out = settled(&fx, &stored, LOCAL_USER_ID, false);
+    assert_eq!(out["outcome"], "applied", "{out}");
+    assert_eq!(
+        fx.store.change_proposal_state(&id).unwrap().as_deref(),
+        Some("approved")
+    );
+    let draft = crate::catalog_publish::load_agent_draft(&fx.store, AGENT, LOCAL_USER_ID, false)
+        .expect("draft");
+    let rules = draft.permissions.unwrap().tools.unwrap().rules;
+    assert!(
+        rules.iter().any(|r| r.target.ends_with("read_file")
+            && r.decision == vam_spec::v1::PermissionDecision::Allow as i32),
+        "{rules:?}"
+    );
+    // What the guest reads is the host's outcome, not the click.
+    let after = fx.store.get_approval(&id).unwrap();
+    let said: serde_json::Value =
+        serde_json::from_str(after.amended_args_json.as_deref().unwrap()).unwrap();
+    assert_eq!(said["outcome"], "applied");
+}
+
+#[test]
+fn someone_who_does_not_own_the_draft_sends_the_allow_on() {
+    let (fx, id, stored) = decided_proposal(r#"{"decision":"approve"}"#);
+    let out = settled(&fx, &stored, "someone-else", false);
+    assert_eq!(out["outcome"], "sent", "{out}");
+    assert_eq!(
+        fx.store.change_proposal_state(&id).unwrap().as_deref(),
+        Some("pending")
+    );
+    let draft = crate::catalog_publish::load_agent_draft(&fx.store, AGENT, LOCAL_USER_ID, false)
+        .expect("draft");
+    let rules = draft.permissions.unwrap().tools.unwrap().rules;
+    assert!(
+        rules.iter().all(|r| !r.target.ends_with("read_file")),
+        "{rules:?}"
+    );
+}
+
+#[test]
+fn a_refusal_changes_nothing_and_starts_the_cooldown() {
+    let (fx, id, stored) = decided_proposal(r#"{"decision":"deny"}"#);
+    let out = settled(&fx, &stored, LOCAL_USER_ID, false);
+    assert_eq!(out["outcome"], "refused", "{out}");
+    assert_eq!(
+        fx.store.change_proposal_state(&id).unwrap().as_deref(),
+        Some("refused")
+    );
+    let again = intent(
+        &fx,
+        "propose_change",
+        &propose_args("ALLOW_TOOL", "read_file", ""),
+    );
+    assert_eq!(again.disposition, Disposition::Denied as i32);
+}
+
+#[test]
+fn guided_changes_are_approved_without_a_write_and_enabling_needs_an_admin() {
+    use crate::change_proposal::{Approver, Planned, RunFacts};
+    let fx = fixture_with(Perms::Legacy, json!({}));
+    let facts = RunFacts {
+        requester: LOCAL_USER_ID.into(),
+        thread_id: "t".into(),
+    };
+    let settle = |id: &str, change: &str, admin: bool| {
+        let planned = Planned {
+            change: change.into(),
+            target: "x".into(),
+            reason: String::new(),
+            card: json!({}),
+        };
+        fx.store
+            .insert_change_proposal(id, "run-g", &facts, AGENT, &planned, 1)
+            .unwrap();
+        let approver = Approver {
+            user_id: LOCAL_USER_ID,
+            users_admin: admin,
+            can_write_drafts: true,
+        };
+        crate::change_proposal::settle(
+            &fx.store,
+            &approver,
+            id,
+            SESSION,
+            Some(r#"{"decision":"approve"}"#),
+            "SUBMITTED",
+        )
+    };
+    assert_eq!(
+        settle("g1", "CONNECT_CONNECTOR", false)["outcome"],
+        "approved"
+    );
+    assert_eq!(settle("g2", "ENABLE_CONNECTOR", false)["outcome"], "sent");
+    assert_eq!(
+        settle("g3", "ENABLE_CONNECTOR", true)["outcome"],
+        "approved"
+    );
 }

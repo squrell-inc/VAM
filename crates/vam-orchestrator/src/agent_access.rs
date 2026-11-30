@@ -2258,6 +2258,7 @@ mod hidden_write_routes_tests {
             code: vam_spec::v1::VamErrorCode::Unimplemented,
             message: format!("agent '{urn}' cannot be deleted: the catalog keeps every release"),
             retryable: false,
+            denials: Vec::new(),
         }
     }
 

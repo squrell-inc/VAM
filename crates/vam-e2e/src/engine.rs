@@ -260,10 +260,14 @@ pub mod cli;
 pub mod connectors;
 #[path = "effects.rs"]
 pub mod effects;
+#[path = "fixes.rs"]
+pub mod fixes;
 #[path = "identity.rs"]
 pub mod identity;
 #[path = "marketplace.rs"]
 pub mod marketplace;
+#[path = "node_script.rs"]
+pub mod node_script;
 #[path = "notifications.rs"]
 pub mod notifications;
 #[path = "outcomes.rs"]
@@ -2571,6 +2575,7 @@ impl Engine {
             Step::ConnectorNode(x) => self.connector_node(x),
             Step::PublishSkill(p) => self.publish_skill_step(p),
             Step::Cli(x) => self.cli_step(x),
+            Step::NodeScript(x) => self.node_script_step(x, s),
             Step::ConnectorConnect(x) => self.connector_connect(x),
             Step::ConnectorCheck(x) => self.connector_check(x),
             Step::ApiCall(x) => self.api_call(x),
@@ -2589,6 +2594,7 @@ impl Engine {
             Step::PutDraft(x) => self.put_draft(x, &s.id),
             Step::SetRole(x) => self.set_role(x),
             Step::CreateUser(x) => self.create_user(x, &s.id),
+            Step::FixRequest(x) => self.fix_request(x),
         }
     }
 }

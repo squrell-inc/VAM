@@ -119,6 +119,8 @@ impl SqliteWorkflowStore {
         // One transaction: a Space never exists without its ref key (a retry would make a second).
         let tx =
             rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+        // The App's per-minute Space-create quota; a replay of a known ref returned above.
+        crate::app_quota::charge_space_create(&tx, app_id, t)?;
         tx.execute(
             "INSERT INTO spaces (space_id, owner_user_id, agent_urn, label, is_default, \
              created_via, created_at, last_active_at, app_id) \
@@ -412,5 +414,90 @@ mod tests {
             .reap_expired_spaces(t + DEACTIVATION_GRACE_SECS + 10, &layout)
             .unwrap();
         assert_eq!(gone.len(), 2);
+    }
+
+    #[test]
+    fn usage_sums_runs_tokens_and_spend_per_space_and_a_quiet_space_reads_zero() {
+        let s = store();
+        people(&s);
+        let app = shared(&s, "alice", "k1");
+        let (busy, _) = s
+            .get_or_create_app_space("alice", &app, "busy", "x", true)
+            .unwrap();
+        let (quiet, _) = s
+            .get_or_create_app_space("alice", &app, "quiet", "x", true)
+            .unwrap();
+        {
+            let conn = s.spaces_conn().unwrap();
+            for (run, spend) in [("r1", 100), ("r2", 50)] {
+                conn.execute(
+                    "INSERT INTO runs (run_id, state, revision, app_id, space_id, created_at) \
+                     VALUES (?1, 'SUCCEEDED', 1, ?2, ?3, 1000)",
+                    rusqlite::params![run, app, busy.space_id],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO run_metering (run_id, iteration, spend_micro, token_count, \
+                     prompt_tokens, completion_tokens) VALUES (?1, 1, ?2, 30, 20, 10)",
+                    rusqlite::params![run, spend],
+                )
+                .unwrap();
+            }
+        }
+        let all = s.app_usage("alice", &app, None, None, None).unwrap();
+        let busy_row = all.iter().find(|u| u.space_id == busy.space_id).unwrap();
+        assert_eq!(
+            (
+                busy_row.runs,
+                busy_row.prompt_tokens,
+                busy_row.completion_tokens,
+                busy_row.spend_micro
+            ),
+            (2, 40, 20, 150)
+        );
+        let quiet_row = all.iter().find(|u| u.space_id == quiet.space_id).unwrap();
+        assert_eq!(quiet_row.runs, 0);
+        let later = s
+            .app_usage("alice", &app, Some(&busy.space_id), Some(2000), None)
+            .unwrap();
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].runs, 0);
+        assert!(s.app_usage("bob", &app, None, None, None).is_err());
+    }
+
+    #[test]
+    fn a_new_run_is_refused_at_the_concurrent_run_quota_and_a_parked_run_does_not_count() {
+        let s = store();
+        people(&s);
+        let app = shared(&s, "alice", "k1");
+        s.set_app_quota(
+            "alice",
+            &app,
+            false,
+            &serde_json::json!({"maxConcurrentRuns": 1}),
+        )
+        .unwrap();
+        s.check_run_quota(&app).unwrap();
+        let insert = |run: &str, state: &str| {
+            s.spaces_conn()
+                .unwrap()
+                .execute(
+                    "INSERT INTO runs (run_id, state, revision, app_id) VALUES (?1, ?2, 1, ?3)",
+                    rusqlite::params![run, state, app],
+                )
+                .unwrap();
+        };
+        insert("parked", "PAUSED");
+        s.check_run_quota(&app).unwrap();
+        insert("live", "RUNNING");
+        let err = s.check_run_quota(&app).unwrap_err();
+        assert!(matches!(
+            err,
+            OrchestratorError::QuotaExceeded {
+                reason: "app_run_quota",
+                limit: 1,
+                ..
+            }
+        ));
     }
 }

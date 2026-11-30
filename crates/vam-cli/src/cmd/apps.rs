@@ -42,6 +42,14 @@ pub enum AppsCmd {
     },
     /// Move a shared App between staging and prod (org admin only).
     Stage(StageArgs),
+    /// An App's caps: concurrent runs and Space creates per minute. The owner sets them while the
+    /// App is staging; once it is prod only an org admin may.
+    Quota {
+        #[command(subcommand)]
+        command: QuotaCmd,
+    },
+    /// Runs, tokens and spend per Space of an App.
+    Usage(UsageArgs),
     /// How long an App's idle Spaces live: `keep`, or `idle_ttl` (at most 30 days). The owner
     /// sets it while the App is staging; once it is prod only an org admin may.
     Retention {
@@ -77,6 +85,41 @@ pub enum SpacesCmd {
     Keep(SpacesShowArgs),
     /// Erase a Space and its workspace now.
     Delete(SpacesShowArgs),
+}
+
+#[derive(Subcommand)]
+pub enum QuotaCmd {
+    /// Set one or both caps.
+    Set(QuotaSetArgs),
+    /// Show the App's caps.
+    Show(ShowArgs),
+}
+
+#[derive(Args)]
+pub struct QuotaSetArgs {
+    /// The App id (`app_...`).
+    pub id: String,
+    /// Runs that may be in flight at once.
+    #[arg(long)]
+    pub max_concurrent_runs: Option<i64>,
+    /// Spaces the App may make per minute.
+    #[arg(long)]
+    pub space_creates_per_minute: Option<i64>,
+}
+
+#[derive(Args)]
+pub struct UsageArgs {
+    /// The App id (`app_...`).
+    pub id: String,
+    /// Only this Space.
+    #[arg(long)]
+    pub space: Option<String>,
+    /// Only runs created at or after this unix time.
+    #[arg(long)]
+    pub since: Option<i64>,
+    /// Only runs created before this unix time.
+    #[arg(long)]
+    pub until: Option<i64>,
 }
 
 #[derive(Subcommand)]
@@ -772,6 +815,41 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: AppsCmd) -> R
             let body = json!({ "agentVersion": a.version.trim() });
             let path = format!("{}/version", app_path(&a.id));
             print_app(&c.put_raw_json(&path, &body.to_string(), None).await?);
+        }
+        AppsCmd::Quota { command } => match command {
+            QuotaCmd::Set(a) => {
+                let mut body = json!({});
+                if let Some(n) = a.max_concurrent_runs {
+                    body["maxConcurrentRuns"] = n.into();
+                }
+                if let Some(n) = a.space_creates_per_minute {
+                    body["spaceCreatesPerMinute"] = n.into();
+                }
+                let path = format!("{}/quota", app_path(&a.id));
+                let out = c.put_raw_json(&path, &body.to_string(), None).await?;
+                print_json_or(&out);
+            }
+            QuotaCmd::Show(a) => {
+                let out = c.get(&format!("{}/quota", app_path(&a.id))).await?;
+                print_json_or(&out);
+            }
+        },
+        AppsCmd::Usage(a) => {
+            let mut query = Vec::new();
+            if let Some(s) = a.space.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                query.push(format!("spaceId={}", encode_path_segment(s)));
+            }
+            if let Some(t) = a.since {
+                query.push(format!("since={t}"));
+            }
+            if let Some(t) = a.until {
+                query.push(format!("until={t}"));
+            }
+            let mut path = format!("{}/usage", app_path(&a.id));
+            if !query.is_empty() {
+                path = format!("{path}?{}", query.join("&"));
+            }
+            print_json_or(&c.get(&path).await?);
         }
         AppsCmd::Retention { command } => match command {
             RetentionCmd::Set(a) => {

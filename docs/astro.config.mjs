@@ -75,6 +75,7 @@ export default defineConfig({
 								items: [
 									{ label: 'Egress Proxy Architecture', slug: 'integrations/egress-proxy-deepdive' },
 									{ label: 'Jira Integration Walkthrough', slug: 'integrations/jira-assistant-walkthrough' },
+									{ label: 'Build on an App (TypeScript)', slug: 'integrations/apps' },
 								],
 							},
 							{
@@ -155,6 +156,9 @@ export default defineConfig({
 									{ label: 'Agent access', slug: 'orchestrator/agent-access' },
 									{ label: 'Users, keys and ownership', slug: 'orchestrator/user-isolation' },
 									{ label: 'Notifications', slug: 'orchestrator/notifications' },
+									{ label: 'Denials and fixes', slug: 'orchestrator/denials' },
+									{ label: 'Space upgrade', slug: 'orchestrator/space-upgrade' },
+									{ label: 'Agent-proposed changes', slug: 'orchestrator/change-proposals' },
 								],
 							},
 							{

@@ -3647,6 +3647,47 @@ paths:
         "200": { description: "`{appId, mode, idleTtlSeconds?}`." }
         "404": { description: No such App. }
 
+  /v1/apps/{id}/quota:
+    put:
+      summary: Set a shared App's caps
+      description: "`maxConcurrentRuns` (default 10) and `spaceCreatesPerMinute` (default 30), each 1 to 100000; a missing field keeps its value. The owner while the App is staging, an org admin always. Over a cap the API answers 429 with `app_run_quota` or `app_space_rate` at the start of the message."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                maxConcurrentRuns: { type: integer, minimum: 1, maximum: 100000 }
+                spaceCreatesPerMinute: { type: integer, minimum: 1, maximum: 100000 }
+      responses:
+        "200": { description: "`{appId, maxConcurrentRuns, spaceCreatesPerMinute}`." }
+        "400": { description: Out of range, or a personal App. }
+        "403": { description: The App is prod and the caller is not an org admin. }
+        "404": { description: No such App. }
+    get:
+      summary: Read an App's caps
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "`{appId, maxConcurrentRuns, spaceCreatesPerMinute}`." }
+        "404": { description: No such App. }
+
+  /v1/apps/{id}/usage:
+    get:
+      summary: Runs, tokens and spend per Space of an App
+      description: From the run metering already kept. App key with `spaces:read`, or the owner.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: spaceId, in: query, schema: { type: string } }
+        - { name: since, in: query, description: Unix seconds, schema: { type: integer } }
+        - { name: until, in: query, description: Unix seconds, schema: { type: integer } }
+      responses:
+        "200": { description: "`{appId, spaces: [{spaceId, runs, promptTokens, completionTokens, spendMicro}]}`." }
+        "404": { description: No such App. }
+
   /v1/apps/{id}/secrets:
     get:
       summary: List a shared App's own secrets
@@ -4575,6 +4616,63 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DeleteHostSecretResponse"
+
+  /v1/fix-requests:
+    post:
+      summary: Ask the right person to apply the fix a refusal named
+      description: |
+        A member sends the `decisionRef` of a denial they were refused with. The host resolves the
+        stored decision, checks that the caller is the run's caller, and works out the change, the
+        target and who can apply it from the stored row alone: any other field in the body
+        (including a `fix`) is ignored. It then tells the agent's owner or the org admins with a
+        `fix.requested` notification, one per recipient, never the requester. One request per
+        requester, change and target per 24 hours: a repeat answers 200 with the first request
+        and tells nobody again. A reference that is missing, another caller's, older than 30
+        days, or has no askable fix answers 404 with the same text (`denial not found`), so a
+        reference reveals nothing. Requires an `Idempotency-Key` header. Scope `runs:write`.
+        New host (`ALLOW_HOST`) requests are capped at 10 per requester and agent per 24 hours
+        (429).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decisionRef]
+              properties:
+                decisionRef:
+                  type: string
+                  description: The `decisionRef` of a denial the caller was refused with (`dnl_` + 26 characters).
+      responses:
+        "201":
+          description: Asked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FixRequest"
+        "200":
+          description: The same fix was already asked within 24 hours; nobody was notified again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FixRequest"
+        "400":
+          description: No `decisionRef`, or a missing `Idempotency-Key`.
+        "403":
+          description: The key lacks `runs:write`.
+        "404":
+          description: The reference is not the caller's to use (the text is the same for every cause).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+              example: { code: NotFound, message: denial not found, retryable: false }
+        "409":
+          description: Nobody can be asked right now (an installed agent, a deleted agent, an owner who is the requester or deactivated).
+        "429":
+          description: Too many new host requests for this agent in 24 hours.
 
   /v1/secrets/resolve:
     post:
@@ -8531,6 +8629,97 @@ components:
         retryable:
           type: boolean
           example: false
+        denial:
+          allOf:
+            - $ref: "#/components/schemas/Denial"
+          description: >
+            Present when the refusal has a typed explanation: the first of `denials`. The
+            `message` text is the same with or without it. A client that does not know this
+            field keeps working from `code` and `message`.
+        denials:
+          type: array
+          description: >
+            Every typed denial of the refusal, in order (one per missing secret on a 412).
+            Present with `denial`.
+          items:
+            $ref: "#/components/schemas/Denial"
+    FixRequest:
+      type: object
+      description: >
+        A filed fix request. The `fix.requested` notification the recipients get carries the same
+        facts as `fixRequest` (`id`, `change`, `target`, `who`, `requester` as the username,
+        `requesterUserId`, `createdAt`, and `denial` re-derived from the stored decision, with
+        `fix.callerCanApply` true) so their card has the button; the notification's own `action`
+        is `{verb: open, target: {kind: fix_request, id}, api}`.
+      properties:
+        id:
+          type: string
+          example: frq_k3q7xw2m5b4n6a7c3d2e3f4g5h
+        change:
+          type: string
+          enum: [ALLOW_TOOL, ALLOW_HOST, ENABLE_CONNECTOR, SET_SECRET]
+        target:
+          type: string
+          description: The fix target of the stored denial (`<agent urn>#<tool or host>`, a connector id, a binding id).
+        who:
+          type: string
+          enum: [AGENT_OWNER, ORG_ADMIN]
+        createdAt:
+          type: integer
+          description: Unix seconds.
+        asked:
+          type: string
+          description: Who was asked, as host text (`an org admin`, `the agent's owner`). No names.
+        existing:
+          type: boolean
+          description: True when an earlier request in the last 24 hours already covers this one; nothing new was written and the returned request is that earlier one.
+    Denial:
+      type: object
+      description: >
+        Why a request was refused and what would fix it, written by the host from its own facts
+        (the rules, the agent's owner, the caller's role). Nothing a tool or the model wrote is
+        copied in. `callerCanApply` is a hint: the route still checks the caller's credential.
+        The same object is `data.denial` on `policy.decided` and `egress.decided` events and
+        `denial` on a `connection.needs_reauth` notification.
+      properties:
+        reason:
+          type: string
+          enum: [POLICY_RULE, EGRESS_RULE, SECRET_MISSING, CONNECTOR_NOT_CONNECTED, CONNECTOR_DISABLED, AGENT_NOT_GRANTED, VERSION_STALE, QUOTA, SPACE_BUSY]
+        subject:
+          type: string
+          description: The host identifier the refusal is about (a binding id, a host, a tool, a connector id, a version). At most 253 bytes.
+        text:
+          type: string
+          description: A fixed sentence for people.
+        decisionRef:
+          type: string
+          description: >
+            Present only when a fix exists that the caller cannot apply; names a stored denial
+            that a fix request can cite.
+        fix:
+          type: object
+          description: Absent when nobody can change the outcome.
+          properties:
+            change:
+              type: string
+              enum: [ALLOW_TOOL, ALLOW_HOST, SET_SECRET, CONNECT_CONNECTOR, ENABLE_CONNECTOR, REQUEST_AGENT_ACCESS, SET_SPACE_VERSION, RAISE_LIMIT, STOP_RUN]
+              description: Absent on a `VERSION_STALE` fix, whose step is to run on the version in `target`.
+            target:
+              type: string
+              description: What the change applies to (`<agent urn>#<host or tool>` for an allow, a binding id, a connector id, a version).
+            who:
+              type: string
+              enum: [SELF, AGENT_OWNER, ORG_ADMIN]
+            route:
+              type: object
+              description: The existing write route that applies the change, for API callers. Clients must map from `change`, not call this.
+              properties:
+                method:
+                  type: string
+                path:
+                  type: string
+            callerCanApply:
+              type: boolean
 
     AgentAccessPolicy:
       type: object

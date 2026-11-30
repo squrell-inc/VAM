@@ -100,6 +100,12 @@ enum Commands {
         #[command(subcommand)]
         command: cmd::apps::AppsCmd,
     },
+    /// Changes an agent proposed that someone else must approve.
+    #[command(name = "change-requests")]
+    ChangeRequests {
+        #[command(subcommand)]
+        command: cmd::change_requests::ChangeRequestsCmd,
+    },
     Playbook {
         #[command(subcommand)]
         command: cmd::catalog::PlaybookCmd,
@@ -147,6 +153,11 @@ enum Commands {
     Space {
         #[command(subcommand)]
         command: cmd::space::SpaceCmd,
+    },
+    /// Ask the right person to apply the fix a refusal named (`vam fix request <ref>`).
+    Fix {
+        #[command(subcommand)]
+        command: cmd::fix::FixCmd,
     },
     /// Read a Space's conversations (threads).
     Thread {
@@ -224,6 +235,9 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Commands::Agent { command } => cmd::catalog::run_agent(cli.host, cli.token, command).await,
         Commands::Access { command } => cmd::access::run(cli.host, cli.token, command).await,
         Commands::Apps { command } => cmd::apps::run(cli.host, cli.token, command).await,
+        Commands::ChangeRequests { command } => {
+            cmd::change_requests::run(cli.host, cli.token, command).await
+        }
         Commands::Playbook { command } => {
             cmd::catalog::run_playbook(cli.host, cli.token, command).await
         }
@@ -243,6 +257,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Commands::Receipt { command } => cmd::receipt::run(cli.host, cli.token, command).await,
         Commands::Workspace { command } => cmd::workspace::run(cli.host, cli.token, command).await,
         Commands::Space { command } => cmd::space::run(cli.host, cli.token, command).await,
+        Commands::Fix { command } => cmd::fix::run(cli.host, cli.token, command).await,
         Commands::Thread { command } => cmd::thread::run(cli.host, cli.token, command).await,
         Commands::Dock(args) => cmd::dock::run_dock(args),
         Commands::Undock(args) => cmd::dock::run_undock(args),

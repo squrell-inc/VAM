@@ -1,0 +1,12 @@
+piece: agent-bound-for-the-cli-fix
+kind: agent
+release: true
+fixedUrn: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/agent-bound-for-the-cli-fix" }
+    displayName: Plain agent at a fixed address
+    description: Plain chat agent whose address is fixed so a run file can name it
+    role: Tester
+    systemInstructions: Answer briefly. Finish with task_complete.
+    allowAnyPlaybook: true

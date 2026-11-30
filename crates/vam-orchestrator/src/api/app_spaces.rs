@@ -7,7 +7,6 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
-use vam_spec::v1::ListSpacesResponse;
 
 use crate::api::auth::AuthContext;
 use crate::api::error::{json_response, ApiError};
@@ -27,6 +26,7 @@ pub fn routes() -> Router<AppState> {
             "/v1/apps/{id}/spaces",
             get(list_app_spaces).post(get_or_create_app_space),
         )
+        .route("/v1/apps/{id}/usage", get(app_usage))
         .route(
             "/v1/apps/{id}/spaces/{space}",
             get(get_app_space)
@@ -67,7 +67,10 @@ fn space_json(
     owner: &str,
     row: &SpaceRow,
 ) -> Result<serde_json::Value, ApiError> {
-    let (_, json) = json_response("vam.v1.Space", &space_message(row))?;
+    let (_, json) = json_response(
+        "vam.v1.Space",
+        &space_message(row, &super::space_upgrade::VersionView::default()),
+    )?;
     let mut value: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
     let threads = state.store.list_thread_rows(owner, &row.space_id)?;
     let retention = match row.app_id.as_deref() {
@@ -103,6 +106,33 @@ fn space_json(
     Ok(value)
 }
 
+/// A list row: the Space message plus `keep`, `expiresAt` and `reapBlocked` (no threads), so a
+/// list shows when each Space may expire without one read per Space.
+fn space_row_json(
+    state: &AppState,
+    retention: &crate::app_retention::Retention,
+    row: &SpaceRow,
+) -> Result<serde_json::Value, ApiError> {
+    let (_, json) = json_response(
+        "vam.v1.Space",
+        &space_message(row, &super::space_upgrade::VersionView::default()),
+    )?;
+    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+    let blocked = state.store.space_reap_blocked(&row.space_id)?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("keep".into(), row.keep.into());
+        object.insert("reapBlocked".into(), blocked.into());
+        let expires = retention
+            .expires_at(row.last_active_at, row.keep)
+            .filter(|_| !blocked);
+        object.insert(
+            "expiresAt".into(),
+            expires.map_or(serde_json::Value::Null, |t| t.into()),
+        );
+    }
+    Ok(value)
+}
+
 async fn list_app_spaces(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -127,12 +157,13 @@ async fn list_app_spaces(
         ),
         _ => String::new(),
     };
-    let resp = ListSpacesResponse {
-        spaces: rows.iter().map(space_message).collect(),
-        next_page_token,
-    };
-    let (code, json) = json_response("vam.v1.ListSpacesResponse", &resp)?;
-    Ok(json_http_response(code, json))
+    let retention = state.store.app_retention(&id)?;
+    let spaces = rows
+        .iter()
+        .map(|row| space_row_json(&state, &retention, row))
+        .collect::<Result<Vec<_>, _>>()?;
+    let body = serde_json::json!({ "spaces": spaces, "nextPageToken": next_page_token });
+    Ok(json_http_response(StatusCode::OK, body.to_string()))
 }
 
 async fn get_app_space(
@@ -253,6 +284,18 @@ async fn delete_app_space(
         state.pdp.authorize(&auth, "DeleteAppSpace", OWNER_SCOPE)?;
     }
     let space = space.trim().to_string();
+    // A held workspace lock means a VM may still write (a run ended but its session is not
+    // finished): erasing now would leave a half-rebuilt tree.
+    let layout = vam_storage::Drive9Layout::new(crate::api::drive9_root());
+    if matches!(
+        vam_storage::read_workspace_lock_holder(&layout, &space),
+        Ok(Some(_)) | Err(_)
+    ) {
+        return Err(OrchestratorError::Conflict(
+            "the Space's workspace is still in use; try again in a moment".into(),
+        )
+        .into());
+    }
     state
         .store
         .delete_app_space(auth.owner_user_id(), &id, &space)?;
@@ -260,5 +303,55 @@ async fn delete_app_space(
     Ok(json_http_response(
         StatusCode::OK,
         serde_json::json!({ "spaceId": space, "deleted": true }).to_string(),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+struct UsageQuery {
+    #[serde(rename = "spaceId")]
+    space_id: Option<String>,
+    since: Option<i64>,
+    until: Option<i64>,
+}
+
+/// `GET /v1/apps/{id}/usage?spaceId=&since=&until=`: runs, tokens and spend per Space of the
+/// App, from the run metering already kept. Read-only: the App key (`spaces:read`) or the owner.
+/// VAM enforces no per-Space cap; this lets a client bill or cap its own customers.
+async fn app_usage(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    Query(q): Query<UsageQuery>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    let id = id.trim().to_string();
+    check_own_app(&auth, &id)?;
+    authorize_read(&state, &auth, "GetAppUsage")?;
+    let rows = state.store.app_usage(
+        auth.owner_user_id(),
+        &id,
+        q.space_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        q.since,
+        q.until,
+    )?;
+    let spaces: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|u| {
+            serde_json::json!({
+                "spaceId": u.space_id,
+                "runs": u.runs,
+                "promptTokens": u.prompt_tokens,
+                "completionTokens": u.completion_tokens,
+                "spendMicro": u.spend_micro,
+                "erased": u.erased,
+            })
+        })
+        .collect();
+    Ok(json_http_response(
+        StatusCode::OK,
+        serde_json::json!({ "appId": id, "spaces": spaces }).to_string(),
     ))
 }
