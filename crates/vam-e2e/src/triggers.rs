@@ -112,7 +112,7 @@ pub struct GrantExpect {
     pub tool: Option<String>,
     /// Matched against the first such grant (dotted camelCase paths of the key row).
     pub fields: Option<BTreeMap<String, serde_yaml::Value>>,
-    /// Exactly this many such grants are listed.
+    /// Exactly this many such grants are live: a revoked grant (`revokedAt` set) is not counted.
     pub count: Option<usize>,
     /// `true`: no such grant is listed.
     pub absent: Option<bool>,
@@ -274,6 +274,27 @@ fn is_grant(row: &Value) -> bool {
     row["holder"]
         .as_str()
         .is_some_and(|h| h.starts_with("broker:"))
+}
+
+/// Unix seconds of an RFC 3339 UTC time (`2026-11-30T14:09:45Z`, fraction allowed).
+fn rfc3339_unix(text: &str) -> Option<i64> {
+    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let mut t = time.split(':');
+    let (h, min) = (
+        t.next()?.parse::<i64>().ok()?,
+        t.next()?.parse::<i64>().ok()?,
+    );
+    let sec = t.next()?.split('.').next()?.parse::<i64>().ok()?;
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3_600 + min * 60 + sec)
 }
 
 /// A string with every occurrence of `secret` hidden.
@@ -552,7 +573,9 @@ impl Engine {
             ));
         }
         // One node serves every scenario of a run, and its users overlap: keep the grants that
-        // point at a Space one of this scenario's runs ran in.
+        // point at a Space one of this scenario's runs ran in, and those made since the scenario
+        // began (a grant for a NEW workspace points at a Space no run has used).
+        let started = self.ctx.started_unix;
         let spaces: Vec<&str> = self
             .ctx
             .runs
@@ -565,7 +588,13 @@ impl Engine {
             .map(|a| {
                 a.iter()
                     .filter(|k| is_grant(k))
-                    .filter(|k| k["targetId"].as_str().is_some_and(|t| spaces.contains(&t)))
+                    .filter(|k| {
+                        k["targetId"].as_str().is_some_and(|t| spaces.contains(&t))
+                            || k["createdAt"]
+                                .as_str()
+                                .and_then(rfc3339_unix)
+                                .is_some_and(|at| at >= started)
+                    })
                     .cloned()
                     .collect()
             })
@@ -574,18 +603,22 @@ impl Engine {
 
     pub(super) fn expect_grant(&mut self, x: &GrantExpect) -> Result<(), Fail> {
         let tool = x.tool.clone();
+        // A count is of live grants: a duplicate create's extra grant is revoked at once, and a
+        // fired one-off's grant is withdrawn, but the row stays listed.
+        let live_only = x.count.is_some();
         let mine = |g: &Vec<Value>| -> Vec<Value> {
             g.iter()
                 .filter(|k| {
                     tool.as_deref()
                         .is_none_or(|t| k["toolName"].as_str() == Some(t))
                 })
+                .filter(|k| !live_only || k["revokedAt"].is_null())
                 .cloned()
                 .collect()
         };
         let what = match (&x.tool, x.count, x.absent) {
-            (Some(t), Some(n), _) => format!("{n} grant(s) issued through `{t}`"),
-            (None, Some(n), _) => format!("{n} grant(s)"),
+            (Some(t), Some(n), _) => format!("{n} live grant(s) issued through `{t}`"),
+            (None, Some(n), _) => format!("{n} live grant(s)"),
             (Some(t), None, Some(true)) => format!("no grant issued through `{t}`"),
             (None, None, Some(true)) => "no grant".to_string(),
             (Some(t), None, _) => format!("a grant issued through `{t}`"),
@@ -1079,6 +1112,17 @@ impl Engine {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rfc3339_times_read_as_unix_seconds() {
+        assert_eq!(rfc3339_unix("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(rfc3339_unix("2026-11-30T14:09:45Z"), Some(1_796_047_785));
+        assert_eq!(
+            rfc3339_unix("2026-11-30T14:09:45.250Z"),
+            Some(1_796_047_785)
+        );
+        assert_eq!(rfc3339_unix("soon"), None);
+    }
 
     #[test]
     fn steps_parse_and_reject_unknown_keys() {

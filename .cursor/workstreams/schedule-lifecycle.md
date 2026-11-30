@@ -76,7 +76,7 @@ Done phase sections are deleted; git history keeps them.
 
 - [~] W0 spec (this wave): tracker, design doc, decision amendment, pending scenarios
 - [ ] W1 fix A
-- [ ] W2 fix D
+- [x] W2 fix D
 - [ ] W3 fix C
 - [ ] W4 fix B
 - [ ] W5 docs, release
@@ -97,7 +97,7 @@ Done phase sections are deleted; git history keeps them.
 |---|---|---|---|---|---|---|---|---|
 | 0 | tracker, design, decision 1, scenarios | none (pending, red for the right reason) | vam | Sonnet low | S, low | none | [~] | |
 | 1 | fix A: `CheckRunGrants`, `grant_sweep`, `mark_grant_ended` | `revoked-grant-shows-the-schedule-revoked`, `revoked-schedule-keeps-its-history` | vam | Sonnet | M, low-med | 0 | [ ] | |
-| 2 | fix D: `GrantTarget.space_origin`, scoped dedupe migration | `same-request-in-two-workspaces-makes-two-schedules` | vam | Sonnet | M, medium | 0 | [ ] | |
+| 2 | fix D: `GrantTarget.space_origin`, scoped dedupe migration | `same-request-in-two-workspaces-makes-two-schedules` | vam | Sonnet | M, medium | 0 | [x] | |
 | 3 | fix C: per-fire version and thread columns | `scheduled-run-records-the-agent-version` | vam | Sonnet | S, low | 2 (migration order) | [ ] | |
 | 4 | fix B: user-direct Invoke, `user_tools`, target fields | `schedule-made-by-the-user-runs-in-the-chosen-workspace` | vam | Sonnet medium | L, medium-high | 2, 3 | [ ] | |
 | 5 | docs, merge `main` once, CI full, release PR | all five | vam | Sonnet low | S | 1 to 4 | [ ] | |
@@ -122,3 +122,4 @@ release VAM first.
 |---|---|---|
 | 2026-11-30 | 0 | Tracker opened; wave 0 spec: design doc, decision 5 amendment, five scenarios pending. |
 | 2026-11-30 | 0 | W1 (fix A): `CheckRunGrants` on the trigger gateway, broker `grant_sweep` and reconcile on list and get, `Store::mark_grant_ended`; `revoked-grant-shows-the-schedule-revoked` active and green. `revoked-schedule-keeps-its-history` stays pending: a completed one-off has already withdrawn its grant and records `accepted`, so its `when.6` and `then.1` need an owner decision (see the W1 PR). |
+| 2026-11-30 | 0 | W2 (fix D) landed: `GrantTarget.space_origin` (field 9, the next free number), migration 3 (`scoped_request_id`, `target_scope`, `request_digest`, partial unique index), scoped replay in `schedule_create` (broker-side request digest; the grant's digest names a fresh thread id on every `thread: NEW`), the extra grant of a replay withdrawn at once; scenario `same-request-in-two-workspaces-makes-two-schedules` active and green; e2e `grant count` counts live grants, `revoke-grant` acts as the run's identity. |

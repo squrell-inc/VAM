@@ -10,6 +10,7 @@ proves:
   - schedule-set-to-skip-does-not-wait-for-a-busy-workspace
   - schedule-for-a-new-workspace-runs-there
   - another-users-schedules-are-invisible
+  - same-request-in-two-workspaces-makes-two-schedules
   - skipped-schedule-is-told-once-a-day
   - revoked-grant-shows-the-schedule-revoked
   - brokers/vam-schedule/tests/fire_loop.rs
@@ -98,7 +99,7 @@ When a fire is skipped on a busy Space, `vamd` tells the owner once per grant an
 
 The broker keeps its store by the user id and agent urn that `vamd` stamps on each call. A user sees only their own schedules. An id that is not theirs answers `NOT_FOUND`, the same as a missing one. Only the owner, through the agent that made the schedule, may update, delete or run it.
 
-The schedule id is `sch_` and 26 hex characters derived from the grant id. A retried create with the same `clientRequestId` returns the first schedule and withdraws the extra grant it received.
+The schedule id is `sch_` and 26 hex characters derived from the grant id. A create answers `existing: false` for a schedule it made and `existing: true` for a replay. A `clientRequestId` is scoped to the workspace the schedule runs in (the Space id, or `new` when the grant created the Space). In the same workspace, a retried create with the same request returns the first schedule with `existing: true` and withdraws the extra grant it received; the same id with a different request answers `ALREADY_EXISTS`, names the first schedule and its workspace, and withdraws the extra grant. In another workspace the same id makes an independent schedule with its own grant: revoking one leaves the other firing. Schedules made before this scoping keep the old match, and only for the workspace they were made for. Behind an older `vamd` that does not report where the Space came from, the id is not scoped by workspace.
 
 ## A revoked grant reads as revoked
 

@@ -9,7 +9,7 @@ given:
   - agent-with-schedule-tools
   - schedule-broker
 when:
-  - chat: { text: "e2e-step:one Schedule the note in twelve seconds", as: org-member }
+  - chat: { text: "e2e-step:one Schedule the note in twenty-five seconds", as: org-member }
   - expect: { approval: pending, tool: schedule_create }
   - approve: { as: org-member }
   - expect: { run: succeeded }
@@ -19,7 +19,7 @@ when:
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: '"existing":true' } }
   - expect: { grant: { tool: schedule_create, count: 1 } }
-  - chat: { text: "e2e-step:two Schedule the note in twelve seconds", as: org-member }
+  - chat: { text: "e2e-step:two Schedule the note in twenty-five seconds", as: org-member }
   - expect: { approval: pending, tool: schedule_create }
   - approve: { as: org-member }
   - expect: { run: succeeded }
@@ -41,7 +41,7 @@ mock:
         args:
           title: Shared note
           clientRequestId: note-req-1
-          when: { once: { in: PT12S } }
+          when: { once: { in: PT25S } }
           run:
             message: "e2e-step:fired Write fired.txt mock-script:same-request-in-two-workspaces-makes-two-schedules"
             workspace: { mode: SAME }
@@ -54,7 +54,7 @@ mock:
         args:
           title: Shared note
           clientRequestId: note-req-1
-          when: { once: { in: PT12S } }
+          when: { once: { in: PT25S } }
           run:
             message: "e2e-step:fired Write fired.txt mock-script:same-request-in-two-workspaces-makes-two-schedules"
             workspace: { mode: SAME }
@@ -67,10 +67,10 @@ mock:
         args:
           title: Shared note
           clientRequestId: note-req-1
-          when: { once: { in: PT12S } }
+          when: { once: { in: PT25S } }
           run:
             message: "e2e-step:fired Write fired.txt mock-script:same-request-in-two-workspaces-makes-two-schedules"
-            workspace: { mode: SAME }
+            workspace: { mode: NEW, name: second-note }
             thread: { mode: NEW, name: shared-note }
             onBusy: QUEUE
   - when: { step: one }
@@ -79,5 +79,4 @@ mock:
     reply: { text: Retried. }
   - when: { step: two }
     reply: { text: Scheduled. }
-status: pending
-expectFail: { step: when.14, class: product }
+status: active
