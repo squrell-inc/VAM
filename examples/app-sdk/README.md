@@ -5,7 +5,8 @@ their session cookie, and the App key stays in the backend.
 
 ```sh
 cd examples/app-sdk
-npm install                      # links ../../sdk/typescript here; outside the repo: npm i @vam/app-sdk
+(cd ../../sdk/typescript && npm ci && npm run build)   # inside this repo; elsewhere: npm i @vam/app-sdk
+npm install                      # links ../../sdk/typescript here
 VAM_URL=https://localhost:8443 VAM_APP_ID=app_... VAM_APP_KEY=... node server.ts
 ```
 
@@ -18,6 +19,9 @@ What it shows:
   returns the same Space every time and makes it the first time.
 - **The page never names a Space.** `/chat` ignores any `spaceId` in the request, and `/space/:id`
   answers 404 for a Space that is not the visitor's own.
+- **Sessions are signed.** A cookie this server did not sign starts a new session, and a request
+  with no session never creates a Space on `/space/:id`. Set `SESSION_SECRET` to keep sessions
+  across restarts, and `NODE_ENV=production` behind HTTPS to mark the cookie `Secure`.
 - **Quotas are a 429.** A `QuotaError` from the SDK becomes `429` with `Retry-After`.
 - **A busy Space takes the message into its live task.** One task runs per Space at a time;
   run background jobs in their own Space.

@@ -10,6 +10,7 @@
 use super::{Engine, Fail};
 use crate::scenario::{Class, CliExit, NodeScript, Scenario};
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -61,7 +62,9 @@ impl Engine {
             .env("VAM_MODEL", &self.model)
             .env("VAM_MOCK_SCRIPT", mock_script)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            // Its own process group, so a timeout can kill the script and every child it started.
+            .process_group(0);
         if let Some(o) = &owner {
             cmd.env("VAM_OWNER_TOKEN", o);
         }
@@ -93,6 +96,9 @@ impl Engine {
             match child.try_wait() {
                 Ok(Some(s)) => break Some(s),
                 Ok(None) if start.elapsed() > limit => {
+                    let _ = Command::new("kill")
+                        .args(["-KILL", &format!("-{}", child.id())])
+                        .status();
                     let _ = child.kill();
                     let _ = child.wait();
                     break None;

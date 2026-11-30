@@ -18,8 +18,9 @@ if (!existsSync(link)) {
 const server = spawn(process.execPath, ["--conditions=source", "server.ts"], {
   cwd: app,
   env: { PATH: process.env.PATH, PORT: "0", VAM_URL: process.env.VAM_URL, VAM_APP_KEY: process.env.VAM_APP_KEY, VAM_APP_ID: process.env.VAM_APP_ID, VAM_MODEL: process.env.VAM_MODEL, NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS },
-  stdio: ["ignore", "pipe", "inherit"],
+  stdio: ["ignore", "pipe", "pipe"],
 });
+server.stderr.on("data", (d) => process.stderr.write(d));
 const port = await new Promise((resolve, reject) => {
   server.once("exit", (c) => reject(new Error(`the example backend exited with ${c}`)));
   let buf = "";

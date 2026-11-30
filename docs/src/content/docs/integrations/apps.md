@@ -94,7 +94,7 @@ as the customer, so point it at data that every customer may see, or at your own
 | --- | --- | --- |
 | App limit | A `forbid` policy that takes tools, files or egress hosts away from the App's runs. It never adds authority. | `vam apps limit set` |
 | Retention | An idle Space is deleted after the App's `idle_ttl` (0 to 30 days; 30 by default for a shared App), or kept. A Space with a live or waiting run is never deleted. | `vam apps retention set`; `keepSpace` for one Space |
-| Run cap | At most 10 runs at once per App by default. A message over the cap stays queued and starts when a slot frees. It is a soft cap: runs started at the same instant can pass it by a few. | `vam apps quota set` |
+| Run cap | At most 10 runs at once per App by default. A new run over the cap is refused with 429 `app_run_quota`; try again after the delay. It is a soft cap: runs started at the same instant can pass it by a few. | `vam apps quota set` |
 | Space rate | At most 30 new Spaces a minute per App by default. Asking again for a known ref never counts. | `vam apps quota set` |
 
 A refusal over a quota is HTTP 429. In the SDK it is a `QuotaError` with `reason`
@@ -114,4 +114,4 @@ VAM sets no per-customer cap. Read `usage()` and cap your own customers.
 
 An App key reaches only its own App's routes: its Spaces, its usage, and runs started in its Spaces.
 Every other route answers 403, including the owner's other agents and keys. A Space of another App
-answers 404. The SDK offers only the calls an App key may make.
+answers 404. Apart from `pendingApprovals` and `decide`, which use the owner's token, the SDK offers only the calls an App key may make.

@@ -115,8 +115,16 @@ export class AppClient {
   }
 
   async listSpaces(): Promise<Space[]> {
-    const { data } = await this.#call<{ spaces?: Space[] }>("GET", this.#appPath("/spaces"));
-    return data.spaces ?? [];
+    const spaces: Space[] = [];
+    let token = "";
+    for (let page = 0; page < 1000; page++) {
+      const path = this.#appPath(`/spaces?pageSize=200${token ? `&pageToken=${enc(token)}` : ""}`);
+      const { data } = await this.#call<{ spaces?: Space[]; nextPageToken?: string }>("GET", path);
+      spaces.push(...(data.spaces ?? []));
+      token = data.nextPageToken ?? "";
+      if (!token) break;
+    }
+    return spaces;
   }
 
   /** Exempt a Space from idle expiry (or remove the exemption). Needs `spaces:create`. */
@@ -159,8 +167,8 @@ export class AppClient {
     return { runId, state: data.status?.state ?? "", steered: data.inbox !== undefined };
   }
 
-  async getRun(runId: string): Promise<{ runId: string; state: string }> {
-    const { data } = await this.#call<{ status?: { state?: string } }>("GET", `/v1/runs/${enc(runId)}`);
+  async getRun(runId: string, signal?: AbortSignal): Promise<{ runId: string; state: string }> {
+    const { data } = await this.#call<{ status?: { state?: string } }>("GET", `/v1/runs/${enc(runId)}`, signal ? { signal } : {});
     return { runId, state: data.status?.state ?? "" };
   }
 
@@ -173,27 +181,38 @@ export class AppClient {
     const pollMs = o.pollMs ?? 500;
     const deadline = o.timeoutMs === undefined ? Infinity : Date.now() + o.timeoutMs;
     for (;;) {
-      const call = o.signal ? { signal: o.signal } : {};
-      // Read the state first: events written after this read are fetched on the next pass.
-      const { state } = await this.getRun(runId);
-      const { data } = await this.#call<{ events?: RunEvent[] }>(
-        "GET",
-        `/v1/runs/${enc(runId)}/events?after=${after}`,
-        call,
-      );
-      for (const ev of data.events ?? []) {
+      if (o.signal?.aborted) return;
+      // Every request is bounded by the abort signal and by what is left of `timeoutMs`.
+      const signals: AbortSignal[] = [];
+      if (o.signal) signals.push(o.signal);
+      if (deadline !== Infinity) signals.push(AbortSignal.timeout(Math.max(1, deadline - Date.now())));
+      const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
+      let state: string;
+      let events: RunEvent[];
+      try {
+        // Read the state first: events written after this read are fetched on the next pass.
+        state = (await this.getRun(runId, signal)).state;
+        const { data } = await this.#call<{ events?: RunEvent[] }>(
+          "GET",
+          `/v1/runs/${enc(runId)}/events?after=${after}`,
+          signal ? { signal } : {},
+        );
+        events = data.events ?? [];
+      } catch (e) {
+        if (o.signal?.aborted) return;
+        if (Date.now() >= deadline) throw new Error(`follow timed out after ${o.timeoutMs} ms`);
+        throw e;
+      }
+      for (const ev of events) {
         const seq = Number(ev.sequence ?? 0);
         if (seq > after) {
           after = seq;
           yield ev;
         }
       }
-      if (TERMINAL_STATES.has(state)) {
-        // One more pass already ran after the terminal state was read, so nothing is missed.
-        return;
-      }
-      if (o.signal?.aborted) return;
-      if (Date.now() > deadline) throw new Error(`follow timed out after ${o.timeoutMs} ms`);
+      // The events were read after the terminal state, so none is missed.
+      if (TERMINAL_STATES.has(state)) return;
+      if (Date.now() >= deadline) throw new Error(`follow timed out after ${o.timeoutMs} ms`);
       await sleep(pollMs, o.signal);
     }
   }
@@ -273,6 +292,7 @@ function answerOf(payload: string | undefined): string | undefined {
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
     const t = setTimeout(resolve, ms);
     signal?.addEventListener("abort", () => {
