@@ -293,6 +293,7 @@ an agent. The routes below take `sessions:write` unless they say otherwise.
   an admin's connector client) stay visible as for every run. Values are write-only: no route
   returns one. A personal App keeps using its owner's secrets (400 on these routes). Moving the
   App to another owner leaves its secrets in place. Once an App is `prod`, only an org admin can write or delete its secrets (403 for the owner), as for its limit.
+- `PUT /v1/apps/{id}/retention {mode, idleTtlSeconds?}` and `GET` set and read how long a shared App's idle Spaces live: `keep`, or `idle_ttl` of 0 to 30 days (the default for a shared App is 30 days; a personal App keeps). The owner may change it while the App is staging, an org admin always. A Space read of an App now carries `keep`, `expiresAt` (the earliest time the reaper may delete it, null for `keep` or a kept Space) and `reapBlocked` (a run is live or parked on it). `PUT /v1/apps/{id}/spaces/{space} {keep}` (App key with `spaces:create`) keeps a Space; `DELETE` on the same path (App key with `spaces:create`, or the owner) erases the Space and its workspace at once, 409 while a run is live on it.
 
 ### App keys
 

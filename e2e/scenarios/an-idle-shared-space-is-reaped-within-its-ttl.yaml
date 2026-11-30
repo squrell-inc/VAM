@@ -22,4 +22,4 @@ guards:
   - vam:crates/vam-orchestrator/src/api/apps.rs
   - vam:crates/vam-orchestrator/src/bin/vamd.rs
 status: pending
-expectFail: { step: when.0, class: product }
+expectFail: { step: when.2, class: product }

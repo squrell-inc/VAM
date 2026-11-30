@@ -27,7 +27,12 @@ pub fn routes() -> Router<AppState> {
             "/v1/apps/{id}/spaces",
             get(list_app_spaces).post(get_or_create_app_space),
         )
-        .route("/v1/apps/{id}/spaces/{space}", get(get_app_space))
+        .route(
+            "/v1/apps/{id}/spaces/{space}",
+            get(get_app_space)
+                .put(keep_app_space)
+                .delete(delete_app_space),
+        )
 }
 
 fn holds(auth: &AuthContext, scope: &str) -> bool {
@@ -65,7 +70,21 @@ fn space_json(
     let (_, json) = json_response("vam.v1.Space", &space_message(row))?;
     let mut value: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
     let threads = state.store.list_thread_rows(owner, &row.space_id)?;
+    let retention = match row.app_id.as_deref() {
+        Some(app) => Some(state.store.app_retention(app)?),
+        None => None,
+    };
+    let blocked = state.store.space_reap_blocked(&row.space_id)?;
     if let Some(object) = value.as_object_mut() {
+        object.insert("keep".into(), row.keep.into());
+        object.insert("reapBlocked".into(), blocked.into());
+        let expires = retention
+            .and_then(|r| r.expires_at(row.last_active_at, row.keep))
+            .filter(|_| !blocked);
+        object.insert(
+            "expiresAt".into(),
+            expires.map_or(serde_json::Value::Null, |t| t.into()),
+        );
         object.insert(
             "threads".into(),
             threads
@@ -181,4 +200,65 @@ async fn get_or_create_app_space(
     };
     let value = space_json(&state, auth.owner_user_id(), &row)?;
     Ok(json_http_response(code, value.to_string()))
+}
+
+/// `PUT /v1/apps/{id}/spaces/{space} {keep}`: keeps (or stops keeping) one of the App's Spaces.
+/// Only the App key with `spaces:create` calls it, so an integrator can hold a customer's
+/// history without asking the App's owner.
+async fn keep_app_space(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((id, space)): Path<(String, String)>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    let id = id.trim().to_string();
+    check_own_app(&auth, &id)?;
+    if auth.app_key().is_none() || !holds(&auth, CAP_CREATE) {
+        return Err(OrchestratorError::PermissionDenied(format!(
+            "only an App key with '{CAP_CREATE}' keeps a Space"
+        ))
+        .into());
+    }
+    let value: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|e| OrchestratorError::InvalidContract(format!("invalid JSON body: {e}")))?;
+    let keep = value.get("keep").and_then(|v| v.as_bool()).ok_or_else(|| {
+        OrchestratorError::InvalidContract("keep (true or false) is required".into())
+    })?;
+    let row = state
+        .store
+        .set_app_space_keep(auth.owner_user_id(), &id, space.trim(), keep)?;
+    let value = space_json(&state, auth.owner_user_id(), &row)?;
+    Ok(json_http_response(StatusCode::OK, value.to_string()))
+}
+
+/// `DELETE /v1/apps/{id}/spaces/{space}`: erases the Space at once (rows and workspace tree).
+/// The App key needs `spaces:create`; the App's owner may also erase. 409 while a run is live.
+async fn delete_app_space(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((id, space)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    let id = id.trim().to_string();
+    check_own_app(&auth, &id)?;
+    if auth.app_key().is_some() {
+        if !holds(&auth, CAP_CREATE) {
+            return Err(OrchestratorError::PermissionDenied(format!(
+                "missing required capability '{CAP_CREATE}'"
+            ))
+            .into());
+        }
+    } else {
+        state.pdp.authorize(&auth, "DeleteAppSpace", OWNER_SCOPE)?;
+    }
+    let space = space.trim().to_string();
+    state
+        .store
+        .delete_app_space(auth.owner_user_id(), &id, &space)?;
+    crate::app_retention::remove_space_tree(&space);
+    Ok(json_http_response(
+        StatusCode::OK,
+        serde_json::json!({ "spaceId": space, "deleted": true }).to_string(),
+    ))
 }
