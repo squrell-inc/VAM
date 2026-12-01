@@ -133,6 +133,16 @@ fn register_signal_handlers() {
     });
 }
 
+/// A process guest is never the image builder VM.
+pub fn image_build() -> bool {
+    false
+}
+
+/// Never called: `image_build` is false in a process guest.
+pub fn run_image_build() -> ! {
+    halt("image build runs in a microVM guest only".to_string())
+}
+
 /// A process guest is never the golden bake VM.
 pub fn golden_bake() -> bool {
     false
