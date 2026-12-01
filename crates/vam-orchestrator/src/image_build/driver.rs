@@ -78,17 +78,45 @@ pub enum BuildError {
     Timeout(u64),
 }
 
+/// One run of a built image's `TEST`, in a fresh VM with no network device.
+pub struct TestJob<'a> {
+    /// The built image, booted as the VM's root filesystem.
+    pub rootfs: &'a Path,
+    /// A small disk holding `test.sh`; the guest leaves its result on it.
+    pub test_disk: &'a Path,
+    pub limits: &'a Limits,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TestReport {
+    pub exit_code: i32,
+    /// Output of the test, as the guest captured it.
+    pub log: String,
+    /// `(name, version)` of every package the built image has installed.
+    pub installed: Vec<(String, String)>,
+}
+
 pub trait BuildDriver: Send + Sync {
     fn run(&self, job: &BuilderJob<'_>) -> Result<BuilderReport, BuildError>;
+    fn test(&self, job: &TestJob<'_>) -> Result<TestReport, BuildError>;
 }
 
 /// A driver that installs nothing and reports what it was asked to install. For tests.
 #[derive(Default)]
 pub struct FakeDriver {
     pub fail_with: Option<String>,
+    /// What `test` reports; the default is a passing test with nothing installed.
+    pub test_report: Option<TestReport>,
 }
 
 impl BuildDriver for FakeDriver {
+    fn test(&self, _job: &TestJob<'_>) -> Result<TestReport, BuildError> {
+        if let Some(m) = &self.fail_with {
+            return Err(BuildError::Builder(m.clone()));
+        }
+        Ok(self.test_report.clone().unwrap_or_default())
+    }
+
     fn run(&self, job: &BuilderJob<'_>) -> Result<BuilderReport, BuildError> {
         if let Some(m) = &self.fail_with {
             return Err(BuildError::Builder(m.clone()));

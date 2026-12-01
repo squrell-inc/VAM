@@ -143,6 +143,16 @@ pub fn run_image_build() -> ! {
     halt("image build runs in a microVM guest only".to_string())
 }
 
+/// A process guest is never the image test VM.
+pub fn image_test() -> bool {
+    false
+}
+
+/// Never called: `image_test` is false in a process guest.
+pub fn run_image_test() -> ! {
+    halt("image test runs in a microVM guest only".to_string())
+}
+
 /// A process guest is never the golden bake VM.
 pub fn golden_bake() -> bool {
     false

@@ -65,6 +65,14 @@ fn cmdline_has_image_build(cmdline: &str) -> bool {
         .any(|part| part == "vam_image_build=1")
 }
 
+/// True when the kernel command line carries `vam_image_test=1`: the VM that runs a built
+/// image's `TEST` from the script on `/dev/vdb`, then powers off.
+fn cmdline_has_image_test(cmdline: &str) -> bool {
+    cmdline
+        .split_whitespace()
+        .any(|part| part == "vam_image_test=1")
+}
+
 /// True when the kernel command line carries `vam_test_hold_proxy_port=1`. The
 /// host adds it only on a test node (mock scripts loaded); PID 1 then occupies
 /// `127.0.0.1:3128` before the egress proxy starts, so the proxy has to cope
@@ -143,7 +151,9 @@ pub fn mount_pseudo_filesystems() -> Result<(), String> {
     // image that is patched in on restore. Restore mounts `/dev/vdb` itself.
     let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
     // The image builder's `/dev/vdb` is the work disk it changes, not a Drive9 data drive.
-    let golden_bake = cmdline_has_golden_bake(&cmdline) || cmdline_has_image_build(&cmdline);
+    let golden_bake = cmdline_has_golden_bake(&cmdline)
+        || cmdline_has_image_build(&cmdline)
+        || cmdline_has_image_test(&cmdline);
     let _ = fs::create_dir_all("/mnt/drive9");
     if golden_bake {
         eprintln!("[guest-agent] vam_golden_bake=1: skipping Drive9 data drive mounts");
@@ -511,6 +521,63 @@ pub fn image_build() -> bool {
         .unwrap_or(false)
 }
 
+/// True in the image test VM only (`vam_image_test=1` on the kernel command line).
+pub fn image_test() -> bool {
+    std::fs::read_to_string("/proc/cmdline")
+        .map(|c| cmdline_has_image_test(&c))
+        .unwrap_or(false)
+}
+
+/// Runs `/mnt/test/test.sh` (the recipe's `TEST`, written by the host onto a fresh disk) as a
+/// shell in this VM, whose root is the built image itself and which has no network device.
+/// Leaves `exit-code`, `test.log` and `installed.txt` on the disk and powers off.
+#[cfg(target_os = "linux")]
+pub fn run_image_test() -> ! {
+    use std::fs;
+    use std::process::{Command, Stdio};
+
+    let code = (|| -> Result<i32, String> {
+        let _ = fs::create_dir_all("/mnt/test");
+        mount_one("/dev/vdb", "/mnt/test", "ext4", 0, std::ptr::null())?;
+        // What the built image has installed, for the host to compare with the lock.
+        let installed = Command::new("/usr/bin/dpkg-query")
+            .args(["-W", "-f=${Package} ${Version}\\n"])
+            .output()
+            .map_err(|e| format!("listing packages: {e}"))?;
+        fs::write("/mnt/test/installed.txt", &installed.stdout).map_err(|e| e.to_string())?;
+        let log = fs::File::create("/mnt/test/test.log").map_err(|e| e.to_string())?;
+        let log_err = log.try_clone().map_err(|e| e.to_string())?;
+        let status = Command::new("/bin/sh")
+            .arg("/mnt/test/test.sh")
+            .env_clear()
+            .env(
+                "PATH",
+                "/opt/vam/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            )
+            .env("PYTHONPATH", "/opt/vam/site-packages")
+            .env("NODE_PATH", "/opt/vam/node_modules")
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(log_err)
+            .status()
+            .map_err(|e| format!("starting the test: {e}"))?;
+        Ok(status.code().unwrap_or(-1))
+    })();
+    let code = code.unwrap_or_else(|e| {
+        eprintln!("[guest-agent] image test setup failed: {e}");
+        -2
+    });
+    let _ = fs::write("/mnt/test/exit-code", code.to_string());
+    umount_path("/mnt/test");
+    halt(format!("image test finished with exit code {code}"));
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn run_image_test() -> ! {
+    halt("image test is Linux only".to_string());
+}
+
 /// Where the staged `.deb` files, the log and the result live, inside the work disk.
 #[cfg(target_os = "linux")]
 const BUILD_DIR: &str = "var/cache/vam-build";
@@ -677,6 +744,15 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(blk_ioctl(file.to_str().unwrap(), BLKFLSBUF).is_err());
         assert!(blk_ioctl("/nonexistent/vdb", BLKFLSBUF).is_err());
+    }
+
+    #[test]
+    fn image_test_cmdline_flag_is_matched_exactly() {
+        assert!(cmdline_has_image_test("instance_id=vm vam_image_test=1\n"));
+        assert!(!cmdline_has_image_test(
+            "vam_image_test=0 xvam_image_test=1"
+        ));
+        assert!(!cmdline_has_image_test("vam_image_build=1"));
     }
 
     #[test]

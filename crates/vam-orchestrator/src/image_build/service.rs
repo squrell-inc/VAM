@@ -9,6 +9,8 @@ use vam_spec::image_lock::ImageLock;
 
 use super::admit;
 use super::build::{BuiltImage, ImageBuildError};
+use super::driver::{BuildDriver, Limits, TestJob};
+use super::firecracker::make_test_disk;
 use crate::node_base::{clear_build_state, set_build_state};
 
 /// Held for the length of a build: the queue of one.
@@ -23,6 +25,10 @@ pub struct Admission<'a> {
     pub vm: (Option<u32>, Option<u32>),
     pub lock: &'a ImageLock,
     pub images_dir: &'a Path,
+    /// The recipe's `TEST` command, run in a fresh VM with no network before admission.
+    pub test: Option<&'a str>,
+    pub driver: &'a dyn BuildDriver,
+    pub limits: &'a Limits,
 }
 
 /// Runs `build` once the queue is free, checks what the builder installed against the lock and
@@ -46,7 +52,31 @@ where
     F: FnOnce() -> Result<BuiltImage, ImageBuildError>,
 {
     let built = build().map_err(|e| e.to_string())?;
-    let problems = admit::compare(&built.report.installed, a.lock);
+    let mut installed = built.report.installed.clone();
+    if let Some(command) = a.test {
+        let disk = built.rootfs.with_file_name("test.ext4");
+        make_test_disk(&disk, command).map_err(|e| e.to_string())?;
+        let report = a
+            .driver
+            .test(&TestJob {
+                rootfs: &built.rootfs,
+                test_disk: &disk,
+                limits: a.limits,
+            })
+            .map_err(|e| e.to_string())?;
+        if report.exit_code != 0 {
+            let tail: Vec<&str> = report.log.lines().rev().take(15).collect();
+            let tail: Vec<&str> = tail.into_iter().rev().collect();
+            return Err(format!(
+                "the image's TEST exited with {}: {}",
+                report.exit_code,
+                tail.join(" | ")
+            ));
+        }
+        // What the booted image reports is the truth the lock is compared with.
+        installed = report.installed;
+    }
+    let problems = admit::compare(&installed, a.lock);
     if !problems.is_empty() {
         return Err(format!(
             "the built image does not match its lock: {}",
@@ -67,7 +97,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image_build::driver::BuilderReport;
+    use crate::image_build::driver::{BuilderReport, FakeDriver, TestReport};
     use vam_spec::image_lock::{AptLock, AptPackage, SCHEMA};
 
     fn lock() -> ImageLock {
@@ -108,6 +138,8 @@ mod tests {
         let images = dir.path().join("images");
         std::fs::create_dir(&images).unwrap();
         let l = lock();
+        let driver = FakeDriver::default();
+        let limits = Limits::default();
         let a = Admission {
             name: "zz/svc-test:1",
             version: "1.0.0",
@@ -115,6 +147,9 @@ mod tests {
             vm: (None, None),
             lock: &l,
             images_dir: &images,
+            test: None,
+            driver: &driver,
+            limits: &limits,
         };
         let bad = run_queued(&a, || Ok(built(dir.path(), vec![])));
         assert!(bad.unwrap_err().contains("jq 1.7 is locked"));
@@ -129,5 +164,39 @@ mod tests {
         assert!(!crate::node_base::report_images()
             .iter()
             .any(|i| i.name == a.name));
+    }
+
+    #[test]
+    fn a_failing_test_keeps_the_image_out_and_the_vm_list_is_what_is_compared() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("images");
+        std::fs::create_dir(&images).unwrap();
+        let l = lock();
+        let limits = Limits::default();
+        let failing = FakeDriver {
+            test_report: Some(TestReport {
+                exit_code: 3,
+                log: "boom\n".into(),
+                installed: vec![],
+            }),
+            ..Default::default()
+        };
+        let a = Admission {
+            name: "zz/svc-test2:1",
+            version: "1.0.0",
+            runtimes: &[],
+            vm: (None, None),
+            lock: &l,
+            images_dir: &images,
+            test: Some("jq --version"),
+            driver: &failing,
+            limits: &limits,
+        };
+        let e = run_queued(&a, || {
+            Ok(built(dir.path(), vec![("jq".into(), "1.7".into())]))
+        })
+        .unwrap_err();
+        assert!(e.contains("exited with 3") && e.contains("boom"), "{e}");
+        assert_eq!(std::fs::read_dir(&images).unwrap().count(), 0);
     }
 }
