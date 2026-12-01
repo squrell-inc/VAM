@@ -22,6 +22,8 @@ pub struct IndexEntry {
     /// Each element is one dependency; each inner `Vec` the alternatives (`a | b`) of it.
     pub depends: Vec<Vec<String>>,
     pub provides: Vec<String>,
+    /// `Essential: yes` or `Priority: required`: every VAM base image already holds these.
+    pub essential: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -83,6 +85,8 @@ pub fn parse_packages(text: &str) -> Result<Vec<IndexEntry>, AptError> {
                 .get("Provides")
                 .map(|p| p.split(',').map(package_name).collect())
                 .unwrap_or_default(),
+            essential: fields.get("Essential").is_some_and(|v| v == "yes")
+                || fields.get("Priority").is_some_and(|v| v == "required"),
             name,
         });
     }
@@ -139,13 +143,14 @@ pub fn closure(
         let Some(entry) = entry else {
             return Err(AptError::Unknown(name));
         };
-        if installed.contains(&entry.name) || chosen.contains_key(&entry.name) {
+        if installed.contains(&entry.name) || entry.essential || chosen.contains_key(&entry.name) {
             continue;
         }
         chosen.insert(entry.name.clone(), entry);
         for alts in &entry.depends {
             let satisfied = alts.iter().any(|a| {
-                installed.contains(a) || find(a).is_some_and(|e| installed.contains(&e.name))
+                installed.contains(a)
+                    || find(a).is_some_and(|e| e.essential || installed.contains(&e.name))
             });
             if satisfied {
                 continue;
@@ -196,7 +201,7 @@ mod tests {
             stanza("jq", "libjq1 (= 1.0), libc6 (>= 2.36)", ""),
             stanza("libjq1", "libonig5, libc6", ""),
             stanza("libonig5", "libc6", ""),
-            stanza("libc6", "", ""),
+            stanza("libc6", "", "") + "Priority: required\n",
             stanza("mawk", "", "awk"),
             stanza("gawk", "", "awk"),
             stanza("tool", "awk | mawk, jq", ""),
@@ -208,7 +213,7 @@ mod tests {
 
     #[test]
     fn the_closure_is_the_roots_plus_what_they_need_minus_the_base() {
-        let base: BTreeSet<String> = ["libc6".to_string()].into();
+        let base: BTreeSet<String> = BTreeSet::new();
         let got = closure(&index(), &["jq".into()], &base).expect("closure");
         let names: Vec<&str> = got.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["jq", "libjq1", "libonig5"]);
