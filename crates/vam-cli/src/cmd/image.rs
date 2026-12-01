@@ -24,11 +24,27 @@ pub enum ImageCmd {
         #[arg(long)]
         installed: Option<PathBuf>,
     },
+    /// Upload the directory as a draft: the node builds it in a builder VM and admits it only if
+    /// TEST passes and the package list matches. Needs the publish right.
+    Build {
+        /// The image directory (image.json, Vamfile, Vamfile.lock, packages.txt, files).
+        dir: Option<PathBuf>,
+        /// Refused: a node builds only from a marketplace listing or an uploaded draft.
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Release a draft image once `status.images` shows it ready.
+    Release {
+        /// The image, such as `acme/pdf-tools:1`.
+        image: String,
+    },
 }
 
-pub async fn run(cmd: ImageCmd) -> Result<()> {
+pub async fn run(host: Option<String>, token: Option<String>, cmd: ImageCmd) -> Result<()> {
     match cmd {
         ImageCmd::Check { dir } => check(&dir),
+        ImageCmd::Build { dir, url } => build(host, token, dir, url).await,
+        ImageCmd::Release { image } => release(host, token, &image).await,
         ImageCmd::Lock {
             dir,
             snapshot,
@@ -73,4 +89,70 @@ fn check(dir: &std::path::Path) -> Result<()> {
             )
         }
     }
+}
+
+async fn build(
+    host: Option<String>,
+    token: Option<String>,
+    dir: Option<PathBuf>,
+    url: Option<String>,
+) -> Result<()> {
+    if url.is_some() {
+        bail!(
+            "a node does not build a recipe from a URL. It builds from a marketplace listing at its \
+             pinned tag, or from a draft you upload with `vam image build <dir>` (needs the publish right)"
+        );
+    }
+    let Some(dir) = dir else {
+        bail!("name the image directory: `vam image build <dir>`");
+    };
+    // The same checks the node runs, so a mistake shows here first.
+    check(&dir)?;
+    let archive = super::catalog::tar_gz_directory(&dir)?;
+    let cfg = crate::config::resolve(host, token).await?;
+    let c = crate::client::Client::new(&cfg)?;
+    let body = c
+        .post_multipart(
+            "/v1/images/drafts",
+            "file",
+            "image.tar.gz",
+            "application/gzip",
+            archive,
+            None,
+        )
+        .await?;
+    crate::client::print_json(&body);
+    Ok(())
+}
+
+async fn release(host: Option<String>, token: Option<String>, image: &str) -> Result<()> {
+    let Some((name, major)) = image.rsplit_once(':') else {
+        bail!("name the image as <namespace>/<name>:<major>, such as acme/pdf-tools:1");
+    };
+    let Some((ns, short)) = name.split_once('/') else {
+        bail!("name the image as <namespace>/<name>:<major>, such as acme/pdf-tools:1");
+    };
+    if major.parse::<u32>().is_err() {
+        bail!("the image's major version must be a number: {image}");
+    }
+    let cfg = crate::config::resolve(host, token).await?;
+    let c = crate::client::Client::new(&cfg)?;
+    let path = format!(
+        "/v1/images/{}/{}/{major}/release",
+        crate::client::encode_path_segment(ns),
+        crate::client::encode_path_segment(short)
+    );
+    let body = c.post_raw_json(&path, "{}", &uuid_key()).await?;
+    crate::client::print_json(&body);
+    Ok(())
+}
+
+fn uuid_key() -> String {
+    format!(
+        "image-release-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default()
+    )
 }

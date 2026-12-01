@@ -9,7 +9,7 @@ needs: firecracker
 given:
   - org-admin
 when:
-  - cli: { as: org-admin, args: [image, build, "{{root}}/pdf-tools"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: ok }
+  - cli: { as: org-admin, args: [image, build, "{{root}}"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: ok }
   - cli: { as: org-admin, args: [image, build, "{{root}}/failing-test-image"], root: { from: marketplace-image/listings/failing-test-image/images/failing-test-image }, exit: ok }
   - expect:
       node:

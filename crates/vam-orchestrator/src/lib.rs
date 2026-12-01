@@ -61,6 +61,7 @@ pub mod hsp_hooks;
 pub mod hsp_registry;
 pub mod hsp_store;
 pub mod image_build;
+pub mod image_drafts;
 pub mod inbox;
 pub mod inbox_store;
 pub mod isolation;

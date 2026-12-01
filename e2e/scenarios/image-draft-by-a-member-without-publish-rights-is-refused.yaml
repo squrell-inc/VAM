@@ -11,11 +11,10 @@ given:
   - org-member
   - org-publisher
 when:
-  - cli: { as: org-member, args: [image, build, "{{root}}/pdf-tools"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: fail, contains: ["publish"] }
+  - cli: { as: org-member, args: [image, build, "{{root}}"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: fail, contains: ["publish"] }
 then:
-  - cli: { as: org-publisher, args: [image, build, "{{root}}/pdf-tools"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: ok, contains: ["draft"] }
+  - cli: { as: org-publisher, args: [image, build, "{{root}}"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: ok, contains: ["draft"] }
 guards:
   - vam:crates/vam-cli/src/main.rs
   - vam:crates/vam-orchestrator/src/member_draft.rs
-status: pending
-expectFail: { step: when.0, class: product }
+status: active
