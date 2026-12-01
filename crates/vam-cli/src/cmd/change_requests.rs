@@ -87,14 +87,20 @@ pub fn format_list(body: &str) -> String {
     out.join("\n")
 }
 
-fn format_decided(body: &str) -> String {
+/// The decided row, then the host's sentence on what happened (a denial's fix carries one).
+pub fn format_decided(body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let r = &v["request"];
-    format!(
+    let mut out = format!(
         "change request {} {}",
         clean(text(r, "id")),
         clean(text(r, "state"))
-    )
+    );
+    let note = clean(text(&v, "note"));
+    if !note.is_empty() {
+        out.push_str(&format!(". {note}"));
+    }
+    out
 }
 
 pub async fn run(
@@ -160,5 +166,18 @@ mod tests {
         assert!(out.contains("the agent says: needs it[31m now"));
         assert!(!out.contains('\u{1b}'));
         assert_eq!(format_list("{\"requests\":[]}"), "no change requests");
+    }
+
+    #[test]
+    fn a_decided_denial_fix_prints_the_hosts_note() {
+        let body = json!({
+            "request": {"id": "dnl_1", "state": "pending"},
+            "note": "Sent to an org admin. Nothing has changed yet."
+        })
+        .to_string();
+        assert_eq!(
+            format_decided(&body),
+            "change request dnl_1 pending. Sent to an org admin. Nothing has changed yet."
+        );
     }
 }

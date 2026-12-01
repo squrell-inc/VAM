@@ -359,6 +359,24 @@ fn set_space_agent_version(
     })
 }
 
+/// Moves the caller's Space to `version`, as the route does: the fix of a withdrawn-version
+/// denial answered on its card (`api/change_requests.rs`). Needs the route's own scope.
+pub(super) fn move_space_to_version(
+    state: &AppState,
+    auth: &AuthContext,
+    space: &str,
+    version: &str,
+) -> Result<(), OrchestratorError> {
+    state.pdp.authorize(auth, "SetSpaceAgentVersion", SCOPE)?;
+    let space_id = crate::spaces::space_for_route(&state.store, auth.owner_user_id(), space)?;
+    let request = Request {
+        version: Some(version.to_string()),
+        rollback: false,
+        agent_urn: None,
+    };
+    set_space_agent_version(state, auth, &space_id, &request).map(|_| ())
+}
+
 async fn set_agent_version(
     State(state): State<AppState>,
     auth: AuthContext,

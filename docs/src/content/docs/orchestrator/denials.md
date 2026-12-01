@@ -6,10 +6,10 @@ proves:
   - fix-line-ignores-text-the-tool-wrote
   - egress-refuses-an-ungranted-host
   - missing-secret-refusal-names-the-secret-to-set
-  - member-asks-an-org-admin-to-enable-a-connector
-  - member-cannot-file-a-fix-request-for-someone-elses-denial
+  - member-asks-an-org-admin-from-the-fix-card
+  - member-cannot-answer-another-members-fix-card
   - cli-prints-the-fix-from-the-error-body
-description: How a refusal says what would fix it and who can do it, the Denial object, where it appears, the line the model reads, and how a member asks someone else to apply the fix.
+description: How a refusal says what would fix it and who can do it, the Denial object, where it appears, the line the model reads, and how the fix card applies the fix or asks the person who can.
 ---
 
 A refusal in VAM tells you two things: what would fix it, and who can do it. The host writes both. Nothing a tool or the model wrote is ever part of them.
@@ -113,25 +113,34 @@ The guest builds it from a fixed table keyed by `(reason, change, who)`, and the
 - No fix, an unknown value or a combination not in the table gives no line.
 - It never names a route and never tells the model to retry, try another tool, or ask for wider rights.
 
-## Fix requests
+## The fix card
 
-A member who cannot apply a fix can ask the person who can. `decisionRef` is the key.
+The app shows a denial as the built-in Jig card `vam.fix`. Its data comes from the denial: `text`, `change`, `target`, and `offer` (you may apply it) or `ask` (someone else holds the right). Both buttons are a plain Jig `submit`. There is no fix route of its own: a click answers the denial's `decisionRef` through the change-requests route.
 
-`POST /v1/fix-requests` with `{"decisionRef": "dnl_..."}`. It needs scope `runs:write` and an `Idempotency-Key`. The host reads the stored denial and works out the change, target and recipients itself. Anything else in the body is ignored.
+`POST /v1/change-requests/{decisionRef}/decide` with `{"decision": "approve" | "refuse"}`. It needs scope `runs:write` and an `Idempotency-Key`. The host reads the stored denial and works out the change, the target and who acts. Anything else in the body is ignored. Every click leaves one row in the queue with `source: "denial"`.
+
+What an approve does depends on the change and on your rights:
+
+| Change | You can apply it | Someone else holds it |
+|---|---|---|
+| `CONNECT_CONNECTOR` | Recorded. `next: {form: "connect", target}` opens the connect flow. | n/a |
+| `SET_SECRET` | Recorded. `next: {form: "secret", scope, target}` opens the secret form. | Sent to the org admins. |
+| `ENABLE_CONNECTOR` | Recorded (org admin). `next: {form: "enable", target}`. | Sent to the org admins. |
+| `ALLOW_TOOL`, `ALLOW_HOST` | Added to the agent's draft permissions (agent owner). | Sent to the agent's owner. |
+| `SET_SPACE_VERSION` | The Space moves to the new version. | n/a |
+
+The answer is the queue row plus `note`, a sentence the card shows, `existing`, and `next` when a form should open. Each person who is sent the fix gets a `change.requested` notification and decides it in the change-requests queue. The requester gets `change.decided` when they do. See [Change proposals](/orchestrator/change-proposals/).
 
 | Status | Meaning |
 |---|---|
-| 201 | Filed. The body has `id`, `change`, `target`, `who`, `createdAt`, `asked` and `existing: false`. |
-| 200 | The same request was filed in the last 24 hours. Nobody is told again. `existing: true`. |
-| 404 | `denial not found`. One answer for every bad reference: unknown, someone else's, nothing to ask, or older than 30 days. |
-| 409 | Nobody can be asked right now (installed agent, owner gone). |
-| 429 | More than 10 new `ALLOW_HOST` requests for one agent from you in 24 hours. |
+| 200 | Applied, recorded, sent or dismissed. A second ask while one is waiting answers 200 with `existing: true` and nobody is told again. |
+| 404 | `denial not found`. One answer for every bad reference: unknown, someone else's, nothing to fix, or older than 30 days. |
+| 409 | Already answered, or nobody can be asked right now (installed agent, owner gone or deactivated). |
+| 429 | More than 10 `ALLOW_HOST` asks for one agent from you in 24 hours. |
 
-You can only file a request for your own denial. A reference older than 30 days answers 404.
+You can only answer your own denial. You are never a recipient, and a deactivated user is skipped. `RAISE_LIMIT`, `REQUEST_AGENT_ACCESS` and `STOP_RUN` show the card with no buttons.
 
-Recipients are worked out at request time. The agent's owner, or the active org admins, are told. You are never a recipient, and a deactivated user is skipped. A request asks for `ALLOW_TOOL`, `ALLOW_HOST`, `ENABLE_CONNECTOR` or `SET_SECRET` only.
-
-Each recipient gets a `fix.requested` notification. It is not a decision: the admin closes it with `acted`. See [Notifications](/orchestrator/notifications/).
+Fix requests filed before this change move into the queue once, on upgrade (the last 14 days); `POST /v1/fix-requests` and the `fix.requested` kind are gone.
 
 ## In the CLI
 
@@ -140,12 +149,12 @@ When the error body has a denial, `vam` prints it before falling back to message
 ```
 Wrong: ...
 Expected: An org admin can enable microsoft-365 for this organization.
-Ask: an org admin to enable microsoft-365; vam fix request dnl_...
+Ask: an org admin to enable microsoft-365; vam change-requests approve dnl_...
 ```
 
 - `Fix:` is a command you can run yourself.
-- `Ask:` is a fix someone else applies. It ends with the `vam fix request` command.
+- `Ask:` is a fix someone else applies. It ends with the `vam change-requests approve` command.
 
-`vam fix request <decisionRef>` calls the route above and prints `Asked <who>. Request <id>.` A repeat prints `Already asked; nobody was notified again.` `--json` prints the body. A reference that is not `dnl_` plus 26 letters and digits exits 2 without a request.
+`vam change-requests approve <decisionRef>` answers the card from the terminal and prints the host's note.
 
 See also [Host API](/orchestrator/api/#errors).

@@ -1,4 +1,4 @@
-//! The `fix-request` step: asks the node to tell an admin about a denial, using the
+//! The `fix` step: answers the card of a typed denial (Fix it, Ask for it or Dismiss), using the
 //! `decisionRef` of a denial the latest run's events carry.
 //!
 //! This module is a child of `engine`, so it reads the engine's private state; the shared
@@ -7,7 +7,7 @@
 //! Wire shapes the step reads and sends (docs: orchestrator/denials):
 //! - a `policy.decided` or `egress.decided` event whose payload holds `denial` (or `data.denial`)
 //!   with a `decisionRef` (also read as `decision_ref`);
-//! - `POST /v1/fix-requests` takes `{ "decisionRef": "<ref>" }`.
+//! - `POST /v1/change-requests/{decisionRef}/decide` takes `{ "decision": "approve" | "refuse" }`.
 
 use super::{conn, field_problems, Engine, Fail};
 use crate::events::bare;
@@ -52,15 +52,26 @@ impl Statuses {
     }
 }
 
-/// `fix-request: { from: latest-denial, as, tool, status, contains, fields, ref, remember,
-/// sameMessageAs }`: `POST /v1/fix-requests` with the latest run's latest denial's
-/// `decisionRef`, as `as` (the bootstrap key when omitted), judged by `status` (one number or a
-/// list). `ref` sends that literal reference instead (a reference no denial has). `remember:
-/// name` keeps the answer's `message`; `sameMessageAs: name` needs the answer's `message` to be
-/// the one kept under that name.
+/// The button the step presses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Decision {
+    /// Fix it, or Ask for it.
+    #[default]
+    Approve,
+    /// Dismiss.
+    Refuse,
+}
+
+/// `fix: { from: latest-denial, as, tool, decision, status, contains, fields, ref, remember,
+/// sameMessageAs }`: `POST /v1/change-requests/{decisionRef}/decide` with the latest run's latest
+/// denial's `decisionRef` and `decision` (approve when omitted), as `as` (the bootstrap key when
+/// omitted), judged by `status` (one number or a list). `ref` sends that literal reference
+/// instead (a reference no denial has). `remember: name` keeps the answer's `message`;
+/// `sameMessageAs: name` needs the answer's `message` to be the one kept under that name.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct FixRequest {
+pub struct Fix {
     #[serde(default)]
     pub from: DenialSource,
     /// A literal `decisionRef` to send instead of one read from the run's events.
@@ -75,6 +86,9 @@ pub struct FixRequest {
     pub as_: Option<String>,
     /// Only a denial whose event names this tool.
     pub tool: Option<String>,
+    /// The button pressed.
+    #[serde(default)]
+    pub decision: Decision,
     /// The status the node must answer (one number, or a list of allowed ones).
     pub status: Statuses,
     /// A substring the answer body must hold.
@@ -115,7 +129,7 @@ pub fn latest_decision_ref(events: &[Value], tool: Option<&str>) -> Option<Strin
 }
 
 impl Engine {
-    pub(super) fn fix_request(&mut self, x: &FixRequest) -> Result<(), Fail> {
+    pub(super) fn fix(&mut self, x: &Fix) -> Result<(), Fail> {
         let bearer = match &x.as_ {
             Some(a) => self
                 .key_of(Some(a))?
@@ -126,8 +140,12 @@ impl Engine {
             Some(r) => r.clone(),
             None => self.latest_denial_ref(x.tool.as_deref())?,
         };
+        let decision = match x.decision {
+            Decision::Approve => "approve",
+            Decision::Refuse => "refuse",
+        };
         let want = format!(
-            "POST /v1/fix-requests as {} answers {}",
+            "{decision} on the denial's card as {} answers {}",
             x.as_.as_deref().unwrap_or("the bootstrap key"),
             x.status.shown()
         );
@@ -135,8 +153,8 @@ impl Engine {
             .api
             .call(
                 reqwest::Method::POST,
-                "/v1/fix-requests",
-                Some(&json!({ "decisionRef": reference })),
+                &format!("/v1/change-requests/{reference}/decide"),
+                Some(&json!({ "decision": decision })),
                 Some(&bearer),
                 true,
             )
@@ -175,7 +193,7 @@ impl Engine {
             if kept.is_none() {
                 return Err(Fail::new(
                     Class::Scenario,
-                    format!("an earlier `fix-request` that remembered `{name}`"),
+                    format!("an earlier `fix` that remembered `{name}`"),
                     "none yet",
                 ));
             }
@@ -212,7 +230,7 @@ impl Engine {
         });
         if let Err(w) = r {
             let mut f = self.wait_fail(w, &what, Some(i));
-            // The run is fine; the host did not write the denial the request needs.
+            // The run is fine; the host did not write the denial the card needs.
             if f.class == Class::Harness {
                 f.class = Class::Product;
             }
@@ -232,14 +250,16 @@ mod tests {
 
     #[test]
     fn step_parses_and_rejects_unknown_keys() {
-        let x: FixRequest =
-            serde_yaml::from_str("{ from: latest-denial, as: bob, status: 404 }").unwrap();
+        let x: Fix = serde_yaml::from_str("{ from: latest-denial, as: bob, status: 404 }").unwrap();
         assert_eq!(
-            (x.from, x.as_.as_deref()),
-            (DenialSource::LatestDenial, Some("bob"))
+            (x.from, x.as_.as_deref(), x.decision),
+            (DenialSource::LatestDenial, Some("bob"), Decision::Approve)
         );
         assert!(x.status.allows(404) && !x.status.allows(200));
-        let x: FixRequest = serde_yaml::from_str(
+        let x: Fix = serde_yaml::from_str("{ decision: refuse, status: 200 }").unwrap();
+        assert_eq!(x.decision, Decision::Refuse);
+        assert!(serde_yaml::from_str::<Fix>("{ decision: always, status: 200 }").is_err());
+        let x: Fix = serde_yaml::from_str(
             "{ ref: dnl_none, status: [200, 201], remember: gone, sameMessageAs: gone }",
         )
         .unwrap();
@@ -247,10 +267,10 @@ mod tests {
         assert_eq!(x.status.shown(), "200 or 201");
         assert_eq!(x.reference.as_deref(), Some("dnl_none"));
         assert_eq!(x.same_message_as.as_deref(), Some("gone"));
-        assert!(serde_yaml::from_str::<FixRequest>("{ status: 200 }").is_ok());
-        assert!(serde_yaml::from_str::<FixRequest>("{ status: 200, nope: 1 }").is_err());
-        assert!(serde_yaml::from_str::<FixRequest>("{ from: first-denial, status: 200 }").is_err());
-        assert!(serde_yaml::from_str::<FixRequest>("{ as: bob }").is_err());
+        assert!(serde_yaml::from_str::<Fix>("{ status: 200 }").is_ok());
+        assert!(serde_yaml::from_str::<Fix>("{ status: 200, nope: 1 }").is_err());
+        assert!(serde_yaml::from_str::<Fix>("{ from: first-denial, status: 200 }").is_err());
+        assert!(serde_yaml::from_str::<Fix>("{ as: bob }").is_err());
     }
 
     #[test]
