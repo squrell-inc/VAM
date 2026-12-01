@@ -783,7 +783,7 @@ async fn print_versions(c: &Client, collection: &str, urn: &str, json: bool) -> 
     Ok(())
 }
 
-fn tar_gz_directory(dir: &Path) -> Result<Vec<u8>> {
+pub(crate) fn tar_gz_directory(dir: &Path) -> Result<Vec<u8>> {
     if !dir.is_dir() {
         anyhow::bail!("publish path must be a directory: {}", dir.display());
     }

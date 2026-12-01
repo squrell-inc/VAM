@@ -63,6 +63,38 @@ pub(crate) struct RunEnv<'a> {
     pub scratch: &'a Path,
 }
 
+/// What an uploaded recipe archive is, once its files agree with each other and with the lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveInfo {
+    pub urn: String,
+    /// `ns/name:major`, the name `status.images` shows and an agent's `imageRef` uses.
+    pub name: String,
+    /// `major.minor.patch`.
+    pub version: String,
+}
+
+/// Checks a recipe archive without building it: the grammar, image.json, the lock and
+/// `packages.txt` all agree. Every problem is returned in one message.
+pub fn check_archive(archive: &[u8]) -> Result<ArchiveInfo, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    unpack(archive, dir.path())?;
+    let checked = vam_spec::image_dir::check_dir(dir.path()).map_err(|e| e.join("; "))?;
+    let lock_text = std::fs::read_to_string(dir.path().join("Vamfile.lock"))
+        .map_err(|e| format!("Vamfile.lock: {e}"))?;
+    let packages = std::fs::read_to_string(dir.path().join("packages.txt")).ok();
+    let lock = ImageLock::parse(&lock_text).map_err(|e| format!("Vamfile.lock: {e}"))?;
+    let problems = lock.check(&checked.recipe, packages.as_deref());
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
+    }
+    let major = checked.version.split('.').next().unwrap_or("0");
+    Ok(ArchiveInfo {
+        name: format!("{}:{major}", checked.name),
+        urn: checked.urn,
+        version: checked.version,
+    })
+}
+
 /// Where the snapshot serves a locked `.deb`.
 pub(crate) fn snapshot_locator(lock: &AptLock, p: &AptPackage) -> Locator {
     let url = format!(
@@ -286,6 +318,11 @@ mod tests {
             .iter()
             .any(|i| i.name == "zz/no-runner:1" && i.state == "failed"));
         crate::node_base::clear_build_state("zz/no-runner:1");
+    }
+
+    #[test]
+    fn an_archive_that_is_not_a_recipe_is_refused() {
+        assert!(check_archive(b"nope").unwrap_err().contains("unpacking"));
     }
 
     #[test]

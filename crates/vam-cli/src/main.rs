@@ -264,7 +264,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Commands::Space { command } => cmd::space::run(cli.host, cli.token, command).await,
         Commands::Fix { command } => cmd::fix::run(cli.host, cli.token, command).await,
         Commands::Thread { command } => cmd::thread::run(cli.host, cli.token, command).await,
-        Commands::Image { command } => cmd::image::run(command).await,
+        Commands::Image { command } => cmd::image::run(cli.host, cli.token, command).await,
         Commands::Dock(args) => cmd::dock::run_dock(args),
         Commands::Undock(args) => cmd::dock::run_undock(args),
         Commands::Upgrade(args) => cmd::upgrade::run(args).await,

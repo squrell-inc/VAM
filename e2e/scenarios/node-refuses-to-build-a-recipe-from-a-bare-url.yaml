@@ -13,5 +13,4 @@ when:
 guards:
   - vam:crates/vam-cli/src/main.rs
   - vam:crates/vam-orchestrator/src/api/mod.rs
-status: pending
-expectFail: { step: when.0, class: product }
+status: active
