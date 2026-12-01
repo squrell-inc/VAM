@@ -10,7 +10,8 @@ use std::time::Duration;
 use vam_spec::v1::hosted_trigger_gateway_client::HostedTriggerGatewayClient;
 pub use vam_spec::v1::FireKind;
 use vam_spec::v1::{
-    BusyReason, DenyReason, RequestRunTriggerRequest, RevokeRunGrantRequest, RunTriggerOutcome,
+    BusyReason, CheckRunGrantsRequest, DenyReason, RequestRunTriggerRequest, RevokeRunGrantRequest,
+    RunTriggerOutcome,
 };
 
 use crate::grant::GrantToken;
@@ -32,14 +33,22 @@ pub struct FireRequest {
 /// What the gateway answered, typed. Wave 3 maps these onto the design's outcome table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FireOutcome {
+    // `agent_version` and `thread_id` are what the run resolved; empty when the gateway did not
+    // say (an older `vamd`, or a run that has not started yet).
     Accepted {
         run_id: String,
+        agent_version: String,
+        thread_id: String,
     },
     Queued {
         run_id: String,
+        agent_version: String,
+        thread_id: String,
     },
     Duplicate {
         run_id: String,
+        agent_version: String,
+        thread_id: String,
     },
     Busy {
         reason: BusyReason,
@@ -56,6 +65,20 @@ pub enum FireOutcome {
     },
 }
 
+/// What `CheckRunGrants` said of one grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantCheck {
+    /// Still usable.
+    Live,
+    /// Refused, with the reason a fire would get.
+    Denied(DenyReason),
+    /// The gateway could not check this one now; try again later.
+    Unknown,
+}
+
+/// Most tokens one `CheckRunGrants` call carries (the gateway refuses more).
+pub const MAX_CHECK_GRANTS: usize = 100;
+
 /// Why a call produced no answer. All of these are retryable except `BadResponse`, which is a
 /// gateway bug and is treated by the caller as unavailable.
 #[derive(Debug, thiserror::Error)]
@@ -70,6 +93,13 @@ pub enum GatewayError {
     Status { code: String, message: String },
     #[error("gateway answered something this broker cannot read: {0}")]
     BadResponse(String),
+}
+
+impl GatewayError {
+    /// An older `vamd` that does not serve the method.
+    pub fn is_unimplemented(&self) -> bool {
+        matches!(self, GatewayError::Status { code, .. } if code == "Unimplemented")
+    }
 }
 
 /// The client. Cheap to clone; holds only the socket path.
@@ -119,13 +149,27 @@ impl GatewayClient {
                 .map_err(status_error)?
                 .into_inner();
             let run_id = resp.run_id.map(|r| r.urn).unwrap_or_default();
+            let agent_version = resp.agent_version;
+            let thread_id = resp.thread_id;
             let outcome = RunTriggerOutcome::try_from(resp.outcome)
                 .map_err(|_| GatewayError::BadResponse(format!("outcome {}", resp.outcome)))?;
             let retry_after_ms = u32::try_from(resp.retry_after_ms).unwrap_or(0);
             Ok(match outcome {
-                RunTriggerOutcome::Accepted => FireOutcome::Accepted { run_id },
-                RunTriggerOutcome::Queued => FireOutcome::Queued { run_id },
-                RunTriggerOutcome::Duplicate => FireOutcome::Duplicate { run_id },
+                RunTriggerOutcome::Accepted => FireOutcome::Accepted {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
+                RunTriggerOutcome::Queued => FireOutcome::Queued {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
+                RunTriggerOutcome::Duplicate => FireOutcome::Duplicate {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
                 RunTriggerOutcome::Busy => FireOutcome::Busy {
                     reason: BusyReason::try_from(resp.busy_reason)
                         .unwrap_or(BusyReason::Unspecified),
@@ -179,6 +223,46 @@ impl GatewayClient {
         match &outcome {
             Ok(()) => tracing::info!("gateway revoke answered"),
             Err(e) => tracing::warn!(error = %e, "gateway revoke failed"),
+        }
+        outcome
+    }
+
+    /// `CheckRunGrants`: one answer per token, in order (at most [`MAX_CHECK_GRANTS`] tokens).
+    pub async fn check_grants(
+        &self,
+        tokens: &[GrantToken],
+    ) -> Result<Vec<GrantCheck>, GatewayError> {
+        let timeout = self.timeout;
+        let call = async {
+            let mut client = self.connect().await?;
+            let resp = client
+                .check_run_grants(CheckRunGrantsRequest {
+                    run_grant: tokens.iter().map(|t| t.expose().to_string()).collect(),
+                })
+                .await
+                .map_err(status_error)?
+                .into_inner();
+            if resp.checks.len() != tokens.len() {
+                return Err(GatewayError::BadResponse(format!(
+                    "{} answers for {} grants",
+                    resp.checks.len(),
+                    tokens.len()
+                )));
+            }
+            Ok(resp
+                .checks
+                .iter()
+                .map(|c| match DenyReason::try_from(c.deny_reason) {
+                    _ if c.error.is_some() => GrantCheck::Unknown,
+                    Ok(DenyReason::Unspecified) => GrantCheck::Live,
+                    Ok(r) => GrantCheck::Denied(r),
+                    Err(_) => GrantCheck::Unknown,
+                })
+                .collect())
+        };
+        let outcome = within(timeout, call).await;
+        if let Err(e) = &outcome {
+            tracing::debug!(error = %e, "gateway grant check failed");
         }
         outcome
     }

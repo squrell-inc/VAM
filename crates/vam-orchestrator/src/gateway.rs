@@ -16,9 +16,10 @@ use vam_spec::v1::hosted_trigger_gateway_server::{
     HostedTriggerGateway, HostedTriggerGatewayServer,
 };
 use vam_spec::v1::{
-    BusyReason, CreateRunRequest, DenyReason, ErrorStatus, RequestRunTriggerRequest,
-    RequestRunTriggerResponse, ResourceId, ResourceRef, RevokeRunGrantRequest,
-    RevokeRunGrantResponse, RunSpec, RunTriggerOutcome, TrustTier,
+    BusyReason, CheckRunGrantsRequest, CheckRunGrantsResponse, CreateRunRequest, DenyReason,
+    ErrorStatus, RequestRunTriggerRequest, RequestRunTriggerResponse, ResourceId, ResourceRef,
+    RevokeRunGrantRequest, RevokeRunGrantResponse, RunGrantCheck, RunSpec, RunTriggerOutcome,
+    TrustTier,
 };
 
 use crate::api::run_start::{
@@ -42,6 +43,8 @@ const MAX_KEY_BYTES: usize = 128;
 const RUN_SCOPE: &str = "runs:write";
 const BUSY_RETRY_MS: i32 = 2000;
 const UNAVAILABLE_RETRY_MS: i32 = 5000;
+/// Most tokens one `CheckRunGrants` call may carry.
+pub const MAX_CHECK_GRANTS: usize = 100;
 /// Why a discarded fire ends.
 pub const GRANT_REVOKED_MESSAGE: &str = "the schedule's grant was revoked";
 
@@ -309,6 +312,15 @@ impl HostedTriggerGateway for Gateway {
         let answer = revoke(&self.state, &self.broker_id, peer_uid, request.into_inner());
         Ok(tonic::Response::new(answer))
     }
+
+    async fn check_run_grants(
+        &self,
+        request: tonic::Request<CheckRunGrantsRequest>,
+    ) -> Result<tonic::Response<CheckRunGrantsResponse>, tonic::Status> {
+        let peer_uid = peer_uid_of(&request);
+        check_run_grants(&self.state, &self.broker_id, peer_uid, request.into_inner())
+            .map(tonic::Response::new)
+    }
 }
 
 #[cfg(unix)]
@@ -420,8 +432,18 @@ fn prove(
     peer_uid: Option<i64>,
     token: &str,
 ) -> Result<Proven, RequestRunTriggerResponse> {
+    let permission = check_caller(state, broker_id, peer_uid)?;
+    prove_token(state, broker_id, permission, token)
+}
+
+#[allow(clippy::result_large_err)]
+/// Step 1: the socket -> broker; approval enabled; tier; permission; peer uid.
+fn check_caller(
+    state: &AppState,
+    broker_id: &str,
+    peer_uid: Option<i64>,
+) -> Result<vam_spec::v1::RunRequestPermission, RequestRunTriggerResponse> {
     let store = &state.store;
-    // 1. Socket -> broker; approval enabled; tier; permission; peer uid.
     let not_permitted = |why: &str| denied(DenyReason::NotPermitted, why);
     let approval = match store.get_hsp_broker_approval(broker_id) {
         Ok(Some(a)) if a.enabled => a,
@@ -443,6 +465,18 @@ fn prove(
         Ok(_) => {}
         Err(_) => return Err(unavailable("the approval could not be read")),
     }
+    Ok(permission)
+}
+
+#[allow(clippy::result_large_err)]
+/// Steps 2 to 4: the token, its row, holder, revoked and expired.
+fn prove_token(
+    state: &AppState,
+    broker_id: &str,
+    permission: vam_spec::v1::RunRequestPermission,
+    token: &str,
+) -> Result<Proven, RequestRunTriggerResponse> {
+    let store = &state.store;
     // 2 to 4. Token, row, holder, revoked, expired.
     match store.check_grant_token(token, broker_id) {
         Ok(credential) => Ok(Proven {
@@ -503,6 +537,55 @@ pub fn tier_may_request_runs(trust_tier: i32) -> bool {
 /// Whether `scopes` let a user create a run.
 pub fn scopes_allow_run(scopes: &[String]) -> bool {
     scopes.iter().any(|s| s == RUN_SCOPE)
+}
+
+// ---- CheckRunGrants -----------------------------------------------------------------------
+
+/// Read-only: whether each grant is still live, in request order. The caller checks are those
+/// of a fire (the socket is the broker; its approval, tier, permission and peer uid), and each
+/// token goes through the same `check_grant_token` path, so a grant that would be denied at fire
+/// time answers with the same reason. `Err` is a refusal of the whole call. Public for tests.
+pub fn check_run_grants(
+    state: &AppState,
+    broker_id: &str,
+    peer_uid: Option<i64>,
+    req: CheckRunGrantsRequest,
+) -> Result<CheckRunGrantsResponse, tonic::Status> {
+    if req.run_grant.len() > MAX_CHECK_GRANTS {
+        return Err(tonic::Status::invalid_argument(format!(
+            "at most {MAX_CHECK_GRANTS} grants per call"
+        )));
+    }
+    let permission = match check_caller(state, broker_id, peer_uid) {
+        Ok(p) => p,
+        Err(answer) if answer.outcome == RunTriggerOutcome::Denied as i32 => {
+            record(broker_id, "", &answer);
+            return Err(tonic::Status::permission_denied(
+                answer.error.map(|e| e.message).unwrap_or_default(),
+            ));
+        }
+        Err(_) => return Err(tonic::Status::unavailable("the approval could not be read")),
+    };
+    let checks = req
+        .run_grant
+        .iter()
+        .map(
+            |token| match prove_token(state, broker_id, permission.clone(), token) {
+                Ok(_) => RunGrantCheck::default(),
+                Err(answer) if answer.outcome == RunTriggerOutcome::Denied as i32 => {
+                    RunGrantCheck {
+                        deny_reason: answer.deny_reason,
+                        error: None,
+                    }
+                }
+                Err(answer) => RunGrantCheck {
+                    deny_reason: DenyReason::Unspecified as i32,
+                    error: answer.error,
+                },
+            },
+        )
+        .collect();
+    Ok(CheckRunGrantsResponse { checks })
 }
 
 // ---- RequestRunTrigger --------------------------------------------------------------------
@@ -712,12 +795,14 @@ async fn fire_inner(
             run_id,
             workspace_id,
             thread_id,
+            agent_version,
             ..
         }) => RequestRunTriggerResponse {
             outcome: RunTriggerOutcome::Accepted as i32,
             run_id: Some(ResourceId { urn: run_id }),
             space_id: workspace_id,
             thread_id,
+            agent_version,
             ..Default::default()
         },
         Ok(StartOutcome::Queued {
@@ -791,6 +876,18 @@ async fn fire_inner(
 fn map_api_error(err: crate::api::error::ApiError) -> RequestRunTriggerResponse {
     use axum::http::StatusCode;
     match err.status {
+        // The Space's pin was withdrawn by its publisher: the fire is refused and the schedule
+        // needs attention. The pin is never moved here.
+        _ if err
+            .denials
+            .iter()
+            .any(|d| d.reason == vam_spec::v1::DenialReason::VersionStale as i32) =>
+        {
+            denied(
+                DenyReason::AgentUnavailable,
+                "the agent version pinned to the grant's Space was withdrawn",
+            )
+        }
         StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => denied(
             DenyReason::AgentUnavailable,
             "the grant's agent or playbook is not available",

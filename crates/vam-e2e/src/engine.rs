@@ -184,6 +184,9 @@ pub struct RunRec {
 
 #[derive(Debug, Default)]
 struct Ctx {
+    /// Unix seconds when the scenario began: a grant made after it is the scenario's own, even
+    /// when it points at a Space no run of the scenario ran in (a NEW workspace).
+    started_unix: i64,
     pieces: HashMap<String, PieceRec>,
     order: Vec<String>,
     runs: Vec<RunRec>,
@@ -535,7 +538,12 @@ impl Engine {
             self.node_models_touched = false;
             self.node_gateway_touched = false;
         }
-        self.ctx = Ctx::default();
+        self.ctx = Ctx {
+            started_unix: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64),
+            ..Ctx::default()
+        };
         self.deadline = Instant::now() + self.cfg.scenario_budget;
     }
 

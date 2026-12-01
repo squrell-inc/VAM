@@ -643,7 +643,8 @@ Steps and expects:
   follow it. `label` is the `e2e-step` label of the message the grant carries.
 - `expect: { fire: { outcomes: [..], reason, sameRun } }` judges the latest `fire-trigger`.
 - `expect: { grant: { tool, fields, count, absent } }` reads `GET /v1/keys?holder=broker` (rows
-  whose `holder` starts `broker:`) and waits up to the settle time.
+  whose `holder` starts `broker:`) and waits up to the settle time. `count` counts live grants
+  (a revoked row, `revokedAt` set, stays listed but is not counted); the other keys see every row.
 - `revoke-grant: { via: api }` is `DELETE /v1/keys/{id}` for the latest grant.
 - `bearer-request: { method, path, token: grant|grant-secret, status }` sends one request with the
   grant read from `<broker dir>/grant-token` (never printed) as the bearer; the body is a real run

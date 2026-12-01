@@ -93,10 +93,32 @@ pub async fn run_now(
         not_after: Some(fire_at + RUN_NOW_WINDOW_SECS),
     };
     let answer = gateway.fire(&req).await;
+    let (mut resolved, mut resolved_thread) = (String::new(), String::new());
     let (outcome, run_id, refusal) = match answer {
-        Ok(FireOutcome::Accepted { run_id }) => ("accepted", Some(run_id), None),
-        Ok(FireOutcome::Queued { run_id }) => ("queued", Some(run_id), None),
-        Ok(FireOutcome::Duplicate { run_id }) => ("duplicate", Some(run_id), None),
+        Ok(FireOutcome::Accepted {
+            run_id,
+            agent_version,
+            thread_id,
+        }) => {
+            (resolved, resolved_thread) = (agent_version, thread_id);
+            ("accepted", Some(run_id), None)
+        }
+        Ok(FireOutcome::Queued {
+            run_id,
+            agent_version,
+            thread_id,
+        }) => {
+            (resolved, resolved_thread) = (agent_version, thread_id);
+            ("queued", Some(run_id), None)
+        }
+        Ok(FireOutcome::Duplicate {
+            run_id,
+            agent_version,
+            thread_id,
+        }) => {
+            (resolved, resolved_thread) = (agent_version, thread_id);
+            ("duplicate", Some(run_id), None)
+        }
         Ok(FireOutcome::Busy { .. }) => (
             "skipped_busy",
             None,
@@ -116,8 +138,16 @@ pub async fn run_now(
             )
         }
     };
-    ctx.store
-        .finish_run_now(&id, fire_at, outcome, run_id.as_deref(), now)?;
+    let resolved_for_answer = (!resolved.is_empty()).then(|| resolved.clone());
+    ctx.store.finish_run_now(
+        &id,
+        fire_at,
+        outcome,
+        run_id.as_deref(),
+        (!resolved.is_empty()).then_some(resolved.as_str()),
+        (!resolved_thread.is_empty()).then_some(resolved_thread.as_str()),
+        now,
+    )?;
     tracing::info!(schedule_id = %id, outcome, "run now answered");
     if let Some(text) = refusal {
         return Err(ToolErr::precondition(format!("{outcome}: {text}")));
@@ -126,6 +156,7 @@ pub async fn run_now(
         "scheduleId": id,
         "outcome": outcome,
         "runId": run_id,
+        "agentVersion": resolved_for_answer,
         "firedAt": rfc(fire_at),
     }))
 }
@@ -287,6 +318,8 @@ mod tests {
         let gw = Gw::default();
         *gw.fire_answer.lock().unwrap() = Some(Ok(FireOutcome::Accepted {
             run_id: "urn:vam:run:x".into(),
+            agent_version: "1.2.0".into(),
+            thread_id: "th_x".into(),
         }));
         let before = r.store.get_schedule("sch_a").unwrap().unwrap();
         let out = run_now(&r.ctx(), &gw, &me(), &args(), "run1")

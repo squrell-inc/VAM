@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vam_spec::v1::{
     CapabilityManifest, GrantTarget, OnBusy, PlaceMode, ResourceRef, RunGrant, RunGrantRequest,
-    RunSpec,
+    RunSpec, SpaceOrigin,
 };
 
 use crate::credentials::GrantInsert;
@@ -544,6 +544,10 @@ pub fn mint<'a>(
     };
     let fail = |e: OrchestratorError| refuse("grant_unavailable", e);
 
+    let space_origin = match plan.space {
+        SpacePlan::Existing(_) => SpaceOrigin::Existing,
+        SpacePlan::New { .. } => SpaceOrigin::Created,
+    };
     let space = match plan.space {
         SpacePlan::Existing(row) => *row,
         SpacePlan::New { label } => {
@@ -628,6 +632,9 @@ pub fn mint<'a>(
             on_busy: plan.on_busy as i32,
             playbook_ref: plan.playbook.map(|(_, reference)| reference),
             request_digest: constraints.digest(),
+            space_origin: space_origin as i32,
+            // Display only (not in the digest): the pin now; the fire follows the pin then.
+            agent_version: space.agent_version.clone().unwrap_or_default(),
         }),
     };
     Ok((grant, guard))

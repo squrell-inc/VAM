@@ -16,11 +16,14 @@ use chrono_tz::Tz;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
-use vam_spec::v1::{OnBusy, RunGrant, VamErrorCode};
+use vam_spec::v1::{OnBusy, RunGrant, SpaceOrigin, VamErrorCode};
 
 use crate::clock::Clock;
 use crate::grant::GrantToken;
-use crate::store::{Detail, Edit, FireRow, Inserted, NewSchedule, PendingRevoke, Rebind, Store};
+use crate::store::{
+    Detail, Edit, FireRow, Inserted, NewSchedule, PendingRevoke, Rebind, RequestMatch,
+    RequestScope, Store,
+};
 use crate::tools;
 use crate::when::{OnceWhen, When};
 
@@ -37,9 +40,11 @@ const IDENTITY_KEYS: &[&str] = &[
 const TITLE_MAX: usize = 200;
 const PREVIEW_CHARS: usize = 200;
 const DEFAULT_LIST_LIMIT: usize = 50;
-const MAX_LIST_LIMIT: usize = 200;
+pub(crate) const MAX_LIST_LIMIT: usize = 200;
 const RECENT_FIRES: usize = 10;
 const CLIENT_REQUEST_ID_MAX: usize = 128;
+/// The reason on the revoke a create queues for a grant it did not store (a replay).
+pub const DUPLICATE_CREATE: &str = "duplicate create";
 
 /// A typed tool error: the code, and a message that starts with the code's name so the model
 /// (which only sees the message) can repair its call.
@@ -61,6 +66,9 @@ impl ToolErr {
     }
     pub fn not_found() -> Self {
         Self::new(VamErrorCode::NotFound, "NOT_FOUND", "schedule not found")
+    }
+    pub fn already_exists(detail: impl AsRef<str>) -> Self {
+        Self::new(VamErrorCode::AlreadyExists, "ALREADY_EXISTS", detail)
     }
     pub fn precondition(detail: impl AsRef<str>) -> Self {
         Self::new(
@@ -294,6 +302,9 @@ struct GrantInfo {
     token: GrantToken,
     expires_at: i64,
     target_json: String,
+    /// The duplicate scope: the Space id (`EXISTING`) or `new` (`CREATED`) and the Space label.
+    /// `None` when `vamd` did not say where the Space came from (an older `vamd`): legacy scope.
+    scope: Option<(String, String)>,
 }
 
 fn label(name: &str, id: &str) -> String {
@@ -325,17 +336,31 @@ fn grant_info(g: Option<&RunGrant>) -> Result<GrantInfo, ToolErr> {
         Ok(OnBusy::Skip) => "SKIP",
         _ => "QUEUE",
     };
-    let target = json!({
+    let mut target = json!({
         "agentUrn": t.agent_urn,
         "space": label(&t.space_name, &t.space_id),
         "thread": label(&t.thread_name, &t.thread_id),
         "onBusy": on_busy,
     });
+    // The Space's pin when the schedule was made: display only, and only when vamd said it. The
+    // schedule does not bind it; each fire follows the pin and records what it ran (`fires`).
+    if !t.agent_version.is_empty() {
+        target["spaceAgentVersion"] = json!(t.agent_version);
+    }
+    let space_label = label(&t.space_name, &t.space_id);
+    let scope = match SpaceOrigin::try_from(t.space_origin) {
+        Ok(SpaceOrigin::Existing) if !t.space_id.is_empty() => {
+            Some((t.space_id.clone(), space_label))
+        }
+        Ok(SpaceOrigin::Created) => Some(("new".to_string(), space_label)),
+        _ => None,
+    };
     Ok(GrantInfo {
         id: g.grant_id.clone(),
         token: GrantToken::new(g.token.clone()),
         expires_at,
         target_json: target.to_string(),
+        scope,
     })
 }
 
@@ -388,9 +413,15 @@ fn item(d: &Detail, last_outcome: Option<String>) -> Map<String, Value> {
     if let Some(r) = &d.state_reason {
         m.insert("stateReason".into(), json!(r));
     }
-    if let Some(n) = d.next_fire_at {
-        m.insert("nextFireAt".into(), json!(rfc(n)));
-        m.insert("nextFireLocal".into(), json!(local_label(n, &d.timezone)));
+    // `null` (not absent) when nothing is scheduled: a revoked, completed or paused row says so.
+    match d.next_fire_at {
+        Some(n) => {
+            m.insert("nextFireAt".into(), json!(rfc(n)));
+            m.insert("nextFireLocal".into(), json!(local_label(n, &d.timezone)));
+        }
+        None => {
+            m.insert("nextFireAt".into(), Value::Null);
+        }
     }
     m.insert("expiresAt".into(), json!(rfc(d.grant_expires_at)));
     m.insert(
@@ -429,6 +460,13 @@ fn fire_json(f: &FireRow) -> Value {
     if let Some(r) = &f.run_id {
         m.insert("runId".into(), json!(r));
     }
+    // Absent (not null) for fires made before the columns existed or that started no run.
+    if let Some(v) = &f.agent_version {
+        m.insert("agentVersion".into(), json!(v));
+    }
+    if let Some(t) = &f.thread_id {
+        m.insert("threadId".into(), json!(t));
+    }
     m.insert("missedCount".into(), json!(f.missed_count));
     m.insert("attempts".into(), json!(f.attempts));
     Value::Object(m)
@@ -459,13 +497,28 @@ pub fn create(
     let now = ctx.clock.now();
     let now_s = now.timestamp();
 
+    // The duplicate scope: the Space the grant is bound to. The digest is the broker's own hash
+    // of the request (the grant's digest names a fresh thread id on every `thread: NEW`).
+    let scope = g
+        .scope
+        .as_ref()
+        .map(|(target_scope, space_label)| RequestScope {
+            target_scope: target_scope.clone(),
+            digest: request_digest(args, &title, catch_up),
+            space_label: space_label.clone(),
+        });
+
     // Q12: a retried create answers the schedule it made, and gives the extra grant up.
     if let Some(c) = crid {
-        if let Some(existing) =
-            ctx.store
-                .find_by_client_request(&caller.user_id, &caller.agent_urn, c)?
-        {
-            return duplicate(ctx, &existing, &g, now_s);
+        match ctx.store.find_by_client_request(
+            &caller.user_id,
+            &caller.agent_urn,
+            c,
+            scope.as_ref(),
+        )? {
+            RequestMatch::Same(id) => return replay(ctx, caller, &id, &g, now_s),
+            RequestMatch::Different(id) => return conflict(ctx, caller, &id, c, &g, now_s),
+            RequestMatch::None => {}
         }
     }
 
@@ -490,14 +543,14 @@ pub fn create(
         next_fire_at: Some(p.first.timestamp()),
         now: now_s,
     };
-    match ctx.store.insert_schedule_for_request(&new, crid)? {
+    match ctx
+        .store
+        .insert_schedule_for_request(&new, crid, scope.as_ref())?
+    {
         Inserted::New => {}
-        Inserted::Existing(id) => {
-            let existing = ctx
-                .store
-                .get_for_write(&id, &caller.user_id, &caller.agent_urn)?
-                .ok_or_else(ToolErr::not_found)?;
-            return duplicate(ctx, &existing, &g, now_s);
+        Inserted::Existing(id) => return replay(ctx, caller, &id, &g, now_s),
+        Inserted::Conflict(id) => {
+            return conflict(ctx, caller, &id, crid.unwrap_or_default(), &g, now_s)
         }
     }
     ctx.wake.notify_one();
@@ -506,20 +559,89 @@ pub fn create(
         .store
         .get_visible(&schedule_id, &caller.user_id, &caller.agent_urn)?
         .ok_or_else(ToolErr::not_found)?;
-    Ok(Value::Object(item(&d, None)))
+    let mut m = item(&d, None);
+    m.insert("existing".into(), json!(false));
+    Ok(Value::Object(m))
+}
+
+/// SHA-256 of the request's canonical JSON without `clientRequestId`, with the catch-up default
+/// filled in: two creates with the same digest ask for the same schedule.
+fn request_digest(args: &Map<String, Value>, title: &str, catch_up: &str) -> String {
+    fn canonical(v: &Value) -> Value {
+        match v {
+            Value::Object(m) => {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort();
+                Value::Object(
+                    keys.into_iter()
+                        .map(|k| (k.clone(), canonical(&m[k])))
+                        .collect(),
+                )
+            }
+            Value::Array(a) => Value::Array(a.iter().map(canonical).collect()),
+            other => other.clone(),
+        }
+    }
+    let mut m = args.clone();
+    m.remove("clientRequestId");
+    m.insert("title".into(), json!(title));
+    m.insert("catchUp".into(), json!(catch_up));
+    let text = canonical(&Value::Object(m)).to_string();
+    format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
+}
+
+/// Give the extra grant of a create that stored nothing up.
+fn give_up_extra(ctx: &Ctx<'_>, extra: &GrantInfo, now: i64) -> Result<(), ToolErr> {
+    ctx.store.queue_revoke(&PendingRevoke {
+        grant_id: extra.id.clone(),
+        token: extra.token.clone(),
+        reason: DUPLICATE_CREATE.into(),
+        created_at: now,
+        not_before: 0,
+    })?;
+    // Wake the loop so the drain does not wait out its sleep.
+    ctx.wake.notify_one();
+    Ok(())
+}
+
+/// A repeat of a create (same scope and request): answer the first schedule.
+fn replay(ctx: &Ctx<'_>, caller: &Caller, id: &str, extra: &GrantInfo, now: i64) -> Res {
+    let existing = ctx
+        .store
+        .get_for_write(id, &caller.user_id, &caller.agent_urn)?
+        .ok_or_else(ToolErr::not_found)?;
+    duplicate(ctx, &existing, extra, now)
+}
+
+/// The same `clientRequestId` in the same scope for another request: refuse, name the first.
+fn conflict(
+    ctx: &Ctx<'_>,
+    caller: &Caller,
+    id: &str,
+    crid: &str,
+    extra: &GrantInfo,
+    now: i64,
+) -> Res {
+    let first = ctx
+        .store
+        .get_for_write(id, &caller.user_id, &caller.agent_urn)?
+        .ok_or_else(ToolErr::not_found)?;
+    if extra.id != first.grant_id {
+        give_up_extra(ctx, extra, now)?;
+    }
+    let target = serde_json::from_str::<Value>(&first.target_json)
+        .ok()
+        .and_then(|v| v["space"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    Err(ToolErr::already_exists(format!(
+        "`clientRequestId` \"{crid}\" already made schedule {id} (workspace {target}) with a different request; \
+         use a new `clientRequestId` for a different schedule, or `schedule_update` to change {id}"
+    )))
 }
 
 fn duplicate(ctx: &Ctx<'_>, existing: &Detail, extra: &GrantInfo, now: i64) -> Res {
     if extra.id != existing.grant_id {
-        ctx.store.queue_revoke(&PendingRevoke {
-            grant_id: extra.id.clone(),
-            token: extra.token.clone(),
-            reason: "duplicate create".into(),
-            created_at: now,
-            not_before: 0,
-        })?;
-        // Wake the loop so the drain does not wait out its sleep.
-        ctx.wake.notify_one();
+        give_up_extra(ctx, extra, now)?;
     }
     tracing::info!(schedule_id = %existing.schedule_id, "create repeated; existing schedule returned");
     let mut m = item(existing, last_outcome(ctx.store, &existing.schedule_id)?);
@@ -1010,6 +1132,281 @@ mod tests {
         assert_eq!(other["scheduleId"], sid("D3"));
     }
 
+    /// A grant bound to `space` (an `sp_` id), as an up-to-date `vamd` issues it.
+    fn grant_in(id: &str, space: &str, origin: SpaceOrigin) -> RunGrant {
+        let mut g = grant(id, "2026-03-01T00:00:00Z");
+        let t = g.target.as_mut().unwrap();
+        t.space_id = space.into();
+        t.space_name = format!("ws {space}");
+        t.space_origin = origin as i32;
+        g
+    }
+
+    fn scoped_args(client_request_id: &str, title: &str) -> Map<String, Value> {
+        let mut a = create_args();
+        a.insert("clientRequestId".into(), json!(client_request_id));
+        a.insert("title".into(), json!(title));
+        a
+    }
+
+    #[test]
+    fn a_retry_that_only_pads_the_title_replays_and_a_new_title_conflicts() {
+        let r = rig();
+        let g = |id: &str| grant_in(id, "sp_1", SpaceOrigin::Existing);
+        let first = create(
+            &r.ctx(),
+            &admin(),
+            &scoped_args("req-t", "Nightly"),
+            Some(&g("T1")),
+        )
+        .unwrap();
+        let again = create(
+            &r.ctx(),
+            &admin(),
+            &scoped_args("req-t", "  Nightly "),
+            Some(&g("T2")),
+        )
+        .unwrap();
+        assert_eq!(first["scheduleId"], again["scheduleId"]);
+        assert_eq!(again["existing"], true);
+        let other = create(
+            &r.ctx(),
+            &admin(),
+            &scoped_args("req-t", "Weekly"),
+            Some(&g("T3")),
+        );
+        assert_eq!(other.unwrap_err().code, VamErrorCode::AlreadyExists);
+    }
+
+    fn revoked_grants(r: &Rig) -> Vec<String> {
+        let mut v: Vec<String> = r
+            .store
+            .due_revokes(i64::MAX)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.grant_id)
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_same_request_in_the_same_workspace_returns_the_first() {
+        let r = rig();
+        let a = scoped_args("req-1", "Note");
+        let first = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant_in("S1", "sp_1", SpaceOrigin::Existing)),
+        )
+        .unwrap();
+        assert_eq!(first["existing"], false);
+        let second = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant_in("S2", "sp_1", SpaceOrigin::Existing)),
+        )
+        .unwrap();
+        assert_eq!(second["existing"], true);
+        assert_eq!(second["scheduleId"], first["scheduleId"]);
+        assert!(r.store.get_schedule(sid("S2")).unwrap().is_none());
+        assert_eq!(revoked_grants(&r), vec!["rg_S2"]);
+    }
+
+    #[test]
+    fn the_same_request_id_in_another_workspace_is_an_independent_schedule() {
+        let r = rig();
+        let a = scoped_args("req-1", "Note");
+        let one = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant_in("W1", "sp_1", SpaceOrigin::Existing)),
+        )
+        .unwrap();
+        let two = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant_in("W2", "sp_2", SpaceOrigin::Existing)),
+        )
+        .unwrap();
+        assert_eq!(two["existing"], false);
+        assert_ne!(one["scheduleId"], two["scheduleId"]);
+        assert_eq!(two["target"]["space"], "ws sp_2 (sp_2)");
+        assert!(revoked_grants(&r).is_empty(), "no grant is given up");
+        // Retries stay per workspace.
+        let again = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant_in("W3", "sp_2", SpaceOrigin::Existing)),
+        )
+        .unwrap();
+        assert_eq!(again["existing"], true);
+        assert_eq!(again["scheduleId"], two["scheduleId"]);
+        // Removing one (what a revoke ends) leaves the other due.
+        assert!(r.store.delete_schedule(sid("W1")).unwrap());
+        let left = r.store.get_schedule(sid("W2")).unwrap().unwrap();
+        assert_eq!((left.state.as_str(), left.enabled), ("active", true));
+        assert!(left.next_fire_at.is_some());
+    }
+
+    #[test]
+    fn the_same_workspace_with_another_request_is_already_exists_naming_the_first() {
+        let r = rig();
+        let first = create(
+            &r.ctx(),
+            &admin(),
+            &scoped_args("req-1", "Note"),
+            Some(&grant_in("C1", "sp_1", SpaceOrigin::Existing)),
+        )
+        .unwrap();
+        let err = create(
+            &r.ctx(),
+            &admin(),
+            &scoped_args("req-1", "A different note"),
+            Some(&grant_in("C2", "sp_1", SpaceOrigin::Existing)),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, VamErrorCode::AlreadyExists);
+        assert!(
+            err.message.starts_with("ALREADY_EXISTS:"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message.contains(first["scheduleId"].as_str().unwrap()),
+            "{}",
+            err.message
+        );
+        assert!(err.message.contains("sp_1"), "{}", err.message);
+        assert!(r.store.get_schedule(sid("C2")).unwrap().is_none());
+        assert_eq!(
+            revoked_grants(&r),
+            vec!["rg_C2"],
+            "the extra grant is revoked"
+        );
+        // The first is untouched.
+        let d = r
+            .store
+            .get_for_write(
+                first["scheduleId"].as_str().unwrap(),
+                "u_admin",
+                "urn:vam:agent:a",
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.title, "Note");
+    }
+
+    #[test]
+    fn a_new_workspace_each_time_scopes_as_new() {
+        let r = rig();
+        let a = scoped_args("req-1", "Note");
+        let one = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant_in("N1", "sp_7", SpaceOrigin::Created)),
+        )
+        .unwrap();
+        // A fresh Space has a fresh id, but the scope is `new`: the same request is a replay.
+        let two = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant_in("N2", "sp_8", SpaceOrigin::Created)),
+        )
+        .unwrap();
+        assert_eq!(two["existing"], true);
+        assert_eq!(two["scheduleId"], one["scheduleId"]);
+        let err = create(
+            &r.ctx(),
+            &admin(),
+            &scoped_args("req-1", "Other"),
+            Some(&grant_in("N3", "sp_9", SpaceOrigin::Created)),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, VamErrorCode::AlreadyExists);
+        // An existing workspace is another scope.
+        let three = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant_in("N4", "sp_1", SpaceOrigin::Existing)),
+        )
+        .unwrap();
+        assert_eq!(three["existing"], false);
+    }
+
+    #[test]
+    fn a_legacy_row_matches_only_when_its_target_is_the_same_workspace() {
+        let r = rig();
+        // A row an older broker stored: legacy column, no scope. Its target is `assistant (sp_1)`.
+        let mut a = create_args();
+        a.insert("clientRequestId".into(), json!("req-1"));
+        let old = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant("L1", "2026-03-01T00:00:00Z")),
+        )
+        .unwrap();
+        // A new-style retry for the same workspace label is the legacy match.
+        let mut same = grant_in("L2", "sp_1", SpaceOrigin::Existing);
+        same.target.as_mut().unwrap().space_name = "assistant".into();
+        let hit = create(&r.ctx(), &admin(), &a, Some(&same)).unwrap();
+        assert_eq!(hit["existing"], true);
+        assert_eq!(hit["scheduleId"], old["scheduleId"]);
+        // Another workspace proceeds as new, and its own row is scoped.
+        let other = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant_in("L3", "sp_2", SpaceOrigin::Existing)),
+        )
+        .unwrap();
+        assert_eq!(other["existing"], false);
+        assert_ne!(other["scheduleId"], old["scheduleId"]);
+        // The legacy row was not rewritten.
+        let d = r
+            .store
+            .get_for_write(
+                old["scheduleId"].as_str().unwrap(),
+                "u_admin",
+                "urn:vam:agent:a",
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.title, "Nightly");
+    }
+
+    #[test]
+    fn an_unspecified_origin_uses_the_legacy_scope() {
+        let r = rig();
+        let a = scoped_args("req-1", "Note");
+        let one = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant_in("U1", "sp_1", SpaceOrigin::Unspecified)),
+        )
+        .unwrap();
+        // An older vamd reports no origin: another workspace is still a replay, as before.
+        let two = create(
+            &r.ctx(),
+            &admin(),
+            &a,
+            Some(&grant_in("U2", "sp_2", SpaceOrigin::Unspecified)),
+        )
+        .unwrap();
+        assert_eq!(two["existing"], true);
+        assert_eq!(two["scheduleId"], one["scheduleId"]);
+    }
+
     #[test]
     fn list_is_owner_first_and_hides_the_message() {
         let r = rig();
@@ -1070,6 +1467,8 @@ mod tests {
                     fire_at: 1011,
                     outcome: "skipped_busy".into(),
                     run_id: None,
+                    agent_version: None,
+                    thread_id: None,
                 }),
                 missed: None,
                 next_fire_at: None,
@@ -1087,6 +1486,66 @@ mod tests {
         assert_eq!(fires[0]["outcome"], "skipped_busy");
         assert!(out.to_string().contains("\"outcome\":\"skipped_busy\""));
         assert_eq!(out["lastOutcome"], "skipped_busy");
+    }
+
+    #[test]
+    fn the_creation_pin_is_shown_on_a_new_row_and_absent_when_vamd_sent_none() {
+        let r = rig();
+        let mut g = grant("PIN1", "2026-03-01T00:00:00Z");
+        g.target.as_mut().unwrap().agent_version = "1.2.0".into();
+        let out = create(&r.ctx(), &admin(), &create_args(), Some(&g)).unwrap();
+        assert_eq!(out["target"]["spaceAgentVersion"], "1.2.0");
+        let got = get(
+            &r.ctx(),
+            &admin(),
+            &obj(json!({"scheduleId": out["scheduleId"]})),
+        )
+        .unwrap();
+        assert_eq!(got["target"]["spaceAgentVersion"], "1.2.0");
+        // No pin sent (an older vamd, or a Space with none yet): the key is absent, not null.
+        let plain = make(&r, &admin(), "PIN2");
+        assert!(
+            plain["target"].get("spaceAgentVersion").is_none(),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    fn get_shows_the_version_and_thread_a_fire_resolved_and_omits_them_for_older_fires() {
+        let r = rig();
+        make(&r, &admin(), "V1");
+        for (i, k) in ["a", "b"].iter().enumerate() {
+            r.store
+                .begin_fire(sid("V1"), 1000 + i as i64, "scheduled", k, None, 5)
+                .unwrap();
+        }
+        // The newer fire resolved a version; the older one is a fire from before the columns.
+        r.store
+            .settle(&crate::store::Settle {
+                schedule_id: sid("V1").into(),
+                fire: Some(crate::store::SettledFire {
+                    fire_at: 1001,
+                    outcome: "accepted".into(),
+                    run_id: Some("urn:vam:run:r1".into()),
+                    agent_version: Some("1.1.0".into()),
+                    thread_id: Some("th_9".into()),
+                }),
+                missed: None,
+                next_fire_at: Some(2000),
+                state: "active".into(),
+                reason: None,
+                enabled: true,
+                revoke: None,
+                now: 9,
+                expected_version: 0,
+            })
+            .unwrap();
+        let out = get(&r.ctx(), &admin(), &obj(json!({"scheduleId": sid("V1")}))).unwrap();
+        let fires = out["fires"].as_array().unwrap();
+        assert_eq!(fires[0]["agentVersion"], "1.1.0");
+        assert_eq!(fires[0]["threadId"], "th_9");
+        assert!(fires[1].get("agentVersion").is_none() && fires[1].get("threadId").is_none());
+        assert!(out.to_string().contains("\"agentVersion\":\"1.1.0\""));
     }
 
     #[test]
