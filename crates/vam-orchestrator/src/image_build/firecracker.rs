@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::build::GUEST_DEBS;
-use super::driver::{BuildDriver, BuildError, BuilderJob, BuilderReport};
+use super::driver::{BuildDriver, BuildError, BuilderJob, BuilderReport, TestJob, TestReport};
 use crate::VmmFactory;
 
 /// The builder VM's guest CID. It has no host listener, so nothing connects; it only has to be
@@ -29,32 +29,40 @@ pub struct FirecrackerDriver {
     pub jail_owner: Option<(u32, u32)>,
 }
 
-impl BuildDriver for FirecrackerDriver {
-    fn run(&self, job: &BuilderJob<'_>) -> Result<BuilderReport, BuildError> {
+impl FirecrackerDriver {
+    /// Boots one VM with `rootfs` as its root, `data` as `/dev/vdb` and `flag` on the kernel
+    /// command line, and waits for the guest to power off. No network device is ever added.
+    fn boot_and_wait(
+        &self,
+        rootfs: &Path,
+        data: &Path,
+        flag: &str,
+        limits: &super::driver::Limits,
+    ) -> Result<(), BuildError> {
         let fail =
             |what: &str, e: &dyn std::fmt::Display| BuildError::Builder(format!("{what}: {e}"));
         let mut vmm = (self.vmm_factory)(&self.vm_id, BUILDER_CID);
         vmm.spawn().map_err(|e| fail("starting the VMM", &e))?;
         let config = vam_core::MicroVmConfigBuilder::new()
             .with_kernel(self.kernel.clone())
-            .with_rootfs(self.from_rootfs.clone())
-            .with_limits(job.limits.vcpu, job.limits.mem_mib as usize)
+            .with_rootfs(rootfs.to_path_buf())
+            .with_limits(limits.vcpu, limits.mem_mib as usize)
             .with_guest_cid(BUILDER_CID)
             .with_boot_arg(&format!(
-                "instance_id={} cid={BUILDER_CID} clocksource=kvm-clock vam_image_build=1",
+                "instance_id={} cid={BUILDER_CID} clocksource=kvm-clock {flag}",
                 self.vm_id
             ))
-            .with_data_drive(job.work_image.to_path_buf())
+            .with_data_drive(data.to_path_buf())
             .build()
-            .map_err(|e| fail("configuring the builder VM", &e))?;
+            .map_err(|e| fail("configuring the VM", &e))?;
         vmm.configure_hardware(&config, None)
-            .map_err(|e| fail("configuring the builder VM", &e))?;
+            .map_err(|e| fail("configuring the VM", &e))?;
         vmm.start_instance(None)
-            .map_err(|e| fail("booting the builder VM", &e))?;
+            .map_err(|e| fail("booting the VM", &e))?;
 
-        // The guest powers off when the install ends; the VMM process exits with it.
+        // The guest powers off when it is done; the VMM process exits with it.
         let pid = vmm.get_pid();
-        let deadline = Instant::now() + Duration::from_secs(job.limits.timeout_secs);
+        let deadline = Instant::now() + Duration::from_secs(limits.timeout_secs);
         let mut timed_out = false;
         while pid.is_some_and(vam_core::jail::process_alive) {
             if Instant::now() >= deadline {
@@ -66,13 +74,30 @@ impl BuildDriver for FirecrackerDriver {
         let _ = vmm.shutdown();
         vmm.cleanup_after_exit();
         if timed_out {
-            return Err(BuildError::Timeout(job.limits.timeout_secs));
+            return Err(BuildError::Timeout(limits.timeout_secs));
         }
         if let Some((uid, gid)) = self.jail_owner {
-            vam_core::jail::reclaim_owned(job.work_image, uid, gid)
-                .map_err(|e| fail("taking the work disk back from the jail", &e))?;
+            vam_core::jail::reclaim_owned(data, uid, gid)
+                .map_err(|e| fail("taking the disk back from the jail", &e))?;
         }
+        Ok(())
+    }
+}
+
+impl BuildDriver for FirecrackerDriver {
+    fn run(&self, job: &BuilderJob<'_>) -> Result<BuilderReport, BuildError> {
+        self.boot_and_wait(
+            &self.from_rootfs,
+            job.work_image,
+            "vam_image_build=1",
+            job.limits,
+        )?;
         read_result(job.work_image)
+    }
+
+    fn test(&self, job: &TestJob<'_>) -> Result<TestReport, BuildError> {
+        self.boot_and_wait(job.rootfs, job.test_disk, "vam_image_test=1", job.limits)?;
+        read_test_result(job.test_disk)
     }
 }
 
@@ -117,6 +142,53 @@ pub fn read_result(image: &Path) -> Result<BuilderReport, BuildError> {
             .status();
     }
     Ok(BuilderReport { installed })
+}
+
+/// Reads what the test guest left on its disk.
+pub fn read_test_result(disk: &Path) -> Result<TestReport, BuildError> {
+    let get = |name: &str| debugfs(disk, &format!("cat /{name}"));
+    let code = get("exit-code")
+        .and_then(|c| c.trim().parse::<i32>().ok())
+        .ok_or_else(|| BuildError::Builder("the test VM left no result".into()))?;
+    Ok(TestReport {
+        exit_code: code,
+        log: get("test.log").unwrap_or_default(),
+        installed: parse_installed(&get("installed.txt").unwrap_or_default()),
+    })
+}
+
+/// A small ext4 disk holding `test.sh`, the recipe's `TEST` command. The command is the
+/// author's own and runs only in the network-less test VM.
+pub fn make_test_disk(path: &Path, command: &str) -> Result<(), BuildError> {
+    let io = |e: std::io::Error| BuildError::Builder(format!("making the test disk: {e}"));
+    let dir = path.with_extension("src");
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    std::fs::write(dir.join("test.sh"), format!("set -e\n{command}\n")).map_err(io)?;
+    let out = Command::new("mke2fs")
+        .args([
+            "-q",
+            "-F",
+            "-t",
+            "ext4",
+            "-O",
+            "^has_journal",
+            "-N",
+            "64",
+            "-d",
+        ])
+        .arg(&dir)
+        .arg(path)
+        .arg("8M")
+        .output()
+        .map_err(io)?;
+    let _ = std::fs::remove_dir_all(&dir);
+    if !out.status.success() {
+        return Err(BuildError::Builder(format!(
+            "making the test disk: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    Ok(())
 }
 
 /// `name version` lines from `dpkg-query`.

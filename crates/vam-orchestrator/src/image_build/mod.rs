@@ -9,10 +9,13 @@
 // Firecracker driver that runs the install follows in this wave.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub mod admit;
 pub mod build;
 pub mod deps;
 pub mod driver;
 pub mod fetch;
 pub mod firecracker;
+pub mod runner;
 pub mod sbom;
+pub mod service;
 pub mod workdisk;

@@ -770,7 +770,8 @@ pub async fn start_run(
             .resource_requirements
             .as_ref()
             .map(|r| (r.vcpu_count, r.memory_mib));
-        let size = crate::vm_size::SizeClasses::from_env().resolve(request, None);
+        let size = crate::vm_size::SizeClasses::from_env()
+            .resolve_floor(request, crate::node_base::image_floor(&image));
         let row = crate::session_image::SessionImage {
             image: image.clone(),
             vcpu: size.size.vcpu,

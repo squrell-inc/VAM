@@ -307,6 +307,7 @@ mod tests {
         }
         let w = world();
         let failing = FakeDriver {
+            test_report: None,
             fail_with: Some("dpkg exited 1".into()),
         };
         let e = run(&w, &failing, &small()).expect_err("fails");
