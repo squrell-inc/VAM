@@ -16,4 +16,5 @@ pub mod driver;
 pub mod fetch;
 pub mod firecracker;
 pub mod sbom;
+pub mod service;
 pub mod workdisk;

@@ -1,0 +1,123 @@
+//! The node's build queue: one image build at a time, each ending admitted or failed. A build
+//! that finds the queue busy waits its turn. While it waits or runs, `status.images` shows the
+//! image as `building`; if it fails it shows `failed` until the next attempt.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use vam_spec::image_lock::ImageLock;
+
+use super::admit;
+use super::build::{BuiltImage, ImageBuildError};
+use crate::node_base::{clear_build_state, set_build_state};
+
+/// Held for the length of a build: the queue of one.
+static QUEUE: Mutex<()> = Mutex::new(());
+
+pub struct Admission<'a> {
+    /// The image's name as `status.images` shows it, `ns/name:major`.
+    pub name: &'a str,
+    pub version: &'a str,
+    pub runtimes: &'a [(String, String)],
+    pub lock: &'a ImageLock,
+    pub images_dir: &'a Path,
+}
+
+/// Runs `build` once the queue is free, checks what the builder installed against the lock and
+/// installs the image. Returns the image's folder, or why it was not admitted.
+pub(crate) fn run_queued<F>(a: &Admission<'_>, build: F) -> Result<PathBuf, String>
+where
+    F: FnOnce() -> Result<BuiltImage, ImageBuildError>,
+{
+    set_build_state(a.name, a.version, "building");
+    let _turn = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let result = admit_one(a, build);
+    match &result {
+        Ok(_) => clear_build_state(a.name),
+        Err(_) => set_build_state(a.name, a.version, "failed"),
+    }
+    result
+}
+
+fn admit_one<F>(a: &Admission<'_>, build: F) -> Result<PathBuf, String>
+where
+    F: FnOnce() -> Result<BuiltImage, ImageBuildError>,
+{
+    let built = build().map_err(|e| e.to_string())?;
+    let problems = admit::compare(&built.report.installed, a.lock);
+    if !problems.is_empty() {
+        return Err(format!(
+            "the built image does not match its lock: {}",
+            problems.join("; ")
+        ));
+    }
+    admit::install(a.images_dir, a.name, a.version, a.runtimes, &built.rootfs)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image_build::driver::BuilderReport;
+    use vam_spec::image_lock::{AptLock, AptPackage, SCHEMA};
+
+    fn lock() -> ImageLock {
+        ImageLock {
+            schema: SCHEMA.into(),
+            recipe_hash: "x".into(),
+            apt: Some(AptLock {
+                suite: "trixie".into(),
+                snapshot: "20261101T000000Z".into(),
+                in_release_sha256: "a".repeat(64),
+                packages: vec![AptPackage {
+                    name: "jq".into(),
+                    version: "1.7".into(),
+                    arch: "amd64".into(),
+                    filename: "pool/main/j/jq.deb".into(),
+                    sha256: "b".repeat(64),
+                    size: 1,
+                }],
+            }),
+            pip: vec![],
+            npm: vec![],
+        }
+    }
+
+    fn built(dir: &Path, installed: Vec<(String, String)>) -> BuiltImage {
+        let rootfs = dir.join("work.ext4");
+        std::fs::write(&rootfs, b"img").unwrap();
+        BuiltImage {
+            rootfs,
+            sbom: dir.join("sbom.json"),
+            report: BuilderReport { installed },
+        }
+    }
+
+    #[test]
+    fn a_matching_build_is_installed_and_a_mismatch_is_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("images");
+        std::fs::create_dir(&images).unwrap();
+        let l = lock();
+        let a = Admission {
+            name: "zz/svc-test:1",
+            version: "1.0.0",
+            runtimes: &[],
+            lock: &l,
+            images_dir: &images,
+        };
+        let bad = run_queued(&a, || Ok(built(dir.path(), vec![])));
+        assert!(bad.unwrap_err().contains("jq 1.7 is locked"));
+        assert!(crate::node_base::report_images()
+            .iter()
+            .any(|i| i.name == a.name && i.state == "failed"));
+        let ok = run_queued(&a, || {
+            Ok(built(dir.path(), vec![("jq".into(), "1.7".into())]))
+        })
+        .unwrap();
+        assert!(ok.join("rootfs.ext4").exists());
+        assert!(!crate::node_base::report_images()
+            .iter()
+            .any(|i| i.name == a.name));
+    }
+}
