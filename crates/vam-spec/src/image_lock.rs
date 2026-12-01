@@ -50,6 +50,8 @@ pub struct AptPackage {
     pub name: String,
     pub version: String,
     pub arch: String,
+    /// Path of the `.deb` under the snapshot archive root, as the `Packages` index gives it.
+    pub filename: String,
     pub sha256: String,
     pub size: u64,
 }
@@ -214,6 +216,18 @@ impl ImageLock {
                 errors.push("Vamfile.lock apt inReleaseSha256 is not a SHA-256".into());
             }
             for p in &apt.packages {
+                let f = &p.filename;
+                let plain = f.starts_with("pool/main/")
+                    && f.ends_with(".deb")
+                    && !f.contains("..")
+                    && f.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "/._+-~:".contains(c));
+                if !plain {
+                    errors.push(format!(
+                        "Vamfile.lock apt '{}' has a filename outside pool/main/",
+                        p.name
+                    ));
+                }
                 if !sha(&p.sha256) {
                     errors.push(format!("Vamfile.lock apt '{}' has no valid sha256", p.name));
                 }
@@ -266,6 +280,7 @@ mod tests {
                         name: "jq".into(),
                         version: "1.7.1-6".into(),
                         arch: "amd64".into(),
+                        filename: "pool/main/j/jq/jq.deb".into(),
                         sha256: sha(),
                         size: 10,
                     },
@@ -273,6 +288,7 @@ mod tests {
                         name: "libjq1".into(),
                         version: "1.7.1-6".into(),
                         arch: "amd64".into(),
+                        filename: "pool/main/j/jq/jq.deb".into(),
                         sha256: sha(),
                         size: 20,
                     },
@@ -319,6 +335,24 @@ mod tests {
             "{e:?}"
         );
         assert!(e.iter().any(|m| m.contains("pip 'requests'")), "{e:?}");
+    }
+
+    #[test]
+    fn an_apt_filename_that_leaves_the_pool_is_refused() {
+        let r = vamfile_lite::parse(RECIPE).expect("recipe");
+        let mut lock = lock_for(&r);
+        if let Some(apt) = lock.apt.as_mut() {
+            apt.packages[0].filename = "pool/main/../../evil.deb".into();
+            apt.packages[1].filename = "https://evil.example/x.deb".into();
+        }
+        let e = lock.check(&r, None);
+        assert_eq!(
+            e.iter()
+                .filter(|m| m.contains("outside pool/main/"))
+                .count(),
+            2,
+            "{e:?}"
+        );
     }
 
     #[test]

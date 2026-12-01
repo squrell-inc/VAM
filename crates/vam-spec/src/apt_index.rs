@@ -17,6 +17,7 @@ pub struct IndexEntry {
     pub name: String,
     pub version: String,
     pub arch: String,
+    pub filename: String,
     pub sha256: String,
     pub size: u64,
     /// Each element is one dependency; each inner `Vec` the alternatives (`a | b`) of it.
@@ -75,6 +76,7 @@ pub fn parse_packages(text: &str) -> Result<Vec<IndexEntry>, AptError> {
         out.push(IndexEntry {
             version: need("Version")?,
             arch: need("Architecture")?,
+            filename: need("Filename")?,
             sha256: need("SHA256")?,
             size,
             depends: relation(fields.get("Pre-Depends"))
@@ -172,6 +174,7 @@ pub fn closure(
             name: e.name.clone(),
             version: e.version.clone(),
             arch: e.arch.clone(),
+            filename: e.filename.clone(),
             sha256: e.sha256.clone(),
             size: e.size,
         })
@@ -184,7 +187,7 @@ mod tests {
 
     fn stanza(name: &str, depends: &str, provides: &str) -> String {
         let mut s = format!(
-            "Package: {name}\nVersion: 1.0\nArchitecture: amd64\nSize: 5\nSHA256: {}\n",
+            "Package: {name}\nVersion: 1.0\nArchitecture: amd64\nFilename: pool/main/x/{name}.deb\nSize: 5\nSHA256: {}\n",
             "b".repeat(64)
         );
         if !depends.is_empty() {
@@ -240,8 +243,10 @@ mod tests {
 
     #[test]
     fn a_stanza_without_a_hash_is_refused() {
-        let e = parse_packages("Package: x\nVersion: 1\nArchitecture: amd64\nSize: 1\n")
-            .expect_err("no sha");
+        let e = parse_packages(
+            "Package: x\nVersion: 1\nArchitecture: amd64\nFilename: pool/x.deb\nSize: 1\n",
+        )
+        .expect_err("no sha");
         assert_eq!(e, AptError::Missing("x".into(), "SHA256"));
     }
 }
