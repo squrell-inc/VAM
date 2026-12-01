@@ -13,11 +13,36 @@ pub enum ImageCmd {
         /// The image directory, such as listings/<listing>/images/<name>.
         dir: PathBuf,
     },
+    /// Write Vamfile.lock and packages.txt: the apt closure (signature-checked) and pip/npm hashes.
+    Lock {
+        /// The image directory.
+        dir: PathBuf,
+        /// snapshot.debian.org timestamp (YYYYMMDDTHHMMSSZ). Default: the existing lock's, else now.
+        #[arg(long)]
+        snapshot: Option<String>,
+        /// File of apt package names the base image already holds, one per line.
+        #[arg(long)]
+        installed: Option<PathBuf>,
+    },
 }
 
-pub fn run(cmd: ImageCmd) -> Result<()> {
+pub async fn run(cmd: ImageCmd) -> Result<()> {
     match cmd {
         ImageCmd::Check { dir } => check(&dir),
+        ImageCmd::Lock {
+            dir,
+            snapshot,
+            installed,
+        } => {
+            super::image_lock::run(
+                &dir,
+                super::image_lock::Options {
+                    snapshot,
+                    installed,
+                },
+            )
+            .await
+        }
     }
 }
 

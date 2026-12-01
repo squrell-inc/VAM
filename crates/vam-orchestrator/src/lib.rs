@@ -60,6 +60,7 @@ pub mod hsp_echo_effects;
 pub mod hsp_hooks;
 pub mod hsp_registry;
 pub mod hsp_store;
+pub mod image_build;
 pub mod inbox;
 pub mod inbox_store;
 pub mod isolation;

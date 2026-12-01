@@ -2,6 +2,7 @@ pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/vam.v1.rs"));
 }
 
+pub mod apt_index;
 pub mod args_digest;
 pub mod build_info;
 pub mod call_check;
