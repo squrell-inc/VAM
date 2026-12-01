@@ -27,6 +27,34 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    /// The defaults with `VAMD_IMAGE_BUILD_VCPU`, `_MEM_MIB`, `_TIMEOUT_SECS`, `_WORK_BYTES` and
+    /// `_IMAGE_MAX_BYTES` applied. A value that is not a positive number is ignored.
+    pub fn from_env() -> Self {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let num = |k: &str| {
+            get(&format!("VAMD_IMAGE_BUILD_{k}"))
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|n| *n > 0)
+        };
+        let d = Self::default();
+        Limits {
+            vcpu: num("VCPU")
+                .and_then(|n| u8::try_from(n).ok())
+                .unwrap_or(d.vcpu),
+            mem_mib: num("MEM_MIB")
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(d.mem_mib),
+            timeout_secs: num("TIMEOUT_SECS").unwrap_or(d.timeout_secs),
+            work_bytes: num("WORK_BYTES").unwrap_or(d.work_bytes),
+            image_max_bytes: num("IMAGE_MAX_BYTES").unwrap_or(d.image_max_bytes),
+        }
+    }
+}
+
 /// One install job for the builder.
 pub struct BuilderJob<'a> {
     /// The disk to boot and change in place.
@@ -72,5 +100,27 @@ impl BuildDriver for FakeDriver {
                 .map(|d| (d.trim_end_matches(".deb").to_string(), String::new()))
                 .collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn env_values_override_the_defaults_and_junk_is_ignored() {
+        let l = Limits::from_lookup(|k| match k {
+            "VAMD_IMAGE_BUILD_VCPU" => Some("4".into()),
+            "VAMD_IMAGE_BUILD_TIMEOUT_SECS" => Some("0".into()),
+            "VAMD_IMAGE_BUILD_MEM_MIB" => Some("lots".into()),
+            "VAMD_IMAGE_BUILD_WORK_BYTES" => Some(" 1048576 ".into()),
+            _ => None,
+        });
+        let d = Limits::default();
+        assert_eq!(l.vcpu, 4);
+        assert_eq!(l.timeout_secs, d.timeout_secs);
+        assert_eq!(l.mem_mib, d.mem_mib);
+        assert_eq!(l.work_bytes, 1_048_576);
+        assert_eq!(l.image_max_bytes, d.image_max_bytes);
     }
 }
