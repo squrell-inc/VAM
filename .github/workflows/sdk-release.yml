@@ -6,9 +6,11 @@ name: SDK release
 #   - run it by hand (workflow_dispatch) with a version; `dry_run` defaults to true.
 # `verify` runs the same checks as the sdk job in rust.yml and packs the tarball. `publish` runs only
 # when it is not a dry run, after the owner approves the protected `npm-publish` environment, and
-# publishes the exact tarball `verify` packed, with npm provenance (signed by this workflow's OIDC
-# identity). A version with a prerelease part (0.2.0-rc.1) goes to the `next` dist-tag, so
-# `npm i @squrell/app-sdk` never picks it up; a plain version goes to `latest`.
+# stages the exact tarball `verify` packed (`npm stage publish`, with npm provenance signed by this
+# workflow's OIDC identity). The token needs no 2FA bypass. The version goes live only when the owner
+# approves the staged version on npmjs.com with 2FA (`npm stage approve`). A version with a
+# prerelease part (0.2.0-rc.1) goes to the `next` dist-tag, so `npm i @squrell/app-sdk` never
+# picks it up; a plain version goes to `latest`.
 # Same rules as the release workflows: top-level `permissions: {}`, every action pinned by full SHA,
 # no caches, inputs reach the shell only through `env:`.
 run-name: "sdk release ${{ inputs.version || github.ref_name }} (dry run: ${{ inputs.dry_run || false }})"
@@ -127,7 +129,9 @@ jobs:
         with:
           name: sdk-tarball
           path: ${{ runner.temp }}/pack
-      - name: Publish with provenance
+      - name: Install an npm that has `npm stage` (11.15 or later)
+        run: npm install -g npm@11.21.2
+      - name: Stage the package with provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
@@ -138,5 +142,5 @@ jobs:
           shopt -s nullglob
           files=("$RUNNER_TEMP"/pack/*.tgz)
           [ "${#files[@]}" -eq 1 ] || { echo "::error::expected one tarball"; exit 1; }
-          npm publish "${files[0]}" --access public --provenance --tag "$DIST_TAG"
-          echo "Published @squrell/app-sdk@$VERSION to dist-tag $DIST_TAG" >> "$GITHUB_STEP_SUMMARY"
+          npm stage publish "${files[0]}" --access public --provenance --tag "$DIST_TAG"
+          echo "Staged @squrell/app-sdk@$VERSION for dist-tag $DIST_TAG. It is not public yet: approve it with 2FA on npmjs.com (package, Staged versions) or \`npm stage approve <stage-id>\`." >> "$GITHUB_STEP_SUMMARY"

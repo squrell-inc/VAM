@@ -10,7 +10,11 @@ proves:
   - schedule-set-to-skip-does-not-wait-for-a-busy-workspace
   - schedule-for-a-new-workspace-runs-there
   - another-users-schedules-are-invisible
+  - same-request-in-two-workspaces-makes-two-schedules
   - skipped-schedule-is-told-once-a-day
+  - revoked-grant-shows-the-schedule-revoked
+  - revoked-schedule-keeps-its-history
+  - scheduled-run-records-the-agent-version
   - brokers/vam-schedule/tests/fire_loop.rs
   - brokers/vam-schedule/tests/log_redaction.rs
   - brokers/vam-schedule/src/when.rs::floor_cases
@@ -81,7 +85,9 @@ One loop sleeps until the earliest due time, for at most 30 seconds, and wakes e
 | `BUSY` with `ACTIVE_RUN` | Retries with the same key until `not_after`, then records `skipped_busy`. |
 | `RATE_LIMITED`, `UNAVAILABLE`, or no answer | Retries with the same key: exponential backoff with full jitter, from 2 seconds up to 5 minutes, never sooner than `retry_after_ms`. The backoff is stored, so it survives a restart. At `not_after` it gives up with `failed_unavailable`. |
 | `DENIED` `REVOKED` or `EXPIRED` | The schedule becomes `revoked` or `expired` and is disabled. |
-| `DENIED` for any other reason | The schedule becomes `needs_attention` with the reason and is disabled. The grant is kept: fix the cause and resume with `schedule_update`. |
+| `DENIED` for any other reason | The schedule becomes `needs_attention` with the reason and is disabled. The grant is kept: fix the cause and resume with `schedule_update`. A Space pinned to a withdrawn (yanked) agent version answers `DENIED` `AGENT_UNAVAILABLE`, so the reason is `agent_unavailable`; the schedule does not move the pin. |
+
+A fire is not the only way the broker learns that a grant is gone; see [A revoked grant reads as revoked](#a-revoked-grant-reads-as-revoked).
 
 A one-off is `completed` after an accepted, queued or duplicate fire, and its grant is withdrawn. A one-off whose fire is skipped or gives up also ends `completed`. A `QUEUED` fire is discarded if its grant is revoked, so the grant of a queued one-off is kept until `not_after`.
 
@@ -91,16 +97,39 @@ When a fire is skipped on a busy Space, `vamd` tells the owner once per grant an
 
 `active`, `needs_attention`, `revoked`, `expired`, `completed` and `deleting`. A revoked or expired schedule can only be repaired by an `update` with a new `run`. A completed or deleting one cannot be changed.
 
+## Which agent version a schedule runs
+
+A schedule follows its Space's pinned agent version. The grant binds the Space, the thread and the agent, never a version, so each fire starts on whatever the Space is pinned to at that moment. When the Space is upgraded or rolled back, the schedule moves with it at its next fire. Nothing is asked of the schedule and nothing breaks.
+
+What the schedule keeps is a record:
+
+* **Per fire.** When `vamd` starts the run it reports the version the run resolved and the thread it runs in. `schedule_get` shows them on each fire as `agentVersion` and `threadId`, so an upgrade or rollback is visible in the history. A fire that started no run (skipped, denied, or still queued behind a live run) has neither, and neither do fires made before this was recorded.
+* **At creation.** A schedule made now shows the Space's pin at that time as `target.spaceAgentVersion`. It is for display only: it is not part of the grant, it is not checked at fire time, and it does not change when the Space does. It is absent when the Space has no pin yet and on older schedules.
+* **A withdrawn pin.** If the Space is pinned to a version its publisher has withdrawn, `vamd` refuses the fire as `AGENT_UNAVAILABLE` and the schedule becomes `needs_attention`. Moving the Space to a released version (the Space upgrade or rollback) and then resuming the schedule with `schedule_update` starts it again. The broker never moves the pin.
+
+An older `vamd` does not report the version, so those fields stay absent.
+
 ## Who sees a schedule
 
 The broker keeps its store by the user id and agent urn that `vamd` stamps on each call. A user sees only their own schedules. An id that is not theirs answers `NOT_FOUND`, the same as a missing one. Only the owner, through the agent that made the schedule, may update, delete or run it.
 
-The schedule id is `sch_` and 26 hex characters derived from the grant id. A retried create with the same `clientRequestId` returns the first schedule and withdraws the extra grant it received.
+The schedule id is `sch_` and 26 hex characters derived from the grant id. A create answers `existing: false` for a schedule it made and `existing: true` for a replay. A `clientRequestId` is scoped to the workspace the schedule runs in (the Space id, or `new` when the grant created the Space). In the same workspace, a retried create with the same request returns the first schedule with `existing: true` and withdraws the extra grant it received; the same id with a different request answers `ALREADY_EXISTS`, names the first schedule and its workspace, and withdraws the extra grant. In another workspace the same id makes an independent schedule with its own grant: revoking one leaves the other firing. Schedules made before this scoping keep the old match, and only for the workspace they were made for. Behind an older `vamd` that does not report where the Space came from, the id is not scoped by workspace.
+
+## A revoked grant reads as revoked
+
+`vamd` already refuses to start a run for a revoked or expired grant, so nothing runs. The broker keeps its row true to that with `CheckRunGrants` on the trigger gateway, which answers for each grant token whether it is live and, if not, why (`REVOKED`, `EXPIRED`, `OWNER_DISABLED`, and so on).
+
+* **Sweep.** The fire loop asks once a minute about every `active` and `needs_attention` schedule, up to 100 grants per call.
+* **On read.** `schedule_list` and `schedule_get` ask first, about the schedules they are about to show, and wait at most 2 seconds. If `vamd` does not answer in time, the read answers from the store as it is and the next sweep catches up.
+
+A schedule whose grant was revoked, or whose user was disabled, becomes `revoked` (with the reason `revoked` or `owner_disabled`); an expired grant makes it `expired`. Either way it is disabled, has no next fire (`nextFireAt` is `null`) and its `version` changes. Its earlier fires stay listed, and no revoke is queued: the grant is already gone. Any other answer, or no answer, changes nothing; a schedule whose grant is merely unreachable is left to the fire to decide.
+
+A `vamd` older than this feature answers `UNIMPLEMENTED`. The broker then logs one warning and stops asking until it restarts: a revoked schedule reads as `active` again until a fire is denied, as before.
 
 ## Deleting and revoking
 
 * **`schedule_delete`** calls `RevokeRunGrant` first. If `vamd` answers, the row is removed. If it cannot be reached, the schedule becomes `deleting`: it never fires again, its grant is queued for withdrawal, and the loop retries once a minute and removes the row when it succeeds. The tool answers `deleted` or `deleting`.
-* **The user** can revoke the grant without the broker: `vam grants revoke <id>`. The next fire is `DENIED REVOKED` and the schedule shows `revoked`.
+* **The user** can revoke the grant without the broker: `vam grants revoke <id>`. The schedule then shows `revoked` within a minute, or at once on the next `schedule_list` or `schedule_get`, without waiting for a fire (see below).
 * **An update with `run`**, and the end of a one-off, withdraw the old grant the same way.
 * **The operator** can disable the broker's approval, which closes its gateway socket. Every fire then fails and nothing starts.
 

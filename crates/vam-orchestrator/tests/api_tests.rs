@@ -9354,8 +9354,8 @@ mod gateway {
     use super::*;
     use vam_orchestrator::gateway;
     use vam_spec::v1::{
-        BusyReason, DenyReason, RequestRunTriggerRequest, RequestRunTriggerResponse,
-        RevokeRunGrantRequest, RunTriggerOutcome,
+        BusyReason, CheckRunGrantsRequest, DenyReason, RequestRunTriggerRequest,
+        RequestRunTriggerResponse, RevokeRunGrantRequest, RunTriggerOutcome,
     };
 
     pub struct World {
@@ -9441,6 +9441,46 @@ mod gateway {
 
     fn lock() -> std::sync::MutexGuard<'static, ()> {
         PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn an_accepted_fire_names_the_agent_version_its_run_resolved() {
+        let _p = lock();
+        let w = world("QUEUE", false).await;
+        let first = fire(&w, "kv1").await;
+        assert_eq!(outcome(&first), RunTriggerOutcome::Accepted, "{first:?}");
+        assert_eq!(first.agent_version, "1.0.0", "{first:?}");
+        assert_eq!(first.thread_id, w.thread);
+        // A replay of the same key started nothing and says no version.
+        let again = fire(&w, "kv1").await;
+        assert_eq!(outcome(&again), RunTriggerOutcome::Duplicate);
+        assert_eq!(again.agent_version, "");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_fire_on_a_withdrawn_pin_is_denied_as_agent_unavailable_and_the_pin_stays() {
+        let _p = lock();
+        let w = world("QUEUE", false).await;
+        // The Space is pinned to 1.0.0, which its publisher then withdraws.
+        w.store
+            .backfill_space_agent_version(LOCAL_USER_ID, &w.space, "1.0.0")
+            .unwrap();
+        let pin = vam_storage::WorkspaceAgentVersion {
+            major: 1,
+            minor: 0,
+            patch: 0,
+            prerelease: String::new(),
+        };
+        w.store.yank_agent_version(INBOX_AGENT, &pin).unwrap();
+        let later = fire(&w, "ky2").await;
+        assert_eq!(deny(&later), DenyReason::AgentUnavailable, "{later:?}");
+        assert_eq!(later.agent_version, "");
+        assert!(later.run_id.is_none());
+        // The pin is not moved on the owner's behalf.
+        let row = w.store.get_space(LOCAL_USER_ID, &w.space).unwrap();
+        assert_eq!(row.agent_version.as_deref(), Some("1.0.0"));
     }
 
     #[tokio::test]
@@ -9768,6 +9808,135 @@ mod gateway {
             },
         );
         assert!(junk.error.is_some());
+    }
+
+    fn checks(
+        w: &World,
+        broker: &str,
+        peer: Option<i64>,
+        tokens: &[&str],
+    ) -> Result<Vec<DenyReason>, tonic::Status> {
+        gateway::check_run_grants(
+            &w.state,
+            broker,
+            peer,
+            CheckRunGrantsRequest {
+                run_grant: tokens.iter().map(|t| t.to_string()).collect(),
+            },
+        )
+        .map(|r| {
+            r.checks
+                .iter()
+                .map(|c| {
+                    assert!(c.error.is_none(), "{c:?}");
+                    DenyReason::try_from(c.deny_reason).unwrap()
+                })
+                .collect()
+        })
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn check_run_grants_answers_live_revoked_expired_and_owner_disabled_in_order() {
+        use vam_orchestrator::credentials::GrantInsert;
+        let _p = lock();
+        let w = world("QUEUE", false).await;
+        // Live: UNSPECIFIED.
+        assert_eq!(
+            checks(&w, "b1", None, &[&w.token]).unwrap(),
+            vec![DenyReason::Unspecified]
+        );
+        // Expired.
+        let (_, expired) = w
+            .store
+            .insert_grant_credential(&GrantInsert {
+                name: "g".into(),
+                owner_user_id: LOCAL_USER_ID.into(),
+                holder: "broker:b1".into(),
+                target_kind: "space".into(),
+                target_id: w.space.clone(),
+                constraints_json: "{}".into(),
+                issued_via: "invoke".into(),
+                source_run_id: None,
+                tool_name: Some("echo.ping".into()),
+                scopes: vec!["runs:start".into()],
+                expires_at: 1,
+            })
+            .unwrap();
+        // A grant of a user who is then deactivated.
+        let bob = w.store.create_user("bob", "bob").unwrap().user_id;
+        let (_, bob_token) = make_grant(&w.store, &bob, "b1", &w.space, &w.thread, "QUEUE");
+        w.store.deactivate_user(&bob).unwrap();
+        // Revoked.
+        let (rev_grant, rev_token) =
+            make_grant(&w.store, LOCAL_USER_ID, "b1", &w.space, &w.thread, "QUEUE");
+        w.store
+            .revoke_api_key_for_owner(&rev_grant, LOCAL_USER_ID)
+            .unwrap();
+        // One call, the answers in request order, a junk token among them.
+        let got = checks(
+            &w,
+            "b1",
+            None,
+            &[
+                &rev_token,
+                &w.token,
+                &expired,
+                "vam_rg_nonsense",
+                &bob_token,
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            vec![
+                DenyReason::Revoked,
+                DenyReason::Unspecified,
+                DenyReason::Expired,
+                DenyReason::InvalidRequest,
+                DenyReason::OwnerDisabled,
+            ]
+        );
+        // Read-only: the live grant still fires.
+        assert_ne!(outcome(&fire(&w, "k").await), RunTriggerOutcome::Denied);
+        // Empty is fine.
+        assert!(checks(&w, "b1", None, &[]).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn check_run_grants_keeps_the_callers_checks_and_refuses_a_big_batch() {
+        let _p = lock();
+        let w = world("QUEUE", false).await;
+        // Another broker's socket: the grant belongs to b1.
+        approve_gateway_broker(&w.store, "b2", 2, 0);
+        assert_eq!(
+            checks(&w, "b2", None, &[&w.token]).unwrap(),
+            vec![DenyReason::WrongBroker]
+        );
+        // The peer must be the broker's user.
+        w.store
+            .set_hsp_broker_gateway("b1", None, Some(4242))
+            .unwrap();
+        for peer in [None, Some(0), Some(4243)] {
+            let err = checks(&w, "b1", peer, &[&w.token]).unwrap_err();
+            assert_eq!(err.code(), tonic::Code::PermissionDenied, "{peer:?}");
+        }
+        assert_eq!(
+            checks(&w, "b1", Some(4242), &[&w.token]).unwrap(),
+            vec![DenyReason::Unspecified]
+        );
+        // A disabled approval may not ask.
+        w.store.disable_hsp_broker_approval("b1").unwrap();
+        let err = checks(&w, "b1", Some(4242), &[&w.token]).unwrap_err();
+        assert_eq!(err.code(), tonic::Code::PermissionDenied);
+        // At most 100 tokens.
+        approve_gateway_broker(&w.store, "b1", 2, 0);
+        let many: Vec<&str> = (0..101).map(|_| w.token.as_str()).collect();
+        w.store.set_hsp_broker_gateway("b1", None, None).unwrap();
+        let err = checks(&w, "b1", None, &many).unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        assert_eq!(checks(&w, "b1", None, &many[..100]).unwrap().len(), 100);
     }
 
     #[tokio::test]

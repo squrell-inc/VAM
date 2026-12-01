@@ -14,6 +14,7 @@ proves:
   - crates/vam-orchestrator/tests/hsp_grants.rs
   - crates/vam-orchestrator/src/credentials.rs::grant_checks_on_its_own_broker_only
   - crates/vam-orchestrator/src/gateway.rs::only_core_first_party_and_operator_tiers_may_request_runs
+  - crates/vam-orchestrator/tests/api_tests.rs::gateway::check_run_grants_answers_live_revoked_expired_and_owner_disabled_in_order
 ---
 
 A broker can ask `vamd` to start a run at a later time, with nobody in the chat. The broker keeps the clock or the event source. `vamd` keeps the authority: it starts the run, and it starts it as the user who approved the request. The reference user of this is the [schedule broker](/hosted/schedule/).
@@ -160,6 +161,12 @@ A trigger **never steers**. A person's message to a running task can steer it. A
 ### `RevokeRunGrant`
 
 The broker sends the token as proof that it holds the grant. `vamd` revokes the grant and discards a queued fire of that grant. It is idempotent: a grant that is already revoked answers success to the broker that holds it.
+
+### `CheckRunGrants`
+
+The broker sends up to 100 grant tokens and gets one answer per token, in request order: `deny_reason` is `UNSPECIFIED` for a live grant and otherwise the reason a fire would be denied with (`REVOKED`, `EXPIRED`, `OWNER_DISABLED`, `WRONG_BROKER`, `INVALID_REQUEST`). `UNSPECIFIED` reports the grant lookup only: a later check of a fire, such as the tool approval, can still deny it. An entry with `error` set could not be checked now; ask again later. It changes nothing: nothing is revoked, discarded or counted as a fire.
+
+It runs the same checks as a fire before it looks at any token (the socket decides the broker; the approval, tier, permission and peer uid), and each token goes through the same grant lookup. A caller that fails the first checks gets `PERMISSION_DENIED` for the whole call, more than 100 tokens get `INVALID_ARGUMENT`, and a grant that belongs to another broker answers `WRONG_BROKER`. The schedule broker uses it to show a revoked schedule as revoked ([Schedule Broker](/hosted/schedule/#a-revoked-grant-reads-as-revoked)). An older `vamd` answers `UNIMPLEMENTED`.
 
 ## Space and thread ids
 

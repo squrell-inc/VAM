@@ -1333,6 +1333,12 @@ mod trigger_broker_tests {
         ) -> Result<tonic::Response<RevokeRunGrantResponse>, tonic::Status> {
             Ok(tonic::Response::new(RevokeRunGrantResponse::default()))
         }
+        async fn check_run_grants(
+            &self,
+            _r: tonic::Request<vam_spec::v1::CheckRunGrantsRequest>,
+        ) -> Result<tonic::Response<vam_spec::v1::CheckRunGrantsResponse>, tonic::Status> {
+            Err(tonic::Status::unimplemented("not scripted"))
+        }
     }
 
     async fn broker_client(sock: &Path) -> HostedBrokerClient<tonic::transport::Channel> {

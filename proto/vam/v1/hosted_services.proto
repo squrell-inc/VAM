@@ -336,6 +336,19 @@ message GrantTarget {
   OnBusy on_busy = 6;
   ResourceRef playbook_ref = 7;
   string request_digest = 8;               // "sha256:<hex>" of the bound request (canonical JSON)
+  SpaceOrigin space_origin = 9;            // whether space_id existed or this issuance created it
+  // The Space's pinned agent version when the grant was issued ("1.2.0"); empty when the Space
+  // has no pin yet. Display only: not part of request_digest, and a fire follows the pin at
+  // fire time, so an upgrade or rollback moves the schedule.
+  string agent_version = 10;
+}
+
+// Where a grant's Space came from. A broker scopes duplicate detection by it: an EXISTING
+// space_id is the scope, a CREATED one is the scope "new". UNSPECIFIED: an older vamd.
+enum SpaceOrigin {
+  SPACE_ORIGIN_UNSPECIFIED = 0;
+  SPACE_ORIGIN_EXISTING = 1;
+  SPACE_ORIGIN_CREATED = 2;
 }
 
 // What a grant tool asks to run. vamd reads it from the tool arguments at key "run".
@@ -373,6 +386,8 @@ enum OnBusy {
 service HostedTriggerGateway {
   rpc RequestRunTrigger(RequestRunTriggerRequest) returns (RequestRunTriggerResponse);
   rpc RevokeRunGrant(RevokeRunGrantRequest) returns (RevokeRunGrantResponse);
+  // Read-only: is each grant still live? Lets the broker keep its own rows true to the grant.
+  rpc CheckRunGrants(CheckRunGrantsRequest) returns (CheckRunGrantsResponse);
 }
 
 enum FireKind {
@@ -434,10 +449,25 @@ message RequestRunTriggerResponse {
   BusyReason busy_reason = 6;
   DenyReason deny_reason = 7;
   ErrorStatus error = 8;                   // VAM-composed detail; never broker text
+  string agent_version = 9;                // the version the started run resolved; empty when no run started here
 }
 
 message RevokeRunGrantRequest { string run_grant = 1; }   // proves possession
 message RevokeRunGrantResponse { ErrorStatus error = 1; }
+
+message CheckRunGrantsRequest {
+  repeated string run_grant = 1;           // at most 100 tokens; each proves possession
+}
+
+// One entry per requested token, in request order.
+message RunGrantCheck {
+  DenyReason deny_reason = 1;              // UNSPECIFIED = the grant is live
+  ErrorStatus error = 2;                   // set when this one could not be checked; retry later
+}
+
+message CheckRunGrantsResponse {
+  repeated RunGrantCheck checks = 1;
+}
 
 // ---------------------------------------------------------------------------
 // Notification channels (NT-2; docs: hosted/notify)

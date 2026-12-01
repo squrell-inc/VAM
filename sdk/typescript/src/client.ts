@@ -185,7 +185,8 @@ export class AppClient {
       // Every request is bounded by the abort signal and by what is left of `timeoutMs`.
       const signals: AbortSignal[] = [];
       if (o.signal) signals.push(o.signal);
-      if (deadline !== Infinity) signals.push(AbortSignal.timeout(Math.max(1, deadline - Date.now())));
+      const timer = deadline === Infinity ? undefined : AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      if (timer) signals.push(timer);
       const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
       let state: string;
       let events: RunEvent[];
@@ -200,7 +201,8 @@ export class AppClient {
         events = data.events ?? [];
       } catch (e) {
         if (o.signal?.aborted) return;
-        if (Date.now() >= deadline) throw new Error(`follow timed out after ${o.timeoutMs} ms`);
+        // The timer can fire a millisecond before Date.now() reaches the deadline, so ask the signal too.
+        if (timer?.aborted || Date.now() >= deadline) throw new Error(`follow timed out after ${o.timeoutMs} ms`);
         throw e;
       }
       for (const ev of events) {

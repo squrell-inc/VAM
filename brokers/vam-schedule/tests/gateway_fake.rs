@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::net::UnixListener;
 use vam_schedule::broker::NO_IDENTITY;
-use vam_schedule::gateway::{FireKind, FireOutcome, GatewayClient, GatewayError};
+use vam_schedule::gateway::{FireKind, FireOutcome, GatewayClient, GatewayError, GrantCheck};
 use vam_schedule::grant::GrantToken;
 use vam_schedule::idempotency::{idempotency_key, KeyKind};
 use vam_schedule::serve::{bind_unix_listener, serve_unix};
@@ -15,8 +15,8 @@ use vam_schedule::store::Store;
 use vam_schedule::ScheduleBroker;
 use vam_spec::v1::hosted_broker_client::HostedBrokerClient;
 use vam_spec::v1::{
-    BusyReason, DenyReason, InvokeRequest, ListToolsRequest, ResourceId, RunTriggerOutcome,
-    VamErrorCode,
+    BusyReason, CallerContext, CheckRunGrantsResponse, DenyReason, ErrorStatus, InvokeRequest,
+    ListToolsRequest, ResourceId, RunGrantCheck, RunTriggerOutcome, VamErrorCode,
 };
 
 mod common;
@@ -70,12 +70,20 @@ async fn every_outcome_is_typed_and_the_request_arrives_whole() {
         got,
         vec![
             FireOutcome::Accepted {
-                run_id: run_id.clone()
+                run_id: run_id.clone(),
+                agent_version: String::new(),
+                thread_id: String::new(),
             },
             FireOutcome::Queued {
-                run_id: run_id.clone()
+                run_id: run_id.clone(),
+                agent_version: String::new(),
+                thread_id: String::new(),
             },
-            FireOutcome::Duplicate { run_id },
+            FireOutcome::Duplicate {
+                run_id,
+                agent_version: String::new(),
+                thread_id: String::new(),
+            },
             FireOutcome::Busy {
                 reason: BusyReason::Skipped,
                 retry_after_ms: 0
@@ -249,4 +257,219 @@ async fn the_broker_serves_over_uds_with_a_locked_store() {
     let err = out.result.and_then(|r| r.error).unwrap();
     assert_eq!(err.code, VamErrorCode::InvalidArgument as i32);
     assert_eq!(err.message, NO_IDENTITY);
+}
+
+fn deny(r: DenyReason) -> RunGrantCheck {
+    RunGrantCheck {
+        deny_reason: r as i32,
+        error: None,
+    }
+}
+
+#[tokio::test]
+async fn check_grants_sends_the_tokens_in_order_and_types_each_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("gw.sock");
+    let gw = FakeGateway::default();
+    let _server = serve_gateway(gw.clone(), &sock);
+    let client = GatewayClient::new(Some(sock.clone()));
+    let tokens = [
+        GrantToken::new("t1"),
+        GrantToken::new("t2"),
+        GrantToken::new("t3"),
+    ];
+
+    // No answer scripted: the fake says UNIMPLEMENTED, as an older vamd does.
+    let err = client.check_grants(&tokens).await.unwrap_err();
+    assert!(err.is_unimplemented(), "{err}");
+
+    *gw.checks.lock().unwrap() = Some(Ok(CheckRunGrantsResponse {
+        checks: vec![
+            RunGrantCheck::default(),
+            deny(DenyReason::Revoked),
+            RunGrantCheck {
+                deny_reason: 0,
+                error: Some(ErrorStatus::default()),
+            },
+        ],
+    }));
+    let got = client.check_grants(&tokens).await.unwrap();
+    assert_eq!(
+        got,
+        vec![
+            GrantCheck::Live,
+            GrantCheck::Denied(DenyReason::Revoked),
+            GrantCheck::Unknown
+        ]
+    );
+    assert_eq!(
+        gw.checked.lock().unwrap().last().unwrap(),
+        &vec!["t1".to_string(), "t2".into(), "t3".into()]
+    );
+
+    // A count that does not match is a bad answer, never applied.
+    *gw.checks.lock().unwrap() = Some(Ok(CheckRunGrantsResponse { checks: vec![] }));
+    let err = client.check_grants(&tokens).await.unwrap_err();
+    assert!(matches!(err, GatewayError::BadResponse(_)), "{err}");
+}
+
+fn row(id: &str) -> vam_schedule::store::NewSchedule {
+    vam_schedule::store::NewSchedule {
+        schedule_id: id.into(),
+        grant_id: format!("rg_{id}"),
+        token: GrantToken::new(TOKEN),
+        grant_expires_at: 4_000_000_000,
+        target_json: "{}".into(),
+        message_preview: String::new(),
+        owner_user_id: "u".into(),
+        creator_agent_urn: "urn:vam:agent:local/a".into(),
+        title: "t".into(),
+        kind: "cron".into(),
+        expression: "0 * * * *".into(),
+        timezone: "UTC".into(),
+        catch_up: "latest".into(),
+        next_fire_at: Some(4_000_000_000),
+        now: 0,
+    }
+}
+
+async fn call(
+    c: &mut HostedBrokerClient<tonic::transport::Channel>,
+    tool: &str,
+    args: serde_json::Value,
+) -> serde_json::Value {
+    let out = c
+        .invoke(InvokeRequest {
+            tool_name: tool.into(),
+            args: Some(vam_schedule::ops::json_to_struct(&args)),
+            caller_context: Some(CallerContext {
+                user_id: "u".into(),
+                agent_urn: "urn:vam:agent:local/a".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let r = out.result.unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    vam_schedule::ops::struct_to_json(&r.output.unwrap())
+}
+
+#[tokio::test]
+async fn get_and_list_end_a_revoked_row_on_read_and_stay_quiet_on_an_old_vamd() {
+    let dir = tempfile::tempdir().unwrap();
+    let gsock = dir.path().join("gw.sock");
+    let gw = FakeGateway::default();
+    let _server = serve_gateway(gw.clone(), &gsock);
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    store.insert_schedule(&row("sch_a")).unwrap();
+    store.insert_schedule(&row("sch_b")).unwrap();
+    let broker = ScheduleBroker::new(store.clone(), GatewayClient::new(Some(gsock)));
+    let sock = dir.path().join("b.sock");
+    tokio::spawn(serve_unix(bind_unix_listener(&sock).unwrap(), broker));
+    let mut c = broker_client(&sock).await;
+
+    // An old vamd: the read answers from the store, and stops asking.
+    let got = call(
+        &mut c,
+        "schedule_get",
+        serde_json::json!({"scheduleId": "sch_a"}),
+    )
+    .await;
+    assert_eq!(got["state"], "active");
+    assert_eq!(gw.checked.lock().unwrap().len(), 1);
+    let again = call(&mut c, "schedule_list", serde_json::json!({})).await;
+    assert_eq!(again["schedules"].as_array().unwrap().len(), 2);
+    assert_eq!(gw.checked.lock().unwrap().len(), 1, "off until restart");
+}
+
+#[tokio::test]
+async fn a_read_ends_a_revoked_row_at_once_and_keeps_its_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let gsock = dir.path().join("gw.sock");
+    let gw = FakeGateway::default();
+    let _server = serve_gateway(gw.clone(), &gsock);
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    store.insert_schedule(&row("sch_a")).unwrap();
+    store.insert_schedule(&row("sch_b")).unwrap();
+    store
+        .begin_fire("sch_a", 100, "scheduled", "k", None, 100)
+        .unwrap();
+    let broker = ScheduleBroker::new(store.clone(), GatewayClient::new(Some(gsock)));
+    let sock = dir.path().join("b.sock");
+    tokio::spawn(serve_unix(bind_unix_listener(&sock).unwrap(), broker));
+    let mut c = broker_client(&sock).await;
+    *gw.checks.lock().unwrap() = Some(Ok(CheckRunGrantsResponse {
+        checks: vec![deny(DenyReason::Revoked)],
+    }));
+    let got = call(
+        &mut c,
+        "schedule_get",
+        serde_json::json!({"scheduleId": "sch_a"}),
+    )
+    .await;
+    assert_eq!(got["state"], "revoked");
+    assert_eq!(got["enabled"], false);
+    assert_eq!(got["nextFireAt"], serde_json::Value::Null);
+    assert_eq!(got["fires"].as_array().unwrap().len(), 1, "history kept");
+    // List: only the row still active is asked about, and it is live.
+    *gw.checks.lock().unwrap() = Some(Ok(CheckRunGrantsResponse {
+        checks: vec![RunGrantCheck::default()],
+    }));
+    let list = call(&mut c, "schedule_list", serde_json::json!({})).await;
+    let states: Vec<_> = list["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["scheduleId"].as_str().unwrap().to_string(),
+                s["state"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(states.contains(&("sch_a".into(), "revoked".into())));
+    assert!(states.contains(&("sch_b".into(), "active".into())));
+    assert_eq!(gw.checked.lock().unwrap().last().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_slow_gateway_costs_a_read_at_most_the_budget() {
+    use async_trait::async_trait;
+    use vam_schedule::fire::Gateway;
+    struct Slow;
+    #[async_trait]
+    impl Gateway for Slow {
+        async fn fire(
+            &self,
+            _r: &vam_schedule::gateway::FireRequest,
+        ) -> Result<FireOutcome, GatewayError> {
+            unreachable!()
+        }
+        async fn revoke(&self, _t: &GrantToken) -> Result<(), GatewayError> {
+            unreachable!()
+        }
+        async fn check_grants(&self, _t: &[GrantToken]) -> Result<Vec<GrantCheck>, GatewayError> {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(vec![GrantCheck::Denied(DenyReason::Revoked)])
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    store.insert_schedule(&row("sch_a")).unwrap();
+    let broker = ScheduleBroker::new(store, GatewayClient::new(None)).with_gateway(Arc::new(Slow));
+    let sock = dir.path().join("b.sock");
+    tokio::spawn(serve_unix(bind_unix_listener(&sock).unwrap(), broker));
+    let mut c = broker_client(&sock).await;
+    let t = std::time::Instant::now();
+    let got = call(
+        &mut c,
+        "schedule_get",
+        serde_json::json!({"scheduleId": "sch_a"}),
+    )
+    .await;
+    assert_eq!(got["state"], "active", "answered from the store as it is");
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 }
