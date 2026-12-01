@@ -1247,6 +1247,19 @@ const MAX_CODE_LEN: usize = 4096;
 
 /// Checks a code exchange body before anything is read or sent. Messages never quote a value.
 pub fn check_code_exchange(req: &CodeExchangeRequest) -> Result<(), OrchestratorError> {
+    check_code_exchange_with(req, false)
+}
+
+/// [`check_code_exchange`] for a member's own connection, which the web build signs in too: its
+/// redirect URI may also be the configured web callback (exactly that origin and path).
+pub fn check_member_code_exchange(req: &CodeExchangeRequest) -> Result<(), OrchestratorError> {
+    check_code_exchange_with(req, true)
+}
+
+fn check_code_exchange_with(
+    req: &CodeExchangeRequest,
+    allow_web: bool,
+) -> Result<(), OrchestratorError> {
     let bad = |what: &str| OrchestratorError::InvalidContract(format!("code exchange: {what}"));
     if req.code.trim().is_empty()
         || req.code.len() > MAX_CODE_LEN
@@ -1267,12 +1280,62 @@ pub fn check_code_exchange(req: &CodeExchangeRequest) -> Result<(), Orchestrator
             "`codeVerifier` must be 43-128 characters of letters, digits, `-`, `.`, `_`, `~`",
         ));
     }
-    if !redirect_uri_is_the_apps(&req.redirect_uri) {
+    if !(redirect_uri_is_the_apps(&req.redirect_uri)
+        || allow_web && web_oauth_redirect_allowed(&req.redirect_uri))
+    {
         return Err(bad(
             "`redirectUri` must be the app's: `squrell://oauth` or `http://127.0.0.1:<port>/<path>`",
         ));
     }
     Ok(())
+}
+
+/// The environment variable that names the one web origin members sign in from.
+pub const WEB_OAUTH_ORIGIN_ENV: &str = "VAMD_WEB_OAUTH_ORIGIN";
+
+/// The path of the web sign-in callback page.
+const WEB_OAUTH_CALLBACK_PATH: &str = "/oauth/callback";
+
+/// Whether `uri` is the web build's callback: exactly `<configured origin>/oauth/callback`, with
+/// no query or fragment. The origin is the node's own setting (`VAMD_WEB_OAUTH_ORIGIN`, an `https`
+/// origin, or `http` on a loopback host for development) and never a value the caller supplies, so
+/// a request cannot choose where the provider sends the code. Unset, no web callback is allowed.
+pub fn web_oauth_redirect_allowed(uri: &str) -> bool {
+    let configured = std::env::var(WEB_OAUTH_ORIGIN_ENV).ok();
+    web_redirect_matches(uri, configured.as_deref())
+}
+
+fn web_redirect_matches(uri: &str, configured_origin: Option<&str>) -> bool {
+    let Some(origin) = configured_origin.map(str::trim).filter(|o| !o.is_empty()) else {
+        return false;
+    };
+    if uri.len() > 512 {
+        return false;
+    }
+    let (Ok(o), Ok(u)) = (url::Url::parse(origin), url::Url::parse(uri)) else {
+        return false;
+    };
+    let loopback = matches!(o.host_str(), Some("localhost" | "127.0.0.1"));
+    let origin_ok = (o.scheme() == "https" || (o.scheme() == "http" && loopback))
+        && o.host_str().is_some()
+        && o.username().is_empty()
+        && o.password().is_none()
+        && matches!(o.path(), "" | "/")
+        && o.query().is_none()
+        && o.fragment().is_none();
+    origin_ok
+        && u.origin() == o.origin()
+        && u.path() == WEB_OAUTH_CALLBACK_PATH
+        && u.query().is_none()
+        && u.fragment().is_none()
+        && u.username().is_empty()
+        && u.password().is_none()
+}
+
+/// A redirect URL a member's app may register a client with: the desktop app's (`squrell://oauth`
+/// or a loopback address) or the web build's configured callback.
+pub fn app_or_web_redirect_allowed(raw: &str) -> bool {
+    redirect_uri_is_the_apps(raw) || web_oauth_redirect_allowed(raw)
 }
 
 fn redirect_uri_is_the_apps(raw: &str) -> bool {
@@ -1299,6 +1362,57 @@ fn redirect_uri_is_the_apps(raw: &str) -> bool {
 mod tests {
     use super::*;
     use vam_spec::connector::Connector;
+
+    #[test]
+    fn web_callback_is_only_the_configured_origins_callback_page() {
+        let o = Some("https://app.example.com");
+        assert!(web_redirect_matches(
+            "https://app.example.com/oauth/callback",
+            o
+        ));
+        assert!(web_redirect_matches(
+            "https://app.example.com/oauth/callback",
+            Some("https://app.example.com/")
+        ));
+        // Not configured: nothing is allowed.
+        assert!(!web_redirect_matches(
+            "https://app.example.com/oauth/callback",
+            None
+        ));
+        assert!(!web_redirect_matches(
+            "https://app.example.com/oauth/callback",
+            Some(" ")
+        ));
+        // Another host, scheme, port, path, query, fragment or user info.
+        for bad in [
+            "https://evil.example.com/oauth/callback",
+            "http://app.example.com/oauth/callback",
+            "https://app.example.com:8443/oauth/callback",
+            "https://app.example.com/oauth/callback/x",
+            "https://app.example.com/other",
+            "https://app.example.com/oauth/callback?x=1",
+            "https://app.example.com/oauth/callback#f",
+            "https://u@app.example.com/oauth/callback",
+            "https://app.example.com.evil.com/oauth/callback",
+            "",
+        ] {
+            assert!(!web_redirect_matches(bad, o), "{bad}");
+        }
+        // A configured origin that is not an origin is never trusted.
+        assert!(!web_redirect_matches(
+            "https://app.example.com/oauth/callback",
+            Some("https://app.example.com/x")
+        ));
+        assert!(!web_redirect_matches(
+            "http://app.example.com/oauth/callback",
+            Some("http://app.example.com")
+        ));
+        // Development: http on loopback only.
+        assert!(web_redirect_matches(
+            "http://localhost:5173/oauth/callback",
+            Some("http://localhost:5173")
+        ));
+    }
 
     fn def(client: &str, secret: &str) -> Connector {
         let provider = if client == "org" {

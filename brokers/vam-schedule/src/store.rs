@@ -75,6 +75,26 @@ CREATE TABLE pending_revokes (
     // marking). A fire records its outcome always, but advances the row only if the marker is
     // the one it read, so a user's change is never undone by a fire that was already in flight.
     "ALTER TABLE schedules ADD COLUMN version INTEGER NOT NULL DEFAULT 0;",
+    // 3: duplicate scope (design/schedule-lifecycle.md, D). A new row keeps its `clientRequestId`
+    // in `scoped_request_id` and leaves `client_request_id` NULL, so the table-level UNIQUE of
+    // migration 1 never fires for it; the partial unique index is the scoped dedupe. `target_scope`
+    // is the Space id or `new`; `request_digest` is the broker's hash of the request, so a retry
+    // with another request is told apart from a true replay. Existing rows are not rewritten.
+    r#"
+ALTER TABLE schedules ADD COLUMN scoped_request_id TEXT;
+ALTER TABLE schedules ADD COLUMN target_scope TEXT;
+ALTER TABLE schedules ADD COLUMN request_digest TEXT;
+CREATE UNIQUE INDEX schedules_scoped_request
+  ON schedules(owner_user_id, creator_agent_urn, scoped_request_id, target_scope)
+  WHERE scoped_request_id IS NOT NULL;
+"#,
+    // 4: what each fire resolved (design/schedule-lifecycle.md, C). `agent_version` is the Space
+    // pin the started run used and `thread_id` the thread it ran in; both stay NULL for a fire
+    // that started no run and for every fire made before this migration (no backfill).
+    r#"
+ALTER TABLE fires ADD COLUMN agent_version TEXT;
+ALTER TABLE fires ADD COLUMN thread_id TEXT;
+"#,
 ];
 
 /// A schedule to insert (wave 4's `schedule_create`, and the tests).
@@ -132,6 +152,10 @@ pub struct FireRow {
     pub attempts: i64,
     pub first_attempt_at: Option<i64>,
     pub last_attempt_at: Option<i64>,
+    /// The agent version the started run resolved; NULL for older fires and fires with no run.
+    pub agent_version: Option<String>,
+    /// The thread the started run ran in; NULL as above.
+    pub thread_id: Option<String>,
 }
 
 /// Nominal times a catch-up folded into one `missed` row: keyed at the oldest one.
@@ -147,6 +171,8 @@ pub struct SettledFire {
     pub fire_at: i64,
     pub outcome: String,
     pub run_id: Option<String>,
+    pub agent_version: Option<String>,
+    pub thread_id: Option<String>,
 }
 
 /// Everything one transaction writes when a fire ends: the ledger row, the schedule's advance
@@ -169,7 +195,7 @@ pub struct Settle {
 }
 
 const SCHEDULE_COLS: &str = "schedule_id, grant_id, grant_token, kind, expression, timezone, catch_up, enabled, state, state_reason, next_fire_at, backoff_until, attempts, version";
-const FIRE_COLS: &str = "schedule_id, fire_at, kind, idempotency_key, outcome, run_id, missed_count, attempts, first_attempt_at, last_attempt_at";
+const FIRE_COLS: &str = "schedule_id, fire_at, kind, idempotency_key, outcome, run_id, missed_count, attempts, first_attempt_at, last_attempt_at, agent_version, thread_id";
 
 fn schedule_row(r: &Row<'_>) -> rusqlite::Result<ScheduleRow> {
     Ok(ScheduleRow {
@@ -202,6 +228,8 @@ fn fire_row(r: &Row<'_>) -> rusqlite::Result<FireRow> {
         attempts: r.get(7)?,
         first_attempt_at: r.get(8)?,
         last_attempt_at: r.get(9)?,
+        agent_version: r.get(10)?,
+        thread_id: r.get(11)?,
     })
 }
 
@@ -467,9 +495,18 @@ impl Store {
         let tx = conn.transaction()?;
         if let Some(f) = &s.fire {
             tx.execute(
-                "UPDATE fires SET outcome = ?3, run_id = ?4, last_attempt_at = ?5
+                "UPDATE fires SET outcome = ?3, run_id = ?4, last_attempt_at = ?5,
+                   agent_version = ?6, thread_id = ?7
                  WHERE schedule_id = ?1 AND fire_at = ?2 AND kind = 'scheduled'",
-                params![s.schedule_id, f.fire_at, f.outcome, f.run_id, s.now],
+                params![
+                    s.schedule_id,
+                    f.fire_at,
+                    f.outcome,
+                    f.run_id,
+                    s.now,
+                    f.agent_version,
+                    f.thread_id
+                ],
             )?;
         }
         if let (None, Some(m)) = (&s.fire, s.missed) {
@@ -544,18 +581,30 @@ impl Store {
 
     /// Record how a run-now ended on its own ledger row (kind `run_now`). The schedule row is not
     /// touched: a run now never advances or completes a schedule.
+    #[allow(clippy::too_many_arguments)]
     pub fn finish_run_now(
         &self,
         schedule_id: &str,
         fire_at: i64,
         outcome: &str,
         run_id: Option<&str>,
+        agent_version: Option<&str>,
+        thread_id: Option<&str>,
         now: i64,
     ) -> Result<(), ScheduleError> {
         self.conn().execute(
-            "UPDATE fires SET outcome = ?3, run_id = ?4, last_attempt_at = ?5
+            "UPDATE fires SET outcome = ?3, run_id = ?4, last_attempt_at = ?5,
+               agent_version = ?6, thread_id = ?7
              WHERE schedule_id = ?1 AND fire_at = ?2 AND kind = 'run_now'",
-            params![schedule_id, fire_at, outcome, run_id, now],
+            params![
+                schedule_id,
+                fire_at,
+                outcome,
+                run_id,
+                now,
+                agent_version,
+                thread_id
+            ],
         )?;
         Ok(())
     }
@@ -573,6 +622,74 @@ impl Store {
             "DELETE FROM schedules WHERE grant_id = ?1 AND state = 'deleting'",
             [grant_id],
         )?;
+        tx.commit()?;
+        Ok(n > 0)
+    }
+}
+
+/// What the grant check needs of a schedule.
+#[derive(Debug, Clone)]
+pub struct GrantRef {
+    pub schedule_id: String,
+    pub grant_id: String,
+    pub token: GrantToken,
+}
+
+impl Store {
+    /// The grants of the `active` and `needs_attention` schedules (the ones a revoke has not
+    /// ended yet) whose id sorts after `after`, in id order. The sweep passes the last id it
+    /// checked, so successive passes walk the whole table under a per-pass cap.
+    pub fn grants_to_check(
+        &self,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<GrantRef>, ScheduleError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT schedule_id, grant_id, grant_token FROM schedules
+             WHERE state IN ('active', 'needs_attention') AND schedule_id > ?1
+             ORDER BY schedule_id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![after, limit as i64], |r| {
+            Ok(GrantRef {
+                schedule_id: r.get(0)?,
+                grant_id: r.get(1)?,
+                token: GrantToken::new(r.get::<_, String>(2)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// The gateway says this schedule's grant is gone: `state` is `revoked` or `expired`, the row
+    /// is disabled with no next fire and `reason` says why. The fires stay and no revoke is
+    /// queued (the grant is already gone). Applies only to the row's own grant while it is
+    /// `active` or `needs_attention`, so a re-bind or a delete that landed meanwhile wins.
+    /// A scheduled fire waiting on a BUSY retry can no longer run, so it is settled `denied`
+    /// (what the fire itself would have recorded); settled fires and a fire still in flight
+    /// (no outcome yet) are left alone. Bumps `version`; returns whether the row changed.
+    pub fn mark_grant_ended(
+        &self,
+        schedule_id: &str,
+        grant_id: &str,
+        state: &str,
+        reason: &str,
+        now: i64,
+    ) -> Result<bool, ScheduleError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE schedules SET state = ?3, state_reason = ?4, enabled = 0, next_fire_at = NULL,
+               backoff_until = NULL, attempts = 0, version = version + 1, updated_at = ?5
+             WHERE schedule_id = ?1 AND grant_id = ?2 AND state IN ('active', 'needs_attention')",
+            params![schedule_id, grant_id, state, reason, now],
+        )?;
+        if n > 0 {
+            tx.execute(
+                "UPDATE fires SET outcome = 'denied' WHERE schedule_id = ?1 AND kind = 'scheduled'
+                   AND outcome = ?2",
+                params![schedule_id, OUTCOME_BUSY_RETRY],
+            )?;
+        }
         tx.commit()?;
         Ok(n > 0)
     }
@@ -636,8 +753,85 @@ fn detail_row(r: &Row<'_>) -> rusqlite::Result<Detail> {
 pub enum Inserted {
     /// The row was stored.
     New,
-    /// The owner's agent already has a schedule with this `clientRequestId`: its id.
+    /// The owner's agent already has a schedule with this `clientRequestId` in this scope and
+    /// the same request: its id.
     Existing(String),
+    /// Same id and scope, a different request: the first schedule's id. Nothing was stored.
+    Conflict(String),
+}
+
+/// How a create names its duplicate scope (from the grant's `GrantTarget`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestScope {
+    /// The Space id, or `new`.
+    pub target_scope: String,
+    /// The broker's hash of the request (title, when, catch-up, run), without the request id.
+    pub digest: String,
+    /// The target's Space label as `target_json` stores it, for matching a legacy row.
+    pub space_label: String,
+}
+
+/// What a `clientRequestId` lookup found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestMatch {
+    None,
+    /// A schedule for the same request: its id.
+    Same(String),
+    /// A schedule in the same scope for another request: its id.
+    Different(String),
+}
+
+fn find_request(
+    conn: &Connection,
+    owner: &str,
+    agent: &str,
+    client_request_id: &str,
+    scope: Option<&RequestScope>,
+) -> Result<RequestMatch, ScheduleError> {
+    let Some(scope) = scope else {
+        // Legacy scope (an older `vamd`): the old column, whatever the target.
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT schedule_id FROM schedules WHERE owner_user_id = ?1 AND creator_agent_urn = ?2 AND client_request_id = ?3",
+                params![owner, agent, client_request_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        return Ok(id.map_or(RequestMatch::None, RequestMatch::Same));
+    };
+    let scoped: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT schedule_id, request_digest FROM schedules WHERE owner_user_id = ?1 AND creator_agent_urn = ?2 AND scoped_request_id = ?3 AND target_scope = ?4",
+            params![owner, agent, client_request_id, scope.target_scope],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((id, digest)) = scoped {
+        return Ok(if digest.as_deref() == Some(scope.digest.as_str()) {
+            RequestMatch::Same(id)
+        } else {
+            RequestMatch::Different(id)
+        });
+    }
+    // A legacy row matches only when it was made for this very target.
+    let legacy: Option<(String, String)> = conn
+        .query_row(
+            "SELECT schedule_id, target_json FROM schedules WHERE owner_user_id = ?1 AND creator_agent_urn = ?2 AND client_request_id = ?3",
+            params![owner, agent, client_request_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match legacy {
+        Some((id, target_json))
+            if serde_json::from_str::<serde_json::Value>(&target_json)
+                .ok()
+                .and_then(|v| v["space"].as_str().map(str::to_string))
+                .is_some_and(|l| !l.is_empty() && l == scope.space_label) =>
+        {
+            RequestMatch::Same(id)
+        }
+        _ => RequestMatch::None,
+    })
 }
 
 /// A new grant for a schedule (a re-bind) and the old one to give up.
@@ -729,47 +923,52 @@ impl Store {
             .optional()?)
     }
 
-    /// The schedule a `clientRequestId` already made for this owner and agent.
+    /// The schedule a `clientRequestId` already made for this owner and agent, in `scope`.
     pub fn find_by_client_request(
         &self,
         owner: &str,
         agent: &str,
         client_request_id: &str,
-    ) -> Result<Option<Detail>, ScheduleError> {
-        let sql = format!(
-            "SELECT {DETAIL_COLS} FROM schedules WHERE {CREATOR} AND client_request_id = ?3"
-        );
-        Ok(self
-            .conn()
-            .query_row(&sql, params![owner, agent, client_request_id], detail_row)
-            .optional()?)
+        scope: Option<&RequestScope>,
+    ) -> Result<RequestMatch, ScheduleError> {
+        find_request(&self.conn(), owner, agent, client_request_id, scope)
     }
 
-    /// Insert a schedule with its `clientRequestId`. Atomic: a second insert with the same
-    /// owner, agent and id stores nothing and names the first.
+    /// Insert a schedule with its `clientRequestId`. Atomic (the connection is held across the
+    /// lookup and the insert): a repeat in the same scope stores nothing and names the first.
+    ///
+    /// With a `scope` the id goes in `scoped_request_id` and `client_request_id` stays NULL;
+    /// without one (an older `vamd`) the legacy column is used, as before.
     pub fn insert_schedule_for_request(
         &self,
         n: &NewSchedule,
         client_request_id: Option<&str>,
+        scope: Option<&RequestScope>,
     ) -> Result<Inserted, ScheduleError> {
         let conn = self.conn();
         if let Some(c) = client_request_id {
-            let found: Option<String> = conn
-                .query_row(
-                    "SELECT schedule_id FROM schedules WHERE owner_user_id = ?1 AND creator_agent_urn = ?2 AND client_request_id = ?3",
-                    params![n.owner_user_id, n.creator_agent_urn, c],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(id) = found {
-                return Ok(Inserted::Existing(id));
+            match find_request(&conn, &n.owner_user_id, &n.creator_agent_urn, c, scope)? {
+                RequestMatch::Same(id) => return Ok(Inserted::Existing(id)),
+                RequestMatch::Different(id) => return Ok(Inserted::Conflict(id)),
+                RequestMatch::None => {}
             }
         }
+        let (legacy_id, scoped_id, target_scope, digest) = match (client_request_id, scope) {
+            (Some(c), Some(s)) => (
+                None,
+                Some(c),
+                Some(s.target_scope.as_str()),
+                Some(s.digest.as_str()),
+            ),
+            (Some(c), None) => (Some(c), None, None, None),
+            (None, _) => (None, None, None, None),
+        };
         conn.execute(
             "INSERT INTO schedules (schedule_id, grant_id, grant_token, grant_expires_at, target_json,
                message_preview, owner_user_id, creator_agent_urn, title, kind, expression, timezone,
-               catch_up, next_fire_at, client_request_id, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16)",
+               catch_up, next_fire_at, client_request_id, scoped_request_id, target_scope,
+               request_digest, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?19)",
             params![
                 n.schedule_id,
                 n.grant_id,
@@ -785,7 +984,10 @@ impl Store {
                 n.timezone,
                 n.catch_up,
                 n.next_fire_at,
-                client_request_id,
+                legacy_id,
+                scoped_id,
+                target_scope,
+                digest,
                 n.now
             ],
         )?;
@@ -922,6 +1124,101 @@ fn migrate(conn: &Connection) -> Result<(), ScheduleError> {
 mod tests {
     use super::*;
 
+    fn plain(id: &str) -> NewSchedule {
+        NewSchedule {
+            schedule_id: id.into(),
+            grant_id: format!("rg_{id}"),
+            token: GrantToken::new("t"),
+            grant_expires_at: 4_000_000_000,
+            target_json: "{}".into(),
+            message_preview: String::new(),
+            owner_user_id: "u".into(),
+            creator_agent_urn: "a".into(),
+            title: "t".into(),
+            kind: "cron".into(),
+            expression: "0 * * * *".into(),
+            timezone: "UTC".into(),
+            catch_up: "latest".into(),
+            next_fire_at: Some(10),
+            now: 0,
+        }
+    }
+
+    #[test]
+    fn mark_grant_ended_disables_bumps_the_version_keeps_fires_and_queues_nothing() {
+        let s = Store::open_in_memory().unwrap();
+        s.insert_schedule(&plain("sch_a")).unwrap();
+        s.begin_fire("sch_a", 10, "scheduled", "k", None, 10)
+            .unwrap();
+        let v = s.get_schedule("sch_a").unwrap().unwrap().version;
+        // Another grant id (a re-bind landed): untouched.
+        assert!(!s
+            .mark_grant_ended("sch_a", "rg_other", "revoked", "revoked", 20)
+            .unwrap());
+        assert!(s
+            .mark_grant_ended("sch_a", "rg_sch_a", "expired", "expired", 20)
+            .unwrap());
+        let r = s.get_schedule("sch_a").unwrap().unwrap();
+        assert_eq!((r.state.as_str(), r.enabled), ("expired", false));
+        assert_eq!((r.next_fire_at, r.version), (None, v + 1));
+        assert_eq!(r.state_reason.as_deref(), Some("expired"));
+        assert_eq!(s.fires_for("sch_a").unwrap().len(), 1);
+        assert!(s.due_revokes(i64::MAX).unwrap().is_empty());
+        // Already ended (or deleting): not rewritten.
+        assert!(!s
+            .mark_grant_ended("sch_a", "rg_sch_a", "revoked", "revoked", 30)
+            .unwrap());
+        assert_eq!(s.get_schedule("sch_a").unwrap().unwrap().state, "expired");
+        assert!(s.grants_to_check("", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn mark_grant_ended_settles_a_waiting_busy_retry_and_nothing_else() {
+        let s = Store::open_in_memory().unwrap();
+        s.insert_schedule(&plain("sch_a")).unwrap();
+        s.begin_fire("sch_a", 10, "scheduled", "k1", None, 10)
+            .unwrap();
+        s.begin_fire("sch_a", 20, "scheduled", "k2", None, 20)
+            .unwrap();
+        s.conn()
+            .execute(
+                "UPDATE fires SET outcome = CASE fire_at WHEN 10 THEN 'accepted' ELSE ?1 END",
+                [OUTCOME_BUSY_RETRY],
+            )
+            .unwrap();
+        assert!(s
+            .mark_grant_ended("sch_a", "rg_sch_a", "revoked", "revoked", 30)
+            .unwrap());
+        let mut outcomes: Vec<_> = s
+            .fires_for("sch_a")
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.fire_at, f.outcome))
+            .collect();
+        outcomes.sort();
+        assert_eq!(
+            outcomes,
+            vec![(10, Some("accepted".into())), (20, Some("denied".into()))]
+        );
+    }
+
+    #[test]
+    fn grants_to_check_walks_past_the_page_cap() {
+        let s = Store::open_in_memory().unwrap();
+        for id in ["sch_a", "sch_b", "sch_c"] {
+            s.insert_schedule(&plain(id)).unwrap();
+        }
+        let ids = |after: &str| -> Vec<String> {
+            s.grants_to_check(after, 2)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.schedule_id)
+                .collect()
+        };
+        assert_eq!(ids(""), ["sch_a", "sch_b"]);
+        assert_eq!(ids("sch_b"), ["sch_c"]);
+    }
+
     fn tables(s: &Store) -> Vec<String> {
         let conn = s.conn();
         let mut stmt = conn
@@ -949,6 +1246,175 @@ mod tests {
         let s = Store::open(&path).unwrap();
         assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len() as u32);
         assert_eq!(s.due_revokes(10).unwrap().len(), 1);
+    }
+
+    fn legacy_insert(c: &Connection, id: &str, crid: &str, space: &str) {
+        let target = format!(r#"{{"space":"{space}","thread":"t (th_1)"}}"#);
+        c.execute(
+            "INSERT INTO schedules (schedule_id, grant_id, grant_token, grant_expires_at, target_json,
+               message_preview, owner_user_id, creator_agent_urn, title, kind, expression, timezone,
+               client_request_id, created_at, updated_at)
+             VALUES (?1,?2,'t',0,?3,'','u','a','t','once','x','UTC',?4,0,0)",
+            params![id, format!("rg_{id}"), target, crid],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_scope_migration_is_additive_and_leaves_a_legacy_row_untouched() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("db");
+        {
+            // A store as the previous release left it: migrations 1 and 2 only.
+            let c = Connection::open(&path).unwrap();
+            for (i, sql) in MIGRATIONS.iter().take(2).enumerate() {
+                c.execute_batch(sql).unwrap();
+                c.execute_batch(&format!("PRAGMA user_version = {};", i + 1))
+                    .unwrap();
+            }
+            legacy_insert(&c, "old", "req-1", "assistant (sp_1)");
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len() as u32);
+        assert!(MIGRATIONS.len() >= 3);
+        let conn = s.conn();
+        let (crid, scoped, scope, digest, target): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            String,
+        ) = conn
+            .query_row(
+                "SELECT client_request_id, scoped_request_id, target_scope, request_digest, target_json FROM schedules WHERE schedule_id = 'old'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            crid.as_deref(),
+            Some("req-1"),
+            "the legacy id stays where it was"
+        );
+        assert_eq!((scoped, scope, digest), (None, None, None), "no backfill");
+        assert!(target.contains("sp_1"));
+        let ddl: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='schedules_scoped_request'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            ddl.contains("UNIQUE") && ddl.contains("WHERE scoped_request_id IS NOT NULL"),
+            "{ddl}"
+        );
+        drop(conn);
+        drop(s);
+        // A reopen applies nothing more and keeps the row.
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len() as u32);
+        assert!(s.get_schedule("old").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_version_migration_is_additive_and_old_fires_stay_null() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("db");
+        {
+            // A store as the previous release left it: migrations 1 to 3 only.
+            let c = Connection::open(&path).unwrap();
+            for (i, sql) in MIGRATIONS.iter().take(3).enumerate() {
+                c.execute_batch(sql).unwrap();
+                c.execute_batch(&format!("PRAGMA user_version = {};", i + 1))
+                    .unwrap();
+            }
+            legacy_insert(&c, "old", "req-1", "assistant (sp_1)");
+            c.execute(
+                "INSERT INTO fires (schedule_id, fire_at, kind, idempotency_key, outcome, run_id)
+                 VALUES ('old', 5, 'scheduled', 'k', 'accepted', 'run_old')",
+                [],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len() as u32);
+        assert!(MIGRATIONS.len() >= 4);
+        let old = s.fires_for("old").unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].run_id.as_deref(), Some("run_old"));
+        assert_eq!(
+            (old[0].agent_version.clone(), old[0].thread_id.clone()),
+            (None, None)
+        );
+        // A new fire stores both; a run-now stores both on its own row.
+        s.begin_fire("old", 10, "scheduled", "k2", None, 10)
+            .unwrap();
+        s.settle(&Settle {
+            schedule_id: "old".into(),
+            fire: Some(SettledFire {
+                fire_at: 10,
+                outcome: "accepted".into(),
+                run_id: Some("run_new".into()),
+                agent_version: Some("2.0.0".into()),
+                thread_id: Some("th_a".into()),
+            }),
+            missed: None,
+            next_fire_at: Some(20),
+            state: "active".into(),
+            reason: None,
+            enabled: true,
+            revoke: None,
+            now: 11,
+            expected_version: 0,
+        })
+        .unwrap();
+        s.begin_fire("old", 12, "run_now", "k3", None, 12).unwrap();
+        s.finish_run_now(
+            "old",
+            12,
+            "accepted",
+            Some("run_rn"),
+            Some("2.0.0"),
+            Some("th_b"),
+            13,
+        )
+        .unwrap();
+        let all = s.fires_for("old").unwrap();
+        assert_eq!(all.len(), 3);
+        let by = |at: i64| all.iter().find(|f| f.fire_at == at).unwrap().clone();
+        assert_eq!(by(5).agent_version, None);
+        assert_eq!(by(10).agent_version.as_deref(), Some("2.0.0"));
+        assert_eq!(by(10).thread_id.as_deref(), Some("th_a"));
+        assert_eq!(by(12).thread_id.as_deref(), Some("th_b"));
+        drop(s);
+        // A reopen applies nothing more and keeps the columns.
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.fires_for("old").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_partial_index_dedupes_per_scope_and_ignores_rows_without_a_scoped_id() {
+        let s = Store::open_in_memory().unwrap();
+        let conn = s.conn();
+        let ins = |id: &str, scoped: Option<&str>, scope: Option<&str>| {
+            conn.execute(
+                "INSERT INTO schedules (schedule_id, grant_id, grant_token, grant_expires_at, target_json,
+                   message_preview, owner_user_id, creator_agent_urn, title, kind, expression, timezone,
+                   scoped_request_id, target_scope, created_at, updated_at)
+                 VALUES (?1,?2,'t',0,'{}','','u','a','t','once','x','UTC',?3,?4,0,0)",
+                params![id, format!("rg_{id}"), scoped, scope],
+            )
+        };
+        ins("a", Some("req"), Some("sp_1")).unwrap();
+        ins("b", Some("req"), Some("sp_2")).unwrap();
+        assert!(
+            ins("c", Some("req"), Some("sp_1")).is_err(),
+            "same scope is unique"
+        );
+        // Rows with no scoped id (NULL client_request_id too) never collide.
+        ins("d", None, None).unwrap();
+        ins("e", None, None).unwrap();
     }
 
     #[test]

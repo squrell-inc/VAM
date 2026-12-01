@@ -1,0 +1,49 @@
+id: revoked-grant-shows-the-schedule-revoked
+title: A schedule whose grant is revoked reads as revoked, disabled and with no next fire
+tags: [schedule, triggers]
+needs: process
+description: >
+  The agent makes a once-schedule and the user approves it. The user revokes the grant through the keys API. A later schedule_get shows the schedule revoked and disabled with no next fire, and nothing starts at the time it had.
+given:
+  - org-member
+  - agent-with-schedule-tools
+  - schedule-broker
+when:
+  - chat: { text: "e2e-step:create Write a note in twelve seconds", as: org-member }
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: { as: org-member }
+  - expect: { run: succeeded }
+  - expect: { grant: { tool: schedule_create, count: 1 } }
+  - revoke-grant: { via: api }
+  - chat: { text: "e2e-step:get Read that schedule", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: '"state":"revoked"' } }
+  - expect: { thread: { role: tool, contains: '"enabled":false' } }
+  - expect: { thread: { role: tool, contains: '"nextFireAt":null' } }
+  - expect: { scheduled-runs: { count: 0, within: 15s } }
+guards:
+  - vam:crates/vam-orchestrator/src/gateway.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:brokers/vam-schedule/src/fire.rs
+mock:
+  - when: { step: create, stepStart: true }
+    reply:
+      toolCall:
+        name: schedule_create
+        args:
+          title: Nightly note
+          when: { once: { in: PT12S } }
+          run:
+            message: "e2e-step:fired Write fired.txt mock-script:revoked-grant-shows-the-schedule-revoked"
+            workspace: { mode: SAME }
+            thread: { mode: NEW, name: nightly-note }
+            onBusy: QUEUE
+  - when: { step: create }
+    reply: { text: Scheduled. }
+  - when: { step: get, stepStart: true }
+    reply: { toolCall: { name: schedule_get, args: { scheduleId: "{{last:sch_}}" } } }
+  - when: { step: get }
+    reply: { text: Read. }
+status: active

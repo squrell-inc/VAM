@@ -24,9 +24,10 @@ use vam_spec::v1::{BusyReason, DenyReason};
 
 use crate::clock::Clock;
 use crate::error::ScheduleError;
-use crate::gateway::{FireKind, FireOutcome, FireRequest, GatewayClient, GatewayError};
+use crate::gateway::{FireKind, FireOutcome, FireRequest, GatewayClient, GatewayError, GrantCheck};
 use crate::grant::GrantToken;
 use crate::idempotency::{idempotency_key, KeyKind};
+use crate::reconcile::GrantSync;
 use crate::store::{
     MissedRun, PendingRevoke, ScheduleRow, Settle, SettledFire, Store, OUTCOME_BUSY_RETRY,
 };
@@ -38,6 +39,9 @@ pub const MAX_IN_FLIGHT: usize = 4;
 pub const IDLE_CAP_SECS: i64 = 30;
 /// How often queued revokes are retried.
 pub const REVOKE_EVERY_SECS: i64 = 60;
+/// Most schedules one grant sweep looks at (five `CheckRunGrants` calls), so a slow gateway
+/// holds the loop for a bounded time; the next pass carries on from where this one stopped.
+const SWEEP_MAX_ROWS: usize = 500;
 /// A single due time this late or less is a normal fire, not a catch-up (two idle caps).
 pub const ON_TIME_SLACK_SECS: i64 = 60;
 /// First backoff step and its cap.
@@ -53,6 +57,13 @@ const KIND_SCHEDULED: &str = "scheduled";
 pub trait Gateway: Send + Sync {
     async fn fire(&self, req: &FireRequest) -> Result<FireOutcome, GatewayError>;
     async fn revoke(&self, token: &GrantToken) -> Result<(), GatewayError>;
+    /// `CheckRunGrants`. A gateway without it answers `UNIMPLEMENTED`.
+    async fn check_grants(&self, _tokens: &[GrantToken]) -> Result<Vec<GrantCheck>, GatewayError> {
+        Err(GatewayError::Status {
+            code: "Unimplemented".into(),
+            message: "CheckRunGrants".into(),
+        })
+    }
 }
 
 #[async_trait]
@@ -62,6 +73,9 @@ impl Gateway for GatewayClient {
     }
     async fn revoke(&self, token: &GrantToken) -> Result<(), GatewayError> {
         GatewayClient::revoke(self, token).await
+    }
+    async fn check_grants(&self, tokens: &[GrantToken]) -> Result<Vec<GrantCheck>, GatewayError> {
+        GatewayClient::check_grants(self, tokens).await
     }
 }
 
@@ -162,6 +176,8 @@ enum End {
     Delivered {
         outcome: &'static str,
         run_id: String,
+        agent_version: String,
+        thread_id: String,
         /// QUEUED or DUPLICATE: the run may still be waiting, so the grant outlives `not_after`.
         keep_grant_until_not_after: bool,
     },
@@ -179,20 +195,38 @@ enum Answer {
 
 fn classify(answer: Result<FireOutcome, GatewayError>) -> Answer {
     match answer {
-        Ok(FireOutcome::Accepted { run_id }) => Answer::End(End::Delivered {
+        Ok(FireOutcome::Accepted {
+            run_id,
+            agent_version,
+            thread_id,
+        }) => Answer::End(End::Delivered {
             outcome: "accepted",
             run_id,
+            agent_version,
+            thread_id,
             keep_grant_until_not_after: false,
         }),
-        Ok(FireOutcome::Queued { run_id }) => Answer::End(End::Delivered {
+        Ok(FireOutcome::Queued {
+            run_id,
+            agent_version,
+            thread_id,
+        }) => Answer::End(End::Delivered {
             outcome: "queued",
             run_id,
+            agent_version,
+            thread_id,
             keep_grant_until_not_after: true,
         }),
         // A DUPLICATE may be the earlier QUEUED fire seen again after a crash: treat it like QUEUED.
-        Ok(FireOutcome::Duplicate { run_id }) => Answer::End(End::Delivered {
+        Ok(FireOutcome::Duplicate {
+            run_id,
+            agent_version,
+            thread_id,
+        }) => Answer::End(End::Delivered {
             outcome: "duplicate",
             run_id,
+            agent_version,
+            thread_id,
             keep_grant_until_not_after: true,
         }),
         Ok(FireOutcome::Busy {
@@ -216,6 +250,11 @@ fn classify(answer: Result<FireOutcome, GatewayError>) -> Answer {
     }
 }
 
+/// An empty answer from the gateway is "not said", stored as NULL.
+fn non_empty(s: String) -> Option<String> {
+    (!s.is_empty()).then_some(s)
+}
+
 fn deny_word(r: DenyReason) -> String {
     r.as_str_name()
         .trim_start_matches("DENY_REASON_")
@@ -232,6 +271,9 @@ pub struct Scheduler {
     clock: Arc<dyn Clock>,
     wake: Arc<Notify>,
     jitter: Jitter,
+    grants: GrantSync,
+    /// The last schedule id the grant sweep checked; empty starts from the top.
+    sweep_after: Arc<std::sync::Mutex<String>>,
 }
 
 impl Scheduler {
@@ -242,7 +284,21 @@ impl Scheduler {
             clock,
             wake: Arc::new(Notify::new()),
             jitter: Arc::new(rand::random::<f64>),
+            grants: GrantSync::default(),
+            sweep_after: Arc::new(std::sync::Mutex::new(String::new())),
         }
+    }
+
+    /// The grant check state this loop shares with the tools' reconcile on read: one switch, so
+    /// an older `vamd` is found out once.
+    pub fn grant_sync(&self) -> GrantSync {
+        self.grants.clone()
+    }
+
+    /// Share the switch with the broker's reads (or take theirs).
+    pub fn with_grant_sync(mut self, g: GrantSync) -> Self {
+        self.grants = g;
+        self
     }
 
     /// Replace the jitter source (tests).
@@ -265,10 +321,18 @@ impl Scheduler {
         let mut set: JoinSet<(String, bool)> = JoinSet::new();
         let mut inflight: HashSet<String> = HashSet::new();
         let mut last_revoke = i64::MIN;
+        // The grant sweep runs beside the loop, one at a time, so a slow gateway never delays a
+        // due fire, a wake or shutdown. Its writes are guarded by grant id and state, so a fire
+        // or user change that lands meanwhile wins.
+        let mut sweep: Option<tokio::task::JoinHandle<()>> = None;
         loop {
             let now = self.now();
             if now.saturating_sub(last_revoke) >= REVOKE_EVERY_SECS {
                 self.revoke_pass().await;
+                if sweep.as_ref().is_none_or(|h| h.is_finished()) {
+                    let me = self.clone();
+                    sweep = Some(tokio::spawn(async move { me.grant_sweep().await }));
+                }
                 last_revoke = now;
             }
             if let Err(e) = self.dispatch_due(&mut set, &mut inflight) {
@@ -303,6 +367,9 @@ impl Scheduler {
             }
         }
         set.abort_all();
+        if let Some(h) = sweep {
+            h.abort();
+        }
     }
 
     /// One pass for tests: start every due fire (4 at a time) and wait for them all.
@@ -370,6 +437,40 @@ impl Scheduler {
         };
         for r in due {
             self.try_revoke(&r).await;
+        }
+    }
+
+    /// Ask the gateway whether the grant of every `active` and `needs_attention` schedule is
+    /// still live, and end the rows whose grant was revoked or has expired (state truth: a fire
+    /// would be denied anyway). Does nothing once an older `vamd` has answered `UNIMPLEMENTED`.
+    pub async fn grant_sweep(&self) {
+        let after = self
+            .sweep_after
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let rows = match self.store.grants_to_check(&after, SWEEP_MAX_ROWS) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "grant sweep: reading the schedules failed");
+                return;
+            }
+        };
+        // A short page means the end of the table: the next pass starts from the top again.
+        let next = if rows.len() < SWEEP_MAX_ROWS {
+            String::new()
+        } else {
+            rows.last()
+                .map(|r| r.schedule_id.clone())
+                .unwrap_or_default()
+        };
+        let ended = self
+            .grants
+            .reconcile(&self.store, self.gateway.as_ref(), self.now(), &rows)
+            .await;
+        *self.sweep_after.lock().unwrap_or_else(|p| p.into_inner()) = next;
+        if ended > 0 {
+            tracing::info!(ended, "grant sweep ended schedules whose grant is gone");
         }
     }
 
@@ -546,14 +647,21 @@ impl Scheduler {
             fire_at,
             outcome: outcome.to_string(),
             run_id,
+            agent_version: None,
+            thread_id: None,
         };
         match end {
             End::Delivered {
                 outcome,
                 run_id,
+                agent_version,
+                thread_id,
                 keep_grant_until_not_after,
             } => {
-                s.fire = Some(fire(outcome, Some(run_id)));
+                let mut f = fire(outcome, Some(run_id));
+                f.agent_version = non_empty(agent_version);
+                f.thread_id = non_empty(thread_id);
+                s.fire = Some(f);
                 if once {
                     // Q4: a QUEUED fire is discarded by a revoke, so its grant waits for `not_after`.
                     let not_before = if keep_grant_until_not_after { na } else { 0 };
@@ -666,6 +774,9 @@ mod tests {
         fires: Mutex<Vec<FireRequest>>,
         revokes: Mutex<Vec<String>>,
         revoke_fails: Mutex<bool>,
+        /// Answers of `check_grants`, one per call (empty: `UNIMPLEMENTED`).
+        checks: Mutex<VecDeque<Result<Vec<GrantCheck>, GatewayError>>>,
+        check_calls: AtomicUsize,
         delay_ms: u64,
         active: AtomicUsize,
         max_active: AtomicUsize,
@@ -701,6 +812,24 @@ mod tests {
                 .pop_front()
                 .unwrap_or(Err(GatewayError::Timeout(Duration::from_secs(1))))
         }
+        async fn check_grants(
+            &self,
+            tokens: &[GrantToken],
+        ) -> Result<Vec<GrantCheck>, GatewayError> {
+            self.check_calls.fetch_add(1, Ordering::SeqCst);
+            let next = self.checks.lock().unwrap().pop_front();
+            match next {
+                Some(Ok(v)) => {
+                    assert_eq!(v.len(), tokens.len());
+                    Ok(v)
+                }
+                Some(Err(e)) => Err(e),
+                None => Err(GatewayError::Status {
+                    code: "Unimplemented".into(),
+                    message: "CheckRunGrants".into(),
+                }),
+            }
+        }
         async fn revoke(&self, token: &GrantToken) -> Result<(), GatewayError> {
             if *self.revoke_fails.lock().unwrap() {
                 return Err(GatewayError::Timeout(Duration::from_secs(1)));
@@ -716,6 +845,8 @@ mod tests {
     fn accepted() -> Result<FireOutcome, GatewayError> {
         Ok(FireOutcome::Accepted {
             run_id: "run1".into(),
+            agent_version: String::new(),
+            thread_id: String::new(),
         })
     }
     fn unavailable(ms: u32) -> Result<FireOutcome, GatewayError> {
@@ -823,6 +954,46 @@ mod tests {
         // Not due again until 11:00.
         r.sched.run_pass().await;
         assert_eq!(r.gw.fires().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_accepted_fire_records_the_version_and_thread_it_resolved() {
+        let r = rig("2026-01-01T10:00:05Z");
+        add(&r, "sch_v", "cron", "2026-01-01T10:00:00Z");
+        r.gw.script(vec![Ok(FireOutcome::Accepted {
+            run_id: "run1".into(),
+            agent_version: "1.2.0".into(),
+            thread_id: "th_7".into(),
+        })]);
+        r.sched.run_pass().await;
+        let f = &r.store.fires_for("sch_v").unwrap()[0];
+        assert_eq!(f.agent_version.as_deref(), Some("1.2.0"));
+        assert_eq!(f.thread_id.as_deref(), Some("th_7"));
+        // An answer that names none (an older vamd) stores NULL, not an empty string.
+        let r = rig("2026-01-01T10:00:05Z");
+        add(&r, "sch_w", "cron", "2026-01-01T10:00:00Z");
+        r.gw.script(vec![accepted()]);
+        r.sched.run_pass().await;
+        let f = &r.store.fires_for("sch_w").unwrap()[0];
+        assert_eq!((f.agent_version.clone(), f.thread_id.clone()), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_fire_on_a_withdrawn_pin_is_denied_and_the_row_needs_attention() {
+        // vamd maps a withdrawn pin to AGENT_UNAVAILABLE: the grant is kept, nothing advances.
+        let r = rig("2026-01-01T10:00:05Z");
+        add(&r, "sch_y", "cron", "2026-01-01T10:00:00Z");
+        r.gw.script(vec![Ok(FireOutcome::Denied {
+            reason: DenyReason::AgentUnavailable,
+        })]);
+        r.sched.run_pass().await;
+        let s = sched_row(&r, "sch_y");
+        assert_eq!((s.state.as_str(), s.enabled), ("needs_attention", false));
+        assert_eq!(s.state_reason.as_deref(), Some("agent_unavailable"));
+        let f = &r.store.fires_for("sch_y").unwrap()[0];
+        assert_eq!(f.outcome.as_deref(), Some("denied"));
+        assert_eq!(f.agent_version, None);
+        assert!(pending(&r).is_empty());
     }
 
     /// A user's write (an `Edit`) that lands while the gateway call is in flight.
@@ -983,11 +1154,24 @@ mod tests {
         for (outcome, at_once) in [("accepted", true), ("queued", false), ("duplicate", false)] {
             let r = rig("2026-01-01T10:00:02Z");
             add(&r, "sch_o", "once", "2026-01-01T10:00:00Z");
-            let run_id = "run1".to_string();
+            let (run_id, agent_version, thread_id) =
+                ("run1".to_string(), String::new(), String::new());
             r.gw.script(vec![Ok(match outcome {
-                "accepted" => FireOutcome::Accepted { run_id },
-                "queued" => FireOutcome::Queued { run_id },
-                _ => FireOutcome::Duplicate { run_id },
+                "accepted" => FireOutcome::Accepted {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
+                "queued" => FireOutcome::Queued {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
+                _ => FireOutcome::Duplicate {
+                    run_id,
+                    agent_version,
+                    thread_id,
+                },
             })]);
             r.sched.run_pass().await;
             let s = sched_row(&r, "sch_o");
@@ -1311,6 +1495,8 @@ mod tests {
         );
         r.gw.script(vec![Ok(FireOutcome::Duplicate {
             run_id: "run1".into(),
+            agent_version: String::new(),
+            thread_id: String::new(),
         })]);
         r.sched.run_pass().await;
         let reqs = r.gw.fires();
@@ -1448,5 +1634,173 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    // ---- grant sweep (issue A) ----------------------------------------------------------
+
+    fn answers(r: &Rig, a: Vec<Result<Vec<GrantCheck>, GatewayError>>) {
+        r.gw.checks.lock().unwrap().extend(a);
+    }
+
+    #[tokio::test]
+    async fn the_sweep_ends_a_revoked_row_and_keeps_its_fires_and_queues_no_revoke() {
+        let r = rig("2026-01-01T10:00:05Z");
+        add(&r, "sch_r", "cron", "2026-01-01T10:00:00Z");
+        add(&r, "sch_e", "cron", "2026-01-01T12:00:00Z");
+        add(&r, "sch_ok", "cron", "2026-01-01T12:00:00Z");
+        add(&r, "sch_gone", "cron", "2026-01-01T12:00:00Z");
+        r.gw.script(vec![accepted()]);
+        r.sched.run_pass().await; // sch_r fires once
+        let fires_before = r.store.fires_for("sch_r").unwrap();
+        assert_eq!(fires_before.len(), 1);
+        let v0 = sched_row(&r, "sch_r").version;
+        // Rows come ordered by id: sch_e, sch_gone, sch_ok, sch_r.
+        answers(
+            &r,
+            vec![Ok(vec![
+                GrantCheck::Denied(DenyReason::Expired),
+                GrantCheck::Denied(DenyReason::OwnerDisabled),
+                GrantCheck::Live,
+                GrantCheck::Denied(DenyReason::Revoked),
+            ])],
+        );
+        r.sched.grant_sweep().await;
+        let rev = sched_row(&r, "sch_r");
+        assert_eq!((rev.state.as_str(), rev.enabled), ("revoked", false));
+        assert_eq!(rev.next_fire_at, None);
+        assert_eq!(rev.state_reason.as_deref(), Some("revoked"));
+        assert_eq!(rev.version, v0 + 1);
+        assert_eq!(
+            r.store.fires_for("sch_r").unwrap(),
+            fires_before,
+            "history kept"
+        );
+        let exp = sched_row(&r, "sch_e");
+        assert_eq!((exp.state.as_str(), exp.enabled), ("expired", false));
+        assert_eq!(exp.next_fire_at, None);
+        let gone = sched_row(&r, "sch_gone");
+        assert_eq!(gone.state, "revoked");
+        assert_eq!(gone.state_reason.as_deref(), Some("owner_disabled"));
+        let ok = sched_row(&r, "sch_ok");
+        assert_eq!((ok.state.as_str(), ok.enabled), ("active", true));
+        assert!(pending(&r).is_empty(), "no revoke is queued");
+        assert!(r.gw.revokes.lock().unwrap().is_empty());
+        // Nothing fires for an ended row, however late; the live one still does.
+        r.clock.set("2026-01-01T13:00:00Z".parse().unwrap());
+        r.gw.script(vec![accepted()]);
+        r.sched.run_pass().await;
+        let later: Vec<_> =
+            r.gw.fires()
+                .into_iter()
+                .skip(1)
+                .map(|f| f.trigger_ref)
+                .collect();
+        assert_eq!(later, vec!["sch_ok".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn the_sweep_checks_needs_attention_rows_and_ignores_other_denials_and_unknowns() {
+        let r = rig("2026-01-01T10:00:00Z");
+        add(&r, "sch_a", "cron", "2026-01-01T12:00:00Z");
+        add(&r, "sch_b", "cron", "2026-01-01T12:00:00Z");
+        add(&r, "sch_c", "cron", "2026-01-01T12:00:00Z");
+        let a = sched_row(&r, "sch_a");
+        assert!(r
+            .store
+            .settle(&Settle {
+                schedule_id: "sch_a".into(),
+                fire: None,
+                missed: None,
+                next_fire_at: a.next_fire_at,
+                state: "needs_attention".into(),
+                reason: Some("target_gone".into()),
+                enabled: false,
+                revoke: None,
+                now: 1,
+                expected_version: a.version,
+            })
+            .unwrap());
+        assert_eq!(r.store.grants_to_check("", 10).unwrap().len(), 3);
+        answers(
+            &r,
+            vec![Ok(vec![
+                GrantCheck::Denied(DenyReason::Revoked),
+                GrantCheck::Denied(DenyReason::NotPermitted),
+                GrantCheck::Unknown,
+            ])],
+        );
+        r.sched.grant_sweep().await;
+        assert_eq!(sched_row(&r, "sch_a").state, "revoked");
+        assert_eq!(sched_row(&r, "sch_b").state, "active");
+        assert_eq!(sched_row(&r, "sch_c").state, "active");
+        // An ended row is not asked about again.
+        assert_eq!(r.store.grants_to_check("", 10).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn unimplemented_leaves_rows_unchanged_and_turns_the_sweep_off() {
+        let r = rig("2026-01-01T10:00:00Z");
+        add(&r, "sch_a", "cron", "2026-01-01T12:00:00Z");
+        let before = sched_row(&r, "sch_a");
+        r.sched.grant_sweep().await; // no scripted answer: UNIMPLEMENTED
+        assert_eq!(r.gw.check_calls.load(Ordering::SeqCst), 1);
+        assert!(r.sched.grant_sync().is_off());
+        let after = sched_row(&r, "sch_a");
+        assert_eq!(
+            (
+                after.state.as_str(),
+                after.enabled,
+                after.next_fire_at,
+                after.version
+            ),
+            (
+                before.state.as_str(),
+                before.enabled,
+                before.next_fire_at,
+                before.version
+            )
+        );
+        // Off until restart: even a gateway that would now answer is not asked.
+        answers(&r, vec![Ok(vec![GrantCheck::Denied(DenyReason::Revoked)])]);
+        r.sched.grant_sweep().await;
+        assert_eq!(r.gw.check_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(sched_row(&r, "sch_a").state, "active");
+    }
+
+    #[tokio::test]
+    async fn a_gateway_error_other_than_unimplemented_changes_nothing_and_is_retried() {
+        let r = rig("2026-01-01T10:00:00Z");
+        add(&r, "sch_a", "cron", "2026-01-01T12:00:00Z");
+        answers(
+            &r,
+            vec![
+                Err(GatewayError::Timeout(Duration::from_secs(1))),
+                Ok(vec![GrantCheck::Denied(DenyReason::Revoked)]),
+            ],
+        );
+        r.sched.grant_sweep().await;
+        assert_eq!(sched_row(&r, "sch_a").state, "active");
+        assert!(!r.sched.grant_sync().is_off());
+        r.sched.grant_sweep().await;
+        assert_eq!(sched_row(&r, "sch_a").state, "revoked");
+    }
+
+    #[tokio::test]
+    async fn more_than_one_hundred_rows_are_checked_in_batches() {
+        let r = rig("2026-01-01T10:00:00Z");
+        for i in 0..101 {
+            add(&r, &format!("sch_{i:03}"), "cron", "2026-01-01T12:00:00Z");
+        }
+        answers(
+            &r,
+            vec![
+                Ok(vec![GrantCheck::Live; 100]),
+                Ok(vec![GrantCheck::Denied(DenyReason::Revoked)]),
+            ],
+        );
+        r.sched.grant_sweep().await;
+        assert_eq!(r.gw.check_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(sched_row(&r, "sch_100").state, "revoked");
+        assert_eq!(sched_row(&r, "sch_000").state, "active");
     }
 }
