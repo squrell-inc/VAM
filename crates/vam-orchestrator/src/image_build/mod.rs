@@ -10,6 +10,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub mod build;
+pub mod deps;
 pub mod driver;
 pub mod fetch;
 pub mod sbom;
