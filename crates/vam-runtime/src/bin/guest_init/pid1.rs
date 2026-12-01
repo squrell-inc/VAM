@@ -56,6 +56,15 @@ fn cmdline_has_golden_bake(cmdline: &str) -> bool {
         .any(|part| part == "vam_golden_bake=1")
 }
 
+/// True when the kernel command line carries `vam_image_build=1`, which the orchestrator sets
+/// only on the image builder VM. Guest init then installs the packages staged on `/dev/vdb`
+/// and powers off instead of registering with the host.
+fn cmdline_has_image_build(cmdline: &str) -> bool {
+    cmdline
+        .split_whitespace()
+        .any(|part| part == "vam_image_build=1")
+}
+
 /// True when the kernel command line carries `vam_test_hold_proxy_port=1`. The
 /// host adds it only on a test node (mock scripts loaded); PID 1 then occupies
 /// `127.0.0.1:3128` before the egress proxy starts, so the proxy has to cope
@@ -132,9 +141,9 @@ pub fn mount_pseudo_filesystems() -> Result<(), String> {
     // The golden bake VM never mounts the data drives: its filesystem state would
     // live in the snapshot's page cache and could be written into the session
     // image that is patched in on restore. Restore mounts `/dev/vdb` itself.
-    let golden_bake = std::fs::read_to_string("/proc/cmdline")
-        .map(|c| cmdline_has_golden_bake(&c))
-        .unwrap_or(false);
+    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    // The image builder's `/dev/vdb` is the work disk it changes, not a Drive9 data drive.
+    let golden_bake = cmdline_has_golden_bake(&cmdline) || cmdline_has_image_build(&cmdline);
     let _ = fs::create_dir_all("/mnt/drive9");
     if golden_bake {
         eprintln!("[guest-agent] vam_golden_bake=1: skipping Drive9 data drive mounts");
@@ -495,6 +504,101 @@ pub fn halt(reason: String) -> ! {
     std::process::exit(0);
 }
 
+/// True in the image builder VM only (`vam_image_build=1` on the kernel command line).
+pub fn image_build() -> bool {
+    std::fs::read_to_string("/proc/cmdline")
+        .map(|c| cmdline_has_image_build(&c))
+        .unwrap_or(false)
+}
+
+/// Where the staged `.deb` files, the log and the result live, inside the work disk.
+#[cfg(target_os = "linux")]
+const BUILD_DIR: &str = "var/cache/vam-build";
+
+/// The install, run inside a chroot of the work disk. Fixed text: nothing from the recipe or
+/// the lock reaches a shell. The `.deb` files were hash-checked by the host before they were
+/// written to the disk, and there is no network device in this VM.
+#[cfg(target_os = "linux")]
+const BUILD_SCRIPT: &str = r#"set -eu
+export DEBIAN_FRONTEND=noninteractive
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+cd /var/cache/vam-build
+set -- *.deb
+if [ -e "$1" ]; then
+  dpkg --unpack "$@"
+  dpkg --configure --pending
+fi
+dpkg-query -W -f='${Package} ${Version}\n' > /var/cache/vam-build/installed.txt
+"#;
+
+/// Installs the staged packages into the work disk and powers off. The host reads
+/// `exit-code`, `installed.txt` and `build.log` from the disk afterwards.
+#[cfg(target_os = "linux")]
+pub fn run_image_build() -> ! {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let code = (|| -> Result<i32, String> {
+        let _ = fs::create_dir_all("/mnt/work");
+        mount_one("/dev/vdb", "/mnt/work", "ext4", 0, std::ptr::null())?;
+        for (src, sub, fstype, flags) in [
+            ("proc", "proc", "proc", 0),
+            ("/dev", "dev", "", libc::MS_BIND | libc::MS_REC),
+        ] {
+            let target = format!("/mnt/work/{sub}");
+            let _ = fs::create_dir_all(&target);
+            mount_one(src, &target, fstype, flags, std::ptr::null())?;
+        }
+        let dir = format!("/mnt/work/{BUILD_DIR}");
+        let log = fs::File::create(format!("{dir}/build.log")).map_err(|e| e.to_string())?;
+        let log_err = log.try_clone().map_err(|e| e.to_string())?;
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", BUILD_SCRIPT])
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(log_err);
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::chroot(c"/mnt/work".as_ptr()) != 0 || libc::chdir(c"/".as_ptr()) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let status = cmd
+            .status()
+            .map_err(|e| format!("starting the install: {e}"))?;
+        Ok(status.code().unwrap_or(-1))
+    })();
+    let code = match code {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[guest-agent] image build setup failed: {e}");
+            -2
+        }
+    };
+    // The packages are installed; the `.deb` files are not part of the image.
+    if let Ok(entries) = fs::read_dir(format!("/mnt/work/{BUILD_DIR}")) {
+        for e in entries.flatten() {
+            if e.path().extension().is_some_and(|x| x == "deb") {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+    let _ = fs::write(format!("/mnt/work/{BUILD_DIR}/exit-code"), code.to_string());
+    umount_path("/mnt/work/dev");
+    umount_path("/mnt/work/proc");
+    umount_path("/mnt/work");
+    halt(format!("image build finished with exit code {code}"));
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn run_image_build() -> ! {
+    halt("image build is Linux only".to_string());
+}
+
 /// Mounts, signal handling: what the guest does first, as PID 1.
 pub fn startup() {
     #[cfg(target_os = "linux")]
@@ -573,6 +677,19 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(blk_ioctl(file.to_str().unwrap(), BLKFLSBUF).is_err());
         assert!(blk_ioctl("/nonexistent/vdb", BLKFLSBUF).is_err());
+    }
+
+    #[test]
+    fn image_build_cmdline_flag_is_matched_exactly() {
+        assert!(cmdline_has_image_build(
+            "console=ttyS0 instance_id=vm vam_image_build=1 clocksource=kvm-clock\n"
+        ));
+        assert!(!cmdline_has_image_build("instance_id=vm cid=3"));
+        assert!(!cmdline_has_image_build("vam_image_build=0"));
+        assert!(!cmdline_has_image_build(
+            "xvam_image_build=1 vam_image_build=10"
+        ));
+        assert!(!cmdline_has_image_build("vam_golden_bake=1"));
     }
 
     #[test]

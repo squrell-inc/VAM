@@ -256,6 +256,10 @@ async fn async_main() -> io::Result<()> {
 
     let start_mounts = std::time::Instant::now();
     init::startup();
+    if init::image_build() {
+        // The image builder VM installs its packages and powers off; it never registers.
+        init::run_image_build();
+    }
     global_telemetry().record_span(
         "init.mounts",
         start_mounts.elapsed(),
