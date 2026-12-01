@@ -60,6 +60,7 @@ pub fn install(
     name: &str,
     version: &str,
     runtimes: &[(String, String)],
+    vm: (Option<u32>, Option<u32>),
     rootfs: &Path,
 ) -> Result<PathBuf, AdmitError> {
     let folder = images_dir.join(folder_name(name, version));
@@ -78,6 +79,7 @@ pub fn install(
         "version": version,
         "digest": format!("sha256:{digest}"),
         "runtimes": runtimes,
+        "vm": { "minVcpu": vm.0, "minMemoryMib": vm.1 },
     });
     std::fs::write(
         tmp.join("rootfs.base.json"),
@@ -155,6 +157,7 @@ mod tests {
             "ns/pdf:1",
             "1.0.0",
             &[("python".into(), "3.12".into())],
+            (None, Some(2048)),
             &src,
         )
         .unwrap();
@@ -166,6 +169,7 @@ mod tests {
             "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         assert_eq!(m["runtimes"]["python"], "3.12");
+        assert_eq!(m["vm"]["minMemoryMib"], 2048);
         assert!(f.join("rootfs.ext4").exists());
     }
 }

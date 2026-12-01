@@ -42,6 +42,33 @@ struct BaseManifestFile {
     digest: String,
     #[serde(default)]
     runtimes: BTreeMap<String, String>,
+    /// The least machine the image boots with, from the recipe's `VM` line.
+    #[serde(default)]
+    vm: Option<VmFloorFile>,
+}
+
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VmFloorFile {
+    min_vcpu: Option<usize>,
+    min_memory_mib: Option<usize>,
+}
+
+/// `(min vCPU, min memory MiB)` of each held image that asks for more than the default size.
+static FLOORS: LazyLock<RwLock<BTreeMap<String, ImageFloor>>> =
+    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+/// `(min vCPU, min memory MiB)`.
+pub type ImageFloor = (Option<usize>, Option<usize>);
+
+/// The least machine a run of `image` may boot with, if the image asks for one.
+pub fn image_floor(image: &str) -> ImageFloor {
+    FLOORS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(image)
+        .copied()
+        .unwrap_or_default()
 }
 
 /// What this node knows about its base. `runtimes` is what the node vouches for: empty on a
@@ -278,6 +305,12 @@ fn scan_images(dir: &Path, vm_node: bool) -> (Vec<HeldImage>, Vec<(usize, PathBu
             tracing::warn!(manifest = %f.manifest.display(), "image manifest unusable; skipped");
             continue;
         };
+        if let Some(vm) = m.vm {
+            FLOORS
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(m.name.clone(), (vm.min_vcpu, vm.min_memory_mib));
+        }
         let mut base = LoadedBase {
             name: m.name,
             version: m.version,

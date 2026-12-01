@@ -19,6 +19,8 @@ pub struct Admission<'a> {
     pub name: &'a str,
     pub version: &'a str,
     pub runtimes: &'a [(String, String)],
+    /// `(min vCPU, min memory MiB)` from the recipe's `VM` line.
+    pub vm: (Option<u32>, Option<u32>),
     pub lock: &'a ImageLock,
     pub images_dir: &'a Path,
 }
@@ -51,8 +53,15 @@ where
             problems.join("; ")
         ));
     }
-    admit::install(a.images_dir, a.name, a.version, a.runtimes, &built.rootfs)
-        .map_err(|e| e.to_string())
+    admit::install(
+        a.images_dir,
+        a.name,
+        a.version,
+        a.runtimes,
+        a.vm,
+        &built.rootfs,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -103,6 +112,7 @@ mod tests {
             name: "zz/svc-test:1",
             version: "1.0.0",
             runtimes: &[],
+            vm: (None, None),
             lock: &l,
             images_dir: &images,
         };
