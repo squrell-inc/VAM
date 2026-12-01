@@ -1206,7 +1206,28 @@ fn write(
             artifacts: artifacts.clone(),
         },
     )?;
+    // An image listing installed for the first time at this version is built on the node. The
+    // build runs in the background; the import does not wait for it.
+    let builds: Vec<(String, String, String, Vec<u8>)> = plan
+        .iter()
+        .filter(|pl| pl.kind == ArtifactKind::Image)
+        .filter_map(|pl| {
+            let row = pl.row.as_ref()?;
+            let name = vam_spec::image_dir::name_of(&pl.urn)?;
+            let name = format!("{name}:{}", pl.version.0);
+            let version = format!("{}.{}.{}", pl.version.0, pl.version.1, pl.version.2);
+            Some((pl.urn.clone(), name, version, row.spec_bytes.clone()))
+        })
+        .collect();
     tx.commit()?;
+    drop(conn);
+    for (urn, name, version, archive) in builds {
+        crate::image_build::runner::request(
+            crate::image_build::runner::BuildRequest { urn, archive },
+            &name,
+            &version,
+        );
+    }
     Ok(artifacts)
 }
 

@@ -341,14 +341,19 @@ fn scan_images(dir: &Path, vm_node: bool) -> (Vec<HeldImage>, Vec<(usize, PathBu
     (held, to_hash)
 }
 
+/// `VAMD_IMAGES_DIR`, or the default when unset.
+pub fn images_dir() -> PathBuf {
+    std::env::var(IMAGES_DIR_VAR)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(DEFAULT_IMAGES_DIR), PathBuf::from)
+}
+
 /// Install the held images from `VAMD_IMAGES_DIR` (default `/var/lib/vam/images`). Returns at
 /// once: a VM image is hashed on its own thread and its runtimes appear when it verifies, so a
 /// large image never delays the node's start.
 pub fn install_images_from_env(vm_node: bool) {
-    let dir = std::env::var(IMAGES_DIR_VAR)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| PathBuf::from(DEFAULT_IMAGES_DIR), PathBuf::from);
+    let dir = images_dir();
     let (held, to_hash) = scan_images(&dir, vm_node);
     if held.is_empty() {
         return;
