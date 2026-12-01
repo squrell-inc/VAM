@@ -142,7 +142,8 @@ message NodeImage {
   // True for the image every run boots (the same image as `base`).
   bool default = 6;
   // `verifying` while the node hashes the rootfs, then `ready`, or `unverified` when the
-  // manifest is missing or does not match the image.
+  // manifest is missing or does not match the image. `building` or `failed` for an image the
+  // node is building from a listing (no digest or runtimes yet).
   string state = 7;
   // The golden snapshot of this image at the default size: `queued`, `baking`, `baked`,
   // `failed`, `evicted` or `over_budget`. Empty when the node bakes no snapshots (a process node,

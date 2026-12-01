@@ -446,10 +446,54 @@ pub fn held_rootfs_hashes() -> std::collections::HashSet<String> {
         .collect()
 }
 
-/// `GET /v1/node` `status.images`: the default image first, then each held image.
+/// An image the node is building from a listing, or failed to: it has no rootfs to hold yet, so
+/// it is reported by name and state only (`building`, `failed`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildStatus {
+    pub name: String,
+    pub version: String,
+    pub state: &'static str,
+}
+
+static BUILDS: LazyLock<RwLock<Vec<BuildStatus>>> = LazyLock::new(|| RwLock::new(Vec::new()));
+
+/// Records that `name` is `building` or `failed`, replacing any earlier record of it.
+pub fn set_build_state(name: &str, version: &str, state: &'static str) {
+    let mut b = BUILDS.write().unwrap_or_else(|e| e.into_inner());
+    b.retain(|x| x.name != name);
+    b.push(BuildStatus {
+        name: name.into(),
+        version: version.into(),
+        state,
+    });
+}
+
+/// Forgets the build record of `name` (it was admitted and is now a held image).
+pub fn clear_build_state(name: &str) {
+    BUILDS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|x| x.name != name);
+}
+
+/// `GET /v1/node` `status.images`: the default image first, then each held image, then the
+/// images being built or that failed to build.
 pub fn report_images() -> Vec<NodeImage> {
     let extra = IMAGES.read().unwrap_or_else(|e| e.into_inner());
-    images_of(BASE.get(), &extra)
+    let mut out = images_of(BASE.get(), &extra);
+    let builds = BUILDS.read().unwrap_or_else(|e| e.into_inner());
+    for b in builds.iter() {
+        if out.iter().any(|i| i.name == b.name) {
+            continue;
+        }
+        out.push(NodeImage {
+            name: b.name.clone(),
+            version: b.version.clone(),
+            state: b.state.to_string(),
+            ..Default::default()
+        });
+    }
+    out
 }
 
 /// A sentence for a refusal that names every image the node holds and what each has, so the
@@ -1190,6 +1234,27 @@ mod node_base_tests {
         .expect("no draft is the release's error");
         check_draft_package_against(Some(&base(true, true)), &store, urn, owner)
             .expect("no package draft");
+    }
+
+    #[test]
+    fn a_build_in_progress_is_reported_until_cleared() {
+        set_build_state("zz/test-build:1", "1.0.0", "building");
+        let r = report_images();
+        let b = r
+            .iter()
+            .find(|i| i.name == "zz/test-build:1")
+            .expect("listed");
+        assert_eq!(b.state, "building");
+        set_build_state("zz/test-build:1", "1.0.0", "failed");
+        assert_eq!(
+            report_images()
+                .iter()
+                .filter(|i| i.name == "zz/test-build:1")
+                .count(),
+            1
+        );
+        clear_build_state("zz/test-build:1");
+        assert!(!report_images().iter().any(|i| i.name == "zz/test-build:1"));
     }
 
     fn held(name: &str, digest: &str, runtimes: &[(&str, &str)], state: ImageState) -> HeldImage {
