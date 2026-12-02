@@ -1636,6 +1636,65 @@ fn read_state(store: &SqliteWorkflowStore, row: &DelegationRow) -> String {
     row.state.clone()
 }
 
+/// The delegation facts a run's receipt carries (PA-R231): the children it asked for, the run
+/// that asked for it, and the children whose report it is. Ids and digests only. A read that
+/// fails leaves that part out (a receipt is still issued).
+pub fn receipt_facts(store: &SqliteWorkflowStore, run_id: &str) -> crate::receipt::DelegationFacts {
+    use crate::receipt::{DelegatedChild, DelegationFacts};
+    let mut facts = DelegationFacts::default();
+    let asked = store
+        .connection
+        .lock()
+        .ok()
+        .and_then(|c| {
+            let mut stmt = c
+                .prepare(&format!(
+                    "SELECT {COLUMNS} FROM delegations WHERE parent_run_id = ?1
+                     ORDER BY created_at, rowid"
+                ))
+                .ok()?;
+            let rows = stmt.query_map([run_id], row_from).ok()?;
+            Some(rows.filter_map(Result::ok).collect::<Vec<_>>())
+        })
+        .unwrap_or_default();
+    for row in asked {
+        let thread_id = child_place(store, &row.child_run_id)
+            .map(|(_, thread)| thread)
+            .unwrap_or_default();
+        facts.delegations.push(DelegatedChild {
+            child_run_id: row.child_run_id,
+            agent_urn: row.agent_urn,
+            thread_id,
+            state: row.state,
+            request_digest: row.request_digest,
+        });
+    }
+    if let Ok(Some(row)) = store.get_delegation(run_id) {
+        facts.requested_by = Some((row.parent_run_id, row.agent_urn));
+    }
+    facts.reports = store
+        .connection
+        .lock()
+        .ok()
+        .and_then(|c| {
+            let mut stmt = c
+                .prepare(
+                    "SELECT child_run_id, report_digest FROM delegations
+                     WHERE report_run_id = ?1
+                     ORDER BY (SELECT ended_at FROM runs WHERE run_id = child_run_id), rowid",
+                )
+                .ok()?;
+            let rows = stmt
+                .query_map([run_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                })
+                .ok()?;
+            Some(rows.filter_map(Result::ok).collect::<Vec<_>>())
+        })
+        .unwrap_or_default();
+    facts
+}
+
 /// `children` of a thread read: one entry per delegations row of the thread, oldest first.
 /// `label` is the child thread's label (the delegation title, or the continued thread's name).
 pub fn children_json(
@@ -4079,6 +4138,116 @@ mod tests {
         // Again: nothing to report, nothing to join.
         assert!(!queue_report_if_due(&store, &a));
         assert_eq!(all_report_runs(&store).len(), 1);
+    }
+
+    /// The child ended `secs_ago` seconds ago (past the no-receipt wait when large enough).
+    fn set_end(store: &SqliteWorkflowStore, child: &str, secs_ago: i64) {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET ended_at = ?2 WHERE run_id = ?1",
+                params![child, crate::catalog::unix_timestamp() - secs_ago],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn fences_follow_child_end_order_when_due_order_differs() {
+        let store = world();
+        let person = person_run(&store);
+        let parent_space = assistant_space(&store);
+        let a = started_child_of(&store, &person, KID, "call-1");
+        let b = started_child_of(&store, &person, KID, "call-2");
+        hold_parent_space(&store, &parent_space);
+        // b ended later but is reported first; a ended earlier and is reported second.
+        end_child(&store, &b, "SUCCEEDED", "b done");
+        set_end(&store, &b, NO_RECEIPT_GRACE_SECS + 100);
+        assert!(queue_report_if_due(&store, &b));
+        end_child(&store, &a, "SUCCEEDED", "a done");
+        set_end(&store, &a, NO_RECEIPT_GRACE_SECS + 500);
+        assert!(queue_report_if_due(&store, &a));
+
+        let joined = report_run_of(&store, &b).unwrap();
+        assert_eq!(report_run_of(&store, &a).as_deref(), Some(joined.as_str()));
+        let prompt = stored_prompt(&store, &joined);
+        let at = |child: &String| prompt.find(&format!("run=\"{child}\"")).unwrap();
+        assert!(at(&a) < at(&b), "end order, not due order: {prompt}");
+        assert_eq!(prompt.matches("<vam:report ").count(), 2, "{prompt}");
+        // The queue row carries the same message.
+        let rows: Vec<_> = store
+            .list_queued()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.started_run_id.is_some())
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text, prompt);
+        assert_eq!(report_prompt(&queued_start(&rows[0]).request).1, prompt);
+    }
+
+    #[test]
+    fn a_report_does_not_join_a_queue_row_it_cannot_read_back() {
+        let store = world();
+        let person = person_run(&store);
+        let parent_space = assistant_space(&store);
+        let a = started_child_of(&store, &person, KID, "call-1");
+        let b = started_child_of(&store, &person, KID, "call-2");
+        hold_parent_space(&store, &parent_space);
+        end_and_report(&store, &[&a]);
+        let first = report_run_of(&store, &a).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE run_inbox SET queued_spec_json = 'not json' WHERE started_run_id = ?1",
+                [&first],
+            )
+            .unwrap();
+        end_and_report(&store, &[&b]);
+        let second = report_run_of(&store, &b).unwrap();
+        assert_ne!(first, second, "the report made a run of its own");
+        assert_eq!(all_report_runs(&store).len(), 2);
+        assert_eq!(
+            stored_prompt(&store, &first)
+                .matches("<vam:report ")
+                .count(),
+            1
+        );
+        // The unreadable row was left as it was, not written back as NULL.
+        let kept: Option<String> = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT queued_spec_json FROM run_inbox WHERE started_run_id = ?1",
+                [&first],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept.as_deref(), Some("not json"));
+    }
+
+    #[test]
+    fn an_undelivered_joined_report_writes_one_event_per_child() {
+        let store = world();
+        let person = person_run(&store);
+        let parent_space = assistant_space(&store);
+        let a = started_child_of(&store, &person, KID, "call-1");
+        let b = started_child_of(&store, &person, KID, "call-2");
+        hold_parent_space(&store, &parent_space);
+        end_and_report(&store, &[&a, &b]);
+        let joined = report_run_of(&store, &a).unwrap();
+        assert_eq!(report_run_of(&store, &b).as_deref(), Some(joined.as_str()));
+        report::report_not_delivered(&store, &joined, REASON_NO_ACCESS);
+        for child in [&a, &b] {
+            let events = undelivered_events(&store, child);
+            assert_eq!(events.len(), 1, "{child}");
+            assert_eq!(events[0]["childRunId"], serde_json::json!(child));
+            assert_eq!(events[0]["reason"], REASON_NO_ACCESS);
+        }
     }
 
     #[test]

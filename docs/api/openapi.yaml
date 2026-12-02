@@ -4019,10 +4019,16 @@ paths:
         rolled-back records), plus `context` (head seq and digest, bytes, digests, gaps).
         A legacy thread is shown as user and assistant turns with `legacy: true`.
         A user-side message (role `user`, main lane, both views, and legacy user turns)
-        carries `author` (`{kind: you, label: You}`); the compaction summary, summary-lane
+        carries `author` (`{kind: you, label: You}`); the first message of a delegated child
+        and the message of a report run carry `{kind: your_agent, agentUrn, label}`
+        (`agentUrn` is absent when joined reports come from several agents); the compaction summary, summary-lane
         records and other roles carry none. A `task_start` record's `detail.source` names
-        who started the run: `{kind: person}`, or `{kind: schedule, grantId}` for a
-        schedule's run; it is absent on records written before it existed and for other
+        who started the run: `{kind: person}`, `{kind: schedule, grantId}` for a
+        schedule's run, `{kind: delegate, parentRunId, agentUrn}` for a run another agent
+        delegated, or `{kind: report, childRunId, agentUrn, outcome, receiptDigest}` for the
+        run that carries a child's report back (`outcome` is `succeeded`, `failed` or
+        `not_started`; `receiptDigest` is null when the child had no receipt; reports that
+        joined name the oldest child); it is absent on records written before it existed and for other
         run sources.
 
         Paging is by `seq`: pass the previous `nextAfter` as `after`. `limit` defaults to
@@ -5712,7 +5718,7 @@ components:
       required: [kind, label]
       properties:
         kind: { type: string, enum: [you, your_agent] }
-        agentUrn: { type: string }
+        agentUrn: { type: string, description: "Absent when the label names several agents." }
         label: { type: string }
     App:
       type: object

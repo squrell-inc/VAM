@@ -234,7 +234,7 @@ filled `children`, the report's `author.kind: your_agent` and source kinds `dele
 (`ThreadChild`, `MessageAuthor` already hold the enums), and regenerate the TypeScript SDK types.
 Proves: Unproven (no CI check compares responses with openapi.yaml; `npm run check:gen` keeps the SDK in step)
 Contract: docs/api/openapi.yaml, the three changed routes
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
