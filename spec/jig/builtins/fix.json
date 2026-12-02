@@ -1,0 +1,42 @@
+{
+  "name": "vam.fix",
+  "doc": "A refusal and the fix that would lift it (typed denials). Every field is host text from the denial: `text` is the host's sentence, `target` the fix target. `offer` shows Fix it and Dismiss (the person may apply it), `ask` shows Ask and Dismiss (someone else holds the right); neither shows a card with no buttons. Both buttons submit to the host, which applies the fix with the clicker's rights or sends it to the person who holds them.",
+  "inputSchema": {
+    "type": "object",
+    "required": ["text"],
+    "additionalProperties": false,
+    "properties": {
+      "text": { "type": "string", "maxLength": 600 },
+      "change": { "type": "string", "enum": ["ALLOW_TOOL", "ALLOW_HOST", "SET_SECRET", "CONNECT_CONNECTOR", "ENABLE_CONNECTOR", "REQUEST_AGENT_ACCESS", "SET_SPACE_VERSION", "RAISE_LIMIT", "STOP_RUN"] },
+      "target": { "type": "string", "maxLength": 300 },
+      "offer": { "type": "boolean" },
+      "ask": { "type": "boolean" }
+    }
+  },
+  "resultSchema": {
+    "type": "object",
+    "required": ["decision"],
+    "additionalProperties": false,
+    "properties": {
+      "decision": { "type": "string", "enum": ["approve", "deny"] }
+    }
+  },
+  "ir": {
+    "version": 1,
+    "catalog": "vam/1",
+    "jig": "vam.fix",
+    "root": "root",
+    "state": { "decision": "" },
+    "nodes": {
+      "root": { "type": "Stack", "props": { "gap": "medium" }, "children": ["text", "target", "offer_row", "ask_row"] },
+      "text": { "type": "Text", "props": { "text": { "$data": "/text" }, "emphasis": "strong" } },
+      "target": { "type": "Text", "props": { "text": { "$data": "/target" }, "tone": "info" }, "visible": { "$data": "/target" } },
+      "offer_row": { "type": "Stack", "props": { "direction": "horizontal", "gap": "small" }, "children": ["fix", "dismiss"], "visible": { "$data": "/offer" } },
+      "fix": { "type": "Button", "props": { "label": "Fix it", "tone": "success", "action": { "event": "submit", "set": { "decision": "approve" } } } },
+      "dismiss": { "type": "Button", "props": { "label": "Dismiss", "tone": "neutral", "action": { "event": "submit", "set": { "decision": "deny" } } } },
+      "ask_row": { "type": "Stack", "props": { "direction": "horizontal", "gap": "small" }, "children": ["ask", "ask_dismiss"], "visible": { "$data": "/ask" } },
+      "ask": { "type": "Button", "props": { "label": "Ask for it", "tone": "success", "action": { "event": "submit", "set": { "decision": "approve" } } } },
+      "ask_dismiss": { "type": "Button", "props": { "label": "Dismiss", "tone": "neutral", "action": { "event": "submit", "set": { "decision": "deny" } } } }
+    }
+  }
+}

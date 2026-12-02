@@ -46,6 +46,7 @@ fn registry_loads() {
         [
             "vam.approve",
             "vam.change_proposal",
+            "vam.fix",
             "vam.gate_default",
             "vam.playbook_start",
             "vam.progress",
@@ -690,4 +691,20 @@ fn change_proposal_card_takes_host_fields_and_a_capped_reason() {
     assert!(check_data("vam.change_proposal", &other).is_err());
     assert!(check_result("vam.change_proposal", &ok, &json!({"decision": "approve"})).is_ok());
     assert!(check_result("vam.change_proposal", &ok, &json!({"decision": "always"})).is_err());
+}
+
+#[test]
+fn fix_card_takes_the_denial_text_and_answers_approve_or_deny() {
+    let ok = json!({
+        "text": "Microsoft 365 is not enabled for this organization.",
+        "change": "ENABLE_CONNECTOR", "target": "microsoft-365", "ask": true
+    });
+    assert!(check_data("vam.fix", &ok).is_ok());
+    assert!(check_data("vam.fix", &json!({"text": "Refused."})).is_ok());
+    assert!(check_data("vam.fix", &json!({"text": "x", "change": "DELETE_ALL"})).is_err());
+    assert!(check_data("vam.fix", &json!({"text": "x", "link": "https://e.x"})).is_err());
+    assert!(check_data("vam.fix", &json!({"text": "x".repeat(601)})).is_err());
+    assert!(check_result("vam.fix", &ok, &json!({"decision": "approve"})).is_ok());
+    assert!(check_result("vam.fix", &ok, &json!({"decision": "deny"})).is_ok());
+    assert!(check_result("vam.fix", &ok, &json!({"decision": "always"})).is_err());
 }

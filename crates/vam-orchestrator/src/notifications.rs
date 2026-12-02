@@ -59,7 +59,6 @@ pub enum Kind {
     TriggerFired,
     TriggerSkipped,
     ConnectionNeedsReauth,
-    FixRequested,
     AccessRequested,
     AccessDecided,
     AgentUpdated,
@@ -68,7 +67,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 18] = [
+    pub const ALL: [Kind; 17] = [
         Kind::ApprovalPending,
         Kind::QuestionAsked,
         Kind::GateOpened,
@@ -81,7 +80,6 @@ impl Kind {
         Kind::TriggerFired,
         Kind::TriggerSkipped,
         Kind::ConnectionNeedsReauth,
-        Kind::FixRequested,
         Kind::AccessRequested,
         Kind::AccessDecided,
         Kind::AgentUpdated,
@@ -103,7 +101,6 @@ impl Kind {
             Kind::TriggerFired => "trigger.fired",
             Kind::TriggerSkipped => "trigger.skipped",
             Kind::ConnectionNeedsReauth => "connection.needs_reauth",
-            Kind::FixRequested => "fix.requested",
             Kind::AccessRequested => "access.requested",
             Kind::AccessDecided => "access.decided",
             Kind::AgentUpdated => "agent.updated",
@@ -124,7 +121,6 @@ impl Kind {
             | Kind::QuestionAsked
             | Kind::GateOpened
             | Kind::ConnectionNeedsReauth
-            | Kind::FixRequested
             | Kind::AccessRequested
             | Kind::ChangeRequested => Severity::Action,
             Kind::RunFinished
@@ -194,7 +190,6 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::TriggerFired => format!("{agent}: a scheduled run was queued"),
         Kind::TriggerSkipped => format!("{agent}: a scheduled run was skipped"),
         Kind::ConnectionNeedsReauth => format!("Reconnect {agent} to continue"),
-        Kind::FixRequested => format!("{agent}: a fix was requested"),
         // `detail` is the requester's username (a host-owned id), never their message.
         Kind::AccessRequested => format!("{detail} asks to use {agent}"),
         // `detail` is `approved`, `denied` or `revoked`.
@@ -562,7 +557,7 @@ pub fn record_connection_needs_reauth(
             via: None,
             title,
             body: clip(&body, MAX_BODY_CHARS),
-            action: connection_needs_reauth_action(kind, connector_id),
+            action: connection_needs_reauth_action(tx, owner, kind, connector_id),
         },
     )
 }
@@ -570,13 +565,27 @@ pub fn record_connection_needs_reauth(
 /// The action of a `connection.needs_reauth` row. It carries the typed denial
 /// (CONNECTOR_NOT_CONNECTED, fix CONNECT_CONNECTOR by the member) so a client draws the connect
 /// card from the same type a refused tool call carries. It lives in the action JSON: no column.
-fn connection_needs_reauth_action(kind: Kind, connector_id: &str) -> Value {
+fn connection_needs_reauth_action(
+    tx: &Connection,
+    owner: &str,
+    kind: Kind,
+    connector_id: &str,
+) -> Value {
     let mut action = json!({
         "verb": kind.action_verb(),
         "target": { "kind": "connector", "id": connector_id },
         "api": "GET /v1/connectors",
     });
-    let denial = crate::denials::connector_not_connected_denial(connector_id);
+    let mut denial = crate::denials::connector_not_connected_denial(connector_id);
+    // A stored row, so the card's Fix answers it like any other refusal.
+    crate::denials::offer_row_on(
+        tx,
+        crate::owner::resolved_owner(owner),
+        None,
+        "",
+        "",
+        &mut denial,
+    );
     if let (Some(denial), Some(object)) =
         (crate::denials::denial_json(&denial), action.as_object_mut())
     {
@@ -913,7 +922,7 @@ impl SqliteWorkflowStore {
                 kind,
                 severity: kind.severity(),
                 subject_key: row.proposal_id.clone(),
-                run_id: None,
+                run_id: Some(row.run_id.clone()).filter(|r| !r.is_empty()),
                 space_id: None,
                 thread_id: None,
                 approval_id: None,
@@ -1533,10 +1542,6 @@ impl Row {
         let mut action = serde_json::from_str::<Value>(&self.action).unwrap_or(Value::Null);
         if let Some(denial) = action.as_object_mut().and_then(|a| a.remove("denial")) {
             put("denial", denial);
-        }
-        // A fix request's typed payload is lifted the same way: `fixRequest` is the admin's card.
-        if let Some(fix_request) = action.as_object_mut().and_then(|a| a.remove("fixRequest")) {
-            put("fixRequest", fix_request);
         }
         put("action", action);
         put("count", json!(self.count));

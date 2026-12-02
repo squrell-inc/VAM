@@ -894,7 +894,7 @@ features:
       - skipped-schedule-is-told-once-a-day
   - id: typed-denials-and-fix-requests
     area: "Notifications"
-    surface: "Denial in error bodies, policy.decided, egress.decided; POST /v1/fix-requests; fix.requested; CLI Fix:/Ask: lines, vam fix request"
+    surface: "Denial in error bodies, policy.decided, egress.decided; Jig vam.fix card; POST /v1/change-requests/{decisionRef}/decide; CLI Fix:/Ask: lines, vam change-requests approve"
     dev: [orchestrator/denials]
     arch: [orchestrator/api, orchestrator/notifications]
     proves:
@@ -902,8 +902,8 @@ features:
       - fix-line-ignores-text-the-tool-wrote
       - egress-refuses-an-ungranted-host
       - missing-secret-refusal-names-the-secret-to-set
-      - member-asks-an-org-admin-to-enable-a-connector
-      - member-cannot-file-a-fix-request-for-someone-elses-denial
+      - member-asks-an-org-admin-from-the-fix-card
+      - member-cannot-answer-another-members-fix-card
       - cli-prints-the-fix-from-the-error-body
   - id: agent-proposed-changes
     area: "Notifications"
