@@ -621,7 +621,8 @@ impl SqliteWorkflowStore {
         get_space_in(&conn, owner, space_id)?;
         let thread_id = mint_id(THREAD_PREFIX);
         let t = now();
-        let origin = OriginKind::from_created_via(created_via).as_str();
+        let origin =
+            OriginKind::parse_strict(OriginKind::from_created_via(created_via).as_str())?.as_str();
         conn.execute(
             "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at, \
              origin_kind) VALUES (?1, ?2, ?3, 'live', ?4, ?5, ?6)",
@@ -751,7 +752,7 @@ impl SqliteWorkflowStore {
         let new_id = mint_id(THREAD_PREFIX);
         // The continuation keeps the origin of the thread it continues (its stored columns, or
         // the `created_via` reading when they are NULL).
-        let kind = old.origin_kind().as_str();
+        let kind = OriginKind::parse_strict(old.origin_kind().as_str())?.as_str();
         conn.execute(
             "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at, \
              parent_thread, origin_kind, origin_space_id, origin_thread_id, origin_run_id, \
@@ -1456,5 +1457,23 @@ mod tests {
             .continue_thread_fresh("alice", &sp.space_id, &old.thread_id)
             .unwrap();
         assert_eq!(next.origin_kind.as_deref(), Some("schedule"));
+    }
+
+    #[test]
+    fn real_writers_store_only_strictly_parsed_origin_kinds() {
+        let s = store();
+        let sp = s
+            .create_space("alice", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        for via in ["run", "grant", "api"] {
+            let t = s.create_thread("alice", &sp.space_id, "t", via).unwrap();
+            let next = s
+                .continue_thread_fresh("alice", &sp.space_id, &t.thread_id)
+                .unwrap();
+            for row in [t, next] {
+                let kind = row.origin_kind.as_deref().expect("kind written");
+                assert!(OriginKind::parse_strict(kind).is_ok(), "{kind}");
+            }
+        }
     }
 }
