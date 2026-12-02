@@ -32,20 +32,27 @@ locked_decisions_relied_on:
 
 Notes:
 
-- **Build waits for PA3.** PA3 is building now. PA4 is built only after PA3's JSON is on the lane:
-  `spec/jig/builtins/delegation.json` (PA-R222), filled `children` (PA-R221), `author.kind: your_agent`
-  (PA-R227) and the card events (PA-R223). The scenarios below mock vamd with `page.route`, so this
-  spec does not wait; the mock copies `delegation.json` once PA3's wave PA-3.6 merges.
+- **Build order (owner, 2026-12-02).** PA4 builds in two groups so it need not wait for PA3.
+  **Group 1, starts now:** PA-R301 to PA-R319, PA-R324 to PA-R331, PA-R334, PA-R336, PA-R338 to
+  PA-R340 (assistant on `/v1/me`, picker, Home, banner, desktop command, thread read, badge, panel,
+  author labels). These read fields PA1 and PA2 already serve; until PA3 writes them, `origin` is
+  `person`/`schedule`, `children` is `[]` and `author` is `you`, so their scenarios use mocked data.
+  **Group 2, after PA3's JSON is on the lane** (`spec/jig/builtins/delegation.json`, PA-R222; filled
+  `children`, PA-R221; `author.kind: your_agent`, PA-R227; card events, PA-R223): PA-R320 to PA-R323,
+  PA-R332, PA-R333, PA-R335 and PA-R337 (the `vam.delegation` card, its tap and the refresh while a
+  child runs). The phase closes with one pass of the group 1 badge, panel and label scenarios
+  against the lane's real PA3 JSON.
 - **How proofs run.** Squrell-App has no PR workflow that runs tests (`.github/workflows/` holds
   only `deploy-vam-fe.yml` and `release.yml`). The build thread runs `yarn test` (vitest),
   `yarn test:e2e --project='Desktop Web' e2e/my-assistant.spec.ts` (Playwright against
   `yarn dev`, vamd mocked) and, for PA-R313, `cargo test` in `src-tauri`, and pastes the results
-  into each PR. See open question 11.
+  into each PR until the Squrell-App PR test workflow (owner decision 11) lands, as its own
+  Squrell-App PR before group 1's first wave; after that CI runs them.
 - **Scenario names.** App scenarios are Playwright test titles in a new file
   `e2e/my-assistant.spec.ts`, with a new stateful mock `e2e/fixtures/myAssistantMock.ts` in the
   style of `e2e/fixtures/appsMock.ts`. Requirement ids never appear in test or fixture files.
-- **Assumptions.** A requirement that depends on an open question's recommended answer says
-  "(assumes Q<n> recommended answer)"; it changes if the owner answers otherwise.
+- **Owner decisions.** Roshan took all twelve recommendations on 2026-12-02; a requirement that
+  rests on one says "(owner decision <n>)".
 - **Refusal code.** The design's `agent_not_usable` is superseded by `agent_access_required:`
   (PA3 owner decision 4, locked 7); the app matches only the latter.
 - File and line references are Squrell-App `main` at `7d49aa7` unless they name VAM.
@@ -66,11 +73,10 @@ hand-off. It reads only what PA1 to PA3 already serve.
 - `origin` on other thread-listing routes (PA2 owner decision 6): **not needed.** The app lists a
   Space's threads only from `GET /v1/spaces/{id}` (`services/workspaces.ts:776-786`), which already
   carries `origin`, and never calls `GET /v1/workspaces/{id}/threads`.
-- Sidebar changes beyond what open question 12 recommends, and a badge for schedule threads
-  (open question 10).
-- What tapping the `vam.delegation` card does, how child state refreshes while a child runs, the
-  badge tooltip, and the exact banner and error wording: these wait on open questions 2, 5, 6, 8
-  and 10, and get requirements once answered.
+- Any sidebar change (owner decision 12) and a badge for schedule threads (owner decision 10).
+- Folding or parsing a report's text (owner decision 9); a push stream for child state (owner
+  decision 8); a new `/v1/me` field to name a lost pick or warn with no usable default (owner
+  decision 6).
 
 ## Requirements
 
@@ -96,8 +102,7 @@ Status: pending
 `primaryAgent.agentUrn`, and the app opens on a placeholder address (`/`, the
 `/workspaces/default/threads/new` default after sign-in, or an unknown path; `routes/AppRoutes.tsx:80`,
 `:152-155`, `:201-204`) THE SYSTEM SHALL make `primaryAgent.agentUrn` the active agent and open its
-`spaceId` on that Space's latest thread, or a new thread there when it has none (assumes Q3 and Q7
-recommended answers).
+`spaceId` on that Space's latest thread, or a new thread there when it has none (owner decisions 3, 7).
 Proves: home-opens-on-the-assistant-space-and-latest-thread
 Contract: GET /v1/me `primaryAgent.agentUrn`, `primaryAgent.spaceId`; GET /v1/agents; GET /v1/spaces/{id} `threads[]`
 Status: pending
@@ -116,7 +121,7 @@ Contract: GET /v1/me (no `primaryAgent`)
 Status: pending
 
 **PA-R331** WHEN `primaryAgent` is present but the agent list fails to load, or loads without
-`primaryAgent.agentUrn`, THE SYSTEM SHALL open as PA-R305 does (assumes Q7 recommended answer).
+`primaryAgent.agentUrn`, THE SYSTEM SHALL open as PA-R305 does (owner decision 7).
 Proves: home-falls-back-when-the-assistant-is-not-in-the-agent-list
 Contract: GET /v1/me `primaryAgent.agentUrn`; GET /v1/agents
 Status: pending
@@ -135,8 +140,7 @@ Status: pending
 
 ### Settings: My assistant
 
-**PA-R307** WHEN the person opens the My assistant section (on the Profile page; assumes Q1
-recommended answer) THE SYSTEM SHALL show the current assistant's `label` and whether it is their
+**PA-R307** WHEN the person opens the My assistant section (on the Profile page; owner decision 1) THE SYSTEM SHALL show the current assistant's `label` and whether it is their
 own pick (`source: user`) or the default (`source: node`), or that none is set.
 Proves: a-member-picks-their-assistant-and-home-follows
 Contract: GET /v1/me `primaryAgent.label`, `primaryAgent.source`
@@ -145,7 +149,7 @@ Status: pending
 **PA-R308** WHEN the person changes their assistant THE SYSTEM SHALL offer the agents from
 `GET /v1/agents` (the agents they may use; `services/agents.ts:581`) and, for the chosen agent,
 "Its default" followed by that agent's own Spaces from `GET /v1/spaces?agentUrn=`
-(`services/workspaces.ts:739`) (assumes Q4 recommended answer).
+(`services/workspaces.ts:739`) (owner decision 4).
 Proves: a-member-picks-their-assistant-and-home-follows
 Contract: GET /v1/agents; GET /v1/spaces?agentUrn=
 Status: pending
@@ -173,7 +177,10 @@ Status: pending
 **PA-R312** WHEN `PUT /v1/me/primary-agent` answers 404, 403 with `agent_access_required:`, 409 with
 `space_agent_mismatch:`, or any other error (a 403 without that marker, such as a key with no user
 account, counts as any other error) THE SYSTEM SHALL keep the previous assistant shown, leave the
-stored identity unchanged, and show a distinct message for each of those four cases.
+stored identity unchanged, and show the owner decision 5 message for that case: 404 "That agent
+or Space is no longer available to you." and reload the lists; 403 "You need access to <agent>
+first." with a link to its Marketplace page; 409 "That Space belongs to a different agent." and
+reload the Spaces; any other "Could not save your assistant. Try again."
 Proves: an-assistant-pick-refusal-is-explained
 Contract: PUT /v1/me/primary-agent, 403, 404, 409
 Status: pending
@@ -192,7 +199,7 @@ Status: pending
 
 **PA-R314** WHEN `primaryAgent.stale` is true THE SYSTEM SHALL show a banner on the chat page that
 says the person is on the default assistant, names `primaryAgent.label`, and links to the My
-assistant section (assumes Q1 recommended answer for the link target).
+assistant section (owner decision 1).
 Proves: a-stale-assistant-shows-the-default-banner
 Contract: GET /v1/me `primaryAgent.stale`, `primaryAgent.label`
 Status: pending
@@ -270,6 +277,30 @@ Proves: a-report-shows-as-from-the-other-agent
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages `records[].message`
 Status: pending
 
+**PA-R336** WHEN the stale banner shows THE SYSTEM SHALL word it "Your chosen assistant isn't
+available right now, so you're using <label>, the default." with a "Choose another" link to the My assistant section (owner decision 6).
+Proves: a-stale-assistant-shows-the-default-banner
+Contract: GET /v1/me `primaryAgent.stale`, `primaryAgent.label`
+Status: pending
+
+**PA-R340** WHEN the person dismisses the stale banner THE SYSTEM SHALL hide it for the current app
+session only, and show it again on the next app open while `stale` stays true (owner decision 6).
+Proves: a-stale-assistant-shows-the-default-banner
+Contract: GET /v1/me `primaryAgent.stale`
+Status: pending
+
+**PA-R338** WHEN the "Started by your assistant" badge shows and `origin.startedBy.label` is present
+THE SYSTEM SHALL show that label as the badge's tooltip (owner decision 10).
+Proves: a-child-thread-shows-where-it-came-from
+Contract: ThreadOrigin `startedBy.label`
+Status: pending
+
+**PA-R339** WHEN the My assistant section opens and `primaryAgent` is absent THE SYSTEM SHALL say
+"None set, the app opens your agent list" and still offer a pick (owner decision 7).
+Proves: home-without-an-assistant-opens-the-agent-list-as-today
+Contract: GET /v1/me, no `primaryAgent`
+Status: pending
+
 ### The `vam.delegation` card
 
 **PA-R320** WHEN PA4 is built THE SYSTEM SHALL vendor VAM's `spec/jig` from the lane with
@@ -320,6 +351,22 @@ src/utils/chatInbox.test.ts::keeps host vam.delegation cards from a finished run
 Contract: GET /v1/runs/{id}/events `outbox.card` (source: host)
 Status: pending
 
+**PA-R335** WHEN the person taps a painted `vam.delegation` card THE SYSTEM SHALL open the child
+thread from the card's `spaceId` and `threadId`, under the agent of the matching `children` entry,
+or by the agent-less route `workspaces/:workspaceId/threads/:threadId` when none matches yet; the
+tap is app chrome around the card, not a Jig action (owner decision 2).
+Proves: the-delegation-card-shows-and-updates-in-place
+Contract: delegation.json data `spaceId`, `threadId`; ThreadChild
+Status: pending
+
+**PA-R337** WHEN the open thread has a child in `queued`, `running` or `waiting` THE SYSTEM SHALL
+re-read `GET /v1/workspaces/{id}/threads/{thread}` and the run list every 10 seconds and on window
+focus, stop once every child has ended, and show on the card the `children` state of the same
+`threadId` when it differs from the card's (owner decision 8).
+Proves: a-running-child-refreshes-until-it-ends
+Contract: GET /v1/workspaces/{id}/threads/{thread} `children[].state`; GET /v1/runs
+Status: pending
+
 ### Staying inside the frozen JSON
 
 **PA-R324** WHEN PA4 ships THE SYSTEM SHALL call only vamd routes the app already calls plus
@@ -364,10 +411,11 @@ All in `e2e/my-assistant.spec.ts`, Desktop Web project, vamd mocked by `myAssist
   stored identity (`vam_saved_user`) still holds A, and opening `/` still lands on A.
 - `a-stale-assistant-shows-the-default-banner`: given `primaryAgent` `source: node`, `stale: true`;
   when the chat opens; then a banner names the default's label and links to the My assistant
-  section; after a pick that answers `stale: false`, the banner is gone.
+  section with the owner decision 6 wording; dismissing it hides it until the app is reopened; after
+  a pick that answers `stale: false`, the banner is gone.
 - `a-child-thread-shows-where-it-came-from`: given a thread whose read has `origin.kind: sub_agent`
   with `fromSpaceId`, `fromThreadId` and `startedBy`; when it opens; then "Started by your
-  assistant" shows and tapping it opens the asking thread; a `person` thread and a `schedule`
+  assistant" shows with `startedBy.label` as its tooltip and tapping it opens the asking thread; a `person` thread and a `schedule`
   thread show no badge.
 - `started-from-here-lists-the-children-and-opens-one`: given a thread read with two `children`
   (`running`, `done`); when it opens; then the panel lists both in order with label, agent and
@@ -382,13 +430,15 @@ All in `e2e/my-assistant.spec.ts`, Desktop Web project, vamd mocked by `myAssist
   card, `card_id` the child run id, at `running`, then the same `card_id` at `done`, then a host
   `vam.delegation` card with another `card_id` whose data fails the check; when the thread is open;
   then one card shows, ending at `done`, and nothing paints for the bad card; after a reload, the
-  same single card shows at `done`.
+  same single card shows at `done`; tapping it opens the child thread.
+- `a-running-child-refreshes-until-it-ends`: given a thread read whose one child is `running` and a
+  card at `running`; when the mock's next thread read answers `done`; then within one refresh the
+  panel and the card show `done`, and no further thread reads are made.
 
-## Open questions
+## Owner decisions (Roshan, 2026-12-02)
 
-Each has a recommended answer. None of the recommendations needs a new vamd route or field unless
-it says so. Requirements that already assume a recommended answer: Q1 (PA-R307, PA-R314), Q3
-(PA-R303), Q4 (PA-R308), Q7 (PA-R303, PA-R331).
+All twelve recommendations were taken. Each **Recommended** below is the decision. Owner decision 6
+keeps `/v1/me` unchanged (no new field); owner decision 11 adds a Squrell-App PR test workflow.
 
 1. **Where the picker lives.** The app has no member settings page; the Profile page
    (`pages/ProfilePage.tsx:206-268`) holds Details and Password sections, and Org settings is for
@@ -450,4 +500,5 @@ it says so. Requirements that already assume a recommended answer: Q1 (PA-R307, 
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-02 | all | draft | — | — | First draft from the approved design and PA1 to PA3 specs; revised after review (compound requirements split into PA-R325 to PA-R334, assumptions marked); 12 open questions. |
+| 2026-12-02 | all | draft | — | #283 | First draft from the approved design and PA1 to PA3 specs; revised after review (compound requirements split into PA-R325 to PA-R334, assumptions marked); 12 open questions. |
+| 2026-12-02 | PA-R312, PA-R335 to PA-R340 | B | Roshan | #283 | All twelve recommendations taken; wording, card tap, banner dismissal, refresh, tooltip and none-set text become requirements; build split into two groups around PA3. |
