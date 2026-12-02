@@ -1,0 +1,7 @@
+piece: marketplace-assistant
+kind: git-marketplace
+# An admin-added marketplace with one assistant listing: `assistant-pa`, one released agent, `access.default` `{org, everyone}`.
+fixture: marketplace-assistant
+url: https://assistant.community.example/vam-marketplace
+publisherDomain: assistant.community.example
+tags: [assistant-pa-v1.0.0]

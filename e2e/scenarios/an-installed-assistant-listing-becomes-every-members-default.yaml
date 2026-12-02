@@ -1,0 +1,24 @@
+id: an-installed-assistant-listing-becomes-every-members-default
+title: An installed assistant listing becomes every member's default
+description: >
+  An admin adds a marketplace with an assistant listing that starts open to everyone, installs it and sets its agent as the node default. A member with no pick sees it as their assistant, with source node.
+tags: [members, permissions, connectors]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - marketplace-assistant
+when:
+  - marketplace-add: { piece: marketplace-assistant, as: admin }
+  - marketplace-refresh: { marketplace: marketplace-assistant, as: admin }
+  - expect: { listings: { marketplace: marketplace-assistant, listing: assistant-pa, as: admin, fields: { access.default.visibility: org, access.default.mode: everyone } } }
+  - marketplace-install: { marketplace: marketplace-assistant, listing: assistant-pa, as: admin }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/primary-agent, status: 200, body: { agentUrn: "urn:vam:agent:assistant.community.example/community/assistant" } }
+then:
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "urn:vam:agent:assistant.community.example/community/assistant", primaryAgent.label: Community assistant, primaryAgent.source: node } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/me.rs
+  - vam:crates/vam-orchestrator/src/marketplace/mod.rs
+  - vam:crates/vam-orchestrator/src/agent_access.rs
+status: pending
+expectFail: { step: when.4, class: product }
