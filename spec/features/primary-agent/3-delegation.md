@@ -4,7 +4,9 @@ code: PA
 lane: feat/primary-agent
 phase: PA3
 title: Delegation and report back
-status: draft
+status: approved
+approved_by: Roshan
+approved_at: 2026-12-02  # PR #274, all 15 recommendations taken
 design: design/primary-agent.md (sections 2, 3, 4, 5, 6, 7, 8 row PA3, 9)
 tracker: .cursor/workstreams/primary-agent.md (PA3 section made at /build)
 new_routes: []
@@ -49,7 +51,7 @@ result comes back into the asking thread exactly once, labelled as the other age
 ## Requirements
 
 **PA-R201** WHEN a session starts for an agent whose policy names exactly `builtin:delegate_run`
-(owner question 3), whatever the run's source, THE SYSTEM SHALL offer the host tool `delegate_run`
+(owner decision 3), whatever the run's source, THE SYSTEM SHALL offer the host tool `delegate_run`
 with `agentUrn` (required; at most 20 agents the person may use, the run's own left out), `title`
 (1 to 80 chars), `message` (up to 32 KiB) and optional `threadId`.
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::agent_list_leaves_out_the_caller_and_stops_at_20)
@@ -88,7 +90,7 @@ Proves: a-delegation-to-an-agent-the-member-may-not-use-is-refused
 Status: pending
 
 **PA-R208** WHEN a task already has as many delegations rows as `VAMD_MAX_DELEGATIONS_PER_TASK`
-(a positive integer, default 4; owner question 6) THE SYSTEM SHALL refuse with `delegate_limit:`.
+(a positive integer, default 4; owner decision 6) THE SYSTEM SHALL refuse with `delegate_limit:`.
 Proves: a-fifth-delegation-in-one-task-is-refused; Unproven (unit test: vam-orchestrator::delegation::limit_reads_the_env_override)
 Status: pending
 
@@ -144,12 +146,12 @@ Status: pending
 
 **PA-R218** WHEN any run whose `runs.source` is not NULL calls a loop-guarded tool (such as
 `schedule_create`) THE SYSTEM SHALL refuse it with the loop guard message (today `grants.rs:249`
-refuses only `broker:` sources; owner question 2).
+refuses only `broker:` sources; owner decision 2).
 Proves: Unproven (unit test: vam-orchestrator::grants::loop_guard_refuses_delegate_and_report_runs); scheduled-message-runs-at-its-time (existing, stays green)
 Status: pending
 
 **PA-R219** WHEN vamd starts a child or a report THE SYSTEM SHALL write `runs.source`
-`delegate:<parentRunId>` or `report:<childRunId>` (`api/run_start.rs:44-49`; owner question 1).
+`delegate:<parentRunId>` or `report:<childRunId>` (`api/run_start.rs:44-49`; owner decision 1).
 Proves: Unproven (unit test: vam-orchestrator::delegation::run_source_of_child_and_report)
 Status: pending
 
@@ -170,7 +172,7 @@ Status: pending
 
 **PA-R222** WHEN PA3 ships THE SYSTEM SHALL add the built-in Jig `vam.delegation` as
 `spec/jig/builtins/delegation.json` (data: agent, title, state, spaceId, threadId, `card_id`),
-using only closed-catalog primitives, with no action and an empty result (owner questions 10, 11).
+using only closed-catalog primitives, with no action and an empty result (owner decisions 10, 11).
 Proves: Unproven (unit test: vam-spec::jig::delegation_builtin_is_display_only)
 Status: pending
 
@@ -204,7 +206,7 @@ Contract: GET /v1/workspaces/{id}/threads/{thread}/messages, `records[].author` 
 Status: pending
 
 **PA-R228** WHEN the parent Space is busy as reports arrive THE SYSTEM SHALL queue them, never
-steer, and join all reports waiting on that thread into one task (owner question 8).
+steer, and join all reports waiting on that thread into one task (owner decision 8).
 Proves: waiting-reports-survive-a-stop-and-arrive-as-one-task
 Status: pending
 
@@ -222,7 +224,7 @@ Status: pending
 **PA-R231** WHEN receipts are issued THE SYSTEM SHALL add host-tier fields as `requestTrigger` is
 (`receipt.rs:905-917`): the asking run's `delegations [{childRunId, agentUrn, threadId, state,
 requestDigest}]`, the child's requesting run and agent, and the report run's child receipt
-digests; digests only, never text (owner question 9).
+digests; digests only, never text (owner decision 9).
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back
 Status: pending
 
@@ -260,23 +262,25 @@ Status: pending
 - `a-delegation-continues-an-earlier-child-thread`: passing an earlier child's `threadId` runs
   the child in that thread; no thread is made.
 
-## Open questions for the owner
+## Owner decisions (Roshan, 2026-12-02)
 
-1. `runs.source` format: design `delegate:<parentRunId>` vs code `broker:vam.delegate` (`notifications.rs:25`, `:1115`). **Recommend:** the design's; drop the constant, match the prefix.
-2. Loop guard width (`grants.rs:249`, main `:204`, `broker:` only). **Recommend:** any non-NULL source, report turns included (design section 7).
-3. Which agents get the tool. **Recommend:** only agents whose policy names exactly `builtin:delegate_run` (allow or ask), whatever the run source, as `notifications_list` opts in (`notifications_tool.rs:21`).
-4. Access refusal code. **Recommend:** `agent_access_required:` (locked 7), not `agent_not_usable`.
-5. Bad `threadId` (foreign, missing, other agent's). **Recommend:** the missing-thread text; no new code.
-6. Invalid `VAMD_MAX_DELEGATIONS_PER_TASK` (0, negative, non-numeric). **Recommend:** reads as 4, with a warning at start.
-7. Author of the child thread's first message (PA2 kept `your_agent` for reports). **Recommend:** `your_agent` naming the assistant.
-8. Joined report shape. **Recommend:** one message, one fence per child in end order; both sources name the oldest child; `author` names the agent if one, else lists them with no `agentUrn`.
-9. Receipt field names. **Recommend:** `delegations[]`; child `requestDelegate {parentRunId, agentUrn}`; report `requestReports [{childRunId, receiptDigest}]`; `requestDigest` = sha256 of `message`.
-10. Keep `vam.delegation` out of `SHOW_JIGS` (main `vam-spec/src/outbox.rs:62`). **Recommend:** yes, host-only, so a guest cannot show it.
-11. "Open link" on the card (no link primitive or navigate action in the catalog). **Recommend:** data carries `spaceId`, `threadId`; PA4 decides the tap.
-12. Notifications on child and report ends. **Recommend:** no `run.finished` for either; child approvals notify as today.
-13. Shared App runs. **Recommend:** refuse with `delegate_not_from_person` (compare `grants.rs:269`).
-14. Who a queued child runs as. **Recommend:** a copy of the asking run's caller, re-checked at start like a queued message (`inbox.rs:152-192`); revoked key or deactivated user reads `not_started`.
-15. Outcome values. **Recommend:** `succeeded`, `failed`, `not_started`, with a short host reason (stopped, timed out, expired, no access, Space gone).
+All fifteen recommendations were taken ("go with recommendations").
+
+1. `runs.source` format: design `delegate:<parentRunId>` vs code `broker:vam.delegate` (`notifications.rs:25`, `:1115`). **Decided:** the design's; drop the constant, match the prefix.
+2. Loop guard width (`grants.rs:249`, main `:204`, `broker:` only). **Decided:** any non-NULL source, report turns included (design section 7).
+3. Which agents get the tool. **Decided:** only agents whose policy names exactly `builtin:delegate_run` (allow or ask), whatever the run source, as `notifications_list` opts in (`notifications_tool.rs:21`).
+4. Access refusal code. **Decided:** `agent_access_required:` (locked 7), not `agent_not_usable`.
+5. Bad `threadId` (foreign, missing, other agent's). **Decided:** the missing-thread text; no new code.
+6. Invalid `VAMD_MAX_DELEGATIONS_PER_TASK` (0, negative, non-numeric). **Decided:** reads as 4, with a warning at start.
+7. Author of the child thread's first message (PA2 kept `your_agent` for reports). **Decided:** `your_agent` naming the assistant.
+8. Joined report shape. **Decided:** one message, one fence per child in end order; both sources name the oldest child; `author` names the agent if one, else lists them with no `agentUrn`.
+9. Receipt field names. **Decided:** `delegations[]`; child `requestDelegate {parentRunId, agentUrn}`; report `requestReports [{childRunId, receiptDigest}]`; `requestDigest` = sha256 of `message`.
+10. Keep `vam.delegation` out of `SHOW_JIGS` (main `vam-spec/src/outbox.rs:62`). **Decided:** yes, host-only, so a guest cannot show it.
+11. "Open link" on the card (no link primitive or navigate action in the catalog). **Decided:** data carries `spaceId`, `threadId`; PA4 decides the tap.
+12. Notifications on child and report ends. **Decided:** no `run.finished` for either; child approvals notify as today.
+13. Shared App runs. **Decided:** refuse with `delegate_not_from_person` (compare `grants.rs:269`).
+14. Who a queued child runs as. **Decided:** a copy of the asking run's caller, re-checked at start like a queued message (`inbox.rs:152-192`); revoked key or deactivated user reads `not_started`.
+15. Outcome values. **Decided:** `succeeded`, `failed`, `not_started`, with a short host reason (stopped, timed out, expired, no access, Space gone).
 
 ## Build notes (decided by the plan, no behaviour change)
 
@@ -294,3 +298,11 @@ Status: pending
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-02 | PA-R219 | B | Roshan | #274 | `runs.source` is the design's `delegate:<parentRunId>`; the code's `broker:vam.delegate` constant is dropped (decision 1). |
+| 2026-12-02 | PA-R204, PA-R218 | B | Roshan | #274 | Loop guard covers any run whose `runs.source` is not NULL, report turns included (decision 2). |
+| 2026-12-02 | PA-R201 | B | Roshan | #274 | Tool offered only to agents whose policy names `builtin:delegate_run` (decision 3). |
+| 2026-12-02 | PA-R207 | B | Roshan | #274 | Refusal prefix `agent_access_required:` replaces the design's `agent_not_usable` (decision 4, locked 7). |
+| 2026-12-02 | PA-R208, PA-R209 | B | Roshan | #274 | Invalid limit reads as 4 with a warning; bad `threadId` uses the missing-thread text (decisions 5, 6). |
+| 2026-12-02 | PA-R210, PA-R224, PA-R228, PA-R231 | B | Roshan | #274 | Child first message author `your_agent` (assistant); joined report shape; receipt field names; outcome values (decisions 7, 8, 9, 15). |
+| 2026-12-02 | PA-R222, PA-R223 | B | Roshan | #274 | `vam.delegation` host-only (not in `SHOW_JIGS`); card carries `spaceId`/`threadId`, PA4 decides the tap (decisions 10, 11). |
+| 2026-12-02 | PA-R204, PA-R217 | B | Roshan | #274 | No `run.finished` for child or report runs; shared App runs refused; queued child re-checked as the asking caller (decisions 12, 13, 14). |
