@@ -864,7 +864,9 @@ impl Engine {
             }
         }
         if let Some(rem) = &x.remember {
-            let found = super::get_path(&r.json(), &rem.field).and_then(|v| match v {
+            // `{{name:<piece>}}` in the path picks the Space of a given agent among many.
+            let field = self.expand_draft_urns(&rem.field, false)?;
+            let found = super::get_path(&r.json(), &field).and_then(|v| match v {
                 serde_json::Value::String(s) => Some(s.clone()),
                 serde_json::Value::Number(n) => Some(n.to_string()),
                 serde_json::Value::Bool(b) => Some(b.to_string()),
@@ -876,7 +878,7 @@ impl Engine {
                 }
                 None => {
                     return Err(product(
-                        format!("{want} with a string, number or bool at `{}`", rem.field),
+                        format!("{want} with a string, number or bool at `{field}`"),
                         scrub(&seen, &[&bearer]),
                     ))
                 }

@@ -2392,6 +2392,10 @@ impl Engine {
             return self.expect_file(f, i);
         } else if let Some(t) = &e.thread {
             return self.expect_thread(t, i);
+        } else if let Some(t) = &e.thread_records {
+            return self.expect_thread_read(i, ThreadRead::Records(t));
+        } else if let Some(t) = &e.thread_info {
+            return self.expect_thread_read(i, ThreadRead::Info(t));
         } else {
             return Ok(());
         };
@@ -2464,6 +2468,73 @@ impl Engine {
                 Probe::Met
             } else {
                 Probe::Pending
+            })
+        });
+        r.map_err(|x| {
+            let mut f = self.wait_fail(x, &what, Some(idx));
+            f.observed = format!("{}; last read: {seen}", f.observed);
+            f
+        })
+    }
+
+    /// `expect: { thread-records | thread-info }`: read the latest run's thread as the identity
+    /// that started it and match; a miss is retried until the settle grace, then a product failure.
+    fn expect_thread_read(&mut self, idx: usize, read: ThreadRead<'_>) -> Result<(), Fail> {
+        let ws = self.ctx.runs[idx].workspace_id.clone();
+        let thread = self.ctx.runs[idx].thread_id.clone();
+        let (path, what) = match &read {
+            ThreadRead::Records(t) => (
+                format!(
+                    "/v1/workspaces/{}/threads/{}/messages?view={}&limit=500",
+                    seg(&ws),
+                    seg(&thread),
+                    t.view.as_deref().unwrap_or("all")
+                ),
+                format!(
+                    "thread {thread} records of kind {}{} match {:?}",
+                    t.kind,
+                    t.role
+                        .as_deref()
+                        .map(|r| format!(" role {r}"))
+                        .unwrap_or_default(),
+                    t.fields.keys().collect::<Vec<_>>()
+                ),
+            ),
+            ThreadRead::Info(t) => (
+                format!("/v1/workspaces/{}/threads/{}", seg(&ws), seg(&thread)),
+                format!(
+                    "thread {thread} read matches {:?}",
+                    t.fields.keys().collect::<Vec<_>>()
+                ),
+            ),
+        };
+        let budget = self.cfg.step_budget;
+        let mut seen = String::from("(not read)");
+        let r = self.wait_for(budget, Some(idx), |en| {
+            let key = en.run_key(idx);
+            let r = en.api.get_as(key.as_deref(), &path).map_err(conn)?;
+            if !r.ok() {
+                seen = format!("GET {path} -> {} {}", r.status, r.body);
+                return Ok(Probe::Pending);
+            }
+            let body = r.json();
+            let verdict = match &read {
+                ThreadRead::Records(t) => thread_records_verdict(&body, t),
+                ThreadRead::Info(t) => {
+                    let bad = field_problems(&body, &t.fields);
+                    if bad.is_empty() {
+                        Ok(1)
+                    } else {
+                        Err(bad.join("; "))
+                    }
+                }
+            };
+            Ok(match verdict {
+                Ok(_) => Probe::Met,
+                Err(why) => {
+                    seen = why;
+                    Probe::Pending
+                }
             })
         });
         r.map_err(|x| {
@@ -2674,6 +2745,48 @@ fn part_text(part: &Value, out: &mut String) {
         }
         _ => {}
     }
+}
+
+enum ThreadRead<'a> {
+    Records(&'a crate::scenario::ThreadRecordsExpect),
+    Info(&'a crate::scenario::ThreadInfoExpect),
+}
+
+/// Select the records of `kind` (and `message.role`) and require each to match `fields`; at least
+/// `min` (default 1) must be selected. `Ok(count)` or the first problems found.
+pub fn thread_records_verdict(
+    body: &Value,
+    t: &crate::scenario::ThreadRecordsExpect,
+) -> Result<usize, String> {
+    let picked: Vec<&Value> = body["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"].as_str() == Some(t.kind.as_str()))
+        .filter(|r| {
+            t.role
+                .as_deref()
+                .is_none_or(|role| r["message"]["role"].as_str() == Some(role))
+        })
+        .collect();
+    let min = t.min.unwrap_or(1);
+    if picked.len() < min {
+        return Err(format!(
+            "{} matching records (want at least {min})",
+            picked.len()
+        ));
+    }
+    for (i, r) in picked.iter().enumerate() {
+        let bad = field_problems(r, &t.fields);
+        if !bad.is_empty() {
+            return Err(format!(
+                "record {i} of {}: {}",
+                picked.len(),
+                bad.join("; ")
+            ));
+        }
+    }
+    Ok(picked.len())
 }
 
 /// Does a thread messages response (`{records:[{kind, message:{role, parts[]}}]}`)
@@ -3961,6 +4074,42 @@ fn first_str(values: &[&Value]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thread_records_verdict_selects_by_kind_and_role_and_counts() {
+        use crate::scenario::ThreadRecordsExpect;
+        let body = serde_json::json!({"records": [
+            {"kind": "message", "message": {"role": "user"}, "author": {"kind": "you"}},
+            {"kind": "message", "message": {"role": "assistant"}},
+            {"kind": "task_start", "detail": {"source": {"kind": "person"}}},
+            {"kind": "task_start", "detail": {"source": {"kind": "person"}}},
+        ]});
+        let t = |y: &str| -> ThreadRecordsExpect { serde_yaml::from_str(y).unwrap() };
+        let ok = t("{ kind: task_start, min: 2, fields: { detail.source.kind: person } }");
+        assert_eq!(super::thread_records_verdict(&body, &ok), Ok(2));
+        let few = t("{ kind: task_start, min: 3, fields: { detail.source.kind: person } }");
+        assert!(super::thread_records_verdict(&body, &few).is_err());
+        let wrong = t("{ kind: task_start, fields: { detail.source.kind: schedule } }");
+        assert!(super::thread_records_verdict(&body, &wrong)
+            .unwrap_err()
+            .contains("record 0"));
+        let user = t("{ kind: message, role: user, fields: { author.kind: you } }");
+        assert_eq!(super::thread_records_verdict(&body, &user), Ok(1));
+        let abs = t("{ kind: message, role: assistant, fields: { author: { absent: true } } }");
+        assert_eq!(super::thread_records_verdict(&body, &abs), Ok(1));
+        let none = t("{ kind: message, role: tool, fields: { author: { absent: true } } }");
+        assert!(super::thread_records_verdict(&body, &none).is_err());
+    }
+
+    #[test]
+    fn empty_array_matches_exactly() {
+        let body = serde_json::json!({"children": [], "origin": {"kind": "person"}});
+        let f: std::collections::BTreeMap<String, serde_yaml::Value> =
+            serde_yaml::from_str("{ children: [], origin.kind: person }").unwrap();
+        assert!(super::field_problems(&body, &f).is_empty());
+        let body = serde_json::json!({"children": [1]});
+        assert_eq!(super::field_problems(&body, &f).len(), 2);
+    }
+
     use super::*;
 
     #[test]

@@ -318,6 +318,14 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
   `GET /v1/workspaces/{ws}/threads/{thread}/messages` (`{records:[{seq, kind,
   message:{role, parts[]}}], integrity, source}`) and needs a message of that role
   whose text, tool-call arguments or tool-result text contains the string.
+- `expect: { thread-records: { kind, role, view, min, fields } }` reads the same endpoint
+  (`view` is `all` by default) and selects the records of `kind` (and of `message.role` when
+  given); at least `min` (default 1) must exist and every one must match `fields` (dotted paths
+  into the record: exact, `contains`, `matches`, `present`, `absent`), so `detail.source.kind`
+  or `author: { absent: true }` can be said of all of them. It is waited like `thread`.
+- `expect: { thread-info: { fields } }` reads `GET /v1/workspaces/{ws}/threads/{thread}` of the
+  latest run's thread, as the identity that started it, and matches `fields` (`children: []`
+  is an exact empty list).
 - A chat text may carry several `e2e-step:` markers (a replayed history); the
   mock uses the last one. Mock rule `anyContains` matches any earlier
   non-system message, so a follow-up can depend on an earlier tool result.
@@ -455,7 +463,7 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   arrangement, not the behaviour under test.
 - `identity-request` also takes `body` and `remember`. `body` is a YAML mapping sent as the JSON request body, every
   string expanded with the placeholders below; without it a POST sends `{}` and the other methods send no body.
-  `remember: { field, as }` keeps the string, number or bool at the dotted `field` of the JSON answer (after the status
+  `remember: { field, as }` (`{{name:<piece>}}` in `field` is expanded, so `spaces.name={{name:agent}}.spaceId` picks the Space of a given agent) keeps the string, number or bool at the dotted `field` of the JSON answer (after the status
   and the matchers pass; a missing field is class `product`) as `{{<as>}}`, for later `path`, `contains`, `lacks`,
   `fields` values and `body` (a remembered word is percent-encoded in a `path`). `{{urn:<agent piece>}}` (no `:<as>`)
   is the URN of a given agent piece, in the same places. `check` refuses a `{{urn:<piece>}}` whose piece is not in
