@@ -713,6 +713,7 @@ impl ThreadRecorder {
         model: &str,
         agent_digest: &str,
         resumed: bool,
+        source: Option<serde_json::Value>,
     ) {
         self.sealed.store(false, Ordering::SeqCst);
         if !resumed {
@@ -737,6 +738,9 @@ impl ThreadRecorder {
             "agent_digest": agent_digest,
             "resumed": resumed,
         });
+        if let (Some(source), Some(map)) = (source, start_body.as_object_mut()) {
+            map.insert("source".to_string(), source);
+        }
         if !resumed {
             let heads = self.heads_before.lock().ok().and_then(|h| h.clone());
             if let (Some((head, files)), Some(map)) = (heads, start_body.as_object_mut()) {

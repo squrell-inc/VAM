@@ -103,7 +103,7 @@ the run row at all three `record_task_start` call sites (api/mod.rs:3146, api/re
 api/mod.rs:4735).
 Proves: a-person-task-start-names-the-person-source
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages, `records[].detail.source` on `task_start`
-Status: pending
+Status: met
 
 **PA-R110** WHEN a task starts or resumes in a run whose `runs.source` is `broker:vam.schedule`
 THE SYSTEM SHALL write `source: {kind: schedule, grantId}` in that `task_start` body, with
@@ -111,14 +111,14 @@ THE SYSTEM SHALL write `source: {kind: schedule, grantId}` in that `task_start` 
 is any other non-NULL value THE SYSTEM SHALL write no `source` key.
 Proves: a-scheduled-task-start-names-the-schedule-source
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages, `records[].detail` on `task_start`
-Status: pending
+Status: met
 
 **PA-R111** WHEN a thread log holds `task_start` records written before PA2 (no `source`) next to
 records written after it THE SYSTEM SHALL keep the log at version 1, serve both kinds of record
 as they were written, and report `integrity: ok`.
 Proves: thread-history-lists-tool-results (existing, stays green); Unproven (unit test:
 vam-storage::thread_log::task_start_with_and_without_source_reads_as_v1)
-Status: pending
+Status: met
 
 **PA-R112** WHEN the owner reads a thread's messages THE SYSTEM SHALL add `author: {kind: you, label: "You"}`
 to each `message` record on the `main` lane whose role is `user` (in both views) and to each legacy

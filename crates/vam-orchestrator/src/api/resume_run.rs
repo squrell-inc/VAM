@@ -481,7 +481,10 @@ async fn run_on_new_session(
     let _ = store.begin_active_segment(run_id, super::unix_now_secs());
     if let Some(recorder) = store.thread_recorder(session_id) {
         recorder.seed_for_resume(dangling).await;
-        recorder.record_task_start(&prompt, &model, "", true).await;
+        let source = store.run_task_source(run_id);
+        recorder
+            .record_task_start(&prompt, &model, "", true, source)
+            .await;
     }
     let from_round = rounds_before + 1;
     crate::events::append_run_event(
