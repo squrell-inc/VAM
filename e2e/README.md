@@ -723,6 +723,8 @@ report run that brings its result back).
   (give each target its own alias, none a prefix of another).
 - `thread-records` takes `contains: <text>`: only message records whose text holds it are selected,
   so a field can be said of one message (the report) among the thread's others.
+- At the end of a scenario, runs of its agent pieces that it never followed (a child no `wait-run`
+  read) are cancelled and their sessions ended with the scenario's own runs.
 
 Results the scenarios read (the contract the tools must meet; a change is a spec change):
 

@@ -886,7 +886,7 @@ impl SessionSecurityContext {
             // Reached only after the policy allowed it or the person allowed it on the card.
             // Run, owner and source come from the leased run, never from the arguments.
             let outcome = if crate::delegation::session_opted_in(store, &self.session_id) {
-                crate::delegation::run(store, &run_id, &args)
+                crate::delegation::run(store, &run_id, &args, &request.call_id)
             } else {
                 Err("delegate_run is refused: the agent has no rule that names \
                      builtin:delegate_run"

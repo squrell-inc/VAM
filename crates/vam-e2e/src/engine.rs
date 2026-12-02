@@ -885,6 +885,8 @@ impl Engine {
                 .api
                 .delete(&format!("/v1/mcp/connections/{}?scope=org", seg(&id)));
         }
+        // Runs vamd started on its own (a delegated child the scenario never followed) end too.
+        self.cleanup_unseen_runs();
         for (i, r) in runs.into_iter().enumerate() {
             // As the run's own identity: a member's run is not the bootstrap key's to cancel.
             let key = self.run_key(i);

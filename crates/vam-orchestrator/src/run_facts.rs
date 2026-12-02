@@ -284,6 +284,9 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     ] {
         add_column_if_missing(connection, "run_requests", name, ty)?;
     }
+    // PA3 (owner decision 14): who started the run, as ids and scopes only (never a secret), so a
+    // delegation can start its child as that caller and re-check the key and user then.
+    add_column_if_missing(connection, "run_requests", "caller_json", "TEXT")?;
     // IT-2.4: the rate-limit setting a run started under. NULL on rows written before it.
     add_column_if_missing(connection, "run_isolation", "rate_limits", "TEXT")?;
     Ok(())
@@ -308,6 +311,17 @@ impl SqliteWorkflowStore {
         caller: &crate::api::run_start::RunCaller,
     ) -> Result<(), OrchestratorError> {
         self.record_run_request(run_id, &caller.owner_user_id, caller.source.surface())?;
+        // The first caller of the run stays: a resume or an adopted start does not replace it.
+        if let Ok(json) = serde_json::to_string(&crate::inbox::QueuedCaller::from_caller(caller)) {
+            let connection = self
+                .connection
+                .lock()
+                .map_err(|_| OrchestratorError::StorageUnavailable)?;
+            connection.execute(
+                "UPDATE run_requests SET caller_json = ?2 WHERE run_id = ?1 AND caller_json IS NULL",
+                params![run_id, json],
+            )?;
+        }
         if let crate::api::run_start::RunSource::Trigger {
             broker_id,
             grant_id,
@@ -329,6 +343,26 @@ impl SqliteWorkflowStore {
             )?;
         }
         Ok(())
+    }
+
+    /// The caller a run was started by (ids and scopes, no secret), if it was recorded.
+    pub fn run_caller(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<crate::inbox::QueuedCaller>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let json: Option<String> = connection
+            .query_row(
+                "SELECT caller_json FROM run_requests WHERE run_id = ?1",
+                [run_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
     }
 
     pub fn record_run_request(
