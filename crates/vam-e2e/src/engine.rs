@@ -2110,6 +2110,11 @@ impl Engine {
                 delegation::expand_piece_words_in(v, &words);
             }
         }
+        let borrowed: Vec<(&str, &str, &str)> = words
+            .iter()
+            .map(|(a, u, n)| (a.as_str(), u.as_str(), n.as_str()))
+            .collect();
+        // `and` is a second `contains`, so it takes the same placeholders (`{{urn:k2}}`).
         for c in [
             e.thread_records.as_mut().and_then(|t| t.contains.as_mut()),
             e.thread.as_mut().map(|t| &mut t.contains),
@@ -2117,10 +2122,9 @@ impl Engine {
         .into_iter()
         .flatten()
         {
-            let borrowed: Vec<(&str, &str, &str)> = words
-                .iter()
-                .map(|(a, u, n)| (a.as_str(), u.as_str(), n.as_str()))
-                .collect();
+            *c = delegation::expand_words(c, &borrowed);
+        }
+        if let Some(c) = e.thread_records.as_mut().and_then(|t| t.and.as_mut()) {
             *c = delegation::expand_words(c, &borrowed);
         }
         let e = &e;

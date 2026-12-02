@@ -98,7 +98,7 @@ async fn start_queued(state: &AppState, row: &InboxRow) -> bool {
     let Next::Start {
         queued_run,
         caller,
-        spec,
+        mut spec,
     } = prepare_queued(state, row)
     else {
         return false;
@@ -108,12 +108,14 @@ async fn start_queued(state: &AppState, row: &InboxRow) -> bool {
         idempotency_key: spec.idempotency_key.clone(),
         traceparent: None,
     };
+
+    let _starting = store.begin_queue_start(&queued_run);
+    // A report that joined this one while it waited is in the stored message (PA-R228).
+    crate::delegation::refresh_report_prompt(store, &queued_run, &mut spec);
     let req = CreateRunRequest {
         spec: Some(*spec),
         ..Default::default()
     };
-
-    let _starting = store.begin_queue_start(&queued_run);
     match start_run(state, &caller, req, opts).await {
         Ok(_) => {
             if store

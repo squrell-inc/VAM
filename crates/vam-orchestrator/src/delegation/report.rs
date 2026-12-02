@@ -133,7 +133,7 @@ fn is_lt(c: char) -> bool {
     )
 }
 
-/// Characters a reader skips between `<` and a tag name: spaces and invisible ones.
+/// Characters a reader skips inside a tag token: spaces and invisible ones.
 fn is_filler(c: char) -> bool {
     c.is_whitespace()
         || matches!(
@@ -143,7 +143,8 @@ fn is_filler(c: char) -> bool {
 }
 
 /// Whether the text after a `<` opens or closes a `vam` tag: fillers, an optional slash,
-/// fillers, then `vam` in any case.
+/// then `vam` in any case, with fillers allowed anywhere in the token (`v\u{200B}am` reads as
+/// `vam`).
 fn opens_vam_tag(rest: &[char]) -> bool {
     let mut it = rest
         .iter()
@@ -154,7 +155,7 @@ fn opens_vam_tag(rest: &[char]) -> bool {
         it.next();
     }
     let word: String = it
-        .skip_while(|c| is_filler(*c))
+        .filter(|c| !is_filler(*c))
         .take(3)
         .collect::<String>()
         .to_lowercase();
@@ -455,6 +456,39 @@ pub fn queue_report_if_due(store: &SqliteWorkflowStore, child_run_id: &str) -> b
         if marked == 0 {
             return false; // reported already: another path got there first
         }
+        // PA-R228 (owner decision 8): a report for a thread that already holds a waiting
+        // report run joins it while it waits, in the same transaction as `reported_at`: its
+        // fence is appended to that run's message (end order, since reports are queued as
+        // children end) and this delegation points at that run. Only when none waits is a
+        // new run inserted. The run must still be PENDING with no session at the write, and
+        // not be starting now, else this falls back to a run of its own.
+        let waiting = waiting_report_run(store, &tx, &row, &target);
+        if let Some(waiting_run) = waiting {
+            match append_to_waiting_report(&tx, &waiting_run, &prompt) {
+                Ok(true) => {
+                    let pointed = tx
+                        .execute(
+                            "UPDATE delegations SET report_run_id = ?2 WHERE child_run_id = ?1",
+                            params![child_run_id, waiting_run],
+                        )
+                        .unwrap_or(0);
+                    if pointed == 1 && tx.commit().is_ok() {
+                        tracing::info!(
+                            "delegation: {child_run_id}: report joined {waiting_run} ({})",
+                            outcome_of(&row.state).unwrap_or_default()
+                        );
+                        store.queue_wake.notify_one();
+                        return true;
+                    }
+                    return false; // rolled back: unreported, a later sweep tries again
+                }
+                Ok(false) => {} // spent or starting: a run of its own, below
+                Err(e) => {
+                    tracing::warn!("delegation: {child_run_id}: report not joined: {e}");
+                    return false;
+                }
+            }
+        }
         if let Err(e) = tx.execute(
             "INSERT INTO runs (run_id, state, revision, spec_json, session_id, agent_urn, \
              idempotency_key, owner_principal, owner_user_id, source, created_at) \
@@ -481,8 +515,6 @@ pub fn queue_report_if_due(store: &SqliteWorkflowStore, child_run_id: &str) -> b
         // A busy parent Space: queued behind its live task as a whole run (PA-R228's first
         // half). A full inbox, or a task that ended since the check, leaves the report to the
         // starter, which queues it when its start answers Busy.
-        // W7 (PA-R228): reports waiting on one thread join into one task; this is where a
-        // second report for the same thread finds the first one's queue row.
         let queued = busy_behind.and_then(|live| {
             enqueue_report_on(
                 &tx,
@@ -510,6 +542,164 @@ pub fn queue_report_if_due(store: &SqliteWorkflowStore, child_run_id: &str) -> b
     );
     store.queue_wake.notify_one();
     true
+}
+
+/// The report run a new report for `row`'s thread joins: PENDING with no session, source
+/// `report:%`, not being started now, for the same Space, parent thread, person and agent.
+/// The oldest one; `None` when no report waits.
+fn waiting_report_run(
+    store: &SqliteWorkflowStore,
+    c: &rusqlite::Connection,
+    row: &DelegationRow,
+    target: &Target,
+) -> Option<String> {
+    let candidates: Vec<String> = c
+        .prepare(
+            "SELECT r.run_id FROM runs r
+             WHERE r.state = 'PENDING' AND r.session_id IS NULL AND r.source LIKE 'report:%'
+               AND r.agent_urn = ?1 AND r.owner_principal = ?2
+               AND EXISTS (SELECT 1 FROM delegations d
+                           WHERE d.report_run_id = r.run_id AND d.parent_space_id = ?3
+                             AND d.parent_thread_id = ?4 AND d.owner_user_id = ?5)
+             ORDER BY r.created_at, r.rowid",
+        )
+        .and_then(|mut s| {
+            s.query_map(
+                params![
+                    target.agent_urn,
+                    target.principal,
+                    row.parent_space_id,
+                    row.parent_thread_id,
+                    row.owner_user_id
+                ],
+                |r| r.get(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()
+        })
+        .ok()?;
+    candidates
+        .into_iter()
+        .find(|run| !store.queue_start_in_progress(run))
+}
+
+/// Appends `fence` to the waiting report run's message: its stored request, and its queue row's
+/// text and queued request when it waits behind a task. `false` (nothing written) when the run
+/// is no longer PENDING with no session, so the caller makes a run of its own.
+fn append_to_waiting_report(
+    c: &rusqlite::Connection,
+    run_id: &str,
+    fence: &str,
+) -> Result<bool, OrchestratorError> {
+    let stored: Option<String> = c
+        .query_row(
+            "SELECT spec_json FROM runs WHERE run_id = ?1
+             AND state = 'PENDING' AND session_id IS NULL",
+            [run_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(stored) = stored else {
+        return Ok(false);
+    };
+    let joined = join_into_request(&stored, fence)?;
+    let changed = c.execute(
+        "UPDATE runs SET spec_json = ?2 WHERE run_id = ?1
+         AND state = 'PENDING' AND session_id IS NULL",
+        params![run_id, joined.json],
+    )?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    // The queue row, when the run waits behind a task: the starter reads its text and request.
+    let queued: Option<(String, i64, Option<String>)> = c
+        .query_row(
+            "SELECT run_id, seq, queued_spec_json FROM run_inbox
+             WHERE started_run_id = ?1 AND mode = 'QUEUE' AND state = 'queued'",
+            [run_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((inbox_run, seq, queued_json)) = queued {
+        let queued_json = match queued_json
+            .and_then(|j| serde_json::from_str::<crate::inbox::QueuedStart>(&j).ok())
+        {
+            Some(mut start) => {
+                start.request = joined.json.clone();
+                Some(
+                    serde_json::to_string(&start)
+                        .map_err(|e| OrchestratorError::Core(e.to_string()))?,
+                )
+            }
+            None => None,
+        };
+        c.execute(
+            "UPDATE run_inbox SET text = ?3, queued_spec_json = ?4
+             WHERE run_id = ?1 AND seq = ?2",
+            params![inbox_run, seq, joined.prompt, queued_json],
+        )?;
+    }
+    Ok(true)
+}
+
+struct JoinedRequest {
+    json: String,
+    prompt: String,
+}
+
+/// A report run's request with `fence` appended to its message after a blank line.
+fn join_into_request(spec_json: &str, fence: &str) -> Result<JoinedRequest, OrchestratorError> {
+    let mut spec =
+        vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", spec_json)
+            .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    let prompt = format!(
+        "{}\n\n{fence}",
+        crate::run_context::extract_prompt_from_inputs(&spec)
+    );
+    set_prompt(&mut spec, &prompt);
+    let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec)
+        .map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    Ok(JoinedRequest { json, prompt })
+}
+
+fn set_prompt(spec: &mut vam_spec::v1::RunSpec, prompt: &str) {
+    spec.inputs
+        .get_or_insert_with(Struct::default)
+        .fields
+        .insert(
+            "prompt".to_string(),
+            Value {
+                kind: Some(Kind::StringValue(prompt.to_string())),
+            },
+        );
+}
+
+/// Before a queued report starts: its message as stored now. A report that joined it after the
+/// starter read the request is in the stored one, and the start must carry it (the join checks
+/// that the start has not begun, the starter marks the start and then reads this). A run that
+/// is no report changes nothing.
+pub fn refresh_report_prompt(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    spec: &mut vam_spec::v1::RunSpec,
+) {
+    let stored: Option<String> = store.connection.lock().ok().and_then(|c| {
+        c.query_row(
+            "SELECT spec_json FROM runs WHERE run_id = ?1 AND source LIKE 'report:%'",
+            [run_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+    });
+    if let Some(fresh) = stored.and_then(|j| {
+        vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &j).ok()
+    }) {
+        set_prompt(
+            spec,
+            &crate::run_context::extract_prompt_from_inputs(&fresh),
+        );
+    }
 }
 
 /// The QUEUE row of a report behind `live_run`, on the transaction the caller holds: the whole
@@ -681,7 +871,8 @@ fn reported_count(store: &SqliteWorkflowStore) -> usize {
 // Starting a report
 // ---------------------------------------------------------------------------------------------
 
-/// The delegation whose report run this is.
+/// The delegation whose report run this is: the oldest child the run reports (its `runs.source`
+/// names it) when reports joined it, else the first by `reported_at`.
 fn delegation_for_report(
     store: &SqliteWorkflowStore,
     report_run_id: &str,
@@ -691,15 +882,22 @@ fn delegation_for_report(
         .lock()
         .map_err(|_| OrchestratorError::StorageUnavailable)?;
     Ok(c.query_row(
-        &format!("SELECT {COLUMNS} FROM delegations WHERE report_run_id = ?1"),
+        &format!(
+            "SELECT {COLUMNS} FROM delegations WHERE report_run_id = ?1
+             ORDER BY (child_run_id = (SELECT substr(source, {}) FROM runs WHERE run_id = ?1)) DESC,
+                      reported_at, rowid
+             LIMIT 1",
+            REPORT_SOURCE_PREFIX.len() + 1
+        ),
         [report_run_id],
         row_from,
     )
     .optional()?)
 }
 
-/// Report runs recorded and not started yet, oldest first: PENDING with no session and no
-/// queue row (a queued report starts from the queue).
+/// Report runs recorded and not started yet, oldest first (a run that reports several joined
+/// children is listed once): PENDING with no session and no queue row (a queued report starts
+/// from the queue).
 pub fn reports_to_start(store: &SqliteWorkflowStore) -> Vec<String> {
     let Ok(c) = store.connection.lock() else {
         return Vec::new();
@@ -709,7 +907,8 @@ pub fn reports_to_start(store: &SqliteWorkflowStore) -> Vec<String> {
          WHERE r.state = 'PENDING' AND r.session_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM run_inbox i WHERE i.started_run_id = r.run_id
                            AND i.state IN ('pending', 'queued'))
-         ORDER BY d.reported_at, d.rowid",
+         GROUP BY r.run_id
+         ORDER BY MIN(d.reported_at), MIN(d.rowid)",
     ) else {
         return Vec::new();
     };
@@ -847,7 +1046,6 @@ pub fn queue_report_after_busy_start(store: &SqliteWorkflowStore, report_run_id:
         vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &spec_json)
             .map(|spec| crate::run_context::extract_prompt_from_inputs(&spec))
             .unwrap_or_default();
-    // W7 (PA-R228): the join of waiting reports on one thread goes here too.
     let seq = {
         let Ok(c) = store.connection.lock() else {
             return false;
@@ -909,33 +1107,99 @@ pub fn your_agent_author(
     serde_json::json!({ "kind": "your_agent", "agentUrn": agent_urn, "label": label })
 }
 
+/// The distinct agents of the delegations a report run reports, in the order they joined.
+fn agents_reported_in(store: &SqliteWorkflowStore, report_run_id: &str) -> Vec<String> {
+    let rows: Vec<String> = store
+        .connection
+        .lock()
+        .ok()
+        .and_then(|c| {
+            c.prepare(
+                "SELECT agent_urn FROM delegations WHERE report_run_id = ?1
+                 ORDER BY reported_at, rowid",
+            )
+            .and_then(|mut s| {
+                s.query_map([report_run_id], |r| r.get(0))?
+                    .collect::<Result<Vec<String>, _>>()
+            })
+            .ok()
+        })
+        .unwrap_or_default();
+    let mut seen = HashSet::new();
+    rows.into_iter()
+        .filter(|u| seen.insert(u.clone()))
+        .collect()
+}
+
+/// `author` of a report that several agents wrote: their labels listed, no `agentUrn`
+/// (owner decision 8).
+fn joined_agents_author(
+    store: &SqliteWorkflowStore,
+    agents: &[String],
+    owner: &str,
+    org_admin: bool,
+) -> serde_json::Value {
+    let labels: Vec<String> = agents
+        .iter()
+        .map(|urn| {
+            your_agent_author(store, urn, owner, org_admin)["label"]
+                .as_str()
+                .unwrap_or(urn)
+                .to_string()
+        })
+        .collect();
+    serde_json::json!({ "kind": "your_agent", "label": labels.join(", ") })
+}
+
 /// The authors of user messages an agent wrote, by seq. `user_messages` are the thread's
 /// main-lane user messages as `(seq, run id)` in log order. The first user message of a report
 /// run is the report, written for the child agent (PA-R227); the first of a child run is the
 /// asking agent's message (owner decision 7). Later user messages of those runs (a person's
-/// steer) and every other run's keep `you`.
+/// steer) and every other run's keep `you`. Which message is a run's first is read over all of
+/// `user_messages`, but the store is asked only for those where `wanted(seq)` holds (the
+/// records of the page being returned).
 pub fn agent_authors<'a>(
     store: &SqliteWorkflowStore,
     owner: &str,
     org_admin: bool,
     user_messages: impl IntoIterator<Item = (u64, &'a str)>,
+    wanted: impl Fn(u64) -> bool,
 ) -> HashMap<u64, serde_json::Value> {
     let mut seen: HashSet<&str> = HashSet::new();
     let mut out = HashMap::new();
     for (seq, run) in user_messages {
-        if run.is_empty() || !seen.insert(run) {
+        if run.is_empty() || !seen.insert(run) || !wanted(seq) {
             continue;
         }
         let Ok(Some(source)) = store.run_source(run) else {
             continue;
         };
-        let agent = if let Some(child) = source.strip_prefix(REPORT_SOURCE_PREFIX) {
-            store
-                .get_delegation(child)
-                .ok()
-                .flatten()
-                .map(|row| row.agent_urn)
-        } else if let Some(parent) = source.strip_prefix(DELEGATE_SOURCE_PREFIX) {
+        if let Some(child) = source.strip_prefix(REPORT_SOURCE_PREFIX) {
+            // Every agent whose report the run holds, in the order the reports joined; a run
+            // that holds none by `report_run_id` reads as its oldest child's agent.
+            let mut agents = agents_reported_in(store, run);
+            if agents.is_empty() {
+                agents.extend(
+                    store
+                        .get_delegation(child)
+                        .ok()
+                        .flatten()
+                        .map(|row| row.agent_urn),
+                );
+            }
+            agents.retain(|u| !u.trim().is_empty());
+            match agents.as_slice() {
+                [] => {}
+                [one] => {
+                    out.insert(seq, your_agent_author(store, one, owner, org_admin));
+                }
+                many => {
+                    out.insert(seq, joined_agents_author(store, many, owner, org_admin));
+                }
+            }
+            continue;
+        }
+        let agent = if let Some(parent) = source.strip_prefix(DELEGATE_SOURCE_PREFIX) {
             store.connection.lock().ok().and_then(|c| {
                 c.query_row(
                     "SELECT agent_urn FROM runs WHERE run_id = ?1",
