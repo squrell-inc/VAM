@@ -478,6 +478,27 @@ impl SqliteWorkflowStore {
         Ok(self.with_app_filled(&conn, row))
     }
 
+    /// The owner's default Space for `agent_urn` and `kind`, `None` when it does not exist yet.
+    /// Read-only: unlike [`Self::default_space`] it never creates the row.
+    pub fn find_default_space(
+        &self,
+        owner: &str,
+        agent_urn: &str,
+        kind: DefaultKind,
+    ) -> Result<Option<SpaceRow>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        Ok(conn
+            .query_row(
+                &format!(
+                    "SELECT {SPACE_COLUMNS} FROM spaces WHERE owner_user_id = ?1 \
+                     AND IFNULL(agent_urn, '') = ?2 AND is_default = 1 AND default_key = ?3"
+                ),
+                params![owner, agent_urn, kind.as_str()],
+                space_from_row,
+            )
+            .optional()?)
+    }
+
     /// A new (non-default) Space for the owner, labelled as given and bound to `agent_urn` when
     /// it is known. Used by the API that creates Spaces and by grants (`created_by_grant_id`).
     pub fn create_space(

@@ -56,79 +56,79 @@ Status: met
 **PA-R2.** WHEN a caller with no pick reads `GET /v1/me` and the node has no default, THE SYSTEM SHALL leave `primaryAgent` out.
 Scenario: `the-node-default-assistant-applies-until-a-member-picks-their-own` (new)
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
-Status: pending
+Status: met
 
 **PA-R3.** WHEN a caller with no pick reads `GET /v1/me` and the node default is usable by them, THE SYSTEM SHALL return it with `agentUrn`, `label`, `source: node`, `stale: false`, and `spaceId` set to the agent's default Space for the caller, left out while that Space does not exist yet.
 Scenario: `the-node-default-assistant-applies-until-a-member-picks-their-own` (new)
 Contract: openapi `GET /v1/me` (`PrimaryAgent` schema, `spaceId` optional)
-Status: pending
+Status: met
 
 **PA-R4.** WHEN the node default is not usable by the caller, THE SYSTEM SHALL treat it as no node default for that caller.
 Scenario: `the-node-default-assistant-applies-until-a-member-picks-their-own` (new)
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
-Status: pending
+Status: met
 
 **PA-R5.** WHEN a caller whose stored pick is usable reads `GET /v1/me`, THE SYSTEM SHALL return it with `source: user`, `stale: false`, and `spaceId` set to the stored Space, else the agent's default Space, left out while that Space does not exist yet.
 Scenario: `a-member-sets-their-assistant-and-sees-it-on-their-identity` (new)
 Contract: openapi `GET /v1/me` (`PrimaryAgent` schema, `spaceId` optional)
-Status: pending
+Status: met
 
 **PA-R6.** WHEN a caller's stored pick is not usable by them (hidden, or access removed) and a usable node default exists, THE SYSTEM SHALL return the node default with `stale: true` and keep the stored pick unchanged.
 Scenario: `a-hidden-assistant-falls-back-to-the-node-default-and-keeps-the-pick` (new)
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
-Status: pending
+Status: met
 
 **PA-R7.** WHEN a stale pick becomes usable again, THE SYSTEM SHALL return it from `GET /v1/me` with `source: user` and `stale: false`.
 Scenario: `a-hidden-assistant-falls-back-to-the-node-default-and-keeps-the-pick` (new)
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
-Status: pending
+Status: met
 
 **PA-R8.** WHEN a caller's stored Space no longer exists and a usable node default exists, THE SYSTEM SHALL return the node default with `stale: true` and keep the stored pick unchanged.
 Unproven: no route deletes a personal Space today (only App retention and grant rollback, app_retention.rs:348, grants.rs:706); unit test `me_primary_falls_back_when_the_space_is_gone` (new).
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
-Status: pending
+Status: met
 
 **PA-R9.** WHEN a caller's pick is stale and there is no usable node default, THE SYSTEM SHALL leave `primaryAgent` out and keep the stored pick unchanged.
 Scenario: `a-hidden-assistant-falls-back-to-the-node-default-and-keeps-the-pick` (new)
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
-Status: pending
+Status: met
 
 ### Setting `PUT /v1/me/primary-agent`
 
 **PA-R10.** WHEN a caller sends an `agentUrn` they may use and no `spaceId`, THE SYSTEM SHALL store the agent with no Space and answer 200 with the new `primaryAgent` (`source: user`).
 Scenario: `a-member-sets-their-assistant-and-sees-it-on-their-identity` (new)
 Contract: openapi `PUT /v1/me/primary-agent`
-Status: pending
+Status: met
 
 **PA-R11.** WHEN the body also names a `spaceId` the caller owns that is bound to that agent, THE SYSTEM SHALL store both and answer 200 with that Space as `spaceId`.
 Scenario: `a-member-sets-their-assistant-and-sees-it-on-their-identity` (new)
 Contract: openapi `PUT /v1/me/primary-agent`
-Status: pending
+Status: met
 
 **PA-R12.** WHEN a caller sends an empty `agentUrn`, THE SYSTEM SHALL clear both stored values and answer 200 with the node default, or with no `primaryAgent` when there is none.
 Scenario: `a-member-sets-their-assistant-and-sees-it-on-their-identity` (new; sets, then clears)
 Contract: openapi `PUT /v1/me/primary-agent`
-Status: pending
+Status: met
 
 **PA-R13.** WHEN the named agent is hidden from the caller or does not exist, THE SYSTEM SHALL answer 404 with the same message as for a URN that does not exist, and store nothing.
 Scenario: `an-assistant-pick-is-refused-for-an-agent-or-space-the-member-may-not-use` (new)
 Contract: openapi `PUT /v1/me/primary-agent`
-Status: pending
+Status: met
 
 **PA-R14.** WHEN the named agent is listed to the caller but not usable by them, THE SYSTEM SHALL answer 403 with message prefix `agent_access_required:` and store nothing.
 Scenario: `an-assistant-pick-is-refused-for-an-agent-or-space-the-member-may-not-use` (new)
 Contract: openapi `PUT /v1/me/primary-agent`
-Status: pending
+Status: met
 
 **PA-R15.** WHEN the named `spaceId` does not exist or is not the caller's own Space, THE SYSTEM SHALL answer 404 and store nothing.
 Scenario: `an-assistant-pick-is-refused-for-an-agent-or-space-the-member-may-not-use` (new)
 Contract: openapi `PUT /v1/me/primary-agent`
-Status: pending
+Status: met
 
 **PA-R16.** WHEN the named Space is the caller's but bound to another agent, THE SYSTEM SHALL answer 409 with message prefix `space_agent_mismatch:` and store nothing.
 Scenario: `an-assistant-pick-is-refused-for-an-agent-or-space-the-member-may-not-use` (new)
 Contract: openapi `PUT /v1/me/primary-agent`
-Status: pending
+Status: met
 
 ### Node default `GET/PUT /v1/node/primary-agent`
 
@@ -170,7 +170,7 @@ Status: met
 **PA-R24.** WHEN `PUT /v1/me/primary-agent` or `PUT /v1/node/primary-agent` comes without an `Idempotency-Key` header, THE SYSTEM SHALL answer 400 and change nothing.
 Scenario: `a-member-sets-their-assistant-and-sees-it-on-their-identity` (new), `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `PUT /v1/me/primary-agent`, `PUT /v1/node/primary-agent`
-Status: pending
+Status: met
 
 ### CLI
 
@@ -207,7 +207,7 @@ Status: pending
 **PA-R32.** WHEN an operator installs that listing and sets its agent as the node default, THE SYSTEM SHALL return it from `GET /v1/me` to a member with no pick, `source: node`.
 Scenario: `an-installed-assistant-listing-becomes-every-members-default` (new, with a fixture listing in the e2e marketplace world); builds on `a-marketplace-listing-sets-the-access-of-the-agents-it-installs`.
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
-Status: pending
+Status: met
 
 ## Spec changes
 
