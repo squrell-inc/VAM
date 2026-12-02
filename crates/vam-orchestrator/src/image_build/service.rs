@@ -11,7 +11,7 @@ use super::admit;
 use super::build::{BuiltImage, ImageBuildError};
 use super::driver::{BuildDriver, Limits, TestJob};
 use super::firecracker::make_test_disk;
-use crate::node_base::{clear_build_state, set_build_state};
+use crate::node_base::{clear_build_state, set_build_failed, set_build_state};
 
 /// Held for the length of a build: the queue of one.
 static QUEUE: Mutex<()> = Mutex::new(());
@@ -37,12 +37,13 @@ pub(crate) fn run_queued<F>(a: &Admission<'_>, build: F) -> Result<PathBuf, Stri
 where
     F: FnOnce() -> Result<BuiltImage, ImageBuildError>,
 {
-    set_build_state(a.name, a.version, "building");
+    set_build_state(a.name, a.version, "queued");
     let _turn = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    set_build_state(a.name, a.version, "building");
     let result = admit_one(a, build);
     match &result {
         Ok(_) => clear_build_state(a.name),
-        Err(_) => set_build_state(a.name, a.version, "failed"),
+        Err(e) => set_build_failed(a.name, a.version, e),
     }
     result
 }
@@ -155,7 +156,9 @@ mod tests {
         assert!(bad.unwrap_err().contains("jq 1.7 is locked"));
         assert!(crate::node_base::report_images()
             .iter()
-            .any(|i| i.name == a.name && i.state == "failed"));
+            .any(|i| i.name == a.name
+                && i.state == "failed"
+                && i.error.contains("jq 1.7 is locked")));
         let ok = run_queued(&a, || {
             Ok(built(dir.path(), vec![("jq".into(), "1.7".into())]))
         })

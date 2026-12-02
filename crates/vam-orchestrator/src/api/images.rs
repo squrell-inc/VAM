@@ -90,6 +90,8 @@ async fn upload_draft(
         BuildRequest {
             urn: info.urn.clone(),
             archive,
+            name: String::new(),
+            version: String::new(),
         },
         &info.name,
         &info.version,

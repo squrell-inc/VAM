@@ -366,10 +366,15 @@ pub fn install_images_from_env(vm_node: bool) {
     let spawned = std::thread::Builder::new()
         .name("image-verify".to_string())
         .spawn(move || {
-            for (slot, rootfs) in to_hash {
+            for (_slot, rootfs) in to_hash {
                 let have = crate::golden::file_sha256(&rootfs);
                 let mut images = IMAGES.write().unwrap_or_else(|e| e.into_inner());
-                let Some(image) = images.get_mut(slot) else {
+                // Find the image by the file that was hashed, not by its position: a later
+                // scan (a freshly built image) can reorder the list while this thread hashes.
+                let Some(image) = images
+                    .iter_mut()
+                    .find(|i| i.rootfs.as_deref() == Some(rootfs.as_path()))
+                else {
                     continue;
                 };
                 let ok = have
@@ -414,6 +419,7 @@ fn image_to_proto(b: &LoadedBase, state: ImageState, default: bool) -> NodeImage
         runtimes: runtimes_to_proto(b),
         default,
         state: state.as_str().to_string(),
+        error: String::new(),
         golden: crate::golden_queue::state_of(&b.name).unwrap_or_default(),
     }
 }
@@ -491,18 +497,31 @@ pub struct BuildStatus {
     pub name: String,
     pub version: String,
     pub state: &'static str,
+    /// Why the build failed (empty unless `state` is `failed`).
+    pub error: String,
 }
 
 static BUILDS: LazyLock<RwLock<Vec<BuildStatus>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
-/// Records that `name` is `building` or `failed`, replacing any earlier record of it.
+/// Records that `name` is `queued`, `building` or `failed`, replacing any earlier record of it.
 pub fn set_build_state(name: &str, version: &str, state: &'static str) {
+    set_build_record(name, version, state, "");
+}
+
+/// Records that the build of `name` failed and why. The reason is cut to a line a status can carry.
+pub fn set_build_failed(name: &str, version: &str, error: &str) {
+    let error: String = error.chars().take(600).collect();
+    set_build_record(name, version, "failed", &error);
+}
+
+fn set_build_record(name: &str, version: &str, state: &'static str, error: &str) {
     let mut b = BUILDS.write().unwrap_or_else(|e| e.into_inner());
     b.retain(|x| x.name != name);
     b.push(BuildStatus {
         name: name.into(),
         version: version.into(),
         state,
+        error: error.into(),
     });
 }
 
@@ -528,6 +547,7 @@ pub fn report_images() -> Vec<NodeImage> {
             name: b.name.clone(),
             version: b.version.clone(),
             state: b.state.to_string(),
+            error: b.error.clone(),
             ..Default::default()
         });
     }

@@ -5765,8 +5765,11 @@ components:
           description: True for the image every run boots. Omitted on the others.
         state:
           type: string
-          enum: [verifying, ready, unverified]
-          description: '`verifying` while the node hashes the image; `unverified` when its manifest is missing or does not match.'
+          enum: [verifying, ready, unverified, queued, building, failed]
+          description: '`verifying` while the node hashes the image; `unverified` when its manifest is missing or does not match. `queued`, `building` or `failed` for an image the node builds from a listing or draft (builds run one at a time).'
+        error:
+          type: string
+          description: Why the build failed (state `failed`), with the end of the TEST output when that is what failed. Omitted otherwise.
         golden:
           type: string
           enum: [queued, baking, baked, failed, evicted, over_budget]
