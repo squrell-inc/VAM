@@ -72,7 +72,7 @@ Status: met
 **PA-R204** WHEN `delegate_run` runs in a run whose `runs.source` is not NULL (child, report turn,
 schedule, any trigger) THE SYSTEM SHALL refuse it with `delegate_not_from_person:`.
 Proves: a-delegated-agent-cannot-delegate-again; Unproven (unit test: vam-orchestrator::delegation::refused_in_schedule_and_report_runs)
-Status: pending
+Status: met
 
 **PA-R205** WHEN `agentUrn` is the asking run's own agent, or the child would run in the asking
 Space THE SYSTEM SHALL refuse with `delegate_self:`.
@@ -107,14 +107,14 @@ Status: pending
 
 **PA-R211** WHEN vamd makes the child thread row THE SYSTEM SHALL write `origin_kind = sub_agent`,
 the asking run's Space, thread and run ids, and `started_by_agent_urn` (the assistant).
-Proves: the-assistant-hands-work-to-another-agent-and-reports-back
-Status: pending
+Proves: the-assistant-hands-work-to-another-agent-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::child_is_recorded_before_the_tool_answers)
+Status: met
 
 **PA-R212** WHEN the owner reads a child thread or its Space THE SYSTEM SHALL show `origin` with
 `kind: sub_agent`, `fromSpaceId`, `fromThreadId`, `fromRunId` and `startedBy {agentUrn, label}`.
-Proves: the-assistant-hands-work-to-another-agent-and-reports-back
+Proves: the-assistant-hands-work-to-another-agent-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::space_read_and_thread_read_show_the_sub_agent_origin)
 Contract: GET /v1/spaces/{id} and GET /v1/workspaces/{id}/threads/{thread}, `origin` (ThreadOrigin)
-Status: pending
+Status: met
 
 **PA-R213** WHEN the child is started or queued THE SYSTEM SHALL record its thread, run and
 `delegations` rows (design section 3, key `child_run_id`) before the tool answers `{childRunId,
@@ -306,3 +306,4 @@ All fifteen recommendations were taken ("go with recommendations").
 | 2026-12-02 | PA-R210, PA-R224, PA-R228, PA-R231 | B | Roshan | #274 | Child first message author `your_agent` (assistant); joined report shape; receipt field names; outcome values (decisions 7, 8, 9, 15). |
 | 2026-12-02 | PA-R222, PA-R223 | B | Roshan | #274 | `vam.delegation` host-only (not in `SHOW_JIGS`); card carries `spaceId`/`threadId`, PA4 decides the tap (decisions 10, 11). |
 | 2026-12-02 | PA-R204, PA-R217 | B | Roshan | #274 | No `run.finished` for child or report runs; shared App runs refused; queued child re-checked as the asking caller (decisions 12, 13, 14). |
+| 2026-12-02 | PA-R211, PA-R212 | A | | W3 | Proves lines name the W3 unit tests that show the origin columns and the origin JSON on both reads; no behaviour change. |

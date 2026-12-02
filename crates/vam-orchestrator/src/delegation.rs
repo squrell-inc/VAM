@@ -69,13 +69,16 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
                 CHECK (state IN ('queued', 'running', 'done', 'failed', 'not_started')),
             reason TEXT NOT NULL DEFAULT '',
             reported_at INTEGER,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            caller_json TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_delegations_parent_run ON delegations(parent_run_id);
         CREATE INDEX IF NOT EXISTS idx_delegations_parent_thread
             ON delegations(parent_thread_id, created_at);
         ",
     )?;
+    // The caller copy the child starts as (owner decision 14); ids and scopes, never a secret.
+    crate::spaces::add_column_if_missing(connection, "delegations", "caller_json", "TEXT")?;
     Ok(())
 }
 
@@ -468,6 +471,10 @@ pub struct Checked {
     pub message: String,
     /// The earlier child thread `threadId` named (its Space and row), if any.
     pub thread: Option<(crate::spaces::SpaceRow, crate::spaces::ThreadRow)>,
+    /// The target's default Space side: `draft` only when the person sees only their own draft.
+    pub kind: crate::spaces::DefaultKind,
+    /// The asking run's caller, re-read now; the child starts as a copy of it (decision 14).
+    pub caller: crate::inbox::QueuedCaller,
 }
 
 /// A string argument: `None` when absent or null, an error when it is another type.
@@ -553,6 +560,28 @@ pub(crate) fn check_with_limit(
         .ok()
         .filter(|o| !o.trim().is_empty())
         .ok_or_else(|| unchecked("the run's owner"))?;
+    // The person who started the run, as they are now (owner decision 14): a revoked key or a
+    // deactivated user starts nothing, and agent access below reads their real admin flag.
+    let stored_caller = store
+        .run_caller(run_id)
+        .ok()
+        .flatten()
+        .ok_or_else(|| unchecked("the person who started the run"))?;
+    let live_caller = stored_caller.to_caller(store).map_err(|e| {
+        refuse(
+            "delegate_unchecked",
+            format!("the person who started this run could not be checked ({e}), so nothing was started"),
+        )
+    })?;
+    if crate::owner::resolved_owner(&live_caller.owner_user_id)
+        != crate::owner::resolved_owner(&owner)
+    {
+        return Err(unchecked("the person who started the run"));
+    }
+    // An App key's run belongs to the App, not to a person's own work (owner decision 13).
+    if live_caller.app_id.is_some() {
+        return Err(not_from_person());
+    }
     // The self check needs the asking run's agent and Space. Fail closed: an unreadable or empty
     // spec, agent URN or Space refuses here, before any later check, never skips `delegate_self`.
     let (spec_json, _, agent) = store
@@ -596,11 +625,9 @@ pub(crate) fn check_with_limit(
 
     // 4. Access (PA-R206, PA-R207). A missing URN and a hidden agent answer through the same
     // constructor, so the text is equal by construction.
-    //
-    // TODO(PA-3.5, W3): the leased run carries no `users:admin` flag, so this reads as a person
-    // without it and fails closed (as `grants.rs` does for a run grant). `start_run` re-checks
-    // with the real caller copied from the asking run.
-    let org_admin = false;
+    // The admin flag is the asking caller's, read again above; `start_run` re-checks access
+    // with the same copy when the child starts.
+    let org_admin = live_caller.users_admin;
     let missing = || crate::catalog::catalog_no_visible_versions("agents", &agent_urn);
     let record = match store.get_agent_record_admitted(&agent_urn, &owner, org_admin) {
         Ok(record) => record,
@@ -658,6 +685,18 @@ pub(crate) fn check_with_limit(
         ));
     }
 
+    let kind = if record.channel == vam_spec::v1::SkillChannel::Draft as i32 {
+        crate::spaces::DefaultKind::Draft
+    } else {
+        crate::spaces::DefaultKind::Released
+    };
+    let mut caller = stored_caller;
+    caller.source = Some(crate::api::run_start::RunSource::Delegate {
+        parent_run_id: run_id.to_string(),
+    });
+    caller.credential_id = None;
+    caller.not_after = None;
+
     Ok(Checked {
         owner_user_id: owner,
         parent_run_id: run_id.to_string(),
@@ -669,19 +708,491 @@ pub(crate) fn check_with_limit(
         title,
         message,
         thread,
+        kind,
+        caller,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recording and starting the child (PA-3.5)
+// ---------------------------------------------------------------------------------------------
+
+/// What the tool answers once the child is recorded (PA-R213).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub child_run_id: String,
+    pub agent_urn: String,
+    pub agent_label: String,
+    pub space_id: String,
+    pub thread_id: String,
+    /// `started`. A busy target Space still answers `started` here and the child waits PENDING
+    /// until the Space frees; W5 (PA-3.7, PA-R215) replaces that with `queued`.
+    pub state: &'static str,
+}
+
+impl Answer {
+    pub fn to_json(&self) -> String {
+        serde_json::json!({
+            "childRunId": self.child_run_id,
+            "agent": { "urn": self.agent_urn, "label": self.agent_label },
+            "spaceId": self.space_id,
+            "threadId": self.thread_id,
+            "state": self.state,
+            "note": format!(
+                "{} works on this in its own thread, as the person you work for. End your turn \
+                 now: the result comes back to this thread as a new message when it is done.",
+                self.agent_label
+            ),
+        })
+        .to_string()
+    }
+}
+
+fn string_value(text: &str) -> Value {
+    Value {
+        kind: Some(Kind::StringValue(text.to_string())),
+    }
+}
+
+/// The request the child starts from: the target agent by URN (its own spec, policies, model
+/// and budget resolve at start, PA-R214), the resolved Space and thread ids, and `message` as
+/// the user message. Nothing of the asking run is carried.
+fn child_spec(
+    child_run_id: &str,
+    checked: &Checked,
+    space_id: &str,
+    thread_id: &str,
+    start_key: &str,
+) -> vam_spec::v1::RunSpec {
+    let mut inputs = Struct::default();
+    inputs
+        .fields
+        .insert("prompt".to_string(), string_value(&checked.message));
+    let version =
+        (checked.kind == crate::spaces::DefaultKind::Draft).then(|| vam_spec::v1::Version {
+            major: 1,
+            prerelease: "draft".to_string(),
+            ..Default::default()
+        });
+    vam_spec::v1::RunSpec {
+        run_id: Some(vam_spec::v1::ResourceId {
+            urn: child_run_id.to_string(),
+        }),
+        agent_ref: Some(vam_spec::v1::ResourceRef {
+            resource_id: Some(vam_spec::v1::ResourceId {
+                urn: checked.agent_urn.clone(),
+            }),
+            version,
+            ..Default::default()
+        }),
+        workspace_ref_uri: format!("volume://{space_id}"),
+        space_id: space_id.to_string(),
+        thread_id: thread_id.to_string(),
+        thread_ref: thread_id.to_string(),
+        inputs: Some(inputs),
+        idempotency_key: start_key.to_string(),
+        ..Default::default()
+    }
+}
+
+/// The answer of a call recorded before (a replay of the same tool call).
+fn replayed(
+    c: &Connection,
+    checked: &Checked,
+    child_run_id: &str,
+    spec_json: Option<String>,
+) -> Result<Answer, String> {
+    let spec = spec_json
+        .and_then(|json| {
+            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
+        })
+        .ok_or_else(|| unchecked("the earlier delegation"))?;
+    let recorded: Option<String> = c
+        .query_row(
+            "SELECT agent_urn FROM delegations WHERE child_run_id = ?1",
+            [child_run_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| unchecked("the earlier delegation"))?;
+    if recorded.as_deref() != Some(checked.agent_urn.as_str()) {
+        return Err(unchecked("the earlier delegation"));
+    }
+    Ok(Answer {
+        child_run_id: child_run_id.to_string(),
+        agent_urn: checked.agent_urn.clone(),
+        agent_label: checked.agent_label.clone(),
+        space_id: spec.space_id,
+        thread_id: spec.thread_id,
+        state: "started",
+    })
+}
+
+/// Records the child in one store step, before the tool answers (PA-R210, R211, R213): the
+/// target's Space (its default Space for the person, made on first use, or the named thread's),
+/// a new `sub_agent` thread labelled `title` (or the named thread), the PENDING child run with
+/// `runs.source = delegate:<parentRunId>`, and the `delegations` row with the caller copy. The
+/// limit is counted again inside the same transaction, so two calls at once cannot pass it
+/// (PA-R208). The starter (`api::delegate_start`) starts the run; it does not depend on the
+/// asking run, which may end or die meanwhile.
+pub(crate) fn record_child(
+    store: &SqliteWorkflowStore,
+    checked: &Checked,
+    call_id: &str,
+    limit: u32,
+) -> Result<Answer, String> {
+    let owner = crate::owner::resolved_owner(&checked.owner_user_id).to_string();
+    let call = call_id.trim();
+    let call = if call.is_empty() {
+        crate::spaces::mint_id("call_")
+    } else {
+        call.to_string()
+    };
+    let run_key = format!("{DELEGATE_SOURCE_PREFIX}{}:{call}", checked.parent_run_id);
+    let start_key = format!("delegate-start:{}:{call}", checked.parent_run_id);
+    let caller_json =
+        serde_json::to_string(&checked.caller).map_err(|_| unchecked("the person who asked"))?;
+
+    let c = store
+        .connection
+        .lock()
+        .map_err(|_| unchecked("the store"))?;
+    let tx = c
+        .unchecked_transaction()
+        .map_err(|_| unchecked("the store"))?;
+    let db = |_: rusqlite::Error| unchecked("the store");
+
+    // The same tool call again (a replay): the child it recorded, nothing new.
+    let earlier: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT run_id, spec_json FROM runs WHERE owner_user_id = ?1 AND idempotency_key = ?2",
+            params![owner, run_key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(db)?;
+    if let Some((child, spec_json)) = earlier {
+        return replayed(&tx, checked, &child, spec_json);
+    }
+
+    // The limit again, under the same lock as the insert (PA-R208).
+    let made: u32 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM delegations WHERE parent_run_id = ?1",
+            [&checked.parent_run_id],
+            |row| row.get(0),
+        )
+        .map_err(db)?;
+    if made >= limit {
+        return Err(refuse(
+            "delegate_limit",
+            format!("this task already handed off {made} job(s) (limit {limit})"),
+        ));
+    }
+
+    let self_refusal = || {
+        refuse(
+            "delegate_self",
+            "an agent cannot hand a job to itself or to its own Space",
+        )
+    };
+    let missing_thread = || crate::spaces::not_found_thread().to_string();
+    let (space_id, thread) = match &checked.thread {
+        Some((space, thread)) => {
+            let space = crate::spaces::get_space_in(&tx, &owner, &space.space_id)
+                .map_err(|_| missing_thread())?;
+            let thread =
+                crate::spaces::get_thread_in(&tx, &owner, &space.space_id, &thread.thread_id)
+                    .map_err(|_| missing_thread())?;
+            (space.space_id, thread)
+        }
+        None => {
+            let space = crate::spaces::default_space_in(
+                &tx,
+                &owner,
+                Some(&checked.agent_urn),
+                checked.kind,
+                &checked.agent_label,
+            )
+            .map_err(|_| unchecked("the target's Space"))?;
+            if space.space_id == checked.parent_space_id {
+                return Err(self_refusal());
+            }
+            let thread = crate::spaces::create_sub_agent_thread_in(
+                &tx,
+                &owner,
+                &space.space_id,
+                &checked.title,
+                &crate::spaces::SubAgentOrigin {
+                    from_space_id: checked.parent_space_id.clone(),
+                    from_thread_id: checked.parent_thread_id.clone(),
+                    from_run_id: checked.parent_run_id.clone(),
+                    started_by_agent_urn: checked.parent_agent_urn.clone(),
+                },
+            )
+            .map_err(|_| unchecked("the child thread"))?;
+            (space.space_id, thread)
+        }
+    };
+    if space_id == checked.parent_space_id {
+        return Err(self_refusal());
+    }
+
+    let child_run_id = format!(
+        "urn:vam:run:local.vam.dev/acme/run-{}",
+        crate::spaces::mint_id("d").to_lowercase()
+    );
+    let spec = child_spec(
+        &child_run_id,
+        checked,
+        &space_id,
+        &thread.thread_id,
+        &start_key,
+    );
+    let spec_json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec)
+        .map_err(|_| unchecked("the child run"))?;
+    let now = crate::catalog::unix_timestamp();
+    let source = crate::api::run_start::RunSource::Delegate {
+        parent_run_id: checked.parent_run_id.clone(),
+    }
+    .record();
+    // A PENDING run with no session, as a queued message's: readable as a run at once, and
+    // adopted by `start_run` when the starter starts it.
+    tx.execute(
+        "INSERT INTO runs (run_id, state, revision, spec_json, session_id, agent_urn, \
+         idempotency_key, owner_principal, owner_user_id, source, created_at) \
+         VALUES (?1, 'PENDING', 0, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            child_run_id,
+            spec_json,
+            checked.agent_urn,
+            run_key,
+            checked.caller.principal,
+            owner,
+            source,
+            now
+        ],
+    )
+    .map_err(db)?;
+    crate::workflow::append_outbox(&tx, &child_run_id, "vam.v1.run.created", "queued")
+        .map_err(|_| unchecked("the child run"))?;
+    insert_on(
+        &tx,
+        &DelegationRow {
+            child_run_id: child_run_id.clone(),
+            parent_run_id: checked.parent_run_id.clone(),
+            parent_space_id: checked.parent_space_id.clone(),
+            parent_thread_id: checked.parent_thread_id.clone(),
+            owner_user_id: owner.clone(),
+            agent_urn: checked.agent_urn.clone(),
+            title: checked.title.clone(),
+            request_digest: request_digest(&checked.message),
+            state: STATE_RUNNING.to_string(),
+            reason: String::new(),
+            reported_at: None,
+            created_at: now,
+        },
+    )
+    .map_err(|_| unchecked("the delegation"))?;
+    tx.execute(
+        "UPDATE delegations SET caller_json = ?2 WHERE child_run_id = ?1",
+        params![child_run_id, caller_json],
+    )
+    .map_err(db)?;
+    tx.commit().map_err(db)?;
+    drop(c);
+
+    Ok(Answer {
+        child_run_id,
+        agent_urn: checked.agent_urn.clone(),
+        agent_label: checked.agent_label.clone(),
+        space_id,
+        thread_id: thread.thread_id,
+        state: "started",
     })
 }
 
 /// Answer for a `delegate_run` call after the approval. `Err` is the text of a typed tool error.
-///
-/// W2 (PA-3.4): the checks decide; when they pass, starting the child is not built yet
-/// (PA-3.5), so nothing starts and the answer is a typed `delegate_unavailable:`.
-pub fn run(store: &SqliteWorkflowStore, run_id: &str, args: &Struct) -> Result<String, String> {
-    check(store, run_id, args)?;
-    Err(
-        "delegate_unavailable: delegate_run passed its checks, but starting the other agent is not built on this node yet; nothing was started"
-            .to_string(),
-    )
+/// The checks decide; on a pass the child is recorded before the answer and the starter is
+/// woken to start it.
+pub fn run(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    args: &Struct,
+    call_id: &str,
+) -> Result<String, String> {
+    let checked = check(store, run_id, args)?;
+    let answer = record_child(store, &checked, call_id, max_per_task())?;
+    store.queue_wake.notify_one();
+    Ok(answer.to_json())
+}
+
+/// Child runs recorded and not started yet, oldest first: PENDING with no session.
+pub fn children_to_start(store: &SqliteWorkflowStore) -> Vec<String> {
+    let Ok(c) = store.connection.lock() else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = c.prepare(
+        "SELECT d.child_run_id FROM delegations d JOIN runs r ON r.run_id = d.child_run_id
+         WHERE d.state = 'running' AND r.state = 'PENDING' AND r.session_id IS NULL
+         ORDER BY d.created_at, d.rowid",
+    ) else {
+        return Vec::new();
+    };
+    stmt.query_map([], |row| row.get::<_, String>(0))
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+}
+
+/// Host reasons of a child that never ran (owner decision 15).
+pub const REASON_NO_ACCESS: &str = "no access";
+pub const REASON_START_FAILED: &str = "start failed";
+
+/// A child that cannot start: its PENDING run ends FAILED with the message, and the
+/// delegation reads `not_started` with the short reason. A run that already left PENDING (it
+/// started and then failed) reads `failed`.
+pub fn child_not_started(
+    store: &SqliteWorkflowStore,
+    child_run_id: &str,
+    reason: &str,
+    message: &str,
+) {
+    tracing::warn!("delegation: {child_run_id}: not started: {message}");
+    let state = match store.fail_queued_run(child_run_id, message) {
+        Ok(true) => STATE_NOT_STARTED,
+        _ => STATE_FAILED,
+    };
+    if let Err(e) = store.set_delegation_state(child_run_id, state, reason) {
+        tracing::warn!("delegation: {child_run_id}: state not written: {e}");
+    }
+}
+
+/// What the starter needs to start a child: the caller copy, re-checked now (owner decision
+/// 14: a revoked key or a deactivated user starts nothing), and the recorded request.
+pub struct ChildStart {
+    pub caller: crate::api::run_start::RunCaller,
+    pub spec: vam_spec::v1::RunSpec,
+}
+
+/// Reads and re-checks a recorded child. `None` when it cannot start; the run and the row then
+/// say why ([`child_not_started`]).
+pub fn prepare_child_start(store: &SqliteWorkflowStore, child_run_id: &str) -> Option<ChildStart> {
+    let caller_json: Option<String> = store.connection.lock().ok().and_then(|c| {
+        c.query_row(
+            "SELECT caller_json FROM delegations WHERE child_run_id = ?1",
+            [child_run_id],
+            |row| row.get(0),
+        )
+        .ok()
+        .flatten()
+    });
+    let Some(stored) =
+        caller_json.and_then(|j| serde_json::from_str::<crate::inbox::QueuedCaller>(&j).ok())
+    else {
+        child_not_started(
+            store,
+            child_run_id,
+            REASON_START_FAILED,
+            "the delegated run has no caller to start as",
+        );
+        return None;
+    };
+    let caller = match stored.to_caller(store) {
+        Ok(caller) => caller,
+        Err(e) => {
+            child_not_started(
+                store,
+                child_run_id,
+                REASON_NO_ACCESS,
+                &format!("the delegated run was not started: {e}"),
+            );
+            return None;
+        }
+    };
+    let spec = store
+        .get_run_spec_context(child_run_id)
+        .ok()
+        .and_then(|(json, _, _)| json)
+        .and_then(|json| {
+            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
+        });
+    let Some(spec) = spec else {
+        child_not_started(
+            store,
+            child_run_id,
+            REASON_START_FAILED,
+            "the delegated run's request is unreadable",
+        );
+        return None;
+    };
+    Some(ChildStart { caller, spec })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reads
+// ---------------------------------------------------------------------------------------------
+
+/// `task_start.source` of a child run: `{kind: delegate, parentRunId, byAgent}` (PA-R220), with
+/// `byAgent` the asking run's agent. `None` when the source is not a delegation.
+pub fn delegate_task_source(
+    store: &SqliteWorkflowStore,
+    source: &str,
+) -> Option<serde_json::Value> {
+    let parent = source.strip_prefix(DELEGATE_SOURCE_PREFIX)?;
+    let by_agent: Option<String> = store.connection.lock().ok().and_then(|c| {
+        c.query_row(
+            "SELECT agent_urn FROM runs WHERE run_id = ?1",
+            [parent],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+    });
+    let Some(by_agent) = by_agent.filter(|a| !a.is_empty()) else {
+        tracing::warn!(parent, "delegate source names no readable asking run");
+        return None;
+    };
+    Some(serde_json::json!({
+        "kind": "delegate",
+        "parentRunId": parent,
+        "byAgent": by_agent,
+    }))
+}
+
+/// A thread's `origin` (PA-R212): `{kind}`, and for a `sub_agent` thread also `fromSpaceId`,
+/// `fromThreadId`, `fromRunId` and `startedBy {agentUrn, label}`. The label is the agent's
+/// display name when the reader may see it, else its URN. Both the Space read and the thread
+/// read answer through this.
+pub fn origin_json(
+    store: &SqliteWorkflowStore,
+    row: &crate::spaces::ThreadRow,
+    owner: &str,
+    org_admin: bool,
+) -> serde_json::Value {
+    let kind = row.origin_kind();
+    let mut out = serde_json::json!({ "kind": kind.as_str() });
+    if kind != crate::spaces::OriginKind::SubAgent {
+        return out;
+    }
+    let text = |v: &Option<String>| v.clone().unwrap_or_default();
+    let urn = text(&row.started_by_agent_urn);
+    let label = store
+        .get_agent_record_visible(&urn, owner, org_admin)
+        .ok()
+        .and_then(|r| r.spec)
+        .map(|s| s.display_name.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| urn.clone());
+    if let Some(o) = out.as_object_mut() {
+        o.insert("fromSpaceId".into(), text(&row.origin_space_id).into());
+        o.insert("fromThreadId".into(), text(&row.origin_thread_id).into());
+        o.insert("fromRunId".into(), text(&row.origin_run_id).into());
+        o.insert(
+            "startedBy".into(),
+            serde_json::json!({ "agentUrn": urn, "label": label }),
+        );
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1015,6 +1526,33 @@ mod tests {
                 params![run_id, json, ASSISTANT, source],
             )
             .unwrap();
+        put_caller(store, run_id, "");
+    }
+
+    /// The caller `u1` started a run with: a session (`key_id` empty) or the API key given.
+    fn put_caller(store: &SqliteWorkflowStore, run_id: &str, key_id: &str) {
+        let caller = crate::inbox::QueuedCaller {
+            key_id: key_id.to_string(),
+            name: String::new(),
+            principal: "u1".to_string(),
+            scopes: Vec::new(),
+            owner_user_id: "u1".to_string(),
+            role: "member".to_string(),
+            session_token: key_id.is_empty(),
+            source: None,
+            credential_id: None,
+            not_after: None,
+        };
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO run_requests (run_id, requested_by_user_id, surface, \
+                 created_at, caller_json) VALUES (?1, 'u1', 'api', 1, ?2)",
+                params![run_id, serde_json::to_string(&caller).unwrap()],
+            )
+            .unwrap();
     }
 
     fn assistant_space(store: &SqliteWorkflowStore) -> String {
@@ -1139,9 +1677,13 @@ mod tests {
             (KID, "Kid")
         );
         assert_eq!(ok.owner_user_id, "u1");
-        // After the checks the tool still starts nothing (W3 builds the start).
-        let stub = run(&store, &person, &good(KID)).unwrap_err();
-        assert!(stub.starts_with("delegate_unavailable:"), "{stub}");
+        // The child copies the asking caller, as a delegation.
+        assert_eq!(
+            ok.caller.source,
+            Some(RunSource::Delegate {
+                parent_run_id: person.clone()
+            })
+        );
     }
 
     #[test]
@@ -1473,5 +2015,393 @@ mod tests {
             crate::spaces::not_found_thread().to_string()
         );
         assert_eq!(code(&person, &good(KID)), "delegate_limit");
+    }
+
+    fn thread_row(store: &SqliteWorkflowStore, thread_id: &str) -> crate::spaces::ThreadRow {
+        let space: String = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT space_id FROM threads WHERE thread_id = ?1",
+                [thread_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        store.get_thread("u1", &space, thread_id).unwrap()
+    }
+
+    fn run_row(store: &SqliteWorkflowStore, run_id: &str) -> (String, Option<String>, String) {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT state, source, agent_urn FROM runs WHERE run_id = ?1",
+                [run_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn child_is_recorded_before_the_tool_answers() {
+        let store = world();
+        let person = person_run(&store);
+        let parent_space = assistant_space(&store);
+        let text = run(&store, &person, &good(KID), "call-1").unwrap();
+        let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(answer["state"], "started");
+        assert_eq!(answer["agent"]["urn"], KID);
+        assert_eq!(answer["agent"]["label"], "Kid");
+        assert!(answer["note"].as_str().unwrap().contains("End your turn"));
+        let child = answer["childRunId"].as_str().unwrap().to_string();
+        let space = answer["spaceId"].as_str().unwrap();
+        let thread = answer["threadId"].as_str().unwrap();
+
+        // The target's default Space for the person (released), bound to the target.
+        let kid_default = store
+            .find_default_space("u1", KID, crate::spaces::DefaultKind::Released)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kid_default.space_id, space);
+        assert_ne!(space, parent_space);
+
+        // PA-R211: the child thread row, labelled with the title.
+        let row = thread_row(&store, thread);
+        assert_eq!(row.space_id, space);
+        assert_eq!(row.label, "Write the note");
+        assert_eq!(row.created_via, "run");
+        assert_eq!(row.origin_kind.as_deref(), Some("sub_agent"));
+        assert_eq!(row.origin_space_id.as_deref(), Some(parent_space.as_str()));
+        assert_eq!(row.origin_thread_id.as_deref(), Some("th_asking"));
+        assert_eq!(row.origin_run_id.as_deref(), Some(person.as_str()));
+        assert_eq!(row.started_by_agent_urn.as_deref(), Some(ASSISTANT));
+
+        // The child run: PENDING until the starter starts it, source `delegate:<parent>`, the
+        // target agent, and the message as its prompt in that Space and thread.
+        let (state, source, agent) = run_row(&store, &child);
+        assert_eq!(state, "PENDING");
+        assert_eq!(source.as_deref(), Some(&*format!("delegate:{person}")));
+        assert_eq!(agent, KID);
+        let spec_json = store.get_run_spec_context(&child).unwrap().0.unwrap();
+        let spec: vam_spec::v1::RunSpec =
+            vam_spec::encoding::json_to_proto("vam.v1.RunSpec", &spec_json).unwrap();
+        assert_eq!(spec.space_id, space);
+        assert_eq!(spec.thread_id, thread);
+        assert_eq!(
+            crate::run_context::extract_prompt_from_inputs(&spec),
+            "Please."
+        );
+        assert_eq!(
+            crate::run_context::requested_agent_urn(&spec).as_deref(),
+            Some(KID)
+        );
+        // Nothing of the assistant is carried: no offered agents, no playbook, no model.
+        let inputs = spec.inputs.unwrap();
+        assert_eq!(inputs.fields.keys().collect::<Vec<_>>(), vec!["prompt"]);
+        assert!(spec.playbook_ref.is_none());
+
+        // The delegations row, with the caller copy the starter uses.
+        let d = store.get_delegation(&child).unwrap().unwrap();
+        assert_eq!(d.parent_run_id, person);
+        assert_eq!(d.parent_space_id, parent_space);
+        assert_eq!(d.parent_thread_id, "th_asking");
+        assert_eq!(d.state, STATE_RUNNING);
+        assert_eq!(d.request_digest, request_digest("Please."));
+        assert_eq!(children_to_start(&store), vec![child.clone()]);
+
+        // The same tool call again records nothing new.
+        let before = row_counts(&store);
+        let again = run(&store, &person, &good(KID), "call-1").unwrap();
+        assert_eq!(row_counts(&store), before);
+        let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+        assert_eq!(again["childRunId"], child.as_str());
+        assert_eq!(again["threadId"], thread);
+    }
+
+    #[test]
+    fn child_runs_after_the_asking_run_ends() {
+        // PA-R213 (W3 part): the child needs nothing of the asking run once recorded.
+        let store = world();
+        let person = person_run(&store);
+        let text = run(&store, &person, &good(KID), "call-1").unwrap();
+        let child = serde_json::from_str::<serde_json::Value>(&text).unwrap()["childRunId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        store.update_run_state(&person, "FAILED").unwrap();
+        assert_eq!(children_to_start(&store), vec![child.clone()]);
+        let start = prepare_child_start(&store, &child).expect("starts");
+        assert_eq!(start.caller.owner_user_id, "u1");
+        assert_eq!(
+            start.caller.source.record().as_deref(),
+            Some(&*format!("delegate:{person}"))
+        );
+        assert!(!start.caller.users_admin);
+        assert_eq!(start.spec.run_id.unwrap().urn, child);
+    }
+
+    #[test]
+    fn a_revoked_key_or_a_deactivated_user_leaves_the_child_not_started() {
+        let store = world();
+        // The asking run was started with an API key, which is revoked before the child starts.
+        let person = person_run(&store);
+        store
+            .create_api_key_owned("k1", "k", "secret-k1", "u1", &[], "u1")
+            .unwrap();
+        put_caller(&store, &person, "k1");
+        let text = run(&store, &person, &good(KID), "call-1").unwrap();
+        let child = serde_json::from_str::<serde_json::Value>(&text).unwrap()["childRunId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        store.revoke_api_key("k1").unwrap();
+        assert!(prepare_child_start(&store, &child).is_none());
+        assert_eq!(run_row(&store, &child).0, "FAILED");
+        let d = store.get_delegation(&child).unwrap().unwrap();
+        assert_eq!(
+            (d.state.as_str(), d.reason.as_str()),
+            (STATE_NOT_STARTED, REASON_NO_ACCESS)
+        );
+        assert!(children_to_start(&store).is_empty());
+
+        // A session caller whose user is deactivated before the child starts.
+        let store = world();
+        let person = person_run(&store);
+        let text = run(&store, &person, &good(KID), "call-2").unwrap();
+        let child = serde_json::from_str::<serde_json::Value>(&text).unwrap()["childRunId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        store.deactivate_user("u1").unwrap();
+        assert!(prepare_child_start(&store, &child).is_none());
+        assert_eq!(run_row(&store, &child).0, "FAILED");
+        let d = store.get_delegation(&child).unwrap().unwrap();
+        assert_eq!(
+            (d.state.as_str(), d.reason.as_str()),
+            (STATE_NOT_STARTED, REASON_NO_ACCESS)
+        );
+
+        // A deactivated user cannot delegate at all: the checks refuse and record nothing.
+        let err = refused(&store, &person, &good(KID), 4);
+        assert!(err.starts_with("delegate_unchecked:"), "{err}");
+    }
+
+    #[test]
+    fn a_run_with_no_recorded_caller_refuses_unchecked() {
+        let store = world();
+        let person = person_run(&store);
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM run_requests WHERE run_id = ?1", [&person])
+            .unwrap();
+        let err = refused(&store, &person, &good(KID), 4);
+        assert!(err.starts_with("delegate_unchecked:"), "{err}");
+    }
+
+    #[test]
+    fn a_named_child_thread_is_continued_and_no_thread_is_made() {
+        let store = world();
+        let person = person_run(&store);
+        let first = run(&store, &person, &good(KID), "call-1").unwrap();
+        let first: serde_json::Value = serde_json::from_str(&first).unwrap();
+        let thread = first["threadId"].as_str().unwrap().to_string();
+        let threads_before = row_counts(&store)[1];
+        let named = args(&[
+            ("agentUrn", KID),
+            ("title", "Add a line"),
+            ("message", "More."),
+            ("threadId", &thread),
+        ]);
+        let second = run(&store, &person, &named, "call-2").unwrap();
+        let second: serde_json::Value = serde_json::from_str(&second).unwrap();
+        assert_eq!(second["threadId"], thread.as_str());
+        assert_eq!(second["spaceId"], first["spaceId"]);
+        assert_ne!(second["childRunId"], first["childRunId"]);
+        assert_eq!(row_counts(&store)[1], threads_before, "no thread made");
+        // The thread keeps its first origin and label.
+        let row = thread_row(&store, &thread);
+        assert_eq!(row.label, "Write the note");
+        assert_eq!(row.origin_kind.as_deref(), Some("sub_agent"));
+    }
+
+    #[test]
+    fn the_limit_is_counted_again_when_the_child_is_recorded() {
+        let store = world();
+        let person = person_run(&store);
+        // Two calls that both passed the checks at a limit of 1: only the first records.
+        let a = check_with_limit(&store, &person, &good(KID), 1).unwrap();
+        let b = check_with_limit(&store, &person, &good(OTHER), 1).unwrap();
+        record_child(&store, &a, "call-a", 1).unwrap();
+        let before = row_counts(&store);
+        let err = record_child(&store, &b, "call-b", 1).unwrap_err();
+        assert!(err.starts_with("delegate_limit:"), "{err}");
+        assert_eq!(row_counts(&store), before, "the refusal wrote rows");
+    }
+
+    #[test]
+    fn task_source_of_a_child_names_the_parent_and_the_asking_agent() {
+        let store = world();
+        let person = person_run(&store);
+        let text = run(&store, &person, &good(KID), "call-1").unwrap();
+        let child = serde_json::from_str::<serde_json::Value>(&text).unwrap()["childRunId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            store.run_task_source(&child),
+            Some(serde_json::json!({
+                "kind": "delegate",
+                "parentRunId": person,
+                "byAgent": ASSISTANT,
+            }))
+        );
+        // A delegate source whose asking run is gone has no source.
+        assert_eq!(delegate_task_source(&store, "delegate:no-such-run"), None);
+    }
+
+    #[test]
+    fn origin_of_a_child_thread_reads_from_and_started_by() {
+        let store = world();
+        let person = person_run(&store);
+        let parent_space = assistant_space(&store);
+        let text = run(&store, &person, &good(KID), "call-1").unwrap();
+        let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let row = thread_row(&store, answer["threadId"].as_str().unwrap());
+        assert_eq!(
+            origin_json(&store, &row, "u1", false),
+            serde_json::json!({
+                "kind": "sub_agent",
+                "fromSpaceId": parent_space,
+                "fromThreadId": "th_asking",
+                "fromRunId": person,
+                "startedBy": { "agentUrn": ASSISTANT, "label": "Assistant" },
+            })
+        );
+        // A person's thread reads only its kind.
+        let plain = store
+            .create_thread("u1", &parent_space, "mine", "run")
+            .unwrap();
+        assert_eq!(
+            origin_json(&store, &plain, "u1", false),
+            serde_json::json!({ "kind": "person" })
+        );
+    }
+
+    #[tokio::test]
+    async fn space_read_and_thread_read_show_the_sub_agent_origin() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+
+        use crate::api::auth::ControlPlanePdp;
+        use crate::api::{bootstrap_api_key_if_empty, router, AppState};
+
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        store.initialize_catalog_schema().unwrap();
+        let secret = bootstrap_api_key_if_empty(&store, Some("test-secret".into()))
+            .unwrap()
+            .unwrap();
+        let owner = crate::owner::owner_user_id_for_authenticated_key(
+            &store.get_api_key("bootstrap").unwrap(),
+        )
+        .to_string();
+        store
+            .put_agent_with_owner(&spec(ASSISTANT, "Assistant"), &owner)
+            .unwrap();
+        store
+            .put_agent_with_owner(&spec(KID, "Kid"), &owner)
+            .unwrap();
+        let parent = store
+            .default_space(
+                &owner,
+                Some(ASSISTANT),
+                crate::spaces::DefaultKind::Released,
+                "A",
+            )
+            .unwrap();
+        let kid = store
+            .default_space(&owner, Some(KID), crate::spaces::DefaultKind::Released, "K")
+            .unwrap();
+        let thread = {
+            let c = store.connection.lock().unwrap();
+            crate::spaces::create_sub_agent_thread_in(
+                &c,
+                &owner,
+                &kid.space_id,
+                "Write the note",
+                &crate::spaces::SubAgentOrigin {
+                    from_space_id: parent.space_id.clone(),
+                    from_thread_id: "th_asking".into(),
+                    from_run_id: "run-parent".into(),
+                    started_by_agent_urn: ASSISTANT.into(),
+                },
+            )
+            .unwrap()
+        };
+        let (manager, _rx) = crate::manager::SessionManager::new(
+            store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_vm_id, _cid| -> Box<dyn vam_core::Vmm> {
+                unreachable!("no VM boots in a read")
+            }),
+        );
+        let state = AppState {
+            store: store.clone(),
+            vault: crate::secrets::SecretsVault::for_tests(store.clone()),
+            manager,
+            pdp: Arc::new(ControlPlanePdp::new().unwrap()),
+            listen_addr: "127.0.0.1:0".to_string(),
+            draining: Arc::new(AtomicBool::new(false)),
+            ready: Arc::new(AtomicBool::new(true)),
+            e2e_mock_scripts: false,
+        };
+        let get = |uri: String| {
+            let state = state.clone();
+            let secret = secret.clone();
+            async move {
+                let response = router(state)
+                    .oneshot(
+                        Request::builder()
+                            .method("GET")
+                            .uri(&uri)
+                            .header("authorization", format!("Bearer {secret}"))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value =
+                    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+                body
+            }
+        };
+        let expected = serde_json::json!({
+            "kind": "sub_agent",
+            "fromSpaceId": parent.space_id,
+            "fromThreadId": "th_asking",
+            "fromRunId": "run-parent",
+            "startedBy": { "agentUrn": ASSISTANT, "label": "Assistant" },
+        });
+        let space = get(format!("/v1/spaces/{}", kid.space_id)).await;
+        assert_eq!(space["threads"][0]["threadId"], thread.thread_id.as_str());
+        assert_eq!(space["threads"][0]["origin"], expected);
+        let read = get(format!(
+            "/v1/workspaces/{}/threads/{}",
+            kid.space_id, thread.thread_id
+        ))
+        .await;
+        assert_eq!(read["origin"], expected);
     }
 }

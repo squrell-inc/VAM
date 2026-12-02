@@ -176,6 +176,65 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// Cancels the runs of this scenario's agent pieces that the scenario never saw (a child that
+    /// `delegate_run` started and no `wait-run` followed) and ends their sessions, as each
+    /// identity that ran something. Piece URNs carry the run tag, so only this scenario's runs
+    /// match.
+    pub(super) fn cleanup_unseen_runs(&mut self) {
+        let urns: Vec<String> = self
+            .ctx
+            .pieces
+            .values()
+            .map(|p| p.urn.clone())
+            .filter(|u| !u.is_empty())
+            .collect();
+        if urns.is_empty() || self.ctx.runs.is_empty() {
+            return;
+        }
+        let seen: Vec<String> = self.ctx.runs.iter().map(|r| r.run_id.clone()).collect();
+        let mut keys: Vec<Option<String>> = Vec::new();
+        for i in 0..self.ctx.runs.len() {
+            let key = self.run_key(i);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        for key in keys {
+            let Ok(r) = self.api.get_as(key.as_deref(), "/v1/runs?pageSize=1000") else {
+                continue;
+            };
+            if !r.ok() {
+                continue;
+            }
+            let listed = r.json();
+            for st in listed["statuses"].as_array().into_iter().flatten() {
+                let Some(id) = st["runId"]["urn"].as_str() else {
+                    continue;
+                };
+                let ours = st["agentUrn"]
+                    .as_str()
+                    .is_some_and(|a| urns.iter().any(|u| u == a));
+                if !ours || seen.iter().any(|x| x == id) {
+                    continue;
+                }
+                let _ = self.api.post_as(
+                    key.as_deref(),
+                    &format!("/v1/runs/{}/cancel", super::seg(id)),
+                    &serde_json::json!({}),
+                );
+                if let Some(session) = st["sessionId"].as_str().filter(|s| !s.is_empty()) {
+                    let _ = self.api.post_as(
+                        key.as_deref(),
+                        &format!("/v1/sessions/{}/terminate", super::seg(session)),
+                        &serde_json::json!({}),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The run record of a listed run, read as the identity of `base` (the run before it).
 fn run_rec(s: &Value, base: &RunRec) -> RunRec {
     let text = |k: &str| s[k].as_str().unwrap_or_default().to_string();

@@ -39,9 +39,9 @@ guards:
 mock:
   - when: { contains: "<vam:report" }
     reply: { text: "The note is done." }
-  - when: { step: ask, toolName: delegate_run }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
     reply: { text: "Started." }
-  - when: { step: again, toolName: delegate_run }
+  - when: { step: again, lastRole: user, contains: "has already executed" }
     reply: { text: "Started again." }
   - when: { step: ask, stepStart: true }
     reply:
@@ -63,4 +63,4 @@ mock:
   - when: { step: child, stepStart: true }
     reply: { text: done }
 status: pending
-expectFail: { step: when.3, class: scenario }
+expectFail: { step: when.6, class: product }

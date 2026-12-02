@@ -12,6 +12,7 @@ mod composition;
 pub mod connectors;
 pub mod contacts;
 pub mod decide;
+pub mod delegate_start;
 pub mod error;
 mod inbox;
 pub mod login;

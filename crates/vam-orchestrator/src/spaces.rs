@@ -453,28 +453,8 @@ impl SqliteWorkflowStore {
         kind: DefaultKind,
         label: &str,
     ) -> Result<SpaceRow, OrchestratorError> {
-        let agent = agent_urn.filter(|u| !u.is_empty());
         let conn = self.spaces_conn()?;
-        let t = now();
-        // The partial unique index makes a racing create a no-op; the select then finds the
-        // winner's row.
-        conn.execute(
-            "INSERT OR IGNORE INTO spaces (space_id, owner_user_id, agent_urn, label, is_default, \
-             default_key, created_via, created_at, last_active_at) \
-             VALUES (?1, ?2, ?3, ?4, 1, ?5, 'run', ?6, ?6)",
-            params![mint_id(SPACE_PREFIX), owner, agent, label, kind.as_str(), t],
-        )?;
-        let row = conn
-            .query_row(
-                &format!(
-                    "SELECT {SPACE_COLUMNS} FROM spaces WHERE owner_user_id = ?1 \
-                     AND IFNULL(agent_urn, '') = ?2 AND is_default = 1 AND default_key = ?3"
-                ),
-                params![owner, agent.unwrap_or(""), kind.as_str()],
-                space_from_row,
-            )
-            .optional()?;
-        let row = row.ok_or_else(not_found_space)?;
+        let row = default_space_in(&conn, owner, agent_urn, kind, label)?;
         Ok(self.with_app_filled(&conn, row))
     }
 
@@ -901,6 +881,83 @@ impl SqliteWorkflowStore {
     }
 }
 
+/// [`SqliteWorkflowStore::default_space`] on a connection the caller holds (inside its
+/// transaction), without the personal App fill.
+pub(crate) fn default_space_in(
+    conn: &Connection,
+    owner: &str,
+    agent_urn: Option<&str>,
+    kind: DefaultKind,
+    label: &str,
+) -> Result<SpaceRow, OrchestratorError> {
+    let agent = agent_urn.filter(|u| !u.is_empty());
+    let t = now();
+    // The partial unique index makes a racing create a no-op; the select then finds the
+    // winner's row.
+    conn.execute(
+        "INSERT OR IGNORE INTO spaces (space_id, owner_user_id, agent_urn, label, is_default, \
+         default_key, created_via, created_at, last_active_at) \
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, 'run', ?6, ?6)",
+        params![mint_id(SPACE_PREFIX), owner, agent, label, kind.as_str(), t],
+    )?;
+    conn.query_row(
+        &format!(
+            "SELECT {SPACE_COLUMNS} FROM spaces WHERE owner_user_id = ?1 \
+             AND IFNULL(agent_urn, '') = ?2 AND is_default = 1 AND default_key = ?3"
+        ),
+        params![owner, agent.unwrap_or(""), kind.as_str()],
+        space_from_row,
+    )
+    .optional()?
+    .ok_or_else(not_found_space)
+}
+
+/// Where a sub-agent thread came from (PA-R211): the asking run's Space, thread and run, and
+/// the agent that asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubAgentOrigin {
+    pub from_space_id: String,
+    pub from_thread_id: String,
+    pub from_run_id: String,
+    pub started_by_agent_urn: String,
+}
+
+/// A new thread a delegation starts in (owner checked), on a connection the caller holds:
+/// `created_via = 'run'` (today's set) and `origin_kind = sub_agent` with the asking run's ids.
+pub(crate) fn create_sub_agent_thread_in(
+    conn: &Connection,
+    owner: &str,
+    space_id: &str,
+    label: &str,
+    origin: &SubAgentOrigin,
+) -> Result<ThreadRow, OrchestratorError> {
+    get_space_in(conn, owner, space_id)?;
+    let thread_id = mint_id(THREAD_PREFIX);
+    let t = now();
+    conn.execute(
+        "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at, \
+         origin_kind, origin_space_id, origin_thread_id, origin_run_id, started_by_agent_urn) \
+         VALUES (?1, ?2, ?3, 'live', 'run', ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            space_id,
+            thread_id,
+            label,
+            t,
+            OriginKind::SubAgent.as_str(),
+            origin.from_space_id,
+            origin.from_thread_id,
+            origin.from_run_id,
+            origin.started_by_agent_urn,
+        ],
+    )?;
+    conn.execute(
+        "UPDATE spaces SET last_active_at = ?2, \
+         default_thread_id = COALESCE(default_thread_id, ?3) WHERE space_id = ?1",
+        params![space_id, t, thread_id],
+    )?;
+    get_thread_in(conn, owner, space_id, &thread_id)
+}
+
 pub(crate) fn get_space_in(
     conn: &Connection,
     owner: &str,
@@ -915,7 +972,7 @@ pub(crate) fn get_space_in(
     .ok_or_else(not_found_space)
 }
 
-fn get_thread_in(
+pub(crate) fn get_thread_in(
     conn: &Connection,
     owner: &str,
     space_id: &str,

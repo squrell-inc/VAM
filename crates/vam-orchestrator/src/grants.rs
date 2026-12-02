@@ -182,6 +182,9 @@ impl SqliteWorkflowStore {
                     }
                 }
             }
+            Some(source) if source.starts_with(crate::delegation::DELEGATE_SOURCE_PREFIX) => {
+                crate::delegation::delegate_task_source(self, source)
+            }
             Some(_) => None,
         }
     }

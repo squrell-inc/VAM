@@ -129,7 +129,12 @@ pub(super) fn space_response(
                         "freshStart": t.fresh_start,
                         "parentThread": t.parent_thread,
                         "continuedBy": t.continued_by,
-                        "origin": {"kind": t.origin_kind().as_str()},
+                        "origin": crate::delegation::origin_json(
+                            &state.store,
+                            t,
+                            auth.owner_user_id(),
+                            auth.has_users_admin(),
+                        ),
                     })
                 })
                 .collect(),

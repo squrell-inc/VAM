@@ -45,6 +45,8 @@ pub fn spawn_queue_starter(state: AppState) {
 pub async fn run_queue_pass(state: &AppState) -> usize {
     let _pass = PASS.lock().await;
     let store = &state.store;
+    // Delegated children recorded by `delegate_run` (PA-3.5) start first, in the same pass.
+    let mut started = super::delegate_start::start_children(state).await;
     crate::inbox::queue_ended_runs_steers(store);
     let queued = match store.list_queued() {
         Ok(rows) => rows,
@@ -54,7 +56,6 @@ pub async fn run_queue_pass(state: &AppState) -> usize {
         }
     };
     let mut seen: HashSet<String> = HashSet::new();
-    let mut started = 0;
     for row in queued {
         // A triggered fire carries a window: past it the run ends EXPIRED and never starts,
         // wherever it stands in the line.
