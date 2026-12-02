@@ -1,0 +1,22 @@
+id: the-operator-sets-the-node-default-assistant-from-the-cli
+title: The operator sets the node default assistant from the CLI
+description: >
+  The operator runs vam node pa with nothing set, sets an agent, sees it, and clears it.
+tags: [members, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-plain
+when:
+  - cli: { as: admin, args: [node, pa], root: { from: version/empty }, exit: ok, contains: ["none"] }
+then:
+  - cli: { as: admin, args: [node, pa, set, "{{urn:agent-plain}}"], root: { from: version/empty }, exit: ok, contains: ["{{urn:agent-plain}}"] }
+  - cli: { as: admin, args: [node, pa], root: { from: version/empty }, exit: ok, contains: ["{{urn:agent-plain}}"] }
+  - cli: { as: admin, args: [node, pa, clear], root: { from: version/empty }, exit: ok }
+  - cli: { as: admin, args: [node, pa], root: { from: version/empty }, exit: ok, contains: ["none"] }
+guards:
+  - vam:crates/vam-cli/src/cmd/node.rs
+  - vam:crates/vam-cli/src/main.rs
+  - vam:crates/vam-cli/src/http_error.rs
+status: pending
+expectFail: { step: when.0, class: product }

@@ -300,6 +300,9 @@ pub struct Engine {
     extra_models: Vec<String>,
     /// A `set-node` step changed the node's model settings; the next scenario restores them.
     node_models_touched: bool,
+    /// A step wrote the node's default assistant (`/v1/node/primary-agent`, `vam node pa`); the
+    /// teardown clears it with the bootstrap key.
+    node_primary_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
     /// The `model_provider` input a bench run sends (`vercel` routes through the AI Gateway).
@@ -331,6 +334,7 @@ impl Engine {
             profile: None,
             extra_models: Vec::new(),
             node_models_touched: false,
+            node_primary_touched: false,
             node_gateway_touched: false,
             model_provider: None,
             mode_override: None,
@@ -842,6 +846,16 @@ impl Engine {
 
     /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
     /// run-unique and the vamd is throwaway.
+    /// Clears the node default assistant a scenario set, before its marketplace goes (the default
+    /// may name an installed agent). A missing route (404/405) is fine: nothing was set.
+    fn cleanup_node_primary(&mut self) {
+        if std::mem::take(&mut self.node_primary_touched) {
+            let _ = self
+                .api
+                .put("/v1/node/primary-agent", &json!({ "agentUrn": "" }));
+        }
+    }
+
     fn cleanup_inner(&mut self) {
         let runs = self.ctx.runs.clone();
         self.revoke_app_keys();
@@ -850,6 +864,7 @@ impl Engine {
         // Connectors first: an installed connector's node state (its client and vault secret) can only
         // be cleared while the connector is installed, and removing its marketplace uninstalls it.
         self.cleanup_connectors();
+        self.cleanup_node_primary();
         self.cleanup_marketplaces();
         // The connection's credentials and host must not reach a later scenario's session.
         for id in std::mem::take(&mut self.ctx.mcp_connections) {

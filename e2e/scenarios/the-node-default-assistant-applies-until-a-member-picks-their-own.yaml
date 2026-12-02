@@ -1,0 +1,39 @@
+id: the-node-default-assistant-applies-until-a-member-picks-their-own
+title: The node default assistant applies until a member picks their own
+description: >
+  With no default and no pick, the member's identity names no assistant. Once the operator sets a default, the member sees it with source node. A default the member may not use counts as none. The member's own pick wins, and clearing it brings the node default back.
+tags: [members, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - agent-plain
+  - agent-plain-second
+when:
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent: { absent: true } } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}" } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: node, primaryAgent.stale: false, primaryAgent.spaceId: { absent: true } } }
+  - chat: { text: "e2e-step:hi Hello", agent: agent-plain, as: member }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.source: node, primaryAgent.spaceId: { present: true } } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: restricted, mode: approval } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent: { absent: true } } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: org, mode: open } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain-second}}" }, fields: { primaryAgent.agentUrn: "{{urn:agent-plain-second}}", primaryAgent.source: user } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain-second}}", primaryAgent.source: user } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "" }, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: node } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: node } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/me.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/agent_access.rs
+  - vam:crates/vam-orchestrator/src/api/allowed_models.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/agent_access.rs
+mock:
+  - when: { step: hi, stepStart: true }
+    reply: { text: Hello. }
+status: pending
+expectFail: { step: when.1, class: product }
