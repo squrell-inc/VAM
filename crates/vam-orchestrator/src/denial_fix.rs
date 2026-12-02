@@ -165,7 +165,8 @@ impl SqliteWorkflowStore {
     }
 
     /// The newest row of the same (requester, change, target) still waiting in the queue, sent in
-    /// the last [`DEDUPE_SECS`]: a repeat answers with it.
+    /// the last [`DEDUPE_SECS`]: a repeat answers with it. An allow is per agent, so for
+    /// `ALLOW_TOOL` and `ALLOW_HOST` the agent is part of the match.
     pub fn waiting_denial_fix(
         &self,
         o: &Offered,
@@ -177,12 +178,15 @@ impl SqliteWorkflowStore {
                 "SELECT proposal_id FROM change_proposals
                  WHERE requester_user_id = ?1 AND change = ?2 AND target = ?3
                    AND state = 'pending' AND routed_to != 'self' AND created_at >= ?4
+                   AND (?5 = 0 OR agent_urn = ?6)
                  ORDER BY created_at DESC, proposal_id DESC LIMIT 1",
                 params![
                     o.den.caller_user_id,
                     o.change.as_str_name(),
                     o.target,
-                    now - DEDUPE_SECS
+                    now - DEDUPE_SECS,
+                    matches!(o.change, FixChange::AllowTool | FixChange::AllowHost),
+                    o.den.agent_urn
                 ],
                 |r| r.get(0),
             )

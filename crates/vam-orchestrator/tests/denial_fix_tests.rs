@@ -276,6 +276,11 @@ async fn only_the_refused_caller_answers_a_card_and_every_other_reference_is_one
     // Another member's real reference answers with the same headers as one that never existed.
     let names = |r: &Reply| r.headers.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
     assert_eq!(names(&refused[0]), names(&refused[1]));
+    // ... and the same body: the text does not echo the id.
+    assert_eq!(refused[0].json()["message"], "denial not found");
+    for r in &refused[1..] {
+        assert_eq!(r.body, refused[0].body);
+    }
     // The text names the id the caller sent, nothing about the denial behind it.
     assert!(!refused[0].body.contains("ENABLE_CONNECTOR"));
     assert!(!refused[0].body.contains("microsoft-365"));
@@ -428,6 +433,35 @@ async fn a_host_goes_to_the_owner_unless_the_caller_owns_the_agent() {
         .fix("alice", &w.host("alice", URN, "later.example.com"))
         .await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+}
+
+#[tokio::test]
+async fn the_same_host_for_another_agent_is_asked_again() {
+    let w = world();
+    let other = "urn:vam:agent:hub.example.dev/acme/other";
+    let spec = vam_spec::v1::AgentSpec {
+        resource_id: Some(vam_spec::v1::ResourceId { urn: other.into() }),
+        display_name: "Other".into(),
+        role: "assistant".into(),
+        instruction_source: Some(
+            vam_spec::v1::agent_spec::InstructionSource::SystemInstructions("x".into()),
+        ),
+        ..Default::default()
+    };
+    w.store
+        .publish_agent_draft_with_owner(&spec, "bob")
+        .expect("agent");
+    let first = w.fix("alice", &w.host("alice", URN, "example.com")).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    // Another card for the same host on the same agent is the waiting ask.
+    let again = w.fix("alice", &w.host("alice", URN, "example.com")).await;
+    assert_eq!(again.json()["existing"], true, "{}", again.body);
+    // The same host on another agent goes to that agent's owner.
+    let other_ask = w.fix("alice", &w.host("alice", other, "example.com")).await;
+    assert_eq!(other_ask.status, StatusCode::OK, "{}", other_ask.body);
+    assert!(other_ask.json()["existing"].is_null(), "{}", other_ask.body);
+    assert_eq!(w.requested("bob").await.len(), 1);
+    assert_eq!(w.requested("owner1").await.len(), 1);
 }
 
 #[tokio::test]

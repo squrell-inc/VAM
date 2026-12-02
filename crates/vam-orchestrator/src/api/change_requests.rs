@@ -218,8 +218,15 @@ pub(crate) async fn post_decide(
     }
 }
 
+/// One text for every reference the caller may not use. A denial reference answers
+/// `denial not found` without echoing the id, so another member's real reference and one that
+/// never existed give the same body.
 fn not_found(id: &str) -> OrchestratorError {
-    OrchestratorError::NotFound(format!("change request '{id}' not found"))
+    if id.starts_with("dnl_") {
+        OrchestratorError::NotFound("denial not found".into())
+    } else {
+        OrchestratorError::NotFound(format!("change request '{id}' not found"))
+    }
 }
 
 /// The answer of a decide: the row, the form that finishes it (`next`, when one does), a host
@@ -384,8 +391,14 @@ fn decide_denial(
             .store
             .settle_denial_fix(id, state_name, routed, &user, now)
     };
+    // Before anything was applied, a failed settle releases the claim so the card can be
+    // answered again. After a permission write or a Space move the claim stays, so a retry
+    // cannot apply the change twice.
+    let settle_or_release = |state_name: &str, routed: &str| {
+        settle(state_name, routed).inspect_err(|_| state.store.release_denial_fix(id))
+    };
     let send = |who: FixWho| -> Result<&'static str, ApiError> {
-        settle(STATE_PENDING, routed_name(who))?;
+        settle_or_release(STATE_PENDING, routed_name(who))?;
         state.store.raise_change_requested(id);
         Ok(if who == FixWho::OrgAdmin {
             "Sent to an org admin. Nothing has changed yet."
@@ -395,7 +408,7 @@ fn decide_denial(
     };
     let note = match act {
         Act::Refuse => {
-            settle(STATE_REFUSED, "self")?;
+            settle_or_release(STATE_REFUSED, "self")?;
             "Dismissed."
         }
         Act::Record => {
@@ -404,7 +417,7 @@ fn decide_denial(
             } else {
                 "self"
             };
-            settle(STATE_APPROVED, routed)?;
+            settle_or_release(STATE_APPROVED, routed)?;
             "Finish it in the form that opens, then send your message again."
         }
         Act::Allow => {
@@ -435,7 +448,7 @@ fn decide_denial(
                     send(FixWho::AgentOwner)?
                 }
                 Applied::Unnameable | Applied::Failed => {
-                    settle(STATE_FAILED, "self")?;
+                    settle_or_release(STATE_FAILED, "self")?;
                     "The change could not be written, so nothing was changed."
                 }
             }

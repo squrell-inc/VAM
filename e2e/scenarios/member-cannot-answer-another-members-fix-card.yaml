@@ -22,8 +22,8 @@ when:
       fields:
         denial.reason: CONNECTOR_DISABLED
         denial.decisionRef: { present: true }
-  - fix: { ref: dnl_00000000000000000000000000, as: alice, status: 404, contains: not found }
-  - fix: { from: latest-denial, as: bob, status: 404, contains: not found }
+  - fix: { ref: dnl_00000000000000000000000000, as: alice, status: 404, contains: denial not found, remember: missing }
+  - fix: { from: latest-denial, as: bob, status: 404, sameMessageAs: missing }
 then:
   - expect: { notifications: { as: org-administrator, kind: change.requested, absent: true } }
   - expect: { notifications: { kind: change.requested, absent: true } }

@@ -133,9 +133,9 @@ The answer is the queue row plus `note`, a sentence the card shows, `existing`, 
 
 | Status | Meaning |
 |---|---|
-| 200 | Applied, recorded, sent or dismissed. A second ask while one is waiting answers 200 with `existing: true` and nobody is told again. |
+| 200 | Applied, recorded, sent or dismissed. Asking from another card for the same fix while an ask is waiting answers 200 with `existing: true`, and nobody is told again. |
 | 404 | `denial not found`. One answer for every bad reference: unknown, someone else's, nothing to fix, or older than 30 days. |
-| 409 | Already answered, or nobody can be asked right now (installed agent, owner gone or deactivated). |
+| 409 | This card was already answered (a second click on the same card, whatever its `Idempotency-Key`), or nobody can be asked right now (installed agent, owner gone or deactivated). |
 | 429 | More than 10 `ALLOW_HOST` asks for one agent from you in 24 hours. |
 
 You can only answer your own denial. You are never a recipient, and a deactivated user is skipped. `RAISE_LIMIT`, `REQUEST_AGENT_ACCESS` and `STOP_RUN` show the card with no buttons.
