@@ -31,6 +31,11 @@ pub const STALE_AFTER_SECS: i64 = 30 * 24 * 60 * 60;
 /// A repeat of (requester, change, target) sent to someone inside this window answers with the
 /// earlier row and notifies nobody.
 pub const DEDUPE_SECS: i64 = 24 * 60 * 60;
+/// A claim (`deciding`) older than this was left by an answer that failed part way (a settle or
+/// release that could not be written). The next click takes it over. Every effect a click can
+/// have is idempotent (a draft allow already present, a Space already on that version, a form
+/// recorded again), so taking over never applies a change twice.
+pub const CLAIM_STALE_SECS: i64 = 120;
 /// `ALLOW_HOST` rows one requester may send for one agent per [`DEDUPE_SECS`]: the host is
 /// chosen by the guest, so distinct hosts must not become distinct notifications without bound.
 pub const HOST_REQUESTS_PER_DAY: i64 = 10;
@@ -107,9 +112,18 @@ pub fn next_for_row(row: &ChangeRow) -> Option<Value> {
 
 impl SqliteWorkflowStore {
     /// Claims `o`'s row before anything is applied: inserted as `deciding`, so a second click on
-    /// the same card (or a retry) cannot act twice. `false` when the denial was answered already.
+    /// the same card (or a retry) cannot act twice. `false` when the denial was answered already
+    /// or another click is answering it now.
     pub fn claim_denial_fix(&self, o: &Offered, now: i64) -> Result<bool, OrchestratorError> {
         let conn = self.proposals_conn()?;
+        // A stuck claim from an answer that failed part way: take it over (see
+        // [`CLAIM_STALE_SECS`]).
+        conn.execute(
+            "DELETE FROM change_proposals
+             WHERE proposal_id = ?1 AND source = 'denial' AND state = 'deciding'
+               AND created_at < ?2",
+            params![o.den.id, now - CLAIM_STALE_SECS],
+        )?;
         let n = conn.execute(
             "INSERT OR IGNORE INTO change_proposals
                (proposal_id, run_id, thread_id, agent_urn, change, target, reason, state,
@@ -313,6 +327,32 @@ mod tests {
             who: who.as_str_name().into(),
             created_at: NOW,
         }
+    }
+
+    #[test]
+    fn a_stuck_claim_is_taken_over_after_a_while_and_a_fresh_one_is_not() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let o = offered(
+            den(FixChange::SetSecret, FixWho::Self_, "K", "K"),
+            "alice",
+            NOW,
+        )
+        .expect("offered");
+        assert!(store.claim_denial_fix(&o, NOW).expect("claim"));
+        // Another click while the first is answering: refused.
+        assert!(!store.claim_denial_fix(&o, NOW + 1).expect("second"));
+        // The first answer never settled (say the write failed): the claim is stuck, until it
+        // is old enough to be taken over.
+        assert!(store
+            .claim_denial_fix(&o, NOW + CLAIM_STALE_SECS + 1)
+            .expect("take over"));
+        // A settled row is never taken over.
+        store
+            .settle_denial_fix("dnl_x", STATE_APPROVED, "self", "alice", NOW)
+            .expect("settle");
+        assert!(!store
+            .claim_denial_fix(&o, NOW + 10 * CLAIM_STALE_SECS)
+            .expect("settled"));
     }
 
     #[test]
