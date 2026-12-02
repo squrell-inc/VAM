@@ -47,5 +47,4 @@ mock:
     reply: { text: done }
   - when: { step: fired, stepStart: true }
     reply: { toolCall: { name: write_file, args: { path: fired.txt, content: fired } } }
-status: pending
-expectFail: { step: then.3, class: product }
+status: active

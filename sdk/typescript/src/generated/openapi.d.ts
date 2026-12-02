@@ -5692,7 +5692,35 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            spaceId?: string;
+                            name?: string;
+                            workspaceId?: string;
+                            agentUrn?: string;
+                            createdAt?: string;
+                            lastActiveAt?: string;
+                            createdByGrantId?: string;
+                            appId?: string;
+                            agentVersion?: string;
+                            previousAgentVersion?: string;
+                            latestVersion?: string;
+                            updateAvailable?: boolean;
+                            pinnedVersionYanked?: boolean;
+                            threads?: {
+                                threadId?: string;
+                                spaceId?: string;
+                                name?: string | null;
+                                createdAt?: number;
+                                freshStart?: boolean;
+                                parentThread?: string | null;
+                                continuedBy?: string | null;
+                                origin?: components["schemas"]["ThreadOrigin"];
+                            }[];
+                        } & {
+                            [key: string]: unknown;
+                        };
+                    };
                 };
                 /** @description No such Space for this caller. */
                 404: {
@@ -7352,6 +7380,9 @@ export interface paths {
                             logBytes?: number;
                             /** @example ok */
                             integrity?: string;
+                            origin?: components["schemas"]["ThreadOrigin"];
+                            /** @description Threads this thread started (sub-agents). Always `[]` until delegations exist. */
+                            children?: components["schemas"]["ThreadChild"][];
                             /** @description Timeline turns of a legacy thread; 0 otherwise. */
                             turns?: number;
                             plan?: {
@@ -7413,6 +7444,12 @@ export interface paths {
          *     returns the messages the model sees next (after the latest compaction, without
          *     rolled-back records), plus `context` (head seq and digest, bytes, digests, gaps).
          *     A legacy thread is shown as user and assistant turns with `legacy: true`.
+         *     A user-side message (role `user`, main lane, both views, and legacy user turns)
+         *     carries `author` (`{kind: you, label: You}`); the compaction summary, summary-lane
+         *     records and other roles carry none. A `task_start` record's `detail.source` names
+         *     who started the run: `{kind: person}`, or `{kind: schedule, grantId}` for a
+         *     schedule's run; it is absent on records written before it existed and for other
+         *     run sources.
          *
          *     Paging is by `seq`: pass the previous `nextAfter` as `after`. `limit` defaults to
          *     100 and is capped at 500; a page also stops after about 8 MiB. `integrity` is the
@@ -7481,6 +7518,7 @@ export interface paths {
                                 };
                                 usage?: Record<string, never>;
                                 detail?: unknown;
+                                author?: components["schemas"]["MessageAuthor"];
                             }[];
                         };
                     };
@@ -10020,6 +10058,32 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ThreadOrigin: {
+            /** @enum {string} */
+            kind: "person" | "sub_agent" | "schedule";
+            fromSpaceId?: string;
+            fromThreadId?: string;
+            fromRunId?: string;
+            startedBy?: {
+                agentUrn: string;
+                label: string;
+            };
+        };
+        ThreadChild: {
+            spaceId: string;
+            threadId: string;
+            label: string;
+            agentUrn: string;
+            agentLabel: string;
+            /** @enum {string} */
+            state: "queued" | "running" | "waiting" | "done" | "failed" | "not_started";
+        };
+        MessageAuthor: {
+            /** @enum {string} */
+            kind: "you" | "your_agent";
+            agentUrn?: string;
+            label: string;
+        };
         App: {
             /** @example app_k3q7xw2m5b4n6a7c3d2e3f4g5h */
             appId?: string;
