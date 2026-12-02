@@ -11,6 +11,7 @@ specs:
   - spec/features/primary-agent/1-primary-setting.md   # PA1, approved 2026-12-02 (PR #263)
   - spec/features/primary-agent/2-thread-tree-fields.md # PA2, approved 2026-12-02 (PR #262)
   - spec/features/primary-agent/3-delegation.md         # PA3, approved 2026-12-02 (PR #274)
+  - spec/features/primary-agent/4-my-assistant-app.md  # PA4, approved 2026-12-02 (PR #283); code in Squrell-App, lane feat/primary-agent
 ```
 
 ## Goal
@@ -86,7 +87,7 @@ Done phase sections are deleted; git history keeps them.
 | PA1 | Primary agent setting: user and node columns, three routes, `primaryAgent` on `/v1/me`, stale fallback, CLI, Squrell PA listing | M | nothing | breakdown below, awaiting approval |
 | PA2 | Thread tree fields: `origin`, `children`, `author`, `task_start.source` for person and schedule threads | S | nothing (beside PA1) | breakdown below, awaiting approval |
 | PA3 | Delegation: `delegate_run`, child runs, loop guard, limit, report back, `vam.delegation` card, receipts | L | PA2; fix-card lane on `main` | approved 2026-12-02, building |
-| PA4 | Squrell App, My assistant: settings, open on the assistant, badge, "Started from here", author labels, stale banner | M | PA1 to PA3 JSON frozen | not drafted |
+| PA4 | Squrell App, My assistant: settings, open on the assistant, badge, "Started from here", author labels, stale banner | M | group 1: PA1, PA2; group 2: PA3 JSON on the lane | breakdown below, awaiting approval |
 
 ### Phase PA1 — Primary agent setting
 
@@ -785,6 +786,274 @@ the receipts; each earlier wave's CI keeps the scenarios already green.
 10. **Child thread `created_via`.** Default: `'run'` (today's set, `spaces.rs:270`); the origin
     columns, not `created_via`, say it is a sub-agent thread.
 
+### Phase PA4 — My assistant in the Squrell App
+
+**Goal:** the app opens on the person's assistant, lets them pick it on the Profile page, warns
+with a banner when they are on the default, and shows hand-offs plainly: the "Started by your
+assistant" badge, the "Started from here" panel, "From <agent>" bubbles, and the live
+`vam.delegation` card. It reads only JSON PA1 to PA3 already serve; no vamd change.  
+**Depends on:** group 1 on PA1 and PA2 (done); group 2 on PA3's JSON on the lane (see the waves).  
+**Spec:** `spec/features/primary-agent/4-my-assistant-app.md` (approved 2026-12-02, PR #283, PA-R301
+to R340, owner decisions 1 to 12, two-group build order).  
+**Plan:** breakdown below, awaiting approval.  
+**Exit:** the fourteen scenarios in `e2e/my-assistant.spec.ts` green in the Desktop Web project
+with no pending marker left; the spec-named unit tests green (vitest in CI, `cargo test` in
+`src-tauri` run locally and pasted); every PA-R3xx `Status: met`; `yarn test` and the Desktop Web
+project green.
+
+**Repos and lane.** All code is in Squrell-App. Squrell-App gets a lane branch `feat/primary-agent`
+cut from `main` (done, 7d49aa7); the PR test workflow (owner decision 11) is Squrell-App #49 into
+that lane, before W1 (question 3). Wave PRs target
+the Squrell-App lane; the orchestrator merges them. VAM changes only the spec's `Status:` lines and
+this tracker, in **two small VAM PRs into `feat/primary-agent`**: one when group 1 is done (W4), one
+at phase close (W6). That is the cheapest: each is docs-only (`docs.yml`), and a VAM PR per wave would
+add five more runs and reviews for one-line flips. Tracker ticks and progress rows ride in those
+two PRs; if the orchestrator must restart mid-group, it opens the tracker PR early.
+
+#### Code map (verified on Squrell-App `origin/main` at 7d49aa7)
+
+Every file:line the spec cites holds on this tree. Extra facts found here, not in the spec:
+
+- Identity: `MeInfo` (`types/vam.ts:23-38`); `normalizeMePayload` (`:308-359`) drops unknown fields
+  and treats absent `adminOfAgents` as `[]`, not the fallback (`:337-339`), the model for PA-R302.
+  Start-up restore reads `vam_saved_user`, then the live `/v1/me` replaces it (`:405-470`);
+  `persistCurrentUser` writes both stores and fires `ME_UPDATED_EVENT` (`:818-833`). Playwright
+  against `yarn dev` is not "test" mode (`isAutomatedTestRuntime`, `:755-762`), so the mock's
+  `/v1/me` drives the scenarios and the seeded `vam_saved_user` is the restored copy.
+- Home: the placeholder redirect is `layouts/AppLayout.tsx:503-553`; the first agent is picked in
+  **two** places, `AppLayout.tsx:589-591` and `context/WorkspaceChatContext.tsx:1186-1191`
+  (`loadLiveAgents`, `list[0]` when the current id is not listed; initial id `"coding-assistant"`,
+  `:282`). The Marketplace "Chat" action opens `/agents/<slug>/workspaces/default/threads/new`
+  (`pages/MarketplacePage.tsx:135`): a placeholder Space that names an agent, so PA-R306 applies.
+  Routes are a `HashRouter` (`App.tsx:353`): scenarios open `/#/...`, and `/profile#my-assistant`
+  must scroll to the section in code (no browser anchor jump).
+- Picker: Profile page sections `pages/ProfilePage.tsx:206-268`, Back fallback `:116`. PUT pattern
+  with a caller key: `requestAgentAccess` (`services/agentAccess.ts:73-88`, `headers` plus
+  `tauriArgs.idempotencyKey`). Refusal classifier `types/agentAccess.ts:222-237` maps **every** 409
+  to `conflict` (no `space_agent_mismatch:` check) and a 404 without a VAM body to `route_missing`,
+  so PA-R312 adds the marker check and treats both 404 kinds alike. No route opens one agent's
+  Marketplace page: `MarketplaceAgentsList` keeps the selection in state and `initialSelectedAgentId`
+  (`:46`) is never fed from the URL (question 2).
+- Tauri: `MeInfo` `src-tauri/src/vamd.rs:35-58`; `authenticated_put` (`:709`) mints its own
+  `Idempotency-Key` (`:717`), so the new command needs an `authenticated_put_with_key` beside
+  `authenticated_delete_with_key` (`:680`) and `authenticated_post_with_key` (`:829`). Command
+  pattern `put_allowed_models` (`lib.rs:849`), registered in `generate_handler!` (`lib.rs:2444`,
+  `:2484`). No capability file lists app commands (`build.rs` is plain). `serve_once` test helper
+  `vamd.rs:3189`, pattern test `:3207`.
+- Thread read: the app never calls `GET /v1/workspaces/{id}/threads/{thread}` today (only
+  `.../messages`, `services/workspaces.ts:998-1020`); a new read goes through the generic `vamd_get`
+  command (`lib.rs:389`), so no Tauri change. History loads in `ChatPage.tsx:155-163` through
+  `loadThreadHistory` (`WorkspaceChatContext.tsx:1348`), which folds `sender: "agent"` into
+  `"assistant"` (`:1355-1358`).
+- Author: `ThreadRecord` (`types/vam.ts:1424`) has no `author`; `ThreadChatMessage` (`:1608`) and
+  `ChatMessage` (`WorkspaceChatContext.tsx:63`) carry none. User bubbles render through
+  `ChatMarkdown` (`components/dashboard/DashboardChatView.tsx:1002-1062`): PA-R319 must bypass it.
+- Cards (group 2): built-ins `jig/registry.ts:92-100`; `SPEC_FILES` and pin `jig/specDigest.ts:12-28`
+  (test-only, the app never compares digests with vamd); registry test `jig/check.test.ts:57`;
+  `cardFrom` accepts only `vam.progress` (`utils/outbox.ts:53-62`); reload filter `toolCardEvents`
+  (`utils/chatInbox.ts:210-212`) used by the hydration at `WorkspaceChatContext.tsx:433-449`;
+  agent-less route `routes/AppRoutes.tsx:164-167`. VAM `FILES` (`crates/vam-spec/src/jig.rs:38-50`)
+  has 11 entries; `spec/jig/builtins/delegation.json` is not on the lane yet (PA-3.6).
+- Tests: `yarn test` on 7d49aa7: 139 files, 1456 passed, 2 skipped. Desktop Web on 7d49aa7 (build thread):
+  39 passed, 10 failed (need a live node or outside host), 4 skipped. Pending convention
+  in this repo (agent access W0, commit bb96315): Playwright `test.fail(!strict, "<reason>")` with a
+  strict env switch, vitest `it.fails`, Rust `#[ignore]`. `test.fail` is used, not `test.fixme`:
+  it runs the test and goes red if a pending scenario passes early. Waits stay at 5 s
+  (`actionTimeout`) so a missing UI fails by assertion, not timeout (a timeout is not an expected
+  failure).
+
+#### Scenario delta
+
+All new, Playwright titles in a new `e2e/my-assistant.spec.ts`, Desktop Web project, vamd mocked
+by a new stateful `e2e/fixtures/myAssistantMock.ts` in the style of `e2e/fixtures/appsMock.ts`.
+The spec lists fourteen titles (twelve for group 1, two for group 2), above the playbook's 3 to 8;
+each proves different requirements, so all stay. Requirement ids and plan numbers never appear in
+test or fixture files.
+
+| # | Scenario | Group | Proves | Given (mock) |
+|---|---|---|---|---|
+| M1 | `home-opens-on-the-assistant-space-and-latest-thread` | 1 | PA-R303, R326 | `primaryAgent` `sp_a`, `source: user`, `stale: false`; two agents; `sp_a` with threads |
+| M2 | `home-opens-the-assistant-before-its-space-exists` | 1 | PA-R304 | `primaryAgent` without `spaceId`; `POST /v1/runs` body has no Space id |
+| M3 | `home-without-an-assistant-opens-the-agent-list-as-today` | 1 | PA-R305, R339 | no `primaryAgent` |
+| M4 | `home-falls-back-when-the-assistant-is-not-in-the-agent-list` | 1 | PA-R331 | assistant missing from `GET /v1/agents`; then `GET /v1/agents` 500 |
+| M5 | `another-agent-stays-one-tap-away` | 1 | PA-R306, R325 | assistant set; deep link to another agent's thread; third agent picked in the sidebar |
+| M6 | `a-member-picks-their-assistant-and-home-follows` | 1 | PA-R307, R308, R309, R311 | `source: node`; agent B with Spaces; PUT answers 200 |
+| M7 | `a-member-clears-their-assistant-back-to-the-default` | 1 | PA-R310, R311 | `source: user`; PUT answers the default, then none |
+| M8 | `an-assistant-pick-refusal-is-explained` | 1 | PA-R312 | PUT answers 404, 403 marker, 409 marker, 403 no marker, 500 in turn |
+| M9 | `a-stale-assistant-shows-the-default-banner` | 1 | PA-R314, R326, R336, R340 | `source: node`, `stale: true`; a pick answers `stale: false` |
+| M10 | `a-child-thread-shows-where-it-came-from` | 1 | PA-R315, R316, R330, R338 | thread reads: `sub_agent` with `from*` and `startedBy`; `person`; `schedule` |
+| M11 | `started-from-here-lists-the-children-and-opens-one` | 1 | PA-R315, R317, R327, R328, R334 | two children (`running`, `done`); `children: []`; a read that answers 500 |
+| M12 | `a-report-shows-as-from-the-other-agent` | 1 | PA-R318, R319, R329 | user records with `your_agent` (label "Cornerstone agent", a markdown link), `you`, and no `author` |
+| M13 | `the-delegation-card-shows-and-updates-in-place` | 2 | PA-R321, R323 (reload), R332, R333, R335 | run events: host `vam.delegation` `running` then `done` on one `card_id`, a bad card on another |
+| M14 | `a-running-child-refreshes-until-it-ends` | 2 | PA-R337 | one child `running`, next thread read `done`; clock stepped 10 s |
+
+PA-R324 is proven by every scenario: the mock answers 404 to any vamd path outside its allowlist
+and each test fails if one was called.
+
+Unit tests (spec Proves lines): `src/types/vam.me.test.ts::keeps primaryAgent from /v1/me and
+drops a malformed one` (R301), `::a live /v1/me without primaryAgent clears the saved one` (R302);
+`src-tauri/src/vamd.rs::me_info_keeps_primary_agent` and
+`::put_my_primary_agent_sends_the_idempotency_key_and_path` (R313, local `cargo test`); group 2:
+`src/jig/specDigest.test.ts::matches the digest pinned from vam`, `::holds exactly the files the
+digest covers`, `src/jig/check.test.ts::loads the eight built-ins and the 14 primitives` (R320);
+`src/utils/outbox.test.ts::paints vam.delegation only from a host card event` (R322),
+`::paints nothing for a vam.delegation card whose data fails the check` (R333);
+`src/utils/chatInbox.test.ts::keeps host vam.delegation cards from a finished run's events` (R323).
+
+**Must stay green:** all of `yarn test`; Desktop Web `e2e/agent-access.spec.ts` (chat gate,
+`/v1/me` fields), `spaces-threads-schedule.spec.ts`, `chat-steer-stop.spec.ts`, `fix-card.spec.ts`,
+`notifications.spec.ts`, `apps.spec.ts`, and for group 2 `jig-cards.spec.ts`. Closest unit files:
+`layouts/AppLayout.agentSwitch.test.tsx`, `AppLayout.agentsList.test.tsx`, `pages/ChatPage.test.tsx`,
+`pages/ProfilePage.test.tsx`, `context/WorkspaceChatContext.test.tsx`, `types/vam.me.test.ts`,
+`utils/threadLog.test.ts`, `utils/outbox.test.ts`, `utils/chatInbox.test.ts`, `jig/*.test.ts`.
+
+#### Items
+
+Group 1 (build now):
+
+- [x] **PA-4.0** (W0, scenarios; no requirement flips): `e2e/my-assistant.spec.ts` with M1 to M12,
+  each `test.fail(!strict, "not built yet")` under a strict env switch (`MY_ASSISTANT_STRICT=1`), 5 s
+  waits, skipped outside the Desktop Web project. `e2e/fixtures/myAssistantMock.ts`
+  (`installMyAssistantMock(page, opts)`): seeds the signed-in local storage; state for `me` (optional
+  `primaryAgent`), `GET /v1/agents` (or a failure), each agent's Spaces (`GET /v1/spaces?agentUrn=`)
+  and Space reads with threads newest first (`GET /v1/spaces/{id}`), thread reads (origin, children,
+  or a failure status), messages per thread (records with `author`), a queue of answers for
+  `PUT /v1/me/primary-agent`; records `calls`, request bodies and headers; answers the routes the app
+  already calls on these screens (allowlist taken from a run on `main`); anything else answers 404 and
+  is recorded, and an `afterEach` asserts none were (R324). The two `vam.me.test.ts` tests as
+  `it.fails`. The Rust tests are written test-first inside W2 (they cannot compile before the
+  command exists). Red for the right reason: with the strict switch each test fails at its first new
+  assertion (landing address, "My assistant" section, banner, badge, panel, "From" label), never in
+  arrange, never on the unmocked-route check; without it the file passes; `yarn test` green.
+- [x] **PA-4.1** (W1; PA-R301, R302): `PrimaryAgent` type and optional `primaryAgent` on `MeInfo`;
+  `normalizeMePayload` keeps one with string `agentUrn` and `label` (optional `spaceId`, `source`,
+  `stale`), drops a malformed one, and a live `/v1/me` without it clears the saved one (no fallback).
+  Turns green the two `vam.me.test.ts` tests.
+- [x] **PA-4.2** (W1; PA-R303, R304, R305, R306, R325, R331): Home choice. On a placeholder address
+  that names no agent (`/`, the sign-in default, the index and unknown-path redirects, the Profile
+  Back fallback), once the agent list has loaded and holds `primaryAgent.agentUrn`: make it the
+  active agent and open `spaceId` on its newest thread from `GET /v1/spaces/{id}`, or `new` when it
+  has none; with no `spaceId`, stay on `default`/`new` for that agent so the first run sends no Space
+  id. Absent assistant, failed list, or assistant not listed: today's path. An address naming an agent,
+  Space or thread wins (including `/agents/<slug>/workspaces/default/threads/new`). Both first-agent
+  spots (AppLayout and `loadLiveAgents`) follow the same rule; the sidebar is unchanged. Turns green
+  M1, M2, M4, M5.
+- [x] **PA-4.3** (W2; PA-R313): Tauri `MeInfo` gains `primary_agent: Option<PrimaryAgent>`
+  (camelCase, omitted when none); `vamd::put_my_primary_agent(host, key, body, idempotency_key)` over
+  a new `authenticated_put_with_key`; command `put_my_primary_agent` beside `put_allowed_models`,
+  registered. Tests `me_info_keeps_primary_agent`,
+  `put_my_primary_agent_sends_the_idempotency_key_and_path` (`serve_once`), run with `cargo test` in
+  `src-tauri` and pasted into the PR.
+- [x] **PA-4.4** (W2; PA-R307, R308, R309, R310, R311, R312, R339): service
+  `putMyPrimaryAgent(body, idempotencyKey)` (web `apiPut` with the header; Tauri command with
+  `idempotencyKey`). "My assistant" section on the Profile page under Account details, anchor
+  `my-assistant`: current `label` and "your pick" (`source: user`) or "the default" (`source: node`),
+  or "None set, the app opens your agent list"; agents from `GET /v1/agents` (drafts marked as in the
+  sidebar); for the chosen agent "Its default" then its Spaces from `GET /v1/spaces?agentUrn=` as
+  served; save sends `{agentUrn}` or `{agentUrn, spaceId}` with a new key per save; "back to the
+  default" sends an empty `agentUrn`; 200 stores the returned `primaryAgent` or none through
+  `persistCurrentUser`. Refusals keep the old assistant shown and the stored identity unchanged, with
+  owner decision 5's texts: 404 (either kind) plus list reload; 403 with `agent_access_required:` plus
+  the Marketplace link (question 2); 409 with `space_agent_mismatch:` plus Spaces reload; anything
+  else (403 or 409 without the marker, 500) the generic text. Turns green M3, M6, M7, M8.
+- [x] **PA-4.5** (W3; PA-R315, R316, R317, R327, R328, R330, R334, R338): `fetchThreadInfo` reads
+  `GET /v1/workspaces/{id}/threads/{thread}` when a thread opens, beside the history load, parsing
+  `origin` and `children` and ignoring unknown kinds and states; a failed read shows the thread as
+  today with no badge and no panel. Badge "Started by your assistant" only for `origin.kind:
+  sub_agent`, linking to `fromThreadId` in `fromSpaceId` under `startedBy.agentUrn` (agent-less
+  route when absent), tooltip `startedBy.label` when present. "Started from here" panel only for
+  non-empty `children`, rows in served order with `label`, `agentLabel`, `state`; a tap opens
+  `/agents/<agent>/workspaces/<spaceId>/threads/<threadId>`. Turns green M10, M11.
+- [x] **PA-4.6** (W4; PA-R314, R326, R336, R340): stale banner on the chat page when
+  `primaryAgent.stale` is true, worded "Your chosen assistant isn't available right now, so you're
+  using <label>, the default." with "Choose another" to `/profile#my-assistant`; dismissal kept in
+  session storage only; follows identity updates (`ME_UPDATED_EVENT`) so a pick answering
+  `stale: false` removes it. No banner when `stale` is false or `primaryAgent` absent. Turns green M9.
+- [x] **PA-4.7** (W4; PA-R318, R319, R329): `author` kept from user records through
+  `ThreadRecord`, `ThreadChatMessage`, `ChatMessage` and `loadThreadHistory`; a `your_agent`
+  bubble reads "From <author.label>", is not styled as the person's, and renders its text as plain
+  text (never `ChatMarkdown`); `you` or no `author` unchanged. Turns green M12.
+
+Group 2 (blocked on PA3: `delegation.json`, filled `children`, `your_agent` author, card events):
+
+- [ ] **PA-4.8** (W0b, scenarios; no requirement flips): M13 and M14 added to
+  `e2e/my-assistant.spec.ts` as pending; the mock gains the run list, `GET /v1/runs/{id}/events` with
+  host `outbox.card` events (card data copied from the lane's `delegation.json` and PA3's D1 output),
+  a scripted sequence of thread reads with a read counter, and Playwright's clock to step 10 s. The
+  four group 2 unit tests as `it.fails` (`check.test.ts` gets the eight-built-ins test beside the
+  current seven one). Red for the right reason as in PA-4.0.
+- [ ] **PA-4.9** (W5; PA-R320): vendor VAM `spec/jig` from the lane byte for byte into
+  `src/jig/spec/`; add `delegation.json` to the built-in list; add `"builtins/delegation.json"` to
+  `SPEC_FILES` between `change_proposal` and `fix`; pin the new digest; the registry test becomes
+  eight built-ins (the seven one is removed). Turns green the three R320 tests.
+- [ ] **PA-4.10** (W5; PA-R321, R322, R323, R332, R333, R335): `vam.delegation` painted through the
+  existing Jig painter only from an `outbox.card` event with `source: host` whose data passes the
+  built-in's input check; a later card with the same `card_id` replaces it where it stands; bad data,
+  a `show` call or a non-host event paints nothing. Reload rebuilds host cards from finished runs'
+  events through a host-card filter beside `toolCardEvents`, newest per `card_id`. Tapping the card
+  (app chrome, not a Jig action) opens the child thread under the agent of the matching `children`
+  entry, else the agent-less route. Turns green M13 and the three outbox/chatInbox tests.
+- [ ] **PA-4.11** (W6; PA-R337): while the open thread has a child `queued`, `running` or `waiting`,
+  re-read the thread and the run list every 10 s and on window focus; stop when every child has
+  ended; the card shows the `children` state of the same `threadId` when it differs. Turns green M14.
+- [ ] **PA-4.12** (W6; phase close, PA-R324): the closing pass of the spec's build order: M10, M11
+  and M12 re-run with their thread-read, `children` and `author` bodies replaced by JSON captured from
+  the VAM lane's PA3 (question 4), kept as fixture JSON under `e2e/fixtures/`. All fourteen scenarios
+  green with no unmocked call: R324 met.
+
+Each wave PR removes the pending marker (`test.fail` line, `it.fails`) of what it turns green and
+never edits a scenario's `then`; a needed change is a spec change.
+
+#### Waves
+
+Before W1: the Squrell-App PR test workflow (owner decision 11) lands as its own PR (not a PA4
+wave; Sonnet low, about 45 min). Until it lands, the build thread runs `yarn test`,
+`yarn test:e2e --project='Desktop Web' e2e/my-assistant.spec.ts` and, for W2, `cargo test` in
+`src-tauri`, and pastes the results into each PR; after it lands, CI runs the first two on every PR.
+Squrell-App has no CI-tier parser, so the `CI:` line below just names what the wave turns green
+(`e2e=` titles, `unit=` vitest tests, `cargo=` local Rust tests); the workflow runs the whole suite
+regardless (tsc, vitest, and the mocked Desktop Web specs listed in question 3).
+
+| Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | CI | Spec Status flip | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | PA-4.0 | none (M1..M12 red, right reason) | none | Squrell-App | Sonnet low | ~150K tokens, 60 min | approval; lane cut | `CI: e2e=home-opens-on-the-assistant-space-and-latest-thread,home-opens-the-assistant-before-its-space-exists,home-without-an-assistant-opens-the-agent-list-as-today,home-falls-back-when-the-assistant-is-not-in-the-agent-list,another-agent-stays-one-tap-away,a-member-picks-their-assistant-and-home-follows,a-member-clears-their-assistant-back-to-the-default,an-assistant-pick-refusal-is-explained,a-stale-assistant-shows-the-default-banner,a-child-thread-shows-where-it-came-from,started-from-here-lists-the-children-and-opens-one,a-report-shows-as-from-the-other-agent (all pending) unit=src/types/vam.me.test.ts (pending)` | none | [x] | Squrell-App #50 |
+| 1 | PA-4.1, 4.2 | M1, M2, M4, M5 | PA-R301 to R306, R325, R331 | Squrell-App | Sonnet medium (changes the start-up routing in two places, AppLayout and the chat context, with a race on the agent list) | ~300K tokens, 120 min | 0; workflow PR | `CI: e2e=home-opens-on-the-assistant-space-and-latest-thread,home-opens-the-assistant-before-its-space-exists,home-falls-back-when-the-assistant-is-not-in-the-agent-list,another-agent-stays-one-tap-away unit=src/types/vam.me.test.ts::keeps primaryAgent from /v1/me and drops a malformed one,src/types/vam.me.test.ts::a live /v1/me without primaryAgent clears the saved one` | VAM PR A (after W4) | [x] | Squrell-App #51 |
+| 2 | PA-4.3, 4.4 | M3, M6, M7, M8 | PA-R307 to R313, R339 | Squrell-App | Sonnet medium (web and Tauri Rust, a new write command and four refusal paths) | ~300K tokens, 120 min | 1 | `CI: e2e=home-without-an-assistant-opens-the-agent-list-as-today,a-member-picks-their-assistant-and-home-follows,a-member-clears-their-assistant-back-to-the-default,an-assistant-pick-refusal-is-explained cargo=vamd::tests::me_info_keeps_primary_agent,vamd::tests::put_my_primary_agent_sends_the_idempotency_key_and_path (local)` | VAM PR A | [x] | Squrell-App #52 |
+| 3 | PA-4.5 | M10, M11 | PA-R315, R316, R317, R327, R328, R330, R334, R338 | Squrell-App | Sonnet low (one new read and two display pieces in the chat page, existing patterns) | ~200K tokens, 90 min | 2 | `CI: e2e=a-child-thread-shows-where-it-came-from,started-from-here-lists-the-children-and-opens-one` | VAM PR A | [x] | Squrell-App #53 |
+| 4 | PA-4.6, 4.7 | M9, M12 | PA-R314, R318, R319, R326, R329, R336, R340 | Squrell-App | Sonnet low (a banner and a bubble label; the plain-text rule is a one-branch render, reviewed by the orchestrator) | ~200K tokens, 90 min | 3 | `CI: e2e=a-stale-assistant-shows-the-default-banner,a-report-shows-as-from-the-other-agent` | VAM PR A: group 1 rows `met` (R324 stays pending) | [x] | Squrell-App #54 |
+| 0b | PA-4.8 | none (M13, M14 red, right reason) | none | Squrell-App | Sonnet low | ~120K tokens, 45 min | **blocked on PA3 (delegation.json, filled children, your_agent author, card events)**; 4 | `CI: e2e=the-delegation-card-shows-and-updates-in-place,a-running-child-refreshes-until-it-ends (pending) unit=src/utils/outbox.test.ts,src/utils/chatInbox.test.ts,src/jig/check.test.ts (pending)` | none | [ ] | |
+| 5 | PA-4.9, 4.10 | M13 | PA-R320, R321, R322, R323, R332, R333, R335 | Squrell-App | Sonnet medium (vendored spec and digest, the host-only card rule, reload hydration in the chat context) | ~300K tokens, 120 min | 0b; **blocked on PA3** | `CI: e2e=the-delegation-card-shows-and-updates-in-place unit=src/jig/specDigest.test.ts::matches the digest pinned from vam,src/jig/specDigest.test.ts::holds exactly the files the digest covers,src/jig/check.test.ts::loads the eight built-ins and the 14 primitives,src/utils/outbox.test.ts::paints vam.delegation only from a host card event,src/utils/outbox.test.ts::paints nothing for a vam.delegation card whose data fails the check,src/utils/chatInbox.test.ts::keeps host vam.delegation cards from a finished run's events` | VAM PR B (close) | [ ] | |
+| 6 | PA-4.11, 4.12 | M14; M10, M11, M12 again on captured PA3 JSON | PA-R337, R324 | Squrell-App | Sonnet medium (timers, window focus and a stop condition that must not leak reads) | ~250K tokens, 90 min | 5; **blocked on PA3** (needs `your_agent` from PA-3.8) | `CI: e2e=a-running-child-refreshes-until-it-ends,a-child-thread-shows-where-it-came-from,started-from-here-lists-the-children-and-opens-one,a-report-shows-as-from-the-other-agent (and every other title in e2e/my-assistant.spec.ts)` | VAM PR B: group 2 rows and R324 `met` | [ ] | |
+
+Waves run one after another on the Squrell-App lane. Group 2 waits for PA3's JSON on the VAM lane;
+W1 to W4 do not wait for PA3 at all.
+
+#### Open questions (each with a default)
+
+1. **Pending marker.** The repo already has one (agent access W0): `test.fail(!strict, ...)` with a
+   strict env switch, vitest `it.fails`, Rust `#[ignore]`. Default: use it (switch
+   `MY_ASSISTANT_STRICT=1`, reason text "not built yet", no ids), not `test.fixme`, which skips the
+   test and cannot show it is red for the right reason.
+2. **"A link to its Marketplace page" on a 403** (PA-R312). The app has no address for one agent's
+   Marketplace page. Default: link to the Agents browse tab, `/marketplace/agents`, where the agent's
+   card and its Request button are; no new app route. A deep link to the agent is later.
+3. **Where the workflow PR lands.** Settled by the build thread: Squrell-App #49 into the new
+   Squrell-App lane `feat/primary-agent` (cut from `main` 7d49aa7), so no merge to `main` is needed
+   before W1; it reaches `main` with the PA4 release. Desktop Web is red on `main` today (10 tests need
+   a live node or outside host), so the workflow runs only fully mocked specs: `agent-access`, `apps` and
+   `my-assistant` (`connector-admin-client` leaks to the saved live node and times out on a runner).
+   The PA4 mock must therefore answer every vamd path itself (PA-R324).
+4. **"One pass against the lane's real PA3 JSON" at close.** Default: capture the thread reads,
+   messages and run events from a PA3 scenario run on the VAM lane (D1) as fixture JSON and re-run
+   M10 to M12 on them with the same mock; no live vamd in Squrell-App tests.
+5. **When group 2 starts.** The spec waits for all four PA3 pieces (PA-3.6 brings `delegation.json`,
+   filled `children` and card events; PA-3.8 brings `your_agent`). Default: as the spec says, W0b
+   starts once PA-3.8 has merged on the VAM lane. Option: start W0b and W5 after PA-3.6, and only W6
+   waits for PA-3.8.
+6. **Release order.** The app treats a missing `primaryAgent` as today, but the picker's PUT would
+   answer 404 on a node without PA1. Default: the Squrell-App release PR opens only after VAM's
+   primary-agent release has merged to `main`.
+
 ## Explicitly later
 
 - Re-copying the vendored `marketplace-squrell` fixture once `squrell-pa` merges.
@@ -808,3 +1077,5 @@ the receipts; each earlier wave's CI keeps the scenarios already green.
 | 2026-12-02 | PA3 | Plan approved by Roshan; main merged into the lane (#278) |
 | 2026-12-02 | PA3 | W1: run sources `delegate:`/`report:`, loop guard on any non-NULL source, `delegations` table, `VAMD_MAX_DELEGATIONS_PER_TASK`, `delegate_run` offered on an exact allow/ask rule and asked on the approval card (W1 stub answers `delegate_unavailable:`) (R201, R202, R218, R219 met). D2 active (mock rule for the deny note fixed); D1, D3-D11 `expectFail` moved to the W1 stub's step, class `scenario`. Green 1 (+7 regression), red 10 (right reason), fix cycles 1, about 90 min |
 | 2026-12-02 | PA3 | W2: the checks after Allow in `delegation::check` (source and shared App, shape, self, access, `threadId`, limit; hidden answers through the missing-agent constructor) with the stub kept as `delegate_unavailable:` (R203, R205, R206, R207, R209 met; R204 waits for D3 in W3, R208 for D6 in W4). D4, D5 active (mock rule keyed on the "did not complete" resume note); D1, D3, D6-D11 stay red at their W1 step, no `expectFail` moved. Green 3 (D2, D4, D5, +6 regression), red 8 (right reason), fix cycles 2 (mock rule, stub text), about 90 min |
+| 2026-12-02 | PA4 | PA4 breakdown drafted (14 Playwright scenarios; group 1: W0 + 4 build waves; group 2: W0b + 2 waves, blocked on PA3), awaiting approval |
+| 2026-12-02 | PA4 | Group 1 done in Squrell-App lane `feat/primary-agent`: #49 PR test workflow (tsc, vitest, mocked Desktop Web), #50 W0 (12 scenarios), #51 W1 Home on the assistant (review fix: Home only on agent-less addresses, + regression test), #52 W2 My assistant section + Tauri command, #53 W3 badge + Started from here (review hardening: ids validated before linking), #54 W4 stale banner + From bubbles. Group 1 requirements `met` (R324 waits for close). Green 13/13 strict, red 0, fix cycles 2 (CI-only mock gaps), about 3 h. Group 2 (W0b, W5, W6) waits for PA3 JSON |
