@@ -233,11 +233,18 @@ fn openapi_has_permissions_migrate() {
 }
 
 #[test]
-fn openapi_has_fix_requests() {
+fn openapi_answers_fix_cards_through_change_requests() {
     let doc = load();
-    let post = &doc["paths"]["/v1/fix-requests"]["post"];
-    assert!(post.is_mapping(), "missing POST /v1/fix-requests");
-    for code in ["200", "201", "400", "403", "404", "409", "429"] {
+    assert!(
+        doc["paths"]["/v1/fix-requests"].is_null(),
+        "POST /v1/fix-requests was removed"
+    );
+    let post = &doc["paths"]["/v1/change-requests/{id}/decide"]["post"];
+    assert!(
+        post.is_mapping(),
+        "missing POST /v1/change-requests/{{id}}/decide"
+    );
+    for code in ["200", "400", "403", "404", "409", "429"] {
         assert!(post["responses"][code].is_mapping(), "missing {code}");
     }
     assert_eq!(
@@ -248,18 +255,17 @@ fn openapi_has_fix_requests() {
     assert!(params
         .iter()
         .any(|p| p["$ref"].as_str() == Some("#/components/parameters/IdempotencyKeyHeader")));
-    let schema = &doc["components"]["schemas"]["FixRequest"];
-    for field in [
-        "id",
-        "change",
-        "target",
-        "who",
-        "createdAt",
-        "asked",
-        "existing",
-    ] {
+    let schema = &doc["components"]["schemas"]["DenialFixAnswer"];
+    for field in ["request", "note", "existing", "next"] {
         assert!(schema["properties"][field].is_mapping(), "missing {field}");
     }
+    for field in ["id", "source", "state"] {
+        assert!(
+            schema["properties"]["request"]["properties"][field].is_mapping(),
+            "missing request.{field}"
+        );
+    }
+    assert!(doc["components"]["schemas"]["FixRequest"].is_null());
 }
 
 #[test]
