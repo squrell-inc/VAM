@@ -80,7 +80,7 @@ Done phase sections are deleted; git history keeps them.
 **Goal:** a member picks an assistant, the operator sets a node default, `GET /v1/me` returns the
 right one with `source` and `stale`; CLI for both; the Squrell PA listing ready in vam-marketplace.  
 **Depends on:** none (lane base `feat/primary-agent`).  
-**Plan:** drafted 2026-12-02, awaiting owner approval.  
+**Plan:** approved by Roshan 2026-12-02 with every default below (questions 1 to 5 settled as recommended).  
 **Exit:** S1 to S8 `active` and green in CI; PA-R1 and PA-R8 unit tests green; PA-R31 green in
 vam-marketplace CI (PR open, held, see W4).
 
