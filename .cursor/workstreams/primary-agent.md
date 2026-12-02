@@ -85,7 +85,7 @@ Done phase sections are deleted; git history keeps them.
 |---|---|---|---|---|
 | PA1 | Primary agent setting: user and node columns, three routes, `primaryAgent` on `/v1/me`, stale fallback, CLI, Squrell PA listing | M | nothing | breakdown below, awaiting approval |
 | PA2 | Thread tree fields: `origin`, `children`, `author`, `task_start.source` for person and schedule threads | S | nothing (beside PA1) | breakdown below, awaiting approval |
-| PA3 | Delegation: `delegate_run`, child runs, loop guard, limit, report back, `vam.delegation` card, receipts | L | PA2; fix-card lane on `main` | breakdown below, awaiting approval |
+| PA3 | Delegation: `delegate_run`, child runs, loop guard, limit, report back, `vam.delegation` card, receipts | L | PA2; fix-card lane on `main` | approved 2026-12-02, building |
 | PA4 | Squrell App, My assistant: settings, open on the assistant, badge, "Started from here", author labels, stale banner | M | PA1 to PA3 JSON frozen | not drafted |
 
 ### Phase PA1 — Primary agent setting
@@ -482,7 +482,7 @@ card, receipt fields.
 **Depends on:** PA2 (done); the fix-card lane on `main` (merged into the lane at e2527c7).  
 **Spec:** `spec/features/primary-agent/3-delegation.md` (approved 2026-12-02, PR #274, PA-R201 to R232,
 owner decisions 1 to 15).  
-**Plan:** breakdown below, awaiting approval.  
+**Plan:** approved 2026-12-02 by Roshan ("approved and merge"), all open-question defaults accepted.  
 **Exit:** the eleven scenarios below `active` and green in CI; the thirteen spec-named unit tests
 green; every PA-R2xx `Status: met`; the regression set green; `npm run check:gen` green (R232).
 
@@ -799,3 +799,4 @@ the receipts; each earlier wave's CI keeps the scenarios already green.
 | 2026-12-02 | PA2 | W2 #268 merged: task_start source person / schedule+grantId (R109-R111 met), strict origin writes. Green 2 (+4 regression), red 2 (right reason), fix cycles 0, about 30 min |
 | 2026-12-02 | PA2 | W3 #270 merged: author on your messages, ThreadOrigin/ThreadChild/MessageAuthor in openapi.yaml, SDK regenerated (R112, R114 met). Phase verified: green 6/6 (+ regression), red 0, fix cycles 0, phase wall time about 3 h |
 | 2026-12-02 | PA3 | PA3 breakdown drafted (11 scenarios, W0 + 8 build waves, harness additions in W0), awaiting approval |
+| 2026-12-02 | PA3 | Plan approved by Roshan; main merged into the lane (#278) |
