@@ -30,7 +30,7 @@ guards:
   - vam:crates/vam-orchestrator/src/outbox.rs
   - vam:crates/vam-orchestrator/src/receipt.rs
 mock:
-  - when: { step: ask, toolName: delegate_run }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
     reply: { text: "Started." }
   - when: { step: ask, stepStart: true }
     reply:
@@ -40,11 +40,10 @@ mock:
           agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
           title: "Write the note"
           message: "e2e-step:child Write note.txt. mock-script:a-delegated-agent-asks-the-member-in-its-own-thread"
-  - when: { step: child, toolName: write_file }
+  - when: { step: child, lastRole: user, contains: "has already executed" }
     reply: { text: written }
   - when: { step: child, stepStart: true }
     reply: { toolCall: { name: write_file, args: { path: note.txt, content: child } } }
   - when: { contains: "<vam:report" }
     reply: { text: "The note is written." }
-status: pending
-expectFail: { step: when.3, class: scenario }
+status: active

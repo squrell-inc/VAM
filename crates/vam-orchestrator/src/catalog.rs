@@ -2270,6 +2270,7 @@ impl SqliteWorkflowStore {
         if crate::receipt::is_terminal(state) {
             self.queue_wake.notify_one();
         }
+        crate::delegation::on_run_state(self, run_id, state);
         Ok(())
     }
 
@@ -2325,6 +2326,7 @@ impl SqliteWorkflowStore {
         self.session_ends.clear_run_stop(run_id);
         self.clear_persisted_run_stop(run_id);
         self.queue_wake.notify_one();
+        crate::delegation::on_run_state(self, run_id, state);
         Ok(())
     }
 

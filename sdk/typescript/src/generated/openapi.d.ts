@@ -7381,7 +7381,7 @@ export interface paths {
                             /** @example ok */
                             integrity?: string;
                             origin?: components["schemas"]["ThreadOrigin"];
-                            /** @description Threads this thread started (sub-agents). Always `[]` until delegations exist. */
+                            /** @description Delegations this thread made (sub-agents), oldest first. `label` is the child thread's label; `state` `waiting` means the child is paused on a person. */
                             children?: components["schemas"]["ThreadChild"][];
                             /** @description Timeline turns of a legacy thread; 0 otherwise. */
                             turns?: number;

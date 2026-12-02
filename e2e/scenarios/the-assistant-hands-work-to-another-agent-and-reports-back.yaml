@@ -42,7 +42,7 @@ guards:
 mock:
   - when: { contains: "<vam:report" }
     reply: { text: "Kid says the note is done." }
-  - when: { step: ask, toolName: delegate_run }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
     reply: { text: "Started. I will report back." }
   - when: { step: ask, stepStart: true }
     reply:
@@ -55,4 +55,4 @@ mock:
   - when: { step: child, stepStart: true }
     reply: { text: done }
 status: pending
-expectFail: { step: when.5, class: scenario }
+expectFail: { step: when.8, class: product }

@@ -49,6 +49,10 @@ impl SqliteWorkflowStore {
             crate::workflow::append_outbox(&transaction, run_id, "vam.v1.run.state", "RUNNING")?;
         }
         transaction.commit()?;
+        drop(connection);
+        if changed == 1 {
+            crate::delegation::on_run_state(self, run_id, "RUNNING");
+        }
         Ok(changed == 1)
     }
 

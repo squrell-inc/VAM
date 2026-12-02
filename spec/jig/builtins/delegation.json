@@ -1,0 +1,35 @@
+{
+  "name": "vam.delegation",
+  "doc": "A delegation card: the assistant handed a job to another agent. Shown by the host in the asking thread when the child starts or queues, and again at each state change; a later card with the same card_id (the child run id) updates it in place. Display only: no action, no result. The host writes it; `show` cannot display it.",
+  "inputSchema": {
+    "type": "object",
+    "required": ["agent", "title", "state", "spaceId", "threadId", "card_id"],
+    "additionalProperties": false,
+    "properties": {
+      "agent": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "title": { "type": "string", "maxLength": 200 },
+      "state": { "type": "string", "enum": ["queued", "running", "waiting", "done", "failed", "not_started"] },
+      "spaceId": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "threadId": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "card_id": { "type": "string", "minLength": 1, "maxLength": 200 }
+    }
+  },
+  "resultSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "ir": {
+    "version": 1,
+    "catalog": "vam/1",
+    "jig": "vam.delegation",
+    "root": "root",
+    "nodes": {
+      "root": { "type": "Stack", "props": { "gap": "small" }, "children": ["head", "title"] },
+      "head": { "type": "Stack", "props": { "direction": "horizontal", "gap": "small" }, "children": ["agent", "state"] },
+      "agent": { "type": "Text", "props": { "text": { "$data": "/agent" }, "emphasis": "strong" } },
+      "state": { "type": "Badge", "props": { "text": { "$data": "/state" }, "tone": "info" } },
+      "title": { "type": "Text", "props": { "text": { "$data": "/title" }, "tone": "neutral" } }
+    }
+  }
+}

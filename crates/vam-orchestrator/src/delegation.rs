@@ -48,6 +48,10 @@ pub const STATE_RUNNING: &str = "running";
 pub const STATE_DONE: &str = "done";
 pub const STATE_FAILED: &str = "failed";
 pub const STATE_NOT_STARTED: &str = "not_started";
+/// Read-time only, never stored.
+pub const STATE_WAITING: &str = "waiting";
+/// The built-in Jig of the card (host-only: not in `SHOW_JIGS`).
+pub const CARD_JIG: &str = "vam.delegation";
 
 // ---------------------------------------------------------------------------------------------
 // Store
@@ -842,12 +846,12 @@ pub(crate) fn record_child(
     limit: u32,
 ) -> Result<Answer, String> {
     let owner = crate::owner::resolved_owner(&checked.owner_user_id).to_string();
+    // Fail closed: a call without an id cannot be told from a replay of itself, and a random
+    // id would break idempotency (a retry would start a second child).
     let call = call_id.trim();
-    let call = if call.is_empty() {
-        crate::spaces::mint_id("call_")
-    } else {
-        call.to_string()
-    };
+    if call.is_empty() {
+        return Err(missing_call_id());
+    }
     let run_key = format!("{DELEGATE_SOURCE_PREFIX}{}:{call}", checked.parent_run_id);
     let start_key = format!("delegate-start:{}:{call}", checked.parent_run_id);
     let caller_json =
@@ -1021,10 +1025,74 @@ pub fn run(
     args: &Struct,
     call_id: &str,
 ) -> Result<String, String> {
+    let call = call_id.trim();
+    if call.is_empty() {
+        return Err(missing_call_id());
+    }
+    // A replay (the same asking run and call id) gets its first answer back before any check,
+    // so it is never refused for the limit it filled itself and starts nothing new.
+    if let Some(answer) = replay_answer(store, run_id, call)? {
+        return Ok(answer.to_json());
+    }
     let checked = check(store, run_id, args)?;
-    let answer = record_child(store, &checked, call_id, max_per_task())?;
+    let answer = record_child(store, &checked, call, max_per_task())?;
+    emit_card(store, &answer.child_run_id, None);
     store.queue_wake.notify_one();
     Ok(answer.to_json())
+}
+
+/// The typed refusal of a `delegate_run` call that carries no call id.
+fn missing_call_id() -> String {
+    refuse(
+        "delegate_call_id_missing",
+        "the call has no id, so it cannot be told from a repeat; nothing was started",
+    )
+}
+
+/// The first answer of a call recorded before (same asking run, same call id), `None` for a
+/// new call. Reads the host's rows only, never the tool's arguments.
+fn replay_answer(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    call: &str,
+) -> Result<Option<Answer>, String> {
+    let Ok(owner) = store.run_owner_user_id(run_id) else {
+        return Ok(None); // the checks refuse an unknown run
+    };
+    let owner = crate::owner::resolved_owner(&owner).to_string();
+    let run_key = format!("{DELEGATE_SOURCE_PREFIX}{run_id}:{call}");
+    let earlier: Option<(String, Option<String>, Option<String>)> = {
+        let c = store
+            .connection
+            .lock()
+            .map_err(|_| unchecked("the store"))?;
+        c.query_row(
+            "SELECT r.run_id, r.spec_json, d.agent_urn FROM runs r \
+             LEFT JOIN delegations d ON d.child_run_id = r.run_id \
+             WHERE r.owner_user_id = ?1 AND r.idempotency_key = ?2",
+            params![owner, run_key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|_| unchecked("the earlier delegation"))?
+    };
+    let Some((child_run_id, spec_json, agent_urn)) = earlier else {
+        return Ok(None);
+    };
+    let spec = spec_json
+        .and_then(|json| {
+            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
+        })
+        .ok_or_else(|| unchecked("the earlier delegation"))?;
+    let agent_urn = agent_urn.ok_or_else(|| unchecked("the earlier delegation"))?;
+    Ok(Some(Answer {
+        child_run_id,
+        agent_label: agent_label(store, &owner, &agent_urn),
+        agent_urn,
+        space_id: spec.space_id,
+        thread_id: spec.thread_id,
+        state: "started",
+    }))
 }
 
 /// Child runs recorded and not started yet, oldest first: PENDING with no session.
@@ -1064,7 +1132,9 @@ pub fn child_not_started(
     };
     if let Err(e) = store.set_delegation_state(child_run_id, state, reason) {
         tracing::warn!("delegation: {child_run_id}: state not written: {e}");
+        return;
     }
+    emit_card(store, child_run_id, Some(state));
 }
 
 /// What the starter needs to start a child: the caller copy, re-checked now (owner decision
@@ -1126,6 +1196,153 @@ pub fn prepare_child_start(store: &SqliteWorkflowStore, child_run_id: &str) -> O
         return None;
     };
     Some(ChildStart { caller, spec })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Thread read `children` and the delegation card (PA-R221, R222, R223)
+// ---------------------------------------------------------------------------------------------
+
+/// The agent's display name, or its URN when the record or name is missing.
+fn agent_label(store: &SqliteWorkflowStore, owner: &str, agent_urn: &str) -> String {
+    store
+        .get_agent_record_admitted(agent_urn, owner, true)
+        .ok()
+        .and_then(|r| r.spec.map(|s| s.display_name.trim().to_string()))
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| agent_urn.to_string())
+}
+
+/// The child's Space and thread, from its recorded run spec.
+fn child_place(store: &SqliteWorkflowStore, child_run_id: &str) -> Option<(String, String)> {
+    let (json, _, _) = store.get_run_spec_context(child_run_id).ok()?;
+    let spec = vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json?)
+        .ok()?;
+    let (space, thread) = (spec.space_id.trim(), spec.thread_id.trim());
+    (!space.is_empty() && !thread.is_empty()).then(|| (space.to_string(), thread.to_string()))
+}
+
+/// The state a delegation reads as. `waiting` is not stored (open question 4): a running child
+/// reads `waiting` while it is PAUSED or has an approval, gate or question nobody has decided.
+/// `pending_approval_kind` is the one approval signal the store has, so it is used alone.
+fn read_state(store: &SqliteWorkflowStore, row: &DelegationRow) -> String {
+    if row.state == STATE_RUNNING {
+        let paused = store
+            .get_run_state(&row.child_run_id)
+            .is_ok_and(|s| s == "PAUSED");
+        if paused || store.pending_approval_kind(&row.child_run_id).is_some() {
+            return STATE_WAITING.to_string();
+        }
+    }
+    row.state.clone()
+}
+
+/// `children` of a thread read: one entry per delegations row of the thread, oldest first.
+/// `label` is the child thread's label (the delegation title, or the continued thread's name).
+pub fn children_json(
+    store: &SqliteWorkflowStore,
+    owner: &str,
+    parent_thread_id: &str,
+) -> serde_json::Value {
+    let owner = crate::owner::resolved_owner(owner).to_string();
+    let rows = match store.list_delegations_for_thread(parent_thread_id) {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!("delegation: children of {parent_thread_id} not read: {e}");
+            return serde_json::json!([]);
+        }
+    };
+    let mut out = Vec::new();
+    for row in rows {
+        if crate::owner::resolved_owner(&row.owner_user_id) != owner {
+            continue;
+        }
+        let Some((space_id, thread_id)) = child_place(store, &row.child_run_id) else {
+            continue;
+        };
+        let label = store
+            .get_thread(&row.owner_user_id, &space_id, &thread_id)
+            .ok()
+            .map(|t| t.label)
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or_else(|| row.title.clone());
+        out.push(serde_json::json!({
+            "spaceId": space_id,
+            "threadId": thread_id,
+            "label": label,
+            "agentUrn": row.agent_urn,
+            "agentLabel": agent_label(store, &row.owner_user_id, &row.agent_urn),
+            "state": read_state(store, &row),
+        }));
+    }
+    serde_json::Value::Array(out)
+}
+
+/// Writes the `vam.delegation` card of a child on the asking run: `outbox.card`, `source:
+/// host`, `card_id` the child run id, so a later card replaces it where it stands. It is the
+/// host's own event: no guest rate, and it works after the asking run has ended. `state` is
+/// the card's state; `None` reads it from the row.
+pub fn emit_card(store: &SqliteWorkflowStore, child_run_id: &str, state: Option<&str>) {
+    let Ok(Some(row)) = store.get_delegation(child_run_id) else {
+        return;
+    };
+    let Some((space_id, thread_id)) = child_place(store, child_run_id) else {
+        return;
+    };
+    let state = state.map_or_else(|| read_state(store, &row), str::to_string);
+    let data = serde_json::json!({
+        "agent": agent_label(store, &row.owner_user_id, &row.agent_urn),
+        "title": row.title,
+        "state": state,
+        "spaceId": space_id,
+        "threadId": thread_id,
+        "card_id": child_run_id,
+    });
+    if let Err(errors) = vam_spec::jig::check_data(CARD_JIG, &data) {
+        tracing::warn!("delegation: card for {child_run_id} does not fit its jig: {errors:?}");
+        return;
+    }
+    crate::outbox::append_card_event(
+        store,
+        &row.parent_run_id,
+        crate::events::TYPE_OUTBOX_CARD,
+        serde_json::json!({
+            "jig": CARD_JIG, "data": data, "card_id": child_run_id, "source": "host",
+        }),
+    );
+}
+
+/// Keeps a delegation in step with its child run: called after the run's state changed. An end
+/// writes `done` or `failed`; every change of a delegation's run puts a card in the asking
+/// thread (PAUSED reads `waiting`, RUNNING reads `running`, an end reads its new state).
+pub fn on_run_state(store: &SqliteWorkflowStore, run_id: &str, run_state: &str) {
+    let Ok(Some(row)) = store.get_delegation(run_id) else {
+        return;
+    };
+    let open = row.state == STATE_RUNNING || row.state == STATE_QUEUED;
+    let ended = match run_state {
+        "SUCCEEDED" => Some((STATE_DONE, "")),
+        "CANCELLED" => Some((STATE_FAILED, "stopped")),
+        "TIMED_OUT" => Some((STATE_FAILED, "timed out")),
+        "EXPIRED" => Some((STATE_FAILED, "expired")),
+        "FAILED" | "REJECTED" => Some((STATE_FAILED, "")),
+        _ => None,
+    };
+    if let Some((state, reason)) = ended {
+        if !open {
+            return; // `not_started`, or already ended: nothing changes
+        }
+        if let Err(e) = store.set_delegation_state(run_id, state, reason) {
+            tracing::warn!("delegation: {run_id}: state not written: {e}");
+            return;
+        }
+        emit_card(store, run_id, Some(state));
+    } else if open {
+        match run_state {
+            "PAUSED" => emit_card(store, run_id, Some(STATE_WAITING)),
+            "RUNNING" => emit_card(store, run_id, Some(STATE_RUNNING)),
+            _ => {}
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2240,6 +2457,163 @@ mod tests {
         let err = record_child(&store, &b, "call-b", 1).unwrap_err();
         assert!(err.starts_with("delegate_limit:"), "{err}");
         assert_eq!(row_counts(&store), before, "the refusal wrote rows");
+    }
+
+    #[test]
+    fn replaying_the_call_at_the_limit_answers_the_first_answer() {
+        let store = world();
+        let person = person_run(&store);
+        let limit = max_per_task();
+        let mut first = String::new();
+        for n in 1..=limit {
+            let text = run(&store, &person, &good(KID), &format!("call-{n}")).unwrap();
+            if n == limit {
+                first = text;
+            }
+        }
+        // The task is at its limit: a new call is refused, the Nth call again is answered.
+        let err = run(&store, &person, &good(KID), "call-new").unwrap_err();
+        assert!(err.starts_with("delegate_limit:"), "{err}");
+        let before = row_counts(&store);
+        let again = run(&store, &person, &good(KID), &format!("call-{limit}")).unwrap();
+        assert_eq!(again, first, "the replay answers the first answer");
+        assert_eq!(row_counts(&store), before, "a replay starts nothing new");
+        // A replay of an earlier call is answered too, and still not from the arguments.
+        let other = args(&[("agentUrn", KID), ("title", "x"), ("message", "y")]);
+        assert!(run(&store, &person, &other, "call-1").is_ok());
+        assert_eq!(row_counts(&store), before);
+    }
+
+    #[test]
+    fn a_call_without_an_id_is_refused_and_starts_nothing() {
+        let store = world();
+        let person = person_run(&store);
+        let before = row_counts(&store);
+        for blank in ["", "   "] {
+            let err = run(&store, &person, &good(KID), blank).unwrap_err();
+            assert!(err.starts_with("delegate_call_id_missing:"), "{err}");
+        }
+        let checked = check_with_limit(&store, &person, &good(KID), 4).unwrap();
+        let err = record_child(&store, &checked, "", 4).unwrap_err();
+        assert!(err.starts_with("delegate_call_id_missing:"), "{err}");
+        assert_eq!(row_counts(&store), before);
+    }
+
+    fn cards_of(store: &SqliteWorkflowStore, run: &str) -> Vec<serde_json::Value> {
+        store
+            .read_outbox_for_run(run, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event_type == crate::events::TYPE_OUTBOX_CARD)
+            .map(|e| {
+                let v: serde_json::Value = serde_json::from_str(&e.payload).unwrap();
+                v.get("data").cloned().unwrap_or(v)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn children_read_oldest_first_with_waiting_derived() {
+        let store = world();
+        let person = person_run(&store);
+        let first: serde_json::Value =
+            serde_json::from_str(&run(&store, &person, &good(KID), "call-1").unwrap()).unwrap();
+        let second: serde_json::Value =
+            serde_json::from_str(&run(&store, &person, &good(OTHER), "call-2").unwrap()).unwrap();
+        let (c1, c2) = (
+            first["childRunId"].as_str().unwrap().to_string(),
+            second["childRunId"].as_str().unwrap().to_string(),
+        );
+        let read = || children_json(&store, "u1", "th_asking");
+        let kids = read();
+        let kids = kids.as_array().unwrap();
+        assert_eq!(kids.len(), 2);
+        assert_eq!(kids[0]["agentUrn"], KID);
+        assert_eq!(kids[0]["agentLabel"], "Kid");
+        assert_eq!(
+            kids[0]["label"], "Write the note",
+            "the child thread's label"
+        );
+        assert_eq!(kids[0]["spaceId"], first["spaceId"]);
+        assert_eq!(kids[0]["threadId"], first["threadId"]);
+        assert_eq!(kids[0]["state"], "running");
+        assert_eq!(kids[1]["agentUrn"], OTHER);
+        // Another person, another thread: nothing.
+        assert_eq!(
+            children_json(&store, "u2", "th_asking"),
+            serde_json::json!([])
+        );
+        assert_eq!(
+            children_json(&store, "u1", "th_other"),
+            serde_json::json!([])
+        );
+
+        // Paused on a person: `waiting`, never stored.
+        store.update_run_state(&c1, "PAUSED").unwrap();
+        assert_eq!(read()[0]["state"], "waiting");
+        assert_eq!(store.get_delegation(&c1).unwrap().unwrap().state, "running");
+        store.update_run_state(&c1, "RUNNING").unwrap();
+        assert_eq!(read()[0]["state"], "running");
+        // Ends: done and failed are stored.
+        store.update_run_state(&c1, "SUCCEEDED").unwrap();
+        store.update_run_state(&c2, "FAILED").unwrap();
+        assert_eq!(read()[0]["state"], "done");
+        assert_eq!(read()[1]["state"], "failed");
+        assert_eq!(store.get_delegation(&c2).unwrap().unwrap().state, "failed");
+        // A later state of an ended child changes nothing.
+        store.update_run_state(&c1, "FAILED").unwrap();
+        assert_eq!(read()[0]["state"], "done");
+    }
+
+    #[test]
+    fn the_card_follows_each_state_on_the_asking_run_even_after_it_ended() {
+        let store = world();
+        let person = person_run(&store);
+        let answer: serde_json::Value =
+            serde_json::from_str(&run(&store, &person, &good(KID), "call-1").unwrap()).unwrap();
+        let child = answer["childRunId"].as_str().unwrap().to_string();
+        // The asking run ends before the child does.
+        store.update_run_state(&person, "SUCCEEDED").unwrap();
+        store.update_run_state(&child, "PAUSED").unwrap();
+        store.update_run_state(&child, "RUNNING").unwrap();
+        store.update_run_state(&child, "SUCCEEDED").unwrap();
+        let cards = cards_of(&store, &person);
+        let states: Vec<_> = cards
+            .iter()
+            .map(|c| c["data"]["state"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(states, ["running", "waiting", "running", "done"]);
+        for c in &cards {
+            assert_eq!(c["jig"], "vam.delegation");
+            assert_eq!(c["source"], "host");
+            assert_eq!(c["card_id"], child.as_str());
+            assert_eq!(c["data"]["card_id"], child.as_str());
+            assert_eq!(c["data"]["agent"], "Kid");
+            assert_eq!(c["data"]["title"], "Write the note");
+            assert_eq!(c["data"]["spaceId"], answer["spaceId"]);
+            assert_eq!(c["data"]["threadId"], answer["threadId"]);
+        }
+        // No card on the child's own run, and none for a run that is no delegation.
+        assert!(cards_of(&store, &child).is_empty());
+        let before = cards_of(&store, &person).len();
+        store.update_run_state(&person, "FAILED").unwrap();
+        assert_eq!(cards_of(&store, &person).len(), before);
+    }
+
+    #[test]
+    fn a_child_that_cannot_start_puts_a_not_started_card() {
+        let store = world();
+        let person = person_run(&store);
+        let answer: serde_json::Value =
+            serde_json::from_str(&run(&store, &person, &good(KID), "call-1").unwrap()).unwrap();
+        let child = answer["childRunId"].as_str().unwrap().to_string();
+        child_not_started(&store, &child, REASON_NO_ACCESS, "no access");
+        let cards = cards_of(&store, &person);
+        assert_eq!(cards.last().unwrap()["data"]["state"], "not_started");
+        assert_eq!(
+            children_json(&store, "u1", "th_asking")[0]["state"],
+            "not_started"
+        );
     }
 
     #[test]

@@ -46,6 +46,7 @@ fn registry_loads() {
         [
             "vam.approve",
             "vam.change_proposal",
+            "vam.delegation",
             "vam.fix",
             "vam.gate_default",
             "vam.playbook_start",
@@ -707,4 +708,40 @@ fn fix_card_takes_the_denial_text_and_answers_approve_or_deny() {
     assert!(check_result("vam.fix", &ok, &json!({"decision": "approve"})).is_ok());
     assert!(check_result("vam.fix", &ok, &json!({"decision": "deny"})).is_ok());
     assert!(check_result("vam.fix", &ok, &json!({"decision": "always"})).is_err());
+}
+
+#[test]
+fn delegation_builtin_is_display_only() {
+    let b = builtin("vam.delegation").unwrap();
+    // Closed catalog only, no action anywhere, an empty result.
+    assert_eq!(kinds(check_ir(&b.ir())), vec![]);
+    let ir = serde_json::to_string(&b.ir()).unwrap();
+    assert!(!ir.contains("\"action\""), "{ir}");
+    assert!(!ir.contains("Button"), "{ir}");
+    assert_eq!(
+        b.result_schema()
+            .get("properties")
+            .and_then(|p| p.as_object())
+            .map(|p| p.len()),
+        Some(0)
+    );
+    // Host-only: `show` cannot display it.
+    assert!(!crate::outbox::SHOW_JIGS.contains(&"vam.delegation"));
+    // The card data of every state fits its schema; a missing field or an unknown state does not.
+    for state in [
+        "queued",
+        "running",
+        "waiting",
+        "done",
+        "failed",
+        "not_started",
+    ] {
+        let data = json!({"agent": "Helper", "title": "Job", "state": state,
+            "spaceId": "spc_1", "threadId": "thr_1", "card_id": "run-1"});
+        assert!(check_data("vam.delegation", &data).is_ok(), "{state}");
+    }
+    let bad = json!({"agent": "Helper", "title": "Job", "state": "paused",
+        "spaceId": "spc_1", "threadId": "thr_1", "card_id": "run-1"});
+    assert!(check_data("vam.delegation", &bad).is_err());
+    assert!(check_data("vam.delegation", &json!({"agent": "Helper"})).is_err());
 }
