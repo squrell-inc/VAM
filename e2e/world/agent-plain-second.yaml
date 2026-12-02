@@ -1,0 +1,12 @@
+piece: agent-plain-second
+kind: agent
+release: true
+# A second released agent with the body of `agent-plain`, for scenarios that pick between two assistants.
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Second plain chat agent
+    description: Second plain chat agent
+    role: Tester
+    systemInstructions: Answer briefly. Finish with task_complete.
+    allowAnyPlaybook: true

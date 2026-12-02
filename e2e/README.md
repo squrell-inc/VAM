@@ -472,6 +472,8 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   `e2e-<runTag>-<scenario>-<string>`, unique per run on a shared node and the same everywhere in one scenario, so a
   second step with the same string is a retry of the first. Without it every write gets a fresh key, as before.
   `check` refuses an empty or odd string (1 to 100 of letters, digits, `-`, `_`, `.`) and the field on a `get`.
+  `idempotencyKey: false` sends no `Idempotency-Key` header at all, for a write refused for the missing key (`check` refuses `true`).
+- A scenario that writes the node default assistant (`identity-request` to `/v1/node/primary-agent`, or `cli` `node pa`) gets it cleared at teardown with the bootstrap key (an empty `agentUrn`), before the marketplace reset, so a default naming an installed agent does not outlive it. A 404 or 405 (route missing) is ignored.
 
 ## Receipt expectations and offline verify
 

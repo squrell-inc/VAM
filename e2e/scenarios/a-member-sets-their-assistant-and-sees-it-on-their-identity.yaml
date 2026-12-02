@@ -1,0 +1,31 @@
+id: a-member-sets-their-assistant-and-sees-it-on-their-identity
+title: A member sets their assistant and sees it on their identity
+description: >
+  The member picks an agent they may use, with and without one of their Spaces, and reads it back from their identity with source user. An empty pick clears it. A write without an Idempotency-Key is refused and changes nothing.
+tags: [members, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - agent-plain
+when:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/spaces, status: 200, body: { agentUrn: "{{urn:agent-plain}}", label: mine }, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}" }, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user, primaryAgent.spaceId: { absent: true } } }
+  # PA-R10: no spaceId was stored and no default Space exists yet (the Space above is not the default).
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.spaceId: { absent: true } } }
+then:
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user, primaryAgent.stale: false } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}", spaceId: "{{sp}}" }, fields: { primaryAgent.spaceId: "{{sp}}" } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user, primaryAgent.spaceId: "{{sp}}" } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "" }, fields: { primaryAgent: { absent: true } } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent: { absent: true } } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}" } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 400, idempotencyKey: false, body: { agentUrn: "" } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}" } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/me.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/agent_access.rs
+status: pending
+expectFail: { step: when.1, class: product }

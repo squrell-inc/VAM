@@ -1277,7 +1277,15 @@ fn check_scenario(
                         ));
                     }
                 }
-                if let Some(k) = &x.idempotency_key {
+                if x.idempotency_key == Some(crate::engine::identity::IdempotencyKey::Omit(true)) {
+                    errors.push(CheckError::new(
+                        p,
+                        "identity-request",
+                        format!("{pos}: `idempotencyKey: true` is not a value; omit the field or use `false`"),
+                    ));
+                }
+                if let Some(crate::engine::identity::IdempotencyKey::Fixed(k)) = &x.idempotency_key
+                {
                     if k.trim().is_empty()
                         || k.len() > 100
                         || !k
@@ -1290,13 +1298,13 @@ fn check_scenario(
                             format!("{pos}: `idempotencyKey` is 1 to 100 letters, digits, `-`, `_` or `.`"),
                         ));
                     }
-                    if x.method.eq_ignore_ascii_case("get") {
-                        errors.push(CheckError::new(
-                            p,
-                            "identity-request",
-                            format!("{pos}: `idempotencyKey` is for writes; a get sends no key"),
-                        ));
-                    }
+                }
+                if x.idempotency_key.is_some() && x.method.eq_ignore_ascii_case("get") {
+                    errors.push(CheckError::new(
+                        p,
+                        "identity-request",
+                        format!("{pos}: `idempotencyKey` is for writes; a get sends no key"),
+                    ));
                 }
                 if x.contains.as_deref() == Some("") || x.lacks.as_deref() == Some("") {
                     errors.push(CheckError::new(

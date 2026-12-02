@@ -1,0 +1,25 @@
+{
+  "name": "Assistant",
+  "publisherDomain": "assistant.community.example",
+  "listings": [
+    {
+      "id": "assistant-pa",
+      "displayName": "Assistant PA",
+      "description": "A personal assistant every member may use.",
+      "artifacts": [
+        {
+          "kind": "agent",
+          "path": "listings/assistant-pa/agents/assistant"
+        }
+      ],
+      "ref": "assistant-pa-v1.0.0",
+      "requiresNode": ">=0.1.0",
+      "access": {
+        "default": {
+          "visibility": "org",
+          "mode": "everyone"
+        }
+      }
+    }
+  ]
+}
