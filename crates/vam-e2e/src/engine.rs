@@ -261,6 +261,8 @@ pub mod channels;
 pub mod cli;
 #[path = "connectors.rs"]
 pub mod connectors;
+#[path = "delegation.rs"]
+pub mod delegation;
 #[path = "effects.rs"]
 pub mod effects;
 #[path = "fixes.rs"]
@@ -1596,7 +1598,7 @@ impl Engine {
     /// The user text of a chat step. The mock reads the `e2e-step:<label>` marker and the
     /// `mock-script:<id>` suffix; a real model gets the text without either.
     fn chat_prompt(&self, text: &str, s: &Scenario) -> String {
-        let text = &self.expand_schedule_id(text);
+        let text = &self.expand_piece_words(&self.expand_schedule_id(text));
         if self.model == MOCK_MODEL {
             format!("{} mock-script:{}", text, s.id)
         } else {
@@ -2088,7 +2090,59 @@ impl Engine {
         }
     }
 
+    /// An assertion. With `of`, the run at that index is read as if it were the latest.
     fn expect(&mut self, e: &crate::scenario::Expect) -> Result<(), Fail> {
+        // `{{run:<index>}}` in an expected value is the run id at that index.
+        let ids: Vec<String> = self.ctx.runs.iter().map(|r| r.run_id.clone()).collect();
+        let mut e = e.clone();
+        let words = self.piece_words();
+        let fields = [
+            e.fields.as_mut(),
+            e.thread_info.as_mut().map(|t| &mut t.fields),
+            e.thread_records.as_mut().map(|t| &mut t.fields),
+            e.receipt.as_mut().map(|t| &mut t.fields),
+        ];
+        for f in fields.into_iter().flatten() {
+            for v in f.values_mut() {
+                delegation::expand_run_ids(v, &ids);
+                delegation::expand_piece_words_in(v, &words);
+            }
+        }
+        for c in [
+            e.thread_records.as_mut().and_then(|t| t.contains.as_mut()),
+            e.thread.as_mut().map(|t| &mut t.contains),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let borrowed: Vec<(&str, &str, &str)> = words
+                .iter()
+                .map(|(a, u, n)| (a.as_str(), u.as_str(), n.as_str()))
+                .collect();
+            *c = delegation::expand_words(c, &borrowed);
+        }
+        let e = &e;
+        let Some(k) = e.of else {
+            return self.expect_latest(e);
+        };
+        if k >= self.ctx.runs.len() {
+            return Err(Fail::new(
+                Class::Scenario,
+                format!("`of: {k}` names a run the scenario has seen"),
+                format!("{} run(s) so far", self.ctx.runs.len()),
+            ));
+        }
+        // Move the run to the end for the read, then put it back where it was.
+        let rec = self.ctx.runs.remove(k);
+        self.ctx.runs.push(rec);
+        let r = self.expect_latest(e);
+        if let Some(rec) = self.ctx.runs.pop() {
+            self.ctx.runs.insert(k, rec);
+        }
+        r
+    }
+
+    fn expect_latest(&mut self, e: &crate::scenario::Expect) -> Result<(), Fail> {
         if let Some(n) = &e.node {
             return self.expect_node(n);
         }
@@ -2674,6 +2728,7 @@ impl Engine {
             Step::RenameSpace(x) => self.rename_space(x),
             Step::RenameThread(x) => self.rename_thread(x),
             Step::WaitScheduledRun(w) => self.wait_scheduled_run(w),
+            Step::WaitRun(w) => self.wait_run(w),
             Step::StopBroker(x) => self.stop_broker(x),
             Step::StartBroker(x) => self.start_broker(x),
             Step::NotificationMark(m) => self.notification_mark(m),
@@ -2778,6 +2833,15 @@ pub fn thread_records_verdict(
             t.role
                 .as_deref()
                 .is_none_or(|role| r["message"]["role"].as_str() == Some(role))
+        })
+        .filter(|r| {
+            t.contains.as_deref().is_none_or(|want| {
+                let mut text = String::new();
+                for part in r["message"]["parts"].as_array().into_iter().flatten() {
+                    part_text(part, &mut text);
+                }
+                text.contains(want)
+            })
         })
         .collect();
     let min = t.min.unwrap_or(1);
@@ -4109,6 +4173,15 @@ mod tests {
         assert_eq!(super::thread_records_verdict(&body, &abs), Ok(1));
         let none = t("{ kind: message, role: tool, fields: { author: { absent: true } } }");
         assert!(super::thread_records_verdict(&body, &none).is_err());
+        // `contains` picks the records whose text holds it, so a field can be said of one message.
+        let body = serde_json::json!({"records": [
+            {"kind": "message", "message": {"role": "user", "parts": [{"type": "text", "text": "hello"}]}, "author": {"kind": "you"}},
+            {"kind": "message", "message": {"role": "user", "parts": [{"type": "text", "text": "<vam:report x>"}]}, "author": {"kind": "your_agent"}},
+        ]});
+        let rep = t("{ kind: message, role: user, contains: '<vam:report', fields: { author.kind: your_agent } }");
+        assert_eq!(super::thread_records_verdict(&body, &rep), Ok(1));
+        let all = t("{ kind: message, role: user, fields: { author.kind: your_agent } }");
+        assert!(super::thread_records_verdict(&body, &all).is_err());
     }
 
     #[test]

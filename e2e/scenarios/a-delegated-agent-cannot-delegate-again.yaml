@@ -1,0 +1,51 @@
+id: a-delegated-agent-cannot-delegate-again
+title: A delegated agent cannot delegate again
+tags: [delegation]
+needs: process
+description: >
+  The target's own policy allows delegate_run, but its run was started by a delegation, so the call is refused and the child thread holds the refusal.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-that-delegates-without-asking, as: kid }
+when:
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} to try again. {{name:boss}}", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: kid, label: child }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: delegate_not_from_person } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: ask, toolName: delegate_run }
+    reply: { text: "Started." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Try again"
+          message: "e2e-step:child Hand this on to {{last:boss-}} {{last:kid-}} mock-script:a-delegated-agent-cannot-delegate-again"
+  - when: { step: child, toolName: delegate_run }
+    reply: { text: "Could not hand it on." }
+  - when: { step: child, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:boss-}}"
+          title: "Hand it on"
+          message: "e2e-step:grandchild Never starts. mock-script:a-delegated-agent-cannot-delegate-again"
+status: pending
+expectFail: { step: when.1, class: product }

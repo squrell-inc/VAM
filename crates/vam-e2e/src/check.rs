@@ -1398,6 +1398,23 @@ fn check_scenario(
                     ));
                 }
             }
+            Step::WaitRun(w) => {
+                refer(errors, p, &pos, &aliases, Some(&w.agent));
+                if let Some(l) = &w.label {
+                    lint(errors, p, "label", l);
+                    chat_labels.insert(l.clone());
+                }
+                if w.within
+                    .as_deref()
+                    .is_some_and(|d| crate::engine::parse_duration(d).is_none())
+                {
+                    errors.push(CheckError::new(
+                        p,
+                        "wait-run",
+                        format!("{pos}: `within` must look like `30s`"),
+                    ));
+                }
+            }
             Step::CreateSpace(c) => {
                 lint(errors, p, "label", &c.label);
                 // A literal URN names an agent a marketplace installed, as for `chat`.

@@ -1,0 +1,56 @@
+id: the-assistant-hands-work-to-another-agent-and-reports-back
+title: The assistant hands work to another agent and the result comes back into its thread
+tags: [delegation, approval]
+needs: process
+description: >
+  A member asks the assistant to hand a job to a second agent. The member allows it on the card; the child runs as the member in the other agent's Space, in a new thread linked back, and its result returns to the asking thread once, labelled as the other agent's words. The three receipts carry the delegation fields.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-plain, as: kid }
+when:
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} to write the note", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run, fields: { approvalMessage: { contains: "Write the note" } } }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: kid, label: child }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread: { role: tool, contains: started } }
+  - expect: { of: 1, thread-info: { fields: { origin.kind: sub_agent, origin.fromSpaceId: { present: true }, origin.fromThreadId: { present: true }, origin.fromRunId: "{{run:0}}", origin.startedBy.agentUrn: { contains: "{{name:boss}}" } } } }
+  - expect: { of: 1, thread-records: { kind: task_start, fields: { detail.source.kind: delegate, detail.source.parentRunId: "{{run:0}}" } } }
+  - expect: { of: 0, thread-info: { fields: { children.0.state: done, children.0.agentUrn: { contains: "{{name:kid}}" }, children.0.threadId: { present: true } } } }
+  - expect: { of: 0, event: outbox.card, fields: { data.jig: vam.delegation, data.card_id: "{{run:1}}", data.data.state: done } }
+  - expect: { of: 2, thread-records: { kind: task_start, fields: { detail.source.kind: report, detail.source.childRunId: "{{run:1}}" } } }
+  - expect: { of: 2, thread-records: { kind: message, role: user, contains: "<vam:report", fields: { author.kind: your_agent, author.agentUrn: { contains: "{{name:kid}}" } } } }
+  - expect: { of: 0, receipt: { fields: { receipt.delegations.0.childRunId: "{{run:1}}", receipt.delegations.0.state: { present: true } } } }
+  - expect: { of: 1, receipt: { fields: { receipt.requestDelegate.parentRunId: "{{run:0}}" } } }
+  - expect: { of: 2, receipt: { fields: { receipt.requestReports.0.childRunId: "{{run:1}}" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "Kid says the note is done." }
+  - when: { step: ask, toolName: delegate_run }
+    reply: { text: "Started. I will report back." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Write the note"
+          message: "e2e-step:child Write the note and say done. mock-script:the-assistant-hands-work-to-another-agent-and-reports-back"
+  - when: { step: child, stepStart: true }
+    reply: { text: done }
+status: pending
+expectFail: { step: when.1, class: product }

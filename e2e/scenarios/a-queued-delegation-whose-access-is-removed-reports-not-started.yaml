@@ -1,0 +1,56 @@
+id: a-queued-delegation-whose-access-is-removed-reports-not-started
+title: A queued delegation whose access is removed reports not started
+tags: [delegation, permissions]
+needs: process
+description: >
+  The child waits behind a live task. An admin restricts the other agent before that task ends. The child never starts, the asking thread shows it as not started, and one report with outcome not_started comes back.
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-with-shell, as: kid }
+when:
+  - chat: { text: "e2e-step:slow Check slowly", agent: kid, as: member, wait: false }
+  - expect: { event: tool.invoked, tool: run }
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} for a quick check", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: queued } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:kid}}/access-policy", status: 200, body: { visibility: restricted, mode: approval } }
+  - expect: { of: 0, run: succeeded }
+then:
+  - wait-run: { agent: boss }
+  - expect: { run: succeeded }
+  - expect: { of: 1, thread-info: { fields: { children.0.state: not_started } } }
+  - expect: { of: 2, thread-records: { kind: message, role: user, contains: "<vam:report", fields: { author.kind: your_agent } } }
+  - expect: { of: 2, thread: { role: user, contains: "outcome=\"not_started\"" } }
+  - expect: { of: 0, runs: { count: 1 } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "The job did not start." }
+  - when: { step: ask, toolName: delegate_run }
+    reply: { text: "Queued." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Quick check"
+          message: "Say done. mock-script:a-queued-delegation-whose-access-is-removed-reports-not-started"
+  - when: { step: slow, toolName: run }
+    reply: { text: done }
+  - when: { step: slow, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 8" } } }
+status: pending
+expectFail: { step: when.3, class: product }

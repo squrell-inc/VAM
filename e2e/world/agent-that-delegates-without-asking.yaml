@@ -1,0 +1,17 @@
+piece: agent-that-delegates-without-asking
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Assistant that hands work over without asking
+    description: Assistant offered run and delegate_run, which is allowed without asking
+    role: Tester
+    systemInstructions: Hand a job to another agent with delegate_run when asked, then end the turn. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:run", decision: allow }
+          - { target: "builtin:delegate_run", decision: allow }

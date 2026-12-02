@@ -1,0 +1,67 @@
+id: waiting-reports-survive-a-stop-and-arrive-as-one-task
+title: Waiting reports survive a stop and arrive as one task
+tags: [delegation]
+needs: process
+description: >
+  Two children end while the asking agent's Space is busy with a live task. The member stops that task. Both reports were kept, and one report task holds both of them.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-with-shell, as: k1 }
+  - { piece: agent-with-shell-and-no-internet, as: k2 }
+when:
+  - chat: { text: "e2e-step:ask Hand a job to {{name:k1}} and one to {{name:k2}}", agent: boss, as: member, wait: false }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { event: tool.invoked, tool: run }
+  - wait-run: { agent: k1, label: child }
+  - expect: { run: succeeded }
+  - wait-run: { agent: k2, label: child }
+  - expect: { run: succeeded }
+  - stop: { of: 0 }
+then:
+  - wait-run: { agent: boss }
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: user, contains: "{{urn:k1}}", fields: { author.agentUrn: { absent: true } } } }
+  - expect: { thread-records: { kind: message, role: user, contains: "{{urn:k2}}", fields: { author.kind: your_agent } } }
+  - expect: { of: 0, runs: { count: 2 } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "Both jobs are done." }
+  - when: { step: ask, toolName: run }
+    reply: { text: "Stopped." }
+  - when: { step: ask, toolName: delegate_run, contains: "e2e/k2-" }
+    reply: { toolCall: { name: run, args: { command: "sleep 40" } } }
+  - when: { step: ask, toolName: delegate_run, contains: "e2e/k1-" }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:k2-}}"
+          title: "Job two"
+          message: "e2e-step:child Wait a little. mock-script:waiting-reports-survive-a-stop-and-arrive-as-one-task"
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:k1-}}"
+          title: "Job one"
+          message: "e2e-step:child Wait a little. mock-script:waiting-reports-survive-a-stop-and-arrive-as-one-task"
+  - when: { step: child, toolName: run }
+    reply: { text: done }
+  - when: { step: child, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 4" } } }
+status: pending
+expectFail: { step: when.1, class: product }
