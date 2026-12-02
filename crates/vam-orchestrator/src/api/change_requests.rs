@@ -468,10 +468,10 @@ fn decide_denial(
             if let Err(e) =
                 super::space_upgrade::move_space_to_version(state, auth, &space, &version)
             {
-                // Only a move that never happened frees the card. One that wrote the version
-                // and failed after keeps its claim, so no later answer can contradict it; the
-                // next Fix it takes the claim over once it is stale.
-                if !super::space_upgrade::space_is_at_version(state, auth, &space, &version) {
+                // Only a move known not to have happened frees the card. One that wrote the
+                // version and failed after, or whose outcome cannot be read, keeps its claim, so
+                // no later answer can contradict it; the next Fix it takes it over once stale.
+                if super::space_upgrade::space_not_at_version(state, auth, &space, &version) {
                     state.store.release_denial_fix(id, claim);
                 }
                 return Err(e.into());
