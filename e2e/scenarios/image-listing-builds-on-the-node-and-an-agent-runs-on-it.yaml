@@ -22,12 +22,13 @@ when:
   - release-agent: { piece: agent-on-listed-image, version: 1.0.0 }
   - chat: "e2e-step:first Hello"
   - expect: { run: succeeded }
-  - expect:
-      node:
-        within: 10m
-        fields:
-          status.images.name=vam-fixture/pdf-tools:1.golden: baked
   - chat: { text: "e2e-step:second Hello again", thread: new }
+  - expect: { run: succeeded }
+  # The image's snapshot is baked in the background at its own size, which `GET /v1/node` does not
+  # report, so two more runs give the queue time before the one that must restore.
+  - chat: { text: "e2e-step:third Hello again", thread: new }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:fourth Hello again", thread: new }
 then:
   - expect: { event: session.booted, fields: { data.bootPath: restore } }
   - expect:
@@ -43,4 +44,8 @@ mock:
     reply: { text: first reply }
   - when: { step: second }
     reply: { text: second reply }
+  - when: { step: third }
+    reply: { text: third reply }
+  - when: { step: fourth }
+    reply: { text: fourth reply }
 status: active
