@@ -1034,8 +1034,9 @@ W1 to W4 do not wait for PA3 at all.
 3. **Where the workflow PR lands.** Settled by the build thread: Squrell-App #49 into the new
    Squrell-App lane `feat/primary-agent` (cut from `main` 7d49aa7), so no merge to `main` is needed
    before W1; it reaches `main` with the PA4 release. Desktop Web is red on `main` today (10 tests need
-   a live node or outside host), so the workflow runs only mocked specs: `agent-access`, `apps`,
-   `connector-admin-client` and `my-assistant`.
+   a live node or outside host), so the workflow runs only fully mocked specs: `agent-access`, `apps` and
+   `my-assistant` (`connector-admin-client` leaks to the saved live node and times out on a runner).
+   The PA4 mock must therefore answer every vamd path itself (PA-R324).
 4. **"One pass against the lane's real PA3 JSON" at close.** Default: capture the thread reads,
    messages and run events from a PA3 scenario run on the VAM lane (D1) as fixture JSON and re-run
    M10 to M12 on them with the same mock; no live vamd in Squrell-App tests.
