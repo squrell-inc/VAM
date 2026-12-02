@@ -183,11 +183,22 @@ user. It names `who` and the change; it does not quote policy text beyond what
 |---|---|---|
 | `SELF`, true | `Fix: <exact command>` (e.g. `vam secrets set GITHUB_TOKEN --from-env <VAR>`) | button that calls the write route (set secret opens the existing secret form; connect opens the connect flow) |
 | `AGENT_OWNER` or `ORG_ADMIN`, caller holds the right | as above | button |
-| someone else | `Ask: <who> to <change>; vam fix request <id>` | "Ask <who>" button |
+| someone else | `Ask: <who> to <change>; vam change-requests approve <id>` | "Ask <who>" button |
 
 Clients choose the action from `change` (closed enum) and fill it from
 `target`. They never call an arbitrary path from the body: `route` is checked
 against the client's own list for that `change`, and a mismatch shows text only.
+
+> **Amended 2026-12-01 (fix card on Jig, owner-approved).** The fix request route below is
+> gone. A denial is shown as the built-in Jig card `vam.fix` (text, change, target, and an
+> `offer` or `ask` row). Both buttons are a plain Jig `submit`; the click answers the denial's
+> `decisionRef` through `POST /v1/change-requests/{decisionRef}/decide {decision}`, the S3
+> queue route. The host applies the fix with the clicker's rights (records a connect, secret
+> or enable form in `next`, writes the owner's draft permissions, or moves a Space's version),
+> or queues it for the agent's owner or the org admins as a `change_proposals` row with
+> `source: denial` and a `change.requested` notification. `fix.requested`, the
+> `fix_requests` table (migrated once into the queue) and `vam fix request` are removed; the
+> CLI's Ask line names `vam change-requests approve <ref>`. Jig gained no new action kind.
 
 **Requests to the right person.** For `REQUEST_AGENT_ACCESS` the button calls
 the agent access route. For every other fix that the caller cannot apply, the

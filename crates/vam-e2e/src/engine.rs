@@ -2633,7 +2633,7 @@ impl Engine {
             Step::PutDraft(x) => self.put_draft(x, &s.id),
             Step::SetRole(x) => self.set_role(x),
             Step::CreateUser(x) => self.create_user(x, &s.id),
-            Step::FixRequest(x) => self.fix_request(x),
+            Step::Fix(x) => self.fix(x),
         }
     }
 }
