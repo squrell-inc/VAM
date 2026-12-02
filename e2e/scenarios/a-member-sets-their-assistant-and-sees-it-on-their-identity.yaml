@@ -10,7 +10,9 @@ given:
   - agent-plain
 when:
   - identity-request: { as: member, credential: key, method: post, path: /v1/spaces, status: 200, body: { agentUrn: "{{urn:agent-plain}}", label: mine }, remember: { field: spaceId, as: sp } }
-  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}" }, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}" }, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user, primaryAgent.spaceId: { absent: true } } }
+  # PA-R10: no spaceId was stored and no default Space exists yet (the Space above is not the default).
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.spaceId: { absent: true } } }
 then:
   - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user, primaryAgent.stale: false } }
   - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}", spaceId: "{{sp}}" }, fields: { primaryAgent.spaceId: "{{sp}}" } }

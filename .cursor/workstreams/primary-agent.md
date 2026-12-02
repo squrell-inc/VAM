@@ -148,7 +148,7 @@ is the existing `resolve_agent`, covered by unit tests.
 
 #### Items
 
-- [ ] **PA-1.0** (W0, harness and scenarios; PA-R2 to R7, R9 to R30, R32): S1 to S8 as `pending` with
+- [x] **PA-1.0** (W0, harness and scenarios; PA-R2 to R7, R9 to R30, R32): S1 to S8 as `pending` with
   `expectFail: { step, class: product }`; world piece `e2e/world/marketplace-assistant.yaml` and fixture
   `e2e/world/fixtures/marketplace-assistant/` (admin-added, its own publisher domain, one listing of one
   released agent with `access.default (org, everyone)` and `builtin:delegate_run: ask`, shape copied
@@ -209,7 +209,7 @@ R-cli = `a-member-browses-requests-and-leaves-an-agent-from-the-cli`.
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| 0 | PA-1.0 | none (S1..S8 red, right reason) | vam | Sonnet low | 60 min | approval | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [ ] | |
+| 0 | PA-1.0 | none (S1..S8 red, right reason) | vam | Sonnet low | 60 min | approval | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [x] | PR #267 |
 | 1 | PA-1.1, 1.2, 1.5 | S5 | vam | Sonnet medium (migration, proto and baseline, two new routes) | 90 min | 0 | `CI: scenarios=<S-all>,<R-node>,<R-me> tests=workspace` | [ ] | |
 | 2 | PA-1.3, 1.4 | S1, S2, S3, S4, S8 | vam | Sonnet medium (new route, resolver logic the plan cannot fully pin; not high: it reuses the frozen access and Space helpers and adds no new boundary) | 120 min | 1 | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [ ] | |
 | 3 | PA-1.6, 1.7 | S6, S7 | vam | Sonnet low (one crate, existing CLI patterns) | 60 min | 2 | `CI: scenarios=<S-all>,<R-cli>` | [ ] | |

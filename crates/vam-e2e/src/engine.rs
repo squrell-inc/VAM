@@ -844,18 +844,29 @@ impl Engine {
         })
     }
 
-    /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
-    /// run-unique and the vamd is throwaway.
     /// Clears the node default assistant a scenario set, before its marketplace goes (the default
     /// may name an installed agent). A missing route (404/405) is fine: nothing was set.
     fn cleanup_node_primary(&mut self) {
         if std::mem::take(&mut self.node_primary_touched) {
-            let _ = self
+            match self
                 .api
-                .put("/v1/node/primary-agent", &json!({ "agentUrn": "" }));
+                .put("/v1/node/primary-agent", &json!({ "agentUrn": "" }))
+            {
+                Ok(r) if r.ok() || matches!(r.status, 404 | 405) => {}
+                Ok(r) => eprintln!(
+                    "vam-e2e: cleanup: the node default assistant could not be cleared ({} {})",
+                    r.status,
+                    self.scrub(&r.body.chars().take(200).collect::<String>())
+                ),
+                Err(_) => eprintln!(
+                    "vam-e2e: cleanup: the node default assistant could not be cleared (no answer)"
+                ),
+            }
         }
     }
 
+    /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
+    /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
         let runs = self.ctx.runs.clone();
         self.revoke_app_keys();
