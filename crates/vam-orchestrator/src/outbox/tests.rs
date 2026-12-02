@@ -1352,9 +1352,10 @@ fn a_default_deny_names_the_agents_owner_and_the_event_carries_the_same_denial()
         fix.route.as_ref().unwrap().path,
         format!("/v1/agents/{AGENT}/permissions")
     );
-    // The caller owns the agent: the fix is theirs to apply, so no stored row.
+    // The caller owns the agent: the fix is theirs to apply, and the card's click answers the
+    // stored row.
     assert!(fix.caller_can_apply);
-    assert!(d.decision_ref.is_empty());
+    assert!(d.decision_ref.starts_with("dnl_"), "{}", d.decision_ref);
     assert_eq!(d.text, "The agent's owner can allow run for this agent.");
     let event = &policy_decided(&fx, "run")[0];
     assert_eq!(event["disposition"], "DENY");
@@ -1592,7 +1593,7 @@ fn a_connector_the_node_does_not_have_has_no_fix_and_no_subject() {
 }
 
 #[test]
-fn a_connector_park_keeps_its_text_and_carries_a_connect_denial_without_a_row() {
+fn a_connector_park_keeps_its_text_and_carries_a_connect_denial_with_a_row() {
     use crate::connector_park::ConnectorGate;
     let fx = default_deny();
     let resp = gated(
@@ -1617,7 +1618,8 @@ fn a_connector_park_keeps_its_text_and_carries_a_connect_denial_without_a_row() 
     assert_eq!(fix.change, vam_spec::v1::FixChange::ConnectConnector as i32);
     assert_eq!(fix.who, vam_spec::v1::FixWho::Self_ as i32);
     assert!(fix.caller_can_apply);
-    assert!(d.decision_ref.is_empty(), "the member connects: no row");
+    // The member connects from the card: the row is what the card's click answers.
+    assert!(d.decision_ref.starts_with("dnl_"), "{}", d.decision_ref);
     let rows: i64 = fx
         .store
         .connection
@@ -1625,7 +1627,7 @@ fn a_connector_park_keeps_its_text_and_carries_a_connect_denial_without_a_row() 
         .unwrap()
         .query_row("SELECT COUNT(*) FROM denials", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(rows, 0);
+    assert_eq!(rows, 1);
     // A park is not a decision: no `policy.decided` for it.
     assert!(policy_decided(&fx, "run").is_empty());
 }

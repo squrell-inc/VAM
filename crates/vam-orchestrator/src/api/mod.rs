@@ -13,7 +13,6 @@ pub mod connectors;
 pub mod contacts;
 pub mod decide;
 pub mod error;
-pub mod fix_requests;
 mod inbox;
 pub mod login;
 pub mod marketplaces;
@@ -232,7 +231,6 @@ pub fn router(state: AppState) -> Router {
         .merge(app_spaces::routes())
         .merge(space_upgrade::routes())
         .merge(notifications::routes())
-        .merge(fix_requests::routes())
         .merge(contacts::routes())
         .merge(node_notify::routes())
         .merge(connectors::routes())
@@ -1564,7 +1562,9 @@ async fn create_run(
     // The one start path: the queue starter calls the same function.
     match run_start::start_run(&state, &caller, req, opts).await {
         Ok(outcome) => outcome.to_http(&state),
-        Err(err) => Err(err.into_api()),
+        Err(err) => Err(err
+            .into_api()
+            .offer_fixes(&state.store, auth.owner_user_id())),
     }
 }
 

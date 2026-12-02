@@ -93,7 +93,7 @@ fn parse_body(body: &str) -> ApiBody {
 enum Next {
     /// The caller can do it: the command (or step) to run.
     Fix(String),
-    /// Someone else must: who, what, and the reference `vam fix request` takes.
+    /// Someone else must: who, what, and the reference `vam change-requests approve` takes.
     Ask(String),
 }
 
@@ -186,7 +186,7 @@ fn next_step(denial: &Value) -> Option<Next> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_');
     Some(Next::Ask(if valid_ref {
-        format!("{who_text} to {change_text}; vam fix request {reference}")
+        format!("{who_text} to {change_text}; vam change-requests approve {reference}")
     } else {
         format!("{who_text} to {change_text}")
     }))
@@ -251,7 +251,11 @@ fn hint(method: &str, path: &str, status: u16, body: &ApiBody) -> (String, Strin
             "vam login as a user who has the required scope".into(),
         );
     }
-    if method == "POST" && path == "/v1/fix-requests" && status == 404 {
+    if method == "POST"
+        && path.starts_with("/v1/change-requests/dnl_")
+        && path.ends_with("/decide")
+        && status == 404
+    {
         return (
             "a reference from your own refusal, no more than 30 days old".into(),
             "run the refused command again as the same user and copy the reference from its Ask: line".into(),
@@ -738,9 +742,10 @@ mod tests {
     }
 
     #[test]
-    fn a_fix_request_for_a_reference_that_is_not_yours_says_where_to_get_one() {
+    fn a_fix_answer_for_a_reference_that_is_not_yours_says_where_to_get_one() {
         let raw = body("NotFound", "denial not found", false);
-        let text = failure("POST", "/v1/fix-requests", 404, &raw).to_string();
+        let path = "/v1/change-requests/dnl_aaaaaaaaaaaaaaaaaaaaaaaaaa/decide";
+        let text = failure("POST", path, 404, &raw).to_string();
         assert!(text.contains("Wrong: denial not found."), "{text}");
         assert!(
             text.contains("Expected: a reference from your own refusal"),
@@ -756,7 +761,7 @@ mod tests {
             "nobody can be asked to apply this fix right now",
             false,
         );
-        let text = failure("POST", "/v1/fix-requests", 409, &raw).to_string();
+        let text = failure("POST", path, 409, &raw).to_string();
         assert!(text.contains("nobody can be asked"), "{text}");
         assert!(!text.contains("your own refusal"), "{text}");
     }
@@ -1036,7 +1041,7 @@ mod tests {
         );
         let text = failure("POST", "/v1/runs", 412, &member).to_string();
         assert!(
-            text.contains("\nAsk: an org admin to set the secret never-set-token; vam fix request dnl_01HZZZZZZZZZZZZZZZZZZZZZZZ"),
+            text.contains("\nAsk: an org admin to set the secret never-set-token; vam change-requests approve dnl_01HZZZZZZZZZZZZZZZZZZZZZZZ"),
             "{text}"
         );
         assert!(!text.contains("Fix:"), "{text}");
@@ -1058,7 +1063,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "Ask: an org admin to set the secret never-set-token; vam fix request dnl_abc"
+                "Ask: an org admin to set the secret never-set-token; vam change-requests approve dnl_abc"
             ),
             "{text}"
         );
@@ -1122,7 +1127,7 @@ mod tests {
         .to_string();
         assert!(
             text.contains(
-                "Ask: the agent's owner to allow the host example.com; vam fix request dnl_h1"
+                "Ask: the agent's owner to allow the host example.com; vam change-requests approve dnl_h1"
             ),
             "{text}"
         );
