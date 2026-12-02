@@ -634,6 +634,9 @@ async fn main() {
             .or_exit("startup reconciliation failed");
 
     tracing::info!("{}", report.to_json());
+    // Read once at start, so an invalid value warns here (PA-R208, owner decision 6).
+    let delegation_limit = vam_orchestrator::delegation::init_limit_from_env();
+    tracing::info!("delegations per task: {delegation_limit}");
     // Terminal runs that never got a receipt (a crash between the end and the issue).
     let reconciled = vam_orchestrator::receipt::issue_missing_receipts(&store, 0);
     if reconciled > 0 {

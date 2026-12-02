@@ -629,7 +629,7 @@ receipts and restart `receipt-verifies-offline-and-fails-on-tamper`, `old-receip
   or for D6, whose assistant is allowed, the first tool result naming `delegate_run`), since the tool
   is not offered and the mock call fails as "a tool the request does not offer". Any earlier failure (arrange, harness,
   `check`) is wrong. Check also: `cargo test -p vam-e2e`, `cargo run -p vam-e2e -- check`.
-- [ ] **PA-3.1** (W1; PA-R218, R219): `RunSource` gains `Delegate {parent_run_id}` and
+- [x] **PA-3.1** (W1; PA-R218, R219): `RunSource` gains `Delegate {parent_run_id}` and
   `Report {child_run_id}` (or equivalent), `record()` writes `delegate:<parentRunId>` /
   `report:<childRunId>` (decision 1); `DELEGATE_RUN_SOURCE` is dropped and `run_finished_wanted`
   leaves out the `delegate:` prefix and `report:` (decision 12); the loop guard refuses any non-NULL
@@ -637,14 +637,14 @@ receipts and restart `receipt-verifies-offline-and-fails-on-tamper`, `old-receip
   `vam-orchestrator::grants::loop_guard_refuses_delegate_and_report_runs`,
   `vam-orchestrator::delegation::run_source_of_child_and_report`; notifications tests move to the
   new prefix.
-- [ ] **PA-3.2** (W1; R208's limit setting, shared with PA-3.4; the store PA-3.5 and PA-3.8 write): `delegations` table (`child_run_id` key,
+- [x] **PA-3.2** (W1; R208's limit setting, shared with PA-3.4; the store PA-3.5 and PA-3.8 write): `delegations` table (`child_run_id` key,
   `parent_run_id`, `parent_space_id`, `parent_thread_id`, `owner_user_id`, `agent_urn`,
   `request_digest` = sha256 of `message`, `state`, `reported_at`, `created_at`, plus the asked
   `title` and the host reason, needed by R226 and decision 15) in new `delegation.rs`; insert, state
   update, count per `parent_run_id`, list per parent thread; `VAMD_MAX_DELEGATIONS_PER_TASK` read
   once at start, 0 / negative / non-numeric read as 4 with a warning (decision 6). Unit test
   `vam-orchestrator::delegation::limit_reads_the_env_override`.
-- [ ] **PA-3.3** (W1; PA-R201, R202): guest `delegate_run_tool_spec` beside
+- [x] **PA-3.3** (W1; PA-R201, R202): guest `delegate_run_tool_spec` beside
   `notifications_list_tool_spec` (`skills.rs:529`, pushed with it; `agentUrn` required with the
   host-filled enum, `title` 1 to 80, `message` up to 32 KiB, `threadId` optional); host catalog entry
   `side_effect: MutableExternal`, classified as `builtin:delegate_run` (`session_targets.rs:188`),
@@ -735,7 +735,7 @@ Each wave PR sets its items' requirements to `Status: met` in the spec and flips
 | Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 0 | PA-3.0 | none (D1..D11 red, right reason) | none | vam | Sonnet low | 90 min | approval | `CI: scenarios=the-assistant-hands-work-to-another-agent-and-reports-back,a-denied-delegation-starts-nothing,a-delegated-agent-cannot-delegate-again,an-assistant-cannot-delegate-to-itself,a-delegation-to-an-agent-the-member-may-not-use-is-refused,a-fifth-delegation-in-one-task-is-refused,a-delegated-agent-asks-the-member-in-its-own-thread,a-delegation-to-a-busy-space-waits-its-turn,a-queued-delegation-whose-access-is-removed-reports-not-started,waiting-reports-survive-a-stop-and-arrive-as-one-task,a-delegation-continues-an-earlier-child-thread,scheduled-message-runs-at-its-time,approval-suspends-and-resumes` | [x] | W0 PR |
-| 1 | PA-3.1, 3.2, 3.3 | D2 | PA-R201, R202, R218, R219 (R208 env read, shared with W2) | vam | Opus high (loop guard and a new tool's permission classification: authorization) | 120 min | 0 | `CI: scenarios=a-denied-delegation-starts-nothing,scheduled-message-runs-at-its-time,triggered-run-cannot-arm-another-trigger,schedule-is-saved-only-after-the-user-approves,background-run-end-notifies-and-chat-turn-does-not,approval-suspends-and-resumes,a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source lane=yes` | [ ] | |
+| 1 | PA-3.1, 3.2, 3.3 | D2 | PA-R201, R202, R218, R219 (R208 env read, shared with W2) | vam | Opus high (loop guard and a new tool's permission classification: authorization) | 120 min | 0 | `CI: scenarios=a-denied-delegation-starts-nothing,scheduled-message-runs-at-its-time,triggered-run-cannot-arm-another-trigger,schedule-is-saved-only-after-the-user-approves,background-run-end-notifies-and-chat-turn-does-not,approval-suspends-and-resumes,a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source lane=yes` | [x] | W1 PR |
 | 2 | PA-3.4 | D4, D5 | PA-R203 to R209 | vam | Opus high (access and refusal checks; hidden must equal missing) | 90 min | 1 | `CI: scenarios=an-assistant-cannot-delegate-to-itself,a-delegation-to-an-agent-the-member-may-not-use-is-refused,a-denied-delegation-starts-nothing,a-hidden-agent-answers-like-a-missing-one-on-every-catalog-route,an-app-run-is-refused-after-the-owners-access-is-revoked,approval-suspends-and-resumes,stop-denies-a-pending-approval` | [ ] | |
 | 3 | PA-3.5 | D3, D11 | PA-R210 to R214, R220 (delegate) | vam | Opus high (runs as the person from a copied caller; row recorded before the answer) | 120 min | 2 | `CI: scenarios=a-delegated-agent-cannot-delegate-again,a-delegation-continues-an-earlier-child-thread,a-denied-delegation-starts-nothing,an-assistant-cannot-delegate-to-itself,a-delegation-to-an-agent-the-member-may-not-use-is-refused,a-person-thread-reads-as-person-origin,a-continued-thread-keeps-its-origin,a-person-task-start-names-the-person-source,the-node-default-assistant-applies-until-a-member-picks-their-own,approval-suspends-and-resumes` | [ ] | |
 | 4 | PA-3.6 | D6, D7 | PA-R221, R222, R223 | vam | Sonnet medium (one read, one display-only card; vam-spec forces the workspace) | 90 min | 3 | `CI: scenarios=a-fifth-delegation-in-one-task-is-refused,a-delegated-agent-asks-the-member-in-its-own-thread,a-delegated-agent-cannot-delegate-again,a-delegation-continues-an-earlier-child-thread,long-task-posts-progress,member-asks-an-org-admin-from-the-fix-card,a-person-thread-reads-as-person-origin tests=workspace` | [ ] | |
@@ -800,3 +800,4 @@ the receipts; each earlier wave's CI keeps the scenarios already green.
 | 2026-12-02 | PA2 | W3 #270 merged: author on your messages, ThreadOrigin/ThreadChild/MessageAuthor in openapi.yaml, SDK regenerated (R112, R114 met). Phase verified: green 6/6 (+ regression), red 0, fix cycles 0, phase wall time about 3 h |
 | 2026-12-02 | PA3 | PA3 breakdown drafted (11 scenarios, W0 + 8 build waves, harness additions in W0), awaiting approval |
 | 2026-12-02 | PA3 | Plan approved by Roshan; main merged into the lane (#278) |
+| 2026-12-02 | PA3 | W1: run sources `delegate:`/`report:`, loop guard on any non-NULL source, `delegations` table, `VAMD_MAX_DELEGATIONS_PER_TASK`, `delegate_run` offered on an exact allow/ask rule and asked on the approval card (W1 stub answers `delegate_unavailable:`) (R201, R202, R218, R219 met). D2 active (mock rule for the deny note fixed); D1, D3-D11 `expectFail` moved to the W1 stub's step, class `scenario`. Green 1 (+7 regression), red 10 (right reason), fix cycles 1, about 90 min |

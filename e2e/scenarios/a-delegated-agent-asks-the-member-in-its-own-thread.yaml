@@ -47,4 +47,4 @@ mock:
   - when: { contains: "<vam:report" }
     reply: { text: "The note is written." }
 status: pending
-expectFail: { step: when.1, class: product }
+expectFail: { step: when.3, class: scenario }

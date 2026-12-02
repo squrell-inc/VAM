@@ -36,4 +36,4 @@ mock:
           title: "Do it myself"
           message: "e2e-step:child Never starts. mock-script:an-assistant-cannot-delegate-to-itself"
 status: pending
-expectFail: { step: when.1, class: product }
+expectFail: { step: when.3, class: scenario }

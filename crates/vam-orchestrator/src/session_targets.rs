@@ -36,6 +36,9 @@ const PLAYBOOK_CONTROL_TOOLS: &[&str] = &[
     "check_playbook_finish",
     crate::playbook_activation::START_PLAYBOOK_TOOL,
     crate::notifications_tool::TOOL,
+    // A host tool with no skill: without this it would get no target. Classified as
+    // `builtin:delegate_run` (PA-R202).
+    crate::delegation::TOOL,
 ];
 
 /// Where a session tool comes from.
@@ -130,9 +133,13 @@ impl SessionToolTarget {
     /// permissions resolver wrote; a test pins the wording against the resolver.
     pub fn agent_deny_is_default(&self) -> bool {
         self.agent_rule == ScopeRule::Deny
-            && [DEFAULT_DENY_RULE, NOTIFICATIONS_OPT_IN_RULE]
-                .iter()
-                .any(|rule| label_rule_is(&self.agent_label, rule))
+            && [
+                DEFAULT_DENY_RULE,
+                NOTIFICATIONS_OPT_IN_RULE,
+                DELEGATE_OPT_IN_RULE,
+            ]
+            .iter()
+            .any(|rule| label_rule_is(&self.agent_label, rule))
     }
 
     /// The `Tool` entity for a Cedar request. All four attributes are set.
@@ -292,6 +299,18 @@ pub fn targets_for_agent(
                         provenance.agent_origin.clone(),
                     );
                 }
+                // Opt-in only (owner decision 3): `delegate_run` is offered only when a rule
+                // names this exact tool with allow or ask; no default or wildcard offers it.
+                if classified.kind == SourceKind::Builtin
+                    && entry.tool_name == crate::delegation::TOOL
+                    && !crate::delegation::offers(Some(permissions))
+                {
+                    scoped.agent = ScopeLabel::new(
+                        ScopeRule::Deny,
+                        DELEGATE_OPT_IN_RULE,
+                        provenance.agent_origin.clone(),
+                    );
+                }
                 scoped
             }
             Err(err) => {
@@ -317,6 +336,7 @@ pub fn targets_for_agent(
 /// The rule label `vam_security::resolve_tool` writes for `tools.default: deny`.
 const DEFAULT_DENY_RULE: &str = "tools:* default deny";
 const NOTIFICATIONS_OPT_IN_RULE: &str = "opt-in tool (needs an explicit allow rule)";
+const DELEGATE_OPT_IN_RULE: &str = "opt-in tool (needs an explicit allow or ask rule)";
 const OUTBOX_DEFAULT_RULE: &str = "conversation tool (host default)";
 
 /// `post_message` and `show` stay with an agent that never named them (AR-3.9, Q10),
@@ -983,6 +1003,46 @@ mod tests {
             by_name(&rows, "notifications_list").agent_rule,
             ScopeRule::Allow
         );
+    }
+
+    #[test]
+    fn delegate_run_is_a_builtin_target_offered_only_by_an_allow_or_ask_rule() {
+        let cat = [crate::delegation::catalog_entry()];
+        // Classified explicitly: a host tool with no skill, still `builtin:delegate_run`.
+        for permissions in [deny_by_default(), defaults()] {
+            let (rows, skipped) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+            assert!(skipped.is_empty(), "{skipped:?}");
+            let row = by_name(&rows, "delegate_run");
+            assert_eq!(row.target, "builtin:delegate_run");
+            assert_eq!(row.source_kind, SourceKind::Builtin);
+            assert_eq!(
+                row.side_effect,
+                vam_spec::v1::SideEffectClass::MutableExternal as i64
+            );
+            // No rule names it: not offered, whatever the default.
+            assert_eq!(row.agent_rule, ScopeRule::Deny);
+            assert!(row.agent_deny_is_default(), "{}", row.agent_label);
+        }
+        for (decision, want) in [
+            (PermissionDecision::Ask, ScopeRule::Ask),
+            (PermissionDecision::Allow, ScopeRule::Allow),
+        ] {
+            let mut permissions = deny_by_default();
+            permissions.tools.as_mut().unwrap().rules = vec![PermissionRule {
+                target: "builtin:delegate_run".to_string(),
+                decision: decision as i32,
+            }];
+            let (rows, _) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+            assert_eq!(by_name(&rows, "delegate_run").agent_rule, want);
+        }
+        // A wildcard allow does not opt in.
+        let mut permissions = deny_by_default();
+        permissions.tools.as_mut().unwrap().rules = vec![PermissionRule {
+            target: "tools:*".to_string(),
+            decision: PermissionDecision::Allow as i32,
+        }];
+        let (rows, _) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+        assert_eq!(by_name(&rows, "delegate_run").agent_rule, ScopeRule::Deny);
     }
 
     #[test]

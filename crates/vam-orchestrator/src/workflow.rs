@@ -676,6 +676,7 @@ impl SqliteWorkflowStore {
             crate::notifications::initialize_schema(&connection)?;
             crate::denials::initialize_schema(&connection)?;
             crate::change_proposal::initialize_schema(&connection)?;
+            crate::delegation::initialize_schema(&connection)?;
             crate::denial_fix::migrate_fix_requests(&connection)?;
             crate::contacts::initialize_schema(&connection)?;
             crate::node_notify::initialize_schema(&connection)?;
@@ -949,6 +950,11 @@ impl SqliteWorkflowStore {
             crate::mcp_registry::mcp_model_description(self, session_id, tool_name);
         let approval_message = match custom {
             Some(custom) => custom.message.clone(),
+            // The existing card shows the agent, title and exact message (PA-R202).
+            None if tool_name == crate::delegation::TOOL => crate::delegation::approval_message(
+                &args_value,
+                &crate::delegation::run_offered_agents(self, &key.run_id),
+            ),
             None => {
                 render_approval_message_with_description(tool_name, model_description.as_deref())
             }

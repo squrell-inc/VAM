@@ -56,13 +56,13 @@ with `agentUrn` (required; at most 20 agents the person may use, the run's own l
 (1 to 80 chars), `message` (up to 32 KiB) and optional `threadId`.
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::agent_list_leaves_out_the_caller_and_stops_at_20)
 Contract: `delegate_run` input schema (beside `notifications_list_tool_spec`, `crates/vam-runtime/src/skills.rs:529`)
-Status: pending
+Status: met
 
 **PA-R202** WHEN the assistant calls `delegate_run` THE SYSTEM SHALL decide it as side effect
 `MutableExternal` on target `builtin:delegate_run` under the assistant's own policy, so it asks
 first by default on the existing approval card showing the agent, title and exact message.
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back
-Status: pending
+Status: met
 
 **PA-R203** WHEN the person denies the approval THE SYSTEM SHALL refuse at the call and record no
 thread, run, delegations row, card or report, as for every refusal in PA-R204 to PA-R209.
@@ -148,12 +148,12 @@ Status: pending
 `schedule_create`) THE SYSTEM SHALL refuse it with the loop guard message (today `grants.rs:249`
 refuses only `broker:` sources; owner decision 2).
 Proves: Unproven (unit test: vam-orchestrator::grants::loop_guard_refuses_delegate_and_report_runs); scheduled-message-runs-at-its-time (existing, stays green)
-Status: pending
+Status: met
 
 **PA-R219** WHEN vamd starts a child or a report THE SYSTEM SHALL write `runs.source`
 `delegate:<parentRunId>` or `report:<childRunId>` (`api/run_start.rs:44-49`; owner decision 1).
 Proves: Unproven (unit test: vam-orchestrator::delegation::run_source_of_child_and_report)
-Status: pending
+Status: met
 
 **PA-R220** WHEN a child's or a report's task starts THE SYSTEM SHALL write `task_start` `source`
 `{kind: delegate, parentRunId, byAgent}` or `{kind: report, childRunId, agentUrn, outcome,

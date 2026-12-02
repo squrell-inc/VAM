@@ -239,16 +239,16 @@ pub fn check_call(
     let Some(permission) = manifest.run_request_permission.as_ref() else {
         return Ok(None);
     };
-    // Loop guard (decision 6): the authoritative `runs.source`, never the evidence table.
+    // Loop guard (decision 6): the authoritative `runs.source`, never the evidence table. Any
+    // run a person did not start is refused: a trigger (`broker:`), a delegated child
+    // (`delegate:`) or a report turn (`report:`) (PA-R218, owner decision 2).
     if permission
         .loop_guarded_tools
         .iter()
         .any(|t| t == facts.tool)
     {
         match store.run_source(facts.run_id) {
-            Ok(Some(source)) if source.starts_with("broker:") => {
-                return Err(LOOP_GUARD_MESSAGE.to_string())
-            }
+            Ok(Some(_)) => return Err(LOOP_GUARD_MESSAGE.to_string()),
             Ok(_) => {}
             Err(_) => {
                 return Err(refuse(
@@ -923,8 +923,49 @@ mod tests {
     #[test]
     fn run_task_source_other_broker_is_none() {
         let s = SqliteWorkflowStore::in_memory().unwrap();
-        put_run_with(&s, "r1", Some("broker:vam.delegate"), Some("rg_1"));
+        put_run_with(&s, "r1", Some("broker:vam.other"), Some("rg_1"));
         assert_eq!(s.run_task_source("r1"), None);
         assert_eq!(s.run_task_source("missing"), None);
+    }
+
+    #[test]
+    fn loop_guard_refuses_delegate_and_report_runs() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        let manifest = vam_spec::v1::CapabilityManifest {
+            broker_id: "vam.schedule".into(),
+            run_request_permission: Some(vam_spec::v1::RunRequestPermission {
+                grant_tools: vec!["schedule_create".into()],
+                loop_guarded_tools: vec!["schedule_create".into()],
+                surface: "schedule".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let facts = |run_id: &'static str| CallFacts {
+            broker_id: "vam.schedule",
+            tool: "schedule_create",
+            run_id,
+            owner: "local",
+            calling_agent: "urn:vam:agent:local/acme/bot",
+            calling_space_fallback: "",
+        };
+        for (id, source) in [
+            ("child", "delegate:urn:vam:run:local.vam.dev/acme/parent"),
+            ("report", "report:urn:vam:run:local.vam.dev/acme/child"),
+            ("trig", "broker:vam.schedule"),
+        ] {
+            put_run_with(&s, id, Some(source), None);
+            let refused = check_call(&s, &manifest, &facts(id), None)
+                .err()
+                .expect("refused");
+            assert_eq!(refused, LOOP_GUARD_MESSAGE, "{source}");
+        }
+        // A person's run passes the guard (no `run` argument: no grant to issue).
+        put_run_with(&s, "person", None, None);
+        assert!(check_call(&s, &manifest, &facts("person"), None)
+            .unwrap()
+            .is_none());
+        // A missing run fails closed.
+        assert!(check_call(&s, &manifest, &facts("missing"), None).is_err());
     }
 }
