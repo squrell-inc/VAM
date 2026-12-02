@@ -54,48 +54,48 @@ starts. PA3 then only adds writers for sub-agent threads and reports; PA4 can re
 add `origin_kind`, `origin_space_id`, `origin_thread_id`, `origin_run_id` and `started_by_agent_urn`
 to `threads` as nullable TEXT columns, and leave every existing row unchanged.
 Proves: Unproven (unit test: vam-orchestrator::spaces::thread_origin_columns_added_without_rewrite)
-Status: pending
+Status: met
 
 **PA-R102** WHEN vamd writes or reads `origin_kind` THE SYSTEM SHALL check it in the Rust store
 path, not with a database CHECK constraint (Part 2 adds `request`): a write takes only `person`,
 `sub_agent` or `schedule`, and a stored value outside those reads by the PA-R105 fallback.
 Proves: Unproven (unit test: vam-orchestrator::spaces::origin_kind_checked_in_the_store_path)
-Status: pending
+Status: met
 
 **PA-R103** WHEN any path other than a grant creates a thread row (`created_via` `run` or `api`)
 THE SYSTEM SHALL write `origin_kind = person` and leave the other four origin columns NULL. The
 upgrade continuation thread follows PA-R115 instead.
 Proves: a-person-thread-reads-as-person-origin
-Status: pending
+Status: met
 
 **PA-R104** WHEN a schedule's grant issuance creates a new thread THE SYSTEM SHALL write
 `origin_kind = schedule` on its row and leave the other four origin columns NULL.
 Proves: a-scheduled-thread-reads-as-schedule-origin
-Status: pending
+Status: met
 
 **PA-R105** WHEN a thread row has no `origin_kind` THE SYSTEM SHALL read its origin as `schedule`
 if its `created_via` is `grant` and as `person` otherwise, without writing to the row.
 Proves: Unproven (unit test: vam-orchestrator::spaces::legacy_thread_rows_read_origin_from_created_via)
-Status: pending
+Status: met
 
 **PA-R106** WHEN the owner reads a Space THE SYSTEM SHALL add `origin` to each entry of `threads`,
 as `{kind}` with `kind` from PA-R103 to PA-R105 and no `from*` or `startedBy` keys.
 Proves: a-person-thread-reads-as-person-origin, a-scheduled-thread-reads-as-schedule-origin
 Contract: GET /v1/spaces/{id}, 200 response, `threads[].origin` (ThreadOrigin)
-Status: pending
+Status: met
 
 **PA-R107** WHEN the owner reads one thread THE SYSTEM SHALL add `origin` as in PA-R106, read a
 thread that has no `threads` row (known only to the thread log) as `{kind: person}`, and return
 `origin` and `children: []` also for a grant thread that has no log yet (`empty_loaded`).
 Proves: a-person-thread-reads-as-person-origin, a-scheduled-thread-reads-as-schedule-origin
 Contract: GET /v1/workspaces/{id}/threads/{thread}, 200 response, `origin` (ThreadOrigin)
-Status: pending
+Status: met
 
 **PA-R108** WHEN the owner reads one thread THE SYSTEM SHALL add `children` as an array, which is
 empty for every thread in PA2.
 Proves: a-person-thread-reads-as-person-origin, a-scheduled-thread-reads-as-schedule-origin
 Contract: GET /v1/workspaces/{id}/threads/{thread}, 200 response, `children` (ThreadChild[])
-Status: pending
+Status: met
 
 **PA-R109** WHEN a task starts or resumes in a run whose `runs.source` IS NULL THE SYSTEM SHALL
 write `source: {kind: person}` in that `task_start` body. The source reaches the recorder from
@@ -138,7 +138,7 @@ the log meta on the thread read.
 Proves: thread-that-used-a-removed-tool-continues-in-a-new-thread, thread-is-reached-by-its-id,
 space-and-thread-can-be-renamed-in-place (all existing, stay green)
 Contract: GET /v1/spaces/{id}; GET /v1/workspaces/{id}/threads/{thread}; .../messages
-Status: pending
+Status: met
 
 **PA-R114** WHEN PA2 ships THE SYSTEM SHALL document `origin`, `children` and `author` on the three
 changed routes in `docs/api/openapi.yaml`, as components `ThreadOrigin`, `ThreadChild` and
@@ -153,7 +153,7 @@ Status: pending
 THE SYSTEM SHALL copy the five `origin_*` columns of the thread it continues onto the new row, or
 the PA-R105 reading of that thread when its columns are NULL.
 Proves: a-continued-thread-keeps-its-origin
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
