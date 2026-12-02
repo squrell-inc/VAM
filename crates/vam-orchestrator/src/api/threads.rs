@@ -189,6 +189,31 @@ fn you_author() -> Value {
     json!({"kind": "you", "label": "You"})
 }
 
+/// The main-lane user messages of a log as `(seq, run id)`, in log order.
+fn main_user_messages(records: &[Record]) -> impl Iterator<Item = (u64, &str)> {
+    records.iter().filter_map(|r| {
+        (r.lane == MAIN_LANE
+            && r.kind == kind::MESSAGE
+            && r.message().is_some_and(|m| m.role == "user"))
+        .then_some((r.seq, r.run.as_str()))
+    })
+}
+
+/// Replaces the `author` of the entries whose seq has one in `authors` (only user messages
+/// carry an author, so nothing else changes).
+fn apply_authors(candidates: &mut [(u64, Value)], authors: &HashMap<u64, Value>) {
+    if authors.is_empty() {
+        return;
+    }
+    for (seq, entry) in candidates.iter_mut() {
+        if let (Some(author), Some(obj)) = (authors.get(seq), entry.as_object_mut()) {
+            if obj.contains_key("author") {
+                obj.insert("author".into(), author.clone());
+            }
+        }
+    }
+}
+
 /// One log record as the API shows it. Message records carry `message` (and
 /// `usage`); other kinds carry their small structured body as `detail`; a
 /// compaction summary is shown as a `message` with the rest as `detail`.
@@ -686,6 +711,19 @@ async fn list_messages(
             .collect()
     };
 
+    // A user message an agent wrote reads `your_agent` in both views: a report names the child
+    // agent (PA-R227), a child's first message the asking agent (owner decision 7).
+    let mut candidates = candidates;
+    if !loaded.legacy {
+        let authors = crate::delegation::agent_authors(
+            &state.store,
+            auth.owner_user_id(),
+            auth.has_users_admin(),
+            main_user_messages(&loaded.records),
+        );
+        apply_authors(&mut candidates, &authors);
+    }
+
     let mut records = Vec::new();
     let mut bytes = 0usize;
     let mut has_more = false;
@@ -840,6 +878,49 @@ mod author_tests {
             "summarise",
         ));
         assert!(!has_author(&v));
+    }
+
+    #[test]
+    fn an_agent_author_replaces_you_in_both_views_on_user_messages_only() {
+        // PA-R227 and owner decision 7: the author map, by seq, applies to both views.
+        let mut report = msg(
+            2,
+            MAIN_LANE,
+            "user",
+            "<vam:report agent=\"k\">x</vam:report>",
+        );
+        report.run = "run-report".into();
+        let records = vec![
+            msg(1, MAIN_LANE, "user", "hi"),
+            report,
+            msg(3, MAIN_LANE, "assistant", "ok"),
+            msg(4, vam_spec::compaction::SUMMARY_LANE, "user", "summarise"),
+        ];
+        assert_eq!(
+            main_user_messages(&records).collect::<Vec<_>>(),
+            vec![(1, "run1"), (2, "run-report")]
+        );
+        let agent = json!({"kind": "your_agent", "agentUrn": "urn:k", "label": "Kid"});
+        let authors: HashMap<u64, Value> = [(2, agent.clone()), (3, agent.clone())].into();
+        let mut all: Vec<(u64, Value)> = records.iter().map(|r| (r.seq, record_json(r))).collect();
+        apply_authors(&mut all, &authors);
+        assert_eq!(all[0].1["author"]["kind"], "you");
+        assert_eq!(all[1].1["author"], agent);
+        assert!(
+            !has_author(&all[2].1),
+            "an assistant message gets no author"
+        );
+        let ctx = assemble_context(&records, MAIN_LANE).unwrap();
+        let mut context: Vec<(u64, Value)> = ctx
+            .seqs
+            .iter()
+            .zip(ctx.messages.iter())
+            .map(|(s, m)| (*s, context_record_json(*s, m)))
+            .collect();
+        apply_authors(&mut context, &authors);
+        assert_eq!(context[0].1["author"]["kind"], "you");
+        assert_eq!(context[1].1["author"], agent);
+        assert!(!has_author(&context[2].1));
     }
 
     #[test]

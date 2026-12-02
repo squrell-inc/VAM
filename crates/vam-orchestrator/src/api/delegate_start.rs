@@ -1,4 +1,5 @@
-//! The starter of delegated child runs (PA-3.5, PA-R210, R213).
+//! The starter of delegated child runs (PA-3.5, PA-R210, R213) and of their report runs
+//! (PA-3.8, PA-R224).
 //!
 //! A child recorded behind a live task in its Space is not started here: it waits in the
 //! queue (`api/queue.rs`) as a whole run and starts when the Space frees (PA-3.7, PA-R215).
@@ -69,6 +70,62 @@ pub async fn start_children(state: &AppState) -> usize {
                     &child,
                     reason,
                     &format!("the delegated run was not started: {}", err.message),
+                );
+            }
+        }
+    }
+    started
+}
+
+/// Starts every recorded report run that can start now (PA-3.8, PA-R224), as the person (the
+/// delegation's caller copy, re-checked) and the parent Space's agent. A busy parent Space
+/// queues the report behind its live task as a whole run, never a steer (W7 joins waiting
+/// reports, PA-R228). Returns how many started. Called inside the queue starter's pass.
+pub async fn start_reports(state: &AppState) -> usize {
+    let store = &state.store;
+    let mut started = 0;
+    for report in crate::delegation::reports_to_start(store) {
+        if store.queue_start_in_progress(&report) {
+            continue;
+        }
+        let Some(prepared) = crate::delegation::prepare_report_start(store, &report) else {
+            continue;
+        };
+        let opts = StartOpts {
+            skip_if_busy: false,
+            idempotency_key: prepared.spec.idempotency_key.clone(),
+            traceparent: None,
+        };
+        let req = CreateRunRequest {
+            spec: Some(prepared.spec),
+            ..Default::default()
+        };
+        let starting = store.begin_queue_start(&report);
+        match start_run(state, &prepared.caller, req, opts).await {
+            Ok(_) => started += 1,
+            Err(StartError::Busy { .. }) => {
+                drop(starting);
+                crate::delegation::queue_report_after_busy_start(store, &report);
+            }
+            Err(err) => {
+                let err = err.into_api();
+                if (err.status == StatusCode::CONFLICT
+                    || err.status == StatusCode::TOO_MANY_REQUESTS)
+                    && err.retryable
+                {
+                    continue;
+                }
+                let reason =
+                    if err.status == StatusCode::FORBIDDEN || err.status == StatusCode::NOT_FOUND {
+                        crate::delegation::REASON_NO_ACCESS
+                    } else {
+                        crate::delegation::REASON_START_FAILED
+                    };
+                crate::delegation::report_not_started(
+                    store,
+                    &report,
+                    reason,
+                    &format!("the report was not started: {}", err.message),
                 );
             }
         }

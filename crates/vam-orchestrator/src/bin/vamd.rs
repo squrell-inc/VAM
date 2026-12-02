@@ -642,6 +642,12 @@ async fn main() {
     if reconciled > 0 {
         tracing::info!("[vamd] issued {reconciled} missing run receipt(s)");
     }
+    // Reports of children that ended while vamd was down, or before their report was queued
+    // (PA-R225); each child reports once.
+    let reported = vam_orchestrator::delegation::queue_due_reports(&store);
+    if reported > 0 {
+        tracing::info!("[vamd] queued {reported} delegation report(s)");
+    }
     if jailed_node {
         // Jails of Firecrackers that are gone (a crash, a kill -9): their directories
         // and `/tmp` links. Live ones stay for the reconciliation that adopted them.
@@ -1023,7 +1029,10 @@ async fn main() {
             interval.tick().await;
             let store = receipt_store.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                vam_orchestrator::receipt::issue_missing_receipts(&store, 10)
+                vam_orchestrator::receipt::issue_missing_receipts(&store, 10);
+                // Due delegation reports, including those that waited a minute for a receipt
+                // that cannot be signed (PA-R225).
+                vam_orchestrator::delegation::queue_due_reports(&store);
             })
             .await;
         }

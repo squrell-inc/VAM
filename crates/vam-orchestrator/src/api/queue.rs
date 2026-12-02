@@ -47,6 +47,8 @@ pub async fn run_queue_pass(state: &AppState) -> usize {
     let store = &state.store;
     // Delegated children recorded by `delegate_run` (PA-3.5) start first, in the same pass.
     let mut started = super::delegate_start::start_children(state).await;
+    // Report runs of ended children (PA-3.8) start in the same pass, before queued messages.
+    started += super::delegate_start::start_reports(state).await;
     crate::inbox::queue_ended_runs_steers(store);
     let queued = match store.list_queued() {
         Ok(rows) => rows,
@@ -244,6 +246,11 @@ pub(crate) fn prepare_queued(state: &AppState, row: &InboxRow) -> Next {
         fail(state, row, &queued_run, &why, reason);
         return Next::Nothing;
     }
+    // A queued report starts only while it can be delivered (PA-R230).
+    if let Some((reason, why)) = crate::delegation::recheck_queued_report(store, &queued_run) {
+        fail(state, row, &queued_run, &why, reason);
+        return Next::Nothing;
+    }
     let mut spec: RunSpec =
         match vam_spec::encoding::json_to_proto("vam.v1.RunSpec", &start.request) {
             Ok(spec) => spec,
@@ -299,10 +306,17 @@ pub(crate) fn expire(state: &AppState, row: &InboxRow, queued_run: &str) {
 }
 
 /// The message cannot start: its run ends FAILED with the message and the row is spent. A
-/// delegated child reads `not_started` with the short `reason` (PA-R217, decision 15).
+/// delegated child reads `not_started` with the short `reason` (PA-R217, decision 15); a report
+/// puts the undelivered event on its child run (PA-R230).
 fn fail(state: &AppState, row: &InboxRow, queued_run: &str, message: &str, reason: &str) {
     tracing::warn!("queue: {queued_run}: {message}");
-    let _ = state.store.fail_queued_run(queued_run, message);
+    let failed = state
+        .store
+        .fail_queued_run(queued_run, message)
+        .unwrap_or(false);
     let _ = state.store.mark_queued_discarded(&row.run_id, row.seq);
     crate::delegation::never_started(&state.store, queued_run, reason);
+    if failed {
+        crate::delegation::report_not_delivered(&state.store, queued_run, reason);
+    }
 }

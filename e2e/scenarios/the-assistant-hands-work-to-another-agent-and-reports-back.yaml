@@ -55,4 +55,4 @@ mock:
   - when: { step: child, stepStart: true }
     reply: { text: done }
 status: pending
-expectFail: { step: when.8, class: product }
+expectFail: { step: then.5, class: product }

@@ -355,6 +355,8 @@ impl SqliteWorkflowStore {
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let transaction = connection.unchecked_transaction()?;
         let rows = {
+            // W7 (PA-R229): a queued report task (`report:` source) is still discarded here
+            // with the person's queued messages; W7 keeps it, as delegated children are kept.
             let mut statement = transaction.prepare(&format!(
                 "SELECT {COLUMNS} FROM run_inbox
                  WHERE run_id = ?1 AND state IN ('pending','queued')

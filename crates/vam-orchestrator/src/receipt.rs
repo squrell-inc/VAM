@@ -1174,6 +1174,8 @@ pub fn issue_receipt(
         &signature.key_id,
     )?;
     tracing::info!(run_id, key_id = %signature.key_id, "[orchestrator] run receipt issued");
+    // A delegated child's report waits for this receipt to name its digest (PA-R224, R220).
+    crate::delegation::queue_report_if_due(store, run_id);
     Ok(())
 }
 

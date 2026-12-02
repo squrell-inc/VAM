@@ -54,4 +54,4 @@ mock:
   - when: { step: slow, stepStart: true }
     reply: { toolCall: { name: run, args: { command: "sleep 8" } } }
 status: pending
-expectFail: { step: then.0, class: product }
+expectFail: { step: then.6, class: product }
