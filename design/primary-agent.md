@@ -91,7 +91,7 @@ Every end state except `refused` produces exactly one report in the parent threa
 | `threads` | `origin_space_id`, `origin_thread_id`, `origin_run_id` | TEXT NULL | vamd, sub-agent threads only |
 | `threads` | `started_by_agent_urn` | TEXT NULL | vamd, sub-agent threads only |
 | `delegations` (new) | `child_run_id` (key), `parent_run_id`, `parent_space_id`, `parent_thread_id`, `owner_user_id`, `agent_urn`, `request_digest`, `state`, `reported_at`, `created_at` | TEXT / INTEGER | vamd on start; `state`, `reported_at` on end |
-| Thread log `task_start` body | `source`: `{kind: person}`, `{kind: delegate, parentRunId, byAgent}`, `{kind: report, childRunId, agentUrn, outcome, receiptDigest}` | JSON, additive (log stays v1) | thread recorder |
+| Thread log `task_start` body | `source`: `{kind: person}`, `{kind: schedule, grantId}` (a task a schedule starts), `{kind: delegate, parentRunId, byAgent}`, `{kind: report, childRunId, agentUrn, outcome, receiptDigest}` | JSON, additive (log stays v1) | thread recorder |
 | `runs.source` | `delegate:<parentRunId>`, `report:<childRunId>` (the second is already reserved in `notifications.rs`) | TEXT | vamd start path |
 
 Older threads have no origin set and read as `person`. Threads with
