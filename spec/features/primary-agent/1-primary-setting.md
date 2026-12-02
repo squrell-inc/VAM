@@ -3,7 +3,8 @@ feature: Primary agent
 code: PA
 lane: primary-agent (branch feat/primary-agent)
 phase: PA1
-status: approved
+status: verified
+verified_at: 2026-12-02  # waves #267, #269, #273, #275; listing vam-marketplace #25 (held)
 approved_by: Roshan (owner), 2026-12-02, PR #263
 design: design/primary-agent.md (§3 Data, §4 Routes and Marketplace, §5 Setting the primary, §6 last two rows, §8 PA1, §9 decisions 4 and 5)
 tracker: .cursor/workstreams/primary-agent.md (to be created at breakdown)
@@ -202,7 +203,7 @@ Status: met
 
 **PA-R31.** WHEN the Squrell PA listing (id `squrell-pa`, display name "Squrell PA") is published in the vam-marketplace repo (its own PR into its own branch there), THE SYSTEM SHALL ship one released agent with `access.default` `(org, everyone)` and the rule `builtin:delegate_run: ask`, and pass `vam catalog validate . --strict`.
 Unproven in VAM e2e: the real repo is not installed by scenarios; proven by the vam-marketplace CI (`.github/workflows/validate.yml`).
-Status: pending
+Status: met in vam-marketplace #25 (`validate` green); merge held until every node runs the agent access release
 
 **PA-R32.** WHEN an operator installs that listing and sets its agent as the node default, THE SYSTEM SHALL return it from `GET /v1/me` to a member with no pick, `source: node`.
 Scenario: `an-installed-assistant-listing-becomes-every-members-default` (new, with a fixture listing in the e2e marketplace world); builds on `a-marketplace-listing-sets-the-access-of-the-agents-it-installs`.
