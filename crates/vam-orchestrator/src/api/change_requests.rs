@@ -169,6 +169,16 @@ pub(crate) async fn post_decide(
     if id.starts_with("dnl_") {
         match state.store.get_change_row(&id)? {
             None => return decide_denial(&state, &auth, &id, &headers, &body),
+            // The caller's own card mid-answer (or stuck there): the claim decides whether this
+            // click may take it over.
+            Some(row)
+                if row.source == denial_fix::SOURCE_DENIAL
+                    && row.state == "deciding"
+                    && row.requester_user_id
+                        == crate::owner::resolved_owner(auth.owner_user_id()) =>
+            {
+                return decide_denial(&state, &auth, &id, &headers, &body);
+            }
             // The caller's own card, answered already: say so rather than "not found".
             Some(row)
                 if row.source == denial_fix::SOURCE_DENIAL
@@ -380,22 +390,23 @@ fn decide_denial(
             ));
         }
     }
-    if !state.store.claim_denial_fix(&o, now)? {
+    let Some(claim) = state.store.claim_denial_fix(&o, now, approve)? else {
         return Err(OrchestratorError::Conflict(format!(
             "change request '{id}' is already decided"
         ))
         .into());
-    }
+    };
     let settle = |state_name: &str, routed: &str| {
         state
             .store
-            .settle_denial_fix(id, state_name, routed, &user, now)
+            .settle_denial_fix(id, claim, state_name, routed, &user, now)
     };
     // Before anything was applied, a failed settle releases the claim so the card can be
-    // answered again. After a permission write or a Space move the claim stays, so a retry
-    // cannot apply the change twice.
+    // answered again. After a permission write or a Space move the claim stays; the next click
+    // making the same decision takes it over once it is stale (`CLAIM_STALE_SECS`) and redoes
+    // the idempotent effect.
     let settle_or_release = |state_name: &str, routed: &str| {
-        settle(state_name, routed).inspect_err(|_| state.store.release_denial_fix(id))
+        settle(state_name, routed).inspect_err(|_| state.store.release_denial_fix(id, claim))
     };
     let send = |who: FixWho| -> Result<&'static str, ApiError> {
         settle_or_release(STATE_PENDING, routed_name(who))?;
@@ -442,7 +453,7 @@ fn decide_denial(
                     )?
                     .is_empty()
                     {
-                        state.store.release_denial_fix(id);
+                        state.store.release_denial_fix(id, claim);
                         return Err(nobody());
                     }
                     send(FixWho::AgentOwner)?
@@ -457,7 +468,7 @@ fn decide_denial(
             if let Err(e) =
                 super::space_upgrade::move_space_to_version(state, auth, &space, &version)
             {
-                state.store.release_denial_fix(id);
+                state.store.release_denial_fix(id, claim);
                 return Err(e.into());
             }
             settle(STATE_APPROVED, "self")?;

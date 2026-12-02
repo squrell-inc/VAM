@@ -13,6 +13,7 @@ use tower::ServiceExt;
 use vam_core::{CidAllocator, MockVmm};
 use vam_orchestrator::api::auth::ControlPlanePdp;
 use vam_orchestrator::api::{self, AppState};
+use vam_orchestrator::denial_fix::{self, CLAIM_STALE_SECS};
 use vam_orchestrator::denials::NewDenial;
 use vam_orchestrator::keys::{mint_api_key_secret, MEMBER_SCOPES, ORG_ADMIN_SCOPES};
 use vam_orchestrator::manager::SessionManager;
@@ -527,4 +528,68 @@ async fn a_malformed_answer_is_refused() {
         .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
     assert!(w.requested("admin1").await.is_empty());
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64
+}
+
+/// Claims `id` for `caller` as an answer that started `ago` seconds back and never finished.
+fn stuck_claim(w: &World, caller: &str, id: &str, ago: i64, approve: bool) -> i64 {
+    let den = w.store.get_denial(id).expect("read").expect("denial");
+    let o = denial_fix::offered(den, caller, now()).expect("offered");
+    w.store
+        .claim_denial_fix(&o, now() - ago, approve)
+        .expect("claim")
+        .expect("claimed")
+}
+
+#[tokio::test]
+async fn a_click_takes_over_a_stuck_claim_for_the_same_answer_and_fences_the_old_one() {
+    let w = world();
+    let alices = w.connector("alice");
+    let old = stuck_claim(&w, "alice", &alices, CLAIM_STALE_SECS + 5, true);
+    let r = w.fix("alice", &alices).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["request"]["state"], "pending");
+    assert_eq!(w.requested("admin1").await.len(), 1);
+    // The old answer, should it still be running, can neither settle nor release the new row.
+    let late = w
+        .store
+        .settle_denial_fix(&alices, old, "refused", "self", "alice", now());
+    assert!(late.is_err(), "{late:?}");
+    w.store.release_denial_fix(&alices, old);
+    // The row stays the new answer's: the card is answered, and the admin still has it once.
+    let again = w.fix("alice", &alices).await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+    let q = w.get("admin1", "/v1/change-requests").await;
+    assert_eq!(q.json()["requests"][0]["id"], alices.as_str());
+    assert_eq!(q.json()["requests"][0]["state"], "pending");
+    assert_eq!(w.requested("admin1").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_click_waits_for_a_claim_in_flight_and_never_overturns_the_other_answer() {
+    let w = world();
+    // An answer still running holds the card.
+    let running = w.connector("alice");
+    stuck_claim(&w, "alice", &running, 1, true);
+    let r = w.fix("alice", &running).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    // A stuck Dismiss is never taken over by Fix it, nor a stuck Fix it by Dismiss.
+    let dismissed = w.connector("alice");
+    stuck_claim(&w, "alice", &dismissed, CLAIM_STALE_SECS + 5, false);
+    let r = w.fix("alice", &dismissed).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    let fixed = w.connector("alice");
+    stuck_claim(&w, "alice", &fixed, CLAIM_STALE_SECS + 5, true);
+    let r = w.dismiss("alice", &fixed).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(w.requested("admin1").await.is_empty());
+    // Another member still gets the one 404, claimed or not.
+    let r = w.fix("bob", &fixed).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
 }
