@@ -4,7 +4,9 @@ code: PA
 lane: feat/primary-agent
 phase: PA4
 title: My assistant in the Squrell App
-status: draft
+status: approved
+approved_by: Roshan
+approved_at: 2026-12-02  # PR #283, all 12 recommendations taken; two-group build order
 design: design/primary-agent.md (section 4 "Squrell App", section 6 last two rows, section 8 row PA4, section 9 decisions 4 and 5)
 tracker: .cursor/workstreams/primary-agent.md (PA4 section made at /build)
 new_routes: []      # PA4 adds no vamd route, field, protocol or Jig action
