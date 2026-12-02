@@ -245,7 +245,7 @@ release; team checklist written here from S1..S8 (playbook §6).
 only adds writers for sub-agent threads and reports and PA4 can read frozen JSON.  
 **Depends on:** none (beside PA1; no shared files except `api/mod.rs`, different functions).  
 **Spec:** `spec/features/primary-agent/2-thread-tree-fields.md` (approved 2026-12-02, PA-R101 to R115).  
-**Plan:** drafted 2026-12-02, awaiting owner approval.  
+**Plan:** approved 2026-12-02 by Roshan, all open-question defaults accepted.  
 **Exit:** the six scenarios below `active` and green in CI; the unit tests named in PA-R101, R102,
 R105, R111 green; every PA-R1xx `Status: met`; the regression set green.
 
