@@ -215,7 +215,7 @@ Status: pending
 |---|---|---|---|---|---|
 | 2026-12-02 | all | draft | — | #263 | First draft from the approved design, revised after review. |
 | 2026-12-02 | PA-R25..R30, PA-R31 | B | Roshan | #263 | Open questions answered; CLI renamed to `vam pa` / `vam node pa`; listing renamed Squrell PA (`squrell-pa`). Status approved. |
-| 2026-12-02 | PA-R13, PA-R22, PA-R23 | A | Roshan (breakdown, open question 5) | — | Scenario lines point to S4 and S5; no wording change. |
+| 2026-12-02 | PA-R13, PA-R22, PA-R23 | A | Roshan (breakdown, open question 5) | #267 | Scenario lines point to S4 and S5; no wording change. |
 
 ## Owner decisions (2026-12-02)
 
