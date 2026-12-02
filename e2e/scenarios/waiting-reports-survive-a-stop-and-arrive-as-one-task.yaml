@@ -24,8 +24,8 @@ when:
 then:
   - wait-run: { agent: boss }
   - expect: { run: succeeded }
-  - expect: { thread-records: { kind: message, role: user, contains: "{{urn:k1}}", fields: { author.agentUrn: { absent: true } } } }
-  - expect: { thread-records: { kind: message, role: user, contains: "{{urn:k2}}", fields: { author.kind: your_agent } } }
+  - expect: { thread-records: { kind: message, role: user, contains: "{{urn:k1}}", and: "{{urn:k2}}", min: 1, max: 1, fields: { author.agentUrn: { absent: true } } } }
+  - expect: { thread-records: { kind: message, role: user, contains: "<vam:report", min: 1, max: 1, fields: { message.role: user } } }
   - expect: { of: 0, runs: { count: 2 } }
 guards:
   - vam:crates/vam-orchestrator/src/host_tools.rs

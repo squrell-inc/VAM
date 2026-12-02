@@ -1026,6 +1026,10 @@ pub struct ThreadRecordsExpect {
     pub view: Option<String>,
     /// Only message records whose text (parts, tool calls and results) contains this.
     pub contains: Option<String>,
+    /// With `contains`: the same record's text must also hold this.
+    pub and: Option<String>,
+    /// At most this many records may be selected (to say "exactly one" with `min`).
+    pub max: Option<usize>,
     /// At least this many records must be selected (default 1).
     pub min: Option<usize>,
     /// Dotted paths into each record; exact, `contains`, `matches`, `present`, `absent`.

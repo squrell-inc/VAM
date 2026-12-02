@@ -2840,10 +2840,17 @@ pub fn thread_records_verdict(
                 for part in r["message"]["parts"].as_array().into_iter().flatten() {
                     part_text(part, &mut text);
                 }
-                text.contains(want)
+                text.contains(want) && t.and.as_deref().is_none_or(|b| text.contains(b))
             })
         })
         .collect();
+    if t.max.is_some_and(|m| picked.len() > m) {
+        return Err(format!(
+            "{} matching records (want at most {})",
+            picked.len(),
+            t.max.unwrap_or(0)
+        ));
+    }
     let min = t.min.unwrap_or(1);
     if picked.len() < min {
         return Err(format!(
@@ -4180,6 +4187,14 @@ mod tests {
         ]});
         let rep = t("{ kind: message, role: user, contains: '<vam:report', fields: { author.kind: your_agent } }");
         assert_eq!(super::thread_records_verdict(&body, &rep), Ok(1));
+        let both = t("{ kind: message, role: user, contains: '<vam:report', and: 'x>', max: 1 }");
+        assert_eq!(super::thread_records_verdict(&body, &both), Ok(1));
+        let none = t("{ kind: message, role: user, contains: '<vam:report', and: 'zzz' }");
+        assert!(super::thread_records_verdict(&body, &none).is_err());
+        let few = t("{ kind: message, role: user, max: 1 }");
+        assert!(super::thread_records_verdict(&body, &few)
+            .unwrap_err()
+            .contains("at most"));
         let all = t("{ kind: message, role: user, fields: { author.kind: your_agent } }");
         assert!(super::thread_records_verdict(&body, &all).is_err());
     }

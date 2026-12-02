@@ -10,7 +10,9 @@ given:
   - { piece: agent-plain, as: kid }
 when:
   - chat: { text: "e2e-step:ask Ask {{name:kid}} to write the note", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run, fields: { approvalMessage: { contains: "{{name:kid}}" } } }
   - expect: { approval: pending, tool: delegate_run, fields: { approvalMessage: { contains: "Write the note" } } }
+  - expect: { approval: pending, tool: delegate_run, fields: { approvalMessage: { contains: "Write the note and say done." } } }
   - approve: { as: member }
   - expect: { run: succeeded }
   - wait-run: { agent: kid, label: child }
@@ -25,9 +27,9 @@ then:
   - expect: { of: 0, event: outbox.card, fields: { data.jig: vam.delegation, data.card_id: "{{run:1}}", data.data.state: done } }
   - expect: { of: 2, thread-records: { kind: task_start, fields: { detail.source.kind: report, detail.source.childRunId: "{{run:1}}" } } }
   - expect: { of: 2, thread-records: { kind: message, role: user, contains: "<vam:report", fields: { author.kind: your_agent, author.agentUrn: { contains: "{{name:kid}}" } } } }
-  - expect: { of: 0, receipt: { fields: { receipt.delegations.0.childRunId: "{{run:1}}", receipt.delegations.0.state: { present: true } } } }
-  - expect: { of: 1, receipt: { fields: { receipt.requestDelegate.parentRunId: "{{run:0}}" } } }
-  - expect: { of: 2, receipt: { fields: { receipt.requestReports.0.childRunId: "{{run:1}}" } } }
+  - expect: { of: 0, receipt: { fields: { receipt.delegations.0.childRunId: "{{run:1}}", receipt.delegations.0.state: done, receipt.delegations.0.agentUrn: { contains: "{{name:kid}}" }, receipt.delegations.0.threadId: { present: true }, receipt.delegations.0.requestDigest: { present: true } } } }
+  - expect: { of: 1, receipt: { fields: { receipt.requestDelegate.parentRunId: "{{run:0}}", receipt.requestDelegate.agentUrn: { contains: "{{name:boss}}" } } } }
+  - expect: { of: 2, receipt: { fields: { receipt.requestReports.0.childRunId: "{{run:1}}", receipt.requestReports.0.receiptDigest: { present: true } } } }
 guards:
   - vam:crates/vam-orchestrator/src/host_tools.rs
   - vam:crates/vam-orchestrator/src/grants.rs

@@ -620,7 +620,7 @@ receipts and restart `receipt-verifies-offline-and-fails-on-tamper`, `old-receip
   `check.rs`, README lines): (a) `wait-run: { agent, within, label }` follows the first run of that
   agent piece the scenario has not seen (a child, or a report on the assistant) and makes it the
   latest run, as the identity of the run before it; (b) a run selector on `thread-info`,
-  `thread-records`, `receipt` and `event` expects (`run: <index>` from 0 in the order the scenario
+  `thread-records`, `receipt` and `event` expects (`of: <index>` from 0 in the order the scenario
   saw its runs, or a name a `chat`/`wait-run` step kept with `as:`; W0 picks one form) so a scenario
   can read the asking thread after following a child; (c) `chat` text expands `{{name:<piece>}}`
   and `{{urn:<piece>}}` as `cli` does. No vam-inference change unless question 2's fallback is

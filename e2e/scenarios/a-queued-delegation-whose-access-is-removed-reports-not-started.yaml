@@ -21,7 +21,8 @@ when:
   - expect: { of: 0, run: succeeded }
 then:
   - wait-run: { agent: boss }
-  - expect: { run: succeeded }
+  - expect: { of: 2, run: succeeded }
+  - expect: { of: 1, thread-records: { kind: message, role: user, contains: "<vam:report", min: 1, max: 1, fields: { message.role: user } } }
   - expect: { of: 1, thread-info: { fields: { children.0.state: not_started } } }
   - expect: { of: 2, thread-records: { kind: message, role: user, contains: "<vam:report", fields: { author.kind: your_agent } } }
   - expect: { of: 2, thread: { role: user, contains: "outcome=\"not_started\"" } }

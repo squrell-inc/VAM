@@ -17,10 +17,12 @@ when:
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: queued } }
   - expect: { thread-info: { fields: { children.0.state: queued } } }
-  - expect: { of: 0, event: inbox.delivered, absent: true }
-then:
   - wait-run: { agent: kid, label: child }
-  - expect: { run: succeeded }
+  - expect: { runs: { latest: { state: RUN_STATE_PENDING, sessionId: { absent: true } } } }
+then:
+  - expect: { of: 0, run: succeeded }
+  - expect: { of: 0, event: inbox.delivered, absent: true }
+  - expect: { of: 2, run: succeeded }
   - expect: { of: 2, thread-records: { kind: task_start, fields: { detail.source.kind: delegate } } }
   - expect: { of: 2, thread-info: { fields: { origin.kind: sub_agent } } }
   - expect: { of: 1, thread-info: { fields: { children.0.state: done } } }
