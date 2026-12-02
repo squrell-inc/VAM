@@ -9,6 +9,7 @@ design_docs:
   - design/primary-agent.md            # PR #261, not yet on the lane branch
 specs:
   - spec/features/primary-agent/1-primary-setting.md   # PA1, approved 2026-12-02 (PR #263)
+  - spec/features/primary-agent/2-thread-tree-fields.md # PA2, approved 2026-12-02 (PR #262)
 ```
 
 ## Goal
@@ -50,6 +51,17 @@ Do not re-litigate without editing this list.
 16. Listing "Squrell PA": id `squrell-pa`, agent `urn:vam:agent:hub.squrell.cloud/squrell/pa`, tag
     `squrell-pa-v1.0.0`, `access.default (org, everyone)`, `builtin:delegate_run: ask`, no connector; its
     PR merges only after every node runs the agent access release (spec decisions 10, 11).
+17. Thread log v1 stays v1; `task_start` gains an additive `source` key (design §7; PA2 spec).
+18. The origin field is `fromThreadId`, never `parentThread`; `parentThread` keeps meaning "the
+    thread an upgrade continued" (design §4).
+19. Older threads read as `person`; `created_via = 'grant'` reads as `schedule`; no parent backfill
+    (design §3; PA2 spec owner decision 5 covers every grant-made thread).
+20. All new response fields are additive; no route is added or removed (design §4).
+21. Work outside chat decision 6 reads as "any run a person did not start" (design §7). In PA2 a run
+    is person-started when `runs.source` IS NULL (`grants.rs:144`); `delegate:`/`report:` are PA3.
+22. `task_start.source` for a schedule is `{kind: schedule, grantId}`; a scheduled run's user message
+    reads `author.kind: you` with label `You`; an upgrade continuation copies its parent's origin
+    (PA2 spec owner decisions 1 to 4).
 
 ## Status legend
 
@@ -71,7 +83,7 @@ Done phase sections are deleted; git history keeps them.
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
 | PA1 | Primary agent setting: user and node columns, three routes, `primaryAgent` on `/v1/me`, stale fallback, CLI, Squrell PA listing | M | nothing | breakdown below, awaiting approval |
-| PA2 | Thread tree fields: `origin`, `children`, `author`, `task_start.source` for person and schedule threads | S | nothing (beside PA1) | not drafted |
+| PA2 | Thread tree fields: `origin`, `children`, `author`, `task_start.source` for person and schedule threads | S | nothing (beside PA1) | breakdown below, awaiting approval |
 | PA3 | Delegation: `delegate_run`, child runs, loop guard, limit, report back, `vam.delegation` card, receipts | L | PA2; fix-card lane on `main` | not drafted |
 | PA4 | Squrell App, My assistant: settings, open on the assistant, badge, "Started from here", author labels, stale banner | M | PA1 to PA3 JSON frozen | not drafted |
 
@@ -226,6 +238,189 @@ Phase close does not wait for the merge, only for its CI.
 **Phase close:** S1..S8 active and green; unit suites on the merged base; W4 CI green and held;
 release; team checklist written here from S1..S8 (playbook §6).
 
+### Phase PA2 — Thread tree fields
+
+**Goal:** every thread a person or a schedule starts carries `origin`, the thread read carries
+`children: []`, user-side messages carry `author`, and each `task_start` names its `source`, so PA3
+only adds writers for sub-agent threads and reports and PA4 can read frozen JSON.  
+**Depends on:** none (beside PA1; no shared files except `api/mod.rs`, different functions).  
+**Spec:** `spec/features/primary-agent/2-thread-tree-fields.md` (approved 2026-12-02, PA-R101 to R115).  
+**Plan:** approved 2026-12-02 by Roshan, all open-question defaults accepted.  
+**Exit:** the six scenarios below `active` and green in CI; the unit tests named in PA-R101, R102,
+R105, R111 green; every PA-R1xx `Status: met`; the regression set green.
+
+#### Code map (verified on `feat/primary-agent`)
+
+- `threads` table: `spaces.rs:214-223` (CHECK on `created_via` only), add-column pattern
+  `add_column_if_missing` `spaces.rs:239-257`; `ThreadRow` `:134-149`, `THREAD_COLUMNS` `:155`,
+  `thread_from_row` `:178-191` (only constructor of `ThreadRow`).
+- The only production thread writers: `create_thread` (`spaces.rs:540-563`), called by
+  `resolve_place` with `"run"` (`spaces.rs:828-833`, a person's chat) and by grant issuance with
+  `"grant"` (`grants.rs:565`); and `continue_thread_fresh` (`spaces.rs:666-689`), which writes
+  `created_via = 'api'` and `parent_thread`. Upgrade continuation is called from `api/run_start.rs:389`.
+  Test-only callers: `spaces.rs:897-976`, `space_upgrade.rs:400-458`, `grants.rs:785`.
+- Space read: `get_space` → `space_response` (`api/spaces.rs:89-145`), thread entries built by hand
+  at `:120-134` from `list_thread_rows` (`spaces.rs:726`).
+- Thread read: `get_thread` (`api/threads.rs:454-502`); its `name` already reads the row
+  (`:483-488`); `empty_loaded` (`:511-531`) serves a grant thread with no log and is reached from
+  `get_thread` (`:474`) and `list_messages` (`:593`), so fields added in `get_thread` after `:476`
+  cover both paths. `parentThread` comes from log meta (`meta_json` `:158-170`).
+- Messages: `list_messages` (`api/threads.rs:571-...`) builds candidates three ways: legacy turns
+  (`legacy_records` `:233-252`), `view=context` (`assemble_context`, `:604-621`) and `view=all`
+  (`record_json` `:190-229`, used nowhere else). Summary header: `vam_spec::compaction::SUMMARY_HEADER`
+  (`vam-spec/src/compaction.rs:16`; `is_summary_message` `:120` takes a `ChatMessage`, not a `LogMessage`).
+  `SUMMARY_LANE = "summary"` (`:18`). Tool results are role `tool` (`thread_log.rs:280-288`).
+- `task_start`: `ThreadRecorder::record_task_start(prompt, model, agent_digest, resumed)`
+  (`thread_recorder.rs:710-749`, body keys are snake_case, `json!` free-form, no struct); call sites
+  `api/mod.rs:3146` (`run_lifecycle`), `api/mod.rs:4735` (`resume_run_after_hitl_decision`),
+  `api/resume_run.rs:484` (`run_on_new_session`); test callers `thread_recorder/tests.rs` (10) and
+  `session_end.rs:1836`. Log version `LOG_VERSION = 1` (`vam-storage/src/thread_log.rs:50`);
+  `task_start` bodies are read only for `system_sha256`/`tools_sha256` (`thread_log/read.rs:386-394`).
+- Run source: `run_source(run_id)` (`grants.rs:144-163`, NULL for a person); written as
+  `broker:<id>` (`api/run_start.rs:43-47`). Grant id of a triggered run: `run_requests.grant_id`,
+  written by `record_run_request_for` (`run_facts.rs:305-331`, called at `api/run_start.rs:723`,
+  before `run_lifecycle` is spawned at `:822`; a failure there is only logged), read in
+  `run_facts()` as `TriggerFact.grant_id` (`run_facts.rs:595-610`).
+- `DELEGATE_RUN_SOURCE = "broker:vam.delegate"`, `REPORT_RUN_SOURCE_PREFIX` (`notifications.rs:25-28`): untouched.
+- OpenAPI: `GET /v1/spaces/{id}` `docs/api/openapi.yaml:3207-3217` has **no response schema** today
+  ("The Space."); thread read `:3805-3869` and messages `:3871-...` have inline schemas.
+  SDK types: `sdk/typescript` `npm run gen` / `check:gen` (`package.json:31-32`), run by the `sdk`
+  job on every non-draft PR (`rust.yml:236-253`), so any `openapi.yaml` edit commits a regenerated
+  `src/generated/openapi.d.ts`.
+- Docs that name these fields: `storage/turn-commits.md:112` (`task_start` row),
+  `orchestrator/space-upgrade.md:55` (`parentThread`, `continuedBy`).
+- e2e: `expect: { thread }` checks only role + text (`vam-e2e/src/scenario.rs:989-997`,
+  `engine.rs:2398`); `identity-request` `fields` picks an array element by a top-level
+  `key=value` (first match only, `engine.rs:2714-2731`), so it cannot say "every user message" or
+  read `message.role`. The upgrade marks a thread that has no recorded tool call
+  (`spaces.rs:605-646`), so the continued-thread scenario needs no skill call in the scheduled run.
+
+#### Scenario delta (design/scenarios.md §9)
+
+All new, layer `process`, `needs: process`. Ids verbatim from the spec.
+
+| # | Scenario | Change | Proves | Given | Why |
+|---|---|---|---|---|---|
+| T1 | `a-person-thread-reads-as-person-origin` | new | PA-R103, R106, R107, R108 | `org-admin`, `agent-with-builtins` | person chat → Space read `threads.0.origin.kind: person`, no `fromThreadId`; thread read `origin.kind: person`, `children` present and empty |
+| T2 | `a-scheduled-thread-reads-as-schedule-origin` | new | PA-R104, R106, R107, R108, R112 | `org-admin`, `agent-with-schedule-tools`, `schedule-broker` | thread read before the fire (the `empty_loaded` path) and after; Space read `threads.name=<thread>.origin.kind: schedule`; scheduled user message `author.kind: you` |
+| T3 | `a-person-task-start-names-the-person-source` | new | PA-R109 | `org-admin`, `agent-with-guarded-tool` | chat, approve, resume: every `task_start` (first and resumed) has `detail.source.kind: person` |
+| T4 | `a-scheduled-task-start-names-the-schedule-source` | new | PA-R110 | `org-admin`, `agent-with-schedule-tools`, `schedule-broker` | after `wait-scheduled-run`, the run's `task_start` has `detail.source.kind: schedule` and `detail.source.grantId` contains `rg_` |
+| T5 | `a-continued-thread-keeps-its-origin` | new | PA-R115 | `org-admin`, **new** `agent-with-schedule-tools-and-toolchain-skill` (requires `schedule-broker`, `skill-toolchain`), `schedule-broker` | scheduled run replies text only; drop the skill (`edit-agent-draft`, `release-agent` 1.1.0, `POST /v1/spaces/{sp}/agent-version`); `chat { thread: { id: latest } }` lands in a new thread that reads `origin.kind: schedule` |
+| T6 | `a-persons-message-reads-as-theirs` | new | PA-R112 | `org-admin`, `agent-with-builtins` | two messages (second `thread: continue`) with a tool call; user records `author.kind: you`, `author.label: You`; assistant and tool records `author` absent |
+
+Unit-proven, no scenario: PA-R101, R102, R105, R111 (plus its existing scenario), R114 (no CI check).
+
+**Must stay green** (regression set, all exist in `e2e/scenarios/`):
+`thread-history-lists-tool-results` (R111), `thread-that-used-a-removed-tool-continues-in-a-new-thread`,
+`thread-is-reached-by-its-id`, `space-and-thread-can-be-renamed-in-place` (R113), plus
+`approval-suspends-and-resumes` and `triggered-run-resumes-like-a-chat-run` (both resume paths and a
+non-schedule `broker:` source), `scheduled-message-runs-at-its-time` and
+`schedule-for-a-new-workspace-runs-there` (grant thread writer), `follow-up-after-compaction`
+(summary message in `view=context`).
+
+#### Items
+
+- [ ] **PA-2.0** (W0, harness and scenarios; no requirement flips): T1 to T6 as `status: pending`
+  with `expectFail: { step, class: product }`; new world piece
+  `e2e/world/agent-with-schedule-tools-and-toolchain-skill.yaml` (rules of `agent-with-schedule-tools`
+  plus the `skillRefs` and skill rules of `agent-with-toolchain-skill`). Two runner expects in
+  `vam-e2e` (`scenario.rs`, `engine.rs`, `check.rs`, README lines), reading the latest run's thread
+  as the identity that started it:
+  `expect: { thread-records: { kind, role, view, fields } }` (every record of `kind`, and of
+  `message.role` when given, must match `fields` with the usual matchers incl. `absent`; at least one
+  such record must exist; waited like `expect: thread`), and
+  `expect: { thread-info: { fields } }` (`GET /v1/workspaces/{ws}/threads/{thread}`).
+  The pre-fire read in T2 uses `identity-request` with `remember` (`/v1/spaces` → `spaces.0.spaceId`,
+  `/v1/spaces/{{sp}}` → `threads.name=<thread>.threadId`). T2 and T4 use a relative `once` of
+  `PT20S` so the pre-fire reads land before the fire.
+  Red for the right reason (`scripts/e2e/run.sh --scenarios <T1..T6>`, class `product`):
+  T1 at the first Space-read `origin.kind` check; T2 at the pre-fire Space or thread read
+  `origin.kind: schedule`; T3 at the first `thread-records` `kind: task_start` check; T4 at the
+  `task_start` `detail.source.kind: schedule` check; T5 at the final `thread-info` `origin.kind`;
+  T6 at the `thread-records` user `author.kind` check. Any earlier failure (harness, arrange, no
+  scheduled run) is wrong. Check also: `cargo test -p vam-e2e`, `cargo run -p vam-e2e -- check`.
+- [ ] **PA-2.1** (W1; PA-R101, R102, R105): five nullable TEXT columns via `add_column_if_missing`
+  after `spaces.rs:257` (no CHECK, no backfill, no rewrite); `ThreadRow` gains the five fields,
+  `THREAD_COLUMNS` and `thread_from_row` extended; an `OriginKind` enum (`person`, `sub_agent`,
+  `schedule`) with a strict parse for writes and a read that falls back to PA-R105
+  (`created_via = 'grant'` → `schedule`, else `person`) for NULL or unknown values, never writing the
+  row. Fix the hand-built `threads` table in the `space_upgrade.rs:371` test if it breaks. Unit tests:
+  `thread_origin_columns_added_without_rewrite`, `origin_kind_checked_in_the_store_path`,
+  `legacy_thread_rows_read_origin_from_created_via` (all in `spaces.rs` tests).
+- [ ] **PA-2.2** (W1; PA-R103, R104, R115): `create_thread` writes `origin_kind` (`person` from
+  `resolve_place`, `schedule` from `grants.rs:565`; other four NULL), either from an explicit argument
+  or derived from `created_via`, the wave picks; `continue_thread_fresh` (`spaces.rs:666-689`) copies
+  the five columns of the old row, or writes the PA-R105 reading of the old row when its
+  `origin_kind` is NULL; the early-return branch for an existing `continued_by` is unchanged. Unit
+  tests for each writer and the copy, incl. a NULL-origin grant parent. Turns green T5 (with PA-2.3).
+- [ ] **PA-2.3** (W1; PA-R106, R107, R108, R113): Space read entries (`api/spaces.rs:120-134`) add
+  `origin: {kind}` beside the unchanged `freshStart`, `parentThread`, `continuedBy`; `get_thread`
+  (`api/threads.rs`) adds `origin` (row's reading, or `{kind: person}` when no `threads` row) and
+  `children: []`, after the `empty_loaded` fallback so a grant thread with no log gets both;
+  `parentThread` from log meta untouched. No `from*`/`startedBy` keys are written (always NULL in
+  PA2). Turns green T1, T5. Check: R-thread regression set.
+- [ ] **PA-2.4** (W2; PA-R109, R110, R111): `record_task_start` takes the task source (an
+  `Option<serde_json::Value>` or small enum, wave's choice) and inserts `source` when present; one
+  store helper resolves it from the run: `runs.source` NULL → `{kind: person}`;
+  `broker:vam.schedule` → `{kind: schedule, grantId}` with `grantId` from `run_requests.grant_id`;
+  any other non-NULL value → none. Used at `api/mod.rs:3146`, `api/mod.rs:4735`,
+  `api/resume_run.rs:484`; test callers updated. Log stays v1. Unit tests: recorder writes each kind,
+  the helper per source value, and in vam-storage
+  `task_start_with_and_without_source_reads_as_v1` (`thread_log/tests.rs`: mixed log verifies `ok`,
+  both bodies served as written). Docs: `storage/turn-commits.md:112` names `source`. Turns green T3, T4.
+- [ ] **PA-2.5** (W3; PA-R112): `author: {kind: "you", label: "You"}` on main-lane `message`
+  records with role `user` in `view=all` (`record_json` or after it in `list_messages`), on user
+  messages of `view=context` except the one whose first text starts with `SUMMARY_HEADER`, and on
+  legacy user turns (`legacy_records`); never on `compaction` records, summary-lane records, or other
+  roles. Unit tests in `api/threads.rs` tests for each view, the summary message and a summary-lane
+  instruction. Turns green T6, T2.
+- [ ] **PA-2.6** (W3; PA-R114): `docs/api/openapi.yaml` components `ThreadOrigin`
+  (`kind` enum `person|sub_agent|schedule`, optional `fromSpaceId`, `fromThreadId`, `fromRunId`,
+  `startedBy {agentUrn, label}`), `ThreadChild` (design §4 keys, `state` enum of six), `MessageAuthor`
+  (`kind` enum `you|your_agent`, optional `agentUrn`, `label`); a response schema for
+  `GET /v1/spaces/{id}` whose `threads[]` lists today's keys plus `origin`; `origin`, `children` on
+  the thread read; `author` on message records; `task_start` `detail.source` (`person`,
+  `schedule` with `grantId`) in the messages description. `cd sdk/typescript && npm run gen` and
+  commit `openapi.d.ts`; `npm run check:gen && npm run typecheck`. Docs:
+  `orchestrator/space-upgrade.md:55` one sentence that the continuation keeps its origin.
+
+Each wave PR sets its items' requirements to `Status: met` in the spec (and flips its scenarios to
+`active`).
+
+#### Waves
+
+| Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | PA-2.0 | none (T1..T6 red, right reason) | none | vam | Sonnet low | 60 min | approval | `CI: scenarios=a-person-thread-reads-as-person-origin,a-scheduled-thread-reads-as-schedule-origin,a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source,a-continued-thread-keeps-its-origin,a-persons-message-reads-as-theirs,thread-history-lists-tool-results,scheduled-message-runs-at-its-time` | [~] | |
+| 1 | PA-2.1, 2.2, 2.3 | T1, T5 | PA-R101 to R108, R113, R115 | vam | Sonnet medium (schema migration plus two routes) | 90 min | 0 | `CI: scenarios=a-person-thread-reads-as-person-origin,a-continued-thread-keeps-its-origin,a-scheduled-thread-reads-as-schedule-origin,thread-that-used-a-removed-tool-continues-in-a-new-thread,thread-is-reached-by-its-id,space-and-thread-can-be-renamed-in-place,scheduled-message-runs-at-its-time,schedule-for-a-new-workspace-runs-there` | [ ] | |
+| 2 | PA-2.4 | T3, T4 | PA-R109, R110, R111 | vam | Sonnet medium (crosses vam-orchestrator and vam-storage; touches the run start and both resume paths) | 90 min | 1 | `CI: scenarios=a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source,thread-history-lists-tool-results,approval-suspends-and-resumes,triggered-run-resumes-like-a-chat-run,scheduled-message-runs-at-its-time` | [ ] | |
+| 3 | PA-2.5, 2.6 | T6, T2 | PA-R112, R114 | vam | Sonnet low (one route file, the spec and SDK regen) | 60 min | 2 | `CI: scenarios=a-persons-message-reads-as-theirs,a-scheduled-thread-reads-as-schedule-origin,a-person-thread-reads-as-person-origin,follow-up-after-compaction,thread-history-lists-tool-results` | [ ] | |
+
+T2 stays red through W1 and W2 (it also asserts `author`); it is in W1's CI line to show it moves
+past the origin steps (red at the `author` step, not earlier).
+
+#### Open questions (each with a default)
+
+1. **Scheduled run with no recorded grant id.** `record_run_request_for` failing is only logged
+   (`api/run_start.rs:723`), so `run_requests.grant_id` can be missing for a `broker:vam.schedule`
+   run. Default: write no `source` key and log a warning (never a `schedule` source without
+   `grantId`); OpenAPI keeps `grantId` required for `schedule`.
+2. **Grant threads from other brokers.** Every grant-made thread reads `schedule` (owner decision
+   5), but PA-R110 writes no `task_start.source` for a non-schedule `broker:` run (e.g. the e2e
+   trigger test broker). Default: follow the spec as written; no scenario asserts the mix.
+3. **Key casing.** `task_start` body keys are snake_case (`agent_digest`, `head_before`); the spec's
+   `grantId` is camelCase. Default: `grantId` exactly as the spec and design say.
+4. **Space read has no OpenAPI schema today.** Default: PA-2.6 adds one that documents only the
+   keys served today plus `origin` (documentation, not a route change).
+5. **Runner additions in W0** (`thread-records`, `thread-info`). Default: add them; the fallback,
+   `identity-request` with fixed record indexes, is brittle across mock replies and cannot read
+   `message.role`.
+6. **Pre-PA2 continuation threads** (`created_via = 'api'`, NULL origin, parent a grant thread)
+   read `person` by PA-R105. Default: accept; no backfill (locked decision 19).
+
+**Phase close:** T1..T6 active and green; unit suites on the merged base; release; team checklist
+written here from T1..T6 (playbook §6).
+
 ## Explicitly later
 
 - Re-copying the vendored `marketplace-squrell` fixture once `squrell-pa` merges.
@@ -236,3 +431,4 @@ release; team checklist written here from S1..S8 (playbook §6).
 | Date | Phase | What landed (end with the scoreboard: scenarios green, red, fix cycles, wall time) |
 |---|---|---|
 | 2026-12-02 | PA1 | Tracker opened; PA1 breakdown drafted (8 scenarios, 5 waves), awaiting approval |
+| 2026-12-02 | PA2 | PA2 breakdown drafted (6 scenarios, W0 + 3 build waves), awaiting approval |
