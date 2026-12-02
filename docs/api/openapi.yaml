@@ -302,6 +302,68 @@ paths:
         "403":
           description: Authenticated caller is missing `brokers:admin`.
 
+  /v1/node/primary-agent:
+    get:
+      summary: Read the node default primary agent
+      description: |
+        The agent a member with no usable pick gets as "My assistant". Requires
+        `brokers:admin` (operator only; org admin is 403). Members learn it from
+        `GET /v1/me`. `agentUrn` is an explicit JSON `null` when none is set.
+      responses:
+        "200":
+          description: "The node default, or `agentUrn: null`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNodePrimaryAgentResponse"
+              examples:
+                set:
+                  value:
+                    agentUrn: urn:vam:agent:hub.squrell.cloud/squrell/pa
+                    label: Squrell PA
+                none:
+                  value:
+                    agentUrn: null
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `brokers:admin`.
+    put:
+      summary: Set or clear the node default primary agent
+      description: |
+        Requires `brokers:admin` (org admin is 403). Idempotency-Key is required
+        (presence only). An empty `agentUrn` clears the default. The agent must exist
+        (404 otherwise) and have a released version (422 with message prefix
+        `not_released:` otherwise). The default is unchanged on any refusal. The answer
+        has the shape of the GET.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutNodePrimaryAgentRequest"
+            example:
+              agentUrn: urn:vam:agent:hub.squrell.cloud/squrell/pa
+      responses:
+        "200":
+          description: "The stored default, or `agentUrn: null` after a clear."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNodePrimaryAgentResponse"
+        "400":
+          description: Missing Idempotency-Key or a malformed body.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `brokers:admin`.
+        "404":
+          description: The agent does not exist.
+        "422":
+          description: The agent has no released version (`not_released:`).
+
   /v1/keys:
     post:
       summary: Create an API key
@@ -5750,6 +5812,63 @@ components:
         pendingAccessRequests:
           type: integer
           description: Pending access requests the caller can decide (every one for an org admin). Omitted when zero.
+        primaryAgent:
+          $ref: "#/components/schemas/PrimaryAgent"
+
+    PrimaryAgent:
+      type: object
+      description: The caller's primary agent. `GetMeResponse.primaryAgent` is omitted when none applies.
+      required: [agentUrn, label, source]
+      properties:
+        agentUrn:
+          type: string
+        label:
+          type: string
+          description: The latest released version's display name, else the caller's own draft's.
+        spaceId:
+          type: string
+          description: The Space chat with this agent lands in. Omitted until that Space exists.
+        source:
+          type: string
+          enum: [user, node]
+        stale:
+          type: boolean
+          description: True when the caller's pick is not usable and the node default is shown. Omitted when false.
+
+    PutMyPrimaryAgentRequest:
+      type: object
+      properties:
+        agentUrn:
+          type: string
+          description: Empty clears the pick and its Space.
+        spaceId:
+          type: string
+          description: One of the caller's own Spaces bound to this agent.
+
+    PutMyPrimaryAgentResponse:
+      type: object
+      properties:
+        primaryAgent:
+          $ref: "#/components/schemas/PrimaryAgent"
+
+    GetNodePrimaryAgentResponse:
+      type: object
+      required: [agentUrn]
+      properties:
+        agentUrn:
+          type: string
+          nullable: true
+          description: The node default agent, or `null` when none is set.
+        label:
+          type: string
+          description: Omitted when `agentUrn` is null.
+
+    PutNodePrimaryAgentRequest:
+      type: object
+      properties:
+        agentUrn:
+          type: string
+          description: Empty clears the node default.
 
     NodeStatus:
       type: object

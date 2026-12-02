@@ -21,6 +21,7 @@ pub mod mcp_connections;
 pub mod mcp_oauth;
 pub mod me;
 pub mod node_notify;
+pub mod node_primary_agent;
 pub mod notifications;
 pub mod org_secrets_admin;
 mod outcomes;
@@ -173,6 +174,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/node/allowed-models",
             allowed_models::allowed_models_route(),
+        )
+        .route(
+            "/v1/node/primary-agent",
+            node_primary_agent::node_primary_agent_route(),
         )
         .route("/v1/agents", put(put_agent).get(list_agents))
         .route(

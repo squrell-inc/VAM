@@ -61,6 +61,7 @@ pub async fn get_me(
         scopes: auth.key.record.scopes.clone(),
         admin_of_agents,
         pending_access_requests: i32::try_from(pending_access_requests).unwrap_or(i32::MAX),
+        primary_agent: None,
     };
     let (code, json) = json_response("vam.v1.GetMeResponse", &resp)?;
     Ok(json_http_response(code, json))
