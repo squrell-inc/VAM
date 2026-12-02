@@ -176,27 +176,27 @@ Status: met
 
 **PA-R25.** WHEN a member runs `vam pa`, THE SYSTEM SHALL print their assistant's agent, label, Space, source and stale flag, or say none is set.
 Scenario: `a-member-picks-their-assistant-from-the-cli` (new)
-Status: pending
+Status: met
 
 **PA-R26.** WHEN a member runs `vam pa set <agent> [--space <sp_id>]`, THE SYSTEM SHALL set their assistant through `PUT /v1/me/primary-agent` and print the result (`<agent>` a URN or short name).
 Scenario: `a-member-picks-their-assistant-from-the-cli` (new)
-Status: pending
+Status: met
 
 **PA-R27.** WHEN a member runs `vam pa clear`, THE SYSTEM SHALL clear their pick and print what they now get.
 Scenario: `a-member-picks-their-assistant-from-the-cli` (new)
-Status: pending
+Status: met
 
 **PA-R28.** WHEN the operator runs `vam node pa`, THE SYSTEM SHALL print the node default or say none is set.
 Scenario: `the-operator-sets-the-node-default-assistant-from-the-cli` (new)
-Status: pending
+Status: met
 
 **PA-R29.** WHEN the operator runs `vam node pa set <agent>`, THE SYSTEM SHALL set the node default through `PUT /v1/node/primary-agent` and print it.
 Scenario: `the-operator-sets-the-node-default-assistant-from-the-cli` (new)
-Status: pending
+Status: met
 
 **PA-R30.** WHEN the operator runs `vam node pa clear`, THE SYSTEM SHALL clear the node default.
 Scenario: `the-operator-sets-the-node-default-assistant-from-the-cli` (new)
-Status: pending
+Status: met
 
 ### Marketplace
 

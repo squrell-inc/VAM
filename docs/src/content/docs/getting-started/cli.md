@@ -534,6 +534,19 @@ vam agent leave probe                              # withdraws a pending request
 
 `add` and `request` make the same call; vamd answers `approved` for an open agent and `pending` for one that needs approval. A locked agent refuses a run with exit `3` and `Fix: vam agent request <urn>`. A hidden or missing agent is exit `4` with `vam agent browse`, in the same words for both; this holds for `agent add|request|leave|admins|access-policy`, while `vam run` keeps its own not-installed text. A request that is no longer pending, an agent you already use and a reused key are exit `5`.
 
+Your assistant is the agent "My assistant" opens. `/v1/me` carries it as `primaryAgent` (`agentUrn`, `label`, `spaceId`, `source` `user` or `node`, `stale`); it is omitted when none applies:
+
+```bash
+vam pa                                    # No assistant set, or agent, label, space, source and stale
+vam pa set probe --space sp_01            # <agent> is a URN or short name, as in vam agent add
+vam pa clear                              # prints what you now get, the node default if one is set
+vam node pa set probe                     # operator: the node default; needs a released version
+vam node pa                               # Node default: <urn> (<label>) or none
+vam node pa clear
+```
+
+A Space bound to another agent is exit `5` (`space_agent_mismatch:`); an agent with no released version is refused with `Fix: vam agent release <URN> --version <X.Y.Z>` (`not_released:`).
+
 Agent admins and org admins:
 
 ```bash
