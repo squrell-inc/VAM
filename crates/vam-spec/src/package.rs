@@ -54,6 +54,7 @@ pub fn skill_doc(dir: &Path) -> Option<std::path::PathBuf> {
 pub const AGENT_FILE: &str = "agent.json";
 pub const PLAYBOOK_FILE: &str = "playbook.json";
 pub const CONNECTOR_FILE: &str = "connector.json";
+pub const IMAGE_FILE: &str = "image.json";
 
 /// What a package holds. Import code is generic over this: a kind is a row of
 /// [`ArtifactKind::ALL`] with its marker file, its check and its summary.
@@ -65,14 +66,17 @@ pub enum ArtifactKind {
     Playbook,
     /// A connector file shipped in a listing (CN-4.11); see [`crate::connector_listing`].
     Connector,
+    /// A Vamfile Lite recipe the node builds into an image (I3); see [`crate::vamfile_lite`].
+    Image,
 }
 
 impl ArtifactKind {
-    pub const ALL: [ArtifactKind; 4] = [
+    pub const ALL: [ArtifactKind; 5] = [
         ArtifactKind::Skill,
         ArtifactKind::Agent,
         ArtifactKind::Playbook,
         ArtifactKind::Connector,
+        ArtifactKind::Image,
     ];
 
     /// The word used in the index (`"kind"`) and in the URN (`urn:vam:<word>:…`).
@@ -82,6 +86,7 @@ impl ArtifactKind {
             ArtifactKind::Agent => "agent",
             ArtifactKind::Playbook => "playbook",
             ArtifactKind::Connector => "connector",
+            ArtifactKind::Image => "image",
         }
     }
 
@@ -104,6 +109,7 @@ impl ArtifactKind {
             ArtifactKind::Agent => AGENT_FILE,
             ArtifactKind::Playbook => PLAYBOOK_FILE,
             ArtifactKind::Connector => CONNECTOR_FILE,
+            ArtifactKind::Image => IMAGE_FILE,
         }
     }
 }
@@ -127,6 +133,7 @@ pub enum CheckedSpec {
     Agent(AgentSpec),
     Playbook(PlaybookSpec),
     Connector(Box<Connector>),
+    Image(Box<crate::image_dir::CheckedImage>),
 }
 
 /// A package that passed its check.
@@ -179,12 +186,13 @@ pub fn detect_kind(dir: &Path) -> Result<ArtifactKind, PackageError> {
         .collect();
     match found.as_slice() {
         [] => err(format!(
-            "{} holds no artifact: expected {}, {}, {} or {}",
+            "{} holds no artifact: expected {}, {}, {}, {} or {}",
             dir.display(),
             SKILL_MARKER,
             AGENT_FILE,
             PLAYBOOK_FILE,
-            CONNECTOR_FILE
+            CONNECTOR_FILE,
+            IMAGE_FILE
         )),
         [one] => Ok(*one),
         many => err(format!(
@@ -220,6 +228,7 @@ pub fn check_dir(dir: &Path, expect: Option<ArtifactKind>) -> Result<CheckedPack
         ArtifactKind::Agent => check_agent_dir(dir),
         ArtifactKind::Playbook => check_playbook_dir(dir),
         ArtifactKind::Connector => check_connector_dir(dir),
+        ArtifactKind::Image => check_image_package(dir),
     }
 }
 
@@ -487,6 +496,29 @@ pub fn check_connector_dir(root: &Path) -> Result<CheckedPackage, PackageError> 
         summary,
         warnings: Vec::new(),
         spec: CheckedSpec::Connector(Box::new(c)),
+    })
+}
+
+/// An image directory: `image.json`, `Vamfile`, `Vamfile.lock`, `packages.txt` and the `COPY`
+/// sources, checked by [`crate::image_dir::check_dir`]. The version is the image's, not a release
+/// the catalog assigns.
+pub fn check_image_package(root: &Path) -> Result<CheckedPackage, PackageError> {
+    let checked = crate::image_dir::check_dir(root).map_err(|e| PackageError(e.join("; ")))?;
+    check_urn_kind(&checked.urn, ArtifactKind::Image)?;
+    let summary = CapabilitySummary {
+        kind: ArtifactKind::Image.as_str().into(),
+        urn: checked.urn.clone(),
+        display_name: checked.name.clone(),
+        description: checked.description.clone(),
+        ..CapabilitySummary::default()
+    };
+    Ok(CheckedPackage {
+        kind: ArtifactKind::Image,
+        urn: checked.urn.clone(),
+        version: checked.version.clone(),
+        summary,
+        warnings: Vec::new(),
+        spec: CheckedSpec::Image(Box::new(checked)),
     })
 }
 

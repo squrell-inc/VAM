@@ -2,6 +2,8 @@ id: run-gets-the-vm-size-it-asked-for-within-the-cap
 title: A run asks for 4 vCPU and 2048 MiB on a node capped at 2 vCPU and 1024 MiB and runs at the cap, recorded as clamped
 tags: [chat]
 needs: firecracker
+nodeEnv:
+  VAMD_VM_MAX: 2x1024
 given:
   - org-admin
   - agent-asking-for-more-than-the-cap
@@ -21,5 +23,4 @@ guards:
 mock:
   - when: { step: hello }
     reply: { text: Hello from the mock. }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active

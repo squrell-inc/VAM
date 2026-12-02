@@ -126,6 +126,7 @@ export default defineConfig({
 									{ label: 'RootFS Assembly', slug: 'build/rootfs' },
 									{ label: 'Overview', slug: 'build/overview' },
 									{ label: 'Build Architecture', slug: 'build/architecture' },
+									{ label: 'Vamfile Lite and images', slug: 'build/image-lite' },
 									{ label: 'Vamfile Language', slug: 'build/vamfile' },
 									{ label: 'Directive Reference', slug: 'build/directives' },
 									{ label: '`vam build` Command', slug: 'build/cli' },

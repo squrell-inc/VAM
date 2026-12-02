@@ -335,7 +335,21 @@ impl Engine {
 
     /// `release-agent`: `POST /v1/agents/{urn}/release`.
     pub(super) fn release_agent(&mut self, x: &ReleaseAgent) -> Result<(), Fail> {
-        let urn = self.agent_urn(&x.piece)?;
+        // A deferred agent that no `given` step released was written by a `put-draft` step under
+        // its own URN (the identity is part of the name); release that one.
+        let step_written = self
+            .ctx
+            .pieces
+            .get(&x.piece)
+            .and_then(|r| self.pieces.get(&r.piece))
+            .is_some_and(|w| w.written_by_step());
+        let urn = match step_written
+            .then(|| self.draft_urn(&x.piece, None).map(str::to_string))
+            .flatten()
+        {
+            Some(u) => u,
+            None => self.agent_urn(&x.piece)?,
+        };
         let version = parse_version(&x.version).ok_or_else(|| {
             Fail::new(
                 Class::Scenario,

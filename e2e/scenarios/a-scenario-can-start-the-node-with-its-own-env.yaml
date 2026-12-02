@@ -1,0 +1,23 @@
+id: a-scenario-can-start-the-node-with-its-own-env
+title: A scenario that names a node env starts the node with it, and the next scenario gets the lane's node back
+description: >
+  The lane's process node holds the fixture images. This scenario starts the node with
+  `VAMD_IMAGES_DIR` pointing at a directory with none, so the node reports no held image beside
+  the base. The scenario after it (`node-reports-each-image-it-holds`) shows the images again,
+  which proves the runner restarts the node back without the env.
+tags: [release]
+needs: process
+nodeEnv:
+  VAMD_IMAGES_DIR: /nonexistent-vam-images
+given:
+  - org-admin
+when:
+  - expect:
+      node:
+        fields:
+          status.base.name: vam/base:2
+          status.images.name=vam/node:1.state: { present: false }
+guards:
+  - vam:crates/vam-e2e/src/engine.rs
+  - vam:crates/vam-e2e/src/vamd.rs
+status: active

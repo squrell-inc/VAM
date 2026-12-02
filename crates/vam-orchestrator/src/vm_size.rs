@@ -71,6 +71,16 @@ impl SizeClasses {
     /// `request` is `(vcpu, memory MiB)` as authored (zero or negative means none);
     /// `image_floor_mib` is the least memory the image boots with.
     pub fn resolve(&self, request: Option<(i32, i32)>, image_floor_mib: Option<usize>) -> Resolved {
+        self.resolve_floor(request, (None, image_floor_mib))
+    }
+
+    /// As `resolve`, with the image's `(min vCPU, min memory MiB)`.
+    pub fn resolve_floor(
+        &self,
+        request: Option<(i32, i32)>,
+        image_floor: (Option<usize>, Option<usize>),
+    ) -> Resolved {
+        let (floor_vcpu, image_floor_mib) = image_floor;
         let (mut vcpu, mut mem) = match request {
             Some((v, m)) if v > 0 || m > 0 => (
                 if v > 0 {
@@ -84,6 +94,9 @@ impl SizeClasses {
         };
         if let Some(floor) = image_floor_mib {
             mem = mem.max(floor);
+        }
+        if let Some(floor) = floor_vcpu {
+            vcpu = vcpu.max(floor);
         }
         vcpu = vcpu.max(1);
         match self
@@ -130,6 +143,13 @@ mod tests {
         assert_eq!(r(&c, Some((1, 600)), None), (2, 1024, false));
         assert_eq!(r(&c, Some((4, 1500)), None), (4, 2048, false));
         assert_eq!(r(&c, Some((2, 1024)), None), (2, 1024, false));
+    }
+
+    #[test]
+    fn the_image_floor_raises_vcpus_too() {
+        let c = SizeClasses::from_values(None, None);
+        let x = c.resolve_floor(Some((1, 512)), (Some(4), Some(1500)));
+        assert_eq!((x.size.vcpu, x.size.mem_mib), (4, 2048));
     }
 
     #[test]

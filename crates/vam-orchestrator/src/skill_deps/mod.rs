@@ -22,7 +22,7 @@ mod pylock;
 mod requirements;
 mod resolve;
 mod target;
-mod transport;
+pub(crate) mod transport;
 mod unpack;
 mod wheel_tags;
 

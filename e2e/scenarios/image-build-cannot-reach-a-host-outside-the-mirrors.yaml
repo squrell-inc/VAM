@@ -1,0 +1,28 @@
+id: image-build-cannot-reach-a-host-outside-the-mirrors
+title: A package's maintainer script that tries a host outside the mirrors is denied during the build, and the mirror still works
+description: >
+  The `fetching-image` listing installs a test-mirror apt package whose maintainer script, run
+  inside the builder microVM, tries a host that is not a mirror and then a mirror, and writes both
+  results into the image. The outside attempt fails, the mirror attempt succeeds, and the egress
+  log names the denied host.
+tags: [release, slow]
+needs: firecracker
+given:
+  - org-admin
+when:
+  - cli: { as: org-admin, args: [image, build, "{{root}}/fetching-image"], root: { from: marketplace-image/listings/fetching-image/images/fetching-image }, exit: ok }
+  - cli: { as: org-admin, args: [image, release, vam-fixture/fetching-image:1], root: { from: version/empty }, exit: ok }
+  - expect:
+      node:
+        within: 20m
+        fields:
+          status.images.name=vam-fixture/fetching-image:1.state: ready
+then:
+  - expect:
+      node:
+        fields:
+          status.images.name=vam-fixture/fetching-image:1.build.egressDenied: { present: true }
+guards:
+  - vam:crates/vam-orchestrator/src/image_build/mod.rs
+status: pending
+expectFail: { step: when.0, class: product }

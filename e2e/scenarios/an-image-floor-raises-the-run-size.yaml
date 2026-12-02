@@ -1,0 +1,35 @@
+id: an-image-floor-raises-the-run-size
+title: An agent on an image with a 1024 MiB VM floor runs at 1024 MiB even when it asks for less
+description: >
+  The `floor-image` recipe says `VM min-memory=1024`. An agent that names it and asks for 512 MiB
+  runs on the next size class at or above the floor, and the receipt records the memory the run
+  got.
+tags: [chat, release, slow]
+needs: firecracker
+given:
+  - org-admin
+  - agent-on-floor-image
+when:
+  - cli: { as: org-admin, args: [image, build, "{{root}}"], root: { from: marketplace-image/listings/floor-image/images/floor-image }, exit: ok }
+  - expect:
+      node:
+        within: 20m
+        fields:
+          status.images.name=vam-fixture/floor-image:1.state: ready
+  - cli: { as: org-admin, args: [image, release, vam-fixture/floor-image:1], root: { from: version/empty }, exit: ok }
+  - put-draft: { piece: agent-on-floor-image, status: 200 }
+  - release-agent: { piece: agent-on-floor-image, version: 1.0.0 }
+  - chat: "e2e-step:hello Say hello"
+then:
+  - expect: { run: succeeded }
+  - expect:
+      receipt:
+        fields:
+          receipt.image.memoryMib: 1024
+guards:
+  - vam:crates/vam-orchestrator/src/vm_size.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+mock:
+  - when: { step: hello }
+    reply: { text: Hello from the mock. }
+status: active

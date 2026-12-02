@@ -1,0 +1,11 @@
+{
+  "urn": "urn:vam:image:images.community.example/vam-fixture/fetching-image",
+  "version": "1.0.0",
+  "description": "Image whose build tries the network",
+  "from": "vam/base:2",
+  "runtimes": [],
+  "vm": {
+    "minVcpu": 1,
+    "minMemory": 512
+  }
+}

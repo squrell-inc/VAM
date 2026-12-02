@@ -9942,10 +9942,12 @@ export interface components {
             /** @description True for the image every run boots. Omitted on the others. */
             default?: boolean;
             /**
-             * @description `verifying` while the node hashes the image; `unverified` when its manifest is missing or does not match.
+             * @description `verifying` while the node hashes the image; `unverified` when its manifest is missing or does not match. `queued`, `building` or `failed` for an image the node builds from a listing or draft (builds run one at a time).
              * @enum {string}
              */
-            state?: "verifying" | "ready" | "unverified";
+            state?: "verifying" | "ready" | "unverified" | "queued" | "building" | "failed";
+            /** @description Why the build failed (state `failed`), with the end of the TEST output when that is what failed. Omitted otherwise. */
+            error?: string;
             /**
              * @description Golden snapshot (the saved, booted VM that makes cold start fast). Extra images bake one at a time in the background after the node is ready. `failed` is retried at the next node start; `over_budget` means it did not fit under `VAMD_GOLDEN_MAX_BYTES`; `evicted` means it was removed to make room. Omitted until the node has a state to report.
              * @enum {string}

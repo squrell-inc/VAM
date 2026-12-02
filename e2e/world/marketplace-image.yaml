@@ -1,0 +1,7 @@
+piece: marketplace-image
+kind: git-marketplace
+# An admin-added marketplace of Vamfile Lite image listings: pdf-tools, run-step-image, unhashed-image, failing-test-image, fetching-image.
+fixture: marketplace-image
+url: https://images.community.example/vam-marketplace
+publisherDomain: images.community.example
+tags: [pdf-tools-v1.0.0, run-step-image-v1.0.0, unhashed-image-v1.0.0, failing-test-image-v1.0.0, fetching-image-v1.0.0]

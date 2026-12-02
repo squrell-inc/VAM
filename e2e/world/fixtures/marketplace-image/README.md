@@ -1,0 +1,1 @@
+An admin-added marketplace of Vamfile Lite `image` listings (I3). `pdf-tools` is valid; `run-step-image` has a `RUN` line and `unhashed-image` has no lock (both refused before any build); `failing-test-image` fails its TEST; `fetching-image` has a maintainer script that tries a host outside the mirrors. The lock files are placeholders until `vam image lock` exists (W2).
