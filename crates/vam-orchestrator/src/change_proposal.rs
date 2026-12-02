@@ -47,6 +47,12 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "ALTER TABLE change_proposals ADD COLUMN session_id TEXT NOT NULL DEFAULT ''",
         [],
     );
+    // Who asked: an agent's `propose_change` (`proposal`), or a person answering the fix on a
+    // typed denial's card (`denial`, `denial_fix.rs`). Older rows are proposals.
+    let _ = connection.execute(
+        "ALTER TABLE change_proposals ADD COLUMN source TEXT NOT NULL DEFAULT 'proposal'",
+        [],
+    );
     Ok(())
 }
 
@@ -367,7 +373,9 @@ pub(crate) fn run_facts(store: &SqliteWorkflowStore, run_id: &str) -> RunFacts {
 }
 
 impl SqliteWorkflowStore {
-    fn proposals_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
+    pub(crate) fn proposals_conn(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
         self.connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)
@@ -583,10 +591,15 @@ pub struct ChangeRow {
     pub decision_reason: String,
     pub created_at: i64,
     pub decided_at: Option<i64>,
+    /// `proposal` (an agent's `propose_change`) or `denial` (the fix on a denial's card).
+    pub source: String,
+    /// The run the proposal or the refusal came from (empty for a refusal before any run).
+    pub run_id: String,
 }
 
 const ROW_COLS: &str = "proposal_id, thread_id, agent_urn, change, target, reason, state, \
-    requester_user_id, routed_to, session_id, decided_by, decision_reason, created_at, decided_at";
+    requester_user_id, routed_to, session_id, decided_by, decision_reason, created_at, decided_at, \
+    source, run_id";
 
 fn map_change_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChangeRow> {
     Ok(ChangeRow {
@@ -604,6 +617,8 @@ fn map_change_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChangeRow> {
         decision_reason: r.get(11)?,
         created_at: r.get(12)?,
         decided_at: r.get(13)?,
+        source: r.get(14)?,
+        run_id: r.get(15)?,
     })
 }
 
@@ -1177,6 +1192,8 @@ mod tests {
             decision_reason: String::new(),
             created_at: 0,
             decided_at: None,
+            source: "proposal".into(),
+            run_id: String::new(),
         };
         assert!(
             !may_decide(&store, &row, "u2", true),
