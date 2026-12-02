@@ -12,7 +12,6 @@ given:
 when:
   - identity-request: { as: member, credential: key, method: post, path: /v1/spaces, status: 200, body: { agentUrn: "{{urn:agent-plain}}", label: mine }, remember: { field: spaceId, as: sp } }
   - cli: { as: member, args: [pa], root: { from: version/empty }, exit: ok, contains: ["No assistant set"] }
-  # Expected text only: wave 3 must make `vam pa` print exactly "No assistant set" when nothing applies.
 then:
   - cli: { as: member, args: [pa, set, "{{urn:agent-plain}}", --space, "{{sp}}"], root: { from: version/empty }, exit: ok, contains: ["{{urn:agent-plain}}", "{{sp}}"] }
   - cli: { as: member, args: [pa], root: { from: version/empty }, exit: ok, contains: ["{{urn:agent-plain}}", "Plain chat agent", "{{sp}}", "user", "stale"] }
@@ -25,5 +24,4 @@ guards:
   - vam:crates/vam-orchestrator/src/agent_access.rs
   - vam:crates/vam-cli/src/main.rs
   - vam:crates/vam-cli/src/http_error.rs
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

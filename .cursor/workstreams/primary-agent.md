@@ -186,11 +186,11 @@ is the existing `resolve_agent`, covered by unit tests.
   both; GET `{agentUrn, label}` or `{agentUrn: null}`; PUT key required, empty clears, missing 404,
   no released version 422 `not_released:` (a direct `ApiError` as `api/threads.rs:125`, or a new
   error variant mapped once in `api/error.rs`); default unchanged on refusal.
-- [ ] **PA-1.6** (W3; PA-R25 to R27): `vam pa`, `vam pa set <agent> [--space <sp_id>]`, `vam pa clear`
+- [x] **PA-1.6** (W3; PA-R25 to R27): `vam pa`, `vam pa set <agent> [--space <sp_id>]`, `vam pa clear`
   (new `cmd/pa.rs`, `main.rs`), `<agent>` through `access::resolve_agent`; human and `--json`
   output; hints for `space_agent_mismatch:` and `not_released:` in `http_error.rs`; unit tests for
   formatting and hints.
-- [ ] **PA-1.7** (W3; PA-R28 to R30): `vam node pa [set <agent> | clear]` (`cmd/node.rs`); docs: the
+- [x] **PA-1.7** (W3; PA-R28 to R30): `vam node pa [set <agent> | clear]` (`cmd/node.rs`); docs: the
   routes in `docs/src/content/docs/orchestrator/api.md`, the CLI and `/v1/me` field on the page that
   documents `vam agent add` (W3 picks it), no new page.
 - [ ] **PA-1.8** (W4, squrell-inc/vam-marketplace; PA-R31): listing `squrell-pa` per decision 16:
@@ -212,7 +212,7 @@ R-cli = `a-member-browses-requests-and-leaves-an-agent-from-the-cli`.
 | 0 | PA-1.0 | none (S1..S8 red, right reason) | vam | Sonnet low | 60 min | approval | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [x] | PR #267 |
 | 1 | PA-1.1, 1.2, 1.5 | S5 | vam | Sonnet medium (migration, proto and baseline, two new routes) | 90 min | 0 | `CI: scenarios=<S-all>,<R-node>,<R-me> tests=workspace` | [x] | |
 | 2 | PA-1.3, 1.4 | S1, S2, S3, S4, S8 | vam | Sonnet medium (new route, resolver logic the plan cannot fully pin; not high: it reuses the frozen access and Space helpers and adds no new boundary) | 120 min | 1 | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [x] | |
-| 3 | PA-1.6, 1.7 | S6, S7 | vam | Sonnet low (one crate, existing CLI patterns) | 60 min | 2 | `CI: scenarios=<S-all>,<R-cli>` | [ ] | |
+| 3 | PA-1.6, 1.7 | S6, S7 | vam | Sonnet low (one crate, existing CLI patterns) | 60 min | 2 | `CI: scenarios=<S-all>,<R-cli>` | [x] | |
 | 4 | PA-1.8 | none in VAM (vam-marketplace CI) | vam-marketplace | Sonnet low | 30 min | 2 (routes frozen); **merge held until every node runs the agent access release** | none in VAM; repo CI `validate.yml` | [ ] | |
 
 W4 opens its PR "Do not merge" into its own branch in squrell-inc/vam-marketplace; it may open

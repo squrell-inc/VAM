@@ -411,6 +411,18 @@ fn access_hint(method: &str, path: &str, status: u16, body: &ApiBody) -> Option<
             format!("vam agent request {urn}"),
         ));
     }
+    if status == 409 && msg.starts_with("space_agent_mismatch:") {
+        return Some((
+            "a Space bound to the same agent you are picking".into(),
+            "vam pa set <agent> without --space, or pass one of your Spaces for that agent".into(),
+        ));
+    }
+    if status == 422 && msg.starts_with("not_released:") {
+        return Some((
+            "an agent with a released version".into(),
+            "vam agent release <URN> --version <X.Y.Z>, then run the command again".into(),
+        ));
+    }
     if status == 403 && msg.contains("only an agent admin or org admin") {
         return Some((
             "an admin of this agent or an org admin".into(),
@@ -735,6 +747,35 @@ mod tests {
             "retryable": retryable,
         })
         .to_string()
+    }
+
+    #[test]
+    fn a_space_bound_to_another_agent_says_how_to_pick() {
+        let raw = body(
+            "Conflict",
+            "space_agent_mismatch: space sp_1 is bound to another agent",
+            false,
+        );
+        let text = failure("PUT", "/v1/me/primary-agent", 409, &raw).to_string();
+        assert!(
+            text.contains("Expected: a Space bound to the same agent"),
+            "{text}"
+        );
+        assert!(text.contains("vam pa set <agent>"), "{text}");
+    }
+
+    #[test]
+    fn an_unreleased_agent_says_to_release_it() {
+        let raw = body(
+            "Unprocessable",
+            "not_released: agent has no released version",
+            false,
+        );
+        let text = failure("PUT", "/v1/node/primary-agent", 422, &raw).to_string();
+        assert!(
+            text.contains("vam agent release <URN> --version <X.Y.Z>"),
+            "{text}"
+        );
     }
 
     #[test]

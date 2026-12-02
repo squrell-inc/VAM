@@ -73,6 +73,11 @@ pub enum NodeCmd {
         #[command(subcommand)]
         command: Option<NotifyCmd>,
     },
+    /// The node default assistant (operator): show it, set it, or clear it.
+    Pa {
+        #[command(subcommand)]
+        command: Option<super::pa::NodePaCmd>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -167,6 +172,7 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
             println!("{}", keys_document(&body)?);
         }
         NodeCmd::Init { .. } => anyhow::bail!("node init is handled before the config is resolved"),
+        NodeCmd::Pa { command } => super::pa::run_node(&c, command).await?,
         NodeCmd::Notify { command } => match command.unwrap_or(NotifyCmd::Show) {
             NotifyCmd::Show => {
                 let body = c.get("/v1/node/notify").await?;

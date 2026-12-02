@@ -18,5 +18,4 @@ guards:
   - vam:crates/vam-cli/src/cmd/node.rs
   - vam:crates/vam-cli/src/main.rs
   - vam:crates/vam-cli/src/http_error.rs
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

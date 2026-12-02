@@ -25,6 +25,7 @@ mod node_init;
 mod node_install;
 pub mod notifications;
 mod outcomes;
+pub mod pa;
 pub mod passwd;
 pub mod permissions;
 pub mod playbook_local;
