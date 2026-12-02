@@ -87,7 +87,7 @@ Done phase sections are deleted; git history keeps them.
 | PA1 | Primary agent setting: user and node columns, three routes, `primaryAgent` on `/v1/me`, stale fallback, CLI, Squrell PA listing | M | nothing | breakdown below, awaiting approval |
 | PA2 | Thread tree fields: `origin`, `children`, `author`, `task_start.source` for person and schedule threads | S | nothing (beside PA1) | breakdown below, awaiting approval |
 | PA3 | Delegation: `delegate_run`, child runs, loop guard, limit, report back, `vam.delegation` card, receipts | L | PA2; fix-card lane on `main` | approved 2026-12-02, building |
-| PA4 | Squrell App, My assistant: settings, open on the assistant, badge, "Started from here", author labels, stale banner | M | group 1: PA1, PA2; group 2: PA3 JSON on the lane | breakdown below, awaiting approval |
+| PA4 | Squrell App, My assistant: settings, open on the assistant, badge, "Started from here", author labels, stale banner | M | group 1: PA1, PA2; group 2: PA3 JSON on the lane | verified 2026-12-02 (Squrell-App #49-#57) |
 
 ### Phase PA1 — Primary agent setting
 
@@ -857,7 +857,7 @@ assistant" badge, the "Started from here" panel, "From <agent>" bubbles, and the
 **Depends on:** group 1 on PA1 and PA2 (done); group 2 on PA3's JSON on the lane (see the waves).  
 **Spec:** `spec/features/primary-agent/4-my-assistant-app.md` (approved 2026-12-02, PR #283, PA-R301
 to R340, owner decisions 1 to 12, two-group build order).  
-**Plan:** breakdown below, awaiting approval.  
+**Plan:** approved by Roshan 2026-12-02 (all question defaults).  
 **Exit:** the fourteen scenarios in `e2e/my-assistant.spec.ts` green in the Desktop Web project
 with no pending marker left; the spec-named unit tests green (vitest in CI, `cargo test` in
 `src-tauri` run locally and pasted); every PA-R3xx `Status: met`; `yarn test` and the Desktop Web
@@ -1038,27 +1038,27 @@ Group 1 (build now):
 
 Group 2 (blocked on PA3: `delegation.json`, filled `children`, `your_agent` author, card events):
 
-- [ ] **PA-4.8** (W0b, scenarios; no requirement flips): M13 and M14 added to
+- [x] **PA-4.8** (W0b, scenarios; no requirement flips): M13 and M14 added to
   `e2e/my-assistant.spec.ts` as pending; the mock gains the run list, `GET /v1/runs/{id}/events` with
   host `outbox.card` events (card data copied from the lane's `delegation.json` and PA3's D1 output),
   a scripted sequence of thread reads with a read counter, and Playwright's clock to step 10 s. The
   four group 2 unit tests as `it.fails` (`check.test.ts` gets the eight-built-ins test beside the
   current seven one). Red for the right reason as in PA-4.0.
-- [ ] **PA-4.9** (W5; PA-R320): vendor VAM `spec/jig` from the lane byte for byte into
+- [x] **PA-4.9** (W5; PA-R320): vendor VAM `spec/jig` from the lane byte for byte into
   `src/jig/spec/`; add `delegation.json` to the built-in list; add `"builtins/delegation.json"` to
   `SPEC_FILES` between `change_proposal` and `fix`; pin the new digest; the registry test becomes
   eight built-ins (the seven one is removed). Turns green the three R320 tests.
-- [ ] **PA-4.10** (W5; PA-R321, R322, R323, R332, R333, R335): `vam.delegation` painted through the
+- [x] **PA-4.10** (W5; PA-R321, R322, R323, R332, R333, R335): `vam.delegation` painted through the
   existing Jig painter only from an `outbox.card` event with `source: host` whose data passes the
   built-in's input check; a later card with the same `card_id` replaces it where it stands; bad data,
   a `show` call or a non-host event paints nothing. Reload rebuilds host cards from finished runs'
   events through a host-card filter beside `toolCardEvents`, newest per `card_id`. Tapping the card
   (app chrome, not a Jig action) opens the child thread under the agent of the matching `children`
   entry, else the agent-less route. Turns green M13 and the three outbox/chatInbox tests.
-- [ ] **PA-4.11** (W6; PA-R337): while the open thread has a child `queued`, `running` or `waiting`,
+- [x] **PA-4.11** (W6; PA-R337): while the open thread has a child `queued`, `running` or `waiting`,
   re-read the thread and the run list every 10 s and on window focus; stop when every child has
   ended; the card shows the `children` state of the same `threadId` when it differs. Turns green M14.
-- [ ] **PA-4.12** (W6; phase close, PA-R324): the closing pass of the spec's build order: M10, M11
+- [x] **PA-4.12** (W6; phase close, PA-R324): the closing pass of the spec's build order: M10, M11
   and M12 re-run with their thread-read, `children` and `author` bodies replaced by JSON captured from
   the VAM lane's PA3 (question 4), kept as fixture JSON under `e2e/fixtures/`. All fourteen scenarios
   green with no unmocked call: R324 met.
@@ -1083,12 +1083,47 @@ regardless (tsc, vitest, and the mocked Desktop Web specs listed in question 3).
 | 2 | PA-4.3, 4.4 | M3, M6, M7, M8 | PA-R307 to R313, R339 | Squrell-App | Sonnet medium (web and Tauri Rust, a new write command and four refusal paths) | ~300K tokens, 120 min | 1 | `CI: e2e=home-without-an-assistant-opens-the-agent-list-as-today,a-member-picks-their-assistant-and-home-follows,a-member-clears-their-assistant-back-to-the-default,an-assistant-pick-refusal-is-explained cargo=vamd::tests::me_info_keeps_primary_agent,vamd::tests::put_my_primary_agent_sends_the_idempotency_key_and_path (local)` | VAM PR A | [x] | Squrell-App #52 |
 | 3 | PA-4.5 | M10, M11 | PA-R315, R316, R317, R327, R328, R330, R334, R338 | Squrell-App | Sonnet low (one new read and two display pieces in the chat page, existing patterns) | ~200K tokens, 90 min | 2 | `CI: e2e=a-child-thread-shows-where-it-came-from,started-from-here-lists-the-children-and-opens-one` | VAM PR A | [x] | Squrell-App #53 |
 | 4 | PA-4.6, 4.7 | M9, M12 | PA-R314, R318, R319, R326, R329, R336, R340 | Squrell-App | Sonnet low (a banner and a bubble label; the plain-text rule is a one-branch render, reviewed by the orchestrator) | ~200K tokens, 90 min | 3 | `CI: e2e=a-stale-assistant-shows-the-default-banner,a-report-shows-as-from-the-other-agent` | VAM PR A: group 1 rows `met` (R324 stays pending) | [x] | Squrell-App #54 |
-| 0b | PA-4.8 | none (M13, M14 red, right reason) | none | Squrell-App | Sonnet low | ~120K tokens, 45 min | **blocked on PA3 (delegation.json, filled children, your_agent author, card events)**; 4 | `CI: e2e=the-delegation-card-shows-and-updates-in-place,a-running-child-refreshes-until-it-ends (pending) unit=src/utils/outbox.test.ts,src/utils/chatInbox.test.ts,src/jig/check.test.ts (pending)` | none | [ ] | |
-| 5 | PA-4.9, 4.10 | M13 | PA-R320, R321, R322, R323, R332, R333, R335 | Squrell-App | Sonnet medium (vendored spec and digest, the host-only card rule, reload hydration in the chat context) | ~300K tokens, 120 min | 0b; **blocked on PA3** | `CI: e2e=the-delegation-card-shows-and-updates-in-place unit=src/jig/specDigest.test.ts::matches the digest pinned from vam,src/jig/specDigest.test.ts::holds exactly the files the digest covers,src/jig/check.test.ts::loads the eight built-ins and the 14 primitives,src/utils/outbox.test.ts::paints vam.delegation only from a host card event,src/utils/outbox.test.ts::paints nothing for a vam.delegation card whose data fails the check,src/utils/chatInbox.test.ts::keeps host vam.delegation cards from a finished run's events` | VAM PR B (close) | [ ] | |
-| 6 | PA-4.11, 4.12 | M14; M10, M11, M12 again on captured PA3 JSON | PA-R337, R324 | Squrell-App | Sonnet medium (timers, window focus and a stop condition that must not leak reads) | ~250K tokens, 90 min | 5; **blocked on PA3** (needs `your_agent` from PA-3.8) | `CI: e2e=a-running-child-refreshes-until-it-ends,a-child-thread-shows-where-it-came-from,started-from-here-lists-the-children-and-opens-one,a-report-shows-as-from-the-other-agent (and every other title in e2e/my-assistant.spec.ts)` | VAM PR B: group 2 rows and R324 `met` | [ ] | |
+| 0b | PA-4.8 | none (M13, M14 red, right reason) | none | Squrell-App | Sonnet low | ~120K tokens, 45 min | **blocked on PA3 (delegation.json, filled children, your_agent author, card events)**; 4 | `CI: e2e=the-delegation-card-shows-and-updates-in-place,a-running-child-refreshes-until-it-ends (pending) unit=src/utils/outbox.test.ts,src/utils/chatInbox.test.ts,src/jig/check.test.ts (pending)` | none | [x] | Squrell-App #55 |
+| 5 | PA-4.9, 4.10 | M13 | PA-R320, R321, R322, R323, R332, R333, R335 | Squrell-App | Sonnet medium (vendored spec and digest, the host-only card rule, reload hydration in the chat context) | ~300K tokens, 120 min | 0b; **blocked on PA3** | `CI: e2e=the-delegation-card-shows-and-updates-in-place unit=src/jig/specDigest.test.ts::matches the digest pinned from vam,src/jig/specDigest.test.ts::holds exactly the files the digest covers,src/jig/check.test.ts::loads the eight built-ins and the 14 primitives,src/utils/outbox.test.ts::paints vam.delegation only from a host card event,src/utils/outbox.test.ts::paints nothing for a vam.delegation card whose data fails the check,src/utils/chatInbox.test.ts::keeps host vam.delegation cards from a finished run's events` | VAM PR B (close) | [x] | Squrell-App #56 |
+| 6 | PA-4.11, 4.12 | M14; M10, M11, M12 again on captured PA3 JSON | PA-R337, R324 | Squrell-App | Sonnet medium (timers, window focus and a stop condition that must not leak reads) | ~250K tokens, 90 min | 5; **blocked on PA3** (needs `your_agent` from PA-3.8) | `CI: e2e=a-running-child-refreshes-until-it-ends,a-child-thread-shows-where-it-came-from,started-from-here-lists-the-children-and-opens-one,a-report-shows-as-from-the-other-agent (and every other title in e2e/my-assistant.spec.ts)` | VAM PR B: group 2 rows and R324 `met` | [x] | Squrell-App #57 |
 
 Waves run one after another on the Squrell-App lane. Group 2 waits for PA3's JSON on the VAM lane;
 W1 to W4 do not wait for PA3 at all.
+
+**Status:** verified 2026-12-02. All PA-R301..R340 `met`; the fifteen scenarios in
+`e2e/my-assistant.spec.ts` green in strict mode with no pending marker and no unmocked call; M10 to M12
+re-run on JSON produced by PA3's serializers at VAM `0bf3400` (`e2e/fixtures/pa3/`, one documented
+hand edit for R329's no-author case); whole-phase spec review clean; spec set to `status: verified`.
+The two R313 Rust tests run locally only (`cargo test` in `src-tauri` is not in the app's CI).
+Follow-ups (not blocking): drop the unused `pending` helper in the scenario file; a child row with no
+`agentUrn` falls back to slug `assistant` in the panel but to the agent-less route on the card tap;
+`MyAssistantSection` stores the new pick only when `me` is loaded; the picker does not mark drafts
+(owner decision 4, no requirement). Release order (question 6): the Squrell-App release PR opens only
+after VAM's primary-agent release merges to `main`.
+
+**Team checklist — Phase PA4** (about 15 minutes; Squrell App against a vamd from `feat/primary-agent`)
+
+Setup: deploy vamd from `feat/primary-agent` and build the app from Squrell-App `feat/primary-agent`.
+Have one member with two agents (A and B), where A's policy names `builtin:delegate_run` and the member
+has access to B.
+
+1. Open **Profile, My assistant**: it shows the node default (or "None set, the app opens your agent
+   list"). Pick A with its default and save. **See:** "Your own pick".
+2. Restart the app. **See:** it opens on A's Space and newest thread (or a new chat if none).
+3. Tap B in the sidebar. **See:** B opens and stays open.
+4. Ask A to hand a small job to B and approve the hand-off. **See:** a card in A's thread with B's name,
+   the job title and `running`; under the thread, "Started from here" lists the child.
+5. Wait without touching anything. **See:** within about 10 seconds of B finishing, the card and the row
+   show `done`, and A's thread gets a bubble labelled "From B" in plain text.
+6. Reload the thread. **See:** the same single card at `done`.
+7. Tap the card. **See:** B's child thread opens, with "Started by your assistant" linking back to A's
+   thread.
+8. Remove your access to A (or archive A) and reopen the app. **See:** the banner "Your chosen assistant
+   isn't available right now, so you're using <default>, the default." Dismiss it, restart the app, and
+   it is back.
+9. Choose "Use the default" in My assistant. **See:** "The default", and the banner is gone.
+
+Report: pass, or the step number with a screenshot.
 
 #### Open questions (each with a default)
 
@@ -1142,6 +1177,7 @@ W1 to W4 do not wait for PA3 at all.
 | 2026-12-02 | PA3 | W3: `delegate_run` records the child before it answers (one transaction: target default Space or named thread's Space, `sub_agent` thread with origin ids, PENDING run `delegate:<parent>`, `delegations` row with a caller copy, limit re-counted) and the queue starter's pass starts it through `start_run` as the re-checked caller; reads show `origin` from/startedBy; `task_start` source `delegate`. New additive columns `run_requests.caller_json`, `delegations.caller_json`. A busy target Space leaves the child PENDING (answer `started`) until W5. R204, R211, R212 met; R210, R213, R214, R220 held. D3 active; D11 `expectFail` moved to when.6 (product, report run is W6); D6 to when.1 (product); harness ends unfollowed child runs at cleanup. Green 1 (+14 regression), red 7 (right reason), fix cycles 2 (stale mock resume rule, leftover child session), about 120 min |
 | 2026-12-02 | PA4 | PA4 breakdown drafted (14 Playwright scenarios; group 1: W0 + 4 build waves; group 2: W0b + 2 waves, blocked on PA3), awaiting approval |
 | 2026-12-02 | PA4 | Group 1 done in Squrell-App lane `feat/primary-agent`: #49 PR test workflow (tsc, vitest, mocked Desktop Web), #50 W0 (12 scenarios), #51 W1 Home on the assistant (review fix: Home only on agent-less addresses, + regression test), #52 W2 My assistant section + Tauri command, #53 W3 badge + Started from here (review hardening: ids validated before linking), #54 W4 stale banner + From bubbles. Group 1 requirements `met` (R324 waits for close). Green 13/13 strict, red 0, fix cycles 2 (CI-only mock gaps), about 3 h. Group 2 (W0b, W5, W6) waits for PA3 JSON |
+| 2026-12-02 | PA4 | Group 2 and close in the Squrell-App lane: #55 W0b (M13, M14 + 4 unit tests pending; sync fix in the stale banner scenario), #56 W5 vam.delegation card (vendored delegation.json, host-only, reload via `hostCardEvents`, tap), #57 W6 10 s refresh while a child is live + M10-M12 on PA3 serializer JSON. Phase verified: green 15/15 strict (3 runs), red 0, fix cycles 2 (a CI timer leak in DashboardChatView, a W0b unit test that could never turn green), group 2 about 1.5 h |
 | 2026-12-02 | PA3 | W5: a busy target Space queues the child behind the live task as a whole run (queue row adopts the child's PENDING run, never a steer), answer and row `queued`, 24 h `not_after` expiry in the queue pass, start-time re-checks (caller copy, Space gone, agent access) → `not_started` with a host reason; W4 follow-ups (replay answers the stored state via additive `delegations.answer_state`, explicit `queued`→`running` at adoption, unreadable child kept in `children`); stop keeps queued children (R215). R215, R216 met; R217 held for D9 (W6, Proves names the W5 unit tests, class A). D8 active; D9 red at then.0 (right reason, expectFail unchanged). Green 1 (+10 regression), red 2 (D9, D11, right reason), fix cycles 1 (clippy large enum variant; three trigger scenarios needed a short `--out` for the HSP socket path), about 90 min |
 | 2026-12-02 | PA3 | W6: report back (`delegation/report.rs`): one report per child, `reported_at` and the PENDING `report:` run in one transaction, from the end writes, the receipt's issue and the start and receipt sweeps (60 s no-receipt wait as a due condition); report as the person (caller copy) and the parent Space's agent, a busy parent Space queues it whole (W7 hook); fenced `<vam:report>` message (host attributes, neutralised title and reply, 8 KiB cap); `your_agent` author on reports (child agent) and children's messages (assistant, decision 7, R210 class A); undelivered report = outbox event on the child run; W5 follow-ups (fail closed on a lookup error, full queue reads `not_started`); delegated default Space named by the agent's name (D11 then.1). Additive columns `delegations.report_run_id`, `report_digest`. R210, R213, R221, R223, R225, R230 met; R217, R220, R224, R226, R227 held: D9 (then.6, run count) and D1 (then.5, every task_start) are red at a `then` that contradicts R213/R224, owner to decide. Green D11 (+6 regression), red 2 (held at the `then`), fix cycles 3 (Space label, expectFail class, sweep count), about 120 min |
 | 2026-12-02 | PA3 | W7: waiting reports join into one task while they wait (at enqueue, in the transaction of the conditional `reported_at` write, so no run is made and then deleted): one user message, one `<vam:report>` fence per child in end order, `runs.source` and `task_start` source name the oldest child, `report_run_id` of every child points at the joined run, `author` names the agent or lists the agents with no `agentUrn` (decision 8); the starter marks a start before it reads the message, and a join checks PENDING, no session and not starting, else it makes its own run. A stop keeps queued `report:` tasks with `delegate:` ones (`discard_run_inbox`) while the person's messages are discarded. W6 follow-ups: `neutralise` strips fillers across the whole tag token, `agent_authors` looks up only the page's records (a run's first message is still read over the whole thread), an API test for `your_agent` on a child's first message. Harness: `thread-records.and` takes the same placeholders as `contains` (D10 then.2 uses `{{urn:k2}}`; no `then` edited). R228, R229 met. Green D10 (+5 regression, D9 held red at then.6 as before), red 0 new, fix cycles 1 (the `and` placeholder), about 90 min |
