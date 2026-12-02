@@ -140,7 +140,52 @@ fn unix_now() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+/// `runs.source` written for a run the schedule broker started.
+const SCHEDULE_RUN_SOURCE: &str = "broker:vam.schedule";
+
 impl SqliteWorkflowStore {
+    /// The `source` a `task_start` names for a run: `{kind: person}` when `runs.source` is NULL,
+    /// `{kind: schedule, grantId}` for a schedule run (grant id from `run_requests`), none for any
+    /// other `broker:` source. A schedule run with no grant id, or a failed lookup, yields none
+    /// and a warning; the run itself never fails on it.
+    pub fn run_task_source(&self, run_id: &str) -> Option<serde_json::Value> {
+        let source = match self.run_source(run_id) {
+            Ok(source) => source,
+            Err(e) => {
+                tracing::warn!(run_id, "task source unresolved: {e}");
+                return None;
+            }
+        };
+        match source.as_deref() {
+            None => Some(serde_json::json!({ "kind": "person" })),
+            Some(SCHEDULE_RUN_SOURCE) => {
+                let grant_id = self.connection.lock().ok().and_then(|c| {
+                    c.query_row(
+                        "SELECT grant_id FROM run_requests WHERE run_id = ?1",
+                        [run_id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .ok()
+                    .flatten()
+                    .filter(|g| !g.is_empty())
+                });
+                match grant_id {
+                    Some(grant_id) => {
+                        Some(serde_json::json!({ "kind": "schedule", "grantId": grant_id }))
+                    }
+                    None => {
+                        tracing::warn!(
+                            run_id,
+                            "schedule run has no grant id; task_start has no source"
+                        );
+                        None
+                    }
+                }
+            }
+            Some(_) => None,
+        }
+    }
+
     /// `runs.source` of a run: `broker:<id>` when a trigger started it, `None` for a person.
     /// A missing run is an error (callers that guard fail closed).
     pub fn run_source(&self, run_id: &str) -> Result<Option<String>, OrchestratorError> {
@@ -820,5 +865,66 @@ mod tests {
             assert_eq!(revoked, !keep);
             assert_eq!(store.get_space(&user, &space.space_id).is_ok(), keep);
         }
+    }
+
+    fn put_run_with(s: &SqliteWorkflowStore, id: &str, source: Option<&str>, grant: Option<&str>) {
+        s.persist_run_spec_with_origin(
+            id,
+            "{}",
+            Some("sess"),
+            "urn:vam:agent:local/acme/bot",
+            None,
+            "p",
+            "local",
+            source,
+            None,
+        )
+        .unwrap();
+        s.record_run_request(id, "u1", "api").unwrap();
+        if let Some(g) = grant {
+            s.connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE run_requests SET broker_id = 'vam.schedule', grant_id = ?2 WHERE run_id = ?1",
+                    params![id, g],
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn run_task_source_null_is_person() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        put_run_with(&s, "r1", None, None);
+        assert_eq!(
+            s.run_task_source("r1"),
+            Some(serde_json::json!({"kind": "person"}))
+        );
+    }
+
+    #[test]
+    fn run_task_source_schedule_carries_grant_id() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        put_run_with(&s, "r1", Some("broker:vam.schedule"), Some("rg_1"));
+        assert_eq!(
+            s.run_task_source("r1"),
+            Some(serde_json::json!({"kind": "schedule", "grantId": "rg_1"}))
+        );
+    }
+
+    #[test]
+    fn run_task_source_schedule_without_grant_id_is_none() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        put_run_with(&s, "r1", Some("broker:vam.schedule"), None);
+        assert_eq!(s.run_task_source("r1"), None);
+    }
+
+    #[test]
+    fn run_task_source_other_broker_is_none() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        put_run_with(&s, "r1", Some("broker:vam.delegate"), Some("rg_1"));
+        assert_eq!(s.run_task_source("r1"), None);
+        assert_eq!(s.run_task_source("missing"), None);
     }
 }

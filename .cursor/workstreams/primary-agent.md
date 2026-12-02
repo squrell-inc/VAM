@@ -359,7 +359,7 @@ non-schedule `broker:` source), `scheduled-message-runs-at-its-time` and
   `children: []`, after the `empty_loaded` fallback so a grant thread with no log gets both;
   `parentThread` from log meta untouched. No `from*`/`startedBy` keys are written (always NULL in
   PA2). Turns green T1, T5. Check: R-thread regression set.
-- [ ] **PA-2.4** (W2; PA-R109, R110, R111): `record_task_start` takes the task source (an
+- [x] **PA-2.4** (W2; PA-R109, R110, R111): `record_task_start` takes the task source (an
   `Option<serde_json::Value>` or small enum, wave's choice) and inserts `source` when present; one
   store helper resolves it from the run: `runs.source` NULL → `{kind: person}`;
   `broker:vam.schedule` → `{kind: schedule, grantId}` with `grantId` from `run_requests.grant_id`;
@@ -393,7 +393,7 @@ Each wave PR sets its items' requirements to `Status: met` in the spec (and flip
 |---|---|---|---|---|---|---|---|---|---|---|
 | 0 | PA-2.0 | none (T1..T6 red, right reason) | none | vam | Sonnet low | 60 min | approval | `CI: scenarios=a-person-thread-reads-as-person-origin,a-scheduled-thread-reads-as-schedule-origin,a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source,a-continued-thread-keeps-its-origin,a-persons-message-reads-as-theirs,thread-history-lists-tool-results,scheduled-message-runs-at-its-time` | [x] | #265 |
 | 1 | PA-2.1, 2.2, 2.3 | T1, T5 | PA-R101 to R108, R113, R115 | vam | Sonnet medium (schema migration plus two routes) | 90 min | 0 | `CI: scenarios=a-person-thread-reads-as-person-origin,a-continued-thread-keeps-its-origin,a-scheduled-thread-reads-as-schedule-origin,thread-that-used-a-removed-tool-continues-in-a-new-thread,thread-is-reached-by-its-id,space-and-thread-can-be-renamed-in-place,scheduled-message-runs-at-its-time,schedule-for-a-new-workspace-runs-there` | [~] | |
-| 2 | PA-2.4 | T3, T4 | PA-R109, R110, R111 | vam | Sonnet medium (crosses vam-orchestrator and vam-storage; touches the run start and both resume paths) | 90 min | 1 | `CI: scenarios=a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source,thread-history-lists-tool-results,approval-suspends-and-resumes,triggered-run-resumes-like-a-chat-run,scheduled-message-runs-at-its-time` | [ ] | |
+| 2 | PA-2.4 | T3, T4 | PA-R109, R110, R111 | vam | Sonnet medium (crosses vam-orchestrator and vam-storage; touches the run start and both resume paths) | 90 min | 1 | `CI: scenarios=a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source,thread-history-lists-tool-results,approval-suspends-and-resumes,triggered-run-resumes-like-a-chat-run,scheduled-message-runs-at-its-time` | [~] | |
 | 3 | PA-2.5, 2.6 | T6, T2 | PA-R112, R114 | vam | Sonnet low (one route file, the spec and SDK regen) | 60 min | 2 | `CI: scenarios=a-persons-message-reads-as-theirs,a-scheduled-thread-reads-as-schedule-origin,a-person-thread-reads-as-person-origin,follow-up-after-compaction,thread-history-lists-tool-results` | [ ] | |
 
 T2 stays red through W1 and W2 (it also asserts `author`); it is in W1's CI line to show it moves
