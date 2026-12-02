@@ -18,6 +18,7 @@ pub const TAGS: &[&str] = &[
     "context",
     "triggers",
     "schedule",
+    "delegation",
     "notifications",
     "connectors",
     "apps",
@@ -208,6 +209,9 @@ pub enum Step {
     RenameThread(crate::engine::triggers::RenameThread),
     /// `wait-scheduled-run: { within, label }`: waits for a run the schedule broker started.
     WaitScheduledRun(crate::engine::schedule::WaitScheduledRun),
+    /// `wait-run: { agent, within, label }`: follows the first run of an agent piece that vamd
+    /// started on its own (a delegated child, or a report on the asking agent).
+    WaitRun(crate::engine::delegation::WaitRun),
     /// `stop-broker: {}`: stops the schedule broker process.
     StopBroker(crate::engine::schedule::BrokerStep),
     /// `start-broker: {}`: starts it again with the same dir and sockets.
@@ -544,6 +548,7 @@ impl<'de> Deserialize<'de> for Step {
             "rename-space" => Step::RenameSpace(val(v)?),
             "rename-thread" => Step::RenameThread(val(v)?),
             "wait-scheduled-run" => Step::WaitScheduledRun(val(v)?),
+            "wait-run" => Step::WaitRun(val(v)?),
             "stop-broker" => Step::StopBroker(val(v)?),
             "start-broker" => Step::StartBroker(val(v)?),
             "notification-mark" => Step::NotificationMark(val(v)?),
@@ -858,6 +863,10 @@ pub struct StartPlaybook {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Expect {
+    /// Reads the run at this index (from 0, in the order the scenario saw its runs) instead of
+    /// the latest one. Applies to `run`, `event`, `approval`, `gate`, `step`, `file`, `thread`,
+    /// `thread-records`, `thread-info` and `receipt`.
+    pub of: Option<usize>,
     pub run: Option<String>,
     pub event: Option<String>,
     /// With `event`: no matching event may appear. Holds once the run has ended or parked and
@@ -1015,6 +1024,12 @@ pub struct ThreadRecordsExpect {
     pub role: Option<String>,
     /// `all` (default) or `context`.
     pub view: Option<String>,
+    /// Only message records whose text (parts, tool calls and results) contains this.
+    pub contains: Option<String>,
+    /// With `contains`: the same record's text must also hold this.
+    pub and: Option<String>,
+    /// At most this many records may be selected (to say "exactly one" with `min`).
+    pub max: Option<usize>,
     /// At least this many records must be selected (default 1).
     pub min: Option<usize>,
     /// Dotted paths into each record; exact, `contains`, `matches`, `present`, `absent`.

@@ -1,0 +1,66 @@
+id: a-delegation-continues-an-earlier-child-thread
+title: A delegation continues an earlier child thread
+tags: [delegation]
+needs: process
+description: >
+  After a first delegation ends, the member asks the assistant to continue it. The call names the earlier child's thread, the child runs in that thread, and the other agent's Space still lists one thread.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-plain, as: kid }
+when:
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} to write the note", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: kid, label: child }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:again Continue that child thread", agent: boss, as: member, thread: continue }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: kid, label: child }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread-info: { fields: { origin.kind: sub_agent } } }
+  - identity-request: { as: member, credential: key, path: /v1/spaces, status: 200, remember: { field: "spaces.name={{name:kid}}.spaceId", as: ksp } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces/{{ksp}}", status: 200, fields: { "threads.0.origin.kind": sub_agent, "threads.1": { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "The note is done." }
+  - when: { step: ask, toolName: delegate_run }
+    reply: { text: "Started." }
+  - when: { step: again, toolName: delegate_run }
+    reply: { text: "Started again." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Write the note"
+          message: "e2e-step:child Write the note. mock-script:a-delegation-continues-an-earlier-child-thread"
+  - when: { step: again, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Add to the note"
+          message: "e2e-step:child Add a line. mock-script:a-delegation-continues-an-earlier-child-thread"
+          threadId: "{{last:th_}}"
+  - when: { step: child, stepStart: true }
+    reply: { text: done }
+status: pending
+expectFail: { step: when.1, class: product }

@@ -42,6 +42,9 @@ pub struct Stop {
     /// The step passes only when vamd answers 4xx.
     #[serde(default)]
     pub refused: bool,
+    /// Stop the run at this index (from 0, in the order the scenario saw its runs) instead of
+    /// the latest one.
+    pub of: Option<usize>,
 }
 
 /// `answer: { response, refused, as }`
@@ -172,7 +175,17 @@ impl Engine {
     }
 
     pub(super) fn stop(&mut self, s: &Stop) -> Result<(), Fail> {
-        let i = self.last_run()?;
+        let i = match s.of {
+            Some(k) if k < self.ctx.runs.len() => k,
+            Some(k) => {
+                return Err(Fail::new(
+                    Class::Scenario,
+                    format!("`of: {k}` names a run the scenario has seen"),
+                    format!("{} run(s) so far", self.ctx.runs.len()),
+                ))
+            }
+            None => self.last_run()?,
+        };
         self.refresh(i)?;
         let run_id = self.ctx.runs[i].run_id.clone();
         let key = self.run_key(i);

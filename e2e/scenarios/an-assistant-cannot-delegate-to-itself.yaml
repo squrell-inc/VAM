@@ -1,0 +1,39 @@
+id: an-assistant-cannot-delegate-to-itself
+title: An assistant cannot delegate to itself
+tags: [delegation]
+needs: process
+description: >
+  The assistant names its own agent. The member allows the card; the call is refused with delegate_self and the asking thread has no children.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+when:
+  - chat: { text: "e2e-step:ask Hand this to {{name:boss}}", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: delegate_self } }
+  - expect: { thread-info: { fields: { children: [] } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: ask, toolName: delegate_run }
+    reply: { text: "Could not." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:boss-}}"
+          title: "Do it myself"
+          message: "e2e-step:child Never starts. mock-script:an-assistant-cannot-delegate-to-itself"
+status: pending
+expectFail: { step: when.1, class: product }

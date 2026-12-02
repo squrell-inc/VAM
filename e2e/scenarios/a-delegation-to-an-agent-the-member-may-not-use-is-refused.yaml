@@ -1,0 +1,74 @@
+id: a-delegation-to-an-agent-the-member-may-not-use-is-refused
+title: A delegation to an agent the member may not use is refused
+tags: [delegation, permissions]
+needs: process
+description: >
+  A hidden agent answers like a missing one, with the same text. An agent the member can see but not use is refused with agent_access_required. Nothing starts in either case.
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-plain, as: hid }
+  - { piece: agent-plain-second, as: vis }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:hid}}/access-policy", status: 200, body: { visibility: restricted, mode: approval } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:vis}}/access-policy", status: 200, body: { visibility: org, mode: approval } }
+  - chat: { text: "e2e-step:hidden Hand a job to {{name:hid}}", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "has no versions visible to this caller" } }
+  - chat: { text: "e2e-step:missing Hand a job to a missing agent", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "has no versions visible to this caller" } }
+then:
+  - chat: { text: "e2e-step:visible Hand a job to {{name:vis}}", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "agent_access_required:" } }
+  - expect: { thread-info: { fields: { children: [] } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: hidden, toolName: delegate_run }
+    reply: { text: "Refused." }
+  - when: { step: missing, toolName: delegate_run }
+    reply: { text: "Refused." }
+  - when: { step: visible, toolName: delegate_run }
+    reply: { text: "Refused." }
+  - when: { step: hidden, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:hid-}}"
+          title: "Hidden job"
+          message: "e2e-step:child Never starts. mock-script:a-delegation-to-an-agent-the-member-may-not-use-is-refused"
+  - when: { step: missing, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/no-such-agent"
+          title: "Missing job"
+          message: "e2e-step:child Never starts. mock-script:a-delegation-to-an-agent-the-member-may-not-use-is-refused"
+  - when: { step: visible, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:vis-}}"
+          title: "Visible job"
+          message: "e2e-step:child Never starts. mock-script:a-delegation-to-an-agent-the-member-may-not-use-is-refused"
+status: pending
+expectFail: { step: when.3, class: product }

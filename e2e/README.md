@@ -704,6 +704,26 @@ PT10S}}`), never cron, so no clock seam is needed; cron, DST and catch-up arithm
   (`vam-inference/src/mock_script.rs`): the newest word that starts with `<prefix>` in the
   request's user and tool messages. Mock only.
 
+### Delegation (`crates/vam-e2e/src/delegation.rs`)
+
+For work vamd starts on its own after a person's run (a child that `delegate_run` started, and the
+report run that brings its result back).
+
+- `wait-run: { agent, within, label }` waits (default 30s) for a run of the agent piece `agent`
+  that the scenario has not seen, listed as the identity of the run before it. It becomes the latest
+  run. `label` is the `e2e-step` label of the child's message (a report run has none: its mock rule
+  matches `contains: "<vam:report"`). None in time is `product`.
+- `of: <index>` on an `expect` reads the run at that index (from 0, in the order the scenario saw its
+  runs) instead of the latest: `run`, `event`, `approval`, `thread`, `thread-records`, `thread-info`,
+  `receipt`, `runs`. `stop: { of: <index> }` stops that run.
+- `{{run:<index>}}` in an expected value (`fields`) is the run id at that index;
+  `{{urn:<piece>}}` and `{{name:<piece>}}` also expand in expected values and in `contains`.
+- A `chat` text expands `{{urn:<piece>}}` and `{{name:<piece>}}` as `cli` does, so the model can be
+  told a target by name; a mock tool call reads it back as `urn:vam:agent:local.vam.dev/e2e/{{last:<alias>-}}`
+  (give each target its own alias, none a prefix of another).
+- `thread-records` takes `contains: <text>`: only message records whose text holds it are selected,
+  so a field can be said of one message (the report) among the thread's others.
+
 Results the scenarios read (the contract the tools must meet; a change is a spec change):
 
 - `schedule_create` answers with `scheduleId` (`sch_...`), so a tool message contains `sch_`.
