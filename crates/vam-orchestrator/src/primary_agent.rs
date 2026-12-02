@@ -91,6 +91,24 @@ fn primary(
     }
 }
 
+/// Writes `"stale": false` into the `primaryAgent` object of an answer, when there is one.
+/// Proto3 JSON leaves a false bool out; the contract says `stale` is always present. Touches
+/// `primaryAgent` only.
+pub fn with_stale_always(json: String) -> Result<String, OrchestratorError> {
+    let mut value: serde_json::Value = serde_json::from_str(&json)
+        .map_err(|e| OrchestratorError::Core(format!("primaryAgent answer is not JSON: {e}")))?;
+    if let Some(agent) = value
+        .get_mut("primaryAgent")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        agent
+            .entry("stale")
+            .or_insert(serde_json::Value::Bool(false));
+    }
+    serde_json::to_string(&value)
+        .map_err(|e| OrchestratorError::Core(format!("primaryAgent answer: {e}")))
+}
+
 /// The caller's primary agent, or `None` when none applies. Never rewrites the stored pick.
 pub fn resolve_primary(
     store: &SqliteWorkflowStore,
@@ -167,6 +185,19 @@ mod tests {
 
     fn restrict(store: &SqliteWorkflowStore, urn: &str, v: Visibility, m: AccessMode) {
         store.put_agent_access_policy(urn, v, m, "admin").unwrap();
+    }
+
+    #[test]
+    fn stale_is_always_written_inside_primary_agent_only() {
+        let out =
+            with_stale_always(r#"{"userId":"u","primaryAgent":{"agentUrn":"a"}}"#.into()).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["primaryAgent"]["stale"], false);
+        assert!(v.get("stale").is_none());
+        let kept = with_stale_always(r#"{"primaryAgent":{"stale":true}}"#.into()).unwrap();
+        assert!(kept.contains("true"));
+        let none = with_stale_always(r#"{"userId":"u"}"#.into()).unwrap();
+        assert!(!none.contains("stale"));
     }
 
     #[test]

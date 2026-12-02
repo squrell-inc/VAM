@@ -10133,7 +10133,7 @@ export interface components {
             spaceId?: string;
             /** @enum {string} */
             source: "user" | "node";
-            /** @description True when the caller's pick is not usable and the node default is shown. Omitted when false. */
+            /** @description True when the caller's pick is not usable and the node default is shown. Always present in the answer, true or false. */
             stale?: boolean;
         };
         PutMyPrimaryAgentRequest: {

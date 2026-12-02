@@ -73,7 +73,10 @@ pub async fn get_me(
         )?,
     };
     let (code, json) = json_response("vam.v1.GetMeResponse", &resp)?;
-    Ok(json_http_response(code, json))
+    Ok(json_http_response(
+        code,
+        crate::primary_agent::with_stale_always(json)?,
+    ))
 }
 
 /// Payload of `vam.v1.user.password_changed`. Field order is the wire order. It holds no
@@ -240,5 +243,8 @@ pub async fn put_my_primary_agent(
         primary_agent: crate::primary_agent::resolve_primary(&state.store, &user_id, org_admin)?,
     };
     let (code, json) = json_response("vam.v1.PutMyPrimaryAgentResponse", &resp)?;
-    Ok(json_http_response(code, json))
+    Ok(json_http_response(
+        code,
+        crate::primary_agent::with_stale_always(json)?,
+    ))
 }
