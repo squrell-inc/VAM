@@ -905,7 +905,7 @@ digest covers`, `src/jig/check.test.ts::loads the eight built-ins and the 14 pri
 
 Group 1 (build now):
 
-- [ ] **PA-4.0** (W0, scenarios; no requirement flips): `e2e/my-assistant.spec.ts` with M1 to M12,
+- [x] **PA-4.0** (W0, scenarios; no requirement flips): `e2e/my-assistant.spec.ts` with M1 to M12,
   each `test.fail(!strict, "not built yet")` under a strict env switch (`MY_ASSISTANT_STRICT=1`), 5 s
   waits, skipped outside the Desktop Web project. `e2e/fixtures/myAssistantMock.ts`
   (`installMyAssistantMock(page, opts)`): seeds the signed-in local storage; state for `me` (optional
@@ -919,11 +919,11 @@ Group 1 (build now):
   command exists). Red for the right reason: with the strict switch each test fails at its first new
   assertion (landing address, "My assistant" section, banner, badge, panel, "From" label), never in
   arrange, never on the unmocked-route check; without it the file passes; `yarn test` green.
-- [ ] **PA-4.1** (W1; PA-R301, R302): `PrimaryAgent` type and optional `primaryAgent` on `MeInfo`;
+- [x] **PA-4.1** (W1; PA-R301, R302): `PrimaryAgent` type and optional `primaryAgent` on `MeInfo`;
   `normalizeMePayload` keeps one with string `agentUrn` and `label` (optional `spaceId`, `source`,
   `stale`), drops a malformed one, and a live `/v1/me` without it clears the saved one (no fallback).
   Turns green the two `vam.me.test.ts` tests.
-- [ ] **PA-4.2** (W1; PA-R303, R304, R305, R306, R325, R331): Home choice. On a placeholder address
+- [x] **PA-4.2** (W1; PA-R303, R304, R305, R306, R325, R331): Home choice. On a placeholder address
   that names no agent (`/`, the sign-in default, the index and unknown-path redirects, the Profile
   Back fallback), once the agent list has loaded and holds `primaryAgent.agentUrn`: make it the
   active agent and open `spaceId` on its newest thread from `GET /v1/spaces/{id}`, or `new` when it
@@ -932,13 +932,13 @@ Group 1 (build now):
   Space or thread wins (including `/agents/<slug>/workspaces/default/threads/new`). Both first-agent
   spots (AppLayout and `loadLiveAgents`) follow the same rule; the sidebar is unchanged. Turns green
   M1, M2, M4, M5.
-- [ ] **PA-4.3** (W2; PA-R313): Tauri `MeInfo` gains `primary_agent: Option<PrimaryAgent>`
+- [x] **PA-4.3** (W2; PA-R313): Tauri `MeInfo` gains `primary_agent: Option<PrimaryAgent>`
   (camelCase, omitted when none); `vamd::put_my_primary_agent(host, key, body, idempotency_key)` over
   a new `authenticated_put_with_key`; command `put_my_primary_agent` beside `put_allowed_models`,
   registered. Tests `me_info_keeps_primary_agent`,
   `put_my_primary_agent_sends_the_idempotency_key_and_path` (`serve_once`), run with `cargo test` in
   `src-tauri` and pasted into the PR.
-- [ ] **PA-4.4** (W2; PA-R307, R308, R309, R310, R311, R312, R339): service
+- [x] **PA-4.4** (W2; PA-R307, R308, R309, R310, R311, R312, R339): service
   `putMyPrimaryAgent(body, idempotencyKey)` (web `apiPut` with the header; Tauri command with
   `idempotencyKey`). "My assistant" section on the Profile page under Account details, anchor
   `my-assistant`: current `label` and "your pick" (`source: user`) or "the default" (`source: node`),
@@ -950,7 +950,7 @@ Group 1 (build now):
   owner decision 5's texts: 404 (either kind) plus list reload; 403 with `agent_access_required:` plus
   the Marketplace link (question 2); 409 with `space_agent_mismatch:` plus Spaces reload; anything
   else (403 or 409 without the marker, 500) the generic text. Turns green M3, M6, M7, M8.
-- [ ] **PA-4.5** (W3; PA-R315, R316, R317, R327, R328, R330, R334, R338): `fetchThreadInfo` reads
+- [x] **PA-4.5** (W3; PA-R315, R316, R317, R327, R328, R330, R334, R338): `fetchThreadInfo` reads
   `GET /v1/workspaces/{id}/threads/{thread}` when a thread opens, beside the history load, parsing
   `origin` and `children` and ignoring unknown kinds and states; a failed read shows the thread as
   today with no badge and no panel. Badge "Started by your assistant" only for `origin.kind:
@@ -958,12 +958,12 @@ Group 1 (build now):
   route when absent), tooltip `startedBy.label` when present. "Started from here" panel only for
   non-empty `children`, rows in served order with `label`, `agentLabel`, `state`; a tap opens
   `/agents/<agent>/workspaces/<spaceId>/threads/<threadId>`. Turns green M10, M11.
-- [ ] **PA-4.6** (W4; PA-R314, R326, R336, R340): stale banner on the chat page when
+- [x] **PA-4.6** (W4; PA-R314, R326, R336, R340): stale banner on the chat page when
   `primaryAgent.stale` is true, worded "Your chosen assistant isn't available right now, so you're
   using <label>, the default." with "Choose another" to `/profile#my-assistant`; dismissal kept in
   session storage only; follows identity updates (`ME_UPDATED_EVENT`) so a pick answering
   `stale: false` removes it. No banner when `stale` is false or `primaryAgent` absent. Turns green M9.
-- [ ] **PA-4.7** (W4; PA-R318, R319, R329): `author` kept from user records through
+- [x] **PA-4.7** (W4; PA-R318, R319, R329): `author` kept from user records through
   `ThreadRecord`, `ThreadChatMessage`, `ChatMessage` and `loadThreadHistory`; a `your_agent`
   bubble reads "From <author.label>", is not styled as the person's, and renders its text as plain
   text (never `ChatMarkdown`); `you` or no `author` unchanged. Turns green M12.
@@ -1010,11 +1010,11 @@ regardless (tsc, vitest, and the mocked Desktop Web specs listed in question 3).
 
 | Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | CI | Spec Status flip | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 0 | PA-4.0 | none (M1..M12 red, right reason) | none | Squrell-App | Sonnet low | ~150K tokens, 60 min | approval; lane cut | `CI: e2e=home-opens-on-the-assistant-space-and-latest-thread,home-opens-the-assistant-before-its-space-exists,home-without-an-assistant-opens-the-agent-list-as-today,home-falls-back-when-the-assistant-is-not-in-the-agent-list,another-agent-stays-one-tap-away,a-member-picks-their-assistant-and-home-follows,a-member-clears-their-assistant-back-to-the-default,an-assistant-pick-refusal-is-explained,a-stale-assistant-shows-the-default-banner,a-child-thread-shows-where-it-came-from,started-from-here-lists-the-children-and-opens-one,a-report-shows-as-from-the-other-agent (all pending) unit=src/types/vam.me.test.ts (pending)` | none | [ ] | |
-| 1 | PA-4.1, 4.2 | M1, M2, M4, M5 | PA-R301 to R306, R325, R331 | Squrell-App | Sonnet medium (changes the start-up routing in two places, AppLayout and the chat context, with a race on the agent list) | ~300K tokens, 120 min | 0; workflow PR | `CI: e2e=home-opens-on-the-assistant-space-and-latest-thread,home-opens-the-assistant-before-its-space-exists,home-falls-back-when-the-assistant-is-not-in-the-agent-list,another-agent-stays-one-tap-away unit=src/types/vam.me.test.ts::keeps primaryAgent from /v1/me and drops a malformed one,src/types/vam.me.test.ts::a live /v1/me without primaryAgent clears the saved one` | VAM PR A (after W4) | [ ] | |
-| 2 | PA-4.3, 4.4 | M3, M6, M7, M8 | PA-R307 to R313, R339 | Squrell-App | Sonnet medium (web and Tauri Rust, a new write command and four refusal paths) | ~300K tokens, 120 min | 1 | `CI: e2e=home-without-an-assistant-opens-the-agent-list-as-today,a-member-picks-their-assistant-and-home-follows,a-member-clears-their-assistant-back-to-the-default,an-assistant-pick-refusal-is-explained cargo=vamd::tests::me_info_keeps_primary_agent,vamd::tests::put_my_primary_agent_sends_the_idempotency_key_and_path (local)` | VAM PR A | [ ] | |
-| 3 | PA-4.5 | M10, M11 | PA-R315, R316, R317, R327, R328, R330, R334, R338 | Squrell-App | Sonnet low (one new read and two display pieces in the chat page, existing patterns) | ~200K tokens, 90 min | 2 | `CI: e2e=a-child-thread-shows-where-it-came-from,started-from-here-lists-the-children-and-opens-one` | VAM PR A | [ ] | |
-| 4 | PA-4.6, 4.7 | M9, M12 | PA-R314, R318, R319, R326, R329, R336, R340 | Squrell-App | Sonnet low (a banner and a bubble label; the plain-text rule is a one-branch render, reviewed by the orchestrator) | ~200K tokens, 90 min | 3 | `CI: e2e=a-stale-assistant-shows-the-default-banner,a-report-shows-as-from-the-other-agent` | VAM PR A: group 1 rows `met` (R324 stays pending) | [ ] | |
+| 0 | PA-4.0 | none (M1..M12 red, right reason) | none | Squrell-App | Sonnet low | ~150K tokens, 60 min | approval; lane cut | `CI: e2e=home-opens-on-the-assistant-space-and-latest-thread,home-opens-the-assistant-before-its-space-exists,home-without-an-assistant-opens-the-agent-list-as-today,home-falls-back-when-the-assistant-is-not-in-the-agent-list,another-agent-stays-one-tap-away,a-member-picks-their-assistant-and-home-follows,a-member-clears-their-assistant-back-to-the-default,an-assistant-pick-refusal-is-explained,a-stale-assistant-shows-the-default-banner,a-child-thread-shows-where-it-came-from,started-from-here-lists-the-children-and-opens-one,a-report-shows-as-from-the-other-agent (all pending) unit=src/types/vam.me.test.ts (pending)` | none | [x] | Squrell-App #50 |
+| 1 | PA-4.1, 4.2 | M1, M2, M4, M5 | PA-R301 to R306, R325, R331 | Squrell-App | Sonnet medium (changes the start-up routing in two places, AppLayout and the chat context, with a race on the agent list) | ~300K tokens, 120 min | 0; workflow PR | `CI: e2e=home-opens-on-the-assistant-space-and-latest-thread,home-opens-the-assistant-before-its-space-exists,home-falls-back-when-the-assistant-is-not-in-the-agent-list,another-agent-stays-one-tap-away unit=src/types/vam.me.test.ts::keeps primaryAgent from /v1/me and drops a malformed one,src/types/vam.me.test.ts::a live /v1/me without primaryAgent clears the saved one` | VAM PR A (after W4) | [x] | Squrell-App #51 |
+| 2 | PA-4.3, 4.4 | M3, M6, M7, M8 | PA-R307 to R313, R339 | Squrell-App | Sonnet medium (web and Tauri Rust, a new write command and four refusal paths) | ~300K tokens, 120 min | 1 | `CI: e2e=home-without-an-assistant-opens-the-agent-list-as-today,a-member-picks-their-assistant-and-home-follows,a-member-clears-their-assistant-back-to-the-default,an-assistant-pick-refusal-is-explained cargo=vamd::tests::me_info_keeps_primary_agent,vamd::tests::put_my_primary_agent_sends_the_idempotency_key_and_path (local)` | VAM PR A | [x] | Squrell-App #52 |
+| 3 | PA-4.5 | M10, M11 | PA-R315, R316, R317, R327, R328, R330, R334, R338 | Squrell-App | Sonnet low (one new read and two display pieces in the chat page, existing patterns) | ~200K tokens, 90 min | 2 | `CI: e2e=a-child-thread-shows-where-it-came-from,started-from-here-lists-the-children-and-opens-one` | VAM PR A | [x] | Squrell-App #53 |
+| 4 | PA-4.6, 4.7 | M9, M12 | PA-R314, R318, R319, R326, R329, R336, R340 | Squrell-App | Sonnet low (a banner and a bubble label; the plain-text rule is a one-branch render, reviewed by the orchestrator) | ~200K tokens, 90 min | 3 | `CI: e2e=a-stale-assistant-shows-the-default-banner,a-report-shows-as-from-the-other-agent` | VAM PR A: group 1 rows `met` (R324 stays pending) | [x] | Squrell-App #54 |
 | 0b | PA-4.8 | none (M13, M14 red, right reason) | none | Squrell-App | Sonnet low | ~120K tokens, 45 min | **blocked on PA3 (delegation.json, filled children, your_agent author, card events)**; 4 | `CI: e2e=the-delegation-card-shows-and-updates-in-place,a-running-child-refreshes-until-it-ends (pending) unit=src/utils/outbox.test.ts,src/utils/chatInbox.test.ts,src/jig/check.test.ts (pending)` | none | [ ] | |
 | 5 | PA-4.9, 4.10 | M13 | PA-R320, R321, R322, R323, R332, R333, R335 | Squrell-App | Sonnet medium (vendored spec and digest, the host-only card rule, reload hydration in the chat context) | ~300K tokens, 120 min | 0b; **blocked on PA3** | `CI: e2e=the-delegation-card-shows-and-updates-in-place unit=src/jig/specDigest.test.ts::matches the digest pinned from vam,src/jig/specDigest.test.ts::holds exactly the files the digest covers,src/jig/check.test.ts::loads the eight built-ins and the 14 primitives,src/utils/outbox.test.ts::paints vam.delegation only from a host card event,src/utils/outbox.test.ts::paints nothing for a vam.delegation card whose data fails the check,src/utils/chatInbox.test.ts::keeps host vam.delegation cards from a finished run's events` | VAM PR B (close) | [ ] | |
 | 6 | PA-4.11, 4.12 | M14; M10, M11, M12 again on captured PA3 JSON | PA-R337, R324 | Squrell-App | Sonnet medium (timers, window focus and a stop condition that must not leak reads) | ~250K tokens, 90 min | 5; **blocked on PA3** (needs `your_agent` from PA-3.8) | `CI: e2e=a-running-child-refreshes-until-it-ends,a-child-thread-shows-where-it-came-from,started-from-here-lists-the-children-and-opens-one,a-report-shows-as-from-the-other-agent (and every other title in e2e/my-assistant.spec.ts)` | VAM PR B: group 2 rows and R324 `met` | [ ] | |
@@ -1071,3 +1071,4 @@ W1 to W4 do not wait for PA3 at all.
 | 2026-12-02 | PA3 | Plan approved by Roshan; main merged into the lane (#278) |
 | 2026-12-02 | PA3 | W1: run sources `delegate:`/`report:`, loop guard on any non-NULL source, `delegations` table, `VAMD_MAX_DELEGATIONS_PER_TASK`, `delegate_run` offered on an exact allow/ask rule and asked on the approval card (W1 stub answers `delegate_unavailable:`) (R201, R202, R218, R219 met). D2 active (mock rule for the deny note fixed); D1, D3-D11 `expectFail` moved to the W1 stub's step, class `scenario`. Green 1 (+7 regression), red 10 (right reason), fix cycles 1, about 90 min |
 | 2026-12-02 | PA4 | PA4 breakdown drafted (14 Playwright scenarios; group 1: W0 + 4 build waves; group 2: W0b + 2 waves, blocked on PA3), awaiting approval |
+| 2026-12-02 | PA4 | Group 1 done in Squrell-App lane `feat/primary-agent`: #49 PR test workflow (tsc, vitest, mocked Desktop Web), #50 W0 (12 scenarios), #51 W1 Home on the assistant (review fix: Home only on agent-less addresses, + regression test), #52 W2 My assistant section + Tauri command, #53 W3 badge + Started from here (review hardening: ids validated before linking), #54 W4 stale banner + From bubbles. Group 1 requirements `met` (R324 waits for close). Green 13/13 strict, red 0, fix cycles 2 (CI-only mock gaps), about 3 h. Group 2 (W0b, W5, W6) waits for PA3 JSON |
