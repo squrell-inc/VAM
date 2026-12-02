@@ -479,6 +479,9 @@ jobs:
           # Five extra golden bakes at startup, each bake and restore in its own jail
           # (never publishes; run.sh fails on a leftover jail directory).
           VAM_GOLDEN_BAKE_SOAK: "5"
+          # An image build that has not finished in 10 minutes is stuck: fail it, with its
+          # console in the diagnostics, instead of holding the lane for the default 20.
+          VAMD_IMAGE_BUILD_TIMEOUT_SECS: "600"
         run: |
           mkdir -p "$RUNNER_TEMP/vmlogs"
           # Hosted runners ignore `sudo -E`: pass the VAM/VAMD variables explicitly.
@@ -567,6 +570,13 @@ jobs:
             n=$((n + 1)); [ "$n" -le 8 ] || break
             echo "::group::restored console $f (last checkpoint: $(grep -a 'resume:' "$f" | tail -n 1 | tr -d '\r' || true))"
             tail -n 30 "$f" | tr -d '\r'
+            echo "::endgroup::"
+          done
+          # The image builder and test VMs: how far each guest got (they have no vsock listener).
+          for f in /tmp/vam-fc-image-build-*.stdout*; do
+            [ -s "$f" ] || continue
+            echo "::group::image build console $f"
+            tr -d '\r' < "$f" | tail -n 120 || true
             echo "::endgroup::"
           done
           for f in /tmp/vam-fc-*.stderr; do [ -s "$f" ] && { echo "::group::$f"; tail -n 20 "$f"; echo "::endgroup::"; }; done || true

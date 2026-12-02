@@ -74,6 +74,10 @@ pub(crate) fn build(
         Some(apt) => fetch_apt(transport, locate, apt, &debs_dir, deadline)?,
         None => Vec::new(),
     };
+    tracing::info!(
+        packages = debs.len(),
+        "image build: packages fetched and checked"
+    );
     let deb_names: Vec<String> = debs
         .iter()
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
@@ -92,12 +96,17 @@ pub(crate) fn build(
         workdisk::put_tree(&work, &dir, "")?;
     }
 
+    tracing::info!("image build: work disk ready, booting the builder VM");
     let report = driver.run(&BuilderJob {
         work_image: &work,
         debs: &deb_names,
         limits,
     })?;
 
+    tracing::info!(
+        installed = report.installed.len(),
+        "image build: the builder finished"
+    );
     let have = std::fs::metadata(&work)?.len();
     if have > limits.image_max_bytes {
         return Err(ImageBuildError::ImageTooBig {

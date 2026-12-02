@@ -141,7 +141,6 @@ pub(crate) fn run_request(req: &BuildRequest, env: &RunEnv<'_>) -> Result<PathBu
         checked.name,
         checked.version.split('.').next().unwrap_or("0")
     );
-    let deadline = Instant::now() + Duration::from_secs(env.limits.timeout_secs);
     let extras = match env.resolver {
         Some(r) => super::deps::resolve(r, &lock, env.target).map_err(|e| e.to_string())?,
         None => Vec::new(),
@@ -188,6 +187,9 @@ pub(crate) fn run_request(req: &BuildRequest, env: &RunEnv<'_>) -> Result<PathBu
         created: &created,
     };
     run_queued(&admission, || {
+        // The time limit starts when this build gets its turn, not when it was asked for: a build
+        // that waited behind another would otherwise start out of time.
+        let deadline = Instant::now() + Duration::from_secs(env.limits.timeout_secs);
         build(
             &inputs,
             env.transport,
