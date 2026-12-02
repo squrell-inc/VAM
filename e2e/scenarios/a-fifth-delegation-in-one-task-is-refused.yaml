@@ -73,4 +73,4 @@ mock:
   - when: { lastRole: user }
     reply: { text: done }
 status: pending
-expectFail: { step: when.1, class: product }
+expectFail: { step: when.2, class: scenario }

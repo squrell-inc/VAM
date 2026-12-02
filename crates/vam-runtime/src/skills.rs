@@ -12,6 +12,10 @@ pub const STEP_COMPLETE_TOOL_NAME: &str = "step_complete";
 pub const START_PLAYBOOK_TOOL_NAME: &str = "start_playbook";
 /// Name of the read-only notification list tool.
 pub const NOTIFICATIONS_LIST_TOOL_NAME: &str = "notifications_list";
+/// Name of the host tool that hands a job to another agent (PA-R201).
+pub const DELEGATE_RUN_TOOL_NAME: &str = "delegate_run";
+/// Run input with the agents `delegate_run` offers (host-written JSON `[{urn, label}]`).
+pub const DELEGATE_AGENTS_INPUT: &str = "delegate_agents";
 /// Guest-only tool that ends a run under `TERMINATION_POLICY_EXPLICIT_CLAIM`.
 pub const TASK_COMPLETE_TOOL_NAME: &str = "task_complete";
 pub const RUN_STEP_TOOL_NAME: &str = "run_step";
@@ -547,6 +551,101 @@ pub fn notifications_list_tool_spec() -> ToolSpec {
     }
 }
 
+/// An agent the host offers `delegate_run` (run input `delegate_agents`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct OfferedAgent {
+    pub urn: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+/// The current task's offered agents. Set at each task start (a warm VM can serve another run).
+static DELEGATE_AGENTS: std::sync::RwLock<Vec<OfferedAgent>> = std::sync::RwLock::new(Vec::new());
+
+/// The offered agents from run inputs, host order. A missing or bad field is none.
+pub fn delegate_agents_from_inputs(inputs: Option<&prost_types::Struct>) -> Vec<OfferedAgent> {
+    let text = inputs
+        .and_then(|s| s.fields.get(DELEGATE_AGENTS_INPUT))
+        .and_then(|v| match &v.kind {
+            Some(prost_types::value::Kind::StringValue(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// Remember the task's offered agents for the `delegate_run` schema.
+pub fn set_delegate_agents(agents: Vec<OfferedAgent>) {
+    if let Ok(mut slot) = DELEGATE_AGENTS.write() {
+        *slot = agents;
+    }
+}
+
+fn current_delegate_agents() -> Vec<OfferedAgent> {
+    DELEGATE_AGENTS
+        .read()
+        .map(|agents| agents.clone())
+        .unwrap_or_default()
+}
+
+/// Host-exec tool that hands a job to another agent the user may use (PA-R201). The host
+/// decides whether it is offered (a rule naming `builtin:delegate_run`), asks the user first
+/// by default, and checks every argument again: the agent list is a hint only.
+pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
+    let mut agent_urn = serde_json::json!({
+        "type": "string",
+        "description": "URN of the agent to hand the job to."
+    });
+    let mut description = String::from(
+        "Hand a job to another agent the user may use. It runs as the user in that agent's own Space, in a new thread (or the earlier child thread named by threadId), and its result comes back to this thread later as a report. The user may be asked to approve first. After it answers, end your turn.",
+    );
+    if !agents.is_empty() {
+        agent_urn["enum"] =
+            serde_json::json!(agents.iter().map(|a| a.urn.as_str()).collect::<Vec<_>>());
+        description.push_str(" Agents you may hand work to:");
+        for agent in agents {
+            let label = if agent.label.trim().is_empty() {
+                agent.urn.as_str()
+            } else {
+                agent.label.as_str()
+            };
+            description.push_str(&format!(" {label} ({});", agent.urn));
+        }
+    }
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "agentUrn": agent_urn,
+            "title": {"type": "string", "minLength": 1, "maxLength": 80,
+                      "description": "Short label for the new thread."},
+            "message": {"type": "string", "maxLength": 32768,
+                        "description": "The job, as the other agent's user message."},
+            "threadId": {"type": "string",
+                         "description": "Optional: an earlier child thread of that agent to continue."}
+        },
+        "required": ["agentUrn", "title", "message"]
+    });
+    ToolSpec {
+        name: DELEGATE_RUN_TOOL_NAME.to_string(),
+        description,
+        input_schema_json: schema.to_string(),
+        execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+            HostExecSpec {
+                adapter_id: DELEGATE_RUN_TOOL_NAME.to_string(),
+                config: Default::default(),
+            },
+        )),
+        required_secrets: vec![],
+        side_effect: SideEffectClass::MutableExternal as i32,
+        output_schema_json: String::new(),
+        timeout: None,
+        ..Default::default()
+    }
+}
+
 /// Synthetic host-exec ToolSpec for playbook step completion.
 pub fn step_complete_tool_spec() -> ToolSpec {
     ToolSpec {
@@ -609,6 +708,8 @@ pub fn boot_candidate_tools(
     tools.extend(crate::outbox::tool_specs());
     // Offered only when the host advertises it (a permission rule opts in).
     tools.push(notifications_list_tool_spec());
+    // Offered only when the host advertises it (a rule names `builtin:delegate_run`).
+    tools.push(delegate_run_tool_spec(&current_delegate_agents()));
     tools.extend(loaded_skill_tools.iter().cloned());
     if !playbook_procedure.trim().is_empty() {
         tools.push(step_complete_tool_spec());
@@ -1080,6 +1181,7 @@ mod tests {
         }];
         let boot = boot_candidate_tools(&[], "", false);
         assert!(boot.iter().any(|t| t.name == "load_skill"));
+        assert!(boot.iter().any(|t| t.name == DELEGATE_RUN_TOOL_NAME));
         assert!(!boot.iter().any(|t| t.name == "calculator"));
         assert!(!boot.iter().any(|t| t.name == STEP_COMPLETE_TOOL_NAME));
         assert!(!boot.iter().any(|t| t.name == RUN_STEP_TOOL_NAME));
@@ -1131,5 +1233,44 @@ mod tests {
         assert!(!tool.required_secrets[1].required);
         assert_eq!(tool.required_secrets[2].scope, 3);
         assert_eq!(tool.required_secrets[3].scope, 3);
+    }
+
+    #[test]
+    fn delegate_run_schema_lists_the_offered_agents_as_a_hint() {
+        let plain = delegate_run_tool_spec(&[]);
+        assert_eq!(plain.side_effect, SideEffectClass::MutableExternal as i32);
+        assert!(matches!(
+            plain.execution_provider,
+            Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(_))
+        ));
+        let schema: serde_json::Value = serde_json::from_str(&plain.input_schema_json).unwrap();
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["agentUrn", "title", "message"])
+        );
+        assert!(schema["properties"]["agentUrn"].get("enum").is_none());
+        assert_eq!(schema["properties"]["title"]["maxLength"], 80);
+        assert_eq!(schema["properties"]["message"]["maxLength"], 32768);
+        assert!(schema["properties"].get("threadId").is_some());
+
+        let mut inputs = prost_types::Struct::default();
+        inputs.fields.insert(
+            DELEGATE_AGENTS_INPUT.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue(
+                    r#"[{"urn":"urn:a","label":"Alpha"},{"urn":"urn:b","label":""}]"#.into(),
+                )),
+            },
+        );
+        let agents = delegate_agents_from_inputs(Some(&inputs));
+        assert_eq!(agents.len(), 2);
+        let spec = delegate_run_tool_spec(&agents);
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert_eq!(
+            schema["properties"]["agentUrn"]["enum"],
+            serde_json::json!(["urn:a", "urn:b"])
+        );
+        assert!(spec.description.contains("Alpha (urn:a)"));
+        assert!(delegate_agents_from_inputs(None).is_empty());
     }
 }

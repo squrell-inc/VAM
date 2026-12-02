@@ -71,4 +71,4 @@ mock:
           title: "Visible job"
           message: "e2e-step:child Never starts. mock-script:a-delegation-to-an-agent-the-member-may-not-use-is-refused"
 status: pending
-expectFail: { step: when.3, class: product }
+expectFail: { step: when.5, class: scenario }

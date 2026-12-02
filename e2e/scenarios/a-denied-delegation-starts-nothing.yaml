@@ -27,7 +27,7 @@ guards:
   - vam:crates/vam-orchestrator/src/outbox.rs
   - vam:crates/vam-orchestrator/src/receipt.rs
 mock:
-  - when: { step: ask, toolName: delegate_run }
+  - when: { step: ask, lastRole: user, contains: "denied your tool request" }
     reply: { text: "Not started." }
   - when: { step: ask, stepStart: true }
     reply:
@@ -37,5 +37,4 @@ mock:
           agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
           title: "Write the note"
           message: "e2e-step:child Write the note. mock-script:a-denied-delegation-starts-nothing"
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

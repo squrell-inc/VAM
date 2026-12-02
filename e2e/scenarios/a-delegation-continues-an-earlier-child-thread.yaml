@@ -63,4 +63,4 @@ mock:
   - when: { step: child, stepStart: true }
     reply: { text: done }
 status: pending
-expectFail: { step: when.1, class: product }
+expectFail: { step: when.3, class: scenario }

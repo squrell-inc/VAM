@@ -48,4 +48,4 @@ mock:
           title: "Hand it on"
           message: "e2e-step:grandchild Never starts. mock-script:a-delegated-agent-cannot-delegate-again"
 status: pending
-expectFail: { step: when.1, class: product }
+expectFail: { step: when.3, class: scenario }

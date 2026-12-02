@@ -51,6 +51,8 @@ async fn run_react_loop(
         .then(|| crate::loop_detect::Detector::new(&harness.loop_));
     // Consecutive invalid calls to one tool, for `calls.repairBudget`.
     let mut invalid_streak: (String, u32) = (String::new(), 0);
+    // The agents `delegate_run` offers this task (a hint in its schema; the host decides).
+    crate::skills::set_delegate_agents(crate::skills::delegate_agents_from_inputs(inputs));
     let hitl_denied = parse_hitl_denied_inputs(inputs);
     let hitl_resume = if hitl_denied.is_some() {
         None
