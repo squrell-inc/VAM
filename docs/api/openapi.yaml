@@ -121,44 +121,6 @@ paths:
         "401":
           description: Missing, invalid, deactivated, or revoked bearer.
 
-  /v1/me/primary-agent:
-    put:
-      summary: Set or clear the caller's primary agent
-      description: |
-        Pick the agent "My assistant" opens, optionally with one of the caller's own Spaces
-        bound to that agent. An empty `agentUrn` clears the pick and its Space. The agent must
-        exist and be usable by the caller; a Space must be the caller's own and bound to the
-        same agent. Nothing is stored on any refusal. Idempotency-Key is required (presence
-        only; both writes set a value, so a retry gives the same state). The answer is the
-        resolved `primaryAgent` (omitted when none applies).
-      parameters:
-        - $ref: "#/components/parameters/IdempotencyKeyHeader"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/PutMyPrimaryAgentRequest"
-            example:
-              agentUrn: urn:vam:agent:hub.squrell.cloud/squrell/pa
-      responses:
-        "200":
-          description: The caller's resolved primary agent.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PutMyPrimaryAgentResponse"
-        "400":
-          description: Missing Idempotency-Key or a malformed body.
-        "401":
-          description: Missing or invalid bearer token.
-        "403":
-          description: The agent is listed but not usable by the caller (`agent_access_required:`), or the key has no user account.
-        "404":
-          description: The agent is hidden or does not exist (one message for both), or the Space is missing, not the caller's, or a shared App's.
-        "409":
-          description: The Space is not bound to the named agent (`space_agent_mismatch:`).
-
   /v1/me/password:
     post:
       summary: Change your own password
