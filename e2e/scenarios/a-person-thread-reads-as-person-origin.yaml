@@ -1,0 +1,24 @@
+id: a-person-thread-reads-as-person-origin
+title: A thread a member starts in chat reads as person-origin, with no children
+tags: [chat, workspace]
+needs: process
+description: The Space read lists the member's thread with origin.kind person and no fromThreadId, and the thread read shows origin.kind person and an empty children list.
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:first Hello there"
+then:
+  - identity-request: { as: org-admin, credential: key, path: /v1/spaces, status: 200, remember: { field: "spaces.name={{name:agent-with-builtins}}.spaceId", as: sp } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/spaces/{{sp}}", status: 200, fields: { threads.0.origin.kind: person, threads.0.fromThreadId: { absent: true } } }
+  - expect: { thread-info: { fields: { origin.kind: person, children: [] } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+mock:
+  - when: { step: first, stepStart: true }
+    reply: { text: Hello. }
+status: pending
+expectFail: { step: then.1, class: product }
