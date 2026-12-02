@@ -486,6 +486,17 @@ async fn get_thread(
             .ok()
             .map(|row| row.label)),
     );
+    out.insert(
+        "origin".into(),
+        thread_origin_json(
+            &state.store,
+            auth.owner_user_id(),
+            &guest_workspace_id,
+            &thread,
+        ),
+    );
+    // Sub-agent children arrive with delegations (PA3); until then the list is always empty.
+    out.insert("children".into(), json!([]));
     out.insert("source".into(), json!(loaded.source.as_str()));
     out.insert("manifestHead".into(), json!(loaded.manifest_head));
     out.insert("integrity".into(), json!(loaded.integrity.as_api_string()));
@@ -504,6 +515,20 @@ fn empty_summary(thread: &str) -> ThreadSummary {
         head: None,
         log_bytes: 0,
     }
+}
+
+/// The thread's origin: the row's reading, or `person` for a thread only the log knows.
+fn thread_origin_json(
+    store: &crate::workflow::SqliteWorkflowStore,
+    owner: &str,
+    space_id: &str,
+    thread: &str,
+) -> Value {
+    let kind = store
+        .get_thread(owner, space_id, thread)
+        .map(|row| row.origin_kind())
+        .unwrap_or(crate::spaces::OriginKind::Person);
+    json!({ "kind": kind.as_str() })
 }
 
 /// A thread the Space holds but that has no log yet (made by a grant, not yet run): an empty
@@ -684,4 +709,38 @@ async fn list_messages(
         out["context"] = context_info;
     }
     respond(out)
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use crate::workflow::SqliteWorkflowStore;
+
+    #[test]
+    fn grant_thread_without_log_reads_schedule_and_unknown_thread_reads_person() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let space = store
+            .create_space("u1", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        let grant = store
+            .create_thread("u1", &space.space_id, "g", "grant")
+            .unwrap();
+        let chat = store
+            .create_thread("u1", &space.space_id, "c", "run")
+            .unwrap();
+        // A grant thread with a row and no log (the `empty_loaded` case).
+        assert_eq!(
+            thread_origin_json(&store, "u1", &space.space_id, &grant.thread_id),
+            json!({"kind": "schedule"})
+        );
+        assert_eq!(
+            thread_origin_json(&store, "u1", &space.space_id, &chat.thread_id),
+            json!({"kind": "person"})
+        );
+        // A thread only the log knows (no `threads` row).
+        assert_eq!(
+            thread_origin_json(&store, "u1", &space.space_id, "th_logonly"),
+            json!({"kind": "person"})
+        );
+    }
 }

@@ -11,10 +11,11 @@ given:
   - agent-plain-second
 when:
   - identity-request: { as: member, credential: key, method: post, path: /v1/spaces, status: 200, body: { agentUrn: "{{urn:agent-plain}}", label: mine }, remember: { field: spaceId, as: sp } }
-  - cli: { as: member, args: [pa], root: { from: version/empty }, exit: ok, contains: ["none"] }
+  - cli: { as: member, args: [pa], root: { from: version/empty }, exit: ok, contains: ["No assistant set"] }
+  # Expected text only: wave 3 must make `vam pa` print exactly "No assistant set" when nothing applies.
 then:
   - cli: { as: member, args: [pa, set, "{{urn:agent-plain}}", --space, "{{sp}}"], root: { from: version/empty }, exit: ok, contains: ["{{urn:agent-plain}}", "{{sp}}"] }
-  - cli: { as: member, args: [pa], root: { from: version/empty }, exit: ok, contains: ["{{urn:agent-plain}}", "{{sp}}", "user"] }
+  - cli: { as: member, args: [pa], root: { from: version/empty }, exit: ok, contains: ["{{urn:agent-plain}}", "Plain chat agent", "{{sp}}", "user", "stale"] }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain-second}}" } }
   - cli: { as: member, args: [pa, clear], root: { from: version/empty }, exit: ok, contains: ["{{urn:agent-plain-second}}", "node"] }
 guards:

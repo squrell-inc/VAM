@@ -113,7 +113,7 @@ enum SpacePlan {
 }
 
 enum ThreadPlan {
-    Existing(ThreadRow),
+    Existing(Box<ThreadRow>),
     New { label: String },
 }
 
@@ -334,11 +334,11 @@ pub fn check_call(
                     "this run has no thread to reuse",
                 ));
             }
-            ThreadPlan::Existing(
+            ThreadPlan::Existing(Box::new(
                 store
                     .get_thread(owner, &row.space_id, &call_thread)
                     .map_err(|_| refuse("thread_not_found", "no such thread in that Space"))?,
-            )
+            ))
         } else if th_mode == PlaceMode::Id as i32 {
             let SpacePlan::Existing(row) = &space else {
                 return Err(refuse(
@@ -353,11 +353,11 @@ pub fn check_call(
                     "thread.id must be a th_ id of that Space",
                 ));
             }
-            ThreadPlan::Existing(
+            ThreadPlan::Existing(Box::new(
                 store
                     .get_thread(owner, &row.space_id, id)
                     .map_err(|_| refuse("thread_not_found", "no such thread in that Space"))?,
-            )
+            ))
         } else {
             return Err(refuse("run_invalid", "unknown thread mode"));
         };
@@ -559,7 +559,7 @@ pub fn mint<'a>(
         }
     };
     let thread = match plan.thread {
-        ThreadPlan::Existing(row) => row,
+        ThreadPlan::Existing(row) => *row,
         ThreadPlan::New { label } => {
             let row = store
                 .create_thread(owner, &space.space_id, &label, "grant")

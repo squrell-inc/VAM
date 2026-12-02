@@ -148,7 +148,7 @@ is the existing `resolve_agent`, covered by unit tests.
 
 #### Items
 
-- [ ] **PA-1.0** (W0, harness and scenarios; PA-R2 to R7, R9 to R30, R32): S1 to S8 as `pending` with
+- [x] **PA-1.0** (W0, harness and scenarios; PA-R2 to R7, R9 to R30, R32): S1 to S8 as `pending` with
   `expectFail: { step, class: product }`; world piece `e2e/world/marketplace-assistant.yaml` and fixture
   `e2e/world/fixtures/marketplace-assistant/` (admin-added, its own publisher domain, one listing of one
   released agent with `access.default (org, everyone)` and `builtin:delegate_run: ask`, shape copied
@@ -209,7 +209,7 @@ R-cli = `a-member-browses-requests-and-leaves-an-agent-from-the-cli`.
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| 0 | PA-1.0 | none (S1..S8 red, right reason) | vam | Sonnet low | 60 min | approval | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [ ] | |
+| 0 | PA-1.0 | none (S1..S8 red, right reason) | vam | Sonnet low | 60 min | approval | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [x] | PR #267 |
 | 1 | PA-1.1, 1.2, 1.5 | S5 | vam | Sonnet medium (migration, proto and baseline, two new routes) | 90 min | 0 | `CI: scenarios=<S-all>,<R-node>,<R-me> tests=workspace` | [x] | |
 | 2 | PA-1.3, 1.4 | S1, S2, S3, S4, S8 | vam | Sonnet medium (new route, resolver logic the plan cannot fully pin; not high: it reuses the frozen access and Space helpers and adds no new boundary) | 120 min | 1 | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [ ] | |
 | 3 | PA-1.6, 1.7 | S6, S7 | vam | Sonnet low (one crate, existing CLI patterns) | 60 min | 2 | `CI: scenarios=<S-all>,<R-cli>` | [ ] | |
@@ -320,7 +320,7 @@ non-schedule `broker:` source), `scheduled-message-runs-at-its-time` and
 
 #### Items
 
-- [ ] **PA-2.0** (W0, harness and scenarios; no requirement flips): T1 to T6 as `status: pending`
+- [x] **PA-2.0** (W0, harness and scenarios; no requirement flips): T1 to T6 as `status: pending`
   with `expectFail: { step, class: product }`; new world piece
   `e2e/world/agent-with-schedule-tools-and-toolchain-skill.yaml` (rules of `agent-with-schedule-tools`
   plus the `skillRefs` and skill rules of `agent-with-toolchain-skill`). Two runner expects in
@@ -339,7 +339,7 @@ non-schedule `broker:` source), `scheduled-message-runs-at-its-time` and
   `task_start` `detail.source.kind: schedule` check; T5 at the final `thread-info` `origin.kind`;
   T6 at the `thread-records` user `author.kind` check. Any earlier failure (harness, arrange, no
   scheduled run) is wrong. Check also: `cargo test -p vam-e2e`, `cargo run -p vam-e2e -- check`.
-- [ ] **PA-2.1** (W1; PA-R101, R102, R105): five nullable TEXT columns via `add_column_if_missing`
+- [x] **PA-2.1** (W1; PA-R101, R102, R105): five nullable TEXT columns via `add_column_if_missing`
   after `spaces.rs:257` (no CHECK, no backfill, no rewrite); `ThreadRow` gains the five fields,
   `THREAD_COLUMNS` and `thread_from_row` extended; an `OriginKind` enum (`person`, `sub_agent`,
   `schedule`) with a strict parse for writes and a read that falls back to PA-R105
@@ -347,13 +347,13 @@ non-schedule `broker:` source), `scheduled-message-runs-at-its-time` and
   row. Fix the hand-built `threads` table in the `space_upgrade.rs:371` test if it breaks. Unit tests:
   `thread_origin_columns_added_without_rewrite`, `origin_kind_checked_in_the_store_path`,
   `legacy_thread_rows_read_origin_from_created_via` (all in `spaces.rs` tests).
-- [ ] **PA-2.2** (W1; PA-R103, R104, R115): `create_thread` writes `origin_kind` (`person` from
+- [x] **PA-2.2** (W1; PA-R103, R104, R115): `create_thread` writes `origin_kind` (`person` from
   `resolve_place`, `schedule` from `grants.rs:565`; other four NULL), either from an explicit argument
   or derived from `created_via`, the wave picks; `continue_thread_fresh` (`spaces.rs:666-689`) copies
   the five columns of the old row, or writes the PA-R105 reading of the old row when its
   `origin_kind` is NULL; the early-return branch for an existing `continued_by` is unchanged. Unit
   tests for each writer and the copy, incl. a NULL-origin grant parent. Turns green T5 (with PA-2.3).
-- [ ] **PA-2.3** (W1; PA-R106, R107, R108, R113): Space read entries (`api/spaces.rs:120-134`) add
+- [x] **PA-2.3** (W1; PA-R106, R107, R108, R113): Space read entries (`api/spaces.rs:120-134`) add
   `origin: {kind}` beside the unchanged `freshStart`, `parentThread`, `continuedBy`; `get_thread`
   (`api/threads.rs`) adds `origin` (row's reading, or `{kind: person}` when no `threads` row) and
   `children: []`, after the `empty_loaded` fallback so a grant thread with no log gets both;
@@ -391,8 +391,8 @@ Each wave PR sets its items' requirements to `Status: met` in the spec (and flip
 
 | Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 0 | PA-2.0 | none (T1..T6 red, right reason) | none | vam | Sonnet low | 60 min | approval | `CI: scenarios=a-person-thread-reads-as-person-origin,a-scheduled-thread-reads-as-schedule-origin,a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source,a-continued-thread-keeps-its-origin,a-persons-message-reads-as-theirs,thread-history-lists-tool-results,scheduled-message-runs-at-its-time` | [~] | |
-| 1 | PA-2.1, 2.2, 2.3 | T1, T5 | PA-R101 to R108, R113, R115 | vam | Sonnet medium (schema migration plus two routes) | 90 min | 0 | `CI: scenarios=a-person-thread-reads-as-person-origin,a-continued-thread-keeps-its-origin,a-scheduled-thread-reads-as-schedule-origin,thread-that-used-a-removed-tool-continues-in-a-new-thread,thread-is-reached-by-its-id,space-and-thread-can-be-renamed-in-place,scheduled-message-runs-at-its-time,schedule-for-a-new-workspace-runs-there` | [ ] | |
+| 0 | PA-2.0 | none (T1..T6 red, right reason) | none | vam | Sonnet low | 60 min | approval | `CI: scenarios=a-person-thread-reads-as-person-origin,a-scheduled-thread-reads-as-schedule-origin,a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source,a-continued-thread-keeps-its-origin,a-persons-message-reads-as-theirs,thread-history-lists-tool-results,scheduled-message-runs-at-its-time` | [x] | #265 |
+| 1 | PA-2.1, 2.2, 2.3 | T1, T5 | PA-R101 to R108, R113, R115 | vam | Sonnet medium (schema migration plus two routes) | 90 min | 0 | `CI: scenarios=a-person-thread-reads-as-person-origin,a-continued-thread-keeps-its-origin,a-scheduled-thread-reads-as-schedule-origin,thread-that-used-a-removed-tool-continues-in-a-new-thread,thread-is-reached-by-its-id,space-and-thread-can-be-renamed-in-place,scheduled-message-runs-at-its-time,schedule-for-a-new-workspace-runs-there` | [~] | |
 | 2 | PA-2.4 | T3, T4 | PA-R109, R110, R111 | vam | Sonnet medium (crosses vam-orchestrator and vam-storage; touches the run start and both resume paths) | 90 min | 1 | `CI: scenarios=a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source,thread-history-lists-tool-results,approval-suspends-and-resumes,triggered-run-resumes-like-a-chat-run,scheduled-message-runs-at-its-time` | [ ] | |
 | 3 | PA-2.5, 2.6 | T6, T2 | PA-R112, R114 | vam | Sonnet low (one route file, the spec and SDK regen) | 60 min | 2 | `CI: scenarios=a-persons-message-reads-as-theirs,a-scheduled-thread-reads-as-schedule-origin,a-person-thread-reads-as-person-origin,follow-up-after-compaction,thread-history-lists-tool-results` | [ ] | |
 
@@ -432,3 +432,4 @@ written here from T1..T6 (playbook §6).
 |---|---|---|
 | 2026-12-02 | PA1 | Tracker opened; PA1 breakdown drafted (8 scenarios, 5 waves), awaiting approval |
 | 2026-12-02 | PA2 | PA2 breakdown drafted (6 scenarios, W0 + 3 build waves), awaiting approval |
+| 2026-12-02 | PA2 | W0 #265 merged: 6 pending scenarios + thread-records/thread-info expects. Green 0, red 6 (right reason), fix cycles 0, about 30 min |

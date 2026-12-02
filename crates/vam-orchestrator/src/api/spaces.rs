@@ -129,6 +129,7 @@ pub(super) fn space_response(
                         "freshStart": t.fresh_start,
                         "parentThread": t.parent_thread,
                         "continuedBy": t.continued_by,
+                        "origin": {"kind": t.origin_kind().as_str()},
                     })
                 })
                 .collect(),
