@@ -12,7 +12,7 @@ given:
 when:
   - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent: { absent: true } } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}" } }
-  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.label: Plain chat agent, primaryAgent.source: node, primaryAgent.stale: false, primaryAgent.spaceId: { absent: true } } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.label: Plain chat agent, primaryAgent.source: node, primaryAgent.stale: { absent: true }, primaryAgent.spaceId: { absent: true } } }
   - chat: { text: "e2e-step:hi Hello", agent: agent-plain, as: member }
   - expect: { run: succeeded }
 then:
@@ -21,11 +21,11 @@ then:
   - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.source: node, primaryAgent.spaceId: "{{dsp}}" } }
   # PA-R5, "else the agent's default Space": a pick with no spaceId reads back that Space.
   - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}" } }
-  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user, primaryAgent.stale: false, primaryAgent.spaceId: "{{dsp}}" } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user, primaryAgent.stale: { absent: true }, primaryAgent.spaceId: "{{dsp}}" } }
   - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "" }, fields: { primaryAgent.source: node } }
   - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: restricted, mode: approval } }
   - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent: { absent: true } } }
-  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: org, mode: open } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: org, mode: everyone } }
   - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain-second}}" }, fields: { primaryAgent.agentUrn: "{{urn:agent-plain-second}}", primaryAgent.source: user } }
   - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain-second}}", primaryAgent.source: user } }
   - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "" }, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: node } }

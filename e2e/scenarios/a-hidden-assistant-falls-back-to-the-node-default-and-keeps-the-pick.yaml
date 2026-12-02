@@ -17,8 +17,8 @@ then:
   - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain-second}}", primaryAgent.source: node, primaryAgent.stale: true } }
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/primary-agent, status: 200, body: { agentUrn: "" } }
   - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent: { absent: true } } }
-  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: org, mode: open } }
-  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user, primaryAgent.stale: false } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: org, mode: everyone } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user, primaryAgent.stale: { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/api/me.rs
   - vam:crates/vam-orchestrator/src/api/mod.rs
