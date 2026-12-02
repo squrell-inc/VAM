@@ -1833,7 +1833,9 @@ mod tests {
             store.clone(),
             wm.layout().clone(),
         );
-        recorder.record_task_start("go", "mock", "d", false).await;
+        recorder
+            .record_task_start("go", "mock", "d", false, None)
+            .await;
         assert!(recorder.run_has_task_start().await);
         let trees = vec![crate::reconcile::DeadTree {
             session_id: "s1".into(),

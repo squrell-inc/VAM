@@ -493,7 +493,7 @@ async fn get_thread(
             auth.owner_user_id(),
             &guest_workspace_id,
             &thread,
-        ),
+        )?,
     );
     // Sub-agent children arrive with delegations (PA3); until then the list is always empty.
     out.insert("children".into(), json!([]));
@@ -523,12 +523,14 @@ fn thread_origin_json(
     owner: &str,
     space_id: &str,
     thread: &str,
-) -> Value {
-    let kind = store
-        .get_thread(owner, space_id, thread)
-        .map(|row| row.origin_kind())
-        .unwrap_or(crate::spaces::OriginKind::Person);
-    json!({ "kind": kind.as_str() })
+) -> Result<Value, OrchestratorError> {
+    // Only "no threads row" reads as a person's thread; any other store error propagates.
+    let kind = match store.get_thread(owner, space_id, thread) {
+        Ok(row) => row.origin_kind(),
+        Err(OrchestratorError::NotFound(_)) => crate::spaces::OriginKind::Person,
+        Err(e) => return Err(e),
+    };
+    Ok(json!({ "kind": kind.as_str() }))
 }
 
 /// A thread the Space holds but that has no log yet (made by a grant, not yet run): an empty
@@ -730,16 +732,16 @@ mod origin_tests {
             .unwrap();
         // A grant thread with a row and no log (the `empty_loaded` case).
         assert_eq!(
-            thread_origin_json(&store, "u1", &space.space_id, &grant.thread_id),
+            thread_origin_json(&store, "u1", &space.space_id, &grant.thread_id).unwrap(),
             json!({"kind": "schedule"})
         );
         assert_eq!(
-            thread_origin_json(&store, "u1", &space.space_id, &chat.thread_id),
+            thread_origin_json(&store, "u1", &space.space_id, &chat.thread_id).unwrap(),
             json!({"kind": "person"})
         );
         // A thread only the log knows (no `threads` row).
         assert_eq!(
-            thread_origin_json(&store, "u1", &space.space_id, "th_logonly"),
+            thread_origin_json(&store, "u1", &space.space_id, "th_logonly").unwrap(),
             json!({"kind": "person"})
         );
     }

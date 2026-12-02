@@ -3148,8 +3148,9 @@ async fn run_lifecycle(
         if let Some((head, files_hash)) = &heads_before {
             recorder.set_heads_before(head, files_hash);
         }
+        let source = store.run_task_source(&run_id);
         recorder
-            .record_task_start(&user_prompt, &model, &agent_digest, false)
+            .record_task_start(&user_prompt, &model, &agent_digest, false, source)
             .await;
     }
 
@@ -4738,7 +4739,10 @@ async fn resume_run_after_hitl_decision(
         &mut resume_inputs,
     );
     if let Some(recorder) = store.thread_recorder(&session_id) {
-        recorder.record_task_start(&prompt, &model, "", true).await;
+        let source = store.run_task_source(&record.run_id);
+        recorder
+            .record_task_start(&prompt, &model, "", true, source)
+            .await;
     }
     drive_resumed_guest(
         &manager,

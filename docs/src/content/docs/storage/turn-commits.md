@@ -109,7 +109,7 @@ This is separate from the **context guard**: the live context assembled for one 
 
 | Kind | Meaning |
 |---|---|
-| `task_start`, `task_end` | A run's range in the log. `task_end` carries the outcome (for example `stopped`, `interrupted`). |
+| `task_start`, `task_end` | A run's range in the log. `task_start` names its `source`: `{kind: person}` for a person's run, `{kind: schedule, grantId}` for a scheduled run; the key is absent on older records and on other `broker:` runs. `task_end` carries the outcome (for example `stopped`, `interrupted`). |
 | `message` | One chat message as the model saw it. |
 | `prompt_change` | The system prompt or tool definitions changed (digests). |
 | `suspend` | The task parked for an approval. |

@@ -1142,3 +1142,33 @@ fn a_rebase_compaction_hides_older_messages_and_keeps_later_ones() {
     let page = store.read("main", 0, 100).unwrap();
     assert_eq!(msgs(&page), ["SUM", "new"]);
 }
+
+#[test]
+fn task_start_with_and_without_source_reads_as_v1() {
+    let (dir, store) = new_store();
+    let old = json!({"prompt": "a", "model": "m", "agent_digest": "d", "resumed": false});
+    let new = json!({"prompt": "b", "model": "m", "agent_digest": "", "resumed": true,
+        "source": {"kind": "schedule", "grantId": "rg_1"}});
+    store
+        .append(
+            "main",
+            vec![
+                rec("task_start", old.clone()),
+                rec("task_start", new.clone()),
+            ],
+        )
+        .unwrap();
+    let page = store.read("main", 0, 10).unwrap();
+    assert_eq!(page.integrity, Integrity::Ok);
+    let bodies: Vec<Value> = page
+        .records
+        .iter()
+        .map(|r| r.body.clone().unwrap())
+        .collect();
+    assert_eq!(bodies, vec![old, new]);
+    let raw = fs::read_to_string(log_path(dir.path(), "main", 1)).unwrap();
+    for line in raw.lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(v["v"], 1);
+    }
+}

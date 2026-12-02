@@ -195,7 +195,7 @@ async fn three_rounds(rec: &ThreadRecorder) -> Vec<ChatMessage> {
 async fn a_three_round_task_assembles_to_the_last_request_plus_the_answer() {
     let f = fixture();
     f.recorder
-        .record_task_start("Save the note", "mock-model", "d1", false)
+        .record_task_start("Save the note", "mock-model", "d1", false, None)
         .await;
     let last = three_rounds(&f.recorder).await;
     let mut want: Vec<WireMessage> = last.iter().map(wire_of).collect();
@@ -353,10 +353,14 @@ async fn text_parsed_tool_calls_are_recorded_as_the_guest_sends_them() {
 async fn the_run_range_starts_at_the_first_task_start_and_survives_a_resume() {
     let f = fixture();
     assert_eq!(f.recorder.run_first_seq(), None);
-    f.recorder.record_task_start("go", "m", "d", false).await;
+    f.recorder
+        .record_task_start("go", "m", "d", false, None)
+        .await;
     assert_eq!(f.recorder.run_first_seq(), Some(1));
     three_rounds(&f.recorder).await;
-    f.recorder.record_task_start("go", "m", "", true).await;
+    f.recorder
+        .record_task_start("go", "m", "", true, None)
+        .await;
     assert_eq!(
         f.recorder.run_first_seq(),
         Some(1),
@@ -402,7 +406,9 @@ async fn a_prompt_change_is_recorded_only_when_a_digest_changes() {
 #[tokio::test]
 async fn a_second_task_and_a_restarted_recorder_continue_the_log() {
     let f = fixture();
-    f.recorder.record_task_start("first", "m", "d", false).await;
+    f.recorder
+        .record_task_start("first", "m", "d", false, None)
+        .await;
     let last = three_rounds(&f.recorder).await;
     let end = f
         .recorder
@@ -417,7 +423,9 @@ async fn a_second_task_and_a_restarted_recorder_continue_the_log() {
 
     // vamd restarted: a new recorder over the same tree reloads from disk.
     let again = f.recorder_for(THREAD);
-    again.record_task_start("second", "m", "d", false).await;
+    again
+        .record_task_start("second", "m", "d", false, None)
+        .await;
     let mut next = last.clone();
     next.push(assistant_calls("Saved.", vec![]));
     next.push(msg("user", "What does the note say?"));
@@ -457,7 +465,7 @@ async fn an_unscoped_session_records_nothing() {
         dir.path().join("materialized"),
         Arc::new(|| Err("no workspace".into())),
     );
-    rec.record_task_start("p", "m", "d", false).await;
+    rec.record_task_start("p", "m", "d", false, None).await;
     rec.on_request(request(1, "SYS", vec![msg("user", "hi")], vec![]))
         .await;
     rec.on_response(response(1, "yo", vec![])).await;
@@ -512,7 +520,9 @@ async fn a_failing_store_never_fails_the_task_and_leaves_a_gap_once_it_recovers(
 #[tokio::test]
 async fn nothing_is_recorded_after_task_end() {
     let f = fixture();
-    f.recorder.record_task_start("p", "m", "d", false).await;
+    f.recorder
+        .record_task_start("p", "m", "d", false, None)
+        .await;
     f.recorder.record_task_end("failed", "", "").await.unwrap();
     let count = f.records().len();
     f.recorder
@@ -522,7 +532,9 @@ async fn nothing_is_recorded_after_task_end() {
     assert_eq!(f.records().len(), count);
     assert_eq!(f.recorder.stats().dropped_after_end, 2);
     // A resumed task unseals it.
-    f.recorder.record_task_start("p", "m", "d", true).await;
+    f.recorder
+        .record_task_start("p", "m", "d", true, None)
+        .await;
     f.recorder
         .on_request(request(2, "SYS", vec![msg("user", "again")], vec![]))
         .await;
@@ -534,7 +546,7 @@ async fn a_path_shaped_thread_ref_cannot_escape() {
     for bad in ["../../evil", "a/b", "..", ".", "x\\y"] {
         let f = fixture();
         let rec = f.recorder_for(bad);
-        rec.record_task_start("p", "m", "d", false).await;
+        rec.record_task_start("p", "m", "d", false, None).await;
         rec.on_request(request(1, "SYS", vec![msg("user", "hi")], vec![]))
             .await;
         rec.on_response(response(1, "yo", vec![])).await;
@@ -625,7 +637,9 @@ async fn an_abort_forgets_the_pending_round() {
 async fn the_cached_head_follows_the_last_write() {
     let f = fixture();
     assert!(f.recorder.cached_head().is_none());
-    f.recorder.record_task_start("p", "m", "d", false).await;
+    f.recorder
+        .record_task_start("p", "m", "d", false, None)
+        .await;
     let head = f.recorder.cached_head().unwrap();
     assert_eq!(f.tree().head(THREAD).unwrap().unwrap(), head);
 }
@@ -662,7 +676,7 @@ async fn the_response_is_on_disk_before_the_guest_sees_the_stream_end() {
 
     let f = fixture();
     f.recorder
-        .record_task_start("run-echo now", "mock-model", "d", false)
+        .record_task_start("run-echo now", "mock-model", "d", false, None)
         .await;
     let sock_dir = tempdir().unwrap();
     let sock = sock_dir.path().join("b.sock");
@@ -797,7 +811,7 @@ async fn three_calls(rec: &ThreadRecorder) -> (ChatMessage, ChatMessage) {
 async fn a_suspend_tail_is_validated_appended_as_guest_and_the_resume_extends_the_log() {
     let f = fixture();
     let rec = &f.recorder;
-    rec.record_task_start("go", "m", "d", false).await;
+    rec.record_task_start("go", "m", "d", false, None).await;
     let (u, asst) = three_calls(rec).await;
     // `a` ran, `b` suspended, `c` never ran.
     let t = tail("b", &[("a", "contents")]);
@@ -1013,7 +1027,8 @@ async fn a_request_with_the_announced_results_completes_the_turn_commit_at_that_
     let f = fixture();
     let store = commit_store();
     let rec = recorder_with_commits(&f, &store);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let (_, boundary) = stopped_after_read_round(&rec, &store).await;
     let row = store.turn_commit_row(RUN_ID, 1).unwrap().unwrap();
     assert_eq!(row.state, crate::turn_commit::TurnCommitState::Complete);
@@ -1033,7 +1048,8 @@ async fn a_request_with_other_results_completes_nothing() {
     let f = fixture();
     let store = commit_store();
     let rec = recorder_with_commits(&f, &store);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let tools = vec![tool_spec("read_file", "Read")];
     let u = msg("user", "go");
     let c1 = call("c1", "write_file", "{}");
@@ -1072,7 +1088,8 @@ async fn a_stop_answers_the_cut_off_call_and_keeps_the_conversation_when_no_writ
     let f = fixture();
     let store = commit_store();
     let rec = recorder_with_commits(&f, &store);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let (sent, _) = stopped_after_read_round(&rec, &store).await;
     let head = rec.record_stop().await.expect("task_end head");
     let records = f.records();
@@ -1111,7 +1128,8 @@ async fn a_stop_rolls_the_conversation_back_when_a_file_writing_result_is_after_
     let f = fixture();
     let store = commit_store();
     let rec = recorder_with_commits(&f, &store);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let tools = vec![tool_spec("read_file", "Read")];
     let u = msg("user", "write two files");
     let c1 = call("c1", "write_file", "{\"path\":\"a\"}");
@@ -1184,7 +1202,8 @@ async fn a_stop_with_no_commit_rolls_back_the_whole_task_if_a_write_finished_and
     let f = fixture();
     let store = commit_store();
     let rec = recorder_with_commits(&f, &store);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let tools = vec![tool_spec("read_file", "Read")];
     let u = msg("user", "go");
     let c1 = call("c1", "write_file", "{}");
@@ -1211,7 +1230,8 @@ async fn a_stop_with_no_commit_rolls_back_the_whole_task_if_a_write_finished_and
     let f2 = fixture();
     let store2 = commit_store();
     let rec2 = recorder_with_commits(&f2, &store2);
-    rec2.record_task_start("go", "mock-model", "d", false).await;
+    rec2.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let c = call("c1", "read_file", "{}");
     rec2.on_request(request(1, "SYS", vec![msg("user", "go")], tools))
         .await;
@@ -1228,7 +1248,8 @@ async fn the_users_stop_of_a_parked_call_answers_it_not_run_stopped_by_user() {
     let f = fixture();
     let store = commit_store();
     let rec = recorder_with_commits(&f, &store);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let tools = vec![tool_spec("write_file", "Write")];
     let c = call("c1", "write_file", "{}");
     rec.on_request(request(1, "SYS", vec![msg("user", "go")], tools))
@@ -1282,7 +1303,8 @@ fn quota_recorder(
 async fn a_full_thread_log_refuses_the_request_leaves_a_gap_and_still_takes_the_end() {
     let f = fixture();
     let (rec, _) = quota_recorder(&f, 6000, 1 << 30);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let u = msg("user", "hello");
     assert!(rec
         .on_request(request(1, "SYS", vec![u.clone()], vec![]))
@@ -1337,7 +1359,8 @@ async fn a_full_thread_log_refuses_the_request_leaves_a_gap_and_still_takes_the_
 async fn a_full_workspace_refuses_a_new_system_prompt_before_the_provider() {
     let f = fixture();
     let (rec, _) = quota_recorder(&f, 1 << 30, 3000);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let refusal = rec
         .on_request(request(
             1,
@@ -2023,7 +2046,7 @@ async fn two_runs_in_one_session_are_judged_by_their_own_stored_harness() {
 async fn strip_keeps_the_reasoning_off_the_main_lane_and_other_modes_keep_none() {
     let f = fixture();
     f.recorder
-        .record_task_start("Think", "mock-model", "d1", false)
+        .record_task_start("Think", "mock-model", "d1", false, None)
         .await;
     // Round 1: a reply with reasoning under `strip`. Round 2: one with reasoning under
     // `drop` (the broker hands the recorder no text).
@@ -2231,7 +2254,8 @@ async fn a_stop_waits_for_a_held_host_call_and_the_conversation_keeps_its_result
     let f = fixture();
     let store = commit_store();
     let rec = recorder_with_commits(&f, &store);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let tools = vec![tool_spec("read_file", "Read")];
     let c = call("c1", "echo_create_ticket", "{\"title\":\"Q4\"}");
     rec.on_request(request(1, "SYS", vec![msg("user", "go")], tools))
@@ -2262,7 +2286,8 @@ async fn a_sent_call_nobody_is_waiting_for_is_unknown_in_the_conversation() {
     let f = fixture();
     let store = commit_store();
     let rec = recorder_with_commits(&f, &store);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     rec.on_request(request(1, "SYS", vec![msg("user", "go")], vec![]))
         .await;
     rec.on_response(response(
@@ -2307,7 +2332,8 @@ async fn an_interrupted_task_keeps_its_decided_round_open_and_writes_no_end() {
     let f = fixture();
     let store = commit_store();
     let rec = recorder_with_commits(&f, &store);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     rec.on_request(request(1, "SYS", vec![msg("user", "go")], vec![]))
         .await;
     rec.on_response(response(
@@ -2356,7 +2382,8 @@ async fn an_interrupted_task_keeps_its_decided_round_open_and_writes_no_end() {
     );
     // The recorder of the next session continues the same log.
     let next = f.recorder_for(THREAD);
-    next.record_task_start("go", "mock-model", "d", true).await;
+    next.record_task_start("go", "mock-model", "d", true, None)
+        .await;
     assert_eq!(f.assembled().pop().unwrap().role, "assistant");
 }
 
@@ -2365,7 +2392,8 @@ async fn a_rollback_never_hides_a_journaled_effect() {
     let f = fixture();
     let store = commit_store();
     let rec = recorder_with_commits(&f, &store);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let tools = vec![tool_spec("read_file", "Read")];
     let u = msg("user", "write, then create a ticket");
     let c1 = call("c1", "write_file", "{\"path\":\"a\"}");
@@ -2435,7 +2463,8 @@ async fn the_stored_result_is_cleared_once_the_log_holds_the_tool_message() {
     let f = fixture();
     let store = commit_store();
     let rec = recorder_with_commits(&f, &store);
-    rec.record_task_start("go", "mock-model", "d", false).await;
+    rec.record_task_start("go", "mock-model", "d", false, None)
+        .await;
     let tools = vec![tool_spec("read_file", "Read")];
     let u = msg("user", "go");
     let c1 = call("c1", "echo_create_ticket", "{\"title\":\"Q4\"}");
@@ -2467,7 +2496,7 @@ async fn the_stored_result_is_cleared_once_the_log_holds_the_tool_message() {
 async fn a_second_suspend_on_the_same_call_adds_a_record_and_no_duplicate_results() {
     let f = fixture();
     let rec = &f.recorder;
-    rec.record_task_start("go", "m", "d", false).await;
+    rec.record_task_start("go", "m", "d", false, None).await;
     three_calls(rec).await;
     rec.record_suspend(&tail("b", &[("a", "contents")]), &"1".repeat(64))
         .await
@@ -2842,4 +2871,46 @@ mod guest_tool_cards {
         assert_eq!(skipped[0]["data"]["reason"], "card_unavailable");
         assert_eq!(skipped[0]["data"]["tool"], "mail_list");
     }
+}
+
+#[tokio::test]
+async fn task_start_writes_person_source() {
+    let f = fixture();
+    f.recorder
+        .record_task_start("go", "m", "d", false, Some(json!({"kind": "person"})))
+        .await;
+    let records = f.records();
+    assert_eq!(
+        records[0].body.as_ref().unwrap()["source"],
+        json!({"kind": "person"})
+    );
+}
+
+#[tokio::test]
+async fn task_start_writes_schedule_source_with_grant_id() {
+    let f = fixture();
+    f.recorder
+        .record_task_start(
+            "go",
+            "m",
+            "",
+            true,
+            Some(json!({"kind": "schedule", "grantId": "rg_1"})),
+        )
+        .await;
+    let records = f.records();
+    assert_eq!(
+        records[0].body.as_ref().unwrap()["source"],
+        json!({"kind": "schedule", "grantId": "rg_1"})
+    );
+}
+
+#[tokio::test]
+async fn task_start_without_source_has_no_source_key() {
+    let f = fixture();
+    f.recorder
+        .record_task_start("go", "m", "d", false, None)
+        .await;
+    let records = f.records();
+    assert!(records[0].body.as_ref().unwrap().get("source").is_none());
 }
