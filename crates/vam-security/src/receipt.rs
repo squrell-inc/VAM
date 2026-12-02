@@ -387,6 +387,38 @@ mod tests {
     }
 
     #[test]
+    fn the_delegation_fields_are_signed_and_a_tamper_of_them_fails() {
+        let signer = signer();
+        let mut receipt = receipt();
+        receipt["delegations"] = json!([{"childRunId": "run-c", "agentUrn": "urn:a",
+            "threadId": "th_c", "state": "done", "requestDigest": "sha256:aa"}]);
+        receipt["requestDelegate"] = json!({"parentRunId": "run-p", "agentUrn": "urn:a"});
+        receipt["requestReports"] = json!([{"childRunId": "run-c", "receiptDigest": "sha256:bb"}]);
+        let sig = sign_receipt(&signer, &receipt).unwrap();
+        let doc = json!({"receipt": receipt, "modelAppendix": appendix(),
+            "signature": serde_json::to_value(sig).unwrap()});
+        verify_receipt(&bytes(&doc), &[]).unwrap();
+        let mut bad = doc.clone();
+        bad["receipt"]["delegations"][0]["requestDigest"] = json!("sha256:cc");
+        assert_eq!(
+            verify_receipt(&bytes(&bad), &[]),
+            Err(ReceiptError::BadSignature)
+        );
+        let mut bad = doc.clone();
+        bad["receipt"]["requestReports"][0]["receiptDigest"] = json!("sha256:cc");
+        assert_eq!(
+            verify_receipt(&bytes(&bad), &[]),
+            Err(ReceiptError::BadSignature)
+        );
+        let mut bad = doc.clone();
+        bad["receipt"]["requestDelegate"]["parentRunId"] = json!("run-x");
+        assert_eq!(
+            verify_receipt(&bytes(&bad), &[]),
+            Err(ReceiptError::BadSignature)
+        );
+    }
+
+    #[test]
     fn a_receipt_stored_before_the_harness_field_still_verifies() {
         // `document` has no `harness` key, as every receipt issued before H-0.3.
         verify_receipt(&bytes(&document(&signer())), &[]).unwrap();

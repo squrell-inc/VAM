@@ -602,7 +602,30 @@ fn append_to_waiting_report(
     let Some(stored) = stored else {
         return Ok(false);
     };
-    let joined = join_into_request(&stored, fence)?;
+    // The queue row, when the run waits behind a task: the starter reads its text and request.
+    // One that cannot be read back is not rewritten (it would lose the caller copy): the join
+    // is refused before anything is written, and the report makes a run of its own.
+    let queue_row: Option<(String, i64, Option<String>)> = c
+        .query_row(
+            "SELECT run_id, seq, queued_spec_json FROM run_inbox
+             WHERE started_run_id = ?1 AND mode = 'QUEUE' AND state = 'queued'",
+            [run_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let queued = match queue_row {
+        None => None,
+        Some((inbox_run, seq, json)) => {
+            let start =
+                json.and_then(|j| serde_json::from_str::<crate::inbox::QueuedStart>(&j).ok());
+            let Some(start) = start else {
+                tracing::warn!("delegation: {run_id}: queued request unreadable; not joined");
+                return Ok(false);
+            };
+            Some((inbox_run, seq, start))
+        }
+    };
+    let joined = join_into_request(&stored, |prompt| insert_by_end(c, prompt, fence))?;
     let changed = c.execute(
         "UPDATE runs SET spec_json = ?2 WHERE run_id = ?1
          AND state = 'PENDING' AND session_id IS NULL",
@@ -611,28 +634,10 @@ fn append_to_waiting_report(
     if changed == 0 {
         return Ok(false);
     }
-    // The queue row, when the run waits behind a task: the starter reads its text and request.
-    let queued: Option<(String, i64, Option<String>)> = c
-        .query_row(
-            "SELECT run_id, seq, queued_spec_json FROM run_inbox
-             WHERE started_run_id = ?1 AND mode = 'QUEUE' AND state = 'queued'",
-            [run_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    if let Some((inbox_run, seq, queued_json)) = queued {
-        let queued_json = match queued_json
-            .and_then(|j| serde_json::from_str::<crate::inbox::QueuedStart>(&j).ok())
-        {
-            Some(mut start) => {
-                start.request = joined.json.clone();
-                Some(
-                    serde_json::to_string(&start)
-                        .map_err(|e| OrchestratorError::Core(e.to_string()))?,
-                )
-            }
-            None => None,
-        };
+    if let Some((inbox_run, seq, mut start)) = queued {
+        start.request = joined.json.clone();
+        let queued_json =
+            serde_json::to_string(&start).map_err(|e| OrchestratorError::Core(e.to_string()))?;
         c.execute(
             "UPDATE run_inbox SET text = ?3, queued_spec_json = ?4
              WHERE run_id = ?1 AND seq = ?2",
@@ -642,20 +647,73 @@ fn append_to_waiting_report(
     Ok(true)
 }
 
+const FENCE_OPEN: &str = "<vam:report ";
+
+/// The child run a fence names (`run="..."` on its first line).
+fn fence_child(fence: &str) -> Option<&str> {
+    let head = fence.lines().next()?;
+    let rest = head.split(" run=\"").nth(1)?;
+    rest.split('"').next()
+}
+
+/// A child's end time; a child that cannot be read sorts last.
+fn end_of(c: &rusqlite::Connection, fence: &str) -> i64 {
+    fence_child(fence)
+        .and_then(|child| {
+            c.query_row(
+                "SELECT ended_at FROM runs WHERE run_id = ?1",
+                [child],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .ok()
+            .flatten()
+        })
+        .unwrap_or(i64::MAX)
+}
+
+/// `prompt` (fences joined by a blank line) with `fence` inserted in child END order (owner
+/// decision 8): after every fence whose child ended no later. A report is due when its child's
+/// receipt exists or the grace passed, so due order can differ from end order. A prompt that is
+/// not a run of fences gets `fence` appended.
+fn insert_by_end(c: &rusqlite::Connection, prompt: &str, fence: &str) -> String {
+    let sep = format!("\n\n{FENCE_OPEN}");
+    if !prompt.starts_with(FENCE_OPEN) {
+        return format!("{prompt}\n\n{fence}");
+    }
+    let mut fences: Vec<String> = prompt
+        .split(&sep)
+        .enumerate()
+        .map(|(i, part)| {
+            if i == 0 {
+                part.to_string()
+            } else {
+                format!("{FENCE_OPEN}{part}")
+            }
+        })
+        .collect();
+    let mine = end_of(c, fence);
+    let at = fences
+        .iter()
+        .position(|f| end_of(c, f) > mine)
+        .unwrap_or(fences.len());
+    fences.insert(at, fence.to_string());
+    fences.join("\n\n")
+}
+
 struct JoinedRequest {
     json: String,
     prompt: String,
 }
 
-/// A report run's request with `fence` appended to its message after a blank line.
-fn join_into_request(spec_json: &str, fence: &str) -> Result<JoinedRequest, OrchestratorError> {
+/// A report run's request with its message replaced by `join(message)`.
+fn join_into_request(
+    spec_json: &str,
+    join: impl FnOnce(&str) -> String,
+) -> Result<JoinedRequest, OrchestratorError> {
     let mut spec =
         vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", spec_json)
             .map_err(|e| OrchestratorError::Core(e.to_string()))?;
-    let prompt = format!(
-        "{}\n\n{fence}",
-        crate::run_context::extract_prompt_from_inputs(&spec)
-    );
+    let prompt = join(&crate::run_context::extract_prompt_from_inputs(&spec));
     set_prompt(&mut spec, &prompt);
     let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec)
         .map_err(|e| OrchestratorError::Core(e.to_string()))?;
@@ -1006,19 +1064,35 @@ pub fn report_not_started(
 /// The undelivered event for a report run that was ended before it started (the queue failed
 /// it). A run that is no report changes nothing.
 pub fn report_not_delivered(store: &SqliteWorkflowStore, report_run_id: &str, reason: &str) {
-    let Ok(Some(row)) = delegation_for_report(store, report_run_id) else {
-        return;
-    };
-    if let Err(e) = store.append_outbox_event(
-        &row.child_run_id,
-        REPORT_UNDELIVERED_EVENT,
-        &undelivered_payload(&row, reason),
-    ) {
-        tracing::warn!(
-            "delegation: {}: undelivered event not written: {e}",
-            row.child_run_id
-        );
+    // One event per child the run reports (reports joined into it, PA-R230).
+    for row in delegations_for_report(store, report_run_id) {
+        if let Err(e) = store.append_outbox_event(
+            &row.child_run_id,
+            REPORT_UNDELIVERED_EVENT,
+            &undelivered_payload(&row, reason),
+        ) {
+            tracing::warn!(
+                "delegation: {}: undelivered event not written: {e}",
+                row.child_run_id
+            );
+        }
     }
+}
+
+/// Every delegation whose report is this run, in child end order.
+fn delegations_for_report(store: &SqliteWorkflowStore, report_run_id: &str) -> Vec<DelegationRow> {
+    let Ok(c) = store.connection.lock() else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = c.prepare(&format!(
+        "SELECT {COLUMNS} FROM delegations WHERE report_run_id = ?1
+         ORDER BY (SELECT ended_at FROM runs WHERE run_id = child_run_id), rowid"
+    )) else {
+        return Vec::new();
+    };
+    stmt.query_map([report_run_id], row_from)
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
 }
 
 /// A recorded report whose start answered Busy (a task took the parent Space): it is queued
