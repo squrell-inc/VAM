@@ -399,6 +399,22 @@ fn umount_path(path: &str) {
 #[cfg(not(target_os = "linux"))]
 fn umount_path(_path: &str) {}
 
+/// Detaches a mount and everything under it (a recursive `/dev` bind has submounts that make a
+/// plain umount fail as busy). The data was synced first.
+#[cfg(target_os = "linux")]
+fn umount_lazy(path: &str) {
+    let path_c = format!("{}\0", path);
+    unsafe {
+        if libc::umount2(path_c.as_ptr() as *const libc::c_char, libc::MNT_DETACH) != 0 {
+            let err = std::io::Error::last_os_error();
+            let code = err.raw_os_error();
+            if code != Some(libc::EINVAL) && code != Some(libc::ENOENT) {
+                eprintln!("[guest-agent] umount {} failed: {}", path, err);
+            }
+        }
+    }
+}
+
 /// `_IO(0x12, 97)` from `<linux/fs.h>`.
 #[cfg(target_os = "linux")]
 const BLKFLSBUF: u32 = 0x1261;
@@ -514,6 +530,20 @@ pub fn halt(reason: String) -> ! {
     std::process::exit(0);
 }
 
+/// Ends an image build or test VM. Firecracker has no ACPI power button: a guest that powers
+/// off only halts and the VMM process lives on, so the host never sees it finish. A reboot
+/// request (`reboot=k` is on the kernel command line) makes the VMM exit, which is what the
+/// host waits for.
+pub fn exit_vm(reason: String) -> ! {
+    eprintln!("[guest-agent] VM exiting. Reason: {}", reason);
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::sync();
+        libc::reboot(libc::LINUX_REBOOT_CMD_RESTART);
+    }
+    std::process::exit(0);
+}
+
 /// True in the image builder VM only (`vam_image_build=1` on the kernel command line).
 pub fn image_build() -> bool {
     std::fs::read_to_string("/proc/cmdline")
@@ -528,7 +558,7 @@ pub fn image_test() -> bool {
         .unwrap_or(false)
 }
 
-/// Runs `/mnt/test/test.sh` (the recipe's `TEST`, written by the host onto a fresh disk) as a
+/// Runs `/mnt/drive9/test.sh` (the recipe's `TEST`, written by the host onto a fresh disk) as a
 /// shell in this VM, whose root is the built image itself and which has no network device.
 /// Leaves `exit-code`, `test.log` and `installed.txt` on the disk and powers off.
 #[cfg(target_os = "linux")]
@@ -537,18 +567,18 @@ pub fn run_image_test() -> ! {
     use std::process::{Command, Stdio};
 
     let code = (|| -> Result<i32, String> {
-        let _ = fs::create_dir_all("/mnt/test");
-        mount_one("/dev/vdb", "/mnt/test", "ext4", 0, std::ptr::null())?;
+        let _ = fs::create_dir_all("/mnt/drive9");
+        mount_one("/dev/vdb", "/mnt/drive9", "ext4", 0, std::ptr::null())?;
         // What the built image has installed, for the host to compare with the lock.
         let installed = Command::new("/usr/bin/dpkg-query")
             .args(["-W", "-f=${Package} ${Version}\\n"])
             .output()
             .map_err(|e| format!("listing packages: {e}"))?;
-        fs::write("/mnt/test/installed.txt", &installed.stdout).map_err(|e| e.to_string())?;
-        let log = fs::File::create("/mnt/test/test.log").map_err(|e| e.to_string())?;
+        fs::write("/mnt/drive9/installed.txt", &installed.stdout).map_err(|e| e.to_string())?;
+        let log = fs::File::create("/mnt/drive9/test.log").map_err(|e| e.to_string())?;
         let log_err = log.try_clone().map_err(|e| e.to_string())?;
         let status = Command::new("/bin/sh")
-            .arg("/mnt/test/test.sh")
+            .arg("/mnt/drive9/test.sh")
             .env_clear()
             .env(
                 "PATH",
@@ -568,9 +598,9 @@ pub fn run_image_test() -> ! {
         eprintln!("[guest-agent] image test setup failed: {e}");
         -2
     });
-    let _ = fs::write("/mnt/test/exit-code", code.to_string());
-    umount_path("/mnt/test");
-    halt(format!("image test finished with exit code {code}"));
+    let _ = fs::write("/mnt/drive9/exit-code", code.to_string());
+    umount_path("/mnt/drive9");
+    exit_vm(format!("image test finished with exit code {code}"));
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -607,17 +637,17 @@ pub fn run_image_build() -> ! {
     use std::process::{Command, Stdio};
 
     let code = (|| -> Result<i32, String> {
-        let _ = fs::create_dir_all("/mnt/work");
-        mount_one("/dev/vdb", "/mnt/work", "ext4", 0, std::ptr::null())?;
+        let _ = fs::create_dir_all("/mnt/drive9");
+        mount_one("/dev/vdb", "/mnt/drive9", "ext4", 0, std::ptr::null())?;
         for (src, sub, fstype, flags) in [
             ("proc", "proc", "proc", 0),
             ("/dev", "dev", "", libc::MS_BIND | libc::MS_REC),
         ] {
-            let target = format!("/mnt/work/{sub}");
+            let target = format!("/mnt/drive9/{sub}");
             let _ = fs::create_dir_all(&target);
             mount_one(src, &target, fstype, flags, std::ptr::null())?;
         }
-        let dir = format!("/mnt/work/{BUILD_DIR}");
+        let dir = format!("/mnt/drive9/{BUILD_DIR}");
         let log = fs::File::create(format!("{dir}/build.log")).map_err(|e| e.to_string())?;
         let log_err = log.try_clone().map_err(|e| e.to_string())?;
         let mut cmd = Command::new("/bin/sh");
@@ -628,7 +658,7 @@ pub fn run_image_build() -> ! {
             .stderr(log_err);
         unsafe {
             cmd.pre_exec(|| {
-                if libc::chroot(c"/mnt/work".as_ptr()) != 0 || libc::chdir(c"/".as_ptr()) != 0 {
+                if libc::chroot(c"/mnt/drive9".as_ptr()) != 0 || libc::chdir(c"/".as_ptr()) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())
@@ -647,18 +677,22 @@ pub fn run_image_build() -> ! {
         }
     };
     // The packages are installed; the `.deb` files are not part of the image.
-    if let Ok(entries) = fs::read_dir(format!("/mnt/work/{BUILD_DIR}")) {
+    if let Ok(entries) = fs::read_dir(format!("/mnt/drive9/{BUILD_DIR}")) {
         for e in entries.flatten() {
             if e.path().extension().is_some_and(|x| x == "deb") {
                 let _ = fs::remove_file(e.path());
             }
         }
     }
-    let _ = fs::write(format!("/mnt/work/{BUILD_DIR}/exit-code"), code.to_string());
-    umount_path("/mnt/work/dev");
-    umount_path("/mnt/work/proc");
-    umount_path("/mnt/work");
-    halt(format!("image build finished with exit code {code}"));
+    let _ = fs::write(
+        format!("/mnt/drive9/{BUILD_DIR}/exit-code"),
+        code.to_string(),
+    );
+    unsafe { libc::sync() };
+    umount_lazy("/mnt/drive9/dev");
+    umount_lazy("/mnt/drive9/proc");
+    umount_lazy("/mnt/drive9");
+    exit_vm(format!("image build finished with exit code {code}"));
 }
 
 #[cfg(not(target_os = "linux"))]

@@ -21,6 +21,10 @@ use crate::skill_deps::{Resolver, Target};
 pub struct BuildRequest {
     pub urn: String,
     pub archive: Vec<u8>,
+    /// `ns/name:major` and `major.minor.patch`: what `status.images` calls the image while it
+    /// builds, so a failure before the build's own queue can still be reported against it.
+    pub name: String,
+    pub version: String,
 }
 
 pub type Runner = Arc<dyn Fn(BuildRequest) + Send + Sync>;
@@ -34,10 +38,12 @@ pub fn register_runner(r: Runner) {
 
 /// Called after a marketplace import installed an image listing. Returns at once: the build runs
 /// in the background and `status.images` shows it.
-pub fn request(req: BuildRequest, name_hint: &str, version: &str) {
+pub fn request(mut req: BuildRequest, name_hint: &str, version: &str) {
+    req.name = name_hint.into();
+    req.version = version.into();
     match RUNNER.get() {
         Some(run) => {
-            set_build_state(name_hint, version, "building");
+            set_build_state(name_hint, version, "queued");
             run(req);
         }
         None => {
@@ -45,7 +51,11 @@ pub fn request(req: BuildRequest, name_hint: &str, version: &str) {
                 image = name_hint,
                 "image build skipped: this node has no microVM builder"
             );
-            set_build_state(name_hint, version, "failed");
+            crate::node_base::set_build_failed(
+                name_hint,
+                version,
+                "this node has no microVM builder",
+            );
         }
     }
 }
@@ -131,7 +141,6 @@ pub(crate) fn run_request(req: &BuildRequest, env: &RunEnv<'_>) -> Result<PathBu
         checked.name,
         checked.version.split('.').next().unwrap_or("0")
     );
-    let deadline = Instant::now() + Duration::from_secs(env.limits.timeout_secs);
     let extras = match env.resolver {
         Some(r) => super::deps::resolve(r, &lock, env.target).map_err(|e| e.to_string())?,
         None => Vec::new(),
@@ -178,6 +187,9 @@ pub(crate) fn run_request(req: &BuildRequest, env: &RunEnv<'_>) -> Result<PathBu
         created: &created,
     };
     run_queued(&admission, || {
+        // The time limit starts when this build gets its turn, not when it was asked for: a build
+        // that waited behind another would otherwise start out of time.
+        let deadline = Instant::now() + Duration::from_secs(env.limits.timeout_secs);
         build(
             &inputs,
             env.transport,
@@ -219,7 +231,10 @@ pub fn node_runner(
                         // The image is now a held one: pick it up (it is verified off-thread).
                         crate::node_base::install_images_from_env(true);
                     }
-                    Err(why) => tracing::warn!(image = name_of(), "image build failed: {why}"),
+                    Err(why) => {
+                        tracing::warn!(image = name_of(), "image build failed: {why}");
+                        crate::node_base::set_build_failed(&req.name, &req.version, &why);
+                    }
                 }
             });
         if let Err(e) = spawned {
@@ -310,6 +325,8 @@ mod tests {
             BuildRequest {
                 urn: "urn:vam:image:x/y/z".into(),
                 archive: vec![],
+                name: String::new(),
+                version: String::new(),
             },
             "zz/no-runner:1",
             "1.0.0",
@@ -346,6 +363,8 @@ mod tests {
             &BuildRequest {
                 urn: "u".into(),
                 archive: b"not a tarball".to_vec(),
+                name: String::new(),
+                version: String::new(),
             },
             &env,
         )

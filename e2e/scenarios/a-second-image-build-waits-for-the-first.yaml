@@ -10,13 +10,12 @@ given:
   - org-admin
 when:
   - cli: { as: org-admin, args: [image, build, "{{root}}"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: ok }
-  - cli: { as: org-admin, args: [image, build, "{{root}}/failing-test-image"], root: { from: marketplace-image/listings/failing-test-image/images/failing-test-image }, exit: ok }
+  - cli: { as: org-admin, args: [image, build, "{{root}}"], root: { from: marketplace-image/listings/failing-test-image/images/failing-test-image }, exit: ok }
   - expect:
       node:
         fields:
           status.images.name=vam-fixture/pdf-tools:1.state: building
           status.images.name=vam-fixture/failing-test-image:1.state: queued
 guards:
-  - vam:crates/vam-orchestrator/src/image_build/queue.rs
-status: pending
-expectFail: { step: when.0, class: product }
+  - vam:crates/vam-orchestrator/src/image_build/service.rs
+status: active

@@ -74,6 +74,10 @@ pub(crate) fn build(
         Some(apt) => fetch_apt(transport, locate, apt, &debs_dir, deadline)?,
         None => Vec::new(),
     };
+    tracing::info!(
+        packages = debs.len(),
+        "image build: packages fetched and checked"
+    );
     let deb_names: Vec<String> = debs
         .iter()
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
@@ -92,13 +96,20 @@ pub(crate) fn build(
         workdisk::put_tree(&work, &dir, "")?;
     }
 
+    tracing::info!("image build: work disk ready, booting the builder VM");
     let report = driver.run(&BuilderJob {
         work_image: &work,
         debs: &deb_names,
         limits,
     })?;
 
-    let have = std::fs::metadata(&work)?.len();
+    tracing::info!(
+        installed = report.installed.len(),
+        "image build: the builder finished"
+    );
+    // The work disk ran under a 4 GiB quota; the image is what is in it.
+    let have = workdisk::shrink(&work)?;
+    tracing::info!(bytes = have, "image build: image shrunk to its used size");
     if have > limits.image_max_bytes {
         return Err(ImageBuildError::ImageTooBig {
             have,
@@ -314,7 +325,7 @@ mod tests {
         assert!(matches!(e, ImageBuildError::Builder(_)), "{e}");
         let w = world();
         let limits = Limits {
-            image_max_bytes: 1 << 20,
+            image_max_bytes: 1024,
             ..small()
         };
         let e = run(&w, &FakeDriver::default(), &limits).expect_err("too big");

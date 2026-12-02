@@ -1223,7 +1223,12 @@ fn write(
     drop(conn);
     for (urn, name, version, archive) in builds {
         crate::image_build::runner::request(
-            crate::image_build::runner::BuildRequest { urn, archive },
+            crate::image_build::runner::BuildRequest {
+                urn,
+                archive,
+                name: String::new(),
+                version: String::new(),
+            },
             &name,
             &version,
         );

@@ -142,13 +142,16 @@ message NodeImage {
   // True for the image every run boots (the same image as `base`).
   bool default = 6;
   // `verifying` while the node hashes the rootfs, then `ready`, or `unverified` when the
-  // manifest is missing or does not match the image. `building` or `failed` for an image the
-  // node is building from a listing (no digest or runtimes yet).
+  // manifest is missing or does not match the image. `queued`, `building` or `failed` for an
+  // image the node is building from a listing (no digest or runtimes yet).
   string state = 7;
   // The golden snapshot of this image at the default size: `queued`, `baking`, `baked`,
   // `failed`, `evicted` or `over_budget`. Empty when the node bakes no snapshots (a process node,
   // `VAM_SNAPSHOT_RESTORE=0`, `VAMD_GOLDEN_BACKGROUND=off` for an extra image).
   string golden = 8;
+  // Why the build of this image failed (state `failed`), with the end of the TEST output when
+  // that is what failed. Empty otherwise.
+  string error = 9;
 }
 
 message NodeRuntime {
