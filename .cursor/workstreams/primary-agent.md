@@ -210,10 +210,10 @@ R-cli = `a-member-browses-requests-and-leaves-an-agent-from-the-cli`.
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
 | 0 | PA-1.0 | none (S1..S8 red, right reason) | vam | Sonnet low | 60 min | approval | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [x] | PR #267 |
-| 1 | PA-1.1, 1.2, 1.5 | S5 | vam | Sonnet medium (migration, proto and baseline, two new routes) | 90 min | 0 | `CI: scenarios=<S-all>,<R-node>,<R-me> tests=workspace` | [x] | |
-| 2 | PA-1.3, 1.4 | S1, S2, S3, S4, S8 | vam | Sonnet medium (new route, resolver logic the plan cannot fully pin; not high: it reuses the frozen access and Space helpers and adds no new boundary) | 120 min | 1 | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [x] | |
-| 3 | PA-1.6, 1.7 | S6, S7 | vam | Sonnet low (one crate, existing CLI patterns) | 60 min | 2 | `CI: scenarios=<S-all>,<R-cli>` | [x] | |
-| 4 | PA-1.8 | none in VAM (vam-marketplace CI) | vam-marketplace | Sonnet low | 30 min | 2 (routes frozen); **merge held until every node runs the agent access release** | none in VAM; repo CI `validate.yml` | [ ] | |
+| 1 | PA-1.1, 1.2, 1.5 | S5 | vam | Sonnet medium (migration, proto and baseline, two new routes) | 90 min | 0 | `CI: scenarios=<S-all>,<R-node>,<R-me> tests=workspace` | [x] | #269 |
+| 2 | PA-1.3, 1.4 | S1, S2, S3, S4, S8 | vam | Sonnet medium (new route, resolver logic the plan cannot fully pin; not high: it reuses the frozen access and Space helpers and adds no new boundary) | 120 min | 1 | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [x] | #273 |
+| 3 | PA-1.6, 1.7 | S6, S7 | vam | Sonnet low (one crate, existing CLI patterns) | 60 min | 2 | `CI: scenarios=<S-all>,<R-cli>` | [x] | #275 |
+| 4 | PA-1.8 | none in VAM (vam-marketplace CI) | vam-marketplace | Sonnet low | 30 min | 2 (routes frozen); **merge held until every node runs the agent access release** | none in VAM; repo CI `validate.yml` | [x] (held) | vam-marketplace #25 |
 
 W4 opens its PR "Do not merge" into its own branch in squrell-inc/vam-marketplace; it may open
 any time after W2, and the orchestrator merges it only on the owner's word once every node runs the
@@ -237,6 +237,31 @@ Phase close does not wait for the merge, only for its CI.
 
 **Phase close:** S1..S8 active and green; unit suites on the merged base; W4 CI green and held;
 release; team checklist written here from S1..S8 (playbook §6).
+
+**Status:** verified 2026-12-02. PA-R1..R30 and R32 `met`; S1..S8 active and green in CI on #275;
+R31 proven by vam-marketplace #25 `validate` green, its merge held until every node runs the agent
+access release (draft, "Do not merge"). Whole-phase spec review done, spec set to `status: verified`.
+Ready for /release with the lane, or the next phase (PA3 needs PA2, done; PA4 needs the JSON frozen).
+Owner-approved scenario fix in #273: S1/S3 restore access with `mode: everyone` (open leaves the agent
+listed, not usable).
+
+**Team checklist — Phase PA1** (about 10 minutes; CLI or `curl` only)
+
+Setup: deploy vamd and the `vam` CLI from `feat/primary-agent` (no new env vars; three nullable
+columns are added on start). You need the operator key (`brokers:admin`), one org admin and one
+member, and two released agents the member may use.
+
+1. Operator: `vam node pa`. **See:** `Node default: none`.
+2. Member: `vam pa`. **See:** `No assistant set`.
+3. Operator: `vam node pa set <agent A>`. Member: `vam pa`. **See:** agent A, its label, `source node`, `stale false`.
+4. Org admin: `vam node pa set <agent B>`. **See:** a 403 refusal; the node default is still A.
+5. Member: `vam pa set <agent B>`, then `vam pa`. **See:** agent B, `source user`.
+6. Org admin restricts agent B (Agents, access: restricted). Member: `vam pa`. **See:** agent A, `source node`, `stale true`.
+7. Org admin opens agent B to everyone again. Member: `vam pa`. **See:** agent B, `source user`, `stale false` (the pick was kept).
+8. Member: `vam pa set <a hidden agent's URN>` and `vam pa set urn:vam:agent:x/y/missing`. **See:** the same not-found message for both.
+9. Member: `vam pa clear`. **See:** it now shows agent A from the node default. Operator: `vam node pa clear`; member `vam pa` shows `No assistant set`.
+
+Report: pass, or the step number with the CLI output or a screenshot.
 
 ### Phase PA2 — Thread tree fields
 
@@ -457,6 +482,10 @@ Report: pass, or the step number with the response body or a screenshot.
 |---|---|---|
 | 2026-12-02 | PA1 | Tracker opened; PA1 breakdown drafted (8 scenarios, 5 waves), awaiting approval |
 | 2026-12-02 | PA2 | PA2 breakdown drafted (6 scenarios, W0 + 3 build waves), awaiting approval |
+| 2026-12-02 | PA1 | Plan approved; #264 tracker merged. W0 #267 merged: 8 pending scenarios, runner can omit Idempotency-Key, node default cleanup. Green 0, red 8 (right reason), fix cycles 0 (one review tightening), about 40 min |
+| 2026-12-02 | PA1 | W1 #269 merged: columns, proto/openapi contract, GET/PUT /v1/node/primary-agent (R1, R17-R23 met). Green 1 (+3 regression), red 7 (right reason), fix cycles 2 (openapi YAML quote, route-sweep path moved to W2), about 60 min |
+| 2026-12-02 | PA1 | W2 #273 merged: resolver on /v1/me, PUT /v1/me/primary-agent (R2-R16, R24, R32 met). Green 6 (+3 regression), red 2 (right reason), fix cycles 1 (stale always present, owner-approved access fix in S1/S3), about 70 min |
+| 2026-12-02 | PA1 | W3 #275 merged: vam pa, vam node pa, hints, docs (R25-R30 met). W4 vam-marketplace #25 open, validate green, held. Phase verified: green 8/8 (+ regression), red 0, fix cycles 3 total, phase wall time about 4 h |
 | 2026-12-02 | PA2 | W0 #265 merged: 6 pending scenarios + thread-records/thread-info expects. Green 0, red 6 (right reason), fix cycles 0, about 30 min |
 | 2026-12-02 | PA2 | W1 #266 merged: origin columns, origin/children on Space and thread reads (R101-R108, R113, R115 met). Green 2 (+4 regression), red 4 (right reason), fix cycles 0, about 20 min |
 | 2026-12-02 | PA2 | W2 #268 merged: task_start source person / schedule+grantId (R109-R111 met), strict origin writes. Green 2 (+4 regression), red 2 (right reason), fix cycles 0, about 30 min |
