@@ -886,6 +886,13 @@ pub struct Expect {
     /// `vmm: jailed` (or `{ jailed: true, under: <dir> }`): the Firecracker process on the host.
     pub vmm: Option<VmmExpect>,
     pub thread: Option<ThreadExpect>,
+    /// `thread-records: { kind, role, view, min, fields }`: every record of `kind` (and of
+    /// `message.role` when given) in the latest run's thread matches `fields`.
+    #[serde(rename = "thread-records")]
+    pub thread_records: Option<ThreadRecordsExpect>,
+    /// `thread-info: { fields }`: `GET /v1/workspaces/{ws}/threads/{thread}` of the latest run.
+    #[serde(rename = "thread-info")]
+    pub thread_info: Option<ThreadInfoExpect>,
     /// `receipt: { fields }`: the latest run's `GET /v1/runs/{id}/receipt` body.
     pub receipt: Option<ReceiptExpect>,
     /// `secret-absent: { secret }`: no form of the named `secret` piece's value is in anything
@@ -954,6 +961,8 @@ impl Expect {
             self.plain_http.is_some(),
             self.vmm.is_some(),
             self.thread.is_some(),
+            self.thread_records.is_some(),
+            self.thread_info.is_some(),
             self.receipt.is_some(),
             self.secret_absent.is_some(),
             self.flood.is_some(),
@@ -994,6 +1003,31 @@ pub struct ThreadExpect {
     pub max_bytes: Option<usize>,
     /// `true`: no message of `role` contains the text (read once the run has ended).
     pub absent: Option<bool>,
+}
+
+/// Records of the latest run's thread, as the messages API lists them (`view` defaults to `all`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadRecordsExpect {
+    /// Record kind (`message`, `task_start`, ...).
+    pub kind: String,
+    /// Only records whose `message.role` is this.
+    pub role: Option<String>,
+    /// `all` (default) or `context`.
+    pub view: Option<String>,
+    /// At least this many records must be selected (default 1).
+    pub min: Option<usize>,
+    /// Dotted paths into each record; exact, `contains`, `matches`, `present`, `absent`.
+    #[serde(default)]
+    pub fields: std::collections::BTreeMap<String, serde_yaml::Value>,
+}
+
+/// The thread read of the latest run's thread.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadInfoExpect {
+    /// Dotted paths into the thread body, same matchers.
+    pub fields: std::collections::BTreeMap<String, serde_yaml::Value>,
 }
 
 /// Dotted camelCase paths over `{receipt, modelAppendix, signature}`; a value is exact,
@@ -1252,6 +1286,32 @@ mod harness_tests {
             panic!("an expect")
         };
         assert_eq!((e.status, e.families()), (Some(400), 1));
+    }
+
+    #[test]
+    fn thread_records_and_thread_info_parse() {
+        let Step::Expect(e) = serde_yaml::from_str::<Step>(
+            "expect: { thread-records: { kind: task_start, role: user, min: 2, fields: { detail.source.kind: person, author: { absent: true } } } }",
+        )
+        .unwrap() else {
+            panic!("an expect")
+        };
+        let t = e.thread_records.clone().unwrap();
+        assert_eq!(
+            (t.kind.as_str(), t.min, t.fields.len()),
+            ("task_start", Some(2), 2)
+        );
+        assert_eq!(e.families(), 1);
+        let Step::Expect(e) =
+            serde_yaml::from_str::<Step>("expect: { thread-info: { fields: { children: [] } } }")
+                .unwrap()
+        else {
+            panic!("an expect")
+        };
+        assert_eq!((e.thread_info.is_some(), e.families()), (true, 1));
+        assert!(
+            serde_yaml::from_str::<Step>("expect: { thread-info: { fields: {}, x: 1 } }").is_err()
+        );
     }
 
     #[test]
