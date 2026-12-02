@@ -3,13 +3,14 @@
 ```yaml
 status: active
 slug: primary-agent
-current_phase: PA1
+current_phase: PA3
 branch: feat/primary-agent
 design_docs:
   - design/primary-agent.md            # PR #261, not yet on the lane branch
 specs:
   - spec/features/primary-agent/1-primary-setting.md   # PA1, approved 2026-12-02 (PR #263)
   - spec/features/primary-agent/2-thread-tree-fields.md # PA2, approved 2026-12-02 (PR #262)
+  - spec/features/primary-agent/3-delegation.md         # PA3, approved 2026-12-02 (PR #274)
 ```
 
 ## Goal
@@ -84,7 +85,7 @@ Done phase sections are deleted; git history keeps them.
 |---|---|---|---|---|
 | PA1 | Primary agent setting: user and node columns, three routes, `primaryAgent` on `/v1/me`, stale fallback, CLI, Squrell PA listing | M | nothing | breakdown below, awaiting approval |
 | PA2 | Thread tree fields: `origin`, `children`, `author`, `task_start.source` for person and schedule threads | S | nothing (beside PA1) | breakdown below, awaiting approval |
-| PA3 | Delegation: `delegate_run`, child runs, loop guard, limit, report back, `vam.delegation` card, receipts | L | PA2; fix-card lane on `main` | not drafted |
+| PA3 | Delegation: `delegate_run`, child runs, loop guard, limit, report back, `vam.delegation` card, receipts | L | PA2; fix-card lane on `main` | breakdown below, awaiting approval |
 | PA4 | Squrell App, My assistant: settings, open on the assistant, badge, "Started from here", author labels, stale banner | M | PA1 to PA3 JSON frozen | not drafted |
 
 ### Phase PA1 — Primary agent setting
@@ -471,6 +472,313 @@ on start). Have one member with an agent that has a guarded tool and the schedul
 
 Report: pass, or the step number with the response body or a screenshot.
 
+### Phase PA3 — Delegation and report back
+
+**Goal:** the assistant hands a job to another agent the person may use, after the person allows
+it on the existing approval card; the job runs as that person in the other agent's Space, in a new
+thread linked back, and its result comes back into the asking thread exactly once, labelled as the
+other agent's words. Loop guard widened, per-task limit, 24-hour queue limit, `vam.delegation`
+card, receipt fields.  
+**Depends on:** PA2 (done); the fix-card lane on `main` (merged into the lane at e2527c7).  
+**Spec:** `spec/features/primary-agent/3-delegation.md` (approved 2026-12-02, PR #274, PA-R201 to R232,
+owner decisions 1 to 15).  
+**Plan:** breakdown below, awaiting approval.  
+**Exit:** the eleven scenarios below `active` and green in CI; the thirteen spec-named unit tests
+green; every PA-R2xx `Status: met`; the regression set green; `npm run check:gen` green (R232).
+
+#### Code map (verified on `pa3-tracker` at e2527c7, main merged)
+
+Spec line numbers hold on this tree except where a new number is given.
+
+- Run source: `RunSource {Person, Trigger}` and `record()` (`api/run_start.rs:18-49`, `broker:<id>`
+  or NULL); stored inside queued rows (`QueuedStart`), so a new variant is additive. Readers:
+  `run_source` (`grants.rs:189-209`), `run_task_source` (`grants.rs:151`, person / schedule only;
+  test at `:924` uses `broker:vam.delegate`). `GET /v1/runs` `source` comes from `run_source_of`
+  (`api/mod.rs:2871-2887`, `trigger` or `person` only; no proto change in PA3, see question 7).
+- Loop guard: `check_call` (`grants.rs:236-262`), only for tools in the manifest's
+  `run_request_permission.loop_guarded_tools`, refuses only `broker:` (`:249`);
+  `LOOP_GUARD_MESSAGE` (`:37-38`); shared App refusal `app_run` (`:265-279`); `refuse()` (`:132`).
+- Reserved constants: `DELEGATE_RUN_SOURCE`, `REPORT_RUN_SOURCE_PREFIX` (`notifications.rs:21-28`),
+  used only by `run_finished_wanted` (`:1117-1146`, match at `:1124`) and its test (`:2265-2266`).
+  Reserved kinds `ReportArrived`, `DelegationStopped`, `DelegationExpired` (`:54-56`) stay without a producer.
+- Tool offer pattern: guest spec `notifications_list_tool_spec` (`vam-runtime/src/skills.rs:529`,
+  pushed at `:611`, the host's advertised list decides); host catalog entry and opt-in
+  `notifications_tool.rs:21-54` (`explicit_allow` is allow-only; delegate takes allow **or** ask,
+  decision 3); offered at `manager.rs:1389-1392`; permission classification
+  `session_targets.rs:178-194`: a `command: "host"` entry with no skill gets **no** target unless
+  it is in `PLAYBOOK_CONTROL_TOOLS` (`:33`) or `command: "builtin"`, so `delegate_run` must be
+  classified as `builtin:delegate_run` explicitly; opt-in deny pattern `:283-292`. Internal
+  adapters (no approval) `effect_path.rs:62-71`: `delegate_run` must **not** join that list.
+- Host tool dispatch: `handle_execute_host_tool` (`host_tools.rs:597`), `notifications_list`
+  branch `:854-880`; `cap_output_noted` (`:240`). Agent-list run input pattern:
+  `ATTACHED_PLAYBOOKS_FIELD` (`playbook_activation.rs:21`); outbox event pattern
+  `append_outbox_event(run_id, EVENT_PLAYBOOK_ACTIVATED, …)` (`playbook_activation.rs:386`).
+- Agent access: `agent_access_on` (`agent_access.rs:250`, Usable for a URN with no policy row, so
+  existence first), `refusal` (`:280-291`), `require_usable`; `get_agent_record_visible`
+  (`catalog.rs`, equal hidden/missing text). Start-time check of a queued start
+  `api/inbox.rs:614-620`.
+- Spaces and threads: `default_space` (`spaces.rs:449`, creates on first use), `get_space`
+  (`:422`), `create_thread` (`:634-650`, writes `origin_kind`), `created_via` CHECK
+  `('run','grant','api')` (`:270`), PA2 columns `origin_space_id`, `origin_thread_id`,
+  `origin_run_id`, `started_by_agent_urn` already exist (`:215`), `space_for_route` (`:886`).
+  **No Space delete route or store function exists** (`api/spaces.rs:23-28`), so "Space gone"
+  (R217, R230) is unit-test only.
+- Reads: Space entries `origin: {kind}` (`api/spaces.rs:132`); thread read `origin`
+  (`api/threads.rs:517-518`, `thread_origin_json` `:547-560`), `children: []` (`:524-525`);
+  `you_author()` (`:187-190`, used at `:214`, `:250`, `:274`).
+- `task_start`: `record_task_start(…, source)` (`thread_recorder.rs:710`, insert `:741-743`);
+  callers `api/mod.rs:3153`, `api/mod.rs:4744`, `api/resume_run.rs:486`.
+- Queue: admit (`api/inbox.rs:416`, triggered/queue branch `:490-498`); starter
+  `run_queue_pass` (`api/queue.rs:44`), window expiry `:59-65` with `past_its_window` (`:210`,
+  reads `caller.not_after`) and `expire()` (`:227`, run ends EXPIRED); `fail()` (`:236`, FAILED);
+  caller re-check `QueuedStart::to_caller` (`inbox.rs:152-192`). Stop: queued-run discard
+  `api/stop.rs:141-153`, `discard_for_stop` (`:160`, `inbox.rs:269-283`).
+- Cards: `append_card_event` (`outbox.rs:438`), `card_id` lift (`:566-568`); built-ins
+  `vam-spec/src/jig.rs:29-35`, `FILES: [_; 11]` (`:38-46`) and the registry list (`:214`) must both
+  gain the file (the catalog digest changes); `SHOW_JIGS` (`vam-spec/src/outbox.rs:62`).
+- Receipts: `requestTrigger` (`receipt.rs:906-917`); `issue_receipt` (`:1140`),
+  `issue_missing_receipts` (`:1193`), 60 s no-keys grace (`:1216`); called at start
+  (`bin/vamd.rs:638`) and by the 5 s sweeper (`:1015-1027`).
+- OpenAPI: `ThreadOrigin` / `ThreadChild` / `MessageAuthor` at `docs/api/openapi.yaml:5686-5720`,
+  thread-read `children` `:3981-3985`, messages `task_start` text `:4015-4023`, `author` `:4119`
+  (the spec's `:3921-3926` is pre-PA2-W3). SDK: `cd sdk/typescript && npm run gen`.
+- New store: `delegations` table (design §3) in a new `delegation.rs` (the spec's unit tests live in
+  `vam-orchestrator::delegation`), own `CREATE TABLE IF NOT EXISTS` as `change_proposal.rs:23`.
+- e2e harness today (`crates/vam-e2e`): mock tool calls of any offered tool, `approve`/`deny`
+  (latest run's approvals, `engine.rs:1702`), `stop`, `send {mode: queue}`, `chat {wait: false}`,
+  `restart-vamd`, `expect: {receipt, thread, thread-records, thread-info, event}`, `identity-request`
+  with `remember`. **Missing:** (a) following a run vamd starts on its own (only
+  `wait-scheduled-run`, filtered to `source.kind: trigger`, `schedule.rs:208-288`; a child or report
+  run reads `source.kind: person`); (b) reading a run other than the latest
+  (`thread-info`, `thread-records`, `receipt`, `event` all read the latest run); (c) a target URN
+  inside a mock tool call: mock scripts load at vamd start without the run tag, chat text expands
+  only `{{schedule-id}}` (`engine.rs:1598-1605`), and `{{last:<prefix>}}` splits words on
+  `:`/`.`/`/` (`vam-inference/src/mock_script.rs:799-813`), so it cannot return a URN. All three
+  land in W0 (PA-3.0).
+
+#### Scenario delta (design/scenarios.md §9)
+
+All new, layer `process`, `needs: process`, ids verbatim from the spec. Eleven is above the
+playbook's 3 to 8; the spec lists all eleven and each proves a different requirement, so all are
+kept. Identity is `org-member` (as `member`) throughout, so hidden means hidden; `org-admin` (as
+`admin`) only where access is changed. New world pieces (W0): `agent-that-delegates`
+(`builtin:delegate_run: ask`, `builtin:run: allow`) and `agent-that-delegates-without-asking`
+(`builtin:delegate_run: allow`); targets reuse `agent-plain`, `agent-plain-second`,
+`agent-with-builtins`, `agent-with-guarded-tool`, `agent-with-shell`,
+`agent-with-shell-and-no-internet`.
+
+| # | Scenario | Change | Proves | Given | Why |
+|---|---|---|---|---|---|
+| D1 | `the-assistant-hands-work-to-another-agent-and-reports-back` | new | PA-R201, R202, R210, R211, R212, R213, R220, R221, R223, R224, R226, R227, R231 | member, `agent-that-delegates`, `agent-plain` | card shows agent, title, exact message; allow; tool answers `started`; child thread `origin.kind: sub_agent` with `from*`, `startedBy`, `task_start` `source.kind: delegate`; parent `children.0.state: done`; `outbox.card` `vam.delegation` ends `done`, `card_id` the child run id; report run `task_start` `source.kind: report`, user message holds `<vam:report`, `author.kind: your_agent`; three receipts carry `delegations`, `requestDelegate`, `requestReports` |
+| D2 | `a-denied-delegation-starts-nothing` | new | PA-R203 | member, `agent-that-delegates`, `agent-plain` | deny; `children: []`; no Space or thread for `agent-plain`; no run of it |
+| D3 | `a-delegated-agent-cannot-delegate-again` | new | PA-R204 | member, `agent-that-delegates`, `agent-that-delegates-without-asking` (target) | the child calls `delegate_run`; tool result in the child thread holds `delegate_not_from_person` |
+| D4 | `an-assistant-cannot-delegate-to-itself` | new | PA-R203, R205 | member, `agent-that-delegates` | own URN; `delegate_self`; `children: []` |
+| D5 | `a-delegation-to-an-agent-the-member-may-not-use-is-refused` | new | PA-R206, R207 | admin, member, `agent-that-delegates`, `agent-plain` (restricted: hidden), `agent-plain-second` (`org`, `approval`) | hidden and a missing URN both answer the missing-agent text; visible gets `agent_access_required`; `children: []` |
+| D6 | `a-fifth-delegation-in-one-task-is-refused` | new | PA-R208 | member, `agent-that-delegates-without-asking`, four targets (`agent-plain`, `agent-plain-second`, `agent-with-builtins`, `agent-with-shell`) | five calls in one task; four rows in `children`, the fifth result holds `delegate_limit` |
+| D7 | `a-delegated-agent-asks-the-member-in-its-own-thread` | new | PA-R214 | member, `agent-that-delegates`, `agent-with-guarded-tool` | follow the child; its `write_file` approval is pending on the child run; parent `children.0.state: waiting`; approve; `done` |
+| D8 | `a-delegation-to-a-busy-space-waits-its-turn` | new | PA-R215, R221 | member, `agent-that-delegates`, `agent-with-shell` | member's slow chat holds `agent-with-shell`'s default Space; tool answers `queued`; `children.0.state: queued`; no steer into the live task; child runs after it, `done` |
+| D9 | `a-queued-delegation-whose-access-is-removed-reports-not-started` | new | PA-R217 | admin, member, `agent-that-delegates`, `agent-with-shell` | as D8, then admin restricts `agent-with-shell` before the live task ends; child never starts; `children.0.state: not_started`; one report with `outcome="not_started"` |
+| D10 | `waiting-reports-survive-a-stop-and-arrive-as-one-task` | new | PA-R228, R229 | member, `agent-that-delegates`, `agent-with-shell`, `agent-with-shell-and-no-internet` | two slow children; member's slow chat holds the parent Space; both children end; member stops the live run; one report run whose user message holds two fences |
+| D11 | `a-delegation-continues-an-earlier-child-thread` | new | PA-R210 | member, `agent-that-delegates`, `agent-plain` | first delegation ends; a second chat passes `threadId` (`{{last:th_}}`); the child runs in that thread; the target Space still lists one thread |
+
+Unit-test proven, no scenario (spec Proves lines): PA-R209, R216, R218 (plus
+`scheduled-message-runs-at-its-time`), R219, R222, R225, R230; R232 has no CI check
+(`npm run check:gen` only). Parts the harness cannot reach and that stay unit tests: the second
+clause of R205 (the child would run in the asking Space), "Space gone" in R217 and R230 (no
+delete route), byte-for-byte equality of the hidden and missing texts in R206 (D5 asserts the same
+fixed text in both), the 24-hour expiry (R216), restart reporting (R225).
+
+Authoring notes for W0: each child's `message` (mock args) carries `e2e-step:<label>
+mock-script:<scenario id>` literally, as `trigger-on-a-busy-workspace-runs-after-the-task` does;
+report turns match `contains: "<vam:report"` on the last message (the parent thread's history
+already carries the script marker); target URNs come from chat text (`{{name:<piece>}}`) through
+`urn:vam:agent:local.vam.dev/e2e/{{last:<piece>-…}}`, choosing piece names that are not
+prefixes of each other; D6 chains its five calls by `contains` on the previous result's agent name
+(the mock is stateless); D10's children sleep so the parent's slow task is live when they end.
+
+**Must stay green** (regression set, all exist in `e2e/scenarios/`): loop guard
+`scheduled-message-runs-at-its-time`, `triggered-run-cannot-arm-another-trigger`,
+`schedule-is-saved-only-after-the-user-approves`; approvals `approval-suspends-and-resumes`,
+`stop-denies-a-pending-approval`, `receipt-names-who-decided-and-from-where`; queue and stop
+`queued-message-runs-after-the-task`, `trigger-on-a-busy-workspace-runs-after-the-task`,
+`schedule-set-to-skip-does-not-wait-for-a-busy-workspace`, `stop-ends-a-running-task-cleanly`,
+`follow-up-continues-after-stop`, `a-revoked-member-cannot-start-a-scheduled-run`;
+notifications `background-run-end-notifies-and-chat-turn-does-not`; access
+`a-hidden-agent-answers-like-a-missing-one-on-every-catalog-route`,
+`an-app-run-is-refused-after-the-owners-access-is-revoked`; cards `long-task-posts-progress`,
+`member-asks-an-org-admin-from-the-fix-card`; thread fields (PA2) `a-person-thread-reads-as-person-origin`,
+`a-continued-thread-keeps-its-origin`, `a-person-task-start-names-the-person-source`,
+`a-scheduled-task-start-names-the-schedule-source`, `a-persons-message-reads-as-theirs`;
+receipts and restart `receipt-verifies-offline-and-fails-on-tamper`, `old-receipt-still-verifies`,
+`trigger-starts-a-run-as-the-grant-owner`, `follow-up-continues-after-vamd-restart`.
+
+#### Items
+
+- [ ] **PA-3.0** (W0, harness and scenarios; no requirement flips): D1 to D11 as `status: pending`
+  with `expectFail: { step, class: product }`; world pieces `agent-that-delegates.yaml`,
+  `agent-that-delegates-without-asking.yaml`. Runner (`vam-e2e`: `scenario.rs`, `engine.rs`,
+  `check.rs`, README lines): (a) `wait-run: { agent, within, label }` follows the first run of that
+  agent piece the scenario has not seen (a child, or a report on the assistant) and makes it the
+  latest run, as the identity of the run before it; (b) a run selector on `thread-info`,
+  `thread-records`, `receipt` and `event` expects (`run: <index>` from 0 in the order the scenario
+  saw its runs, or a name a `chat`/`wait-run` step kept with `as:`; W0 picks one form) so a scenario
+  can read the asking thread after following a child; (c) `chat` text expands `{{name:<piece>}}`
+  and `{{urn:<piece>}}` as `cli` does. No vam-inference change unless question 2's fallback is
+  taken. Red for the right reason (`scripts/e2e/run.sh --scenarios <D1..D11>`, class `product`):
+  each fails at its first `delegate_run` check (`expect: { approval: pending, tool: delegate_run }`,
+  or for D6, whose assistant is allowed, the first tool result naming `delegate_run`), since the tool
+  is not offered and the mock call fails as "a tool the request does not offer". Any earlier failure (arrange, harness,
+  `check`) is wrong. Check also: `cargo test -p vam-e2e`, `cargo run -p vam-e2e -- check`.
+- [ ] **PA-3.1** (W1; PA-R218, R219): `RunSource` gains `Delegate {parent_run_id}` and
+  `Report {child_run_id}` (or equivalent), `record()` writes `delegate:<parentRunId>` /
+  `report:<childRunId>` (decision 1); `DELEGATE_RUN_SOURCE` is dropped and `run_finished_wanted`
+  leaves out the `delegate:` prefix and `report:` (decision 12); the loop guard refuses any non-NULL
+  `runs.source` (`grants.rs:249`, decision 2), message unchanged. Unit tests:
+  `vam-orchestrator::grants::loop_guard_refuses_delegate_and_report_runs`,
+  `vam-orchestrator::delegation::run_source_of_child_and_report`; notifications tests move to the
+  new prefix.
+- [ ] **PA-3.2** (W1; R208's limit setting, shared with PA-3.4; the store PA-3.5 and PA-3.8 write): `delegations` table (`child_run_id` key,
+  `parent_run_id`, `parent_space_id`, `parent_thread_id`, `owner_user_id`, `agent_urn`,
+  `request_digest` = sha256 of `message`, `state`, `reported_at`, `created_at`, plus the asked
+  `title` and the host reason, needed by R226 and decision 15) in new `delegation.rs`; insert, state
+  update, count per `parent_run_id`, list per parent thread; `VAMD_MAX_DELEGATIONS_PER_TASK` read
+  once at start, 0 / negative / non-numeric read as 4 with a warning (decision 6). Unit test
+  `vam-orchestrator::delegation::limit_reads_the_env_override`.
+- [ ] **PA-3.3** (W1; PA-R201, R202): guest `delegate_run_tool_spec` beside
+  `notifications_list_tool_spec` (`skills.rs:529`, pushed with it; `agentUrn` required with the
+  host-filled enum, `title` 1 to 80, `message` up to 32 KiB, `threadId` optional); host catalog entry
+  `side_effect: MutableExternal`, classified as `builtin:delegate_run` (`session_targets.rs:188`),
+  offered only when a rule names exactly `builtin:delegate_run` with allow or ask, whatever the run
+  source (decision 3; `manager.rs:1389` and `session_targets.rs:283` patterns); not an internal
+  adapter, so `ask` raises the existing approval card with agent, title and exact message. Agent
+  list: a host-written run input (as `attached_playbooks`), up to 20 agents the person may use, most
+  recently used first, the run's own left out. Until PA-3.4, the host branch answers a typed
+  "not available yet" error after Allow, so nothing starts. Unit test
+  `vam-orchestrator::delegation::agent_list_leaves_out_the_caller_and_stops_at_20`. Turns green D2.
+- [ ] **PA-3.4** (W2; PA-R203 to R209, decision 13): the host branch of `delegate_run` in
+  `host_tools.rs` calling `delegation.rs`; after Allow, read from the leased run, never the args:
+  `runs.source` not NULL → `delegate_not_from_person:` (R204), a shared App run → the same code
+  (decision 13); `title`/`message` shape → typed error (R209); own agent, or a child that would run
+  in the asking Space → `delegate_self:` (R205); missing or hidden agent → the missing-agent text
+  through the same constructor (R206); visible not usable → `agent_access_required:` (R207);
+  `threadId` not an earlier child thread of `agentUrn` owned by the person → the missing-thread text
+  (R209, decision 5); rows for the run at the limit → `delegate_limit:` (R208). Every refusal writes
+  no thread, run, row, card or report (R203). Unit tests
+  `vam-orchestrator::delegation::refused_in_schedule_and_report_runs`,
+  `vam-orchestrator::delegation::arguments_are_checked`, plus one per refusal and hidden-equals-missing
+  text. Turns green D4, D5.
+- [ ] **PA-3.5** (W3; PA-R210, R211, R212, R213, R214, R220 delegate part, decision 14): on a pass,
+  resolve the Space (target's default Space for the person, `released`, `draft` only when the person
+  sees only their own draft; or the named thread's Space), make the child thread
+  (`create_thread` with `created_via` from today's set, `origin_kind = sub_agent`, the asking run's
+  Space, thread and run ids, `started_by_agent_urn`), record the `delegations` row and the child run
+  in one store step **before** the tool answers, then start the run through `start_run` with a copy
+  of the asking run's caller and `RunSource::Delegate` (target's own spec, policies, model, budget;
+  nothing carried from the assistant; its approvals land on the child run, R214). Tool answer
+  `{childRunId, agent {urn, label}, spaceId, threadId, state: started, note}`; a busy Space is
+  PA-3.7. Reads: Space entries and thread read add `fromSpaceId`, `fromThreadId`, `fromRunId`,
+  `startedBy {agentUrn, label}` for `sub_agent` rows (R212); `run_task_source` returns
+  `{kind: delegate, parentRunId, byAgent}` (R220). Turns green D3, D11.
+- [ ] **PA-3.6** (W4; PA-R221, R222, R223): `children` on the thread read from the thread's
+  `delegations` rows, oldest first, `{spaceId, threadId, label, agentUrn, agentLabel, state}`,
+  `waiting` derived from a pending approval or gate on the child run; `spec/jig/builtins/delegation.json`
+  (`vam.delegation`, data agent, title, state, spaceId, threadId, `card_id`; closed-catalog
+  primitives, no action, empty result) registered in `jig.rs` (`FILES` and the registry list), kept
+  out of `SHOW_JIGS` (decision 10); emitted as `outbox.card` `source: host` on the asking run with
+  `card_id` = child run id at start and at every child state change (start, park, resume, end,
+  not started), also after the asking run ended, outside the guest rate. Unit test
+  `vam-spec::jig::delegation_builtin_is_display_only`. Turns green D6, D7.
+- [ ] **PA-3.7** (W5; PA-R215, R216, R217): a busy target Space queues the child as a whole run
+  (the triggered-fire branch of `admit`, never steer) with `caller.not_after` = queued time + 24 h;
+  the tool answers `state: queued`; the starter starts it when the Space frees; past the window, or
+  at start with the Space gone, the agent no longer usable (`api/inbox.rs:614`), or the stored caller
+  refused by `to_caller` (revoked key, deactivated user) → never started, delegation `not_started`
+  with a host reason (expired, no access, Space gone), the card updated. Unit test
+  `vam-orchestrator::delegation::queued_child_expires_after_24h`, plus Space-gone and revoked-key
+  tests. Turns green D8.
+- [ ] **PA-3.8** (W6; PA-R224, R225, R226, R227, R230, R220 report part, decision 7):
+  on a child's end in any state or `not_started`, in one store step set `reported_at` and queue one
+  report task on the parent thread (same person, parent Space's agent, `RunSource::Report`); the
+  sweeper does the same for ended or `not_started` rows with no `reported_at` at start
+  (`bin/vamd.rs:638`) and on each receipt sweep (`:1023`); wait up to 60 s for the child receipt,
+  then report without a digest. Report user message `<vam:report agent outcome run receipt>` with
+  the asked title, approval counts, final reply capped at 8 KiB by `cap_output_noted`, labelled
+  "not checked by VAM", fence text inside neutralised; `task_start` `{kind: report, childRunId,
+  agentUrn, outcome, receiptDigest}`; `author: {kind: your_agent, agentUrn, label}` on that message
+  in both views, and on the child thread's first message naming the assistant (decision 7); an
+  undeliverable report (parent Space gone, assistant not usable) starts nothing, sets `reported_at`
+  and appends `vam.v1.delegation.report_undelivered` (host ids only) on the child run. Unit tests
+  `vam-orchestrator::delegation::failed_child_reports_failed`,
+  `…::sweeper_reports_after_restart_once`, `…::report_is_fenced_and_capped`,
+  `…::undelivered_report_is_an_outbox_event`, `…::child_runs_and_reports_after_the_asking_run_dies`.
+  Turns green D9.
+- [ ] **PA-3.9** (W7; PA-R228, R229): a report for a busy parent Space queues, never steers; the
+  starter joins every report waiting on one thread into one task (one message, one fence per child in
+  end order; both sources name the oldest child; `author` names the agent if one, else lists them
+  with no `agentUrn`; decision 8); a stop in the parent Space keeps queued report tasks while it
+  discards the person's queued messages (`api/stop.rs:141-160`). Unit tests for the join shape and
+  for stop keeping reports. Turns green D10.
+- [ ] **PA-3.10** (W8; PA-R231, R232): receipt host-tier fields beside `requestTrigger`: the asking
+  run's `delegations [{childRunId, agentUrn, threadId, state, requestDigest}]`, the child's
+  `requestDelegate {parentRunId, agentUrn}`, the report's `requestReports [{childRunId,
+  receiptDigest}]` (decision 9; digests only). `docs/api/openapi.yaml`: filled `children`,
+  `author.kind: your_agent` with `agentUrn`, `task_start` source kinds `delegate` and `report`;
+  `npm run gen`, commit `openapi.d.ts`, `npm run check:gen && npm run typecheck`. Docs:
+  `runtime/tools.md` (the tool), `security/run-receipt.md` (the fields),
+  `storage/turn-commits.md:112` (source kinds). Unit tests for each receipt field. Turns green D1.
+
+Each wave PR sets its items' requirements to `Status: met` in the spec and flips its scenarios to
+`active`.
+
+#### Waves
+
+| Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | PA-3.0 | none (D1..D11 red, right reason) | none | vam | Sonnet low | 90 min | approval | `CI: scenarios=the-assistant-hands-work-to-another-agent-and-reports-back,a-denied-delegation-starts-nothing,a-delegated-agent-cannot-delegate-again,an-assistant-cannot-delegate-to-itself,a-delegation-to-an-agent-the-member-may-not-use-is-refused,a-fifth-delegation-in-one-task-is-refused,a-delegated-agent-asks-the-member-in-its-own-thread,a-delegation-to-a-busy-space-waits-its-turn,a-queued-delegation-whose-access-is-removed-reports-not-started,waiting-reports-survive-a-stop-and-arrive-as-one-task,a-delegation-continues-an-earlier-child-thread,scheduled-message-runs-at-its-time,approval-suspends-and-resumes` | [ ] | |
+| 1 | PA-3.1, 3.2, 3.3 | D2 | PA-R201, R202, R218, R219 (R208 env read, shared with W2) | vam | Opus high (loop guard and a new tool's permission classification: authorization) | 120 min | 0 | `CI: scenarios=a-denied-delegation-starts-nothing,scheduled-message-runs-at-its-time,triggered-run-cannot-arm-another-trigger,schedule-is-saved-only-after-the-user-approves,background-run-end-notifies-and-chat-turn-does-not,approval-suspends-and-resumes,a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source lane=yes` | [ ] | |
+| 2 | PA-3.4 | D4, D5 | PA-R203 to R209 | vam | Opus high (access and refusal checks; hidden must equal missing) | 90 min | 1 | `CI: scenarios=an-assistant-cannot-delegate-to-itself,a-delegation-to-an-agent-the-member-may-not-use-is-refused,a-denied-delegation-starts-nothing,a-hidden-agent-answers-like-a-missing-one-on-every-catalog-route,an-app-run-is-refused-after-the-owners-access-is-revoked,approval-suspends-and-resumes,stop-denies-a-pending-approval` | [ ] | |
+| 3 | PA-3.5 | D3, D11 | PA-R210 to R214, R220 (delegate) | vam | Opus high (runs as the person from a copied caller; row recorded before the answer) | 120 min | 2 | `CI: scenarios=a-delegated-agent-cannot-delegate-again,a-delegation-continues-an-earlier-child-thread,a-denied-delegation-starts-nothing,an-assistant-cannot-delegate-to-itself,a-delegation-to-an-agent-the-member-may-not-use-is-refused,a-person-thread-reads-as-person-origin,a-continued-thread-keeps-its-origin,a-person-task-start-names-the-person-source,the-node-default-assistant-applies-until-a-member-picks-their-own,approval-suspends-and-resumes` | [ ] | |
+| 4 | PA-3.6 | D6, D7 | PA-R221, R222, R223 | vam | Sonnet medium (one read, one display-only card; vam-spec forces the workspace) | 90 min | 3 | `CI: scenarios=a-fifth-delegation-in-one-task-is-refused,a-delegated-agent-asks-the-member-in-its-own-thread,a-delegated-agent-cannot-delegate-again,a-delegation-continues-an-earlier-child-thread,long-task-posts-progress,member-asks-an-org-admin-from-the-fix-card,a-person-thread-reads-as-person-origin tests=workspace` | [ ] | |
+| 5 | PA-3.7 | D8 | PA-R215, R216, R217 | vam | Opus high (queue, 24 h window, start-time re-check: concurrency and authorization) | 120 min | 4 | `CI: scenarios=a-delegation-to-a-busy-space-waits-its-turn,a-delegated-agent-asks-the-member-in-its-own-thread,queued-message-runs-after-the-task,trigger-on-a-busy-workspace-runs-after-the-task,schedule-set-to-skip-does-not-wait-for-a-busy-workspace,a-revoked-member-cannot-start-a-scheduled-run,stop-ends-a-running-task-cleanly` | [ ] | |
+| 6 | PA-3.8 | D9 | PA-R220 (report), R224, R225, R226, R227, R230 | vam | Opus high (exactly-once reporting, sweeper after restart, injected text fence) | 120 min | 5 | `CI: scenarios=a-queued-delegation-whose-access-is-removed-reports-not-started,a-delegation-to-a-busy-space-waits-its-turn,a-delegated-agent-asks-the-member-in-its-own-thread,a-persons-message-reads-as-theirs,background-run-end-notifies-and-chat-turn-does-not,follow-up-continues-after-vamd-restart,queued-message-runs-after-the-task` | [ ] | |
+| 7 | PA-3.9 | D10 | PA-R228, R229 | vam | Opus high (joining queued reports and stop: concurrency) | 90 min | 6 | `CI: scenarios=waiting-reports-survive-a-stop-and-arrive-as-one-task,a-queued-delegation-whose-access-is-removed-reports-not-started,queued-message-runs-after-the-task,stop-ends-a-running-task-cleanly,follow-up-continues-after-stop,stop-denies-a-pending-approval` | [ ] | |
+| 8 | PA-3.10 | D1 | PA-R231, R232 | vam | Sonnet medium (additive receipt fields, OpenAPI and SDK regen, docs) | 90 min | 7 | `CI: scenarios=the-assistant-hands-work-to-another-agent-and-reports-back,a-denied-delegation-starts-nothing,a-delegated-agent-cannot-delegate-again,an-assistant-cannot-delegate-to-itself,a-delegation-to-an-agent-the-member-may-not-use-is-refused,a-fifth-delegation-in-one-task-is-refused,a-delegated-agent-asks-the-member-in-its-own-thread,a-delegation-to-a-busy-space-waits-its-turn,a-queued-delegation-whose-access-is-removed-reports-not-started,waiting-reports-survive-a-stop-and-arrive-as-one-task,a-delegation-continues-an-earlier-child-thread,receipt-verifies-offline-and-fails-on-tamper,old-receipt-still-verifies,trigger-starts-a-run-as-the-grant-owner,receipt-names-who-decided-and-from-where` | [ ] | |
+
+All PRs share the lane branch, so waves run strictly one after another. W1 carries `lane=yes`
+because it changes `vam-runtime` (the guest's tool list). D1 is red until W8 because it asserts
+the receipts; each earlier wave's CI keeps the scenarios already green.
+
+#### Open questions (each with a default)
+
+1. **Runner additions in W0** (`wait-run`, a run selector on four expects, `{{name:}}`/`{{urn:}}`
+   in chat text). Default: add all three; without them no scenario can follow a child, read the
+   asking thread afterwards, or name a target agent from a mock.
+2. **Five calls from a stateless mock (D6).** Default: four distinct target agents, each next call
+   keyed on `contains` of the previous result's agent name; fallback, if that proves brittle in W0,
+   a mock-only rule condition counting earlier calls of a tool (vam-inference `mock_script.rs`).
+3. **Order of the checks** when several apply (the spec lists them, the design says after Allow).
+   Default: source and shared App, argument shape, self, access (missing/hidden, then visible),
+   `threadId`, limit. Each scenario hits only one, so the order is unit-tested.
+4. **Delegation state stored vs shown.** Default: the row stores `queued`, `running`, `done`,
+   `failed`, `not_started`; `waiting` is derived at read time from a pending approval or gate on the
+   child run, so no write on park and resume (the card still updates on both, R223).
+5. **The asking run's receipt `delegations[].state`.** A receipt is signed once, when the asking
+   run ends, usually before the child does. Default: the state at issue (`started`/`queued` as
+   recorded); no re-issue.
+6. **How a never-started child run ends.** Default: past the window the run ends `EXPIRED` (as a
+   queued fire today, `api/queue.rs:227`); refused at start it ends `FAILED` with the host reason
+   (`:236`); in both the delegation reads `not_started` and reports `outcome: not_started`.
+7. **`GET /v1/runs` `source` of child and report runs** reads `person` (`api/mod.rs:2871-2887`,
+   proto `RunSource` only knows `trigger`); the spec changes no proto and no runs route. Default:
+   unchanged in PA3. Showing `delegate`/`report` there **needs Roshan (spec change class B)**.
+8. **Child thread's first-message author (decision 7)** is decided but in no requirement's text (the
+   change table files it under R210). Default: build it in PA-3.8 beside R227 with a unit test and
+   add one clause to R210's text in W6's PR as a class A wording fix; no scenario step added.
+9. **Loop guard text.** `LOOP_GUARD_MESSAGE` says "a run a trigger started"; R218 says "the loop
+   guard message". Default: keep the constant as it is; rewording it is class A.
+10. **Child thread `created_via`.** Default: `'run'` (today's set, `spaces.rs:270`); the origin
+    columns, not `created_via`, say it is a sub-agent thread.
+
 ## Explicitly later
 
 - Re-copying the vendored `marketplace-squrell` fixture once `squrell-pa` merges.
@@ -490,3 +798,4 @@ Report: pass, or the step number with the response body or a screenshot.
 | 2026-12-02 | PA2 | W1 #266 merged: origin columns, origin/children on Space and thread reads (R101-R108, R113, R115 met). Green 2 (+4 regression), red 4 (right reason), fix cycles 0, about 20 min |
 | 2026-12-02 | PA2 | W2 #268 merged: task_start source person / schedule+grantId (R109-R111 met), strict origin writes. Green 2 (+4 regression), red 2 (right reason), fix cycles 0, about 30 min |
 | 2026-12-02 | PA2 | W3 #270 merged: author on your messages, ThreadOrigin/ThreadChild/MessageAuthor in openapi.yaml, SDK regenerated (R112, R114 met). Phase verified: green 6/6 (+ regression), red 0, fix cycles 0, phase wall time about 3 h |
+| 2026-12-02 | PA3 | PA3 breakdown drafted (11 scenarios, W0 + 8 build waves, harness additions in W0), awaiting approval |
