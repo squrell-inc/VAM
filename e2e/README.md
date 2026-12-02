@@ -802,7 +802,7 @@ open list, and after those and every decision it reads the whole list.
   allowed ones; `contains` and `fields` judge the answer body. `remember: <name>` keeps the answer's `message`;
   `sameMessageAs: <name>` needs the answer's `message` to equal the one kept (a member answering another member's
   reference gets the missing-reference text).
-- `expect: { notifications: { kind: fix.requested } }` is a known kind. As for every kind, rows are matched
+- `expect: { notifications: { kind: change.requested } }` is a known kind. As for every kind, rows are matched
   only when their `runId` is one of the scenario's runs (or with `run: latest`); `notification-summary` has no such
   filter.
 

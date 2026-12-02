@@ -31,6 +31,11 @@ pub const STALE_AFTER_SECS: i64 = 30 * 24 * 60 * 60;
 /// A repeat of (requester, change, target) sent to someone inside this window answers with the
 /// earlier row and notifies nobody.
 pub const DEDUPE_SECS: i64 = 24 * 60 * 60;
+/// A claim (`deciding`) older than this was left by an answer that failed part way (a settle or
+/// release that could not be written). The next click making the same decision takes it over.
+/// Every effect a click can have is idempotent (a draft allow already present, a Space already
+/// on that version, a form recorded again), so taking over never applies a change twice.
+pub const CLAIM_STALE_SECS: i64 = 120;
 /// `ALLOW_HOST` rows one requester may send for one agent per [`DEDUPE_SECS`]: the host is
 /// chosen by the guest, so distinct hosts must not become distinct notifications without bound.
 pub const HOST_REQUESTS_PER_DAY: i64 = 10;
@@ -106,15 +111,42 @@ pub fn next_for_row(row: &ChangeRow) -> Option<Value> {
 }
 
 impl SqliteWorkflowStore {
-    /// Claims `o`'s row before anything is applied: inserted as `deciding`, so a second click on
-    /// the same card (or a retry) cannot act twice. `false` when the denial was answered already.
-    pub fn claim_denial_fix(&self, o: &Offered, now: i64) -> Result<bool, OrchestratorError> {
+    /// Claims `o`'s row before anything is applied: inserted as `deciding` with the decision it
+    /// is making, so a second click on the same card (or a retry) cannot act twice. Answers the
+    /// claim's time, which fences [`Self::settle_denial_fix`] and [`Self::release_denial_fix`]
+    /// to this claim, or `None` when the denial was answered already or another click is
+    /// answering it now.
+    ///
+    /// A claim older than [`CLAIM_STALE_SECS`] that makes the same decision is taken over: the
+    /// answer that made it failed part way (its settle or release could not be written). Every
+    /// effect a click can have is idempotent, so redoing it never applies a change twice, and the
+    /// fence keeps the old answer, should it still be running, from settling or releasing the
+    /// new claim. A stuck claim for the other decision is never taken over, so a retry cannot
+    /// refuse what an approval already applied.
+    pub fn claim_denial_fix(
+        &self,
+        o: &Offered,
+        now: i64,
+        approve: bool,
+    ) -> Result<Option<i64>, OrchestratorError> {
+        let decision = if approve { "approve" } else { "refuse" };
         let conn = self.proposals_conn()?;
+        // One statement: the takeover moves the claim's time to this answer, so the old
+        // decision is never absent from the row, however the answer stops.
+        let taken = conn.execute(
+            "UPDATE change_proposals SET created_at = ?4
+             WHERE proposal_id = ?1 AND source = 'denial' AND state = 'deciding'
+               AND created_at < ?2 AND decision_reason = ?3",
+            params![o.den.id, now - CLAIM_STALE_SECS, decision, now],
+        )?;
+        if taken == 1 {
+            return Ok(Some(now));
+        }
         let n = conn.execute(
             "INSERT OR IGNORE INTO change_proposals
                (proposal_id, run_id, thread_id, agent_urn, change, target, reason, state,
-                requester_user_id, routed_to, session_id, created_at, source)
-             VALUES (?1, ?2, '', ?3, ?4, ?5, '', 'deciding', ?6, 'self', ?7, ?8, ?9)",
+                requester_user_id, routed_to, session_id, created_at, source, decision_reason)
+             VALUES (?1, ?2, '', ?3, ?4, ?5, '', 'deciding', ?6, 'self', ?7, ?8, ?9, ?10)",
             params![
                 o.den.id,
                 o.den.run_id.clone().unwrap_or_default(),
@@ -124,28 +156,34 @@ impl SqliteWorkflowStore {
                 o.den.caller_user_id,
                 o.den.session_id,
                 now,
-                SOURCE_DENIAL
+                SOURCE_DENIAL,
+                decision
             ],
         )?;
-        Ok(n == 1)
+        Ok((n == 1).then_some(now))
     }
 
-    /// Drops a claimed row whose fix could not be applied, so the card can be answered again.
-    pub fn release_denial_fix(&self, id: &str) {
+    /// Drops this claim (made at `claim`) when its fix could not be applied, so the card can be
+    /// answered again. Another claim, or a settled row, is left alone.
+    pub fn release_denial_fix(&self, id: &str, claim: i64) {
         if let Ok(conn) = self.proposals_conn() {
             let _ = conn.execute(
                 "DELETE FROM change_proposals
-                 WHERE proposal_id = ?1 AND source = 'denial' AND state = 'deciding'",
-                params![id],
+                 WHERE proposal_id = ?1 AND source = 'denial' AND state = 'deciding'
+                   AND created_at = ?2",
+                params![id, claim],
             );
         }
     }
 
-    /// Settles a claimed row: decided by the caller (`routed_to` self), or `pending` and routed
-    /// to `routed_to` for someone else to decide in the queue.
+    /// Settles this claim (made at `claim`): decided by the caller (`routed_to` self), or
+    /// `pending` and routed to `routed_to` for someone else to decide in the queue. A claim that
+    /// was taken over in the meantime is not this one: that answers `Conflict`.
+    #[allow(clippy::too_many_arguments)]
     pub fn settle_denial_fix(
         &self,
         id: &str,
+        claim: i64,
         state: &str,
         routed_to: &str,
         user: &str,
@@ -153,19 +191,26 @@ impl SqliteWorkflowStore {
     ) -> Result<(), OrchestratorError> {
         let conn = self.proposals_conn()?;
         let decided = state != STATE_PENDING;
-        conn.execute(
+        let n = conn.execute(
             "UPDATE change_proposals
-             SET state = ?2, routed_to = ?3,
+             SET state = ?2, routed_to = ?3, decision_reason = '',
                  decided_by = CASE WHEN ?6 THEN ?4 ELSE '' END,
                  decided_at = CASE WHEN ?6 THEN ?5 ELSE NULL END
-             WHERE proposal_id = ?1 AND source = 'denial' AND state = 'deciding'",
-            params![id, state, routed_to, user, now, decided],
+             WHERE proposal_id = ?1 AND source = 'denial' AND state = 'deciding'
+               AND created_at = ?7",
+            params![id, state, routed_to, user, now, decided, claim],
         )?;
+        if n == 0 {
+            return Err(OrchestratorError::Conflict(format!(
+                "change request '{id}' is already decided"
+            )));
+        }
         Ok(())
     }
 
     /// The newest row of the same (requester, change, target) still waiting in the queue, sent in
-    /// the last [`DEDUPE_SECS`]: a repeat answers with it.
+    /// the last [`DEDUPE_SECS`]: a repeat answers with it. An allow is per agent, so for
+    /// `ALLOW_TOOL` and `ALLOW_HOST` the agent is part of the match.
     pub fn waiting_denial_fix(
         &self,
         o: &Offered,
@@ -177,12 +222,15 @@ impl SqliteWorkflowStore {
                 "SELECT proposal_id FROM change_proposals
                  WHERE requester_user_id = ?1 AND change = ?2 AND target = ?3
                    AND state = 'pending' AND routed_to != 'self' AND created_at >= ?4
+                   AND (?5 = 0 OR agent_urn = ?6)
                  ORDER BY created_at DESC, proposal_id DESC LIMIT 1",
                 params![
                     o.den.caller_user_id,
                     o.change.as_str_name(),
                     o.target,
-                    now - DEDUPE_SECS
+                    now - DEDUPE_SECS,
+                    matches!(o.change, FixChange::AllowTool | FixChange::AllowHost),
+                    o.den.agent_urn
                 ],
                 |r| r.get(0),
             )
@@ -312,6 +360,59 @@ mod tests {
     }
 
     #[test]
+    fn a_stuck_claim_is_taken_over_for_the_same_decision_and_fenced() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let o = offered(
+            den(FixChange::SetSecret, FixWho::Self_, "K", "K"),
+            "alice",
+            NOW,
+        )
+        .expect("offered");
+        let first = store
+            .claim_denial_fix(&o, NOW, true)
+            .expect("claim")
+            .unwrap();
+        // Another click while the first is answering: refused.
+        assert!(store
+            .claim_denial_fix(&o, NOW + 1, true)
+            .expect("second")
+            .is_none());
+        // A stuck approval is never taken over by a dismiss.
+        let late = NOW + CLAIM_STALE_SECS + 1;
+        assert!(store
+            .claim_denial_fix(&o, late, false)
+            .expect("refuse")
+            .is_none());
+        // The same decision, once the claim is old enough, takes it over.
+        let second = store
+            .claim_denial_fix(&o, late, true)
+            .expect("take over")
+            .unwrap();
+        // The takeover keeps the row and its decision: a later dismiss still cannot take it.
+        assert!(store
+            .claim_denial_fix(&o, late + CLAIM_STALE_SECS + 1, false)
+            .expect("refuse after takeover")
+            .is_none());
+        // The first answer, still running, can neither settle nor release the new claim.
+        assert!(store
+            .settle_denial_fix("dnl_x", first, STATE_APPROVED, "self", "alice", late)
+            .is_err());
+        store.release_denial_fix("dnl_x", first);
+        assert_eq!(
+            store.get_change_row("dnl_x").unwrap().unwrap().state,
+            "deciding"
+        );
+        store
+            .settle_denial_fix("dnl_x", second, STATE_APPROVED, "self", "alice", late)
+            .expect("settle");
+        // A settled row is never taken over.
+        assert!(store
+            .claim_denial_fix(&o, NOW + 10 * CLAIM_STALE_SECS, true)
+            .expect("settled")
+            .is_none());
+    }
+
+    #[test]
     fn only_the_caller_may_answer_a_fresh_fixable_denial() {
         let d = den(
             FixChange::AllowTool,
@@ -365,11 +466,11 @@ mod tests {
             NOW,
         )
         .unwrap();
-        assert!(st.claim_denial_fix(&o, NOW).unwrap());
-        assert!(!st.claim_denial_fix(&o, NOW).unwrap());
-        st.release_denial_fix(&o.den.id);
-        assert!(st.claim_denial_fix(&o, NOW).unwrap());
-        st.settle_denial_fix(&o.den.id, STATE_APPROVED, "self", "alice", NOW)
+        let c = st.claim_denial_fix(&o, NOW, true).unwrap().unwrap();
+        assert!(st.claim_denial_fix(&o, NOW, true).unwrap().is_none());
+        st.release_denial_fix(&o.den.id, c);
+        let c = st.claim_denial_fix(&o, NOW, true).unwrap().unwrap();
+        st.settle_denial_fix(&o.den.id, c, STATE_APPROVED, "self", "alice", NOW)
             .unwrap();
         let row = st.get_change_row(&o.den.id).unwrap().unwrap();
         assert_eq!(
@@ -377,7 +478,7 @@ mod tests {
             ("approved", "denial")
         );
         // A settled row is never released.
-        st.release_denial_fix(&o.den.id);
+        st.release_denial_fix(&o.den.id, c);
         assert!(st.get_change_row(&o.den.id).unwrap().is_some());
     }
 
@@ -391,8 +492,8 @@ mod tests {
         )
         .unwrap();
         assert!(st.waiting_denial_fix(&o, NOW).unwrap().is_none());
-        st.claim_denial_fix(&o, NOW).unwrap();
-        st.settle_denial_fix(&o.den.id, STATE_PENDING, "org_admin", "alice", NOW)
+        let c = st.claim_denial_fix(&o, NOW, true).unwrap().unwrap();
+        st.settle_denial_fix(&o.den.id, c, STATE_PENDING, "org_admin", "alice", NOW)
             .unwrap();
         let mut again = o.clone();
         again.den.id = "dnl_y".into();

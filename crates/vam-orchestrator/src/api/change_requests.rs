@@ -169,6 +169,16 @@ pub(crate) async fn post_decide(
     if id.starts_with("dnl_") {
         match state.store.get_change_row(&id)? {
             None => return decide_denial(&state, &auth, &id, &headers, &body),
+            // The caller's own card mid-answer (or stuck there): the claim decides whether this
+            // click may take it over.
+            Some(row)
+                if row.source == denial_fix::SOURCE_DENIAL
+                    && row.state == "deciding"
+                    && row.requester_user_id
+                        == crate::owner::resolved_owner(auth.owner_user_id()) =>
+            {
+                return decide_denial(&state, &auth, &id, &headers, &body);
+            }
             // The caller's own card, answered already: say so rather than "not found".
             Some(row)
                 if row.source == denial_fix::SOURCE_DENIAL
@@ -218,8 +228,15 @@ pub(crate) async fn post_decide(
     }
 }
 
+/// One text for every reference the caller may not use. A denial reference answers
+/// `denial not found` without echoing the id, so another member's real reference and one that
+/// never existed give the same body.
 fn not_found(id: &str) -> OrchestratorError {
-    OrchestratorError::NotFound(format!("change request '{id}' not found"))
+    if id.starts_with("dnl_") {
+        OrchestratorError::NotFound("denial not found".into())
+    } else {
+        OrchestratorError::NotFound(format!("change request '{id}' not found"))
+    }
 }
 
 /// The answer of a decide: the row, the form that finishes it (`next`, when one does), a host
@@ -373,19 +390,26 @@ fn decide_denial(
             ));
         }
     }
-    if !state.store.claim_denial_fix(&o, now)? {
+    let Some(claim) = state.store.claim_denial_fix(&o, now, approve)? else {
         return Err(OrchestratorError::Conflict(format!(
             "change request '{id}' is already decided"
         ))
         .into());
-    }
+    };
     let settle = |state_name: &str, routed: &str| {
         state
             .store
-            .settle_denial_fix(id, state_name, routed, &user, now)
+            .settle_denial_fix(id, claim, state_name, routed, &user, now)
+    };
+    // Before anything was applied, a failed settle releases the claim so the card can be
+    // answered again. After a permission write or a Space move the claim stays; the next click
+    // making the same decision takes it over once it is stale (`CLAIM_STALE_SECS`) and redoes
+    // the idempotent effect.
+    let settle_or_release = |state_name: &str, routed: &str| {
+        settle(state_name, routed).inspect_err(|_| state.store.release_denial_fix(id, claim))
     };
     let send = |who: FixWho| -> Result<&'static str, ApiError> {
-        settle(STATE_PENDING, routed_name(who))?;
+        settle_or_release(STATE_PENDING, routed_name(who))?;
         state.store.raise_change_requested(id);
         Ok(if who == FixWho::OrgAdmin {
             "Sent to an org admin. Nothing has changed yet."
@@ -395,7 +419,7 @@ fn decide_denial(
     };
     let note = match act {
         Act::Refuse => {
-            settle(STATE_REFUSED, "self")?;
+            settle_or_release(STATE_REFUSED, "self")?;
             "Dismissed."
         }
         Act::Record => {
@@ -404,7 +428,7 @@ fn decide_denial(
             } else {
                 "self"
             };
-            settle(STATE_APPROVED, routed)?;
+            settle_or_release(STATE_APPROVED, routed)?;
             "Finish it in the form that opens, then send your message again."
         }
         Act::Allow => {
@@ -429,13 +453,13 @@ fn decide_denial(
                     )?
                     .is_empty()
                     {
-                        state.store.release_denial_fix(id);
+                        state.store.release_denial_fix(id, claim);
                         return Err(nobody());
                     }
                     send(FixWho::AgentOwner)?
                 }
                 Applied::Unnameable | Applied::Failed => {
-                    settle(STATE_FAILED, "self")?;
+                    settle_or_release(STATE_FAILED, "self")?;
                     "The change could not be written, so nothing was changed."
                 }
             }
@@ -444,7 +468,12 @@ fn decide_denial(
             if let Err(e) =
                 super::space_upgrade::move_space_to_version(state, auth, &space, &version)
             {
-                state.store.release_denial_fix(id);
+                // Only a move known not to have happened frees the card. One that wrote the
+                // version and failed after, or whose outcome cannot be read, keeps its claim, so
+                // no later answer can contradict it; the next Fix it takes it over once stale.
+                if super::space_upgrade::space_not_at_version(state, auth, &space, &version) {
+                    state.store.release_denial_fix(id, claim);
+                }
                 return Err(e.into());
             }
             settle(STATE_APPROVED, "self")?;

@@ -377,6 +377,30 @@ pub(super) fn move_space_to_version(
     set_space_agent_version(state, auth, &space_id, &request).map(|_| ())
 }
 
+/// Whether `space` is known not to sit at `version`: a move that failed after its write (while
+/// starting threads fresh or auditing) has still moved the Space, and a Space that cannot be
+/// read may have moved too, so only a successful read of another version answers `true`.
+pub(super) fn space_not_at_version(
+    state: &AppState,
+    auth: &AuthContext,
+    space: &str,
+    version: &str,
+) -> bool {
+    let owner = auth.owner_user_id();
+    let Some(want) = parse_version_label(version) else {
+        return false;
+    };
+    let Ok(row) = crate::spaces::space_for_route(&state.store, owner, space)
+        .and_then(|id| state.store.get_space(owner, &id))
+    else {
+        return false;
+    };
+    row.agent_version
+        .as_deref()
+        .and_then(parse_version_label)
+        .is_none_or(|have| have.label() != want.label())
+}
+
 async fn set_agent_version(
     State(state): State<AppState>,
     auth: AuthContext,
