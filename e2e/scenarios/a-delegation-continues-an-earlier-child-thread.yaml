@@ -62,5 +62,4 @@ mock:
           threadId: "{{last:th_}}"
   - when: { step: child, stepStart: true }
     reply: { text: done }
-status: pending
-expectFail: { step: when.6, class: product }
+status: active

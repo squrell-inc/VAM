@@ -101,9 +101,10 @@ Status: met
 
 **PA-R210** WHEN the checks pass THE SYSTEM SHALL start the child as the asking run's owner in the
 target's default Space for that person (`spaces.rs:449`), or the named thread's Space, in a new
-thread labelled `title` (or the named thread), with `message` as its user message.
-Proves: the-assistant-hands-work-to-another-agent-and-reports-back, a-delegation-continues-an-earlier-child-thread
-Status: pending
+thread labelled `title` (or the named thread), with `message` as its user message, whose
+`author` reads `{kind: your_agent, agentUrn, label}` naming the assistant (owner decision 7).
+Proves: the-assistant-hands-work-to-another-agent-and-reports-back, a-delegation-continues-an-earlier-child-thread; Unproven (unit test: vam-orchestrator::delegation::report_and_child_messages_read_as_your_agent)
+Status: met
 
 **PA-R211** WHEN vamd makes the child thread row THE SYSTEM SHALL write `origin_kind = sub_agent`,
 the asking run's Space, thread and run ids, and `started_by_agent_urn` (the assistant).
@@ -121,7 +122,7 @@ Status: met
 agent {urn, label}, spaceId, threadId, state: started | queued, note}` (the note says end the turn),
 so the child still runs and reports if the asking VM dies (design section 6).
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::child_runs_and_reports_after_the_asking_run_dies)
-Status: pending
+Status: met
 
 **PA-R214** WHEN the child runs THE SYSTEM SHALL apply only the target agent's own spec,
 permissions, policies, model and budget, never carry the assistant's allow into it, and put the
@@ -168,7 +169,7 @@ each `{spaceId, threadId, label, agentUrn, agentLabel, state}` with `state` `que
 `waiting` (paused on a person), `done`, `failed` or `not_started`.
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back, a-delegation-to-a-busy-space-waits-its-turn; a-fifth-delegation-in-one-task-is-refused, a-delegated-agent-asks-the-member-in-its-own-thread (children read); Unproven (unit test: vam-orchestrator::delegation::children_read_oldest_first_with_waiting_derived)
 Contract: GET /v1/workspaces/{id}/threads/{thread}, `children` (ThreadChild)
-Status: pending
+Status: met
 
 **PA-R222** WHEN PA3 ships THE SYSTEM SHALL add the built-in Jig `vam.delegation` as
 `spec/jig/builtins/delegation.json` (data: agent, title, state, spaceId, threadId, `card_id`),
@@ -179,7 +180,7 @@ Status: met
 **PA-R223** WHEN a delegation starts or queues, and at each later state change, THE SYSTEM SHALL
 emit the `vam.delegation` card in the asking thread with `card_id` the child run id, updated in place.
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::the_card_follows_each_state_on_the_asking_run_even_after_it_ended)
-Status: pending
+Status: met
 
 **PA-R224** WHEN a child ends in any state, or is recorded `not_started`, THE SYSTEM SHALL queue a
 single report task on the parent thread, as the same person and the parent Space's agent, and set
@@ -190,7 +191,7 @@ Status: pending
 **PA-R225** WHEN vamd starts, and on each receipt sweep (`bin/vamd.rs:638`, `:1023`), THE SYSTEM
 SHALL queue the report of every ended or `not_started` delegation with no `reported_at`.
 Proves: Unproven (unit test: vam-orchestrator::delegation::sweeper_reports_after_restart_once)
-Status: pending
+Status: met
 
 **PA-R226** WHEN the report task starts THE SYSTEM SHALL give it the user message `<vam:report
 agent outcome run receipt>` with the asked title, the child's approval counts and its final reply
@@ -219,7 +220,7 @@ Status: pending
 usable by the person) THE SYSTEM SHALL start no report task, mark the delegation reported, and
 append the outbox event `vam.v1.delegation.report_undelivered` (host ids only) on the child run.
 Proves: Unproven (unit test: vam-orchestrator::delegation::undelivered_report_is_an_outbox_event)
-Status: pending
+Status: met
 
 **PA-R231** WHEN receipts are issued THE SYSTEM SHALL add host-tier fields as `requestTrigger` is
 (`receipt.rs:905-917`): the asking run's `delegations [{childRunId, agentUrn, threadId, state,
@@ -308,3 +309,4 @@ All fifteen recommendations were taken ("go with recommendations").
 | 2026-12-02 | PA-R204, PA-R217 | B | Roshan | #274 | No `run.finished` for child or report runs; shared App runs refused; queued child re-checked as the asking caller (decisions 12, 13, 14). |
 | 2026-12-02 | PA-R217 | A | plan (class A) | W5 | Proves line names the W5 unit tests for the Space-gone case (no delete route) and the access, revoked-key and deactivated-user cases; Status stays `pending` until D9 is green (W6). |
 | 2026-12-02 | PA-R211, PA-R212 | A | plan (class A) | W3 | Proves lines name the W3 unit tests that show the origin columns and the origin JSON on both reads; no behaviour change. |
+| 2026-12-02 | PA-R210 | A | plan (class A) | W6 | Text names the child's message author `your_agent` (the assistant), decided as owner decision 7 and filed under R210 in #274; Proves adds the W6 unit test. No behaviour beyond the decision. |

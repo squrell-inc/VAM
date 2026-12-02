@@ -729,7 +729,7 @@ receipts and restart `receipt-verifies-offline-and-fails-on-tamper`, `old-receip
   (follow-up 3). A stop or cancel of the run a child waits behind keeps the child (R215: a stop frees
   the Space), so `discard_run_inbox` skips QUEUE rows whose run has a `delegate:` source; a stop of
   the queued child itself reads `not_started` (`stopped`). R217 stays `pending` until D9 (W6).
-- [ ] **PA-3.8** (W6; PA-R224, R225, R226, R227, R230, R220 report part, decision 7):
+- [x] **PA-3.8** (W6; PA-R224, R225, R226, R227, R230, R220 report part, decision 7):
   on a child's end in any state or `not_started`, in one store step set `reported_at` and queue one
   report task on the parent thread (same person, parent Space's agent, `RunSource::Report`); the
   sweeper does the same for ended or `not_started` rows with no `reported_at` at start
@@ -745,12 +745,38 @@ receipts and restart `receipt-verifies-offline-and-fails-on-tamper`, `old-receip
   `…::sweeper_reports_after_restart_once`, `…::report_is_fenced_and_capped`,
   `…::undelivered_report_is_an_outbox_event`, `…::child_runs_and_reports_after_the_asking_run_dies`.
   Turns green D9.
+  Built (W6): `delegation/report.rs`. `queue_report_if_due` is due when the row ended and the child
+  has a receipt or ended 60 s ago (no sleep, a condition each sweep reads); one transaction sets
+  `reported_at` conditionally and inserts the PENDING report run (`report:<child>`, the parent
+  Space's agent, the parent run's `agent_ref`, the delegation's caller copy with source `Report`);
+  callers: the end writes, `issue_receipt`, `never_started`/`child_not_started` (which issue the
+  never-run child's receipt at once), and `queue_due_reports` at vamd start and on each receipt
+  sweep (it first settles rows whose run ended without the row following). Busy parent Space: a
+  whole-run QUEUE row, no window; `start_reports` in the queue pass. Undelivered (Space gone,
+  assistant not usable, caller refused) at queue time or at start: no run / run FAILED, outbox
+  `vam.v1.delegation.report_undelivered` on the child run. Fence attributes are host values,
+  escaped; `<` before `vam` (any case, spaces, slash, invisible characters, look-alike brackets)
+  becomes `&lt;` in title and reply, then the reply is capped. Authors: `agent_authors` relabels the
+  first main-lane user message of a `report:` run (child agent) or a `delegate:` run (assistant) in
+  both message views. New additive columns `delegations.report_run_id`, `report_digest`. The
+  delegated default Space is now named by the agent's name (URN last segment), as D11 then.1 reads.
+  W5 follow-ups: a store error on `recheck_queued_child`'s lookup refuses (start failed); a full
+  queue at a Busy start records `not_started`. D11 green. D9 and D1 held at a `then` the product
+  cannot meet (owner decision needed, no `then` edited): D9 then.6 counts 1 run of the target, but
+  the never-started child is a recorded run (R213, open question 6), so 2 are listed; D1 then.5
+  requires every `task_start` on the report's thread to be `report`, but the report runs on the
+  asking thread (R224), which also holds the person's task starts. Both `expectFail` sit there.
 - [ ] **PA-3.9** (W7; PA-R228, R229): a report for a busy parent Space queues, never steers; the
   starter joins every report waiting on one thread into one task (one message, one fence per child in
   end order; both sources name the oldest child; `author` names the agent if one, else lists them
   with no `agentUrn`; decision 8); a stop in the parent Space keeps queued report tasks while it
   discards the person's queued messages (`api/stop.rs:141-160`). Unit tests for the join shape and
   for stop keeping reports. Turns green D10.
+  W7 notes (from W6): a report for a busy parent Space is already queued as a whole run, never a
+  steer (`delegation/report.rs` `queue_report_if_due`, `queue_report_after_busy_start`, both marked
+  `W7 (PA-R228)` where the join goes). A stop still discards a queued report task with the person's
+  queued messages (`inbox_store.rs` `discard_run_inbox`, marked `W7 (PA-R229)`), and since
+  `reported_at` is already set that report never arrives: W7 keeps it, as delegated children are kept.
 - [ ] **PA-3.10** (W8; PA-R231, R232): receipt host-tier fields beside `requestTrigger`: the asking
   run's `delegations [{childRunId, agentUrn, threadId, state, requestDigest}]`, the child's
   `requestDelegate {parentRunId, agentUrn}`, the report's `requestReports [{childRunId,
@@ -773,7 +799,7 @@ Each wave PR sets its items' requirements to `Status: met` in the spec and flips
 | 3 | PA-3.5 | D3 (D11 moved to W6: its when.6 waits for the report run) | PA-R210 to R214, R220 (delegate) | vam | Opus high (runs as the person from a copied caller; row recorded before the answer) | 120 min | 2 | `CI: scenarios=a-delegated-agent-cannot-delegate-again,a-delegation-continues-an-earlier-child-thread,a-denied-delegation-starts-nothing,an-assistant-cannot-delegate-to-itself,a-delegation-to-an-agent-the-member-may-not-use-is-refused,a-person-thread-reads-as-person-origin,a-continued-thread-keeps-its-origin,a-person-task-start-names-the-person-source,the-node-default-assistant-applies-until-a-member-picks-their-own,approval-suspends-and-resumes` | [x] | W3 PR |
 | 4 | PA-3.6 | D6, D7 | PA-R221, R222, R223 | vam | Sonnet medium (one read, one display-only card; vam-spec forces the workspace) | 90 min | 3 | `CI: scenarios=a-fifth-delegation-in-one-task-is-refused,a-delegated-agent-asks-the-member-in-its-own-thread,a-delegated-agent-cannot-delegate-again,a-delegation-continues-an-earlier-child-thread,long-task-posts-progress,member-asks-an-org-admin-from-the-fix-card,a-person-thread-reads-as-person-origin tests=workspace` | [x] | W4 PR |
 | 5 | PA-3.7 | D8 | PA-R215, R216, R217 | vam | Opus high (queue, 24 h window, start-time re-check: concurrency and authorization) | 120 min | 4 | `CI: scenarios=a-delegation-to-a-busy-space-waits-its-turn,a-delegated-agent-asks-the-member-in-its-own-thread,queued-message-runs-after-the-task,trigger-on-a-busy-workspace-runs-after-the-task,schedule-set-to-skip-does-not-wait-for-a-busy-workspace,a-revoked-member-cannot-start-a-scheduled-run,stop-ends-a-running-task-cleanly` | [x] | W5 PR |
-| 6 | PA-3.8 | D9, D11 | PA-R220 (report), R224, R225, R226, R227, R230 | vam | Opus high (exactly-once reporting, sweeper after restart, injected text fence) | 120 min | 5 | `CI: scenarios=a-queued-delegation-whose-access-is-removed-reports-not-started,a-delegation-to-a-busy-space-waits-its-turn,a-delegated-agent-asks-the-member-in-its-own-thread,a-persons-message-reads-as-theirs,background-run-end-notifies-and-chat-turn-does-not,follow-up-continues-after-vamd-restart,queued-message-runs-after-the-task` | [ ] | |
+| 6 | PA-3.8 | D9, D11 | PA-R220 (report), R224, R225, R226, R227, R230 | vam | Opus high (exactly-once reporting, sweeper after restart, injected text fence) | 120 min | 5 | `CI: scenarios=a-queued-delegation-whose-access-is-removed-reports-not-started,a-delegation-continues-an-earlier-child-thread,a-delegation-to-a-busy-space-waits-its-turn,a-delegated-agent-asks-the-member-in-its-own-thread,a-persons-message-reads-as-theirs,background-run-end-notifies-and-chat-turn-does-not,follow-up-continues-after-vamd-restart,queued-message-runs-after-the-task` | [x] (D9 held, see PA-3.8) | |
 | 7 | PA-3.9 | D10 | PA-R228, R229 | vam | Sonnet high (owner, 2026-12-02) | 90 min | 6 | `CI: scenarios=waiting-reports-survive-a-stop-and-arrive-as-one-task,a-queued-delegation-whose-access-is-removed-reports-not-started,queued-message-runs-after-the-task,stop-ends-a-running-task-cleanly,follow-up-continues-after-stop,stop-denies-a-pending-approval` | [ ] | |
 | 8 | PA-3.10 | D1 | PA-R231, R232 | vam | Sonnet medium (additive receipt fields, OpenAPI and SDK regen, docs) | 90 min | 7 | `CI: scenarios=the-assistant-hands-work-to-another-agent-and-reports-back,a-denied-delegation-starts-nothing,a-delegated-agent-cannot-delegate-again,an-assistant-cannot-delegate-to-itself,a-delegation-to-an-agent-the-member-may-not-use-is-refused,a-fifth-delegation-in-one-task-is-refused,a-delegated-agent-asks-the-member-in-its-own-thread,a-delegation-to-a-busy-space-waits-its-turn,a-queued-delegation-whose-access-is-removed-reports-not-started,waiting-reports-survive-a-stop-and-arrive-as-one-task,a-delegation-continues-an-earlier-child-thread,receipt-verifies-offline-and-fails-on-tamper,old-receipt-still-verifies,trigger-starts-a-run-as-the-grant-owner,receipt-names-who-decided-and-from-where` | [ ] | |
 
@@ -1107,3 +1133,4 @@ W1 to W4 do not wait for PA3 at all.
 | 2026-12-02 | PA4 | PA4 breakdown drafted (14 Playwright scenarios; group 1: W0 + 4 build waves; group 2: W0b + 2 waves, blocked on PA3), awaiting approval |
 | 2026-12-02 | PA4 | Group 1 done in Squrell-App lane `feat/primary-agent`: #49 PR test workflow (tsc, vitest, mocked Desktop Web), #50 W0 (12 scenarios), #51 W1 Home on the assistant (review fix: Home only on agent-less addresses, + regression test), #52 W2 My assistant section + Tauri command, #53 W3 badge + Started from here (review hardening: ids validated before linking), #54 W4 stale banner + From bubbles. Group 1 requirements `met` (R324 waits for close). Green 13/13 strict, red 0, fix cycles 2 (CI-only mock gaps), about 3 h. Group 2 (W0b, W5, W6) waits for PA3 JSON |
 | 2026-12-02 | PA3 | W5: a busy target Space queues the child behind the live task as a whole run (queue row adopts the child's PENDING run, never a steer), answer and row `queued`, 24 h `not_after` expiry in the queue pass, start-time re-checks (caller copy, Space gone, agent access) → `not_started` with a host reason; W4 follow-ups (replay answers the stored state via additive `delegations.answer_state`, explicit `queued`→`running` at adoption, unreadable child kept in `children`); stop keeps queued children (R215). R215, R216 met; R217 held for D9 (W6, Proves names the W5 unit tests, class A). D8 active; D9 red at then.0 (right reason, expectFail unchanged). Green 1 (+10 regression), red 2 (D9, D11, right reason), fix cycles 1 (clippy large enum variant; three trigger scenarios needed a short `--out` for the HSP socket path), about 90 min |
+| 2026-12-02 | PA3 | W6: report back (`delegation/report.rs`): one report per child, `reported_at` and the PENDING `report:` run in one transaction, from the end writes, the receipt's issue and the start and receipt sweeps (60 s no-receipt wait as a due condition); report as the person (caller copy) and the parent Space's agent, a busy parent Space queues it whole (W7 hook); fenced `<vam:report>` message (host attributes, neutralised title and reply, 8 KiB cap); `your_agent` author on reports (child agent) and children's messages (assistant, decision 7, R210 class A); undelivered report = outbox event on the child run; W5 follow-ups (fail closed on a lookup error, full queue reads `not_started`); delegated default Space named by the agent's name (D11 then.1). Additive columns `delegations.report_run_id`, `report_digest`. R210, R213, R221, R223, R225, R230 met; R217, R220, R224, R226, R227 held: D9 (then.6, run count) and D1 (then.5, every task_start) are red at a `then` that contradicts R213/R224, owner to decide. Green D11 (+6 regression), red 2 (held at the `then`), fix cycles 3 (Space label, expectFail class, sweep count), about 120 min |
