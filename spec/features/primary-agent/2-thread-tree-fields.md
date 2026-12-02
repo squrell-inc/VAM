@@ -4,7 +4,9 @@ code: PA
 lane: feat/primary-agent
 phase: PA2
 title: Thread tree fields
-status: draft
+status: approved
+approved_by: Roshan
+approved_at: 2026-12-02
 design: design/primary-agent.md (sections 3, 4, 7, 8)  # lands on the lane via VAM PR #261
 tracker: .cursor/workstreams/primary-agent.md (made at /build)
 new_routes: []
@@ -43,7 +45,7 @@ starts. PA3 then only adds writers for sub-agent threads and reports; PA4 can re
   `DELEGATE_RUN_SOURCE` (notifications.rs:25) or any other reserved source value.
 - Backfilling `origin_*` columns on existing rows, or any parent links for old threads.
 - Any field on routes the design does not name, such as `GET /v1/workspaces/{id}/threads`,
-  the thread rename response, or the App Space reads (see open question 6).
+  the thread rename response, or the App Space reads (owner decision 6: added in PA4 only if the app needs them).
 - App UI (badge, "Started from here", author labels). That is PA4.
 
 ## Requirements
@@ -62,7 +64,7 @@ Status: pending
 
 **PA-R103** WHEN any path other than a grant creates a thread row (`created_via` `run` or `api`)
 THE SYSTEM SHALL write `origin_kind = person` and leave the other four origin columns NULL. The
-upgrade continuation thread is open question 4.
+upgrade continuation thread follows PA-R115 instead.
 Proves: a-person-thread-reads-as-person-origin
 Status: pending
 
@@ -103,9 +105,11 @@ Proves: a-person-task-start-names-the-person-source
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages, `records[].detail.source` on `task_start`
 Status: pending
 
-**PA-R110** WHEN a task starts or resumes in a run whose `runs.source` is not NULL (in PA2 a
-`broker:` schedule or trigger) THE SYSTEM SHALL write no `source` key in that `task_start` body.
-Proves: a-scheduled-task-start-names-no-person-source
+**PA-R110** WHEN a task starts or resumes in a run whose `runs.source` is `broker:vam.schedule`
+THE SYSTEM SHALL write `source: {kind: schedule, grantId}` in that `task_start` body, with
+`grantId` the grant the run was started with (the run's trigger facts), and WHEN `runs.source`
+is any other non-NULL value THE SYSTEM SHALL write no `source` key.
+Proves: a-scheduled-task-start-names-the-schedule-source
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages, `records[].detail` on `task_start`
 Status: pending
 
@@ -116,12 +120,13 @@ Proves: thread-history-lists-tool-results (existing, stays green); Unproven (uni
 vam-storage::thread_log::task_start_with_and_without_source_reads_as_v1)
 Status: pending
 
-**PA-R112** WHEN the owner reads a thread's messages THE SYSTEM SHALL add `author: {kind: you, label}`
+**PA-R112** WHEN the owner reads a thread's messages THE SYSTEM SHALL add `author: {kind: you, label: "You"}`
 to each `message` record on the `main` lane whose role is `user` (in both views) and to each legacy
 user turn, and to no other record. Roles are the chat wire strings (`system`, `user`, `assistant`,
 `tool`); a tool result is always role `tool` (`LogMessage::from_wire`), never `user`. The
 compaction summary (role `user`, on a `compaction` record, or in `view=context` the message that
-starts with the summary header) and summary-lane instructions get no `author`.
+starts with the summary header) and summary-lane instructions get no `author`. The user message
+of a scheduled run also reads `you`, because the person approved that exact message.
 Proves: a-persons-message-reads-as-theirs, a-scheduled-thread-reads-as-schedule-origin
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages, `records[].author` (MessageAuthor)
 Status: pending
@@ -137,10 +142,17 @@ Status: pending
 
 **PA-R114** WHEN PA2 ships THE SYSTEM SHALL document `origin`, `children` and `author` on the three
 changed routes in `docs/api/openapi.yaml`, as components `ThreadOrigin`, `ThreadChild` and
-`MessageAuthor` with the design section 4 shapes and enums (including `sub_agent` and `your_agent`).
+`MessageAuthor` with the design section 4 shapes and enums (including `sub_agent` and `your_agent`),
+and the `task_start` `source` kinds `person` and `schedule`.
 Proves: Unproven (no CI check compares responses with openapi.yaml; `npm run check:gen` in
 rust.yml only keeps the TypeScript SDK types in step with the file, so they are regenerated)
 Contract: docs/api/openapi.yaml, the three changed routes
+Status: pending
+
+**PA-R115** WHEN a thread is continued in a new thread after an upgrade (`continue_thread_fresh`)
+THE SYSTEM SHALL copy the five `origin_*` columns of the thread it continues onto the new row, or
+the PA-R105 reading of that thread when its columns are NULL.
+Proves: a-continued-thread-keeps-its-origin
 Status: pending
 
 ## Scenarios to add (pending)
@@ -155,35 +167,29 @@ Status: pending
 - `a-person-task-start-names-the-person-source`: given a member and an agent whose tool asks
   first; when the member chats, approves, and the task resumes; then every `task_start` record
   in the thread has `detail.source.kind: person`.
-- `a-scheduled-task-start-names-no-person-source`: given an approved schedule; when it fires;
-  then the scheduled run's `task_start` record has no `detail.source`.
+- `a-scheduled-task-start-names-the-schedule-source`: given an approved schedule; when it fires;
+  then the scheduled run's `task_start` record has `detail.source.kind: schedule` and a `grantId`.
+- `a-continued-thread-keeps-its-origin`: given a scheduled thread whose agent drops a tool it
+  used; when the thread is continued in a new thread; then the new thread reads
+  `origin.kind: schedule`.
 - `a-persons-message-reads-as-theirs`: given a member and an agent; when the member sends two
   messages; then both user records carry `author.kind: you` and a label, and the assistant
   and tool records carry no `author`.
 
-## Open questions for the owner
+## Owner decisions (Roshan, 2026-12-02)
 
-1. **What does a schedule-started `task_start` write as `source`?** The design lists only
-   `person`, `delegate` and `report`. PA-R110 writes no `source` key for now.
-   Recommended: add `{kind: schedule, grantId}` to design section 3, and change PA-R110 to write it
-   for `broker:vam.schedule` runs. A scheduled run is not person-started (decision 6).
-2. **Which `author` does the user message of a scheduled run get?** The model wrote the text and
-   the person approved it when the schedule was made. PA-R112 reads it as `you`.
-   Recommended: `you`, because the person approved that exact message.
-3. **What is `author.label` for `you`?** The design gives the key but not the text.
-   Recommended: the fixed text `You`. The app can still show the person's name if it wants.
-4. **Which origin does an upgrade continuation thread (`continue_thread_fresh`) get?** Today it is
-   made with `created_via = 'api'`, so it would read `person` even when it continues a schedule
-   thread. Recommended: copy the `origin_*` columns of the thread it continues.
-5. **Grant threads from triggers other than schedules.** The design rule (`created_via = 'grant'`
-   reads as `schedule`) also covers threads a trigger broker makes, if any.
-   Recommended: accept this for Part 1 and add a new kind only when a design needs one.
-6. **Other routes that list threads** (`GET /v1/workspaces/{id}/threads`, the thread rename
-   response, and App Space reads) are not in the design's route table.
-   Recommended: leave them out of PA2, and add `origin` there in PA4 only if the app needs it.
+1. A schedule-started `task_start` writes `source: {kind: schedule, grantId}` (PA-R110). This adds
+   one `source` kind to design section 3.
+2. The user message of a scheduled run reads `author.kind: you` (PA-R112).
+3. `author.label` for `you` is the fixed text `You` (PA-R112).
+4. An upgrade continuation thread copies the origin of the thread it continues (PA-R115).
+5. The rule `created_via = 'grant'` reads as `schedule` covers every grant-made thread in Part 1.
+6. Other routes that list threads get no `origin` in PA2; PA4 adds it only if the app needs it.
 
 ## Spec changes
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| | | | | | |
+| 2026-12-02 | PA-R110 | B | Roshan | #262 | Adds `task_start.source` kind `schedule` with `grantId`, not in design section 3 (decision 1). |
+| 2026-12-02 | PA-R115 | B | Roshan | #262 | Upgrade continuation copies origin (decision 4). |
+| 2026-12-02 | PA-R112 | A | Roshan | #262 | Label text `You`; scheduled message reads `you` (decisions 2, 3). |
