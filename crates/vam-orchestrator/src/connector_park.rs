@@ -344,11 +344,13 @@ impl crate::security::SessionSecurityContext {
                 reconnect,
             } => {
                 let message = park_message(reconnect, &name);
-                let not_connected = || {
-                    Some(crate::denials::connector_not_connected_denial(
-                        &connector_id,
-                    ))
+                // One stored row for this park, so the card can answer the fix.
+                let offered = {
+                    let mut d = crate::denials::connector_not_connected_denial(&connector_id);
+                    store.offer_session_denial_row(&self.session_id, &self.agent_urn, &mut d);
+                    d
                 };
+                let not_connected = || Some(offered.clone());
                 let Ok(owner) = store.session_secret_principal(&self.session_id) else {
                     return Some(refuse(message, not_connected()));
                 };

@@ -8699,7 +8699,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/fix-requests": {
+    "/v1/change-requests/{id}/decide": {
         parameters: {
             query?: never;
             header?: never;
@@ -8709,18 +8709,18 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Ask the right person to apply the fix a refusal named
-         * @description A member sends the `decisionRef` of a denial they were refused with. The host resolves the
+         * Decide a change request, or answer a refusal's fix card
+         * @description Approves or refuses a queued change request (`chg_` id). The same route answers a typed
+         *     denial's fix card: pass the denial's `decisionRef` (`dnl_` id) as `id`. The host reads the
          *     stored decision, checks that the caller is the run's caller, and works out the change, the
-         *     target and who can apply it from the stored row alone: any other field in the body
-         *     (including a `fix`) is ignored. It then tells the agent's owner or the org admins with a
-         *     `fix.requested` notification, one per recipient, never the requester. One request per
-         *     requester, change and target per 24 hours: a repeat answers 200 with the first request
-         *     and tells nobody again. A reference that is missing, another caller's, older than 30
-         *     days, or has no askable fix answers 404 with the same text (`denial not found`), so a
-         *     reference reveals nothing. Requires an `Idempotency-Key` header. Scope `runs:write`.
-         *     New host (`ALLOW_HOST`) requests are capped at 10 per requester and agent per 24 hours
-         *     (429).
+         *     target and who acts from the stored row alone. An approve applies the fix with the caller's
+         *     rights (records a `connect`, `secret` or `enable` form for the app to open in `next`, adds
+         *     a tool or host to the agent's draft permissions, or moves a Space's agent version), or
+         *     sends it to the agent's owner or the org admins as a `change.requested` row with
+         *     `source: denial`. A refuse dismisses the card. Every click leaves one row. A reference
+         *     that is missing, another caller's, older than 30 days, or has no fix answers 404 with the
+         *     same text (`denial not found`). Requires an `Idempotency-Key` header. Scope `runs:write`.
+         *     New host (`ALLOW_HOST`) asks are capped at 10 per requester and agent per 24 hours (429).
          *
          */
         post: {
@@ -8733,44 +8733,40 @@ export interface paths {
                      */
                     "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
                 };
-                path?: never;
+                path: {
+                    /** @description A change request id (`chg_...`) or a denial's `decisionRef` (`dnl_...`). */
+                    id: string;
+                };
                 cookie?: never;
             };
             requestBody: {
                 content: {
                     "application/json": {
-                        /** @description The `decisionRef` of a denial the caller was refused with (`dnl_` + 26 characters). */
-                        decisionRef: string;
+                        /** @enum {string} */
+                        decision: "approve" | "refuse";
+                        /** @description Optional, up to 500 characters, shown to the requester on a refusal. */
+                        reason?: string;
                     };
                 };
             };
             responses: {
-                /** @description The same fix was already asked within 24 hours; nobody was notified again. */
+                /** @description Decided. For a denial, the answer row with `note`, `existing` and `next`. */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["FixRequest"];
+                        "application/json": components["schemas"]["DenialFixAnswer"];
                     };
                 };
-                /** @description Asked. */
-                201: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["FixRequest"];
-                    };
-                };
-                /** @description No `decisionRef`, or a missing `Idempotency-Key`. */
+                /** @description No `decision`, an unknown value, or a missing `Idempotency-Key`. */
                 400: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
                 };
-                /** @description The key lacks `runs:write`. */
+                /** @description The key lacks `runs:write`, or the caller may not apply the change. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -8786,14 +8782,14 @@ export interface paths {
                         "application/json": components["schemas"]["ApiError"];
                     };
                 };
-                /** @description Nobody can be asked right now (an installed agent, a deleted agent, an owner who is the requester or deactivated). */
+                /** @description Already answered, or nobody can be asked right now (an installed agent, a deleted agent, an owner who is the requester or deactivated). */
                 409: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
                 };
-                /** @description Too many new host requests for this agent in 24 hours. */
+                /** @description Too many new host asks for this agent in 24 hours. */
                 429: {
                     headers: {
                         [name: string]: unknown;
@@ -12145,23 +12141,37 @@ export interface components {
              *      */
             denials?: components["schemas"]["Denial"][];
         };
-        /** @description A filed fix request. The `fix.requested` notification the recipients get carries the same facts as `fixRequest` (`id`, `change`, `target`, `who`, `requester` as the username, `requesterUserId`, `createdAt`, and `denial` re-derived from the stored decision, with `fix.callerCanApply` true) so their card has the button; the notification's own `action` is `{verb: open, target: {kind: fix_request, id}, api}`.
+        /** @description The change-request row a decide left, plus, for a fix card click, what the card shows next. Only host text: nothing the agent wrote.
          *      */
-        FixRequest: {
-            /** @example frq_k3q7xw2m5b4n6a7c3d2e3f4g5h */
-            id?: string;
-            /** @enum {string} */
-            change?: "ALLOW_TOOL" | "ALLOW_HOST" | "ENABLE_CONNECTOR" | "SET_SECRET";
-            /** @description The fix target of the stored denial (`<agent urn>#<tool or host>`, a connector id, a binding id). */
-            target?: string;
-            /** @enum {string} */
-            who?: "AGENT_OWNER" | "ORG_ADMIN";
-            /** @description Unix seconds. */
-            createdAt?: number;
-            /** @description Who was asked, as host text (`an org admin`, `the agent's owner`). No names. */
-            asked?: string;
-            /** @description True when an earlier request in the last 24 hours already covers this one; nothing new was written and the returned request is that earlier one. */
+        DenialFixAnswer: {
+            /** @description The row, as `GET /v1/change-requests` lists it. */
+            request?: {
+                /** @description The row id; for a denial answer this is the `decisionRef`. */
+                id?: string;
+                /** @enum {string} */
+                source?: "proposal" | "denial";
+                /** @enum {string} */
+                state?: "pending" | "approved" | "refused" | "failed";
+                change?: string;
+                target?: string;
+                routedTo?: string;
+            };
+            /** @description A host sentence for the card, such as `Sent to an org admin. Nothing has changed yet.` */
+            note?: string;
+            /** @description True when an ask for the same fix is already waiting; nobody was told again. */
             existing?: boolean;
+            /** @description Present when a form should open to finish the fix. */
+            next?: {
+                /** @enum {string} */
+                form?: "connect" | "secret" | "enable";
+                /**
+                 * @description For `secret` only.
+                 * @enum {string}
+                 */
+                scope?: "user" | "org";
+                /** @description The connector id or secret name. */
+                target?: string;
+            };
         };
         /** @description Why a request was refused and what would fix it, written by the host from its own facts (the rules, the agent's owner, the caller's role). Nothing a tool or the model wrote is copied in. `callerCanApply` is a hint: the route still checks the caller's credential. The same object is `data.denial` on `policy.decided` and `egress.decided` events and `denial` on a `connection.needs_reauth` notification.
          *      */

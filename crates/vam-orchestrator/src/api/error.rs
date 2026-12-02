@@ -38,6 +38,20 @@ impl ApiError {
         (self.status, Json(body))
     }
 
+    /// The same error with a stored row for each fixable denial that has none, so the caller's
+    /// card can answer it (`denial_fix.rs`). `caller` is the authenticated owner.
+    pub fn offer_fixes(
+        mut self,
+        store: &crate::workflow::SqliteWorkflowStore,
+        caller: &str,
+    ) -> Self {
+        let caller = crate::owner::resolved_owner(caller).to_string();
+        for d in &mut self.denials {
+            store.offer_denial_row(&caller, None, "", "", d);
+        }
+        self
+    }
+
     /// The same error with typed denials attached.
     pub fn with_denials(mut self, denials: Vec<vam_spec::v1::Denial>) -> Self {
         self.denials = denials;

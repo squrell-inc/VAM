@@ -1,0 +1,48 @@
+id: member-asks-an-org-admin-from-the-fix-card
+title: A member refused for a connector nobody enabled asks an org admin from the fix card, and the admin decides it in the change-requests queue
+description: >
+  A member runs an agent whose skill needs a connector that is not enabled. The tool is refused
+  with a typed denial: reason connector disabled, fix by an org admin, with a reference to the
+  stored decision. The member presses Ask for it on the denial's card, which answers
+  `POST /v1/change-requests/{decisionRef}/decide`. The host sends it to the org admins: a pending
+  row routed to them, and exactly one `change.requested` notification. Answering the same card
+  again is a 409 and notifies nobody. The admin finds the row in `GET /v1/change-requests`, and
+  approving it tells the app to open the node's connector settings.
+tags: [chat, connectors, members, notifications]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - agent-with-m365-probe
+when:
+  - chat: { text: "e2e-step:ask Search my mail", as: org-member }
+  - expect: { run: succeeded }
+  - expect:
+      event: policy.decided
+      tool: m365_probe_search
+      fields:
+        disposition: DENY
+        denial.reason: CONNECTOR_DISABLED
+        denial.fix.who: ORG_ADMIN
+        denial.fix.change: ENABLE_CONNECTOR
+        denial.decisionRef: { present: true }
+  - fix: { from: latest-denial, as: org-member, status: 200, fields: { request.state: pending, request.routedTo: org_admin, request.source: denial } }
+then:
+  - expect: { notifications: { as: org-administrator, kind: change.requested, count: 1, within: 20s } }
+  - fix: { from: latest-denial, as: org-member, status: 409 }
+  - expect: { notifications: { as: org-administrator, kind: change.requested, count: 1 } }
+  - identity-request: { as: org-administrator, credential: key, method: get, path: /v1/change-requests, status: 200, contains: ENABLE_CONNECTOR }
+  - fix: { from: latest-denial, as: org-administrator, status: 200, fields: { request.state: approved, next.form: enable } }
+guards:
+  - vam:crates/vam-orchestrator/src/connector_park.rs
+  - vam:crates/vam-orchestrator/src/denial_fix.rs
+  - vam:crates/vam-orchestrator/src/api/change_requests.rs
+  - vam:crates/vam-orchestrator/src/denials.rs
+mock:
+  - when: { step: ask, lastRole: tool, contains: ask your admin }
+    reply: { text: Ask your administrator to enable Microsoft 365. }
+  - when: { step: ask, toolName: load_skill }
+    reply: { toolCall: { name: m365_probe_search, args: { method: GET, path: /v1.0/me/messages } } }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-m365-probe-member-asks-an-org-admin-from-the-fix-card } } }
+status: active

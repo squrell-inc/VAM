@@ -369,12 +369,13 @@ pub struct NewDenial<'a> {
     pub rules: Option<Rules>,
 }
 
-/// A stored denial as `POST /v1/fix-requests` reads it: the columns a request is re-derived
-/// from. Everything here was written by the host at refusal time.
+/// A stored denial as the fix on its card (`denial_fix.rs`) reads it: the columns the fix is
+/// re-derived from. Everything here was written by the host at refusal time.
 #[derive(Debug, Clone)]
 pub struct StoredDenial {
     pub id: String,
     pub run_id: Option<String>,
+    pub session_id: String,
     pub caller_user_id: String,
     pub agent_urn: String,
     pub reason: String,
@@ -388,41 +389,11 @@ pub struct StoredDenial {
 impl SqliteWorkflowStore {
     /// Stores one denial and returns its id (`dnl_` plus 26 characters).
     pub fn insert_denial(&self, d: &NewDenial<'_>) -> Result<String, OrchestratorError> {
-        let id = crate::spaces::mint_id("dnl_");
-        let rule = |pick: fn(&Rules) -> ScopeRule| {
-            d.rules.as_ref().map(|r| pick(r).as_str()).unwrap_or("")
-        };
         let connection = self
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        connection.execute(
-            "INSERT INTO denials
-               (id, run_id, session_id, caller_user_id, agent_urn, agent_version, reason, subject,
-                deciding_scope, target, change, who, decided_by, org_rule, source_rule, agent_rule,
-                created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-            params![
-                id,
-                d.run_id,
-                d.session_id,
-                d.caller_user_id,
-                d.agent_urn,
-                d.agent_version,
-                d.reason.as_str_name(),
-                d.subject,
-                d.deciding_scope,
-                d.target,
-                d.change.as_str_name(),
-                d.who.as_str_name(),
-                d.decided_by,
-                rule(|r| r.org),
-                rule(|r| r.source),
-                rule(|r| r.agent),
-                crate::catalog::unix_timestamp(),
-            ],
-        )?;
-        Ok(id)
+        insert_denial_on(&connection, d)
     }
 
     /// How many tool denial rows (not egress, not secrets) a session has stored. A read failure
@@ -442,7 +413,7 @@ impl SqliteWorkflowStore {
             .unwrap_or(0)
     }
 
-    /// One stored denial by id, for `POST /v1/fix-requests`. `None` when there is no such row;
+    /// One stored denial by id, for the fix on its card. `None` when there is no such row;
     /// a storage failure is an error, never "not found".
     pub fn get_denial(&self, id: &str) -> Result<Option<StoredDenial>, OrchestratorError> {
         use rusqlite::OptionalExtension;
@@ -453,13 +424,14 @@ impl SqliteWorkflowStore {
         Ok(connection
             .query_row(
                 "SELECT id, run_id, caller_user_id, agent_urn, reason, subject, target, change,
-                        who, created_at
+                        who, created_at, session_id
                  FROM denials WHERE id = ?1",
                 [id],
                 |r| {
                     Ok(StoredDenial {
                         id: r.get(0)?,
                         run_id: r.get(1)?,
+                        session_id: r.get(10)?,
                         caller_user_id: r.get(2)?,
                         agent_urn: r.get(3)?,
                         reason: r.get(4)?,
@@ -481,6 +453,160 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         crate::catalog_tier::is_installed_urn(&connection, urn)
+    }
+}
+
+/// [`SqliteWorkflowStore::insert_denial`] on an open connection or transaction.
+pub fn insert_denial_on(
+    connection: &Connection,
+    d: &NewDenial<'_>,
+) -> Result<String, OrchestratorError> {
+    let id = crate::spaces::mint_id("dnl_");
+    let rule =
+        |pick: fn(&Rules) -> ScopeRule| d.rules.as_ref().map(|r| pick(r).as_str()).unwrap_or("");
+    connection.execute(
+        "INSERT INTO denials
+           (id, run_id, session_id, caller_user_id, agent_urn, agent_version, reason, subject,
+            deciding_scope, target, change, who, decided_by, org_rule, source_rule, agent_rule,
+            created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        params![
+            id,
+            d.run_id,
+            d.session_id,
+            d.caller_user_id,
+            d.agent_urn,
+            d.agent_version,
+            d.reason.as_str_name(),
+            d.subject,
+            d.deciding_scope,
+            d.target,
+            d.change.as_str_name(),
+            d.who.as_str_name(),
+            d.decided_by,
+            rule(|r| r.org),
+            rule(|r| r.source),
+            rule(|r| r.agent),
+            crate::catalog::unix_timestamp(),
+        ],
+    )?;
+    Ok(id)
+}
+
+/// The changes a person answers on the denial's card (`vam.fix`): the host applies them with the
+/// clicker's rights, opens the form that finishes them, or sends them to whoever holds the right.
+/// Every other change is text only.
+pub fn fixable(change: FixChange) -> bool {
+    matches!(
+        change,
+        FixChange::AllowTool
+            | FixChange::AllowHost
+            | FixChange::SetSecret
+            | FixChange::ConnectConnector
+            | FixChange::EnableConnector
+            | FixChange::SetSpaceVersion
+    )
+}
+
+/// The row target of a Space-version fix: `{space id}#{version}`, from the fix's own route
+/// (`/v1/spaces/{id}/agent-version`). `None` when the route names no Space.
+fn space_version_row_target(fix: &SuggestedFix) -> Option<String> {
+    let path = fix.route.as_ref()?.path.as_str();
+    let space = path
+        .strip_prefix("/v1/spaces/")?
+        .strip_suffix("/agent-version")?;
+    (!space.is_empty() && !space.contains('/') && !fix.target.is_empty())
+        .then(|| format!("{space}#{}", fix.target))
+}
+
+/// The stored row for a denial built without one (a fix the caller applies, or a refusal made
+/// where no row was written): its id becomes the denial's `decisionRef`, so the card can answer
+/// it. Nothing happens for a denial that already has a reference, has no fixable fix, or has
+/// no target. A write failure is logged and the denial goes out without a reference (text only).
+pub fn offer_row_on(
+    connection: &Connection,
+    caller_user_id: &str,
+    run_id: Option<&str>,
+    session_id: &str,
+    agent_urn: &str,
+    d: &mut Denial,
+) {
+    if !d.decision_ref.is_empty() || caller_user_id.is_empty() {
+        return;
+    }
+    let Some(fix) = d.fix.as_ref() else {
+        return;
+    };
+    let change = FixChange::try_from(fix.change).unwrap_or(FixChange::Unspecified);
+    if !fixable(change) || fix.target.is_empty() {
+        return;
+    }
+    let target = match change {
+        FixChange::SetSpaceVersion => match space_version_row_target(fix) {
+            Some(t) => t,
+            None => return,
+        },
+        FixChange::AllowTool | FixChange::AllowHost => match fix.target.split_once('#') {
+            Some((_, item)) if !item.is_empty() => item.to_string(),
+            _ => return,
+        },
+        _ => fix.target.clone(),
+    };
+    let reason = DenialReason::try_from(d.reason).unwrap_or(DenialReason::Unspecified);
+    let who = FixWho::try_from(fix.who).unwrap_or(FixWho::Unspecified);
+    let row = NewDenial {
+        run_id,
+        session_id,
+        caller_user_id,
+        agent_urn,
+        agent_version: "",
+        reason,
+        subject: &d.subject,
+        deciding_scope: "",
+        target: &target,
+        change,
+        who,
+        decided_by: "host",
+        rules: None,
+    };
+    match insert_denial_on(connection, &row) {
+        Ok(id) => d.decision_ref = id,
+        Err(error) => tracing::warn!(
+            %error,
+            "could not store a denial; the refusal goes out without a decision reference"
+        ),
+    }
+}
+
+impl SqliteWorkflowStore {
+    /// [`offer_row_on`] under the store's own lock.
+    pub fn offer_denial_row(
+        &self,
+        caller_user_id: &str,
+        run_id: Option<&str>,
+        session_id: &str,
+        agent_urn: &str,
+        d: &mut Denial,
+    ) {
+        if let Ok(connection) = self.connection.lock() {
+            offer_row_on(
+                &connection,
+                caller_user_id,
+                run_id,
+                session_id,
+                agent_urn,
+                d,
+            );
+        }
+    }
+
+    /// [`offer_row_on`] for a refusal inside a session: the caller and run come from the
+    /// session binding only.
+    pub fn offer_session_denial_row(&self, session_id: &str, agent_urn: &str, d: &mut Denial) {
+        let (caller, run) = binding(self, session_id);
+        if let Some(caller) = caller {
+            self.offer_denial_row(&caller, run.as_deref(), session_id, agent_urn, d);
+        }
     }
 }
 
@@ -561,7 +687,9 @@ fn with_fix_rows(
 ) -> Denial {
     let subject = sanitize_subject(subject);
     let mut decision_ref = String::new();
-    if !can_apply && write_row {
+    // A row for every fix the card can answer: the caller's own (applied or opened when they
+    // click), and one someone else holds (sent to them when the caller asks).
+    if write_row && (!can_apply || fixable(change)) {
         let (caller, run) = binding(store, session_id);
         if let Some(caller) = caller {
             let row = NewDenial {
@@ -734,7 +862,8 @@ pub fn connector_unknown_denial() -> Denial {
     }
 }
 
-/// The denial a connector park carries: the member connects, so no row and no reference.
+/// The denial a connector park carries: the member connects. It has no row; the caller adds one
+/// with [`SqliteWorkflowStore::offer_session_denial_row`] so the card can answer it.
 pub fn connector_not_connected_denial(connector_id: &str) -> Denial {
     let subject = sanitize_subject(connector_id);
     Denial {
@@ -811,9 +940,10 @@ pub fn secret_missing_plain(binding: &str, scope: &str) -> Denial {
     secret_missing(binding, who, who == FixWho::Self_, String::new())
 }
 
-/// One denial per missing secret of a run start. The caller can set a user-scope secret
-/// itself; an org-scope one needs an org admin, so a caller who is not one gets a stored row
-/// (`run_id` NULL, `session_id` empty: no session exists yet) and its id as `decision_ref`.
+/// One denial per missing secret of a run start, each with a stored row (`run_id` NULL,
+/// `session_id` empty: no session exists yet) and its id as `decision_ref`, so the card can
+/// answer it. The caller can set a user-scope secret itself; an org-scope one needs an org
+/// admin, so a caller who is not one asks for it.
 pub fn secret_missing_denials(
     store: &SqliteWorkflowStore,
     caller_user_id: &str,
@@ -828,7 +958,7 @@ pub fn secret_missing_denials(
             let who = secret_who(scope);
             let can_apply = who == FixWho::Self_ || is_admin;
             let mut decision_ref = String::new();
-            if !can_apply {
+            {
                 let subject = sanitize_subject(binding);
                 let row = NewDenial {
                     run_id: None,
@@ -1577,8 +1707,9 @@ mod tests {
         let d = connector_disabled_denial(&st, "s-member", URN, "microsoft-365");
         assert!(d.decision_ref.starts_with("dnl_"), "{d:?}");
         assert!(!d.fix.as_ref().expect("fix").caller_can_apply);
+        // The admin can apply it, and gets a reference too: the card's Fix answers it.
         let d = connector_disabled_denial(&st, "s-admin", URN, "microsoft-365");
-        assert!(d.decision_ref.is_empty());
+        assert!(d.decision_ref.starts_with("dnl_"), "{d:?}");
         assert!(d.fix.as_ref().expect("fix").caller_can_apply);
     }
 
@@ -1668,17 +1799,14 @@ mod tests {
             ]
         );
         assert!(member[0].fix.as_ref().unwrap().caller_can_apply);
-        assert!(member[0].decision_ref.is_empty());
+        // Every missing secret has a reference, the caller's own too: the card answers it.
+        assert!(member[0].decision_ref.starts_with("dnl_"));
         let org = member[2].fix.as_ref().unwrap();
         assert!(!org.caller_can_apply);
         assert_eq!(org.target, "shared");
         assert!(org.route.is_none(), "no write route is named for a secret");
         assert!(member[2].decision_ref.starts_with("dnl_"));
-        assert_eq!(
-            rows(&st),
-            1,
-            "a row only for the fix the caller cannot apply"
-        );
+        assert_eq!(rows(&st), 3, "a row for every missing secret");
         let (run, session, change, who): (Option<String>, String, String, String) = st
             .connection
             .lock()
@@ -1693,11 +1821,11 @@ mod tests {
         assert_eq!(session, "");
         assert_eq!((change.as_str(), who.as_str()), ("SET_SECRET", "ORG_ADMIN"));
 
-        // An org admin can set the org secret: no row, no reference.
+        // An org admin can set the org secret, and still gets a reference for the card.
         let admin = secret_missing_denials(&st, "admin1", URN, &items);
         assert!(admin[2].fix.as_ref().unwrap().caller_can_apply);
-        assert!(admin[2].decision_ref.is_empty());
-        assert_eq!(rows(&st), 1);
+        assert!(admin[2].decision_ref.starts_with("dnl_"));
+        assert_eq!(rows(&st), 6);
     }
 
     #[test]
@@ -1814,17 +1942,17 @@ mod tests {
         assert!(d.decision_ref.starts_with("dnl_"));
         assert_eq!(rows(&st), 1);
 
-        // The owner can apply it: no row.
+        // The owner can apply it: a row too, so the card's Fix applies it.
         let d = egress_denial(&st, "s-owner", Some(URN), "example.com", label).expect("denial");
         assert!(d.fix.as_ref().expect("fix").caller_can_apply);
-        assert!(d.decision_ref.is_empty());
-        assert_eq!(rows(&st), 1);
+        assert!(d.decision_ref.starts_with("dnl_"));
+        assert_eq!(rows(&st), 2);
 
         // The cap stops rows, not the explanation.
         let d = egress_denial_without_row(&st, "s-other", Some(URN), "b.example.com", label)
             .expect("denial");
         assert!(d.fix.is_some() && d.decision_ref.is_empty());
-        assert_eq!(rows(&st), 1);
+        assert_eq!(rows(&st), 2);
 
         // A host with characters a fix target cannot carry gets no fix.
         let d = egress_denial(&st, "s-other", Some(URN), "a#b.example", label).expect("denial");
@@ -1840,7 +1968,7 @@ mod tests {
         )
         .expect("denial");
         assert!(d.fix.is_none() && d.text.contains("has blocked"));
-        assert_eq!(rows(&st), 1);
+        assert_eq!(rows(&st), 2);
     }
 
     #[test]
