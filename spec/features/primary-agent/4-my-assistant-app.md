@@ -4,7 +4,8 @@ code: PA
 lane: feat/primary-agent
 phase: PA4
 title: My assistant in the Squrell App
-status: approved
+status: verified
+verified_at: 2026-12-02  # Squrell-App #49-#57 on its feat/primary-agent lane; whole-phase review clean
 approved_by: Roshan
 approved_at: 2026-12-02  # PR #283, all 12 recommendations taken; two-group build order
 design: design/primary-agent.md (section 4 "Squrell App", section 6 last two rows, section 8 row PA4, section 9 decisions 4 and 5)
@@ -315,7 +316,7 @@ Proves: Unproven (unit tests: src/jig/specDigest.test.ts::matches the digest pin
 src/jig/specDigest.test.ts::holds exactly the files the digest covers;
 src/jig/check.test.ts::loads the eight built-ins and the 14 primitives)
 Contract: VAM spec/jig/builtins/delegation.json (PA-R222)
-Status: pending
+Status: met
 
 **PA-R321** WHEN an `outbox.card` event with `source: host` names `vam.delegation` and its data
 passes the built-in's input check THE SYSTEM SHALL paint it in the thread through the existing Jig
@@ -323,26 +324,26 @@ painter (`jig/paint.ts`, `components/chat/jigs/SkillCard.tsx`); today only `vam.
 accepted (`utils/outbox.ts:52-62`).
 Proves: the-delegation-card-shows-and-updates-in-place
 Contract: run events `outbox.card` {jig, data, card_id, source: host}; delegation.json `inputSchema`
-Status: pending
+Status: met
 
 **PA-R332** WHEN a later host `vam.delegation` card arrives with the same `card_id` (the child run
 id) THE SYSTEM SHALL replace the earlier card where it stands.
 Proves: the-delegation-card-shows-and-updates-in-place
 Contract: run events `outbox.card` `card_id`
-Status: pending
+Status: met
 
 **PA-R333** WHEN a host `vam.delegation` card's data fails the built-in's input check THE SYSTEM
 SHALL paint nothing for it.
 Proves: the-delegation-card-shows-and-updates-in-place; Unproven (unit test:
 src/utils/outbox.test.ts::paints nothing for a vam.delegation card whose data fails the check)
 Contract: delegation.json `inputSchema`
-Status: pending
+Status: met
 
 **PA-R322** WHEN `vam.delegation` arrives any other way (a `show` tool call in the thread log, or an
 `outbox.card` without `source: host`) THE SYSTEM SHALL not paint it.
 Proves: Unproven (unit test: src/utils/outbox.test.ts::paints vam.delegation only from a host card event)
 Contract: PA3 owner decision 10 (host-only card)
-Status: pending
+Status: met
 
 **PA-R323** WHEN a thread is reloaded THE SYSTEM SHALL rebuild its `vam.delegation` cards from the
 asking runs' events, as it rebuilds tool cards today (`context/WorkspaceChatContext.tsx:433-449`),
@@ -351,7 +352,7 @@ by adding a host-card filter beside `toolCardEvents` (`utils/chatInbox.ts:210-21
 Proves: the-delegation-card-shows-and-updates-in-place (reload step); Unproven (unit test:
 src/utils/chatInbox.test.ts::keeps host vam.delegation cards from a finished run's events)
 Contract: GET /v1/runs/{id}/events `outbox.card` (source: host)
-Status: pending
+Status: met
 
 **PA-R335** WHEN the person taps a painted `vam.delegation` card THE SYSTEM SHALL open the child
 thread from the card's `spaceId` and `threadId`, under the agent of the matching `children` entry,
@@ -359,7 +360,7 @@ or by the agent-less route `workspaces/:workspaceId/threads/:threadId` when none
 tap is app chrome around the card, not a Jig action (owner decision 2).
 Proves: the-delegation-card-shows-and-updates-in-place
 Contract: delegation.json data `spaceId`, `threadId`; ThreadChild
-Status: pending
+Status: met
 
 **PA-R337** WHEN the open thread has a child in `queued`, `running` or `waiting` THE SYSTEM SHALL
 re-read `GET /v1/workspaces/{id}/threads/{thread}` and the run list every 10 seconds and on window
@@ -367,7 +368,7 @@ focus, stop once every child has ended, and show on the card the `children` stat
 `threadId` when it differs from the card's (owner decision 8).
 Proves: a-running-child-refreshes-until-it-ends
 Contract: GET /v1/workspaces/{id}/threads/{thread} `children[].state`; GET /v1/runs
-Status: pending
+Status: met
 
 ### Staying inside the frozen JSON
 
@@ -376,7 +377,7 @@ Status: pending
 Proves: every scenario in e2e/my-assistant.spec.ts (its mock answers 404 to any other vamd path and
 the test fails if one is called)
 Contract: docs/api/openapi.yaml
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
