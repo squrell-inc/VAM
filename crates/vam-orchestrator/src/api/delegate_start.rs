@@ -88,6 +88,9 @@ pub async fn start_reports(state: &AppState) -> usize {
         if store.queue_start_in_progress(&report) {
             continue;
         }
+        // The start is marked before the request is read, so a report joining this one after
+        // the read finds it starting and makes its own run (PA-R228).
+        let starting = store.begin_queue_start(&report);
         let Some(prepared) = crate::delegation::prepare_report_start(store, &report) else {
             continue;
         };
@@ -100,7 +103,6 @@ pub async fn start_reports(state: &AppState) -> usize {
             spec: Some(prepared.spec),
             ..Default::default()
         };
-        let starting = store.begin_queue_start(&report);
         match start_run(state, &prepared.caller, req, opts).await {
             Ok(_) => started += 1,
             Err(StartError::Busy { .. }) => {

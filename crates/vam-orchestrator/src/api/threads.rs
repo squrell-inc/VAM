@@ -7,7 +7,7 @@
 //! hold falls back to HEAD. Tool and user content is returned as data; system
 //! prompt and tool definitions are only ever digests in the log.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use axum::extract::{Path, Query, State};
@@ -711,19 +711,7 @@ async fn list_messages(
             .collect()
     };
 
-    // A user message an agent wrote reads `your_agent` in both views: a report names the child
-    // agent (PA-R227), a child's first message the asking agent (owner decision 7).
     let mut candidates = candidates;
-    if !loaded.legacy {
-        let authors = crate::delegation::agent_authors(
-            &state.store,
-            auth.owner_user_id(),
-            auth.has_users_admin(),
-            main_user_messages(&loaded.records),
-        );
-        apply_authors(&mut candidates, &authors);
-    }
-
     let mut records = Vec::new();
     let mut bytes = 0usize;
     let mut has_more = false;
@@ -751,6 +739,25 @@ async fn list_messages(
             .take_while(|(seq, _)| *seq <= query.after)
             .count()
     };
+    // A user message an agent wrote reads `your_agent` in both views: a report names the child
+    // agent(s) (PA-R227, decision 8), a child's first message the asking agent (owner decision
+    // 7). Only the records a page can hold are looked up: at most `limit` after `skip`.
+    if !loaded.legacy {
+        let page: HashSet<u64> = candidates
+            .iter()
+            .skip(skip)
+            .take(query.limit)
+            .map(|(seq, _)| *seq)
+            .collect();
+        let authors = crate::delegation::agent_authors(
+            &state.store,
+            auth.owner_user_id(),
+            auth.has_users_admin(),
+            main_user_messages(&loaded.records),
+            |seq| page.contains(&seq),
+        );
+        apply_authors(&mut candidates, &authors);
+    }
     for (seq, value) in candidates.into_iter().skip(skip) {
         let size = serde_json::to_string(&value).map(|s| s.len()).unwrap_or(0);
         if records.len() >= query.limit || (!records.is_empty() && bytes + size > PAGE_BYTE_BUDGET)

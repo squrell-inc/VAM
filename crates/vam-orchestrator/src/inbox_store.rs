@@ -345,9 +345,11 @@ impl SqliteWorkflowStore {
     /// returns them, text included, for the stop answer. Their text is cleared (decision 23)
     /// and the PENDING run of a queued message is cancelled.
     ///
-    /// A delegated child queued behind the run (`runs.source` `delegate:`) is not the person's
-    /// message and is kept: PA-R215 queues it to start "when the Space frees", and a stop or a
-    /// cancel frees the Space, so the starter starts it next.
+    /// A delegated child (`runs.source` `delegate:`) or a report task (`report:`) queued behind
+    /// the run is not the person's message and is kept: PA-R215 queues a child to start "when
+    /// the Space frees", PA-R229 keeps every queued report, and a stop or a cancel frees the
+    /// Space, so the starter starts them next. A report's `reported_at` is already set, so a
+    /// discarded one would never arrive.
     pub fn discard_run_inbox(&self, run_id: &str) -> Result<Vec<InboxRow>, OrchestratorError> {
         let connection = self
             .connection
@@ -355,13 +357,12 @@ impl SqliteWorkflowStore {
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let transaction = connection.unchecked_transaction()?;
         let rows = {
-            // W7 (PA-R229): a queued report task (`report:` source) is still discarded here
-            // with the person's queued messages; W7 keeps it, as delegated children are kept.
             let mut statement = transaction.prepare(&format!(
                 "SELECT {COLUMNS} FROM run_inbox
                  WHERE run_id = ?1 AND state IN ('pending','queued')
                    AND NOT (mode = 'QUEUE' AND started_run_id IN
-                            (SELECT run_id FROM runs WHERE source LIKE 'delegate:%'))
+                            (SELECT run_id FROM runs
+                             WHERE source LIKE 'delegate:%' OR source LIKE 'report:%'))
                  ORDER BY seq"
             ))?;
             let rows = statement

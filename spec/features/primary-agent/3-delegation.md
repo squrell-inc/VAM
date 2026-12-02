@@ -209,12 +209,12 @@ Status: pending
 **PA-R228** WHEN the parent Space is busy as reports arrive THE SYSTEM SHALL queue them, never
 steer, and join all reports waiting on that thread into one task (owner decision 8).
 Proves: waiting-reports-survive-a-stop-and-arrive-as-one-task
-Status: pending
+Status: met
 
 **PA-R229** WHEN the person stops a run in the parent Space THE SYSTEM SHALL keep every queued
 report task while discarding their queued messages as today (`api/stop.rs:141-160`).
 Proves: waiting-reports-survive-a-stop-and-arrive-as-one-task
-Status: pending
+Status: met
 
 **PA-R230** WHEN a report cannot be delivered (parent Space deleted, or the assistant no longer
 usable by the person) THE SYSTEM SHALL start no report task, mark the delegation reported, and
