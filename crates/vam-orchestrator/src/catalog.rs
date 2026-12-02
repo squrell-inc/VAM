@@ -2157,6 +2157,10 @@ impl SqliteWorkflowStore {
                 ],
             )?;
             if adopted > 0 {
+                drop(connection);
+                // A queued delegated child starts here: its row moves `queued` to `running`
+                // before any card says `running` (PA-3.7).
+                crate::delegation::on_child_started(self, run_id);
                 return Ok(());
             }
         }

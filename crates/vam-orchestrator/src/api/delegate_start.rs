@@ -1,5 +1,8 @@
 //! The starter of delegated child runs (PA-3.5, PA-R210, R213).
 //!
+//! A child recorded behind a live task in its Space is not started here: it waits in the
+//! queue (`api/queue.rs`) as a whole run and starts when the Space frees (PA-3.7, PA-R215).
+//!
 //! `delegate_run` records the child (thread, PENDING run, `delegations` row) before it answers
 //! and wakes the queue starter, whose pass calls [`start_children`]. The pass also runs on a
 //! tick and once when vamd starts, so a child starts even if the asking run's VM died, or vamd
@@ -36,13 +39,17 @@ pub async fn start_children(state: &AppState) -> usize {
         };
         // Marks the PENDING row as being started, so `start_run` adopts it and a busy Space
         // answers Busy instead of steering or queueing the message.
-        let _starting = store.begin_queue_start(&child);
+        let starting = store.begin_queue_start(&child);
         match start_run(state, &prepared.caller, req, opts).await {
             Ok(_) => started += 1,
-            // The target Space has a live task: the child stays PENDING and starts when the
-            // Space frees, never steered into the live task. W5 (PA-3.7, PA-R215) replaces this
-            // with a real queue, the `queued` answer and the 24-hour window.
-            Err(StartError::Busy { .. }) => {}
+            // A task took the target Space after the tool answered `started`: the child is
+            // queued behind it as a whole run with its 24-hour window, never steered into it
+            // (PA-R215, R216). If the Space freed meanwhile it stays as it is and the next
+            // pass starts it.
+            Err(StartError::Busy { .. }) => {
+                drop(starting);
+                crate::delegation::queue_after_busy_start(store, &child);
+            }
             Err(err) => {
                 let err = err.into_api();
                 if (err.status == StatusCode::CONFLICT
