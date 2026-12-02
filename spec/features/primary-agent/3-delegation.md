@@ -67,7 +67,7 @@ Status: met
 **PA-R203** WHEN the person denies the approval THE SYSTEM SHALL refuse at the call and record no
 thread, run, delegations row, card or report, as for every refusal in PA-R204 to PA-R209.
 Proves: a-denied-delegation-starts-nothing, an-assistant-cannot-delegate-to-itself
-Status: pending
+Status: met
 
 **PA-R204** WHEN `delegate_run` runs in a run whose `runs.source` is not NULL (child, report turn,
 schedule, any trigger) THE SYSTEM SHALL refuse it with `delegate_not_from_person:`.
@@ -77,17 +77,17 @@ Status: pending
 **PA-R205** WHEN `agentUrn` is the asking run's own agent, or the child would run in the asking
 Space THE SYSTEM SHALL refuse with `delegate_self:`.
 Proves: an-assistant-cannot-delegate-to-itself
-Status: pending
+Status: met
 
 **PA-R206** WHEN `agentUrn` is hidden from the person or missing THE SYSTEM SHALL answer with the
 missing-agent text, equal for both (`agent_access.rs:280-291`).
 Proves: a-delegation-to-an-agent-the-member-may-not-use-is-refused
-Status: pending
+Status: met
 
 **PA-R207** WHEN `agentUrn` is visible to the person but not usable THE SYSTEM SHALL refuse with
 `agent_access_required:` (locked 7).
 Proves: a-delegation-to-an-agent-the-member-may-not-use-is-refused
-Status: pending
+Status: met
 
 **PA-R208** WHEN a task already has as many delegations rows as `VAMD_MAX_DELEGATIONS_PER_TASK`
 (a positive integer, default 4; owner decision 6) THE SYSTEM SHALL refuse with `delegate_limit:`.
@@ -97,7 +97,7 @@ Status: pending
 **PA-R209** WHEN `title` or `message` is empty or over its limit, or `threadId` is not an earlier
 child thread of `agentUrn` owned by the person THE SYSTEM SHALL refuse with a typed tool error.
 Proves: Unproven (unit test: vam-orchestrator::delegation::arguments_are_checked)
-Status: pending
+Status: met
 
 **PA-R210** WHEN the checks pass THE SYSTEM SHALL start the child as the asking run's owner in the
 target's default Space for that person (`spaces.rs:449`), or the named thread's Space, in a new

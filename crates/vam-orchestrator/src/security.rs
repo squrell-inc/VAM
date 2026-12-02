@@ -5521,6 +5521,7 @@ mod permissions_mode_tests {
         catalog.push(tool("jira_create_issue", "bun", "jira", 2, true));
         catalog.push(tool(MCP_TOOL, "host", "", 3, false));
         catalog.push(crate::notifications_tool::catalog_entry());
+        catalog.push(crate::delegation::catalog_entry());
         catalog
     }
 
@@ -6160,6 +6161,65 @@ mod permissions_mode_tests {
         assert!(!crate::notifications_tool::session_opted_in(
             &store, SESSION
         ));
+    }
+
+    #[test]
+    fn delegate_run_is_offered_only_by_its_allow_or_ask_rule_whatever_the_default() {
+        let name = "delegate_run".to_string();
+        for default in [
+            ToolDefault::Allow,
+            ToolDefault::BySideEffect,
+            ToolDefault::Ask,
+            ToolDefault::Deny,
+        ] {
+            // No rule: not offered, and the call is denied, whatever the default.
+            let store = setup(Some(with_default(default, &[])), draft_ver());
+            let ctx = context(&store);
+            assert!(
+                !ctx.advertised_tool_names(&store).contains(&name),
+                "{default:?} offered it without a rule"
+            );
+            assert_eq!(
+                call(&ctx, &store, "delegate_run").disposition,
+                Disposition::Denied as i32,
+                "{default:?}"
+            );
+            assert!(!crate::delegation::session_opted_in(&store, SESSION));
+            // A wildcard allow and a rule on another tool do not opt in; nor does a deny.
+            for (target, decision) in [
+                ("tools:*", PermissionDecision::Allow),
+                ("builtin:run", PermissionDecision::Allow),
+                ("builtin:delegate_run", PermissionDecision::Deny),
+            ] {
+                let store = setup(
+                    Some(with_default(default, &[(target, decision)])),
+                    draft_ver(),
+                );
+                let ctx = context(&store);
+                assert!(
+                    !ctx.advertised_tool_names(&store).contains(&name),
+                    "{default:?} {target}"
+                );
+                assert_eq!(
+                    call(&ctx, &store, "delegate_run").disposition,
+                    Disposition::Denied as i32,
+                    "{default:?} {target}"
+                );
+            }
+            // An exact allow or ask rule opts in.
+            for decision in [PermissionDecision::Allow, PermissionDecision::Ask] {
+                let store = setup(
+                    Some(with_default(default, &[("builtin:delegate_run", decision)])),
+                    draft_ver(),
+                );
+                let ctx = context(&store);
+                assert!(
+                    ctx.advertised_tool_names(&store).contains(&name),
+                    "{default:?} {decision:?} did not offer it with the rule"
+                );
+                assert!(crate::delegation::session_opted_in(&store, SESSION));
+            }
+        }
     }
 
     #[test]

@@ -25,7 +25,7 @@ guards:
   - vam:crates/vam-orchestrator/src/outbox.rs
   - vam:crates/vam-orchestrator/src/receipt.rs
 mock:
-  - when: { step: ask, toolName: delegate_run }
+  - when: { step: ask, lastRole: user, contains: "did not complete" }
     reply: { text: "Could not." }
   - when: { step: ask, stepStart: true }
     reply:
@@ -35,5 +35,4 @@ mock:
           agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:boss-}}"
           title: "Do it myself"
           message: "e2e-step:child Never starts. mock-script:an-assistant-cannot-delegate-to-itself"
-status: pending
-expectFail: { step: when.3, class: scenario }
+status: active

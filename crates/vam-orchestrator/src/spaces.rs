@@ -833,6 +833,56 @@ impl SqliteWorkflowStore {
         Ok(rows)
     }
 
+    /// Ids of the owner's default Spaces (released and draft) bound to `agent_urn`. Read only:
+    /// unlike [`Self::default_space`] it never creates one.
+    pub fn default_space_ids(
+        &self,
+        owner: &str,
+        agent_urn: &str,
+    ) -> Result<Vec<String>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT space_id FROM spaces WHERE owner_user_id = ?1 \
+             AND IFNULL(agent_urn, '') = ?2 AND is_default = 1",
+        )?;
+        let rows = stmt
+            .query_map(params![owner, agent_urn], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// A live thread `thread_id` that is a sub-agent child thread in a Space the owner holds
+    /// and that is bound to `agent_urn`. Read only. Any miss (foreign, missing, another
+    /// agent's, not a child thread, an App's Space) is `None`.
+    pub fn find_child_thread(
+        &self,
+        owner: &str,
+        agent_urn: &str,
+        thread_id: &str,
+    ) -> Result<Option<(SpaceRow, ThreadRow)>, OrchestratorError> {
+        let space_id = {
+            let conn = self.spaces_conn()?;
+            conn.query_row(
+                "SELECT t.space_id FROM threads t JOIN spaces s ON s.space_id = t.space_id \
+                 WHERE t.thread_id = ?1 AND s.owner_user_id = ?2 AND s.agent_urn = ?3 \
+                 AND t.state = 'live' AND t.origin_kind = 'sub_agent' \
+                 ORDER BY t.created_at LIMIT 1",
+                params![thread_id, owner, agent_urn],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        };
+        let Some(space_id) = space_id else {
+            return Ok(None);
+        };
+        let space = self.get_space(owner, &space_id)?;
+        if self.is_shared_app_space(&space) {
+            return Ok(None);
+        }
+        let thread = self.get_thread(owner, &space_id, thread_id)?;
+        Ok(Some((space, thread)))
+    }
+
     /// The threads of a Space (owner checked), oldest first.
     pub fn list_thread_rows(
         &self,
@@ -878,7 +928,14 @@ fn get_thread_in(
         thread_from_row,
     )
     .optional()?
-    .ok_or_else(|| OrchestratorError::NotFound("thread not found".into()))
+    .ok_or_else(not_found_thread)
+}
+
+/// The answer for a thread that is missing, foreign or not the one asked for. One constructor,
+/// so every route that refuses a thread says the same thing (also `delegate_run`, owner
+/// decision 5).
+pub(crate) fn not_found_thread() -> OrchestratorError {
+    OrchestratorError::NotFound("thread not found".into())
 }
 
 /// The Space a route names: an `sp_…` id the owner holds. A name is a label, not a key, so it

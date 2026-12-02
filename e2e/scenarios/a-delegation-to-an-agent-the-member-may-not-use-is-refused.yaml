@@ -40,11 +40,11 @@ guards:
   - vam:crates/vam-orchestrator/src/outbox.rs
   - vam:crates/vam-orchestrator/src/receipt.rs
 mock:
-  - when: { step: hidden, toolName: delegate_run }
+  - when: { step: hidden, lastRole: user, contains: "did not complete" }
     reply: { text: "Refused." }
-  - when: { step: missing, toolName: delegate_run }
+  - when: { step: missing, lastRole: user, contains: "did not complete" }
     reply: { text: "Refused." }
-  - when: { step: visible, toolName: delegate_run }
+  - when: { step: visible, lastRole: user, contains: "did not complete" }
     reply: { text: "Refused." }
   - when: { step: hidden, stepStart: true }
     reply:
@@ -70,5 +70,4 @@ mock:
           agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:vis-}}"
           title: "Visible job"
           message: "e2e-step:child Never starts. mock-script:a-delegation-to-an-agent-the-member-may-not-use-is-refused"
-status: pending
-expectFail: { step: when.5, class: scenario }
+status: active
