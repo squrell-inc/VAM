@@ -349,7 +349,7 @@ paths:
         `GET /v1/me`. `agentUrn` is an explicit JSON `null` when none is set.
       responses:
         "200":
-          description: The node default, or `agentUrn: null`.
+          description: "The node default, or `agentUrn: null`."
           content:
             application/json:
               schema:
@@ -386,7 +386,7 @@ paths:
               agentUrn: urn:vam:agent:hub.squrell.cloud/squrell/pa
       responses:
         "200":
-          description: The stored default, or `agentUrn: null` after a clear.
+          description: "The stored default, or `agentUrn: null` after a clear."
           content:
             application/json:
               schema:

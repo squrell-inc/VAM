@@ -247,6 +247,99 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/me/primary-agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set or clear the caller's primary agent
+         * @description Pick the agent "My assistant" opens, optionally with one of the caller's own Spaces
+         *     bound to that agent. An empty `agentUrn` clears the pick and its Space. The agent must
+         *     exist and be usable by the caller; a Space must be the caller's own and bound to the
+         *     same agent. Nothing is stored on any refusal. Idempotency-Key is required (presence
+         *     only; both writes set a value, so a retry gives the same state). The answer is the
+         *     resolved `primaryAgent` (omitted when none applies).
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    /** @example {
+                     *       "agentUrn": "urn:vam:agent:hub.squrell.cloud/squrell/pa"
+                     *     } */
+                    "application/json": components["schemas"]["PutMyPrimaryAgentRequest"];
+                };
+            };
+            responses: {
+                /** @description The caller's resolved primary agent. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PutMyPrimaryAgentResponse"];
+                    };
+                };
+                /** @description Missing Idempotency-Key or a malformed body. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The agent is listed but not usable by the caller (`agent_access_required:`), or the key has no user account. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The agent is hidden or does not exist (one message for both), or the Space is missing, not the caller's, or a shared App's. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The Space is not bound to the named agent (`space_agent_mismatch:`). */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/password": {
         parameters: {
             query?: never;
@@ -533,6 +626,138 @@ export interface paths {
                 };
                 /** @description Authenticated caller is missing `brokers:admin`. */
                 403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/primary-agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the node default primary agent
+         * @description The agent a member with no usable pick gets as "My assistant". Requires
+         *     `brokers:admin` (operator only; org admin is 403). Members learn it from
+         *     `GET /v1/me`. `agentUrn` is an explicit JSON `null` when none is set.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The node default, or `agentUrn: null`. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GetNodePrimaryAgentResponse"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `brokers:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set or clear the node default primary agent
+         * @description Requires `brokers:admin` (org admin is 403). Idempotency-Key is required
+         *     (presence only). An empty `agentUrn` clears the default. The agent must exist
+         *     (404 otherwise) and have a released version (422 with message prefix
+         *     `not_released:` otherwise). The default is unchanged on any refusal. The answer
+         *     has the shape of the GET.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    /** @example {
+                     *       "agentUrn": "urn:vam:agent:hub.squrell.cloud/squrell/pa"
+                     *     } */
+                    "application/json": components["schemas"]["PutNodePrimaryAgentRequest"];
+                };
+            };
+            responses: {
+                /** @description The stored default, or `agentUrn: null` after a clear. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GetNodePrimaryAgentResponse"];
+                    };
+                };
+                /** @description Missing Idempotency-Key or a malformed body. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `brokers:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The agent does not exist. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The agent has no released version (`not_released:`). */
+                422: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -9897,6 +10122,38 @@ export interface components {
             adminOfAgents?: string[];
             /** @description Pending access requests the caller can decide (every one for an org admin). Omitted when zero. */
             pendingAccessRequests?: number;
+            primaryAgent?: components["schemas"]["PrimaryAgent"];
+        };
+        /** @description The caller's primary agent. `GetMeResponse.primaryAgent` is omitted when none applies. */
+        PrimaryAgent: {
+            agentUrn: string;
+            /** @description The latest released version's display name, else the caller's own draft's. */
+            label: string;
+            /** @description The Space chat with this agent lands in. Omitted until that Space exists. */
+            spaceId?: string;
+            /** @enum {string} */
+            source: "user" | "node";
+            /** @description True when the caller's pick is not usable and the node default is shown. Omitted when false. */
+            stale?: boolean;
+        };
+        PutMyPrimaryAgentRequest: {
+            /** @description Empty clears the pick and its Space. */
+            agentUrn?: string;
+            /** @description One of the caller's own Spaces bound to this agent. */
+            spaceId?: string;
+        };
+        PutMyPrimaryAgentResponse: {
+            primaryAgent?: components["schemas"]["PrimaryAgent"];
+        };
+        GetNodePrimaryAgentResponse: {
+            /** @description The node default agent, or `null` when none is set. */
+            agentUrn: string | null;
+            /** @description Omitted when `agentUrn` is null. */
+            label?: string;
+        };
+        PutNodePrimaryAgentRequest: {
+            /** @description Empty clears the node default. */
+            agentUrn?: string;
         };
         NodeStatus: {
             nodeId?: string;
