@@ -510,23 +510,32 @@ pub fn check_call(
     }))
 }
 
-/// The calling run's Space and thread ids (empty when unknown).
-fn calling_place(store: &SqliteWorkflowStore, facts: &CallFacts<'_>) -> (String, String) {
+/// The Space and thread ids a run's stored RunSpec names (empty when unknown).
+pub(crate) fn run_place(store: &SqliteWorkflowStore, run_id: &str) -> (String, String) {
     let spec = store
-        .get_run_spec_context(facts.run_id)
+        .get_run_spec_context(run_id)
         .ok()
         .and_then(|(json, _, _)| json)
         .and_then(|json| {
             vam_spec::encoding::json_to_proto::<RunSpec>("vam.v1.RunSpec", &json).ok()
         });
-    let space = spec
-        .as_ref()
-        .map(|s| s.space_id.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| facts.calling_space_fallback.trim().to_string());
-    let thread = spec
-        .map(|s| s.thread_id.trim().to_string())
-        .unwrap_or_default();
+    match spec {
+        Some(s) => (
+            s.space_id.trim().to_string(),
+            s.thread_id.trim().to_string(),
+        ),
+        None => (String::new(), String::new()),
+    }
+}
+
+/// The calling run's Space and thread ids (empty when unknown).
+fn calling_place(store: &SqliteWorkflowStore, facts: &CallFacts<'_>) -> (String, String) {
+    let (space, thread) = run_place(store, facts.run_id);
+    let space = if space.is_empty() {
+        facts.calling_space_fallback.trim().to_string()
+    } else {
+        space
+    };
     (space, thread)
 }
 

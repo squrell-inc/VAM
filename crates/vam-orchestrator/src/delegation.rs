@@ -441,18 +441,234 @@ pub fn approval_message(args: &serde_json::Value, offered: &[OfferedAgent]) -> S
     out
 }
 
+/// `<code>: <advice>`, the typed tool error shape (`grants.rs` `refuse`).
+fn refuse(code: &str, advice: impl std::fmt::Display) -> String {
+    format!("{code}: {advice}")
+}
+
+/// A run, or its place, that could not be read: the call fails closed.
+fn unchecked(what: &str) -> String {
+    refuse(
+        "delegate_unchecked",
+        format!("{what} could not be checked, so nothing was started"),
+    )
+}
+
+/// What the checks resolved, for the child start (PA-3.5). Holds no rows of its own.
+#[derive(Debug, Clone)]
+pub struct Checked {
+    pub owner_user_id: String,
+    pub parent_run_id: String,
+    pub parent_agent_urn: String,
+    pub parent_space_id: String,
+    pub parent_thread_id: String,
+    pub agent_urn: String,
+    pub agent_label: String,
+    pub title: String,
+    pub message: String,
+    /// The earlier child thread `threadId` named (its Space and row), if any.
+    pub thread: Option<(crate::spaces::SpaceRow, crate::spaces::ThreadRow)>,
+}
+
+/// A string argument: `None` when absent or null, an error when it is another type.
+fn string_arg(args: &Struct, key: &str) -> Result<Option<String>, String> {
+    match args.fields.get(key).and_then(|v| v.kind.as_ref()) {
+        None | Some(Kind::NullValue(_)) => Ok(None),
+        Some(Kind::StringValue(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(refuse(
+            "delegate_invalid",
+            format!("{key} must be a string"),
+        )),
+    }
+}
+
+/// The argument shape (PA-R209): `agentUrn` set, `title` 1 to 80 characters with no control
+/// characters, `message` 1 to 32 KiB in bytes, `threadId` a string when given.
+fn check_shape(args: &Struct) -> Result<(String, String, String, Option<String>), String> {
+    let invalid = |advice: &str| refuse("delegate_invalid", advice);
+    let agent = string_arg(args, "agentUrn")?.unwrap_or_default();
+    if agent.trim().is_empty() {
+        return Err(invalid("agentUrn is required"));
+    }
+    let title = string_arg(args, "title")?.unwrap_or_default();
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS {
+        return Err(invalid(&format!(
+            "title must be 1 to {MAX_TITLE_CHARS} characters"
+        )));
+    }
+    if title.chars().any(char::is_control) {
+        return Err(invalid("title must not contain control characters"));
+    }
+    let message = string_arg(args, "message")?.unwrap_or_default();
+    if message.trim().is_empty() || message.len() > MAX_MESSAGE_BYTES {
+        return Err(invalid(&format!(
+            "message must be 1 to {MAX_MESSAGE_BYTES} bytes"
+        )));
+    }
+    let thread = string_arg(args, "threadId")?
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    Ok((agent.trim().to_string(), title.to_string(), message, thread))
+}
+
+/// Every refusal of `delegate_run` after Allow, in the approved order: run source, argument
+/// shape, self, access, `threadId`, limit (PA-R203 to R209). It only reads: a refusal records no
+/// thread, run, delegations row, card or report. Run, owner and place come from the leased run,
+/// never from `args`.
+pub fn check(store: &SqliteWorkflowStore, run_id: &str, args: &Struct) -> Result<Checked, String> {
+    check_with_limit(store, run_id, args, max_per_task())
+}
+
+/// [`check`] with the per-task limit given (tests inject it).
+pub(crate) fn check_with_limit(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    args: &Struct,
+    limit: u32,
+) -> Result<Checked, String> {
+    let not_from_person = || {
+        refuse(
+            "delegate_not_from_person",
+            "only a run a person started may hand a job to another agent",
+        )
+    };
+    // 1. Run source (PA-R204): a child, a report, a schedule or any trigger; and a shared App's
+    // run (owner decision 13, compare `grants.rs` `app_run`).
+    if run_id.trim().is_empty() {
+        return Err(unchecked("the run"));
+    }
+    match store.run_source(run_id) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Err(not_from_person()),
+        Err(_) => return Err(unchecked("the run")),
+    }
+    match store.run_shared_app_id(run_id) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Err(not_from_person()),
+        Err(_) => return Err(unchecked("the run")),
+    }
+    let owner = store
+        .run_owner_user_id(run_id)
+        .ok()
+        .filter(|o| !o.trim().is_empty())
+        .ok_or_else(|| unchecked("the run's owner"))?;
+    let parent_agent = store
+        .get_run_spec_context(run_id)
+        .ok()
+        .and_then(|(_, _, agent)| agent)
+        .unwrap_or_default();
+    let (parent_space, parent_thread) = crate::grants::run_place(store, run_id);
+
+    // 2. Argument shape (PA-R209).
+    let (agent_urn, title, message, thread_id) = check_shape(args)?;
+
+    // 3. Self (PA-R205): the asking run's own agent, or a child that would run in the asking
+    // Space. The default Spaces are read, never made.
+    let self_refusal = || {
+        refuse(
+            "delegate_self",
+            "an agent cannot hand a job to itself or to its own Space",
+        )
+    };
+    if agent_urn == parent_agent.trim() {
+        return Err(self_refusal());
+    }
+    if !parent_space.is_empty() {
+        let defaults = store
+            .default_space_ids(&owner, &agent_urn)
+            .map_err(|_| unchecked("the target's Space"))?;
+        if defaults.iter().any(|id| *id == parent_space) {
+            return Err(self_refusal());
+        }
+    }
+
+    // 4. Access (PA-R206, PA-R207). A missing URN and a hidden agent answer through the same
+    // constructor, so the text is equal by construction.
+    //
+    // TODO(PA-3.5, W3): the leased run carries no `users:admin` flag, so this reads as a person
+    // without it and fails closed (as `grants.rs` does for a run grant). `start_run` re-checks
+    // with the real caller copied from the asking run.
+    let org_admin = false;
+    let missing = || crate::catalog::catalog_no_visible_versions("agents", &agent_urn);
+    let record = match store.get_agent_record_admitted(&agent_urn, &owner, org_admin) {
+        Ok(record) => record,
+        Err(OrchestratorError::NotFound(_)) => return Err(missing().to_string()),
+        Err(_) => return Err(unchecked("the agent")),
+    };
+    let own_draft = record.channel == vam_spec::v1::SkillChannel::Draft as i32
+        && crate::owner::resolved_owner(&record.owner_user_id)
+            == crate::owner::resolved_owner(&owner);
+    match crate::agent_access::agent_access(store, &agent_urn, &owner, org_admin, own_draft) {
+        Ok(crate::agent_access::AgentAccess::Usable) => {}
+        Ok(denied) => {
+            return Err(crate::agent_access::refusal(denied, &agent_urn, missing).to_string())
+        }
+        Err(_) => return Err(unchecked("the agent")),
+    }
+    let agent_label = record
+        .spec
+        .as_ref()
+        .map(|s| s.display_name.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| agent_urn.clone());
+
+    // 5. `threadId` (PA-R209, owner decision 5): an earlier child thread of this agent the
+    // person owns. Anything else answers with the missing-thread text.
+    let thread = match thread_id {
+        None => None,
+        Some(id) => {
+            let found = if crate::spaces::is_thread_id(&id) {
+                store
+                    .find_child_thread(&owner, &agent_urn, &id)
+                    .map_err(|_| unchecked("the thread"))?
+            } else {
+                None
+            };
+            let Some(found) = found else {
+                return Err(crate::spaces::not_found_thread().to_string());
+            };
+            if found.0.space_id == parent_space {
+                return Err(self_refusal());
+            }
+            Some(found)
+        }
+    };
+
+    // 6. Limit (PA-R208): delegations rows of this run, the task (a resume after an approval
+    // keeps its run id).
+    let made = store
+        .count_delegations_for_run(run_id)
+        .map_err(|_| unchecked("the delegations of this task"))?;
+    if made >= limit {
+        return Err(refuse(
+            "delegate_limit",
+            format!("this task already handed off {made} job(s) (limit {limit})"),
+        ));
+    }
+
+    Ok(Checked {
+        owner_user_id: owner,
+        parent_run_id: run_id.to_string(),
+        parent_agent_urn: parent_agent,
+        parent_space_id: parent_space,
+        parent_thread_id: parent_thread,
+        agent_urn,
+        agent_label,
+        title,
+        message,
+        thread,
+    })
+}
+
 /// Answer for a `delegate_run` call after the approval. `Err` is the text of a typed tool error.
 ///
-/// W1 stub (PA-3.3): the tool is offered and asked for, but nothing starts. Replaced in W2
-/// (PA-3.4) by the checks and in W3 (PA-3.5) by the child start.
-pub fn run(
-    _store: &SqliteWorkflowStore,
-    _run_id: &str,
-    _args: &prost_types::Struct,
-) -> Result<String, String> {
+/// W2 (PA-3.4): the checks decide; when they pass, starting the child is not built yet
+/// (PA-3.5), so nothing starts and the answer is a typed `delegate_unavailable:`.
+pub fn run(store: &SqliteWorkflowStore, run_id: &str, args: &Struct) -> Result<String, String> {
+    check(store, run_id, args)?;
     Err(
-        "delegate_unavailable: delegate_run is not available on this node yet; nothing was \
-         started"
+        "delegate_unavailable: delegate_run passed its checks, but starting the other agent is not built on this node yet; nothing was started"
             .to_string(),
     )
 }
@@ -722,5 +938,475 @@ mod tests {
             serde_json::from_str::<Vec<OfferedAgent>>(&text).unwrap(),
             agents
         );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The checks after Allow (PA-R203 to PA-R209)
+    // -----------------------------------------------------------------------------------------
+
+    const ASSISTANT: &str = "urn:vam:agent:local.vam.dev/acme/assistant";
+    const KID: &str = "urn:vam:agent:local.vam.dev/acme/kid";
+    const OTHER: &str = "urn:vam:agent:local.vam.dev/acme/other";
+    const HIDDEN: &str = "urn:vam:agent:local.vam.dev/acme/hidden";
+    const VISIBLE: &str = "urn:vam:agent:local.vam.dev/acme/visible";
+    const MISSING: &str = "urn:vam:agent:local.vam.dev/acme/no-such-agent";
+
+    fn world() -> SqliteWorkflowStore {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        store.initialize_catalog_schema().unwrap();
+        for user in ["u1", "u2", "owner"] {
+            store.create_user(user, user).unwrap();
+        }
+        for (urn, label) in [
+            (ASSISTANT, "Assistant"),
+            (KID, "Kid"),
+            (OTHER, "Other"),
+            (HIDDEN, "Hidden"),
+            (VISIBLE, "Visible"),
+        ] {
+            store
+                .put_agent_with_owner(&spec(urn, label), "owner")
+                .unwrap();
+        }
+        let c = store.connection.lock().unwrap();
+        for (urn, visibility) in [
+            (HIDDEN, crate::agent_access::Visibility::Restricted),
+            (VISIBLE, crate::agent_access::Visibility::Org),
+        ] {
+            crate::agent_access::put_policy_on(
+                &c,
+                urn,
+                visibility,
+                crate::agent_access::AccessMode::Approval,
+                "owner",
+            )
+            .unwrap();
+        }
+        drop(c);
+        store
+    }
+
+    /// A run of `ASSISTANT` for `u1` in `space_id`, with `runs.source` as given.
+    fn add_run(store: &SqliteWorkflowStore, run_id: &str, source: Option<&str>, space_id: &str) {
+        let run_spec = vam_spec::v1::RunSpec {
+            space_id: space_id.to_string(),
+            thread_id: "th_asking".to_string(),
+            ..Default::default()
+        };
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &run_spec).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO runs (run_id, state, revision, spec_json, agent_urn, owner_user_id, \
+                 source) VALUES (?1, 'RUNNING', 1, ?2, ?3, 'u1', ?4)",
+                params![run_id, json, ASSISTANT, source],
+            )
+            .unwrap();
+    }
+
+    fn assistant_space(store: &SqliteWorkflowStore) -> String {
+        store
+            .default_space(
+                "u1",
+                Some(ASSISTANT),
+                crate::spaces::DefaultKind::Released,
+                "A",
+            )
+            .unwrap()
+            .space_id
+    }
+
+    fn person_run(store: &SqliteWorkflowStore) -> String {
+        let space = assistant_space(store);
+        add_run(store, "run-person", None, &space);
+        "run-person".to_string()
+    }
+
+    fn args(pairs: &[(&str, &str)]) -> Struct {
+        let mut out = Struct::default();
+        for (key, value) in pairs {
+            out.fields.insert(
+                (*key).to_string(),
+                Value {
+                    kind: Some(Kind::StringValue((*value).to_string())),
+                },
+            );
+        }
+        out
+    }
+
+    fn good(agent: &str) -> Struct {
+        args(&[
+            ("agentUrn", agent),
+            ("title", "Write the note"),
+            ("message", "Please."),
+        ])
+    }
+
+    /// Spaces, threads, runs and delegations rows: a refusal changes none of them.
+    fn row_counts(store: &SqliteWorkflowStore) -> [i64; 4] {
+        let c = store.connection.lock().unwrap();
+        ["spaces", "threads", "runs", "delegations"].map(|t| {
+            c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+                .unwrap()
+        })
+    }
+
+    fn refused(store: &SqliteWorkflowStore, run: &str, a: &Struct, limit: u32) -> String {
+        let before = row_counts(store);
+        let err = check_with_limit(store, run, a, limit).unwrap_err();
+        assert_eq!(row_counts(store), before, "a refusal wrote rows: {err}");
+        err
+    }
+
+    fn delegation(child: &str, parent_run: &str) -> DelegationRow {
+        DelegationRow {
+            child_run_id: child.into(),
+            parent_run_id: parent_run.into(),
+            parent_space_id: "sp_1".into(),
+            parent_thread_id: "th_1".into(),
+            owner_user_id: "u1".into(),
+            agent_urn: KID.into(),
+            title: "t".into(),
+            request_digest: request_digest("m"),
+            state: STATE_RUNNING.into(),
+            reason: String::new(),
+            reported_at: None,
+            created_at: 1,
+        }
+    }
+
+    #[test]
+    fn refused_in_schedule_and_report_runs() {
+        let store = world();
+        let space = assistant_space(&store);
+        let person = person_run(&store);
+        for (n, source) in [
+            "broker:vam.schedule",
+            "broker:vam.other",
+            "delegate:urn:vam:run:local.vam.dev/acme/parent",
+            "report:urn:vam:run:local.vam.dev/acme/child",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            add_run(&store, &format!("run-{n}"), Some(source), &space);
+        }
+        // A shared App's run (owner decision 13).
+        let app = store
+            .create_shared_app_once("u1", "key", "App", ASSISTANT, "1.0.0")
+            .unwrap();
+        add_run(&store, "run-app", None, &space);
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET app_id = ?1 WHERE run_id = 'run-app'",
+                [&app.app_id],
+            )
+            .unwrap();
+        let mut runs: Vec<String> = (0..4).map(|n| format!("run-{n}")).collect();
+        runs.push("run-app".to_string());
+        for run in &runs {
+            let err = refused(&store, run, &good(KID), 4);
+            assert!(err.starts_with("delegate_not_from_person:"), "{run}: {err}");
+            // The source is the first check: bad arguments and the run's own agent do not
+            // change the answer.
+            let err = refused(&store, run, &good(ASSISTANT), 4);
+            assert!(err.starts_with("delegate_not_from_person:"), "{run}: {err}");
+            let err = refused(&store, run, &args(&[]), 4);
+            assert!(err.starts_with("delegate_not_from_person:"), "{run}: {err}");
+        }
+        // An unknown run fails closed; a person's run (source NULL) passes the source check.
+        assert!(refused(&store, "no-run", &good(KID), 4).starts_with("delegate_unchecked:"));
+        let ok = check_with_limit(&store, &person, &good(KID), 4).unwrap();
+        assert_eq!(
+            (ok.agent_urn.as_str(), ok.agent_label.as_str()),
+            (KID, "Kid")
+        );
+        assert_eq!(ok.owner_user_id, "u1");
+        // After the checks the tool still starts nothing (W3 builds the start).
+        let stub = run(&store, &person, &good(KID)).unwrap_err();
+        assert!(stub.starts_with("delegate_unavailable:"), "{stub}");
+    }
+
+    #[test]
+    fn arguments_are_checked() {
+        let store = world();
+        let person = person_run(&store);
+        let with = |extra: &[(&str, &str)]| {
+            let mut pairs = vec![("agentUrn", KID), ("title", "T"), ("message", "M")];
+            for (k, v) in extra {
+                pairs.retain(|(key, _)| key != k);
+                pairs.push((k, v));
+            }
+            args(&pairs)
+        };
+        let invalid = |a: &Struct| {
+            let err = refused(&store, &person, a, 4);
+            assert!(err.starts_with("delegate_invalid:"), "{err}");
+            err
+        };
+        // title: 1 to 80 characters, no control characters.
+        invalid(&with(&[("title", "")]));
+        invalid(&with(&[("title", "   ")]));
+        invalid(&with(&[("title", &"x".repeat(81))]));
+        invalid(&with(&[("title", &"é".repeat(81))]));
+        invalid(&with(&[("title", "a\nb")]));
+        check_with_limit(&store, &person, &with(&[("title", &"x".repeat(80))]), 4).unwrap();
+        check_with_limit(&store, &person, &with(&[("title", &"é".repeat(80))]), 4).unwrap();
+        // message: 1 byte to 32 KiB, counted in bytes.
+        invalid(&with(&[("message", "")]));
+        invalid(&with(&[("message", " \n ")]));
+        invalid(&with(&[("message", &"x".repeat(MAX_MESSAGE_BYTES + 1))]));
+        // 10923 three-byte characters are 32769 bytes but only 10923 characters.
+        invalid(&with(&[("message", &"€".repeat(10_923))]));
+        check_with_limit(
+            &store,
+            &person,
+            &with(&[("message", &"x".repeat(MAX_MESSAGE_BYTES))]),
+            4,
+        )
+        .unwrap();
+        check_with_limit(
+            &store,
+            &person,
+            &with(&[("message", &"€".repeat(10_922))]),
+            4,
+        )
+        .unwrap();
+        // Missing and mistyped arguments.
+        invalid(&args(&[("title", "T"), ("message", "M")]));
+        invalid(&with(&[("agentUrn", "  ")]));
+        let mut number = with(&[]);
+        number.fields.insert(
+            "title".into(),
+            Value {
+                kind: Some(Kind::NumberValue(3.0)),
+            },
+        );
+        invalid(&number);
+        let mut thread_number = with(&[]);
+        thread_number.fields.insert(
+            "threadId".into(),
+            Value {
+                kind: Some(Kind::BoolValue(true)),
+            },
+        );
+        invalid(&thread_number);
+
+        // threadId: only an earlier child thread of this agent the person owns.
+        let child_thread = |owner: &str, agent: &str, origin: &str| {
+            let space = store
+                .default_space(
+                    owner,
+                    Some(agent),
+                    crate::spaces::DefaultKind::Released,
+                    "S",
+                )
+                .unwrap();
+            let thread = store
+                .create_thread(owner, &space.space_id, "t", "run")
+                .unwrap();
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE threads SET origin_kind = ?2 WHERE thread_id = ?1",
+                    params![thread.thread_id, origin],
+                )
+                .unwrap();
+            thread.thread_id
+        };
+        let mine = child_thread("u1", KID, "sub_agent");
+        let foreign = child_thread("u2", KID, "sub_agent");
+        let others = child_thread("u1", OTHER, "sub_agent");
+        let plain = {
+            // A person's own thread in another Space of the same agent is not a child thread.
+            let space = store
+                .default_space("u1", Some(KID), crate::spaces::DefaultKind::Draft, "D")
+                .unwrap();
+            store
+                .create_thread("u1", &space.space_id, "t", "run")
+                .unwrap()
+                .thread_id
+        };
+        let missing_text = crate::spaces::not_found_thread().to_string();
+        for bad in [
+            &foreign,
+            &others,
+            &plain,
+            "th_00000000000000000000000000",
+            "nonsense",
+        ] {
+            let err = refused(&store, &person, &with(&[("threadId", bad)]), 4);
+            assert_eq!(err, missing_text, "{bad}");
+        }
+        let ok = check_with_limit(&store, &person, &with(&[("threadId", &mine)]), 4).unwrap();
+        let (space, thread) = ok.thread.unwrap();
+        assert_eq!(thread.thread_id, mine);
+        assert_eq!(space.agent_urn.as_deref(), Some(KID));
+        // An empty threadId is no threadId.
+        assert!(
+            check_with_limit(&store, &person, &with(&[("threadId", "")]), 4)
+                .unwrap()
+                .thread
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn delegating_to_oneself_or_to_the_asking_space_is_refused() {
+        let store = world();
+        let person = person_run(&store);
+        let err = refused(&store, &person, &good(ASSISTANT), 4);
+        assert!(err.starts_with("delegate_self:"), "{err}");
+        // A run of the assistant that sits in the kid's own default Space: the child would run
+        // in the asking Space.
+        let kid_space = store
+            .default_space("u1", Some(KID), crate::spaces::DefaultKind::Released, "K")
+            .unwrap()
+            .space_id;
+        add_run(&store, "run-in-kid-space", None, &kid_space);
+        let err = refused(&store, "run-in-kid-space", &good(KID), 4);
+        assert!(err.starts_with("delegate_self:"), "{err}");
+        // The same through a named child thread of a Space that is not a default Space.
+        let thread = store
+            .create_thread("u1", &kid_space, "child", "run")
+            .unwrap();
+        {
+            let c = store.connection.lock().unwrap();
+            c.execute(
+                "UPDATE threads SET origin_kind = 'sub_agent' WHERE thread_id = ?1",
+                [&thread.thread_id],
+            )
+            .unwrap();
+            c.execute(
+                "UPDATE spaces SET is_default = 0, default_key = NULL WHERE space_id = ?1",
+                [&kid_space],
+            )
+            .unwrap();
+        }
+        let named = args(&[
+            ("agentUrn", KID),
+            ("title", "T"),
+            ("message", "M"),
+            ("threadId", &thread.thread_id),
+        ]);
+        let err = refused(&store, "run-in-kid-space", &named, 4);
+        assert!(err.starts_with("delegate_self:"), "{err}");
+        // From the assistant's own Space the same thread is a fine target.
+        check_with_limit(&store, &person, &named, 4).unwrap();
+    }
+
+    #[test]
+    fn hidden_agent_answers_exactly_like_a_missing_one() {
+        let store = world();
+        let person = person_run(&store);
+        let hidden = refused(&store, &person, &good(HIDDEN), 4);
+        let missing = refused(&store, &person, &good(MISSING), 4);
+        assert!(
+            hidden.contains("has no versions visible to this caller"),
+            "{hidden}"
+        );
+        // Equal once the URN is put back: one constructor for both.
+        assert_eq!(
+            hidden.replace(HIDDEN, "<urn>"),
+            missing.replace(MISSING, "<urn>")
+        );
+        assert_eq!(
+            hidden,
+            crate::catalog::catalog_no_visible_versions("agents", HIDDEN).to_string()
+        );
+        // Visible but not usable is the access-required refusal, naming the URN.
+        let visible = refused(&store, &person, &good(VISIBLE), 4);
+        assert_eq!(
+            visible,
+            format!("agent_access_required: request access to '{VISIBLE}'")
+        );
+        // An approved row makes it usable.
+        {
+            let c = store.connection.lock().unwrap();
+            c.execute(
+                "INSERT INTO agent_access (request_id, urn, user_id, state, message, \
+                 requested_at) VALUES ('rq', ?1, 'u1', 'approved', '', 1)",
+                [VISIBLE],
+            )
+            .unwrap();
+        }
+        check_with_limit(&store, &person, &good(VISIBLE), 4).unwrap();
+    }
+
+    #[test]
+    fn limit_counts_the_asking_run_only() {
+        let store = world();
+        let person = person_run(&store);
+        let space = assistant_space(&store);
+        add_run(&store, "run-other", None, &space);
+        store
+            .insert_delegation(&delegation("c1", "run-other"))
+            .unwrap();
+        store.insert_delegation(&delegation("c2", &person)).unwrap();
+        check_with_limit(&store, &person, &good(KID), 2).unwrap();
+        let err = refused(&store, &person, &good(KID), 1);
+        assert!(err.starts_with("delegate_limit:"), "{err}");
+        store.insert_delegation(&delegation("c3", &person)).unwrap();
+        let err = refused(&store, &person, &good(KID), 2);
+        assert!(err.starts_with("delegate_limit:"), "{err}");
+        check_with_limit(&store, "run-other", &good(KID), 2).unwrap();
+    }
+
+    #[test]
+    fn checks_run_in_the_approved_order() {
+        let store = world();
+        let person = person_run(&store);
+        let space = assistant_space(&store);
+        add_run(&store, "run-schedule", Some("broker:vam.schedule"), &space);
+        store.insert_delegation(&delegation("c1", &person)).unwrap();
+        let code = |run: &str, a: &Struct| {
+            refused(&store, run, a, 1)
+                .split(':')
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        let bad_title = |agent: &str, thread: &str| {
+            args(&[
+                ("agentUrn", agent),
+                ("title", ""),
+                ("message", "M"),
+                ("threadId", thread),
+            ])
+        };
+        let bad_thread = |agent: &str| {
+            args(&[
+                ("agentUrn", agent),
+                ("title", "T"),
+                ("message", "M"),
+                ("threadId", "nope"),
+            ])
+        };
+        // source, then shape, then self, then access, then threadId, then limit.
+        assert_eq!(
+            code("run-schedule", &bad_title(ASSISTANT, "nope")),
+            "delegate_not_from_person"
+        );
+        assert_eq!(
+            code(&person, &bad_title(ASSISTANT, "nope")),
+            "delegate_invalid"
+        );
+        assert_eq!(code(&person, &bad_thread(ASSISTANT)), "delegate_self");
+        assert!(refused(&store, &person, &bad_thread(HIDDEN), 1).contains("no versions visible"));
+        assert!(refused(&store, &person, &bad_thread(MISSING), 1).contains("no versions visible"));
+        assert_eq!(code(&person, &bad_thread(VISIBLE)), "agent_access_required");
+        assert_eq!(
+            refused(&store, &person, &bad_thread(KID), 1),
+            crate::spaces::not_found_thread().to_string()
+        );
+        assert_eq!(code(&person, &good(KID)), "delegate_limit");
     }
 }
