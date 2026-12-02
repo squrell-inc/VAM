@@ -550,6 +550,12 @@ impl Engine {
         self.deadline = Instant::now() + self.cfg.scenario_budget;
     }
 
+    /// Gives the next scenario this budget instead of the configured one (an image build takes
+    /// minutes, far over the usual 120 s). Call before `begin`.
+    pub fn set_scenario_budget(&mut self, d: Duration) {
+        self.cfg.scenario_budget = d;
+    }
+
     pub fn set_prepare_error(&mut self, f: Fail) {
         self.prepare_error = Some(f);
     }

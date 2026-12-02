@@ -776,6 +776,7 @@ pub fn run(o: RunOpts) -> i32 {
     let bench_real = o.bench.as_ref().is_some_and(|b| b.real);
     (cfg.step_budget, cfg.scenario_budget) =
         resolve_budgets(bench_real, o.step_budget, o.scenario_budget);
+    let cfg_scenario_budget = cfg.scenario_budget;
     let (step_budget_ms, scenario_budget_ms) = (
         cfg.step_budget.as_millis() as u64,
         cfg.scenario_budget.as_millis() as u64,
@@ -874,6 +875,13 @@ pub fn run(o: RunOpts) -> i32 {
         trial_ids.push(trial.clone());
         engine.set_trial(&s.id, trial.as_ref().map(|(m, n)| (m.as_str(), *n)));
         engine.set_model(trial_model.as_deref().unwrap_or(crate::usage::MOCK_MODEL));
+        // A scenario tagged `slow` waits for an image build on the node: minutes, not
+        // the usual 120 s. An explicit `--scenario-budget` still wins.
+        engine.set_scenario_budget(match o.scenario_budget {
+            Some(d) => d,
+            None if s.tags.iter().any(|t| t == "slow") => SLOW_BUILD_BUDGET,
+            None => cfg_scenario_budget,
+        });
         let res = if started.elapsed() > o.budget {
             let mut r = run_scenario_overbudget(s);
             r.report = crate::runner::report(s, &r.outcome);
@@ -1071,6 +1079,9 @@ pub fn resolve_budgets(
     };
     (step.unwrap_or(s), scenario.unwrap_or(sc))
 }
+
+/// The scenario budget of a scenario tagged `slow`.
+const SLOW_BUILD_BUDGET: Duration = Duration::from_secs(20 * 60);
 
 pub fn parse_budget(s: &str) -> Result<Duration, String> {
     parse_duration(s).ok_or_else(|| format!("bad duration `{s}` (use 300ms, 45s or 10m)"))
