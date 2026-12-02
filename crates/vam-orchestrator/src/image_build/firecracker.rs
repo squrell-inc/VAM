@@ -25,7 +25,7 @@ pub struct FirecrackerDriver {
     pub from_rootfs: PathBuf,
     /// A name for this build's VM, unique among running VMs.
     pub vm_id: String,
-    /// The jail's uid and gid on a jailed node, so the work disk can be taken back.
+    /// Set on a jailed node (the jail's uid and gid): the disk a VM wrote is taken back to root.
     pub jail_owner: Option<(u32, u32)>,
 }
 
@@ -76,8 +76,10 @@ impl FirecrackerDriver {
         if timed_out {
             return Err(BuildError::Timeout(limits.timeout_secs));
         }
-        if let Some((uid, gid)) = self.jail_owner {
-            vam_core::jail::reclaim_owned(data, uid, gid)
+        if self.jail_owner.is_some() {
+            // The jailed VMM wrote the disk as the jail uid; give it back to root (the node's
+            // owner), as the golden bake does, so the next VM may use it as a read-only asset.
+            vam_core::jail::reclaim_owned(data, 0, 0)
                 .map_err(|e| fail("taking the disk back from the jail", &e))?;
         }
         Ok(())
