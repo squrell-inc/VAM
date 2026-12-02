@@ -4,7 +4,8 @@ code: PA
 lane: feat/primary-agent
 phase: PA2
 title: Thread tree fields
-status: approved
+status: verified
+verified_at: 2026-12-02  # waves #265, #266, #268, #270
 approved_by: Roshan
 approved_at: 2026-12-02
 design: design/primary-agent.md (sections 3, 4, 7, 8)  # lands on the lane via VAM PR #261

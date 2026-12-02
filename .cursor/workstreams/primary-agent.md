@@ -394,7 +394,7 @@ Each wave PR sets its items' requirements to `Status: met` in the spec (and flip
 | 0 | PA-2.0 | none (T1..T6 red, right reason) | none | vam | Sonnet low | 60 min | approval | `CI: scenarios=a-person-thread-reads-as-person-origin,a-scheduled-thread-reads-as-schedule-origin,a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source,a-continued-thread-keeps-its-origin,a-persons-message-reads-as-theirs,thread-history-lists-tool-results,scheduled-message-runs-at-its-time` | [x] | #265 |
 | 1 | PA-2.1, 2.2, 2.3 | T1, T5 | PA-R101 to R108, R113, R115 | vam | Sonnet medium (schema migration plus two routes) | 90 min | 0 | `CI: scenarios=a-person-thread-reads-as-person-origin,a-continued-thread-keeps-its-origin,a-scheduled-thread-reads-as-schedule-origin,thread-that-used-a-removed-tool-continues-in-a-new-thread,thread-is-reached-by-its-id,space-and-thread-can-be-renamed-in-place,scheduled-message-runs-at-its-time,schedule-for-a-new-workspace-runs-there` | [x] | #266 |
 | 2 | PA-2.4 | T3, T4 | PA-R109, R110, R111 | vam | Sonnet medium (crosses vam-orchestrator and vam-storage; touches the run start and both resume paths) | 90 min | 1 | `CI: scenarios=a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source,thread-history-lists-tool-results,approval-suspends-and-resumes,triggered-run-resumes-like-a-chat-run,scheduled-message-runs-at-its-time` | [x] | #268 |
-| 3 | PA-2.5, 2.6 | T6, T2 | PA-R112, R114 | vam | Sonnet low (one route file, the spec and SDK regen) | 60 min | 2 | `CI: scenarios=a-persons-message-reads-as-theirs,a-scheduled-thread-reads-as-schedule-origin,a-person-thread-reads-as-person-origin,follow-up-after-compaction,thread-history-lists-tool-results` | [~] | |
+| 3 | PA-2.5, 2.6 | T6, T2 | PA-R112, R114 | vam | Sonnet low (one route file, the spec and SDK regen) | 60 min | 2 | `CI: scenarios=a-persons-message-reads-as-theirs,a-scheduled-thread-reads-as-schedule-origin,a-person-thread-reads-as-person-origin,follow-up-after-compaction,thread-history-lists-tool-results` | [x] | #270 |
 
 T2 stays red through W1 and W2 (it also asserts `author`); it is in W1's CI line to show it moves
 past the origin steps (red at the `author` step, not earlier).
@@ -421,6 +421,31 @@ past the origin steps (red at the `author` step, not earlier).
 **Phase close:** T1..T6 active and green; unit suites on the merged base; release; team checklist
 written here from T1..T6 (playbook §6).
 
+**Status:** verified 2026-12-02. All PA-R101..R115 `met`, T1..T6 active and green in CI on #270,
+whole-phase spec review clean, spec set to `status: verified`. Ready for /release with the lane
+(or the next phase, PA3, which depends on PA2).
+
+**Team checklist — Phase PA2** (about 10 minutes; app, CLI or `curl` only)
+
+Setup: deploy vamd from `feat/primary-agent` (no new env vars; the five `threads` columns are added
+on start). Have one member with an agent that has a guarded tool and the schedule tools.
+
+1. Chat with the agent in a new thread. `GET /v1/spaces/{id}`: that thread shows `origin.kind: person`
+   and no `fromThreadId`. **See:** `origin`.
+2. `GET /v1/workspaces/{ws}/threads/{thread}`: `origin.kind: person` and `children: []`.
+3. `GET .../threads/{thread}/messages`: each of your messages has `author: {kind: you, label: You}`;
+   assistant and tool records have no `author`.
+4. Trigger an approval, approve it, then read messages with `view=all`: every `task_start` record has
+   `detail.source.kind: person` (the first and the resumed one).
+5. Ask the agent to schedule a one-off message in a new thread a minute ahead. Before it fires, read the
+   thread: `origin.kind: schedule`, `children: []`.
+6. After it fires: its `task_start` has `detail.source: {kind: schedule, grantId: rg_...}`, and the
+   scheduled message reads `author.kind: you`.
+7. Open an older thread made before this deploy: it still loads, with `origin.kind: person`
+   (or `schedule` if a schedule made it), and its history is unchanged.
+
+Report: pass, or the step number with the response body or a screenshot.
+
 ## Explicitly later
 
 - Re-copying the vendored `marketplace-squrell` fixture once `squrell-pa` merges.
@@ -435,3 +460,4 @@ written here from T1..T6 (playbook §6).
 | 2026-12-02 | PA2 | W0 #265 merged: 6 pending scenarios + thread-records/thread-info expects. Green 0, red 6 (right reason), fix cycles 0, about 30 min |
 | 2026-12-02 | PA2 | W1 #266 merged: origin columns, origin/children on Space and thread reads (R101-R108, R113, R115 met). Green 2 (+4 regression), red 4 (right reason), fix cycles 0, about 20 min |
 | 2026-12-02 | PA2 | W2 #268 merged: task_start source person / schedule+grantId (R109-R111 met), strict origin writes. Green 2 (+4 regression), red 2 (right reason), fix cycles 0, about 30 min |
+| 2026-12-02 | PA2 | W3 #270 merged: author on your messages, ThreadOrigin/ThreadChild/MessageAuthor in openapi.yaml, SDK regenerated (R112, R114 met). Phase verified: green 6/6 (+ regression), red 0, fix cycles 0, phase wall time about 3 h |
