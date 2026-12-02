@@ -3213,7 +3213,40 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: The Space. }
+        "200":
+          description: The Space.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                properties:
+                  spaceId: { type: string }
+                  name: { type: string }
+                  workspaceId: { type: string }
+                  agentUrn: { type: string }
+                  createdAt: { type: string }
+                  lastActiveAt: { type: string }
+                  createdByGrantId: { type: string }
+                  appId: { type: string }
+                  agentVersion: { type: string }
+                  previousAgentVersion: { type: string }
+                  latestVersion: { type: string }
+                  updateAvailable: { type: boolean }
+                  pinnedVersionYanked: { type: boolean }
+                  threads:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        threadId: { type: string }
+                        spaceId: { type: string }
+                        name: { type: string, nullable: true }
+                        createdAt: { type: integer }
+                        freshStart: { type: boolean }
+                        parentThread: { type: string, nullable: true }
+                        continuedBy: { type: string, nullable: true }
+                        origin: { $ref: "#/components/schemas/ThreadOrigin" }
         "404": { description: No such Space for this caller. }
 
     patch:
@@ -3845,6 +3878,11 @@ paths:
                       digest: { type: string }
                   logBytes: { type: integer }
                   integrity: { type: string, example: ok }
+                  origin: { $ref: "#/components/schemas/ThreadOrigin" }
+                  children:
+                    type: array
+                    description: Threads this thread started (sub-agents). Always `[]` until delegations exist.
+                    items: { $ref: "#/components/schemas/ThreadChild" }
                   turns:
                     type: integer
                     description: Timeline turns of a legacy thread; 0 otherwise.
@@ -3880,6 +3918,12 @@ paths:
         returns the messages the model sees next (after the latest compaction, without
         rolled-back records), plus `context` (head seq and digest, bytes, digests, gaps).
         A legacy thread is shown as user and assistant turns with `legacy: true`.
+        A user-side message (role `user`, main lane, both views, and legacy user turns)
+        carries `author` (`{kind: you, label: You}`); the compaction summary, summary-lane
+        records and other roles carry none. A `task_start` record's `detail.source` names
+        who started the run: `{kind: person}`, or `{kind: schedule, grantId}` for a
+        schedule's run; it is absent on records written before it existed and for other
+        run sources.
 
         Paging is by `seq`: pass the previous `nextAfter` as `after`. `limit` defaults to
         100 and is capped at 500; a page also stops after about 8 MiB. `integrity` is the
@@ -3971,6 +4015,8 @@ paths:
                               items: { type: object }
                         usage: { type: object }
                         detail: {}
+                        author:
+                          $ref: "#/components/schemas/MessageAuthor"
                 example:
                   workspaceId: assistant
                   threadId: main
@@ -5535,6 +5581,37 @@ components:
       example: "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
 
   schemas:
+    ThreadOrigin:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [person, sub_agent, schedule] }
+        fromSpaceId: { type: string }
+        fromThreadId: { type: string }
+        fromRunId: { type: string }
+        startedBy:
+          type: object
+          required: [agentUrn, label]
+          properties:
+            agentUrn: { type: string }
+            label: { type: string }
+    ThreadChild:
+      type: object
+      required: [spaceId, threadId, label, agentUrn, agentLabel, state]
+      properties:
+        spaceId: { type: string }
+        threadId: { type: string }
+        label: { type: string }
+        agentUrn: { type: string }
+        agentLabel: { type: string }
+        state: { type: string, enum: [queued, running, waiting, done, failed, not_started] }
+    MessageAuthor:
+      type: object
+      required: [kind, label]
+      properties:
+        kind: { type: string, enum: [you, your_agent] }
+        agentUrn: { type: string }
+        label: { type: string }
     App:
       type: object
       properties:

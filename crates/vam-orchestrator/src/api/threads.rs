@@ -184,6 +184,11 @@ fn message_value(message: &LogMessage) -> Value {
     serde_json::to_value(message).unwrap_or(Value::Null)
 }
 
+/// The author of a person's message (PA-R112).
+fn you_author() -> Value {
+    json!({"kind": "you", "label": "You"})
+}
+
 /// One log record as the API shows it. Message records carry `message` (and
 /// `usage`); other kinds carry their small structured body as `detail`; a
 /// compaction summary is shown as a `message` with the rest as `detail`.
@@ -205,6 +210,9 @@ fn record_json(record: &Record) -> Value {
         kind::MESSAGE => {
             if let Some(message) = record.message() {
                 out.insert("message".into(), message_value(&message));
+                if record.lane == MAIN_LANE && message.role == "user" {
+                    out.insert("author".into(), you_author());
+                }
             }
             if let Some(usage) = record.body.as_ref().and_then(|b| b.get("usage")) {
                 out.insert("usage".into(), usage.clone());
@@ -228,6 +236,22 @@ fn record_json(record: &Record) -> Value {
     Value::Object(out)
 }
 
+/// One `view=context` entry. User messages read `you`, except the compaction
+/// summary message (it starts with the summary header). Only main-lane
+/// records reach a context, so no summary-lane instruction can appear here.
+fn context_record_json(seq: u64, m: &LogMessage) -> Value {
+    let mut rec =
+        json!({"seq": seq, "kind": "message", "lane": MAIN_LANE, "message": message_value(m)});
+    let is_summary = m.parts.iter().find_map(|p| match p {
+        Part::Text { text } => Some(text.starts_with(vam_spec::compaction::SUMMARY_HEADER)),
+        _ => None,
+    }) == Some(true);
+    if m.role == "user" && !is_summary {
+        rec["author"] = you_author();
+    }
+    rec
+}
+
 /// Legacy timeline turns as user and assistant messages: turn n is seq 2n-1
 /// (prompt) and 2n (answer).
 fn legacy_records(turns: &[TurnRecord]) -> Vec<Value> {
@@ -246,6 +270,9 @@ fn legacy_records(turns: &[TurnRecord]) -> Vec<Value> {
                 "message".into(),
                 json!({"role": role, "parts": [{"type": "text", "text": text}]}),
             );
+            if role == "user" {
+                rec.insert("author".into(), you_author());
+            }
             out.push(Value::Object(rec));
         }
     }
@@ -641,12 +668,7 @@ async fn list_messages(
         ctx.seqs
             .iter()
             .zip(ctx.messages.iter())
-            .map(|(seq, m)| {
-                (
-                    *seq,
-                    json!({"seq": seq, "kind": "message", "lane": MAIN_LANE, "message": message_value(m)}),
-                )
-            })
+            .map(|(seq, m)| (*seq, context_record_json(*seq, m)))
             .collect()
     } else {
         loaded
@@ -744,5 +766,121 @@ mod origin_tests {
             thread_origin_json(&store, "u1", &space.space_id, "th_logonly").unwrap(),
             json!({"kind": "person"})
         );
+    }
+}
+
+#[cfg(test)]
+mod author_tests {
+    use super::*;
+
+    fn record(seq: u64, lane: &str, kind_name: &str, body: Value) -> Record {
+        Record {
+            v: 1,
+            seq,
+            id: format!("r{seq}"),
+            prev: String::new(),
+            ts: "t".into(),
+            run: "run1".into(),
+            lane: lane.into(),
+            agent: String::new(),
+            parent_lane: None,
+            round: 0,
+            src: "test".into(),
+            kind: kind_name.into(),
+            body_sha256: String::new(),
+            body: Some(body),
+            digest: String::new(),
+        }
+    }
+
+    fn msg(seq: u64, lane: &str, role: &str, text: &str) -> Record {
+        let body = json!({"msg": {"role": role, "parts": [{"type": "text", "text": text}]}});
+        record(seq, lane, kind::MESSAGE, body)
+    }
+
+    fn has_author(v: &Value) -> bool {
+        v.get("author").is_some()
+    }
+
+    #[test]
+    fn author_on_main_lane_user_message_in_view_all() {
+        let v = record_json(&msg(1, MAIN_LANE, "user", "hi"));
+        assert_eq!(v["author"], json!({"kind": "you", "label": "You"}));
+    }
+
+    #[test]
+    fn no_author_on_assistant_tool_system_or_compaction_record() {
+        for role in ["assistant", "tool", "system"] {
+            assert!(
+                !has_author(&record_json(&msg(1, MAIN_LANE, role, "x"))),
+                "{role}"
+            );
+        }
+        let body = json!({"keep_from": 1, "summary": {"role": "user",
+            "parts": [{"type": "text", "text": format!("{}s", vam_spec::compaction::SUMMARY_HEADER)}]}});
+        let v = record_json(&record(2, MAIN_LANE, kind::COMPACTION, body));
+        assert!(v.get("message").is_some());
+        assert!(!has_author(&v));
+    }
+
+    #[test]
+    fn no_author_on_summary_lane_user_instruction() {
+        let v = record_json(&msg(
+            1,
+            vam_spec::compaction::SUMMARY_LANE,
+            "user",
+            "summarise",
+        ));
+        assert!(!has_author(&v));
+    }
+
+    #[test]
+    fn view_context_authors_user_messages_but_not_the_summary_message() {
+        let header = vam_spec::compaction::SUMMARY_HEADER;
+        let records = vec![
+            msg(1, MAIN_LANE, "user", "old"),
+            msg(2, MAIN_LANE, "user", "kept"),
+            msg(3, MAIN_LANE, "assistant", "ok"),
+            record(
+                4,
+                MAIN_LANE,
+                kind::COMPACTION,
+                json!({"keep_from": 2, "summary": {"role": "user",
+                    "parts": [{"type": "text", "text": format!("{header}summary")}]}}),
+            ),
+            // A summary-lane instruction never reaches the main-lane context.
+            msg(5, vam_spec::compaction::SUMMARY_LANE, "user", "summarise"),
+        ];
+        let ctx = assemble_context(&records, MAIN_LANE).unwrap();
+        let out: Vec<Value> = ctx
+            .seqs
+            .iter()
+            .zip(ctx.messages.iter())
+            .map(|(s, m)| context_record_json(*s, m))
+            .collect();
+        assert_eq!(out.len(), 3, "summary, kept user, assistant");
+        assert!(!has_author(&out[0]), "summary message");
+        assert!(has_author(&out[1]), "kept user message");
+        assert!(!has_author(&out[2]), "assistant");
+        assert!(out
+            .iter()
+            .all(|v| v["message"]["parts"][0]["text"] != "summarise"));
+    }
+
+    #[test]
+    fn legacy_user_turn_has_author_and_assistant_turn_has_none() {
+        let turn: TurnRecord = serde_json::from_value(json!({
+            "seq": 1, "prev_hash": "", "run_id": "r", "prompt": "q", "answer": "a",
+            "model": "m", "manifest_hash": "", "timestamp": 0
+        }))
+        .unwrap();
+        let out = legacy_records(&[turn]);
+        let user = out.iter().find(|v| v["message"]["role"] == "user").unwrap();
+        let asst = out
+            .iter()
+            .find(|v| v["message"]["role"] == "assistant")
+            .unwrap();
+        assert!(has_author(user));
+        assert!(!has_author(asst));
     }
 }

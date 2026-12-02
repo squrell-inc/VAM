@@ -52,7 +52,7 @@ A move writes the audit record `vam.v1.space.agent_version_changed` and an `agen
 
 The host marks only the threads the move can hurt. It records the permission targets each thread's runs called, and when a move changes only the agent's skill refs it compares the skill tools of the two versions (name and a digest of the whole tool definition). A live thread is marked when it called a skill tool the new version removed or changed. A thread that never used one keeps going in the same thread.
 
-Two cases still mark every live thread: a change to the overlay, and a version the host cannot read. A thread with no record of any call is marked too, since the host cannot say what it used. A marked thread's next message continues in one new thread linked by `parentThread`. The old thread stays, with `freshStart` and `continuedBy`. Its log is never rewritten. A rollback clears the marks. No conversation is carried into the new thread.
+Two cases still mark every live thread: a change to the overlay, and a version the host cannot read. A thread with no record of any call is marked too, since the host cannot say what it used. A marked thread's next message continues in one new thread linked by `parentThread`. The old thread stays, with `freshStart` and `continuedBy`. Its log is never rewritten. A rollback clears the marks. No conversation is carried into the new thread. The new thread keeps the origin of the thread it continues.
 
 ## Withdrawing a version
 

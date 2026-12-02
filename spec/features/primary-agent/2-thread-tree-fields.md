@@ -129,7 +129,7 @@ starts with the summary header) and summary-lane instructions get no `author`. T
 of a scheduled run also reads `you`, because the person approved that exact message.
 Proves: a-persons-message-reads-as-theirs, a-scheduled-thread-reads-as-schedule-origin
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages, `records[].author` (MessageAuthor)
-Status: pending
+Status: met
 
 **PA-R113** WHEN any of the three changed routes is read THE SYSTEM SHALL keep each existing
 field with its name and meaning on the routes where it exists today: `freshStart`, `continuedBy`
@@ -147,7 +147,7 @@ and the `task_start` `source` kinds `person` and `schedule`.
 Proves: Unproven (no CI check compares responses with openapi.yaml; `npm run check:gen` in
 rust.yml only keeps the TypeScript SDK types in step with the file, so they are regenerated)
 Contract: docs/api/openapi.yaml, the three changed routes
-Status: pending
+Status: met
 
 **PA-R115** WHEN a thread is continued in a new thread after an upgrade (`continue_thread_fresh`)
 THE SYSTEM SHALL copy the five `origin_*` columns of the thread it continues onto the new row, or

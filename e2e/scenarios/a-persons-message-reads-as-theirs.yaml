@@ -26,5 +26,4 @@ mock:
     reply: { text: Saved. }
   - when: { step: first, stepStart: true }
     reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e } } }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active
