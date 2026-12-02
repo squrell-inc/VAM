@@ -66,6 +66,37 @@ pub fn create(base: &Path, work: &Path, quota_bytes: u64) -> Result<(), DiskErro
     run("resize2fs", &[&w, &format!("{}K", quota_bytes / 1024)])
 }
 
+/// Shrinks the filesystem to its smallest size and cuts the file to match, so the image's size
+/// is what the build holds, not the quota it ran under. Returns the new size in bytes.
+pub fn shrink(work: &Path) -> Result<u64, DiskError> {
+    let w = work.to_string_lossy().to_string();
+    let _ = Command::new("e2fsck")
+        .args(["-fy", &w])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    run("resize2fs", &["-M", &w])?;
+    let out = Command::new("dumpe2fs").args(["-h", &w]).output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let field = |name: &str| -> Option<u64> {
+        text.lines()
+            .find_map(|l| l.strip_prefix(name))
+            .and_then(|v| v.trim().parse().ok())
+    };
+    let (Some(blocks), Some(size)) = (field("Block count:"), field("Block size:")) else {
+        return Err(DiskError::Tool {
+            tool: "dumpe2fs",
+            detail: "no block count in the filesystem header".into(),
+        });
+    };
+    let bytes = blocks * size;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(work)?
+        .set_len(bytes)?;
+    Ok(bytes)
+}
+
 /// Inodes still free in the filesystem at `image`.
 pub fn free_inodes(image: &Path) -> Result<u64, DiskError> {
     let out = Command::new("dumpe2fs")
@@ -201,7 +232,7 @@ mod tests {
     use super::*;
 
     fn tools() -> bool {
-        ["mke2fs", "debugfs", "resize2fs", "e2fsck"]
+        ["mke2fs", "debugfs", "resize2fs", "e2fsck", "dumpe2fs"]
             .iter()
             .all(|t| Command::new(t).arg("-V").output().is_ok())
     }

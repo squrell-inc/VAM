@@ -399,6 +399,22 @@ fn umount_path(path: &str) {
 #[cfg(not(target_os = "linux"))]
 fn umount_path(_path: &str) {}
 
+/// Detaches a mount and everything under it (a recursive `/dev` bind has submounts that make a
+/// plain umount fail as busy). The data was synced first.
+#[cfg(target_os = "linux")]
+fn umount_lazy(path: &str) {
+    let path_c = format!("{}\0", path);
+    unsafe {
+        if libc::umount2(path_c.as_ptr() as *const libc::c_char, libc::MNT_DETACH) != 0 {
+            let err = std::io::Error::last_os_error();
+            let code = err.raw_os_error();
+            if code != Some(libc::EINVAL) && code != Some(libc::ENOENT) {
+                eprintln!("[guest-agent] umount {} failed: {}", path, err);
+            }
+        }
+    }
+}
+
 /// `_IO(0x12, 97)` from `<linux/fs.h>`.
 #[cfg(target_os = "linux")]
 const BLKFLSBUF: u32 = 0x1261;
@@ -672,9 +688,10 @@ pub fn run_image_build() -> ! {
         format!("/mnt/drive9/{BUILD_DIR}/exit-code"),
         code.to_string(),
     );
-    umount_path("/mnt/drive9/dev");
-    umount_path("/mnt/drive9/proc");
-    umount_path("/mnt/drive9");
+    unsafe { libc::sync() };
+    umount_lazy("/mnt/drive9/dev");
+    umount_lazy("/mnt/drive9/proc");
+    umount_lazy("/mnt/drive9");
     exit_vm(format!("image build finished with exit code {code}"));
 }
 

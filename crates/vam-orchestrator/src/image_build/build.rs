@@ -107,7 +107,9 @@ pub(crate) fn build(
         installed = report.installed.len(),
         "image build: the builder finished"
     );
-    let have = std::fs::metadata(&work)?.len();
+    // The work disk ran under a 4 GiB quota; the image is what is in it.
+    let have = workdisk::shrink(&work)?;
+    tracing::info!(bytes = have, "image build: image shrunk to its used size");
     if have > limits.image_max_bytes {
         return Err(ImageBuildError::ImageTooBig {
             have,
@@ -323,7 +325,7 @@ mod tests {
         assert!(matches!(e, ImageBuildError::Builder(_)), "{e}");
         let w = world();
         let limits = Limits {
-            image_max_bytes: 1 << 20,
+            image_max_bytes: 1024,
             ..small()
         };
         let e = run(&w, &FakeDriver::default(), &limits).expect_err("too big");
