@@ -553,12 +553,25 @@ pub(crate) fn check_with_limit(
         .ok()
         .filter(|o| !o.trim().is_empty())
         .ok_or_else(|| unchecked("the run's owner"))?;
-    let parent_agent = store
+    // The self check needs the asking run's agent and Space. Fail closed: an unreadable or empty
+    // spec, agent URN or Space refuses here, before any later check, never skips `delegate_self`.
+    let (spec_json, _, agent) = store
         .get_run_spec_context(run_id)
-        .ok()
-        .and_then(|(_, _, agent)| agent)
-        .unwrap_or_default();
-    let (parent_space, parent_thread) = crate::grants::run_place(store, run_id);
+        .map_err(|_| unchecked("the run's agent and Space"))?;
+    let parent_agent = agent
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| unchecked("the run's agent"))?;
+    let run_spec = spec_json
+        .and_then(|json| {
+            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
+        })
+        .ok_or_else(|| unchecked("the run's Space"))?;
+    let parent_space = run_spec.space_id.trim().to_string();
+    if parent_space.is_empty() {
+        return Err(unchecked("the run's Space"));
+    }
+    let parent_thread = run_spec.thread_id.trim().to_string();
 
     // 2. Argument shape (PA-R209).
     let (agent_urn, title, message, thread_id) = check_shape(args)?;
@@ -571,16 +584,14 @@ pub(crate) fn check_with_limit(
             "an agent cannot hand a job to itself or to its own Space",
         )
     };
-    if agent_urn == parent_agent.trim() {
+    if agent_urn == parent_agent {
         return Err(self_refusal());
     }
-    if !parent_space.is_empty() {
-        let defaults = store
-            .default_space_ids(&owner, &agent_urn)
-            .map_err(|_| unchecked("the target's Space"))?;
-        if defaults.iter().any(|id| *id == parent_space) {
-            return Err(self_refusal());
-        }
+    let defaults = store
+        .default_space_ids(&owner, &agent_urn)
+        .map_err(|_| unchecked("the target's Space"))?;
+    if defaults.contains(&parent_space) {
+        return Err(self_refusal());
     }
 
     // 4. Access (PA-R206, PA-R207). A missing URN and a hidden agent answer through the same
@@ -1358,6 +1369,60 @@ mod tests {
         let err = refused(&store, &person, &good(KID), 2);
         assert!(err.starts_with("delegate_limit:"), "{err}");
         check_with_limit(&store, "run-other", &good(KID), 2).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_asking_run_refuses_unchecked_before_the_self_check() {
+        let store = world();
+        let person = person_run(&store);
+        let space = assistant_space(&store);
+        // Delegating to itself would be `delegate_self` if the run could be read; none of these
+        // may skip that check or fall through to a later one (here even a bad shape).
+        let to_self = good(ASSISTANT);
+        let bad_shape = args(&[("agentUrn", KID), ("title", ""), ("message", "M")]);
+        let set = |run: &str, column: &str, value: Option<&str>| {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    &format!("UPDATE runs SET {column} = ?1 WHERE run_id = ?2"),
+                    params![value, run],
+                )
+                .unwrap();
+        };
+        let empty_space = vam_spec::encoding::proto_to_json(
+            "vam.v1.RunSpec",
+            &vam_spec::v1::RunSpec {
+                thread_id: "th_asking".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cases: [(&str, Option<&str>); 6] = [
+            ("agent_urn", None),
+            ("agent_urn", Some("  ")),
+            ("spec_json", None),
+            ("spec_json", Some("not json")),
+            ("spec_json", Some("{}")),
+            ("spec_json", Some(&empty_space)),
+        ];
+        for (n, (column, value)) in cases.into_iter().enumerate() {
+            let run = format!("run-broken-{n}");
+            add_run(&store, &run, None, &space);
+            set(&run, column, value);
+            for a in [&to_self, &bad_shape] {
+                let err = refused(&store, &run, a, 4);
+                assert!(
+                    err.starts_with("delegate_unchecked:"),
+                    "{column}={value:?}: {err}"
+                );
+            }
+        }
+        // A run that does not exist is unchecked too, and the good run still reaches the check.
+        let err = refused(&store, "run-absent", &to_self, 4);
+        assert!(err.starts_with("delegate_unchecked:"), "{err}");
+        assert!(refused(&store, &person, &to_self, 4).starts_with("delegate_self:"));
     }
 
     #[test]
