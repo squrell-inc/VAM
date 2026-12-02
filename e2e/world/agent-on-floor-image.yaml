@@ -1,0 +1,19 @@
+piece: agent-on-floor-image
+kind: agent
+# Not written at given: the image it names exists only after a step builds it.
+deferred: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that names the vam-fixture/floor-image:1 image
+    description: Agent that names the vam-fixture/floor-image:1 image
+    role: Tester
+    systemInstructions: Use read_file and write_file when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    imageRef: vam-fixture/floor-image:1
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
