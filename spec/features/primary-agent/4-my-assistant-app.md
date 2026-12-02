@@ -90,13 +90,13 @@ and read one without `agentUrn` or `label` as absent (today `normalizeMePayload`
 field, `types/vam.ts:309-359`).
 Proves: Unproven (unit test: src/types/vam.me.test.ts::keeps primaryAgent from /v1/me and drops a malformed one)
 Contract: GET /v1/me, 200, `primaryAgent` (PrimaryAgent)
-Status: pending
+Status: met
 
 **PA-R302** WHEN the identity is restored from local storage at start-up THE SYSTEM SHALL keep the
 saved `primaryAgent` until the live `/v1/me` answer replaces it, including replacing it with none.
 Proves: Unproven (unit test: src/types/vam.me.test.ts::a live /v1/me without primaryAgent clears the saved one)
 Contract: GET /v1/me, 200, `primaryAgent` (PrimaryAgent)
-Status: pending
+Status: met
 
 ### Home opens on the assistant
 
@@ -107,38 +107,38 @@ Status: pending
 `spaceId` on that Space's latest thread, or a new thread there when it has none (owner decisions 3, 7).
 Proves: home-opens-on-the-assistant-space-and-latest-thread
 Contract: GET /v1/me `primaryAgent.agentUrn`, `primaryAgent.spaceId`; GET /v1/agents; GET /v1/spaces/{id} `threads[]`
-Status: pending
+Status: met
 
 **PA-R304** WHEN `primaryAgent` is present without `spaceId` THE SYSTEM SHALL open the assistant on
 the `default` Space placeholder with a new thread, so the first message lands in that agent's
 default Space as today (`services/spaces.ts:60-62`).
 Proves: home-opens-the-assistant-before-its-space-exists
 Contract: GET /v1/me `primaryAgent` (no `spaceId`)
-Status: pending
+Status: met
 
 **PA-R305** WHEN `primaryAgent` is absent THE SYSTEM SHALL open exactly as today: the first listed
 agent on its most recent Space and thread (`layouts/AppLayout.tsx:503-553`, `:589-591`).
 Proves: home-without-an-assistant-opens-the-agent-list-as-today
 Contract: GET /v1/me (no `primaryAgent`)
-Status: pending
+Status: met
 
 **PA-R331** WHEN `primaryAgent` is present but the agent list fails to load, or loads without
 `primaryAgent.agentUrn`, THE SYSTEM SHALL open as PA-R305 does (owner decision 7).
 Proves: home-falls-back-when-the-assistant-is-not-in-the-agent-list
 Contract: GET /v1/me `primaryAgent.agentUrn`; GET /v1/agents
-Status: pending
+Status: met
 
 **PA-R306** WHEN the address names an agent, Space or thread THE SYSTEM SHALL open that and not
 move the person to the assistant.
 Proves: another-agent-stays-one-tap-away
 Contract: GET /v1/me `primaryAgent`
-Status: pending
+Status: met
 
 **PA-R325** WHEN the person picks another agent in the sidebar THE SYSTEM SHALL open that agent as
 today, with the sidebar still listing every agent from `GET /v1/agents`.
 Proves: another-agent-stays-one-tap-away
 Contract: GET /v1/agents
-Status: pending
+Status: met
 
 ### Settings: My assistant
 
@@ -146,7 +146,7 @@ Status: pending
 own pick (`source: user`) or the default (`source: node`), or that none is set.
 Proves: a-member-picks-their-assistant-and-home-follows
 Contract: GET /v1/me `primaryAgent.label`, `primaryAgent.source`
-Status: pending
+Status: met
 
 **PA-R308** WHEN the person changes their assistant THE SYSTEM SHALL offer the agents from
 `GET /v1/agents` (the agents they may use; `services/agents.ts:581`) and, for the chosen agent,
@@ -154,27 +154,27 @@ Status: pending
 (`services/workspaces.ts:739`) (owner decision 4).
 Proves: a-member-picks-their-assistant-and-home-follows
 Contract: GET /v1/agents; GET /v1/spaces?agentUrn=
-Status: pending
+Status: met
 
 **PA-R309** WHEN the person saves a choice THE SYSTEM SHALL send `PUT /v1/me/primary-agent` with
 `{agentUrn}` for "Its default" or `{agentUrn, spaceId}` for a named Space, and a new
 `Idempotency-Key` for each save.
 Proves: a-member-picks-their-assistant-and-home-follows
 Contract: PUT /v1/me/primary-agent (PutMyPrimaryAgentRequest, IdempotencyKeyHeader)
-Status: pending
+Status: met
 
 **PA-R310** WHEN the person chooses to go back to the default THE SYSTEM SHALL send
 `PUT /v1/me/primary-agent` with an empty `agentUrn`.
 Proves: a-member-clears-their-assistant-back-to-the-default
 Contract: PUT /v1/me/primary-agent, empty `agentUrn`
-Status: pending
+Status: met
 
 **PA-R311** WHEN `PUT /v1/me/primary-agent` answers 200 THE SYSTEM SHALL store the returned
 `primaryAgent`, or its absence, on the identity at once, so the section, the banner and the next
 Home open follow it without a reload.
 Proves: a-member-picks-their-assistant-and-home-follows, a-member-clears-their-assistant-back-to-the-default
 Contract: PUT /v1/me/primary-agent, 200 (PutMyPrimaryAgentResponse)
-Status: pending
+Status: met
 
 **PA-R312** WHEN `PUT /v1/me/primary-agent` answers 404, 403 with `agent_access_required:`, 409 with
 `space_agent_mismatch:`, or any other error (a 403 without that marker, such as a key with no user
@@ -185,7 +185,7 @@ first." with a link to its Marketplace page; 409 "That Space belongs to a differ
 reload the Spaces; any other "Could not save your assistant. Try again."
 Proves: an-assistant-pick-refusal-is-explained
 Contract: PUT /v1/me/primary-agent, 403, 404, 409
-Status: pending
+Status: met
 
 **PA-R313** WHEN the app runs as the desktop (Tauri) build THE SYSTEM SHALL carry `primaryAgent`
 through its `MeInfo` (`src-tauri/src/vamd.rs:35-58`, which drops unknown fields today) and send the
@@ -195,7 +195,7 @@ Proves: Unproven (unit tests: src-tauri/src/vamd.rs::me_info_keeps_primary_agent
 src-tauri/src/vamd.rs::put_my_primary_agent_sends_the_idempotency_key_and_path, a `serve_once`
 test like `access_commands_send_the_idempotency_key_and_path` at `:3207`)
 Contract: GET /v1/me `primaryAgent`; PUT /v1/me/primary-agent
-Status: pending
+Status: met
 
 ### Stale banner
 
@@ -204,13 +204,13 @@ says the person is on the default assistant, names `primaryAgent.label`, and lin
 assistant section (owner decision 1).
 Proves: a-stale-assistant-shows-the-default-banner
 Contract: GET /v1/me `primaryAgent.stale`, `primaryAgent.label`
-Status: pending
+Status: met
 
 **PA-R326** WHEN `primaryAgent.stale` reads false or `primaryAgent` is absent THE SYSTEM SHALL show
 no stale banner.
 Proves: a-stale-assistant-shows-the-default-banner, home-opens-on-the-assistant-space-and-latest-thread
 Contract: GET /v1/me `primaryAgent.stale`
-Status: pending
+Status: met
 
 ### In a thread
 
@@ -219,89 +219,89 @@ for its `origin` and `children` (the app reads only `.../messages` today,
 `services/workspaces.ts:998-1020`).
 Proves: a-child-thread-shows-where-it-came-from, started-from-here-lists-the-children-and-opens-one
 Contract: GET /v1/workspaces/{id}/threads/{thread}, 200, `origin` (ThreadOrigin), `children` (ThreadChild[])
-Status: pending
+Status: met
 
 **PA-R334** WHEN that thread read fails THE SYSTEM SHALL show the thread and its messages as today,
 with no badge and no panel.
 Proves: started-from-here-lists-the-children-and-opens-one
 Contract: GET /v1/workspaces/{id}/threads/{thread}, error
-Status: pending
+Status: met
 
 **PA-R316** WHEN the open thread's `origin.kind` is `sub_agent`, whatever its other fields, THE
 SYSTEM SHALL show the badge "Started by your assistant" linking to `fromThreadId` in `fromSpaceId`,
 under the agent `startedBy.agentUrn` when present.
 Proves: a-child-thread-shows-where-it-came-from
 Contract: GET /v1/workspaces/{id}/threads/{thread} `origin.kind`, `fromSpaceId`, `fromThreadId`, `startedBy`
-Status: pending
+Status: met
 
 **PA-R330** WHEN the open thread's `origin.kind` is anything other than `sub_agent`, or `origin` is
 absent, THE SYSTEM SHALL show no origin badge.
 Proves: a-child-thread-shows-where-it-came-from
 Contract: GET /v1/workspaces/{id}/threads/{thread} `origin.kind`
-Status: pending
+Status: met
 
 **PA-R317** WHEN the open thread's `children` is not empty THE SYSTEM SHALL show a "Started from
 here" panel with one row per child in the order served, each showing `label`, `agentLabel` and
 `state`.
 Proves: started-from-here-lists-the-children-and-opens-one
 Contract: GET /v1/workspaces/{id}/threads/{thread} `children` (ThreadChild)
-Status: pending
+Status: met
 
 **PA-R327** WHEN the open thread's `children` is empty THE SYSTEM SHALL show no "Started from
 here" panel.
 Proves: started-from-here-lists-the-children-and-opens-one
 Contract: GET /v1/workspaces/{id}/threads/{thread} `children: []`
-Status: pending
+Status: met
 
 **PA-R328** WHEN the person taps a row of the "Started from here" panel THE SYSTEM SHALL open that
 child's thread from its `spaceId` and `threadId`, under the agent `agentUrn`.
 Proves: started-from-here-lists-the-children-and-opens-one
 Contract: ThreadChild `spaceId`, `threadId`, `agentUrn`
-Status: pending
+Status: met
 
 **PA-R318** WHEN a user-side message has `author.kind: your_agent` THE SYSTEM SHALL label its bubble
 "From <author.label>" and not show it as the person's own message (`services/workspaces.ts:888-985`
 drops `author` today).
 Proves: a-report-shows-as-from-the-other-agent
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages `records[].author` (MessageAuthor)
-Status: pending
+Status: met
 
 **PA-R329** WHEN a user-side message has `author.kind: you`, or no `author`, THE SYSTEM SHALL show it
 as the person's own message, as today.
 Proves: a-report-shows-as-from-the-other-agent
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages `records[].author`
-Status: pending
+Status: met
 
 **PA-R319** WHEN a `your_agent` message is shown THE SYSTEM SHALL render its text as plain text,
 never as markdown links, images or HTML, because it is another agent's words (design section 5,
 injected text).
 Proves: a-report-shows-as-from-the-other-agent
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages `records[].message`
-Status: pending
+Status: met
 
 **PA-R336** WHEN the stale banner shows THE SYSTEM SHALL word it "Your chosen assistant isn't
 available right now, so you're using <label>, the default." with a "Choose another" link to the My assistant section (owner decision 6).
 Proves: a-stale-assistant-shows-the-default-banner
 Contract: GET /v1/me `primaryAgent.stale`, `primaryAgent.label`
-Status: pending
+Status: met
 
 **PA-R340** WHEN the person dismisses the stale banner THE SYSTEM SHALL hide it for the current app
 session only, and show it again on the next app open while `stale` stays true (owner decision 6).
 Proves: a-stale-assistant-shows-the-default-banner
 Contract: GET /v1/me `primaryAgent.stale`
-Status: pending
+Status: met
 
 **PA-R338** WHEN the "Started by your assistant" badge shows and `origin.startedBy.label` is present
 THE SYSTEM SHALL show that label as the badge's tooltip (owner decision 10).
 Proves: a-child-thread-shows-where-it-came-from
 Contract: ThreadOrigin `startedBy.label`
-Status: pending
+Status: met
 
 **PA-R339** WHEN the My assistant section opens and `primaryAgent` is absent THE SYSTEM SHALL say
 "None set, the app opens your agent list" and still offer a pick (owner decision 7).
 Proves: home-without-an-assistant-opens-the-agent-list-as-today
 Contract: GET /v1/me, no `primaryAgent`
-Status: pending
+Status: met
 
 ### The `vam.delegation` card
 
