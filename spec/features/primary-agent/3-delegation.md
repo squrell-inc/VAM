@@ -132,16 +132,16 @@ Status: met
 **PA-R215** WHEN the target Space has a live task THE SYSTEM SHALL queue the child as a whole run,
 never steer it into the live task, and start it when the Space frees.
 Proves: a-delegation-to-a-busy-space-waits-its-turn
-Status: pending
+Status: met
 
 **PA-R216** WHEN a queued child is still waiting 24 hours after it was queued THE SYSTEM SHALL
 never start it and record it as `not_started`.
 Proves: Unproven (unit test: vam-orchestrator::delegation::queued_child_expires_after_24h)
-Status: pending
+Status: met
 
 **PA-R217** WHEN a queued child comes to start and its Space is gone or the person may no longer
 use the agent THE SYSTEM SHALL not start it and record it as `not_started`.
-Proves: a-queued-delegation-whose-access-is-removed-reports-not-started
+Proves: a-queued-delegation-whose-access-is-removed-reports-not-started; Unproven (unit test: vam-orchestrator::delegation::a_queued_child_whose_space_is_gone_is_not_started, vam-orchestrator::delegation::a_queued_child_is_not_started_when_access_is_removed_the_key_revoked_or_the_user_deactivated)
 Status: pending
 
 **PA-R218** WHEN any run whose `runs.source` is not NULL calls a loop-guarded tool (such as
@@ -306,4 +306,5 @@ All fifteen recommendations were taken ("go with recommendations").
 | 2026-12-02 | PA-R210, PA-R224, PA-R228, PA-R231 | B | Roshan | #274 | Child first message author `your_agent` (assistant); joined report shape; receipt field names; outcome values (decisions 7, 8, 9, 15). |
 | 2026-12-02 | PA-R222, PA-R223 | B | Roshan | #274 | `vam.delegation` host-only (not in `SHOW_JIGS`); card carries `spaceId`/`threadId`, PA4 decides the tap (decisions 10, 11). |
 | 2026-12-02 | PA-R204, PA-R217 | B | Roshan | #274 | No `run.finished` for child or report runs; shared App runs refused; queued child re-checked as the asking caller (decisions 12, 13, 14). |
+| 2026-12-02 | PA-R217 | A | plan (class A) | W5 | Proves line names the W5 unit tests for the Space-gone case (no delete route) and the access, revoked-key and deactivated-user cases; Status stays `pending` until D9 is green (W6). |
 | 2026-12-02 | PA-R211, PA-R212 | A | plan (class A) | W3 | Proves lines name the W3 unit tests that show the origin columns and the origin JSON on both reads; no behaviour change. |

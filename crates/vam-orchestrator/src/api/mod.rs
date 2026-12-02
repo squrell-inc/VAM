@@ -14,7 +14,7 @@ pub mod contacts;
 pub mod decide;
 pub mod delegate_start;
 pub mod error;
-mod inbox;
+pub(crate) mod inbox;
 pub mod login;
 pub mod marketplaces;
 pub mod mcp_connections;

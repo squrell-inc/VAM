@@ -52,6 +52,12 @@ pub const STATE_NOT_STARTED: &str = "not_started";
 pub const STATE_WAITING: &str = "waiting";
 /// The built-in Jig of the card (host-only: not in `SHOW_JIGS`).
 pub const CARD_JIG: &str = "vam.delegation";
+/// The tool's answer when the child starts now (PA-R213).
+pub const ANSWER_STARTED: &str = "started";
+/// The tool's answer when the child waits behind a live task in its Space (PA-R213, R215).
+pub const ANSWER_QUEUED: &str = "queued";
+/// How long a queued child may wait before it is never started (PA-R216): 24 hours.
+pub const QUEUE_WINDOW_SECS: i64 = 24 * 60 * 60;
 
 // ---------------------------------------------------------------------------------------------
 // Store
@@ -83,6 +89,9 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     )?;
     // The caller copy the child starts as (owner decision 14); ids and scopes, never a secret.
     crate::spaces::add_column_if_missing(connection, "delegations", "caller_json", "TEXT")?;
+    // What the tool first answered (`started` or `queued`, PA-R213), so a replay of the call
+    // answers the same; NULL in rows recorded before PA-3.7 reads `started`.
+    crate::spaces::add_column_if_missing(connection, "delegations", "answer_state", "TEXT")?;
     Ok(())
 }
 
@@ -729,8 +738,8 @@ pub struct Answer {
     pub agent_label: String,
     pub space_id: String,
     pub thread_id: String,
-    /// `started`. A busy target Space still answers `started` here and the child waits PENDING
-    /// until the Space frees; W5 (PA-3.7, PA-R215) replaces that with `queued`.
+    /// [`ANSWER_STARTED`], or [`ANSWER_QUEUED`] when a live task held the target Space and the
+    /// child was queued behind it as a whole run (PA-R215).
     pub state: &'static str,
 }
 
@@ -799,6 +808,16 @@ fn child_spec(
     }
 }
 
+/// The stored first answer of a delegation; a row from before PA-3.7 has none and answered
+/// `started`.
+fn answer_state(stored: Option<&str>) -> &'static str {
+    if stored == Some(ANSWER_QUEUED) {
+        ANSWER_QUEUED
+    } else {
+        ANSWER_STARTED
+    }
+}
+
 /// The answer of a call recorded before (a replay of the same tool call).
 fn replayed(
     c: &Connection,
@@ -811,15 +830,18 @@ fn replayed(
             vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
         })
         .ok_or_else(|| unchecked("the earlier delegation"))?;
-    let recorded: Option<String> = c
+    let recorded: Option<(String, Option<String>)> = c
         .query_row(
-            "SELECT agent_urn FROM delegations WHERE child_run_id = ?1",
+            "SELECT agent_urn, answer_state FROM delegations WHERE child_run_id = ?1",
             [child_run_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|_| unchecked("the earlier delegation"))?;
-    if recorded.as_deref() != Some(checked.agent_urn.as_str()) {
+    let Some((agent_urn, answered)) = recorded else {
+        return Err(unchecked("the earlier delegation"));
+    };
+    if agent_urn != checked.agent_urn {
         return Err(unchecked("the earlier delegation"));
     }
     Ok(Answer {
@@ -828,7 +850,7 @@ fn replayed(
         agent_label: checked.agent_label.clone(),
         space_id: spec.space_id,
         thread_id: spec.thread_id,
-        state: "started",
+        state: answer_state(answered.as_deref()),
     })
 }
 
@@ -839,6 +861,15 @@ fn replayed(
 /// limit is counted again inside the same transaction, so two calls at once cannot pass it
 /// (PA-R208). The starter (`api::delegate_start`) starts the run; it does not depend on the
 /// asking run, which may end or die meanwhile.
+///
+/// When a live task holds the target Space (PA-R215), the child is queued behind it in the same
+/// step: a `run_inbox` QUEUE row whose run is the child's PENDING run, carried as a whole run
+/// like a triggered fire (never a steer), with the caller copy's `not_after` 24 hours out
+/// (PA-R216). The row reads `queued` and the tool answers `queued`. The busy check runs just
+/// before the transaction: a task that ends in between leaves the queued child behind an ended
+/// run, which the queue starter starts on its next pass; a task that takes the Space in
+/// between makes the start answer Busy, and the starter queues the child then
+/// ([`queue_after_busy_start`]).
 pub(crate) fn record_child(
     store: &SqliteWorkflowStore,
     checked: &Checked,
@@ -856,6 +887,15 @@ pub(crate) fn record_child(
     let start_key = format!("delegate-start:{}:{call}", checked.parent_run_id);
     let caller_json =
         serde_json::to_string(&checked.caller).map_err(|_| unchecked("the person who asked"))?;
+    // The live task on the target Space, if any, read before the store lock (the busy check
+    // takes the lock itself). Only an existing Space can be busy: a default Space made below
+    // is new.
+    let busy_behind = known_target_space(store, &owner, checked).and_then(|space| {
+        crate::api::inbox::holding_run_on(store, &space)
+            .ok()
+            .flatten()
+            .map(|run| (space, run))
+    });
 
     let c = store
         .connection
@@ -980,6 +1020,33 @@ pub(crate) fn record_child(
     .map_err(db)?;
     crate::workflow::append_outbox(&tx, &child_run_id, "vam.v1.run.created", "queued")
         .map_err(|_| unchecked("the child run"))?;
+    // Queue it behind the live task of its Space (PA-R215). A task that ended since the check
+    // (or an inbox that is full) leaves the child to the starter, which queues it on Busy.
+    let queued = match busy_behind.filter(|(space, _)| *space == space_id) {
+        Some((_, live_run)) => match enqueue_on(
+            &tx,
+            &live_run,
+            &child_run_id,
+            &owner,
+            &checked.message,
+            &space_id,
+            &thread.thread_id,
+            &spec_json,
+            &checked.caller,
+            now,
+        ) {
+            Ok(seq) => Some((live_run, seq)),
+            // Refused before anything was written: the task ended, or its inbox is full.
+            Err(OrchestratorError::Conflict(_) | OrchestratorError::InboxFull { .. }) => None,
+            Err(_) => return Err(unchecked("the queue of the target's Space")),
+        },
+        None => None,
+    };
+    let (row_state, answered) = if queued.is_some() {
+        (STATE_QUEUED, ANSWER_QUEUED)
+    } else {
+        (STATE_RUNNING, ANSWER_STARTED)
+    };
     insert_on(
         &tx,
         &DelegationRow {
@@ -991,7 +1058,7 @@ pub(crate) fn record_child(
             agent_urn: checked.agent_urn.clone(),
             title: checked.title.clone(),
             request_digest: request_digest(&checked.message),
-            state: STATE_RUNNING.to_string(),
+            state: row_state.to_string(),
             reason: String::new(),
             reported_at: None,
             created_at: now,
@@ -999,12 +1066,15 @@ pub(crate) fn record_child(
     )
     .map_err(|_| unchecked("the delegation"))?;
     tx.execute(
-        "UPDATE delegations SET caller_json = ?2 WHERE child_run_id = ?1",
-        params![child_run_id, caller_json],
+        "UPDATE delegations SET caller_json = ?2, answer_state = ?3 WHERE child_run_id = ?1",
+        params![child_run_id, caller_json, answered],
     )
     .map_err(db)?;
     tx.commit().map_err(db)?;
     drop(c);
+    if let Some((live_run, seq)) = &queued {
+        crate::inbox::emit_received(store, live_run, *seq, "QUEUE");
+    }
 
     Ok(Answer {
         child_run_id,
@@ -1012,8 +1082,146 @@ pub(crate) fn record_child(
         agent_label: checked.agent_label.clone(),
         space_id,
         thread_id: thread.thread_id,
-        state: "started",
+        state: answered,
     })
+}
+
+/// The target Space when it exists before the child is recorded: the named thread's Space, or
+/// the target's default Space for the person if it was made already. Read only, never made.
+fn known_target_space(
+    store: &SqliteWorkflowStore,
+    owner: &str,
+    checked: &Checked,
+) -> Option<String> {
+    if let Some((space, _)) = &checked.thread {
+        return Some(space.space_id.clone());
+    }
+    store
+        .find_default_space(owner, &checked.agent_urn, checked.kind)
+        .ok()
+        .flatten()
+        .map(|space| space.space_id)
+}
+
+/// Queues the child's PENDING run behind `live_run`, on the connection the caller holds: a
+/// `run_inbox` QUEUE row whose run is the child's own (no second run is made), holding the
+/// whole recorded request and the caller copy with `not_after` = `queued_at` + 24 h. The
+/// queue starter (`api/queue.rs`) starts it as it starts a triggered fire: never as a steer,
+/// only once the task it waits behind has ended and the Space is free, and never past its
+/// window (PA-R215, R216). Returns the row's `seq`.
+#[allow(clippy::too_many_arguments)] // one row's fields, written once
+fn enqueue_on(
+    c: &Connection,
+    live_run: &str,
+    child_run_id: &str,
+    owner: &str,
+    message: &str,
+    space_id: &str,
+    thread_id: &str,
+    spec_json: &str,
+    caller: &crate::inbox::QueuedCaller,
+    queued_at: i64,
+) -> Result<i64, OrchestratorError> {
+    let mut caller = caller.clone();
+    caller.not_after = Some(queued_at + QUEUE_WINDOW_SECS);
+    let start = crate::inbox::QueuedStart {
+        request: spec_json.to_string(),
+        caller,
+    };
+    let queued_spec_json =
+        serde_json::to_string(&start).map_err(|e| OrchestratorError::Core(e.to_string()))?;
+    crate::inbox_store::insert_queued_entry_on(
+        c,
+        &crate::inbox_store::NewInboxRow {
+            run_id: live_run.to_string(),
+            mode: "QUEUE".to_string(),
+            idempotency_key: format!("delegate-queue:{child_run_id}"),
+            owner_user_id: owner.to_string(),
+            text: message.to_string(),
+            thread_ref: thread_id.to_string(),
+            workspace_id: space_id.to_string(),
+            queued_spec_json: Some(queued_spec_json),
+        },
+        child_run_id,
+    )
+}
+
+/// A recorded child whose start answered Busy (a task took its Space after the tool answered
+/// `started`): it is queued behind that task now, with its 24-hour window from now, and its
+/// row and card read `queued` (PA-R215, R216). `false` when nothing holds the Space any more
+/// (the starter tries again) or the child cannot be queued.
+pub fn queue_after_busy_start(store: &SqliteWorkflowStore, child_run_id: &str) -> bool {
+    let Ok(Some(row)) = store.get_delegation(child_run_id) else {
+        return false;
+    };
+    let Some((space_id, thread_id)) = child_place(store, child_run_id) else {
+        return false;
+    };
+    let Ok(Some(live_run)) = crate::api::inbox::holding_run_on(store, &space_id) else {
+        return false;
+    };
+    let caller: Option<crate::inbox::QueuedCaller> = store.connection.lock().ok().and_then(|c| {
+        c.query_row(
+            "SELECT caller_json FROM delegations WHERE child_run_id = ?1",
+            [child_run_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+    });
+    let spec_json = store
+        .get_run_spec_context(child_run_id)
+        .ok()
+        .and_then(|(json, _, _)| json);
+    let (Some(caller), Some(spec_json)) = (caller, spec_json) else {
+        return false;
+    };
+    // The message text the queue row holds; the run's prompt is the asked message.
+    let message =
+        vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &spec_json)
+            .map(|spec| crate::run_context::extract_prompt_from_inputs(&spec))
+            .unwrap_or_default();
+    let seq = {
+        let Ok(c) = store.connection.lock() else {
+            return false;
+        };
+        let Ok(tx) = c.unchecked_transaction() else {
+            return false;
+        };
+        let moved = tx
+            .execute(
+                "UPDATE delegations SET state = 'queued' WHERE child_run_id = ?1 \
+                 AND state = 'running'",
+                [child_run_id],
+            )
+            .unwrap_or(0);
+        if moved == 0 {
+            return false;
+        }
+        let seq = match enqueue_on(
+            &tx,
+            &live_run,
+            child_run_id,
+            &row.owner_user_id,
+            &message,
+            &space_id,
+            &thread_id,
+            &spec_json,
+            &caller,
+            crate::catalog::unix_timestamp(),
+        ) {
+            Ok(seq) => seq,
+            Err(_) => return false, // rolled back: still `running`, tried again next pass
+        };
+        if tx.commit().is_err() {
+            return false;
+        }
+        seq
+    };
+    crate::inbox::emit_received(store, &live_run, seq, "QUEUE");
+    emit_card(store, child_run_id, Some(STATE_QUEUED));
+    true
 }
 
 /// Answer for a `delegate_run` call after the approval. `Err` is the text of a typed tool error.
@@ -1061,22 +1269,23 @@ fn replay_answer(
     };
     let owner = crate::owner::resolved_owner(&owner).to_string();
     let run_key = format!("{DELEGATE_SOURCE_PREFIX}{run_id}:{call}");
-    let earlier: Option<(String, Option<String>, Option<String>)> = {
+    type Earlier = (String, Option<String>, Option<String>, Option<String>);
+    let earlier: Option<Earlier> = {
         let c = store
             .connection
             .lock()
             .map_err(|_| unchecked("the store"))?;
         c.query_row(
-            "SELECT r.run_id, r.spec_json, d.agent_urn FROM runs r \
+            "SELECT r.run_id, r.spec_json, d.agent_urn, d.answer_state FROM runs r \
              LEFT JOIN delegations d ON d.child_run_id = r.run_id \
              WHERE r.owner_user_id = ?1 AND r.idempotency_key = ?2",
             params![owner, run_key],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(|_| unchecked("the earlier delegation"))?
     };
-    let Some((child_run_id, spec_json, agent_urn)) = earlier else {
+    let Some((child_run_id, spec_json, agent_urn, answered)) = earlier else {
         return Ok(None);
     };
     let spec = spec_json
@@ -1091,7 +1300,8 @@ fn replay_answer(
         agent_urn,
         space_id: spec.space_id,
         thread_id: spec.thread_id,
-        state: "started",
+        // The first answer as recorded: `queued` for a child that was queued (W4 follow-up).
+        state: answer_state(answered.as_deref()),
     }))
 }
 
@@ -1115,6 +1325,134 @@ pub fn children_to_start(store: &SqliteWorkflowStore) -> Vec<String> {
 /// Host reasons of a child that never ran (owner decision 15).
 pub const REASON_NO_ACCESS: &str = "no access";
 pub const REASON_START_FAILED: &str = "start failed";
+/// A queued child still waiting 24 hours after it was queued (PA-R216).
+pub const REASON_EXPIRED: &str = "expired";
+/// The child's Space no longer exists when it comes to start (PA-R217).
+pub const REASON_SPACE_GONE: &str = "Space gone";
+/// The person stopped the child before it ran, or stopped it while it ran.
+pub const REASON_STOPPED: &str = "stopped";
+/// A child that ran and hit its time limit.
+pub const REASON_TIMED_OUT: &str = "timed out";
+
+/// A child whose run ended before it ever ran (the queue expired it, failed it at the start
+/// or a person cancelled it): the delegation reads `not_started` with the short host reason
+/// (owner decision 15; open question 6: the run itself ended EXPIRED, FAILED or CANCELLED),
+/// and the card says so. Only an open row (`queued`, `running`) of a run that never had a
+/// session changes, so a repeat, or a run that started and then failed, changes nothing.
+/// `true` when the row changed.
+pub fn never_started(store: &SqliteWorkflowStore, child_run_id: &str, reason: &str) -> bool {
+    let changed = store
+        .connection
+        .lock()
+        .ok()
+        .and_then(|c| {
+            c.execute(
+                "UPDATE delegations SET state = 'not_started', reason = ?2 \
+                 WHERE child_run_id = ?1 AND state IN ('queued', 'running') \
+                   AND EXISTS (SELECT 1 FROM runs WHERE run_id = ?1 AND session_id IS NULL \
+                               AND state IN ('FAILED', 'EXPIRED', 'CANCELLED'))",
+                params![child_run_id, reason],
+            )
+            .ok()
+        })
+        .unwrap_or(0);
+    if changed > 0 {
+        tracing::info!("delegation: {child_run_id}: not started ({reason})");
+        emit_card(store, child_run_id, Some(STATE_NOT_STARTED));
+    }
+    changed > 0
+}
+
+/// The start-time checks of a queued child, beyond the caller copy the queue re-checks
+/// itself (`QueuedCaller::to_caller`: revoked key, deactivated user, owner decision 14):
+/// its Space must still exist, and the person must still be allowed to use the agent, read
+/// with the re-checked caller as a message into a live run is (`api/inbox.rs`
+/// `send_run_message`). `None` when it may start, or when the run is no delegated child;
+/// else the short reason and the message the run ends with (PA-R217).
+pub fn recheck_queued_child(
+    store: &SqliteWorkflowStore,
+    caller: &crate::api::run_start::RunCaller,
+    child_run_id: &str,
+) -> Option<(&'static str, String)> {
+    let row = store.get_delegation(child_run_id).ok().flatten()?;
+    let owner = crate::owner::resolved_owner(&row.owner_user_id).to_string();
+    let Some((space_id, _)) = child_place(store, child_run_id) else {
+        return Some((
+            REASON_START_FAILED,
+            "the delegated run's request is unreadable".to_string(),
+        ));
+    };
+    match store.get_space(&owner, &space_id) {
+        Ok(_) => {}
+        Err(OrchestratorError::NotFound(_)) => {
+            return Some((
+                REASON_SPACE_GONE,
+                "the delegated run was not started: its Space is gone".to_string(),
+            ))
+        }
+        Err(e) => {
+            return Some((
+                REASON_START_FAILED,
+                format!("the delegated run was not started: {e}"),
+            ))
+        }
+    }
+    let urn = row.agent_urn.as_str();
+    let org_admin = caller.users_admin;
+    let no_access = || {
+        Some((
+            REASON_NO_ACCESS,
+            "the delegated run was not started: the person may no longer use the agent".to_string(),
+        ))
+    };
+    let record = match store.get_agent_record_admitted(urn, &owner, org_admin) {
+        Ok(record) => record,
+        Err(OrchestratorError::NotFound(_)) => return no_access(),
+        Err(e) => {
+            return Some((
+                REASON_START_FAILED,
+                format!("the delegated run was not started: {e}"),
+            ))
+        }
+    };
+    let own_draft = record.channel == vam_spec::v1::SkillChannel::Draft as i32
+        && crate::owner::resolved_owner(&record.owner_user_id) == owner;
+    if crate::agent_access::require_usable(store, urn, &owner, org_admin, own_draft, || {
+        crate::catalog::catalog_not_found("agents", urn)
+    })
+    .is_err()
+    {
+        return no_access();
+    }
+    None
+}
+
+/// The child's run was adopted by its start: a `queued` row becomes `running` here, once, and
+/// the card says `running` (PA-R223). A row that is not `queued` changes nothing and puts no
+/// card (a child that started at once already showed `running` when it was recorded).
+pub fn on_child_started(store: &SqliteWorkflowStore, child_run_id: &str) {
+    if mark_running(store, child_run_id) {
+        emit_card(store, child_run_id, Some(STATE_RUNNING));
+    }
+}
+
+/// `queued` to `running`, conditionally. `true` when this call moved it.
+fn mark_running(store: &SqliteWorkflowStore, child_run_id: &str) -> bool {
+    store
+        .connection
+        .lock()
+        .ok()
+        .and_then(|c| {
+            c.execute(
+                "UPDATE delegations SET state = 'running' \
+                 WHERE child_run_id = ?1 AND state = 'queued'",
+                [child_run_id],
+            )
+            .ok()
+        })
+        .unwrap_or(0)
+        > 0
+}
 
 /// A child that cannot start: its PENDING run ends FAILED with the message, and the
 /// delegation reads `not_started` with the short reason. A run that already left PENDING (it
@@ -1195,6 +1533,12 @@ pub fn prepare_child_start(store: &SqliteWorkflowStore, child_run_id: &str) -> O
         );
         return None;
     };
+    // The same start-time checks as a queued child's (PA-R217): Space gone, agent no longer
+    // usable.
+    if let Some((reason, message)) = recheck_queued_child(store, &caller, child_run_id) {
+        child_not_started(store, child_run_id, reason, &message);
+        return None;
+    }
     Some(ChildStart { caller, spec })
 }
 
@@ -1256,12 +1600,22 @@ pub fn children_json(
         if crate::owner::resolved_owner(&row.owner_user_id) != owner {
             continue;
         }
-        let Some((space_id, thread_id)) = child_place(store, &row.child_run_id) else {
-            continue;
-        };
-        let label = store
-            .get_thread(&row.owner_user_id, &space_id, &thread_id)
-            .ok()
+        // A child whose place cannot be read (its run spec is unreadable) is still listed,
+        // with empty ids and its title as the label, never dropped (W4 follow-up).
+        let (space_id, thread_id) = child_place(store, &row.child_run_id).unwrap_or_else(|| {
+            tracing::warn!(
+                "delegation: {}: child place not readable; listed without ids",
+                row.child_run_id
+            );
+            (String::new(), String::new())
+        });
+        let label = (!space_id.is_empty())
+            .then(|| {
+                store
+                    .get_thread(&row.owner_user_id, &space_id, &thread_id)
+                    .ok()
+            })
+            .flatten()
             .map(|t| t.label)
             .filter(|l| !l.trim().is_empty())
             .unwrap_or_else(|| row.title.clone());
@@ -1314,6 +1668,8 @@ pub fn emit_card(store: &SqliteWorkflowStore, child_run_id: &str, state: Option<
 /// Keeps a delegation in step with its child run: called after the run's state changed. An end
 /// writes `done` or `failed`; every change of a delegation's run puts a card in the asking
 /// thread (PAUSED reads `waiting`, RUNNING reads `running`, an end reads its new state).
+/// A `queued` row has not run: RUNNING or PAUSED first moves it to `running` (the start), and
+/// an end of a run that never ran reads `not_started` ([`never_started`]).
 pub fn on_run_state(store: &SqliteWorkflowStore, run_id: &str, run_state: &str) {
     let Ok(Some(row)) = store.get_delegation(run_id) else {
         return;
@@ -1321,12 +1677,27 @@ pub fn on_run_state(store: &SqliteWorkflowStore, run_id: &str, run_state: &str) 
     let open = row.state == STATE_RUNNING || row.state == STATE_QUEUED;
     let ended = match run_state {
         "SUCCEEDED" => Some((STATE_DONE, "")),
-        "CANCELLED" => Some((STATE_FAILED, "stopped")),
-        "TIMED_OUT" => Some((STATE_FAILED, "timed out")),
-        "EXPIRED" => Some((STATE_FAILED, "expired")),
+        "CANCELLED" => Some((STATE_FAILED, REASON_STOPPED)),
+        "TIMED_OUT" => Some((STATE_FAILED, REASON_TIMED_OUT)),
+        "EXPIRED" => Some((STATE_FAILED, REASON_EXPIRED)),
         "FAILED" | "REJECTED" => Some((STATE_FAILED, "")),
         _ => None,
     };
+    if row.state == STATE_QUEUED {
+        if let Some((_, reason)) = ended {
+            let reason = if reason.is_empty() {
+                REASON_START_FAILED
+            } else {
+                reason
+            };
+            if never_started(store, run_id, reason) {
+                return;
+            }
+        } else if matches!(run_state, "RUNNING" | "PAUSED") {
+            // The row is `running` before any card says so; the card follows below.
+            mark_running(store, run_id);
+        }
+    }
     if let Some((state, reason)) = ended {
         if !open {
             return; // `not_started`, or already ended: nothing changes
@@ -2777,5 +3148,500 @@ mod tests {
         ))
         .await;
         assert_eq!(read["origin"], expected);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // PA-3.7: a busy target Space queues the child (PA-R215, R216, R217)
+    // -----------------------------------------------------------------------------------------
+
+    const LIVE: &str = "run-live";
+
+    fn app(store: std::sync::Arc<SqliteWorkflowStore>) -> crate::api::AppState {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        let (manager, _rx) = crate::manager::SessionManager::new(
+            store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_vm_id, _cid| -> Box<dyn vam_core::Vmm> {
+                unreachable!("no VM boots in these tests")
+            }),
+        );
+        crate::api::AppState {
+            store: store.clone(),
+            vault: crate::secrets::SecretsVault::for_tests(store.clone()),
+            manager,
+            pdp: Arc::new(crate::api::auth::ControlPlanePdp::new().unwrap()),
+            listen_addr: "127.0.0.1:0".to_string(),
+            draining: Arc::new(AtomicBool::new(false)),
+            ready: Arc::new(AtomicBool::new(true)),
+            e2e_mock_scripts: false,
+        }
+    }
+
+    /// The person's own live task holds `KID`'s default Space (a run and its reservation).
+    fn busy_kid_space(store: &SqliteWorkflowStore) -> String {
+        let space = store
+            .default_space("u1", Some(KID), crate::spaces::DefaultKind::Released, "Kid")
+            .unwrap()
+            .space_id;
+        let live = vam_spec::v1::RunSpec {
+            space_id: space.clone(),
+            thread_id: "th_live".to_string(),
+            workspace_ref_uri: format!("volume://{space}"),
+            ..Default::default()
+        };
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &live).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO runs (run_id, state, revision, spec_json, agent_urn, owner_user_id) \
+                 VALUES (?1, 'RUNNING', 1, ?2, ?3, 'u1')",
+                params![LIVE, json, KID],
+            )
+            .unwrap();
+        store
+            .reserve_workspace(&space, LIVE, crate::catalog::unix_timestamp() + 3600)
+            .unwrap();
+        space
+    }
+
+    /// The live task ends and frees the Space.
+    fn free_space(store: &SqliteWorkflowStore) {
+        store.update_run_state(LIVE, "SUCCEEDED").unwrap();
+        store.release_run_reservation(LIVE).unwrap();
+    }
+
+    fn queue_row_of(
+        store: &SqliteWorkflowStore,
+        child: &str,
+    ) -> Option<crate::inbox_store::InboxRow> {
+        store
+            .list_queued()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.started_run_id.as_deref() == Some(child))
+    }
+
+    fn queued_start(row: &crate::inbox_store::InboxRow) -> crate::inbox::QueuedStart {
+        serde_json::from_str(row.queued_spec_json.as_deref().unwrap()).unwrap()
+    }
+
+    /// A delegation from the person's asking run to `KID` whose Space is busy: the child id.
+    fn queued_child(store: &SqliteWorkflowStore, person: &str, call: &str) -> String {
+        let answer: serde_json::Value =
+            serde_json::from_str(&run(store, person, &good(KID), call).unwrap()).unwrap();
+        assert_eq!(answer["state"], "queued", "{answer}");
+        answer["childRunId"].as_str().unwrap().to_string()
+    }
+
+    fn state_and_reason(store: &SqliteWorkflowStore, child: &str) -> (String, String) {
+        let d = store.get_delegation(child).unwrap().unwrap();
+        (d.state, d.reason)
+    }
+
+    fn rewrite_not_after(store: &SqliteWorkflowStore, child: &str, not_after: i64) {
+        let row = queue_row_of(store, child).unwrap();
+        let mut start = queued_start(&row);
+        start.caller.not_after = Some(not_after);
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE run_inbox SET queued_spec_json = ?3 WHERE run_id = ?1 AND seq = ?2",
+                params![row.run_id, row.seq, serde_json::to_string(&start).unwrap()],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_child_for_a_busy_space_is_queued_behind_the_live_task_and_starts_when_it_frees() {
+        let store = std::sync::Arc::new(world());
+        let state = app(store.clone());
+        let person = person_run(&store);
+        let space = busy_kid_space(&store);
+        let child = queued_child(&store, &person, "call-1");
+
+        // Row, children read and card all say `queued`; the child run waits PENDING.
+        assert_eq!(state_and_reason(&store, &child).0, STATE_QUEUED);
+        assert_eq!(
+            children_json(&store, "u1", "th_asking")[0]["state"],
+            "queued"
+        );
+        assert_eq!(
+            cards_of(&store, &person).last().unwrap()["data"]["state"],
+            "queued"
+        );
+        assert_eq!(run_row(&store, &child).0, "PENDING");
+        assert!(store.is_queued_run(&child));
+        assert!(
+            children_to_start(&store).is_empty(),
+            "the queue starts it, not the child starter"
+        );
+
+        // Queued as a whole run behind the live task, never a steer into it.
+        let row = queue_row_of(&store, &child).expect("a queue row");
+        assert_eq!(row.run_id, LIVE);
+        assert_eq!(row.mode, "QUEUE");
+        assert_eq!(row.workspace_id, space);
+        let live_inbox = store.list_inbox_messages(LIVE).unwrap();
+        assert!(
+            live_inbox.iter().all(|r| r.mode == "QUEUE"),
+            "no steer: {live_inbox:?}"
+        );
+        let start = queued_start(&row);
+        let request: vam_spec::v1::RunSpec =
+            vam_spec::encoding::json_to_proto("vam.v1.RunSpec", &start.request).unwrap();
+        assert_eq!(request.run_id.unwrap().urn, child);
+        assert_eq!(request.space_id, space);
+        assert_eq!(
+            start
+                .caller
+                .source
+                .as_ref()
+                .and_then(|s| s.record())
+                .as_deref(),
+            Some(&*format!("delegate:{person}"))
+        );
+        let created = store.get_delegation(&child).unwrap().unwrap().created_at;
+        assert_eq!(start.caller.not_after, Some(created + QUEUE_WINDOW_SECS));
+
+        // A replay answers `queued` again (W4 follow-up 1) and queues nothing new.
+        let again: serde_json::Value =
+            serde_json::from_str(&run(&store, &person, &good(KID), "call-1").unwrap()).unwrap();
+        assert_eq!(again["state"], "queued");
+        assert_eq!(again["childRunId"], child.as_str());
+        assert_eq!(store.list_queued().unwrap().len(), 1);
+
+        // While the task is live it waits.
+        assert!(matches!(
+            crate::api::queue::prepare_queued(&state, &row),
+            crate::api::queue::Next::Nothing
+        ));
+        assert_eq!(state_and_reason(&store, &child).0, STATE_QUEUED);
+
+        // The Space frees: the starter starts it, as the person, as this very run.
+        free_space(&store);
+        match crate::api::queue::prepare_queued(&state, &row) {
+            crate::api::queue::Next::Start {
+                queued_run, caller, ..
+            } => {
+                assert_eq!(queued_run, child);
+                assert_eq!(caller.owner_user_id, "u1");
+                assert!(caller.source.record().unwrap().starts_with("delegate:"));
+            }
+            crate::api::queue::Next::Nothing => panic!("the child should start"),
+        }
+
+        // The start adopts the run: `queued` becomes `running` before the card says so
+        // (W4 follow-up 2).
+        let spec_json = store.get_run_spec_context(&child).unwrap().0.unwrap();
+        let cards_before = cards_of(&store, &person).len();
+        let source = format!("delegate:{person}");
+        {
+            let _starting = store.begin_queue_start(&child);
+            store
+                .persist_run_spec_with_origin(
+                    &child,
+                    &spec_json,
+                    Some("sess-1"),
+                    KID,
+                    None,
+                    "u1",
+                    "u1",
+                    Some(&source),
+                    None,
+                )
+                .unwrap();
+        }
+        assert_eq!(state_and_reason(&store, &child).0, STATE_RUNNING);
+        let cards = cards_of(&store, &person);
+        assert_eq!(cards.len(), cards_before + 1);
+        assert_eq!(cards.last().unwrap()["data"]["state"], "running");
+        assert_eq!(
+            children_json(&store, "u1", "th_asking")[0]["state"],
+            "running"
+        );
+        store.update_run_state(&child, "SUCCEEDED").unwrap();
+        assert_eq!(state_and_reason(&store, &child).0, STATE_DONE);
+    }
+
+    #[test]
+    fn running_on_a_queued_row_moves_it_to_running_first() {
+        let store = world();
+        let person = person_run(&store);
+        busy_kid_space(&store);
+        let child = queued_child(&store, &person, "call-1");
+        store.update_run_state(&child, "RUNNING").unwrap();
+        assert_eq!(state_and_reason(&store, &child).0, STATE_RUNNING);
+        assert_eq!(
+            children_json(&store, "u1", "th_asking")[0]["state"],
+            "running"
+        );
+        assert_eq!(
+            cards_of(&store, &person).last().unwrap()["data"]["state"],
+            "running"
+        );
+    }
+
+    #[test]
+    fn a_queued_child_cancelled_before_it_ran_reads_not_started() {
+        let store = world();
+        let person = person_run(&store);
+        busy_kid_space(&store);
+        let child = queued_child(&store, &person, "call-1");
+        store.discard_queued_message(&child).unwrap().unwrap();
+        assert!(never_started(&store, &child, REASON_STOPPED));
+        assert_eq!(
+            state_and_reason(&store, &child),
+            (STATE_NOT_STARTED.into(), REASON_STOPPED.into())
+        );
+        // Again changes nothing and puts no second card.
+        let cards = cards_of(&store, &person).len();
+        assert!(!never_started(&store, &child, REASON_STOPPED));
+        assert_eq!(cards_of(&store, &person).len(), cards);
+    }
+
+    #[tokio::test]
+    async fn queued_child_expires_after_24h() {
+        let store = std::sync::Arc::new(world());
+        let state = app(store.clone());
+        let person = person_run(&store);
+        busy_kid_space(&store);
+        let child = queued_child(&store, &person, "call-1");
+        let created = store.get_delegation(&child).unwrap().unwrap().created_at;
+        let window = queued_start(&queue_row_of(&store, &child).unwrap())
+            .caller
+            .not_after
+            .unwrap();
+        assert_eq!(window - created, 24 * 60 * 60);
+
+        // Still inside its window (the task is still live): a pass leaves it queued.
+        rewrite_not_after(&store, &child, crate::catalog::unix_timestamp() + 60);
+        crate::api::queue::run_queue_pass(&state).await;
+        assert_eq!(state_and_reason(&store, &child).0, STATE_QUEUED);
+        assert_eq!(run_row(&store, &child).0, "PENDING");
+
+        // 24 hours on, the task still live: the next pass never starts it.
+        rewrite_not_after(&store, &child, crate::catalog::unix_timestamp() - 1);
+        crate::api::queue::run_queue_pass(&state).await;
+        assert_eq!(run_row(&store, &child).0, "EXPIRED");
+        assert_eq!(
+            state_and_reason(&store, &child),
+            (STATE_NOT_STARTED.into(), REASON_EXPIRED.into())
+        );
+        assert!(
+            queue_row_of(&store, &child).is_none(),
+            "the queue row is spent"
+        );
+        assert_eq!(
+            children_json(&store, "u1", "th_asking")[0]["state"],
+            "not_started"
+        );
+        assert_eq!(
+            cards_of(&store, &person).last().unwrap()["data"]["state"],
+            "not_started"
+        );
+
+        // The Space freeing later starts nothing.
+        free_space(&store);
+        crate::api::queue::run_queue_pass(&state).await;
+        assert_eq!(run_row(&store, &child).0, "EXPIRED");
+    }
+
+    #[tokio::test]
+    async fn a_queued_child_whose_space_is_gone_is_not_started() {
+        let store = std::sync::Arc::new(world());
+        let state = app(store.clone());
+        let person = person_run(&store);
+        let space = busy_kid_space(&store);
+        let child = queued_child(&store, &person, "call-1");
+        free_space(&store);
+        // No route deletes a Space; the row goes as a delete would take it.
+        {
+            let c = store.connection.lock().unwrap();
+            c.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+            c.execute("DELETE FROM threads WHERE space_id = ?1", [&space])
+                .unwrap();
+            c.execute("DELETE FROM spaces WHERE space_id = ?1", [&space])
+                .unwrap();
+        }
+        crate::api::queue::run_queue_pass(&state).await;
+        assert_eq!(run_row(&store, &child).0, "FAILED");
+        assert_eq!(
+            state_and_reason(&store, &child),
+            (STATE_NOT_STARTED.into(), REASON_SPACE_GONE.into())
+        );
+        assert!(queue_row_of(&store, &child).is_none());
+        assert_eq!(
+            cards_of(&store, &person).last().unwrap()["data"]["state"],
+            "not_started"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_queued_child_is_not_started_when_access_is_removed_the_key_revoked_or_the_user_deactivated(
+    ) {
+        for case in ["restricted", "revoked", "deactivated"] {
+            let store = std::sync::Arc::new(world());
+            let state = app(store.clone());
+            let person = person_run(&store);
+            if case == "revoked" {
+                store
+                    .create_api_key_owned("k1", "k", "secret-k1", "u1", &[], "u1")
+                    .unwrap();
+                put_caller(&store, &person, "k1");
+            }
+            busy_kid_space(&store);
+            let child = queued_child(&store, &person, "call-1");
+            match case {
+                "restricted" => {
+                    let c = store.connection.lock().unwrap();
+                    crate::agent_access::put_policy_on(
+                        &c,
+                        KID,
+                        crate::agent_access::Visibility::Restricted,
+                        crate::agent_access::AccessMode::Approval,
+                        "owner",
+                    )
+                    .unwrap();
+                }
+                "revoked" => {
+                    store.revoke_api_key("k1").unwrap();
+                }
+                _ => {
+                    store.deactivate_user("u1").unwrap();
+                }
+            }
+            free_space(&store);
+            crate::api::queue::run_queue_pass(&state).await;
+            assert_eq!(run_row(&store, &child).0, "FAILED", "{case}");
+            assert_eq!(
+                state_and_reason(&store, &child),
+                (STATE_NOT_STARTED.into(), REASON_NO_ACCESS.into()),
+                "{case}"
+            );
+            assert!(queue_row_of(&store, &child).is_none(), "{case}");
+            assert_eq!(
+                cards_of(&store, &person).last().unwrap()["data"]["state"],
+                "not_started",
+                "{case}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_of_the_task_a_child_waits_behind_keeps_the_child_and_it_starts() {
+        let store = std::sync::Arc::new(world());
+        let state = app(store.clone());
+        let person = person_run(&store);
+        busy_kid_space(&store);
+        let child = queued_child(&store, &person, "call-1");
+        // The person's own queued message behind the same task is discarded by the stop.
+        store
+            .insert_inbox_message(&crate::inbox_store::NewInboxRow {
+                run_id: LIVE.into(),
+                mode: "STEER".into(),
+                idempotency_key: "steer-1".into(),
+                owner_user_id: "u1".into(),
+                text: "also this".into(),
+                thread_ref: "th_live".into(),
+                workspace_id: "ws".into(),
+                queued_spec_json: None,
+            })
+            .unwrap();
+        let discarded = crate::inbox::discard_for_stop(&store, LIVE).unwrap();
+        assert_eq!(discarded.len(), 1);
+        assert_eq!(discarded[0].mode, "STEER");
+        // The stop ends the task and frees the Space; the ended run's pass keeps the child too.
+        store.update_run_state(LIVE, "CANCELLED").unwrap();
+        store.release_run_reservation(LIVE).unwrap();
+        crate::inbox::queue_ended_runs_steers(&store);
+        let row = queue_row_of(&store, &child).expect("still queued");
+        assert_eq!(state_and_reason(&store, &child).0, STATE_QUEUED);
+        assert_eq!(run_row(&store, &child).0, "PENDING");
+        match crate::api::queue::prepare_queued(&state, &row) {
+            crate::api::queue::Next::Start { queued_run, .. } => assert_eq!(queued_run, child),
+            crate::api::queue::Next::Nothing => panic!("the child should start, not be dropped"),
+        }
+        assert_ne!(state_and_reason(&store, &child).0, STATE_NOT_STARTED);
+    }
+
+    #[test]
+    fn a_space_taken_after_the_answer_queues_the_child_at_its_start() {
+        let store = world();
+        let person = person_run(&store);
+        // The Space exists and is free when the tool answers.
+        store
+            .default_space("u1", Some(KID), crate::spaces::DefaultKind::Released, "Kid")
+            .unwrap();
+        let answer: serde_json::Value =
+            serde_json::from_str(&run(&store, &person, &good(KID), "call-1").unwrap()).unwrap();
+        assert_eq!(answer["state"], "started");
+        let child = answer["childRunId"].as_str().unwrap().to_string();
+        assert_eq!(state_and_reason(&store, &child).0, STATE_RUNNING);
+        // Nothing holds the Space: nothing is queued.
+        assert!(!queue_after_busy_start(&store, &child));
+        // A task takes the Space before the starter gets there; its start answered Busy.
+        busy_kid_space(&store);
+        let before = crate::catalog::unix_timestamp();
+        assert!(queue_after_busy_start(&store, &child));
+        assert_eq!(state_and_reason(&store, &child).0, STATE_QUEUED);
+        assert_eq!(
+            cards_of(&store, &person).last().unwrap()["data"]["state"],
+            "queued"
+        );
+        let row = queue_row_of(&store, &child).unwrap();
+        assert_eq!(row.run_id, LIVE);
+        let window = queued_start(&row).caller.not_after.unwrap();
+        assert!(
+            window >= before + QUEUE_WINDOW_SECS,
+            "the window runs from now"
+        );
+        assert!(children_to_start(&store).is_empty());
+        // Once only; the replay keeps its first answer.
+        assert!(!queue_after_busy_start(&store, &child));
+        let again: serde_json::Value =
+            serde_json::from_str(&run(&store, &person, &good(KID), "call-1").unwrap()).unwrap();
+        assert_eq!(again["state"], "started");
+    }
+
+    #[test]
+    fn a_child_whose_place_cannot_be_read_is_still_listed() {
+        let store = world();
+        let person = person_run(&store);
+        let text = run(&store, &person, &good(KID), "call-1").unwrap();
+        let child = serde_json::from_str::<serde_json::Value>(&text).unwrap()["childRunId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET spec_json = '{not json' WHERE run_id = ?1",
+                [&child],
+            )
+            .unwrap();
+        let kids = children_json(&store, "u1", "th_asking");
+        assert_eq!(
+            kids,
+            serde_json::json!([{
+                "spaceId": "",
+                "threadId": "",
+                "label": "Write the note",
+                "agentUrn": KID,
+                "agentLabel": "Kid",
+                "state": "running",
+            }])
+        );
+        // Still the owner's alone.
+        assert_eq!(
+            children_json(&store, "u2", "th_asking"),
+            serde_json::json!([])
+        );
     }
 }

@@ -148,6 +148,8 @@ async fn stop_body(state: &AppState, who: &Who, run_id: &str) -> Result<Vec<Inbo
             );
             discarded.push(row);
         }
+        // A delegated child stopped before it ran reads `not_started` (decision 15).
+        crate::delegation::never_started(store, run_id, crate::delegation::REASON_STOPPED);
         return Ok(discarded);
     }
 
