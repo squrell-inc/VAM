@@ -70,6 +70,10 @@ impl SqliteWorkflowStore {
             "ALTER TABLE node_operator_settings ADD COLUMN legacy_default_image TEXT",
             [],
         );
+        let _ = connection.execute(
+            "ALTER TABLE node_operator_settings ADD COLUMN default_primary_agent_urn TEXT",
+            [],
+        );
         Ok(())
     }
 
@@ -218,6 +222,43 @@ impl SqliteWorkflowStore {
             )
             .optional_not_found()?;
         Ok(stored.flatten().filter(|m| !m.trim().is_empty()))
+    }
+
+    /// The node default primary agent URN, `None` when the operator set none.
+    pub fn get_node_primary_agent(&self) -> Result<Option<String>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let stored: Option<Option<String>> = connection
+            .query_row(
+                "SELECT default_primary_agent_urn FROM node_operator_settings WHERE id = ?1",
+                params![SETTINGS_ROW_ID],
+                |row| row.get(0),
+            )
+            .optional_not_found()?;
+        Ok(stored.flatten().filter(|u| !u.trim().is_empty()))
+    }
+
+    /// Stores the node default primary agent, or clears it for `None`. The caller validates
+    /// the agent first.
+    pub fn set_node_primary_agent(&self, urn: Option<&str>) -> Result<(), OrchestratorError> {
+        let updated_at = unix_now_secs()?;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        connection.execute(
+            "
+            INSERT INTO node_operator_settings (id, allowed_models_json, updated_at, default_primary_agent_urn)
+            VALUES (?1, '[]', ?2, ?3)
+            ON CONFLICT(id) DO UPDATE SET
+                default_primary_agent_urn = excluded.default_primary_agent_urn,
+                updated_at = excluded.updated_at
+            ",
+            params![SETTINGS_ROW_ID, updated_at, urn],
+        )?;
+        Ok(())
     }
 
     /// The gateway a slash model id the catalog does not know is sent to: `vercel` unless the
@@ -1227,5 +1268,40 @@ mod legacy_default_image_tests {
             store.legacy_default_image().unwrap().as_deref(),
             Some("vam/node:1")
         );
+    }
+}
+
+#[cfg(test)]
+mod primary_agent_tests {
+    use super::*;
+
+    #[test]
+    fn primary_agent_columns_are_added_and_read_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE node_operator_settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    allowed_models_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO node_operator_settings (id, allowed_models_json, updated_at)
+                VALUES (1, '[]', 1);",
+            )
+            .unwrap();
+        }
+        let store = SqliteWorkflowStore::open(&path).unwrap();
+        assert_eq!(store.get_node_primary_agent().unwrap(), None);
+        store
+            .set_node_primary_agent(Some("urn:vam:agent:d/o/a"))
+            .unwrap();
+        assert_eq!(
+            store.get_node_primary_agent().unwrap().as_deref(),
+            Some("urn:vam:agent:d/o/a")
+        );
+        store.set_node_primary_agent(None).unwrap();
+        assert_eq!(store.get_node_primary_agent().unwrap(), None);
     }
 }

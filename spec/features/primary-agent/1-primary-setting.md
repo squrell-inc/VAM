@@ -49,7 +49,7 @@ can publish its own PA listing and set that as the node default instead.
 
 **PA-R1.** WHEN vamd starts on an existing database, THE SYSTEM SHALL add `users.primary_agent_urn`, `users.primary_space_id` and `node_operator_settings.default_primary_agent_urn` as nullable columns, so every existing user and the node read as NULL.
 Unproven: schema detail; unit test `primary_agent_columns_are_added_and_read_null` (new) in `users.rs` and `allowed_models.rs`.
-Status: pending
+Status: met
 
 ### Reading `GET /v1/me`
 
@@ -135,37 +135,37 @@ Status: pending
 **PA-R17.** WHEN a caller with `brokers:admin` reads `GET /v1/node/primary-agent`, THE SYSTEM SHALL return `{agentUrn, label}` for the set default, or `{agentUrn: null}` when none is set.
 Scenario: `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `GET /v1/node/primary-agent`
-Status: pending
+Status: met
 
 **PA-R18.** WHEN a caller without `brokers:admin` reads `GET /v1/node/primary-agent`, THE SYSTEM SHALL answer 403.
 Scenario: `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `GET /v1/node/primary-agent`
-Status: pending
+Status: met
 
 **PA-R19.** WHEN a caller with `brokers:admin` sends `PUT /v1/node/primary-agent` naming a released agent, THE SYSTEM SHALL store it as the node default and answer 200.
 Scenario: `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `PUT /v1/node/primary-agent`
-Status: pending
+Status: met
 
 **PA-R20.** WHEN a caller with `brokers:admin` sends an empty `agentUrn`, THE SYSTEM SHALL clear the node default and answer 200.
 Scenario: `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `PUT /v1/node/primary-agent`
-Status: pending
+Status: met
 
 **PA-R21.** WHEN a caller without `brokers:admin`, an org admin included, sends `PUT /v1/node/primary-agent`, THE SYSTEM SHALL answer 403 and change nothing.
 Scenario: `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `PUT /v1/node/primary-agent`
-Status: pending
+Status: met
 
 **PA-R22.** WHEN the operator names an agent that does not exist, THE SYSTEM SHALL answer 404 and leave the node default as it was.
 Scenario: `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `PUT /v1/node/primary-agent`
-Status: pending
+Status: met
 
 **PA-R23.** WHEN the operator names an agent with no released version, THE SYSTEM SHALL answer 422 with message prefix `not_released:` and leave the node default as it was.
 Scenario: `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `PUT /v1/node/primary-agent`
-Status: pending
+Status: met
 
 **PA-R24.** WHEN `PUT /v1/me/primary-agent` or `PUT /v1/node/primary-agent` comes without an `Idempotency-Key` header, THE SYSTEM SHALL answer 400 and change nothing.
 Scenario: `a-member-sets-their-assistant-and-sees-it-on-their-identity` (new), `the-operator-sets-the-node-default-assistant` (new)

@@ -159,11 +159,11 @@ is the existing `resolve_agent`, covered by unit tests.
   lines for both; spec Scenario lines for R13, R22, R23 and a change-table row.
   Check: `scripts/e2e/run.sh --scenarios <S1..S8>` all fail at the named step, class `product`;
   `cargo test -p vam-e2e`.
-- [ ] **PA-1.1** (W1; PA-R1): nullable `users.primary_agent_urn`, `users.primary_space_id`
+- [x] **PA-1.1** (W1; PA-R1): nullable `users.primary_agent_urn`, `users.primary_space_id`
   (`users.rs`), `node_operator_settings.default_primary_agent_urn` (`allowed_models.rs`); store
   get/set for the user pair (written together, cleared together) and the node default. Unit test
   `primary_agent_columns_are_added_and_read_null` on an existing database.
-- [ ] **PA-1.2** (W1; contract of PA-R2 to R24): proto `PrimaryAgent {agent_urn, label, space_id
+- [x] **PA-1.2** (W1; contract of PA-R2 to R24): proto `PrimaryAgent {agent_urn, label, space_id
   (optional), source, stale}`, `GetMeResponse.primary_agent = 10`, request/response messages for the
   three routes; baseline regenerated; `docs/api/openapi.yaml` (`GetMeResponse.primaryAgent`,
   `PrimaryAgent` with `spaceId` optional, `PUT /v1/me/primary-agent`, `GET|PUT /v1/node/primary-agent`
@@ -181,7 +181,7 @@ is the existing `resolve_agent`, covered by unit tests.
   `agent_access_required:`); `spaceId` through `space_for_route` (404) then binding check
   (409 `Conflict` with `refuse("space_agent_mismatch", …)`); nothing stored on any refusal; 200
   answers the resolver's `primaryAgent` (absent when none).
-- [ ] **PA-1.5** (W1; PA-R17 to R24, R32): `GET|PUT /v1/node/primary-agent` (new
+- [x] **PA-1.5** (W1; PA-R17 to R24, R32): `GET|PUT /v1/node/primary-agent` (new
   `api/node_primary_agent.rs` or beside `api/allowed_models.rs`, `api/mod.rs`): `brokers:admin` on
   both; GET `{agentUrn, label}` or `{agentUrn: null}`; PUT key required, empty clears, missing 404,
   no released version 422 `not_released:` (a direct `ApiError` as `api/threads.rs:125`, or a new
@@ -210,7 +210,7 @@ R-cli = `a-member-browses-requests-and-leaves-an-agent-from-the-cli`.
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
 | 0 | PA-1.0 | none (S1..S8 red, right reason) | vam | Sonnet low | 60 min | approval | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [ ] | |
-| 1 | PA-1.1, 1.2, 1.5 | S5 | vam | Sonnet medium (migration, proto and baseline, two new routes) | 90 min | 0 | `CI: scenarios=<S-all>,<R-node>,<R-me> tests=workspace` | [ ] | |
+| 1 | PA-1.1, 1.2, 1.5 | S5 | vam | Sonnet medium (migration, proto and baseline, two new routes) | 90 min | 0 | `CI: scenarios=<S-all>,<R-node>,<R-me> tests=workspace` | [x] | |
 | 2 | PA-1.3, 1.4 | S1, S2, S3, S4, S8 | vam | Sonnet medium (new route, resolver logic the plan cannot fully pin; not high: it reuses the frozen access and Space helpers and adds no new boundary) | 120 min | 1 | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [ ] | |
 | 3 | PA-1.6, 1.7 | S6, S7 | vam | Sonnet low (one crate, existing CLI patterns) | 60 min | 2 | `CI: scenarios=<S-all>,<R-cli>` | [ ] | |
 | 4 | PA-1.8 | none in VAM (vam-marketplace CI) | vam-marketplace | Sonnet low | 30 min | 2 (routes frozen); **merge held until every node runs the agent access release** | none in VAM; repo CI `validate.yml` | [ ] | |

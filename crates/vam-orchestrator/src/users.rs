@@ -480,6 +480,7 @@ impl SqliteWorkflowStore {
         add_users_role_column(&connection)?;
         add_users_deactivated_column(&connection)?;
         add_users_namespace_column(&connection)?;
+        add_users_primary_agent_columns(&connection)?;
         drop(connection);
         self.seed_builtin_users()?;
         self.ensure_username_nocase_index()?;
@@ -1050,6 +1051,58 @@ impl SqliteWorkflowStore {
         get_user_on(&connection, user_id)
     }
 
+    /// The member's stored primary-agent pick `(agent urn, space id)`, `None` when there is no
+    /// pick or no such user. The pair is written and cleared together.
+    pub fn get_user_primary(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<(String, Option<String>)>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let row: Option<(Option<String>, Option<String>)> = match connection.query_row(
+            "SELECT primary_agent_urn, primary_space_id FROM users WHERE user_id = ?1",
+            [user_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ) {
+            Ok(r) => Some(r),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(OrchestratorError::Database(e)),
+        };
+        Ok(row.and_then(|(urn, space)| {
+            urn.filter(|u| !u.is_empty())
+                .map(|u| (u, space.filter(|s| !s.is_empty())))
+        }))
+    }
+
+    /// Stores the pick and its Space together, or clears both when `pick` is `None`.
+    /// A missing user is a not-found error.
+    pub fn set_user_primary(
+        &self,
+        user_id: &str,
+        pick: Option<(&str, Option<&str>)>,
+    ) -> Result<(), OrchestratorError> {
+        let (urn, space) = match pick {
+            Some((u, s)) => (Some(u), s),
+            None => (None, None),
+        };
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let n = connection.execute(
+            "UPDATE users SET primary_agent_urn = ?2, primary_space_id = ?3 WHERE user_id = ?1",
+            rusqlite::params![user_id, urn, space],
+        )?;
+        if n == 0 {
+            return Err(OrchestratorError::NotFound(format!(
+                "user '{user_id}' not found"
+            )));
+        }
+        Ok(())
+    }
+
     /// Look a user up by login name, ignoring ASCII letter case.
     ///
     /// With the case-insensitive unique index there is at most one match. On a database that
@@ -1326,6 +1379,23 @@ fn add_users_namespace_column(connection: &rusqlite::Connection) -> Result<(), O
         Err(e) if is_duplicate_column(&e) => Ok(()),
         Err(e) => Err(OrchestratorError::Database(e)),
     }
+}
+
+/// Nullable `primary_agent_urn` and `primary_space_id`: every existing user reads NULL (no pick).
+fn add_users_primary_agent_columns(
+    connection: &rusqlite::Connection,
+) -> Result<(), OrchestratorError> {
+    for sql in [
+        "ALTER TABLE users ADD COLUMN primary_agent_urn TEXT",
+        "ALTER TABLE users ADD COLUMN primary_space_id TEXT",
+    ] {
+        match connection.execute(sql, []) {
+            Ok(_) => {}
+            Err(e) if is_duplicate_column(&e) => {}
+            Err(e) => return Err(OrchestratorError::Database(e)),
+        }
+    }
+    Ok(())
 }
 
 fn add_users_password_columns(connection: &rusqlite::Connection) -> Result<(), OrchestratorError> {
@@ -1721,6 +1791,57 @@ mod tests {
         assert!(store
             .verify_user_password(LOCAL_USER_ID, "migrated-secret")
             .expect("verify after migrate"));
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn primary_agent_columns_are_added_and_read_null() {
+        let path = temp_db_path("primary-agent-migrate");
+        {
+            let conn = Connection::open(&path).expect("legacy open");
+            conn.execute_batch(
+                "
+                CREATE TABLE users (
+                    user_id TEXT PRIMARY KEY NOT NULL,
+                    username TEXT NOT NULL UNIQUE,
+                    tenant_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO users (user_id, username, tenant_id, created_at)
+                VALUES ('local', 'local', 'local', 1),
+                       ('operator', 'operator', 'operator', 1);
+                ",
+            )
+            .expect("legacy users");
+        }
+        let store = SqliteWorkflowStore::open(&path).expect("migrate open");
+        assert_eq!(store.get_user_primary(LOCAL_USER_ID).unwrap(), None);
+        assert_eq!(store.get_user_primary("nobody").unwrap(), None);
+        // Reopening is idempotent.
+        drop(store);
+        let store = SqliteWorkflowStore::open(&path).expect("second open");
+        assert_eq!(store.get_user_primary(LOCAL_USER_ID).unwrap(), None);
+
+        store
+            .set_user_primary(LOCAL_USER_ID, Some(("urn:vam:agent:d/o/a", Some("sp_1"))))
+            .unwrap();
+        assert_eq!(
+            store.get_user_primary(LOCAL_USER_ID).unwrap(),
+            Some(("urn:vam:agent:d/o/a".to_string(), Some("sp_1".to_string())))
+        );
+        store
+            .set_user_primary(LOCAL_USER_ID, Some(("urn:vam:agent:d/o/b", None)))
+            .unwrap();
+        assert_eq!(
+            store.get_user_primary(LOCAL_USER_ID).unwrap(),
+            Some(("urn:vam:agent:d/o/b".to_string(), None))
+        );
+        store.set_user_primary(LOCAL_USER_ID, None).unwrap();
+        assert_eq!(store.get_user_primary(LOCAL_USER_ID).unwrap(), None);
+        assert!(store.set_user_primary("nobody", None).is_err());
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));

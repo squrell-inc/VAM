@@ -758,6 +758,43 @@ message GetMeResponse {
   repeated string admin_of_agents = 8;
   // Pending access requests the caller can decide (every one for an org admin). Omitted when zero.
   int32 pending_access_requests = 9;
+  // The caller's primary agent (their pick, else the node default). Omitted when none applies.
+  PrimaryAgent primary_agent = 10;
+}
+
+// A member's primary agent. `source` is `user` (their own pick) or `node` (the node default).
+// `stale` is true when the member's pick is no longer usable and the node default is shown.
+message PrimaryAgent {
+  string agent_urn = 1;
+  // The latest released version's display name, else the caller's own draft's.
+  string label = 2;
+  // The Space chat with this agent lands in. Omitted until that Space exists.
+  optional string space_id = 3;
+  string source = 4;
+  bool stale = 5;
+}
+
+// `PUT /v1/me/primary-agent`. An empty `agent_urn` clears the pick (and its Space).
+message PutMyPrimaryAgentRequest {
+  string agent_urn = 1;
+  optional string space_id = 2;
+}
+
+// Absent `primary_agent` means none applies after the write.
+message PutMyPrimaryAgentResponse {
+  PrimaryAgent primary_agent = 1;
+}
+
+// `GET /v1/node/primary-agent` (and the answer of the PUT): `agentUrn` is JSON `null` when no
+// default is set; the route writes that null itself.
+message GetNodePrimaryAgentResponse {
+  optional string agent_urn = 1;
+  string label = 2;
+}
+
+// `PUT /v1/node/primary-agent`. An empty `agent_urn` clears the node default.
+message PutNodePrimaryAgentRequest {
+  string agent_urn = 1;
 }
 
 // Org-admin mint/list/revoke API keys for a given user (Phase 8). Distinct
