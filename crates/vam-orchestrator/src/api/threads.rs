@@ -240,7 +240,8 @@ fn record_json(record: &Record) -> Value {
 /// summary message (it starts with the summary header). Only main-lane
 /// records reach a context, so no summary-lane instruction can appear here.
 fn context_record_json(seq: u64, m: &LogMessage) -> Value {
-    let mut rec = json!({"seq": seq, "kind": "message", "lane": MAIN_LANE, "message": message_value(m)});
+    let mut rec =
+        json!({"seq": seq, "kind": "message", "lane": MAIN_LANE, "message": message_value(m)});
     let is_summary = m.parts.iter().find_map(|p| match p {
         Part::Text { text } => Some(text.starts_with(vam_spec::compaction::SUMMARY_HEADER)),
         _ => None,
@@ -810,7 +811,10 @@ mod author_tests {
     #[test]
     fn no_author_on_assistant_tool_system_or_compaction_record() {
         for role in ["assistant", "tool", "system"] {
-            assert!(!has_author(&record_json(&msg(1, MAIN_LANE, role, "x"))), "{role}");
+            assert!(
+                !has_author(&record_json(&msg(1, MAIN_LANE, role, "x"))),
+                "{role}"
+            );
         }
         let body = json!({"keep_from": 1, "summary": {"role": "user",
             "parts": [{"type": "text", "text": format!("{}s", vam_spec::compaction::SUMMARY_HEADER)}]}});
@@ -821,7 +825,12 @@ mod author_tests {
 
     #[test]
     fn no_author_on_summary_lane_user_instruction() {
-        let v = record_json(&msg(1, vam_spec::compaction::SUMMARY_LANE, "user", "summarise"));
+        let v = record_json(&msg(
+            1,
+            vam_spec::compaction::SUMMARY_LANE,
+            "user",
+            "summarise",
+        ));
         assert!(!has_author(&v));
     }
 
@@ -853,7 +862,9 @@ mod author_tests {
         assert!(!has_author(&out[0]), "summary message");
         assert!(has_author(&out[1]), "kept user message");
         assert!(!has_author(&out[2]), "assistant");
-        assert!(out.iter().all(|v| v["message"]["parts"][0]["text"] != "summarise"));
+        assert!(out
+            .iter()
+            .all(|v| v["message"]["parts"][0]["text"] != "summarise"));
     }
 
     #[test]
@@ -865,7 +876,10 @@ mod author_tests {
         .unwrap();
         let out = legacy_records(&[turn]);
         let user = out.iter().find(|v| v["message"]["role"] == "user").unwrap();
-        let asst = out.iter().find(|v| v["message"]["role"] == "assistant").unwrap();
+        let asst = out
+            .iter()
+            .find(|v| v["message"]["role"] == "assistant")
+            .unwrap();
         assert!(has_author(user));
         assert!(!has_author(asst));
     }
