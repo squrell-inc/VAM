@@ -131,12 +131,17 @@ impl SqliteWorkflowStore {
     ) -> Result<Option<i64>, OrchestratorError> {
         let decision = if approve { "approve" } else { "refuse" };
         let conn = self.proposals_conn()?;
-        conn.execute(
-            "DELETE FROM change_proposals
+        // One statement: the takeover moves the claim's time to this answer, so the old
+        // decision is never absent from the row, however the answer stops.
+        let taken = conn.execute(
+            "UPDATE change_proposals SET created_at = ?4
              WHERE proposal_id = ?1 AND source = 'denial' AND state = 'deciding'
                AND created_at < ?2 AND decision_reason = ?3",
-            params![o.den.id, now - CLAIM_STALE_SECS, decision],
+            params![o.den.id, now - CLAIM_STALE_SECS, decision, now],
         )?;
+        if taken == 1 {
+            return Ok(Some(now));
+        }
         let n = conn.execute(
             "INSERT OR IGNORE INTO change_proposals
                (proposal_id, run_id, thread_id, agent_urn, change, target, reason, state,
@@ -383,6 +388,11 @@ mod tests {
             .claim_denial_fix(&o, late, true)
             .expect("take over")
             .unwrap();
+        // The takeover keeps the row and its decision: a later dismiss still cannot take it.
+        assert!(store
+            .claim_denial_fix(&o, late + CLAIM_STALE_SECS + 1, false)
+            .expect("refuse after takeover")
+            .is_none());
         // The first answer, still running, can neither settle nor release the new claim.
         assert!(store
             .settle_denial_fix("dnl_x", first, STATE_APPROVED, "self", "alice", late)
