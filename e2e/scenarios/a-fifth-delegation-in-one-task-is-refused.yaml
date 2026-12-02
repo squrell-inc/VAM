@@ -13,7 +13,7 @@ given:
   - { piece: agent-with-shell, as: kd }
 when:
   - chat: { text: "e2e-step:ask Hand jobs to {{name:ka}} {{name:kb}} {{name:kc}} {{name:kd}}", agent: boss, as: member, wait: false }
-  - expect: { thread: { role: tool, contains: delegate_run } }
+  - expect: { thread: { role: tool, contains: childRunId } }
   - expect: { run: succeeded }
 then:
   - expect: { thread: { role: tool, contains: delegate_limit } }
@@ -72,5 +72,4 @@ mock:
           message: "First. mock-script:a-fifth-delegation-in-one-task-is-refused"
   - when: { lastRole: user }
     reply: { text: done }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

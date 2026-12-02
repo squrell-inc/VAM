@@ -523,8 +523,11 @@ async fn get_thread(
             &thread,
         )?,
     );
-    // Sub-agent children arrive with delegations (PA3); until then the list is always empty.
-    out.insert("children".into(), json!([]));
+    // The delegations this thread made, oldest first (PA-R221).
+    out.insert(
+        "children".into(),
+        crate::delegation::children_json(&state.store, auth.owner_user_id(), &thread),
+    );
     out.insert("source".into(), json!(loaded.source.as_str()));
     out.insert("manifestHead".into(), json!(loaded.manifest_head));
     out.insert("integrity".into(), json!(loaded.integrity.as_api_string()));

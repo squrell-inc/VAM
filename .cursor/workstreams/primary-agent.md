@@ -685,8 +685,11 @@ receipts and restart `receipt-verifies-offline-and-fails-on-tamper`, `old-receip
   `{childRunId, agent {urn, label}, spaceId, threadId, state: started, note}`; a busy Space is
   PA-3.7. Reads: Space entries and thread read add `fromSpaceId`, `fromThreadId`, `fromRunId`,
   `startedBy {agentUrn, label}` for `sub_agent` rows (R212); `run_task_source` returns
-  `{kind: delegate, parentRunId, byAgent}` (R220). Turns green D3, D11.
-- [ ] **PA-3.6** (W4; PA-R221, R222, R223): `children` on the thread read from the thread's
+  `{kind: delegate, parentRunId, byAgent}` (R220). Turns green D3 (D11 moved to W6: its when.6 waits for the report run).
+  W3 left these held for later waves: R210 (gap: decision 7, the child's first-message author
+  `your_agent`, is planned for W6), R213 (queued answer, W5), R214 (D7, which W4 turned green) and R220 (the
+  report part, W6). Their Status stays `pending` until then; W4 flipped R214.
+- [x] **PA-3.6** (W4; PA-R221, R222, R223): `children` on the thread read from the thread's
   `delegations` rows, oldest first, `{spaceId, threadId, label, agentUrn, agentLabel, state}`,
   `waiting` derived from a pending approval or gate on the child run; `spec/jig/builtins/delegation.json`
   (`vam.delegation`, data agent, title, state, spaceId, threadId, `card_id`; closed-catalog
@@ -695,6 +698,12 @@ receipts and restart `receipt-verifies-offline-and-fails-on-tamper`, `old-receip
   `card_id` = child run id at start and at every child state change (start, park, resume, end,
   not started), also after the asking run ended, outside the guest rate. Unit test
   `vam-spec::jig::delegation_builtin_is_display_only`. Turns green D6, D7.
+  Built (W4): `children[].label` is the child thread's label; `waiting` = child run PAUSED or an
+  undecided approval (`pending_approval_kind` alone, the only signal the store has); state hooks in
+  `update_run_state`, `complete_run_with_result_now`, `claim_parked_run` write `done`/`failed` and
+  emit the card; `delegation::run` answers a replay (same run and call id) before any check; an
+  empty `call_id` is refused `delegate_call_id_missing:` (fail closed). D1, D8, D9, D10 still red:
+  stale mock rules fixed, expectFail moved only.
 - [ ] **PA-3.7** (W5; PA-R215, R216, R217): a busy target Space queues the child as a whole run
   (the triggered-fire branch of `admit`, never steer) with `caller.not_after` = queued time + 24 h;
   the tool answers `state: queued`; the starter starts it when the Space frees; past the window, or
@@ -745,7 +754,7 @@ Each wave PR sets its items' requirements to `Status: met` in the spec and flips
 | 1 | PA-3.1, 3.2, 3.3 | D2 | PA-R201, R202, R218, R219 (R208 env read, shared with W2) | vam | Opus high (loop guard and a new tool's permission classification: authorization) | 120 min | 0 | `CI: scenarios=a-denied-delegation-starts-nothing,scheduled-message-runs-at-its-time,triggered-run-cannot-arm-another-trigger,schedule-is-saved-only-after-the-user-approves,background-run-end-notifies-and-chat-turn-does-not,approval-suspends-and-resumes,a-person-task-start-names-the-person-source,a-scheduled-task-start-names-the-schedule-source lane=yes` | [x] | W1 PR |
 | 2 | PA-3.4 | D4, D5 | PA-R203 to R209 | vam | Sonnet high (owner, 2026-12-02) | 90 min | 1 | `CI: scenarios=an-assistant-cannot-delegate-to-itself,a-delegation-to-an-agent-the-member-may-not-use-is-refused,a-denied-delegation-starts-nothing,a-hidden-agent-answers-like-a-missing-one-on-every-catalog-route,an-app-run-is-refused-after-the-owners-access-is-revoked,approval-suspends-and-resumes,stop-denies-a-pending-approval` | [x] | W2 PR |
 | 3 | PA-3.5 | D3 (D11 moved to W6: its when.6 waits for the report run) | PA-R210 to R214, R220 (delegate) | vam | Opus high (runs as the person from a copied caller; row recorded before the answer) | 120 min | 2 | `CI: scenarios=a-delegated-agent-cannot-delegate-again,a-delegation-continues-an-earlier-child-thread,a-denied-delegation-starts-nothing,an-assistant-cannot-delegate-to-itself,a-delegation-to-an-agent-the-member-may-not-use-is-refused,a-person-thread-reads-as-person-origin,a-continued-thread-keeps-its-origin,a-person-task-start-names-the-person-source,the-node-default-assistant-applies-until-a-member-picks-their-own,approval-suspends-and-resumes` | [x] | W3 PR |
-| 4 | PA-3.6 | D6, D7 | PA-R221, R222, R223 | vam | Sonnet medium (one read, one display-only card; vam-spec forces the workspace) | 90 min | 3 | `CI: scenarios=a-fifth-delegation-in-one-task-is-refused,a-delegated-agent-asks-the-member-in-its-own-thread,a-delegated-agent-cannot-delegate-again,a-delegation-continues-an-earlier-child-thread,long-task-posts-progress,member-asks-an-org-admin-from-the-fix-card,a-person-thread-reads-as-person-origin tests=workspace` | [ ] | |
+| 4 | PA-3.6 | D6, D7 | PA-R221, R222, R223 | vam | Sonnet medium (one read, one display-only card; vam-spec forces the workspace) | 90 min | 3 | `CI: scenarios=a-fifth-delegation-in-one-task-is-refused,a-delegated-agent-asks-the-member-in-its-own-thread,a-delegated-agent-cannot-delegate-again,a-delegation-continues-an-earlier-child-thread,long-task-posts-progress,member-asks-an-org-admin-from-the-fix-card,a-person-thread-reads-as-person-origin tests=workspace` | [x] | W4 PR |
 | 5 | PA-3.7 | D8 | PA-R215, R216, R217 | vam | Opus high (queue, 24 h window, start-time re-check: concurrency and authorization) | 120 min | 4 | `CI: scenarios=a-delegation-to-a-busy-space-waits-its-turn,a-delegated-agent-asks-the-member-in-its-own-thread,queued-message-runs-after-the-task,trigger-on-a-busy-workspace-runs-after-the-task,schedule-set-to-skip-does-not-wait-for-a-busy-workspace,a-revoked-member-cannot-start-a-scheduled-run,stop-ends-a-running-task-cleanly` | [ ] | |
 | 6 | PA-3.8 | D9, D11 | PA-R220 (report), R224, R225, R226, R227, R230 | vam | Opus high (exactly-once reporting, sweeper after restart, injected text fence) | 120 min | 5 | `CI: scenarios=a-queued-delegation-whose-access-is-removed-reports-not-started,a-delegation-to-a-busy-space-waits-its-turn,a-delegated-agent-asks-the-member-in-its-own-thread,a-persons-message-reads-as-theirs,background-run-end-notifies-and-chat-turn-does-not,follow-up-continues-after-vamd-restart,queued-message-runs-after-the-task` | [ ] | |
 | 7 | PA-3.9 | D10 | PA-R228, R229 | vam | Sonnet high (owner, 2026-12-02) | 90 min | 6 | `CI: scenarios=waiting-reports-survive-a-stop-and-arrive-as-one-task,a-queued-delegation-whose-access-is-removed-reports-not-started,queued-message-runs-after-the-task,stop-ends-a-running-task-cleanly,follow-up-continues-after-stop,stop-denies-a-pending-approval` | [ ] | |

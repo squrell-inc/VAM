@@ -92,7 +92,7 @@ Status: met
 **PA-R208** WHEN a task already has as many delegations rows as `VAMD_MAX_DELEGATIONS_PER_TASK`
 (a positive integer, default 4; owner decision 6) THE SYSTEM SHALL refuse with `delegate_limit:`.
 Proves: a-fifth-delegation-in-one-task-is-refused; Unproven (unit test: vam-orchestrator::delegation::limit_reads_the_env_override)
-Status: pending
+Status: met
 
 **PA-R209** WHEN `title` or `message` is empty or over its limit, or `threadId` is not an earlier
 child thread of `agentUrn` owned by the person THE SYSTEM SHALL refuse with a typed tool error.
@@ -127,7 +127,7 @@ Status: pending
 permissions, policies, model and budget, never carry the assistant's allow into it, and put the
 child's approvals to the person in the child's thread.
 Proves: a-delegated-agent-asks-the-member-in-its-own-thread
-Status: pending
+Status: met
 
 **PA-R215** WHEN the target Space has a live task THE SYSTEM SHALL queue the child as a whole run,
 never steer it into the live task, and start it when the Space frees.
@@ -166,7 +166,7 @@ Status: pending
 today, `api/threads.rs:525-526`) with one entry per delegations row of that thread, oldest first,
 each `{spaceId, threadId, label, agentUrn, agentLabel, state}` with `state` `queued`, `running`,
 `waiting` (paused on a person), `done`, `failed` or `not_started`.
-Proves: the-assistant-hands-work-to-another-agent-and-reports-back, a-delegation-to-a-busy-space-waits-its-turn
+Proves: the-assistant-hands-work-to-another-agent-and-reports-back, a-delegation-to-a-busy-space-waits-its-turn; a-fifth-delegation-in-one-task-is-refused, a-delegated-agent-asks-the-member-in-its-own-thread (children read); Unproven (unit test: vam-orchestrator::delegation::children_read_oldest_first_with_waiting_derived)
 Contract: GET /v1/workspaces/{id}/threads/{thread}, `children` (ThreadChild)
 Status: pending
 
@@ -174,11 +174,11 @@ Status: pending
 `spec/jig/builtins/delegation.json` (data: agent, title, state, spaceId, threadId, `card_id`),
 using only closed-catalog primitives, with no action and an empty result (owner decisions 10, 11).
 Proves: Unproven (unit test: vam-spec::jig::delegation_builtin_is_display_only)
-Status: pending
+Status: met
 
 **PA-R223** WHEN a delegation starts or queues, and at each later state change, THE SYSTEM SHALL
 emit the `vam.delegation` card in the asking thread with `card_id` the child run id, updated in place.
-Proves: the-assistant-hands-work-to-another-agent-and-reports-back
+Proves: the-assistant-hands-work-to-another-agent-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::the_card_follows_each_state_on_the_asking_run_even_after_it_ended)
 Status: pending
 
 **PA-R224** WHEN a child ends in any state, or is recorded `not_started`, THE SYSTEM SHALL queue a
@@ -306,4 +306,4 @@ All fifteen recommendations were taken ("go with recommendations").
 | 2026-12-02 | PA-R210, PA-R224, PA-R228, PA-R231 | B | Roshan | #274 | Child first message author `your_agent` (assistant); joined report shape; receipt field names; outcome values (decisions 7, 8, 9, 15). |
 | 2026-12-02 | PA-R222, PA-R223 | B | Roshan | #274 | `vam.delegation` host-only (not in `SHOW_JIGS`); card carries `spaceId`/`threadId`, PA4 decides the tap (decisions 10, 11). |
 | 2026-12-02 | PA-R204, PA-R217 | B | Roshan | #274 | No `run.finished` for child or report runs; shared App runs refused; queued child re-checked as the asking caller (decisions 12, 13, 14). |
-| 2026-12-02 | PA-R211, PA-R212 | A | | W3 | Proves lines name the W3 unit tests that show the origin columns and the origin JSON on both reads; no behaviour change. |
+| 2026-12-02 | PA-R211, PA-R212 | A | plan (class A) | W3 | Proves lines name the W3 unit tests that show the origin columns and the origin JSON on both reads; no behaviour change. |

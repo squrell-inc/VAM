@@ -41,9 +41,9 @@ mock:
     reply: { text: "Both jobs are done." }
   - when: { step: ask, toolName: run }
     reply: { text: "Stopped." }
-  - when: { step: ask, toolName: delegate_run, contains: "e2e/k2-" }
+  - when: { step: ask, lastRole: user, contains: "has already executed", anyContains: "e2e/k2-" }
     reply: { toolCall: { name: run, args: { command: "sleep 40" } } }
-  - when: { step: ask, toolName: delegate_run, contains: "e2e/k1-" }
+  - when: { step: ask, lastRole: user, contains: "has already executed", anyContains: "e2e/k1-" }
     reply:
       toolCall:
         name: delegate_run
@@ -64,4 +64,4 @@ mock:
   - when: { step: child, stepStart: true }
     reply: { toolCall: { name: run, args: { command: "sleep 4" } } }
 status: pending
-expectFail: { step: when.3, class: scenario }
+expectFail: { step: then.0, class: product }

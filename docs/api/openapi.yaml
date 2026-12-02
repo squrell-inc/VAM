@@ -3981,7 +3981,7 @@ paths:
                   origin: { $ref: "#/components/schemas/ThreadOrigin" }
                   children:
                     type: array
-                    description: Threads this thread started (sub-agents). Always `[]` until delegations exist.
+                    description: Delegations this thread made (sub-agents), oldest first. `label` is the child thread's label; `state` `waiting` means the child is paused on a person.
                     items: { $ref: "#/components/schemas/ThreadChild" }
                   turns:
                     type: integer
