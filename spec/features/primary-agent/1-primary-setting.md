@@ -3,7 +3,8 @@ feature: Primary agent
 code: PA
 lane: primary-agent (branch feat/primary-agent)
 phase: PA1
-status: draft
+status: approved
+approved_by: Roshan (owner), 2026-12-02, PR #263
 design: design/primary-agent.md (§3 Data, §4 Routes and Marketplace, §5 Setting the primary, §6 last two rows, §8 PA1, §9 decisions 4 and 5)
 tracker: .cursor/workstreams/primary-agent.md (to be created at breakdown)
 new_routes:
@@ -23,14 +24,15 @@ locked_decisions_relied_on:
 
 Notes: the design (§5) sets the node default "with the operator scope used for allowed models";
 today that write scope is `brokers:admin` (api/allowed_models.rs:55). Refusal codes are message
-prefixes in the existing error envelope, grants style (grants.rs:132). Requirements marked
-"(pending Q<n>)" rest on an open question and wait for the owner's answer before merge.
+prefixes in the existing error envelope, grants style (grants.rs:132). The owner's answers to the
+open questions are recorded under "Owner decisions" below.
 
 ## Intent
 
 Each person can pick one agent as their assistant, and the operator can set a node default
 for everyone who has not picked. `GET /v1/me` tells the app which assistant to open, and says
-when it fell back to the default. The Squrell assistant listing gives nodes a ready default.
+when it fell back to the default. The Squrell PA listing gives nodes a ready default; an organisation
+can publish its own PA listing and set that as the node default instead.
 
 ## Out of scope
 
@@ -56,27 +58,27 @@ Scenario: `the-node-default-assistant-applies-until-a-member-picks-their-own` (n
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
 Status: pending
 
-**PA-R3.** WHEN a caller with no pick reads `GET /v1/me` and the node default is usable by them, THE SYSTEM SHALL return it with `agentUrn`, `label`, `source: node`, `stale: false`, and `spaceId` set to the agent's default Space for the caller, left out while that Space does not exist yet (pending Q3, Q7).
+**PA-R3.** WHEN a caller with no pick reads `GET /v1/me` and the node default is usable by them, THE SYSTEM SHALL return it with `agentUrn`, `label`, `source: node`, `stale: false`, and `spaceId` set to the agent's default Space for the caller, left out while that Space does not exist yet.
 Scenario: `the-node-default-assistant-applies-until-a-member-picks-their-own` (new)
 Contract: openapi `GET /v1/me` (`PrimaryAgent` schema, `spaceId` optional)
 Status: pending
 
-**PA-R4.** WHEN the node default is not usable by the caller, THE SYSTEM SHALL treat it as no node default for that caller (pending Q4).
+**PA-R4.** WHEN the node default is not usable by the caller, THE SYSTEM SHALL treat it as no node default for that caller.
 Scenario: `the-node-default-assistant-applies-until-a-member-picks-their-own` (new)
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
 Status: pending
 
-**PA-R5.** WHEN a caller whose stored pick is usable reads `GET /v1/me`, THE SYSTEM SHALL return it with `source: user`, `stale: false`, and `spaceId` set to the stored Space, else the agent's default Space, left out while that Space does not exist yet (pending Q3, Q7).
+**PA-R5.** WHEN a caller whose stored pick is usable reads `GET /v1/me`, THE SYSTEM SHALL return it with `source: user`, `stale: false`, and `spaceId` set to the stored Space, else the agent's default Space, left out while that Space does not exist yet.
 Scenario: `a-member-sets-their-assistant-and-sees-it-on-their-identity` (new)
 Contract: openapi `GET /v1/me` (`PrimaryAgent` schema, `spaceId` optional)
 Status: pending
 
-**PA-R6.** WHEN a caller's stored pick is not usable by them (hidden, or access removed) and a usable node default exists, THE SYSTEM SHALL return the node default with `stale: true` and keep the stored pick unchanged (pending Q5).
+**PA-R6.** WHEN a caller's stored pick is not usable by them (hidden, or access removed) and a usable node default exists, THE SYSTEM SHALL return the node default with `stale: true` and keep the stored pick unchanged.
 Scenario: `a-hidden-assistant-falls-back-to-the-node-default-and-keeps-the-pick` (new)
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
 Status: pending
 
-**PA-R7.** WHEN a stale pick becomes usable again, THE SYSTEM SHALL return it from `GET /v1/me` with `source: user` and `stale: false` (pending Q5).
+**PA-R7.** WHEN a stale pick becomes usable again, THE SYSTEM SHALL return it from `GET /v1/me` with `source: user` and `stale: false`.
 Scenario: `a-hidden-assistant-falls-back-to-the-node-default-and-keeps-the-pick` (new)
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
 Status: pending
@@ -86,7 +88,7 @@ Unproven: no route deletes a personal Space today (only App retention and grant 
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
 Status: pending
 
-**PA-R9.** WHEN a caller's pick is stale and there is no usable node default, THE SYSTEM SHALL leave `primaryAgent` out and keep the stored pick unchanged (pending Q4).
+**PA-R9.** WHEN a caller's pick is stale and there is no usable node default, THE SYSTEM SHALL leave `primaryAgent` out and keep the stored pick unchanged.
 Scenario: `a-hidden-assistant-falls-back-to-the-node-default-and-keeps-the-pick` (new)
 Contract: openapi `GET /v1/me` (`GetMeResponse.primaryAgent`)
 Status: pending
@@ -113,12 +115,12 @@ Scenario: `an-assistant-pick-of-a-hidden-agent-answers-like-a-missing-one` (new)
 Contract: openapi `PUT /v1/me/primary-agent`
 Status: pending
 
-**PA-R14.** WHEN the named agent is listed to the caller but not usable by them, THE SYSTEM SHALL answer 403 with message prefix `agent_access_required:` and store nothing (pending Q1).
+**PA-R14.** WHEN the named agent is listed to the caller but not usable by them, THE SYSTEM SHALL answer 403 with message prefix `agent_access_required:` and store nothing.
 Scenario: `an-assistant-pick-is-refused-for-an-agent-or-space-the-member-may-not-use` (new)
 Contract: openapi `PUT /v1/me/primary-agent`
 Status: pending
 
-**PA-R15.** WHEN the named `spaceId` does not exist or is not the caller's own Space, THE SYSTEM SHALL answer 404 and store nothing (pending Q6).
+**PA-R15.** WHEN the named `spaceId` does not exist or is not the caller's own Space, THE SYSTEM SHALL answer 404 and store nothing.
 Scenario: `an-assistant-pick-is-refused-for-an-agent-or-space-the-member-may-not-use` (new)
 Contract: openapi `PUT /v1/me/primary-agent`
 Status: pending
@@ -135,7 +137,7 @@ Scenario: `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `GET /v1/node/primary-agent`
 Status: pending
 
-**PA-R18.** WHEN a caller without `brokers:admin` reads `GET /v1/node/primary-agent`, THE SYSTEM SHALL answer 403 (pending Q2).
+**PA-R18.** WHEN a caller without `brokers:admin` reads `GET /v1/node/primary-agent`, THE SYSTEM SHALL answer 403.
 Scenario: `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `GET /v1/node/primary-agent`
 Status: pending
@@ -150,7 +152,7 @@ Scenario: `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `PUT /v1/node/primary-agent`
 Status: pending
 
-**PA-R21.** WHEN a caller without `brokers:admin`, an org admin included, sends `PUT /v1/node/primary-agent`, THE SYSTEM SHALL answer 403 and change nothing (pending Q2).
+**PA-R21.** WHEN a caller without `brokers:admin`, an org admin included, sends `PUT /v1/node/primary-agent`, THE SYSTEM SHALL answer 403 and change nothing.
 Scenario: `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `PUT /v1/node/primary-agent`
 Status: pending
@@ -165,40 +167,40 @@ Scenario: `the-node-default-assistant-must-be-a-released-agent` (new)
 Contract: openapi `PUT /v1/node/primary-agent`
 Status: pending
 
-**PA-R24.** WHEN `PUT /v1/me/primary-agent` or `PUT /v1/node/primary-agent` comes without an `Idempotency-Key` header, THE SYSTEM SHALL answer 400 and change nothing (pending Q8).
+**PA-R24.** WHEN `PUT /v1/me/primary-agent` or `PUT /v1/node/primary-agent` comes without an `Idempotency-Key` header, THE SYSTEM SHALL answer 400 and change nothing.
 Scenario: `a-member-sets-their-assistant-and-sees-it-on-their-identity` (new), `the-operator-sets-the-node-default-assistant` (new)
 Contract: openapi `PUT /v1/me/primary-agent`, `PUT /v1/node/primary-agent`
 Status: pending
 
-### CLI (pending Q9 for every name)
+### CLI
 
-**PA-R25.** WHEN a member runs `vam assistant`, THE SYSTEM SHALL print their assistant's agent, label, Space, source and stale flag, or say none is set.
+**PA-R25.** WHEN a member runs `vam pa`, THE SYSTEM SHALL print their assistant's agent, label, Space, source and stale flag, or say none is set.
 Scenario: `a-member-picks-their-assistant-from-the-cli` (new)
 Status: pending
 
-**PA-R26.** WHEN a member runs `vam assistant set <agent> [--space <sp_id>]`, THE SYSTEM SHALL set their assistant through `PUT /v1/me/primary-agent` and print the result (`<agent>` a URN or short name).
+**PA-R26.** WHEN a member runs `vam pa set <agent> [--space <sp_id>]`, THE SYSTEM SHALL set their assistant through `PUT /v1/me/primary-agent` and print the result (`<agent>` a URN or short name).
 Scenario: `a-member-picks-their-assistant-from-the-cli` (new)
 Status: pending
 
-**PA-R27.** WHEN a member runs `vam assistant clear`, THE SYSTEM SHALL clear their pick and print what they now get.
+**PA-R27.** WHEN a member runs `vam pa clear`, THE SYSTEM SHALL clear their pick and print what they now get.
 Scenario: `a-member-picks-their-assistant-from-the-cli` (new)
 Status: pending
 
-**PA-R28.** WHEN the operator runs `vam node primary-agent`, THE SYSTEM SHALL print the node default or say none is set.
+**PA-R28.** WHEN the operator runs `vam node pa`, THE SYSTEM SHALL print the node default or say none is set.
 Scenario: `the-operator-sets-the-node-default-assistant-from-the-cli` (new)
 Status: pending
 
-**PA-R29.** WHEN the operator runs `vam node primary-agent set <agent>`, THE SYSTEM SHALL set the node default through `PUT /v1/node/primary-agent` and print it.
+**PA-R29.** WHEN the operator runs `vam node pa set <agent>`, THE SYSTEM SHALL set the node default through `PUT /v1/node/primary-agent` and print it.
 Scenario: `the-operator-sets-the-node-default-assistant-from-the-cli` (new)
 Status: pending
 
-**PA-R30.** WHEN the operator runs `vam node primary-agent clear`, THE SYSTEM SHALL clear the node default.
+**PA-R30.** WHEN the operator runs `vam node pa clear`, THE SYSTEM SHALL clear the node default.
 Scenario: `the-operator-sets-the-node-default-assistant-from-the-cli` (new)
 Status: pending
 
 ### Marketplace
 
-**PA-R31.** WHEN the Squrell assistant listing is published in the vam-marketplace repo (its own PR into its own branch there), THE SYSTEM SHALL ship one released agent with `access.default` `(org, everyone)` and the rule `builtin:delegate_run: ask`, and pass `vam catalog validate . --strict` (pending Q10, Q11).
+**PA-R31.** WHEN the Squrell PA listing (id `squrell-pa`, display name "Squrell PA") is published in the vam-marketplace repo (its own PR into its own branch there), THE SYSTEM SHALL ship one released agent with `access.default` `(org, everyone)` and the rule `builtin:delegate_run: ask`, and pass `vam catalog validate . --strict`.
 Unproven in VAM e2e: the real repo is not installed by scenarios; proven by the vam-marketplace CI (`.github/workflows/validate.yml`).
 Status: pending
 
@@ -211,44 +213,35 @@ Status: pending
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-02 | all | draft | — | — | First draft from the approved design, revised after review; open questions wait for the owner. |
+| 2026-12-02 | all | draft | — | #263 | First draft from the approved design, revised after review. |
+| 2026-12-02 | PA-R25..R30, PA-R31 | B | Roshan | #263 | Open questions answered; CLI renamed to `vam pa` / `vam node pa`; listing renamed Squrell PA (`squrell-pa`). Status approved. |
 
-## Open questions for the owner
+## Owner decisions (2026-12-02)
 
-1. **403 for "listed but not usable" (PA-R14).** The design says `agent_not_usable`; locked A8
-   fixes `PermissionDenied` with prefix `agent_access_required:` (design/agent-access.md:128,
-   error.rs:173, run_start.rs:350), and the CLI reads that prefix (vam-cli http_error.rs:407).
-   **Recommend:** `agent_access_required:`.
-2. **Scope on the node routes (PA-R18, PA-R21).** Allowed models write with `brokers:admin`
-   (api/allowed_models.rs:55, keys.rs:10-14) but read with `node:read`, which members hold
-   (api/allowed_models.rs:28, keys.rs:96). **Recommend:** `brokers:admin` on GET and PUT, as the
-   design says; org admins get 403; members learn the default from `/v1/me`.
-3. **`spaceId` before the default Space exists (PA-R3, PA-R5).** Default Spaces are made on first
-   use (spaces.rs:376) and run start checks access first (run_start.rs:350-356). **Recommend:**
-   `/v1/me` stays read-only and leaves `spaceId` out until the released-side default Space exists;
-   the `PrimaryAgent` schema marks `spaceId` optional.
-4. **Node default the caller cannot use, and stale pick with no usable default (PA-R4, PA-R9).**
-   The design covers neither. **Recommend:** treat as no default and leave `primaryAgent` out
-   (decision 4); keep the stored pick.
-5. **Stale covers access removed, not only hidden (PA-R6, PA-R7).** §6 says "hidden".
-   **Recommend:** stale whenever the pick is not Usable (agent_access.rs:199-208), and the pick
-   comes back once it is Usable again.
-6. **"Space not yours" (PA-R15).** **Recommend:** a missing Space, another user's Space and a
-   shared App's Space all answer 404 with the same message, as personal routes do
-   (spaces.rs:347-349, :784-789, grants.rs:298).
-7. **`label` source (PA-R3, PA-R5, PA-R17).** **Recommend:** the display name of the latest
-   released version (`store.get_agent`, catalog.rs:3251), else the caller's own draft's.
-8. **Idempotency-Key on both PUTs (PA-R24).** **Recommend:** require it, as allowed models and
-   node notify do (api/allowed_models.rs:56, api/node_notify.rs:62).
-9. **CLI names (PA-R25 to PA-R30).** No `vam me` exists; node settings use `vam node <thing>`
-   (cmd/node.rs:70-100). **Recommend:** `vam assistant [set <agent> [--space <sp_id>] | clear]`
-   and `vam node primary-agent [set <agent> | clear]`; `<agent>` as in `vam agent add`
-   (cmd/access.rs:28).
-10. **`builtin:delegate_run: ask` before PA3 (PA-R31).** Any `builtin:` name parses (vam-spec
-    permissions.rs:208) and nothing checks the tool exists, so the rule is inert until PA3.
-    **Recommend:** ship it in PA1, with instructions that do not promise delegation yet.
-11. **Listing release rule (PA-R31).** Older nodes stop reading the whole index on an unknown
-    field such as `access` (vam-marketplace README.md:63-64; CI pin README.md:99).
-    **Recommend:** confirm every node runs the agent access release before merging; listing id
-    `squrell-assistant`, agent `urn:vam:agent:hub.squrell.cloud/squrell/assistant`, tag
-    `squrell-assistant-v1.0.0`, no connector.
+Roshan approved every recommendation below and changed the CLI names in Q9 and the listing
+name in Q11.
+
+1. 403 for "listed but not usable" (PA-R14) uses locked A8's prefix `agent_access_required:`, not
+   the design's `agent_not_usable` (design/agent-access.md:128, vam-cli http_error.rs:407).
+2. Both node routes need `brokers:admin`; org admins get 403; members learn the default from
+   `/v1/me` (PA-R17, PA-R18, PA-R21).
+3. `/v1/me` stays read-only: `spaceId` is left out until the default Space exists; the openapi
+   `PrimaryAgent` schema marks `spaceId` optional (PA-R3, PA-R5).
+4. A node default the caller cannot use counts as no default; a stale pick with no usable default
+   leaves `primaryAgent` out; the stored pick is always kept (PA-R4, PA-R9).
+5. Stale means the pick is not Usable (hidden or access removed); it comes back once Usable
+   (PA-R6, PA-R7; agent_access.rs:199-208).
+6. A missing Space, another user's Space and a shared App's Space all answer 404 with one
+   message (PA-R15; spaces.rs:347-349, :784-789). A Space the caller owns but bound to another
+   agent answers 409 `space_agent_mismatch:` (PA-R16).
+7. `label` is the latest released version's display name, else the caller's own draft's.
+8. Both PUTs require `Idempotency-Key` (PA-R24).
+9. CLI: `vam pa [set <agent> [--space <sp_id>] | clear]` and `vam node pa [set <agent> | clear]`
+   (owner change from `vam assistant` / `vam node primary-agent`); `<agent>` as in `vam agent add`.
+10. The listing ships `builtin:delegate_run: ask` in PA1; it is inert until PA3, and the agent's
+    instructions do not promise delegation yet (vam-spec permissions.rs:208).
+11. Listing named "Squrell PA" (owner change; the product name may differ per organisation, and
+    the marketplace may hold several PA listings, including an organisation's own): id
+    `squrell-pa`, agent `urn:vam:agent:hub.squrell.cloud/squrell/pa`, tag `squrell-pa-v1.0.0`,
+    no connector. Its PR merges only after every node runs the agent access release
+    (vam-marketplace README.md:63-64).
