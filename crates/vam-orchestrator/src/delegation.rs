@@ -1669,8 +1669,21 @@ pub fn receipt_facts(store: &SqliteWorkflowStore, run_id: &str) -> crate::receip
             request_digest: row.request_digest,
         });
     }
+    // `requestDelegate {parentRunId, agentUrn}`: the run that asked and ITS agent (the asker),
+    // as `byAgent` names it on the child's `task_start` source.
     if let Ok(Some(row)) = store.get_delegation(run_id) {
-        facts.requested_by = Some((row.parent_run_id, row.agent_urn));
+        let asker: Option<String> = store.connection.lock().ok().and_then(|c| {
+            c.query_row(
+                "SELECT agent_urn FROM runs WHERE run_id = ?1",
+                [&row.parent_run_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
+        });
+        if let Some(asker) = asker.filter(|a| !a.is_empty()) {
+            facts.requested_by = Some((row.parent_run_id, asker));
+        }
     }
     facts.reports = store
         .connection
@@ -3954,6 +3967,19 @@ mod tests {
             store.run_task_source(&reports[0].0).unwrap()["receiptDigest"],
             "sha256:feed"
         );
+    }
+
+    #[test]
+    fn a_childs_receipt_names_the_asking_run_and_its_agent() {
+        let store = world();
+        let person = person_run(&store);
+        let child = started_child(&store, &person, "call-1");
+        let facts = receipt_facts(&store, &child);
+        assert_eq!(
+            facts.requested_by,
+            Some((person.clone(), ASSISTANT.to_string()))
+        );
+        assert!(receipt_facts(&store, &person).requested_by.is_none());
     }
 
     #[test]

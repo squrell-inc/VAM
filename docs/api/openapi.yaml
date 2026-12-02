@@ -4024,7 +4024,7 @@ paths:
         (`agentUrn` is absent when joined reports come from several agents); the compaction summary, summary-lane
         records and other roles carry none. A `task_start` record's `detail.source` names
         who started the run: `{kind: person}`, `{kind: schedule, grantId}` for a
-        schedule's run, `{kind: delegate, parentRunId, agentUrn}` for a run another agent
+        schedule's run, `{kind: delegate, parentRunId, byAgent}` for a run another agent
         delegated, or `{kind: report, childRunId, agentUrn, outcome, receiptDigest}` for the
         run that carries a child's report back (`outcome` is `succeeded`, `failed` or
         `not_started`; `receiptDigest` is null when the child had no receipt; reports that
