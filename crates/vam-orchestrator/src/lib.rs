@@ -92,6 +92,7 @@ pub mod playbook_flight;
 pub mod playbook_test;
 pub mod policy_legacy;
 pub mod preflight;
+pub mod primary_agent;
 pub mod receipt;
 pub mod reconcile;
 pub mod registry;

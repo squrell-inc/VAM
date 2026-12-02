@@ -247,6 +247,99 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/me/primary-agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set or clear the caller's primary agent
+         * @description Pick the agent "My assistant" opens, optionally with one of the caller's own Spaces
+         *     bound to that agent. An empty `agentUrn` clears the pick and its Space. The agent must
+         *     exist and be usable by the caller; a Space must be the caller's own and bound to the
+         *     same agent. Nothing is stored on any refusal. Idempotency-Key is required (presence
+         *     only; both writes set a value, so a retry gives the same state). The answer is the
+         *     resolved `primaryAgent` (omitted when none applies).
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    /** @example {
+                     *       "agentUrn": "urn:vam:agent:hub.squrell.cloud/squrell/pa"
+                     *     } */
+                    "application/json": components["schemas"]["PutMyPrimaryAgentRequest"];
+                };
+            };
+            responses: {
+                /** @description The caller's resolved primary agent. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PutMyPrimaryAgentResponse"];
+                    };
+                };
+                /** @description Missing Idempotency-Key or a malformed body. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The agent is listed but not usable by the caller (`agent_access_required:`), or the key has no user account. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The agent is hidden or does not exist (one message for both), or the Space is missing, not the caller's, or a shared App's. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The Space is not bound to the named agent (`space_agent_mismatch:`). */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/password": {
         parameters: {
             query?: never;
@@ -10104,7 +10197,7 @@ export interface components {
             spaceId?: string;
             /** @enum {string} */
             source: "user" | "node";
-            /** @description True when the caller's pick is not usable and the node default is shown. Omitted when false. */
+            /** @description True when the caller's pick is not usable and the node default is shown. Always present in the answer, true or false. */
             stale?: boolean;
         };
         PutMyPrimaryAgentRequest: {

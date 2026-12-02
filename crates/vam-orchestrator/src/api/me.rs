@@ -17,8 +17,12 @@ use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::error::OrchestratorError;
 use crate::keys::AuthSource;
 use crate::password::validate_password;
+use crate::primary_agent::NotUsable;
 use crate::users::ChangeOwnPassword;
-use vam_spec::v1::{ChangeMyPasswordRequest, ChangeMyPasswordResponse, GetMeResponse};
+use vam_spec::v1::{
+    ChangeMyPasswordRequest, ChangeMyPasswordResponse, GetMeResponse, PutMyPrimaryAgentRequest,
+    PutMyPrimaryAgentResponse,
+};
 
 /// Returns `userId`, `username`, `role`, the bearer's live scopes, and the
 /// node's `registryDomain`, `marketplaceDomain` and the caller's `defaultNamespace`.
@@ -31,6 +35,7 @@ pub async fn get_me(
     auth: AuthContext,
 ) -> Result<Response, ApiError> {
     let user_id = auth.owner_user_id().to_string();
+    let owner_id = user_id.clone();
     // The stored namespace (user-identity decision 17); a principal with no user row keeps the
     // old derivation from its id, as the member draft rule does.
     let (username, namespace) = match state.store.get_user(&user_id) {
@@ -61,10 +66,17 @@ pub async fn get_me(
         scopes: auth.key.record.scopes.clone(),
         admin_of_agents,
         pending_access_requests: i32::try_from(pending_access_requests).unwrap_or(i32::MAX),
-        primary_agent: None,
+        primary_agent: crate::primary_agent::resolve_primary(
+            &state.store,
+            &owner_id,
+            auth.has_users_admin(),
+        )?,
     };
     let (code, json) = json_response("vam.v1.GetMeResponse", &resp)?;
-    Ok(json_http_response(code, json))
+    Ok(json_http_response(
+        code,
+        crate::primary_agent::with_stale_always(json)?,
+    ))
 }
 
 /// Payload of `vam.v1.user.password_changed`. Field order is the wire order. It holds no
@@ -169,4 +181,70 @@ pub async fn change_my_password(
             Ok(json_http_response(code, json))
         }
     }
+}
+
+/// `PUT /v1/me/primary-agent`: set or clear the caller's primary agent (PA-R10 to R16, R24).
+/// Order: key, body, user row, agent hidden (404) or listed (403), Space owned (404), Space bound
+/// to the agent (409). Nothing is stored on a refusal.
+pub async fn put_my_primary_agent(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    headers: HeaderMap,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    let req: PutMyPrimaryAgentRequest = parse_json_body("vam.v1.PutMyPrimaryAgentRequest", &body)?;
+    let user_id = auth.owner_user_id().to_string();
+    // A key with no user row (the bootstrap key) has nowhere to keep a pick.
+    match state.store.get_user(&user_id) {
+        Ok(_) => {}
+        Err(OrchestratorError::NotFound(_)) => {
+            return Err(OrchestratorError::PermissionDenied(
+                "setting a primary agent needs a user account".to_string(),
+            )
+            .into())
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let org_admin = auth.has_users_admin();
+    let urn = req.agent_urn.trim();
+    if urn.is_empty() {
+        state.store.set_user_primary(&user_id, None)?;
+    } else {
+        crate::primary_agent::usable_record(&state.store, urn, &user_id, org_admin).map_err(
+            |denied| match denied {
+                NotUsable::Hidden => crate::catalog::catalog_not_found("agents", urn),
+                NotUsable::Listed => OrchestratorError::AgentAccessRequired {
+                    urn: urn.to_string(),
+                },
+                NotUsable::Failed(e) => e,
+            },
+        )?;
+        let space_id = match req.space_id.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(raw) => {
+                let id = crate::spaces::space_for_route(&state.store, &user_id, raw)?;
+                let row = state.store.get_space(&user_id, &id)?;
+                if row.agent_urn.as_deref() != Some(urn) {
+                    return Err(OrchestratorError::Conflict(format!(
+                        "space_agent_mismatch: space {id} is not bound to {urn}"
+                    ))
+                    .into());
+                }
+                Some(id)
+            }
+        };
+        state
+            .store
+            .set_user_primary(&user_id, Some((urn, space_id.as_deref())))?;
+    }
+    let resp = PutMyPrimaryAgentResponse {
+        primary_agent: crate::primary_agent::resolve_primary(&state.store, &user_id, org_admin)?,
+    };
+    let (code, json) = json_response("vam.v1.PutMyPrimaryAgentResponse", &resp)?;
+    Ok(json_http_response(
+        code,
+        crate::primary_agent::with_stale_always(json)?,
+    ))
 }

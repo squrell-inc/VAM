@@ -351,3 +351,46 @@ async fn a_member_key_with_the_bootstrap_principal_stays_the_member_after_restar
     );
     cleanup(&path);
 }
+
+/// PUT `/v1/me/primary-agent` with an explicit Idempotency-Key.
+async fn put_primary(app: &axum::Router, bearer: &str, key: Option<&str>) -> (StatusCode, String) {
+    let mut builder = Request::builder()
+        .method("PUT")
+        .uri("/v1/me/primary-agent")
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("content-type", "application/json");
+    if let Some(key) = key {
+        builder = builder.header("Idempotency-Key", key);
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(r#"{"agentUrn":""}"#)).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn bootstrap_key_sets_the_primary_agent_only_with_an_idempotency_key() {
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let secret = seed_bootstrap_key(&store);
+    let operator_row = store.get_user(OPERATOR_USER_ID).is_ok();
+    let app = app_for(store);
+    // The key is checked first (PA-R24), then the account.
+    let (status, _) = put_primary(&app, &secret, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = put_primary(&app, &secret, Some("k1")).await;
+    if operator_row {
+        assert_eq!(status, StatusCode::OK, "{body}");
+    } else {
+        // Q1: a principal with no user row has nowhere to keep a pick.
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("needs a user account"), "{body}");
+    }
+    let identity = me(&app, &secret).await;
+    assert!(identity.get("primaryAgent").is_none(), "{identity}");
+}

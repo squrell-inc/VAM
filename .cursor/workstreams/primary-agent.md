@@ -168,14 +168,14 @@ is the existing `resolve_agent`, covered by unit tests.
   three routes; baseline regenerated; `docs/api/openapi.yaml` (`GetMeResponse.primaryAgent`,
   `PrimaryAgent` with `spaceId` optional, `PUT /v1/me/primary-agent`, `GET|PUT /v1/node/primary-agent`
   with `agentUrn: null`, the 400/403/404/409/422 answers).
-- [ ] **PA-1.3** (W2; PA-R2 to R9): one resolver (new `primary_agent.rs`) used by `GET /v1/me` and
+- [x] **PA-1.3** (W2; PA-R2 to R9): one resolver (new `primary_agent.rs`) used by `GET /v1/me` and
   both PUT answers: stored pick usable for the caller → `source: user`; else usable node default
   (`stale` true when a pick or stored Space exists); else absent. Pick never rewritten on read.
   `label` per decision 13; `spaceId` = stored Space, else a read-only lookup of the agent's default
   Space (new non-creating function beside `default_space` in `spaces.rs`), absent when none.
   Files: `primary_agent.rs`, `spaces.rs`, `api/me.rs`. Unit tests per branch, including
   `me_primary_falls_back_when_the_space_is_gone` (PA-R8).
-- [ ] **PA-1.4** (W2; PA-R10 to R16, R24): `PUT /v1/me/primary-agent` (`api/me.rs` or new
+- [x] **PA-1.4** (W2; PA-R10 to R16, R24): `PUT /v1/me/primary-agent` (`api/me.rs` or new
   `api/primary_agent.rs`, `api/mod.rs`): key required (presence, as allowed-models); empty
   `agentUrn` clears both; agent through `get_agent_record_visible` (404 equal text, 403
   `agent_access_required:`); `spaceId` through `space_for_route` (404) then binding check
@@ -211,7 +211,7 @@ R-cli = `a-member-browses-requests-and-leaves-an-agent-from-the-cli`.
 |---|---|---|---|---|---|---|---|---|---|
 | 0 | PA-1.0 | none (S1..S8 red, right reason) | vam | Sonnet low | 60 min | approval | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [x] | PR #267 |
 | 1 | PA-1.1, 1.2, 1.5 | S5 | vam | Sonnet medium (migration, proto and baseline, two new routes) | 90 min | 0 | `CI: scenarios=<S-all>,<R-node>,<R-me> tests=workspace` | [x] | |
-| 2 | PA-1.3, 1.4 | S1, S2, S3, S4, S8 | vam | Sonnet medium (new route, resolver logic the plan cannot fully pin; not high: it reuses the frozen access and Space helpers and adds no new boundary) | 120 min | 1 | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [ ] | |
+| 2 | PA-1.3, 1.4 | S1, S2, S3, S4, S8 | vam | Sonnet medium (new route, resolver logic the plan cannot fully pin; not high: it reuses the frozen access and Space helpers and adds no new boundary) | 120 min | 1 | `CI: scenarios=<S-all>,<R-me>,<R-mkt>` | [x] | |
 | 3 | PA-1.6, 1.7 | S6, S7 | vam | Sonnet low (one crate, existing CLI patterns) | 60 min | 2 | `CI: scenarios=<S-all>,<R-cli>` | [ ] | |
 | 4 | PA-1.8 | none in VAM (vam-marketplace CI) | vam-marketplace | Sonnet low | 30 min | 2 (routes frozen); **merge held until every node runs the agent access release** | none in VAM; repo CI `validate.yml` | [ ] | |
 

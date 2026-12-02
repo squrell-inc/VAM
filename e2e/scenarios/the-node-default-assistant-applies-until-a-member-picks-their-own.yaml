@@ -25,7 +25,7 @@ then:
   - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "" }, fields: { primaryAgent.source: node } }
   - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: restricted, mode: approval } }
   - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent: { absent: true } } }
-  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: org, mode: open } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain}}/access-policy", status: 200, body: { visibility: org, mode: everyone } }
   - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain-second}}" }, fields: { primaryAgent.agentUrn: "{{urn:agent-plain-second}}", primaryAgent.source: user } }
   - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain-second}}", primaryAgent.source: user } }
   - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "" }, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: node } }
@@ -41,5 +41,4 @@ guards:
 mock:
   - when: { step: hi, stepStart: true }
     reply: { text: Hello. }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active
