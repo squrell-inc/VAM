@@ -49,7 +49,7 @@ and which is not a shared App's run THE SYSTEM SHALL pass the run-source check a
 existing checks, the assistant's own policy and the approval card unchanged (PA-R202, PA-R205 to
 PA-R209), today refused at `delegation.rs:568-572`.
 Proves: a-scheduled-assistant-hands-work-off-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::a_schedule_started_run_may_delegate)
-Status: pending
+Status: met
 
 **DS-R2** WHEN `delegate_run` runs in any other run whose `runs.source` is not NULL (another
 broker, `delegate:`, `report:`) or in a shared App's run, scheduled or not, THE SYSTEM SHALL refuse
@@ -74,7 +74,7 @@ the person is active and may still start runs; and give it the scopes of the
 person's live role (`default_scopes_for_role`, as at the fire, `gateway.rs:667`), never the grant
 read as an API key.
 Proves: a-scheduled-assistant-hands-work-off-and-reports-back (report turn), a-scheduled-hand-off-to-a-busy-space-waits-and-reports (queued child); Unproven (unit test: vam-orchestrator::inbox::a_schedule_grant_copy_is_rechecked_as_a_grant_with_the_live_role)
-Status: pending
+Status: met
 
 **DS-R5** WHEN that re-check finds the grant revoked, expired or gone (the schedule deleted), the
 broker disabled (inherited from the queued-fire gate, owner decision 1), or the person deactivated THE SYSTEM SHALL start nothing: a queued child is recorded `not_started`
@@ -89,7 +89,7 @@ scheduled run's own thread with source `report:<childRunId>` and `author.kind: y
 issue receipts where the scheduled run carries `requestTrigger` and `delegations[]`, the child
 `requestDelegate` and the report `requestReports` (PA-R219, PA-R220, PA-R227, PA-R231 applied).
 Proves: a-scheduled-assistant-hands-work-off-and-reports-back
-Status: pending
+Status: met
 
 **DS-R7** WHEN a scheduled hand-off's target agent is no longer usable by the person, or the
 routine Space or thread is gone, THE SYSTEM SHALL apply PA-R207, PA-R217 and PA-R230 unchanged
@@ -108,9 +108,10 @@ Status: met
 
 - `a-scheduled-assistant-hands-work-off-and-reports-back`: given a member, the schedule broker, an
   assistant whose policy allows the schedule reads, asks for `schedule_create` and asks for
-  `delegate_run` (new world piece `agent-that-schedules-and-delegates`), and a plain second agent;
-  when the member approves a schedule ten seconds ahead and, at the fire, approves the
-  `delegate_run` card; then the child runs as the member in a new thread with a `delegate` task
+  `delegate_run` (new world piece `agent-that-schedules-and-delegates`, which also asks for
+  `schedule_run_now`), and a plain second agent; when the member approves a daily schedule and,
+  in the same turn, approves running it once now (a morning cannot be waited for), and at that
+  fire approves the `delegate_run` card; then the child runs as the member in a new thread with a `delegate` task
   source, one report turn with source kind `report` and `author.kind: your_agent` runs on the
   routine thread and succeeds, and the scheduled run's receipt names the grant and the delegation.
 - `a-scheduled-hand-off-to-a-busy-space-waits-and-reports`: as above, with the second agent's
@@ -131,6 +132,7 @@ Status: met
   index and the revoke-time discard of queued fires.
 - `design/primary-agent.md` is left as written; `design/daily-start.md` records the deviation.
 - Two scenarios only; the revoked, expired and deactivated cases are unit tests, to keep CI small.
+- Known limit: a one-off schedule's grant is revoked at its fire, so its queued children and report are not started/undelivered (DS-R5); follow-up.
 
 ## Owner decisions (Roshan, 2026-12-03)
 
@@ -145,3 +147,4 @@ Status: met
 |---|---|---|---|---|---|
 | 2026-12-03 | DS-R4 | A | Roshan | DS1 W1 | Build note: a grant copy is found by its `key_id` naming a grant row of the owner held by `broker:<id>`, not by `credential_id`, which the child copy clears (`delegation.rs:717`); the line ref `inbox.rs:162-166` is `166-170`. A grant copy reads the live user row: a missing or deactivated person starts nothing, never the stored role. A store error during the re-check is returned as an error, so a report retries on the next sweep and a queued child fails closed (`not_started`). No behaviour beyond DS-R4 and DS-R5. |
 | 2026-12-03 | DS-R4 | A | Roshan | DS1 W1 | Wording names the two other callers `to_caller` covers: the immediate child start (`delegation.rs:1564`) and the report start (`delegation/report.rs:999`). No behaviour change. |
+| 2026-12-03 | DS-R1, DS-R4, DS-R6 | A | Roshan | DS1 W1 | Scenario setup: both scenarios make a daily (cron) schedule and fire it with `schedule_run_now` in the same turn, instead of a one-off ten seconds ahead, because the schedule broker revokes a one-off grant when its fire is accepted and the DS-R4 re-check then refuses the child. A run-now fire goes through the same gateway fire (`runs.source` `broker:vam.schedule`). Only `when` steps, mocks and the world piece changed; no `then`, no behaviour change. |

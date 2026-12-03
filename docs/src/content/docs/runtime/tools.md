@@ -19,6 +19,8 @@ proves:
   - admin-supplied-client-lets-members-connect-without-the-secret-leaving-the-node
   - rotating-refresh-token-is-spent-once-when-two-tasks-call-at-once
   - admin-corrects-the-client-secret-and-members-stay-connected
+  - a-scheduled-assistant-hands-work-off-and-reports-back
+  - a-scheduled-hand-off-to-a-busy-space-waits-and-reports
 ---
 
 A tool call goes from the model to the guest loop, then to the host for a policy check, then runs either

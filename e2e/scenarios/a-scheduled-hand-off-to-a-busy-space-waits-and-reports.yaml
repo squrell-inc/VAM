@@ -13,6 +13,8 @@ when:
   - chat: { text: "e2e-step:plan Every morning ask {{name:kid}} for a quick check. {{name:boss}}", agent: boss, as: member }
   - expect: { approval: pending, tool: schedule_create }
   - approve: { as: member }
+  - expect: { approval: pending, tool: schedule_run_now }
+  - approve: { as: member }
   - expect: { run: succeeded }
   - chat: { text: "e2e-step:slow Check slowly", agent: kid, as: member, wait: false }
   - expect: { event: tool.invoked, tool: run }
@@ -22,6 +24,8 @@ when:
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: queued } }
   - expect: { thread-info: { fields: { children.0.state: queued } } }
+  # The slow task ends first (its own step budget), then the child gets a full one.
+  - expect: { of: 1, run: succeeded }
   - wait-run: { agent: kid, label: child }
   - expect: { run: succeeded }
   - wait-run: { agent: boss }
@@ -57,16 +61,19 @@ mock:
           agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
           title: "Quick check"
           message: "e2e-step:child Say done. mock-script:a-scheduled-hand-off-to-a-busy-space-waits-and-reports"
-  - when: { afterTool: schedule_create }
-    reply: { text: Scheduled. }
+  - when: { step: plan, afterTool: schedule_run_now }
+    reply: { text: "Scheduled, and the first brief is starting now." }
+  # A morning cannot be waited for: the same turn fires the daily schedule once with run now.
+  # (A one-off schedule's grant is revoked at its fire, so it could not start the child.)
+  - when: { step: plan, afterTool: schedule_create }
+    reply: { toolCall: { name: schedule_run_now, args: { scheduleId: "{{last:sch_}}" } } }
   - when: { step: plan, stepStart: true }
     reply:
       toolCall:
         name: schedule_create
         args:
           title: Daily brief
-          # A morning cannot be waited for: the scenario schedules it ten seconds ahead.
-          when: { once: { in: PT10S } }
+          when: { cron: { expression: "0 7 * * *", timezone: UTC } }
           run:
             message: "e2e-step:fire Hand a check to {{last:kid-}} mock-script:a-scheduled-hand-off-to-a-busy-space-waits-and-reports"
             workspace: { mode: SAME }
@@ -78,5 +85,4 @@ mock:
     reply: { toolCall: { name: run, args: { command: "sleep 30" } } }
   - when: { step: child, stepStart: true }
     reply: { text: done }
-status: pending
-expectFail: { step: when.10, class: product }
+status: active
