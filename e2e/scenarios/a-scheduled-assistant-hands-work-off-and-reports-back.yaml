@@ -18,7 +18,7 @@ when:
   - expect: { approval: pending, tool: delegate_run }
   - approve: { as: member }
   - expect: { run: succeeded }
-  - expect: { thread: { role: tool, contains: started } }
+  - expect: { thread: { role: tool, contains: childRunId } }
   - wait-run: { agent: kid, label: child }
   - expect: { run: succeeded }
   - wait-run: { agent: boss }
@@ -43,8 +43,10 @@ guards:
 mock:
   - when: { contains: "<vam:report" }
     reply: { text: "The job is done." }
-  - when: { step: fire, toolName: delegate_run }
+  - when: { step: fire, lastRole: user, contains: "has already executed" }
     reply: { text: "Started" }
+  - when: { step: fire, lastRole: user, contains: "did not complete" }
+    reply: { text: "The hand-off was refused." }
   - when: { step: fire, stepStart: true }
     reply:
       toolCall:

@@ -45,8 +45,10 @@ guards:
 mock:
   - when: { contains: "<vam:report" }
     reply: { text: "The job is done." }
-  - when: { step: fire, toolName: delegate_run }
+  - when: { step: fire, lastRole: user, contains: "has already executed" }
     reply: { text: "Queued" }
+  - when: { step: fire, lastRole: user, contains: "did not complete" }
+    reply: { text: "The hand-off was refused." }
   - when: { step: fire, stepStart: true }
     reply:
       toolCall:
@@ -77,4 +79,4 @@ mock:
   - when: { step: child, stepStart: true }
     reply: { text: done }
 status: pending
-expectFail: { step: when.11, class: product }
+expectFail: { step: when.10, class: product }
