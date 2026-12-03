@@ -3873,6 +3873,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_store_error_leaves_a_queued_child_of_a_schedule_queued() {
+        // DS-R5: a store read during the grant re-check decides nothing; a later pass tries
+        // again instead of recording the child not started.
+        let store = std::sync::Arc::new(world());
+        let state = app(store.clone());
+        let (parent, _) = schedule_run(&store);
+        busy_kid_space(&store);
+        let child = queued_child(&store, &parent, "call-1");
+        free_space(&store);
+        let row = queue_row_of(&store, &child).expect("a queue row");
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE hsp_broker_approvals;")
+            .unwrap();
+        assert!(matches!(
+            crate::api::queue::prepare_queued(&state, &row),
+            crate::api::queue::Next::Nothing
+        ));
+        assert_eq!(state_and_reason(&store, &child).0, STATE_QUEUED);
+        assert!(queue_row_of(&store, &child).is_some(), "still queued");
+    }
+
+    #[tokio::test]
     async fn a_disabled_schedule_broker_stops_queued_children_and_reports() {
         // A queued child.
         let store = std::sync::Arc::new(world());

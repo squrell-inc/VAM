@@ -82,7 +82,8 @@ the person may not use, a thread that is not theirs, or a fifth delegation in on
 `VAMD_MAX_DELEGATIONS_PER_TASK`, default 4). A delegated agent does not get the tool.
 
 Only a task a person started, or one their schedule started (`runs.source` exactly `broker:vam.schedule`), may
-delegate. Every other sourced task (another broker's trigger, a child, a report turn) and every shared App task,
+delegate. Only a repeating schedule hands off: a one-off schedule's grant ends at its fire, so its child is
+recorded `not_started` and no report arrives. Every other sourced task (another broker's trigger, a child, a report turn) and every shared App task,
 scheduled or not, is refused with `delegate_not_from_person:` ("only a run a person or their schedule started may
 hand a job to another agent"). A scheduled task's call goes through the same checks, the assistant's own policy and
 the approval card as a person's. Its child and its report turn may start later: each is then checked again against the

@@ -1048,7 +1048,7 @@ pub fn recheck_queued_fire(
         &caller.owner_user_id,
         scopes_of,
     ) {
-        Ok(()) => None,
+        Ok(_) => None,
         Err(GrantRecheck::Refused(why) | GrantRecheck::Unreadable(why, _)) => Some(why),
     }
 }
@@ -1066,7 +1066,8 @@ pub enum GrantRecheck {
 /// The queued-fire gate on a stored grant, for a queued fire (`recheck_queued_fire`) and for a
 /// child or report copy of a run the grant started (`QueuedCaller::to_caller`, DS-R4): the grant
 /// `credential` exists for `key_owner` and is neither revoked nor expired, `broker_id`'s approval
-/// is enabled, and `owner` is active and may still start runs (`scopes_of` their role).
+/// is enabled, and `owner` is active and may still start runs (`scopes_of` their role). Returns
+/// the role it checked, so a caller builds its scopes from the same read.
 pub fn recheck_grant(
     store: &crate::workflow::SqliteWorkflowStore,
     broker_id: &str,
@@ -1074,7 +1075,7 @@ pub fn recheck_grant(
     key_owner: &str,
     owner: &str,
     scopes_of: &dyn Fn(UserRole) -> Vec<String>,
-) -> Result<(), GrantRecheck> {
+) -> Result<UserRole, GrantRecheck> {
     let revoked = || GrantRecheck::Refused(GRANT_REVOKED_MESSAGE.to_string());
     let transient = |e: &OrchestratorError| {
         matches!(
@@ -1121,7 +1122,7 @@ pub fn recheck_grant(
             "the grant's user may no longer start runs".to_string(),
         ));
     }
-    Ok(())
+    Ok(role)
 }
 
 // ---- store helpers ------------------------------------------------------------------------

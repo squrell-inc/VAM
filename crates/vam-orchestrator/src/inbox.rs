@@ -160,7 +160,7 @@ impl QueuedCaller {
         use crate::users::UserRole;
         let owner = crate::owner::resolved_owner(&self.owner_user_id).to_string();
         let grant_broker = self.grant_broker(store)?;
-        let role = match store.get_user(&owner) {
+        let mut role = match store.get_user(&owner) {
             Ok(user) => {
                 crate::users::reject_deactivated_user(&user)?;
                 user.role
@@ -192,7 +192,12 @@ impl QueuedCaller {
                 &owner,
                 &live,
             ) {
-                Ok(()) => crate::keys::default_scopes_for_role(role),
+                // The role the gate checked, not the one read above: a demotion between the
+                // two reads must not keep the earlier role's scopes.
+                Ok(checked) => {
+                    role = checked;
+                    crate::keys::default_scopes_for_role(role)
+                }
                 Err(crate::gateway::GrantRecheck::Refused(why)) => {
                     return Err(OrchestratorError::PermissionDenied(why));
                 }
