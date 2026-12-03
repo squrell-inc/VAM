@@ -2849,6 +2849,7 @@ pub fn thread_records_verdict(
                 text.contains(want) && t.and.as_deref().is_none_or(|b| text.contains(b))
             })
         })
+        .filter(|r| t.any != Some(true) || field_problems(r, &t.fields).is_empty())
         .collect();
     if t.max.is_some_and(|m| picked.len() > m) {
         return Err(format!(
@@ -4176,6 +4177,21 @@ mod tests {
         assert_eq!(super::thread_records_verdict(&body, &ok), Ok(2));
         let few = t("{ kind: task_start, min: 3, fields: { detail.source.kind: person } }");
         assert!(super::thread_records_verdict(&body, &few).is_err());
+        let one =
+            t("{ kind: task_start, any: true, max: 1, fields: { detail.source.kind: person } }");
+        assert!(
+            super::thread_records_verdict(&body, &one).is_err(),
+            "two match, max 1"
+        );
+        let mixed = serde_json::json!({"records": [
+            {"kind": "task_start", "detail": {"source": {"kind": "person"}}},
+            {"kind": "task_start", "detail": {"source": {"kind": "report"}}},
+        ]});
+        let report =
+            t("{ kind: task_start, any: true, max: 1, fields: { detail.source.kind: report } }");
+        assert_eq!(super::thread_records_verdict(&mixed, &report), Ok(1));
+        let none = t("{ kind: task_start, any: true, fields: { detail.source.kind: schedule } }");
+        assert!(super::thread_records_verdict(&mixed, &none).is_err());
         let wrong = t("{ kind: task_start, fields: { detail.source.kind: schedule } }");
         assert!(super::thread_records_verdict(&body, &wrong)
             .unwrap_err()

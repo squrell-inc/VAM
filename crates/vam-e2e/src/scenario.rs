@@ -1032,6 +1032,9 @@ pub struct ThreadRecordsExpect {
     pub max: Option<usize>,
     /// At least this many records must be selected (default 1).
     pub min: Option<usize>,
+    /// `true`: `fields` select records (the ones that match are counted against `min`/`max`)
+    /// instead of every selected record having to match them.
+    pub any: Option<bool>,
     /// Dotted paths into each record; exact, `contains`, `matches`, `present`, `absent`.
     #[serde(default)]
     pub fields: std::collections::BTreeMap<String, serde_yaml::Value>,

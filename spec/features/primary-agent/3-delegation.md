@@ -4,7 +4,7 @@ code: PA
 lane: feat/primary-agent
 phase: PA3
 title: Delegation and report back
-status: approved
+status: verified
 approved_by: Roshan
 approved_at: 2026-12-02  # PR #274, all 15 recommendations taken
 design: design/primary-agent.md (sections 2, 3, 4, 5, 6, 7, 8 row PA3, 9)
@@ -143,7 +143,7 @@ Status: met
 **PA-R217** WHEN a queued child comes to start and its Space is gone or the person may no longer
 use the agent THE SYSTEM SHALL not start it and record it as `not_started`.
 Proves: a-queued-delegation-whose-access-is-removed-reports-not-started; Unproven (unit test: vam-orchestrator::delegation::a_queued_child_whose_space_is_gone_is_not_started, vam-orchestrator::delegation::a_queued_child_is_not_started_when_access_is_removed_the_key_revoked_or_the_user_deactivated)
-Status: pending
+Status: met
 
 **PA-R218** WHEN any run whose `runs.source` is not NULL calls a loop-guarded tool (such as
 `schedule_create`) THE SYSTEM SHALL refuse it with the loop guard message (today `grants.rs:249`
@@ -161,7 +161,7 @@ Status: met
 receiptDigest}` (`grants.rs:151`, `thread_recorder.rs:742`).
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages, `records[].detail.source` on `task_start`
-Status: pending
+Status: met
 
 **PA-R221** WHEN the owner reads the asking thread THE SYSTEM SHALL fill `children` (always `[]`
 today, `api/threads.rs:525-526`) with one entry per delegations row of that thread, oldest first,
@@ -186,7 +186,7 @@ Status: met
 single report task on the parent thread, as the same person and the parent Space's agent, and set
 `reported_at` with it, so each `child_run_id` reports exactly once.
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::failed_child_reports_failed)
-Status: pending
+Status: met
 
 **PA-R225** WHEN vamd starts, and on each receipt sweep (`bin/vamd.rs:638`, `:1023`), THE SYSTEM
 SHALL queue the report of every ended or `not_started` delegation with no `reported_at`.
@@ -197,14 +197,14 @@ Status: met
 agent outcome run receipt>` with the asked title, the child's approval counts and its final reply
 (capped at 8 KiB with a cut note, labelled "not checked by VAM", fence text inside neutralised).
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::report_is_fenced_and_capped)
-Status: pending
+Status: met
 
 **PA-R227** WHEN the owner reads the parent thread's messages THE SYSTEM SHALL give the report's
 user message `author: {kind: your_agent, agentUrn, label}` naming the child agent, in both views
 (today every user message reads `you`, `api/threads.rs:188`).
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages, `records[].author` (MessageAuthor)
-Status: pending
+Status: met
 
 **PA-R228** WHEN the parent Space is busy as reports arrive THE SYSTEM SHALL queue them, never
 steer, and join all reports waiting on that thread into one task (owner decision 8).
@@ -227,7 +227,7 @@ Status: met
 requestDigest}]`, the child's requesting run and agent, and the report run's child receipt
 digests; digests only, never text (owner decision 9).
 Proves: the-assistant-hands-work-to-another-agent-and-reports-back
-Status: pending
+Status: met
 
 **PA-R232** WHEN PA3 ships THE SYSTEM SHALL document in `docs/api/openapi.yaml` (`:3921-3926`) the
 filled `children`, the report's `author.kind: your_agent` and source kinds `delegate` and `report`
@@ -310,3 +310,6 @@ All fifteen recommendations were taken ("go with recommendations").
 | 2026-12-02 | PA-R217 | A | plan (class A) | W5 | Proves line names the W5 unit tests for the Space-gone case (no delete route) and the access, revoked-key and deactivated-user cases; Status stays `pending` until D9 is green (W6). |
 | 2026-12-02 | PA-R211, PA-R212 | A | plan (class A) | W3 | Proves lines name the W3 unit tests that show the origin columns and the origin JSON on both reads; no behaviour change. |
 | 2026-12-02 | PA-R210 | A | plan (class A) | W6 | Text names the child's message author `your_agent` (the assistant), decided as owner decision 7 and filed under R210 in #274; Proves adds the W6 unit test. No behaviour beyond the decision. |
+| 2026-12-03 | PA-R213, PA-R217 | B | Roshan (card) | close | Scenario a-queued-delegation-whose-access-is-removed-reports-not-started then.6: `runs count 1` became `wait-run` on the target plus `runs count 2, latest FAILED, no session`, because the never-started child is a recorded run (R213). No behaviour change. |
+| 2026-12-03 | PA-R224 | B | Roshan (card) | close | Scenario the-assistant-hands-work-to-another-agent-and-reports-back then.5 matches the one `report` task_start on the asking thread (`any: true, max: 1`), because that thread also holds the person's task starts (R224). No behaviour change. |
+| 2026-12-03 | PA-R231 | A | plan (class A) | W8 | `requestDelegate.agentUrn` names the asking run's agent, as decision 9 and "the child's requesting run and agent" read. |
