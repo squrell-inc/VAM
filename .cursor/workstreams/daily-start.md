@@ -66,7 +66,7 @@ Done phase sections are deleted; git history keeps them.
 
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
-| DS1 | Scheduled hand-off (VAM): schedule-started runs may delegate; queued children and reports keep the person's permissions; PA-R204 amended | S | primary-agent release on `main` | verified 2026-12-03 (VAM #299, #300); ready for /release with DS2 and DS3 |
+| DS1 | Scheduled hand-off (VAM): schedule-started runs may delegate; queued children and reports keep the person's permissions; PA-R204 amended | S | primary-agent release on `main` | verified 2026-12-03 (VAM #299, #300); shipped 2026-12-03 (release PR feat/daily-start into main) |
 | DS2 | Routines (vam-marketplace): Squrell PA 1.1.0 with schedule tools, `squrell-routines` skill | S | builds alongside DS1 | not drafted (spec in vam-marketplace) |
 | DS3 | Pilot rollout: deploy vamd with DS1, merge and tag PR 25 and DS2, setup note, one engineer and one head | S | DS1, DS2 | checklist, not a spec |
 

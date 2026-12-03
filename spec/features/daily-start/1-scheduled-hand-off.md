@@ -4,7 +4,8 @@ code: DS
 lane: feat/daily-start
 phase: DS1
 title: Scheduled hand-off
-status: verified
+status: shipped
+shipped_at: 2026-12-03  # release PR feat/daily-start into main
 verified_at: 2026-12-03  # W0 VAM #299, W1 VAM #300; phase review passed
 approved_by: Roshan
 approved_at: 2026-12-03  # owner page questions 1 and 2 taken as recommended
