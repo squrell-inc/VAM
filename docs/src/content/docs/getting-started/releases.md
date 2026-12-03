@@ -115,9 +115,11 @@ A release build prints its exact version. Any other build prints the nearest tag
 
 ## Install a node from the bundle
 
+Extract the bundle outside `/home` (for example under `/opt`). The `vamd` and broker units run with `ProtectHome=yes`, so systemd cannot start binaries from a home directory.
+
 ```bash
-tar xzf vam-node-<V>-x86_64-unknown-linux-gnu.tar.gz
-cd vam-node-<V>-x86_64-unknown-linux-gnu
+sudo tar xzf vam-node-<V>-x86_64-unknown-linux-gnu.tar.gz -C /opt
+cd /opt/vam-node-<V>-x86_64-unknown-linux-gnu
 
 # Read-only: names what the host lacks, with the fix.
 sudo ./vam node init --check

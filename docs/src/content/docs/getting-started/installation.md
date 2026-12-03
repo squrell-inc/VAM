@@ -39,11 +39,13 @@ Developer laptops (macOS, Windows) need only the `vam` CLI. See [Remote develope
 
 ## Install a node from a release
 
+Extract the bundle outside `/home` (for example under `/opt`). The `vamd` and broker units run with `ProtectHome=yes`, so systemd cannot start binaries from a home directory.
+
 Download the node bundle, check it against `SHA256SUMS`, and run `node init` from inside it. No checkout, no Rust toolchain. See [Releases](/getting-started/releases/) for which archive to take.
 
 ```bash
-tar xzf vam-node-<V>-x86_64-unknown-linux-gnu.tar.gz
-cd vam-node-<V>-x86_64-unknown-linux-gnu
+sudo tar xzf vam-node-<V>-x86_64-unknown-linux-gnu.tar.gz -C /opt
+cd /opt/vam-node-<V>-x86_64-unknown-linux-gnu
 sudo ./vam node init --check
 sudo ./vam node init
 ```
