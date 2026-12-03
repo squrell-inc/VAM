@@ -53,12 +53,18 @@ new_case() {
   case_dir="$t_tmp/case"; fixtures="$case_dir/api"; mkdir -p "$fixtures"
   : > "$case_dir/deny.log"
   runs_json "$M2" push main completed success > "$fixtures/rust-runs.json"
+  with_parent_green
   echo '[]' > "$fixtures/releases.json"
 }
 # runs_json <sha> <event> <branch> <status> <conclusion>
 runs_json() {
   jq -n --arg s "$1" --arg e "$2" --arg b "$3" --arg st "$4" --arg c "$5" \
     '{workflow_runs: [{head_sha: $s, event: $e, head_branch: $b, status: $st, conclusion: (if $c == "null" then null else $c end), html_url: ("https://example.invalid/runs/" + $e + "-" + $c)}]}'
+}
+# with_parent_green: adds a green push run for M1 (M2's parent; M2 is a version-only change).
+with_parent_green() {
+  local f="$fixtures/rust-runs.json"
+  jq --arg s "$M1" '.workflow_runs += [{head_sha:$s, event:"push", head_branch:"main", status:"completed", conclusion:"success", html_url:"https://example.invalid/runs/parent-push-success"}]' "$f" > "$f.new" && mv "$f.new" "$f"
 }
 # guards [VAR=value ...]: runs guards.sh in the case checkout with good defaults, overrides last.
 guards_run() {
@@ -89,8 +95,9 @@ SECONDS=0
 echo "good inputs"
 new_case; case_passes "a good input passes"
 expect_match "…and names the CI run" 'rust.yml succeeded on .*runs/push-success' "$T_OUT"
+expect_match "…and, as M2 is version-only, its parent's run" 'version-only change from .*runs/parent-push-success' "$T_OUT"
 grep -q "ran in $M2 with: --exclude-dev check advisories" "$case_dir/deny.log" && ok "…cargo deny --exclude-dev ran in a checkout of the commit" || bad "cargo deny did not run at the commit" "$(cat "$case_dir/deny.log")"
-new_case; runs_json "$M2" workflow_dispatch main completed success > "$fixtures/rust-runs.json"; case_passes "a workflow_dispatch run of rust.yml on main is accepted"
+new_case; runs_json "$M2" workflow_dispatch main completed success > "$fixtures/rust-runs.json"; case_passes "a workflow_dispatch run of rust.yml on main is accepted (always full, no parent needed)"
 new_case; case_passes "an empty commit means the head of main" COMMIT=
 new_case; case_passes "a dry run runs the same guards" DRY_RUN=true
 new_case
@@ -144,6 +151,11 @@ new_case; runs_json "$M2" push feat/x completed success > "$fixtures/rust-runs.j
 case_fails "a green run on another branch does not count" 3 "no rust.yml run on main at $M2"
 new_case; runs_json "$M2" pull_request main completed success > "$fixtures/rust-runs.json"
 case_fails "a green pull_request run does not count" 3 "no rust.yml run on main at $M2"
+new_case; runs_json "$M2" push main completed success > "$fixtures/rust-runs.json"
+case_fails "a version-only commit whose parent has no green run" 3 "changes only the version.*parent $M1 has no successful rust.yml run"
+new_case; runs_json "$M2" push main completed success > "$fixtures/rust-runs.json"
+jq --arg s "$M1" '.workflow_runs += [{head_sha:$s, event:"push", head_branch:"main", status:"completed", conclusion:"failure", html_url:"u"}]' "$fixtures/rust-runs.json" > "$fixtures/x" && mv "$fixtures/x" "$fixtures/rust-runs.json"
+case_fails "a version-only commit whose parent's run is red" 3 "parent $M1 has no successful rust.yml run"
 new_case; rm "$fixtures/rust-runs.json"
 case_fails "an unreadable API fails closed" 3 "cannot read the rust.yml runs"
 new_case; echo 'not json' > "$fixtures/rust-runs.json"

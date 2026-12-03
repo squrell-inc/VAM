@@ -115,7 +115,31 @@ guard_3() {
       | select(.head_sha == $c and .head_branch == "main" and (.event == "push" or .event == "workflow_dispatch")) ]' 2>&1)" \
     || { record 3 "ci" FAIL "the Actions API answer is not the expected JSON: $runs"; return; }
   good="$(printf '%s' "$runs" | jq -r '[ .[] | select(.status == "completed" and .conclusion == "success") ][0] | if . then .html_url else empty end')"
-  if [ -n "$good" ]; then record 3 "ci" pass "rust.yml succeeded on $COMMIT: $good"; return; fi
+  if [ -n "$good" ]; then
+    # A version-only commit (the prepare change) gets the quick CI tier (scripts/ci/plan.sh), which
+    # builds but does not test. Its code is its first parent's, so that parent's full run must be
+    # green too (locked decision 5, changed 2026-12-03).
+    local parent parent_runs parent_good
+    parent="$(git rev-parse -q --verify "$COMMIT^1^{commit}" 2>/dev/null)" || parent=""
+    local dispatched
+    dispatched="$(printf '%s' "$runs" | jq -r '[ .[] | select(.event == "workflow_dispatch" and .status == "completed" and .conclusion == "success") ][0] | if . then .html_url else empty end')"
+    # A workflow_dispatch run is always the full tier.
+    if [ -n "$dispatched" ] || [ -z "$parent" ] || ! version_only_diff "$parent" "$COMMIT"; then
+      record 3 "ci" pass "rust.yml succeeded on $COMMIT: $good"; return
+    fi
+    if ! parent_runs="$(api rust-runs "repos/$REPO/actions/workflows/rust.yml/runs?head_sha=$parent&per_page=100" 2>&1)"; then
+      record 3 "ci" FAIL "cannot read the rust.yml runs for $parent from the Actions API: $(printf '%s' "$parent_runs" | head -n 3 | tr '\n' ' ')"; return
+    fi
+    parent_good="$(printf '%s' "$parent_runs" | jq -rs --arg c "$parent" '[ .[] | (.workflow_runs // [])[]
+        | select(.head_sha == $c and .head_branch == "main" and (.event == "push" or .event == "workflow_dispatch")
+                 and .status == "completed" and .conclusion == "success") ][0] | if . then .html_url else empty end' 2>/dev/null)" || parent_good=""
+    if [ -n "$parent_good" ]; then
+      record 3 "ci" pass "rust.yml succeeded on $COMMIT ($good), a version-only change from $parent, whose rust.yml run succeeded: $parent_good"
+    else
+      record 3 "ci" FAIL "$COMMIT changes only the version, so its quick rust.yml run builds but does not test; its parent $parent has no successful rust.yml run on main. Run the full tier on $COMMIT by hand (gh workflow run rust.yml --ref main, only while it is the head of main; a workflow_dispatch run is always full) and dispatch again once it is green."
+    fi
+    return
+  fi
   summary="$(printf '%s' "$runs" | jq -r '.[] | "  \(.html_url) (event \(.event), status \(.status), conclusion \(.conclusion // "none"))"')"
   if [ -n "$summary" ]; then
     record 3 "ci" FAIL "no successful rust.yml run on main at $COMMIT; the runs are not green:

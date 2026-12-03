@@ -45,6 +45,9 @@ Decisions 3, 5, 7, 8, 10, 11, 14 and 15 changed 2026-11-18 (owner), each marked.
    (`scripts/release/prepare.sh <v>`, title `release: prepare v<v>`) sets it just before the
    release, and its merge is the commit that is tagged. No post-release bump PR. Pre-1.0: a minor
    may break; a patch only fixes. The workflow never pushes to `main`.
+   **Changed 2026-12-03 (owner):** when a binary release follows a lane release, the prepare
+   change goes inside that lane's release PR (one CI run, its merge is tagged); a standalone
+   prepare PR stays for fix releases and gets the quick `version` CI tier.
 3. A build is a release build only when the release workflow sets `VAM_BUILD_CHANNEL=release`.
    Every other build reports the nearest `v*` tag plus build metadata (`0.3.0+dev.14 (<sha>)`),
    never a future version. Build info is read from git only in the binary crates' build scripts
@@ -64,7 +67,10 @@ Decisions 3, 5, 7, 8, 10, 11, 14 and 15 changed 2026-11-18 (owner), each marked.
    beside `validate`; the publish job `needs` both. **Changed 2026-11-18 (owner):** guard 7 no
    longer re-runs `check-release-gate.sh` (`rust.yml` `checks` already runs it on every push to
    `main`, `rust.yml:121-123`, and guard 3 requires that run green); a fast advisories check
-   takes its place, because new advisories appear after the push run.
+   takes its place, because new advisories appear after the push run. **Changed 2026-12-03
+   (owner):** guard 3 also accepts a version-only commit (`version_only_diff`, the prepare change)
+   whose own quick `version`-tier push run is green when its first parent's `rust.yml` run on
+   `main` is green too; a green `workflow_dispatch` run on the commit is always enough.
 6. Tags are immutable: immutable releases on; a `v*` ruleset restricts updates and deletions with
    no bypass. A tag is never moved, deleted or reused; a failed publish takes the next number.
 7. The publish job creates a draft release targeting the exact commit, uploads every asset,

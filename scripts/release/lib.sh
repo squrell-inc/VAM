@@ -124,3 +124,45 @@ gh_release_by_id() {
   fi
   rm -f "$err"; printf '%s' "$out"
 }
+
+# version_only_diff <base> <head>: exit 0 when the two commits differ only in what
+# scripts/release/prepare.sh changes: the [workspace.package] version in Cargo.toml and, in
+# Cargo.lock, the version of each workspace crate (an entry with no `source`) from the old version to
+# the new one. Anything else (another file, another line, a registry entry, a path crate at another
+# version) is not version-only. Used by scripts/ci/plan.sh (quick CI tier) and guards.sh (guard 3).
+version_only_diff() {
+  local base="$1" head="$2" files f bv hv
+  files="$(git diff --name-only "$base" "$head" 2>/dev/null)" || return 1
+  [ -n "$files" ] || return 1
+  while IFS= read -r f; do
+    case "$f" in Cargo.toml|Cargo.lock) ;; *) return 1 ;; esac
+  done <<< "$files"
+  bv="$(git show "$base:Cargo.toml" 2>/dev/null | workspace_version)"
+  hv="$(git show "$head:Cargo.toml" 2>/dev/null | workspace_version)"
+  [ -n "$bv" ] && [ -n "$hv" ] && [ "$bv" != "$hv" ] && semver_valid "$hv" || return 1
+  [ "$(git show "$base:Cargo.toml" | _mask_workspace_version)" = "$(git show "$head:Cargo.toml" | _mask_workspace_version)" ] || return 1
+  [ "$(git show "$base:Cargo.lock" 2>/dev/null | _mask_lock_versions "$bv")" = \
+    "$(git show "$head:Cargo.lock" 2>/dev/null | _mask_lock_versions "$hv")" ] || return 1
+}
+
+# The Cargo.toml text on stdin with the [workspace.package] version line masked.
+_mask_workspace_version() {
+  awk '
+    /^[[:space:]]*\[/ { s = $0; gsub(/[[:space:]]/, "", s); insec = (s == "[workspace.package]") }
+    insec && !done && /^[[:space:]]*version[[:space:]]*=/ { print "version = @workspace"; done = 1; next }
+    { print }'
+}
+
+# The Cargo.lock text on stdin with `version = "<v>"` masked in every package that has no source.
+_mask_lock_versions() {
+  awk -v v="$1" '
+    function flush(  i, l) {
+      for (i = 1; i <= n; i++) { l = buf[i]; if (!src && l == "version = \"" v "\"") l = "version = @workspace"; print l }
+      n = 0; src = 0
+    }
+    /^\[\[package\]\]/ { flush(); buf[++n] = $0; inpkg = 1; next }
+    /^\[/ { flush(); inpkg = 0; print; next }
+    inpkg { buf[++n] = $0; if ($0 ~ /^source = /) src = 1; next }
+    { print }
+    END { flush() }'
+}

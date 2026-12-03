@@ -158,6 +158,21 @@ for ev in push workflow_dispatch; do
   has "$ev: full" "$out" "tier=full"
   has "$ev: lane" "$out" "lane=true"
 done
+for ev in push pull_request; do
+  out="$(env HEAD_REPO=o/r BASE_REPO=o/r EVENT_NAME=$ev BASE_REF=main VERSION_ONLY=true PR_BODY="" bash -c "$(declare -f plan); ci=$ci tmp=$tmp; plan Cargo.toml Cargo.lock")"
+  has "$ev, version-only: version tier" "$out" "tier=version"
+  has "$ev, version-only: no tests" "$out" "tests_scope=none"
+  has "$ev, version-only: no scenarios" "$out" "scenarios="
+  has "$ev, version-only: no lane" "$out" "lane=false"
+done
+out="$(env HEAD_REPO=o/r BASE_REPO=o/r EVENT_NAME=pull_request BASE_REF=main RELEASE=true VERSION_ONLY=true PR_BODY="" bash -c "$(declare -f plan); ci=$ci tmp=$tmp; plan Cargo.toml Cargo.lock")"
+has "release PR stays full even when version-only" "$out" "tier=full"
+out="$(env EVENT_NAME=workflow_dispatch BASE_REF= VERSION_ONLY=true PR_BODY="" bash -c "$(declare -f plan); ci=$ci tmp=$tmp; plan Cargo.toml")"
+has "workflow_dispatch stays full even when version-only" "$out" "tier=full"
+out="$(env EVENT_NAME=push BASE_REF= VERSION_ONLY=false PR_BODY="" bash -c "$(declare -f plan); ci=$ci tmp=$tmp; plan Cargo.toml")"
+has "push, not version-only: full" "$out" "tier=full"
+out="$(env EVENT_NAME=push BASE_REF= VERSION_BASE=0000000000000000000000000000000000000000 PR_BODY="" bash -c "$(declare -f plan); ci=$ci tmp=$tmp; plan Cargo.toml")"
+has "push, unknown base commit: full" "$out" "tier=full"
 
 echo
 if [ "$fail" -ne 0 ]; then echo "ci tests: FAILED ($fail failed, $pass passed)"; exit 1; fi
