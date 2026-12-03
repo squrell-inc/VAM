@@ -1,0 +1,80 @@
+id: a-scheduled-hand-off-to-a-busy-space-waits-and-reports
+title: A scheduled hand-off to a busy Space waits and reports
+tags: [delegation, schedule, triggers]
+needs: process
+description: >
+  As the scheduled hand-off, but the other agent's default Space is held by the member's slow task at the fire. The tool answers queued, the child starts after the live task ends, and one report turn arrives on the routine thread.
+given:
+  - { piece: org-member, as: member }
+  - schedule-broker
+  - { piece: agent-that-schedules-and-delegates, as: boss }
+  - { piece: agent-with-shell, as: kid }
+when:
+  - chat: { text: "e2e-step:plan Every morning ask {{name:kid}} for a quick check. {{name:boss}}", agent: boss, as: member }
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:slow Check slowly", agent: kid, as: member, wait: false }
+  - expect: { event: tool.invoked, tool: run }
+  - wait-scheduled-run: { within: 40s, label: fire }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: queued } }
+  - expect: { thread-info: { fields: { children.0.state: queued } } }
+  - wait-run: { agent: kid, label: child }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 1, run: succeeded }
+  - expect: { of: 3, thread-records: { kind: task_start, fields: { detail.source.kind: delegate, detail.source.parentRunId: "{{run:2}}" } } }
+  - expect: { of: 4, thread-records: { kind: task_start, any: true, max: 1, fields: { detail.source.kind: report, detail.source.childRunId: "{{run:3}}" } } }
+  - expect: { of: 4, thread-records: { kind: message, role: user, contains: "<vam:report", fields: { author.kind: your_agent } } }
+  - expect: { of: 2, thread-info: { fields: { origin.kind: schedule, children.0.state: done } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "The job is done." }
+  - when: { step: fire, toolName: delegate_run }
+    reply: { text: "Queued" }
+  - when: { step: fire, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Quick check"
+          message: "e2e-step:child Say done. mock-script:a-scheduled-hand-off-to-a-busy-space-waits-and-reports"
+  - when: { afterTool: schedule_create }
+    reply: { text: Scheduled. }
+  - when: { step: plan, stepStart: true }
+    reply:
+      toolCall:
+        name: schedule_create
+        args:
+          title: Daily brief
+          # A morning cannot be waited for: the scenario schedules it ten seconds ahead.
+          when: { once: { in: PT10S } }
+          run:
+            message: "e2e-step:fire Hand a check to {{last:kid-}} mock-script:a-scheduled-hand-off-to-a-busy-space-waits-and-reports"
+            workspace: { mode: SAME }
+            thread: { mode: NEW, name: daily-brief }
+            onBusy: QUEUE
+  - when: { step: slow, toolName: run }
+    reply: { text: done }
+  - when: { step: slow, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 30" } } }
+  - when: { step: child, stepStart: true }
+    reply: { text: done }
+status: pending
+expectFail: { step: when.11, class: product }
