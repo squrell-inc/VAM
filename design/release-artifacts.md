@@ -222,8 +222,9 @@ owner approves the exact artifacts.
    microVM lane. If it is missing, cancelled or red, the release fails and names the run; the
    owner re-runs `rust.yml` for that SHA, never the release. **Changed 2026-12-03 (owner):** when
    `commit` differs from its first parent only by the prepare change (`version_only_diff` in
-   `scripts/release/lib.sh`), its push run is the quick `version` tier, so the parent's
-   `rust.yml` run must also have succeeded; a green `workflow_dispatch` run on `commit` (always
+   `scripts/release/lib.sh`), its push run is the quick `version` tier, so the full
+   `rust.yml` run on the code it carries (its first parent, or further back through consecutive
+   prepare merges) must also have succeeded; a green `workflow_dispatch` run on `commit` (always
    full) is enough on its own.
 4. `Cargo.toml` at `commit` has `version == inputs.version` exactly (the prepare PR, §3.3, is
    merged at or before `commit`).

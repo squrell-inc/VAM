@@ -90,10 +90,11 @@ jobs:
           # A release PR: into main from an epic base (feat/*), or labelled `release`. plan.sh
           # forces the lane on for it (launch audit S4).
           RELEASE: ${{ github.base_ref == 'main' && (startsWith(github.head_ref, 'feat/') || contains(github.event.pull_request.labels.*.name, 'release')) }}
-          # A version-only change (scripts/release/prepare.sh) is measured from the first parent:
-          # the base side of a PR's merge ref, or the commit a push landed on. It gets the version
-          # tier (checks and clippy); release guard 3 then needs that parent's full run green.
-          VERSION_BASE: HEAD^1
+          # A version-only change (scripts/release/prepare.sh) is measured from the branch tip
+          # before a push (every commit the push brought in), or from the base side of a PR's
+          # merge ref. A missing or unknown base means the full tier. It gets the version tier
+          # (checks and clippy); release guard 3 then needs full CI on the code it carries.
+          VERSION_BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
         run: |
           # Ignored parts of the CI: line are logged on stderr and listed in the job summary.
           PLAN_SUMMARY="$GITHUB_STEP_SUMMARY" scripts/ci/plan.sh > "$RUNNER_TEMP/plan.txt"

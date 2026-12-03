@@ -152,10 +152,29 @@ case_fails "a green run on another branch does not count" 3 "no rust.yml run on 
 new_case; runs_json "$M2" pull_request main completed success > "$fixtures/rust-runs.json"
 case_fails "a green pull_request run does not count" 3 "no rust.yml run on main at $M2"
 new_case; runs_json "$M2" push main completed success > "$fixtures/rust-runs.json"
-case_fails "a version-only commit whose parent has no green run" 3 "changes only the version.*parent $M1 has no successful rust.yml run"
+case_fails "a version-only commit whose parent has no green run" 3 "changes only the version.*carries \\($M1\\) has no successful full rust.yml run"
 new_case; runs_json "$M2" push main completed success > "$fixtures/rust-runs.json"
 jq --arg s "$M1" '.workflow_runs += [{head_sha:$s, event:"push", head_branch:"main", status:"completed", conclusion:"failure", html_url:"u"}]' "$fixtures/rust-runs.json" > "$fixtures/x" && mv "$fixtures/x" "$fixtures/rust-runs.json"
-case_fails "a version-only commit whose parent's run is red" 3 "parent $M1 has no successful rust.yml run"
+case_fails "a version-only commit whose parent's run is red" 3 "carries \\($M1\\) has no successful full"
+# Two prepare merges in a row: M3 (0.2.0-rc.2) on top of M2 (0.2.0-rc.1). M2's own push run was the
+# quick tier, so only M1's run (or a dispatch run on M2) is full evidence.
+prepare_again() {
+  ( cd "$case_dir/work" && git_quiet checkout -q -b release/prepare2 main \
+    && sed -i 's/^version = .*/version = "0.2.0-rc.2"/' Cargo.toml && git_quiet commit -qam "release: prepare v0.2.0-rc.2" \
+    && git_quiet checkout -q main && git_quiet merge -q --no-ff release/prepare2 -m "M3: release: prepare v0.2.0-rc.2 (#2)" \
+    && git_quiet push -q origin main 2>/dev/null && git rev-parse HEAD > "$case_dir/m3" )
+  M3="$(cat "$case_dir/m3")"
+  runs_json "$M3" push main completed success > "$fixtures/rust-runs.json"
+  jq --arg s "$M2" '.workflow_runs += [{head_sha:$s, event:"push", head_branch:"main", status:"completed", conclusion:"success", html_url:"https://example.invalid/runs/quick-push"}]' "$fixtures/rust-runs.json" > "$fixtures/x" && mv "$fixtures/x" "$fixtures/rust-runs.json"
+}
+new_case; prepare_again
+case_fails "consecutive prepare merges: a quick run on the first is not full evidence" 3 "carries \\($M1\\) has no successful full" COMMIT="$M3" VERSION=0.2.0-rc.2
+new_case; prepare_again; with_parent_green
+case_passes "consecutive prepare merges: the code commit's green run is found" COMMIT="$M3" VERSION=0.2.0-rc.2
+expect_match "…and named" "version-only change from $M1.*parent-push-success" "$T_OUT"
+new_case; prepare_again
+jq --arg s "$M2" '.workflow_runs += [{head_sha:$s, event:"workflow_dispatch", head_branch:"main", status:"completed", conclusion:"success", html_url:"https://example.invalid/runs/m2-dispatch"}]' "$fixtures/rust-runs.json" > "$fixtures/x" && mv "$fixtures/x" "$fixtures/rust-runs.json"
+case_passes "consecutive prepare merges: a dispatch run on the first counts" COMMIT="$M3" VERSION=0.2.0-rc.2
 new_case; rm "$fixtures/rust-runs.json"
 case_fails "an unreadable API fails closed" 3 "cannot read the rust.yml runs"
 new_case; echo 'not json' > "$fixtures/rust-runs.json"

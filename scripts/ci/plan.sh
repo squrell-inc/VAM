@@ -22,8 +22,9 @@
 #   (scripts/release/lib.sh version_only_diff, the     2026-12-03): the code is its parent's, which
 #   change prepare.sh makes; not a release PR)         the full tier tested; release guard 3 checks
 #                                                      that parent's run
-# VERSION_BASE is the commit the change is measured from (rust.yml passes HEAD^1: the base side of
-# a PR's merge ref, or a push's first parent); VERSION_ONLY=true|false overrides the check (tests).
+# VERSION_BASE is the commit the change is measured from (rust.yml passes the branch tip before a
+# push, or HEAD^1, the base side of a PR's merge ref); an unknown base means not version-only.
+# VERSION_ONLY=true|false overrides the check (tests).
 # release_build is true only when rust.yml itself must call release-build.yml: a PR into main gets
 # the release builds from release-build.yml's own pull_request trigger.
 set -euo pipefail
