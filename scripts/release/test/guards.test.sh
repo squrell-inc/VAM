@@ -66,9 +66,9 @@ runs_json() {
   jq -n --arg s "$1" --arg e "$2" --arg b "$3" --arg st "$4" --arg c "$5" --arg id "${6:-1}" \
     '{workflow_runs: [{id: $id, head_sha: $s, event: $e, head_branch: $b, status: $st, conclusion: (if $c == "null" then null else $c end), html_url: ("https://example.invalid/runs/" + $e + "-" + $c)}]}'
 }
-# jobs_json <conclusion of the test jobs>: a run's jobs answer.
+# jobs_json <conclusion of the test jobs> [conclusion of checks]: a run's jobs answer.
 jobs_json() {
-  jq -n --arg c "$1" '{jobs: [{name:"changes", conclusion:"success"}, {name:"checks", conclusion:"success"},
+  jq -n --arg c "$1" --arg k "${2:-success}" '{jobs: [{name:"changes", conclusion:"success"}, {name:"checks", conclusion:$k},
     {name:"cargo test (workspace)", conclusion:$c}, {name:"scenarios (smoke)", conclusion:$c},
     {name:"firecracker (microVM, advisory)", conclusion:"failure"}]}'
 }
@@ -151,7 +151,7 @@ case_fails "a commit not on main at all" 2 "is not on origin/main" COMMIT="$U"
 echo "guard 3: CI on that exact SHA"
 new_case; echo '{"workflow_runs": []}' > "$fixtures/rust-runs.json"
 case_fails "no rust.yml run" 3 "no rust.yml run on main at $M2.*gh workflow run rust.yml --ref main"
-new_case; runs_json "$M2" push main completed failure > "$fixtures/rust-runs.json"
+new_case; jobs_json failure > "$fixtures/jobs.json"; runs_json "$M2" push main completed failure > "$fixtures/rust-runs.json"
 case_fails "a red run, named" 3 "runs/push-failure.*conclusion failure"
 new_case; runs_json "$M2" push main completed cancelled > "$fixtures/rust-runs.json"
 case_fails "a cancelled run" 3 "runs/push-cancelled.*conclusion cancelled"
@@ -165,7 +165,7 @@ new_case; runs_json "$M2" pull_request main completed success > "$fixtures/rust-
 case_fails "a green pull_request run does not count" 3 "no rust.yml run on main at $M2"
 new_case; runs_json "$M2" push main completed success quick > "$fixtures/rust-runs.json"
 case_fails "a version-only commit whose parent has no green run" 3 "changes only the version.*carries \\($M1\\) has no successful full rust.yml run"
-new_case; runs_json "$M2" push main completed success quick > "$fixtures/rust-runs.json"
+new_case; jobs_json failure > "$fixtures/jobs.json"; runs_json "$M2" push main completed success quick > "$fixtures/rust-runs.json"
 jq --arg s "$M1" '.workflow_runs += [{head_sha:$s, event:"push", head_branch:"main", status:"completed", conclusion:"failure", html_url:"u"}]' "$fixtures/rust-runs.json" > "$fixtures/x" && mv "$fixtures/x" "$fixtures/rust-runs.json"
 case_fails "a version-only commit whose parent's run is red" 3 "carries \\($M1\\) has no successful full"
 new_case; runs_json "$M2" push main completed success quick > "$fixtures/rust-runs.json"
@@ -175,6 +175,10 @@ new_case; runs_json "$M2" workflow_dispatch main completed success quick > "$fix
 case_fails "a lane_only dispatch (tests skipped) is not full evidence" 3 "carries \\($M1\\) has no successful full"
 new_case; runs_json "$M1" push main completed success quick > "$fixtures/rust-runs.json"
 case_fails "a code commit whose green run skipped the tests" "3 4" "did not run the full tier.*changes more than the version" COMMIT="$M1"
+new_case; runs_json "$M2" push main completed failure > "$fixtures/rust-runs.json"
+case_passes "a run red only from the advisory microVM job counts as full"
+new_case; jobs_json success failure > "$fixtures/jobs.json"; runs_json "$M2" push main completed failure > "$fixtures/rust-runs.json"
+case_fails "a run with a failed required job does not count" 3 "runs/push-failure.*conclusion failure"
 new_case; echo 'not json' > "$fixtures/jobs-quick.json"; runs_json "$M2" push main completed success quick > "$fixtures/rust-runs.json"
 case_fails "an unreadable jobs answer is not full evidence" 3 "has no successful full"
 # Two prepare merges in a row: M3 (0.2.0-rc.2) on top of M2 (0.2.0-rc.1). M2's own push run was the

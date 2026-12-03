@@ -110,7 +110,8 @@ guard_2() {
 # --- 3: full CI green on the code being released --------------------------------------------------
 # A run is full evidence only when its test jobs ran and succeeded. The run's jobs decide it, not the
 # event or a diff: a version-only push gets the quick tier (scripts/ci/plan.sh), and a dispatch with
-# lane_only skips the tests. The advisory firecracker job is not required.
+# lane_only skips the tests. Advisory jobs (names ending "advisory)", the microVM lane) are not required:
+# a run that is red only because of one still counts (owner, 2026-12-03).
 FULL_JOBS='["cargo test (workspace)","scenarios (smoke)"]'
 
 # runs_on <sha>: the rust.yml push and workflow_dispatch runs on main at exactly <sha>, as a JSON array.
@@ -123,12 +124,16 @@ runs_on() {
     || { printf 'the Actions API answer is not the expected JSON: %s' "$(printf '%s' "$raw" | head -c 200)"; return 1; }
 }
 
-# run_is_full <run id>: true when every job in FULL_JOBS concluded success. Fails closed.
+# run_is_full <run id>: true when every job in FULL_JOBS concluded success and every other job
+# passed, was skipped, or is advisory. Fails closed.
 run_is_full() {
   local jobs
   jobs="$(api "jobs-$1" "repos/$REPO/actions/runs/$1/jobs?per_page=100" 2>/dev/null)" || return 1
   printf '%s' "$jobs" | jq -es --argjson need "$FULL_JOBS" \
-    '[ .[] | (.jobs // [])[] ] as $j | all($need[]; . as $n | any($j[]; .name == $n and .conclusion == "success"))' >/dev/null 2>&1
+    '[ .[] | (.jobs // [])[] ] as $j
+     | all($need[]; . as $n | any($j[]; .name == $n and .conclusion == "success"))
+       and all($j[]; (.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral")
+                     or (.name | test("[(, ]advisory\\)$")))' >/dev/null 2>&1
 }
 
 # first_full <runs array>: prints the URL of the first green run that is full.
@@ -137,18 +142,18 @@ first_full() {
   while IFS=$'\t' read -r id url; do
     [ -n "$id" ] || continue
     if run_is_full "$id"; then printf '%s' "$url"; return 0; fi
-  done < <(printf '%s' "$1" | jq -r '.[] | select(.status == "completed" and .conclusion == "success") | "\(.id // "none")\t\(.html_url)"')
+  done < <(printf '%s' "$1" | jq -r '.[] | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure")) | "\(.id // "none")\t\(.html_url)"')
   return 1
 }
 
 guard_3() {
   local runs summary good full
   runs="$(runs_on "$COMMIT")" || { record 3 "ci" FAIL "$runs"; return; }
+  if full="$(first_full "$runs")"; then
+    record 3 "ci" pass "full rust.yml succeeded on $COMMIT (advisory jobs not required): $full"; return
+  fi
   good="$(printf '%s' "$runs" | jq -r '[ .[] | select(.status == "completed" and .conclusion == "success") ][0] | if . then .html_url else empty end')"
   if [ -n "$good" ]; then
-    if full="$(first_full "$runs")"; then
-      record 3 "ci" pass "full rust.yml succeeded on $COMMIT: $full"; return
-    fi
     # Green, but the tests did not run. That is enough only for a version-only commit (the prepare
     # change, quick tier) whose code is an ancestor's that passed full CI (locked decision 5, changed
     # 2026-12-03). Walk back through version-only commits (consecutive prepare merges) to it.

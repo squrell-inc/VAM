@@ -227,6 +227,8 @@ owner approves the exact artifacts.
    prepare merges) must also have succeeded. A run counts as full only when its `cargo test
    (workspace)` and `scenarios (smoke)` jobs both succeeded (read from the run's jobs, so a
    `lane_only` dispatch or a quick run never counts); a full run on `commit` is enough on its own.
+   Advisory jobs (the microVM lane) are not required: a run red only because of one still counts
+   when every other job passed (owner, 2026-12-03).
 4. `Cargo.toml` at `commit` has `version == inputs.version` exactly (the prepare PR, §3.3, is
    merged at or before `commit`).
 5. Tag `v<version>` does not exist locally or on the remote, and no release (draft included)

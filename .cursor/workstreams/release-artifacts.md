@@ -72,7 +72,8 @@ Decisions 3, 5, 7, 8, 10, 11, 14 and 15 changed 2026-11-18 (owner), each marked.
    whose own quick `version`-tier push run is green when full CI passed on the code it carries
    (its first parent, or further back through consecutive prepare merges). A run is full only when
    its `cargo test (workspace)` and `scenarios (smoke)` jobs succeeded; a full run on the commit
-   is always enough.
+   is always enough. Advisory jobs (the microVM lane) are not required: a run red only because of
+   one still counts when every other job passed.
 6. Tags are immutable: immutable releases on; a `v*` ruleset restricts updates and deletions with
    no bypass. A tag is never moved, deleted or reused; a failed publish takes the next number.
 7. The publish job creates a draft release targeting the exact commit, uploads every asset,
