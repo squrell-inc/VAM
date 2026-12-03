@@ -25,7 +25,7 @@ then:
   - expect: { of: 1, thread-records: { kind: task_start, fields: { detail.source.kind: delegate, detail.source.parentRunId: "{{run:0}}" } } }
   - expect: { of: 0, thread-info: { fields: { children.0.state: done, children.0.agentUrn: { contains: "{{name:kid}}" }, children.0.threadId: { present: true } } } }
   - expect: { of: 0, event: outbox.card, fields: { data.jig: vam.delegation, data.card_id: "{{run:1}}", data.data.state: done } }
-  - expect: { of: 2, thread-records: { kind: task_start, fields: { detail.source.kind: report, detail.source.childRunId: "{{run:1}}" } } }
+  - expect: { of: 2, thread-records: { kind: task_start, any: true, max: 1, fields: { detail.source.kind: report, detail.source.childRunId: "{{run:1}}" } } }
   - expect: { of: 2, thread-records: { kind: message, role: user, contains: "<vam:report", fields: { author.kind: your_agent, author.agentUrn: { contains: "{{name:kid}}" } } } }
   - expect: { of: 0, receipt: { fields: { receipt.delegations.0.childRunId: "{{run:1}}", receipt.delegations.0.state: done, receipt.delegations.0.agentUrn: { contains: "{{name:kid}}" }, receipt.delegations.0.threadId: { present: true }, receipt.delegations.0.requestDigest: { present: true } } } }
   - expect: { of: 1, receipt: { fields: { receipt.requestDelegate.parentRunId: "{{run:0}}", receipt.requestDelegate.agentUrn: { contains: "{{name:boss}}" } } } }
@@ -54,5 +54,4 @@ mock:
           message: "e2e-step:child Write the note and say done. mock-script:the-assistant-hands-work-to-another-agent-and-reports-back"
   - when: { step: child, stepStart: true }
     reply: { text: done }
-status: pending
-expectFail: { step: then.5, class: product }
+status: active

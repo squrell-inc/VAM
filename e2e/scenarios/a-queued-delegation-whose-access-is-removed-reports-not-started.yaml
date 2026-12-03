@@ -26,7 +26,8 @@ then:
   - expect: { of: 1, thread-info: { fields: { children.0.state: not_started } } }
   - expect: { of: 2, thread-records: { kind: message, role: user, contains: "<vam:report", fields: { author.kind: your_agent } } }
   - expect: { of: 2, thread: { role: user, contains: "outcome=\"not_started\"" } }
-  - expect: { of: 0, runs: { count: 1 } }
+  - wait-run: { agent: kid }
+  - expect: { runs: { count: 2, latest: { state: RUN_STATE_FAILED, sessionId: { absent: true } } } }
 guards:
   - vam:crates/vam-orchestrator/src/host_tools.rs
   - vam:crates/vam-orchestrator/src/grants.rs
@@ -53,5 +54,4 @@ mock:
     reply: { text: done }
   - when: { step: slow, stepStart: true }
     reply: { toolCall: { name: run, args: { command: "sleep 8" } } }
-status: pending
-expectFail: { step: then.6, class: product }
+status: active

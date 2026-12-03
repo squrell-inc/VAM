@@ -86,7 +86,7 @@ Done phase sections are deleted; git history keeps them.
 |---|---|---|---|---|
 | PA1 | Primary agent setting: user and node columns, three routes, `primaryAgent` on `/v1/me`, stale fallback, CLI, Squrell PA listing | M | nothing | breakdown below, awaiting approval |
 | PA2 | Thread tree fields: `origin`, `children`, `author`, `task_start.source` for person and schedule threads | S | nothing (beside PA1) | breakdown below, awaiting approval |
-| PA3 | Delegation: `delegate_run`, child runs, loop guard, limit, report back, `vam.delegation` card, receipts | L | PA2; fix-card lane on `main` | approved 2026-12-02, building |
+| PA3 | Delegation: `delegate_run`, child runs, loop guard, limit, report back, `vam.delegation` card, receipts | L | PA2; fix-card lane on `main` | verified 2026-12-03 (VAM #282-#293, close PR) |
 | PA4 | Squrell App, My assistant: settings, open on the assistant, badge, "Started from here", author labels, stale banner | M | group 1: PA1, PA2; group 2: PA3 JSON on the lane | verified 2026-12-02 (Squrell-App #49-#57) |
 
 ### Phase PA1 — Primary agent setting
@@ -848,6 +848,40 @@ the receipts; each earlier wave's CI keeps the scenarios already green.
 10. **Child thread `created_via`.** Default: `'run'` (today's set, `spaces.rs:270`); the origin
     columns, not `created_via`, say it is a sub-agent thread.
 
+**Phase close (2026-12-03):** D1..D11 active and green; PA-R201..R232 all met; spec
+`status: verified`. Owner card (2026-12-03) fixed two scenario `then` lines that contradicted the
+spec (D9 then.6 child run count, D1 then.5 any-match on the report task_start; runner `thread-records.any`).
+Left as follow-ups, non-blocking: a delegation re-check at start covers the oldest joined child's
+caller copy only (same owner and agent are enforced at join); `delegations[].state` in receipts uses
+the stored state, not the read state (`waiting` is derived).
+
+**Team checklist — Phase PA3** (about 15 minutes; app, CLI or `curl` only)
+
+Setup: deploy vamd from `feat/primary-agent` (the `delegations` table and columns are added on start;
+optional `VAMD_MAX_DELEGATIONS_PER_TASK`, default 4). One member; an assistant whose policy names
+`builtin:delegate_run`; a second agent the member may use, with a shell tool.
+
+1. Ask the assistant to have the second agent do a small task. An approval card appears for
+   `delegate_run`; approve it. The tool answers `started` with a `childRunId`.
+2. Read the asking thread: `children[0]` names the second agent with `state` running, then `done`;
+   a `vam.delegation` card shows the child's title and state.
+3. Open the child's thread (its `threadId`): `origin.kind: sub_agent`, `startedBy` names the
+   assistant, and its first message reads `author.kind: your_agent`.
+4. When the child ends, one new task runs in the asking thread: its user message is a
+   `<vam:report ...>` block, `author.kind: your_agent` naming the second agent; `task_start`
+   `detail.source.kind: report`. The assistant replies with the result.
+5. Deny a second delegation: nothing starts and no child appears.
+6. Ask the second agent itself to delegate: refused (no tool, or "cannot delegate again").
+7. Keep the second agent busy in another chat, then delegate to it: the child waits (`waiting`),
+   then runs after the busy task ends, and reports once.
+8. Repeat 7, but restrict the second agent before the busy task ends: the child never starts,
+   `children[0].state` is `not_started`, and one report with `outcome="not_started"` arrives.
+9. Fetch the asking run's receipt: `receipt.delegations[0]` has the child id, state and a
+   `requestDigest`; the child's receipt has `requestDelegate.parentRunId`; the report run's has
+   `requestReports[0].childRunId`. `vam receipt verify` passes on each.
+
+Report: pass, or the step number with the response body or a screenshot.
+
 ### Phase PA4 — My assistant in the Squrell App
 
 **Goal:** the app opens on the person's assistant, lets them pick it on the Profile page, warns
@@ -1182,3 +1216,4 @@ Report: pass, or the step number with a screenshot.
 | 2026-12-02 | PA3 | W6: report back (`delegation/report.rs`): one report per child, `reported_at` and the PENDING `report:` run in one transaction, from the end writes, the receipt's issue and the start and receipt sweeps (60 s no-receipt wait as a due condition); report as the person (caller copy) and the parent Space's agent, a busy parent Space queues it whole (W7 hook); fenced `<vam:report>` message (host attributes, neutralised title and reply, 8 KiB cap); `your_agent` author on reports (child agent) and children's messages (assistant, decision 7, R210 class A); undelivered report = outbox event on the child run; W5 follow-ups (fail closed on a lookup error, full queue reads `not_started`); delegated default Space named by the agent's name (D11 then.1). Additive columns `delegations.report_run_id`, `report_digest`. R210, R213, R221, R223, R225, R230 met; R217, R220, R224, R226, R227 held: D9 (then.6, run count) and D1 (then.5, every task_start) are red at a `then` that contradicts R213/R224, owner to decide. Green D11 (+6 regression), red 2 (held at the `then`), fix cycles 3 (Space label, expectFail class, sweep count), about 120 min |
 | 2026-12-02 | PA3 | W7: waiting reports join into one task while they wait (at enqueue, in the transaction of the conditional `reported_at` write, so no run is made and then deleted): one user message, one `<vam:report>` fence per child in end order, `runs.source` and `task_start` source name the oldest child, `report_run_id` of every child points at the joined run, `author` names the agent or lists the agents with no `agentUrn` (decision 8); the starter marks a start before it reads the message, and a join checks PENDING, no session and not starting, else it makes its own run. A stop keeps queued `report:` tasks with `delegate:` ones (`discard_run_inbox`) while the person's messages are discarded. W6 follow-ups: `neutralise` strips fillers across the whole tag token, `agent_authors` looks up only the page's records (a run's first message is still read over the whole thread), an API test for `your_agent` on a child's first message. Harness: `thread-records.and` takes the same placeholders as `contains` (D10 then.2 uses `{{urn:k2}}`; no `then` edited). R228, R229 met. Green D10 (+5 regression, D9 held red at then.6 as before), red 0 new, fix cycles 1 (the `and` placeholder), about 90 min |
 | 2026-12-02 | PA3 | W8: receipt host-tier fields beside `requestTrigger` (`delegations`, `requestDelegate`, `requestReports`; ids and digests only; absent when empty so old receipts verify; vam-security test covers the signed tamper), OpenAPI (`task_start` source kinds, `your_agent` author, optional `agentUrn`) and SDK regen (`check:gen`, `typecheck` green), docs (tools, run-receipt, turn-commits). W7 follow-ups: one `report_undelivered` per joined child; fences in child end order; an unreadable queue row refuses the join (own run). R232 met; R231 stays pending because its proving scenario D1 is still held at then.5 (R224 contradiction, owner to decide); the 13 other row-8 scenarios pass, the queued-access one stays red at its held then.6. Fix cycles 0, about 150 min |
+| 2026-12-03 | PA3 | Phase close: owner card applied (D9 then.6, D1 then.5; runner `thread-records.any`); D1 and D9 active and green; R217, R220, R224, R226, R227, R231 met; spec verified; team checklist written. |
