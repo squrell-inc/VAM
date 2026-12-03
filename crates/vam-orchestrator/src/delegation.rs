@@ -31,6 +31,9 @@ pub const TARGET: &str = "builtin:delegate_run";
 pub const DELEGATE_SOURCE_PREFIX: &str = "delegate:";
 /// `runs.source` prefix of a report run: `report:<childRunId>` (PA-R219, owner decision 1).
 pub const REPORT_SOURCE_PREFIX: &str = "report:";
+/// `runs.source` of a run the schedule broker started: the one sourced run that may delegate
+/// (DS-R1, PA-R204 as amended).
+pub const SCHEDULE_RUN_SOURCE: &str = "broker:vam.schedule";
 /// Run-input field carrying the agents the tool offers (a JSON array of [`OfferedAgent`], as a
 /// string). Host-written; a caller cannot set it.
 pub const AGENTS_FIELD: &str = "delegate_agents";
@@ -557,16 +560,19 @@ pub(crate) fn check_with_limit(
     let not_from_person = || {
         refuse(
             "delegate_not_from_person",
-            "only a run a person started may hand a job to another agent",
+            "only a run a person or their schedule started may hand a job to another agent",
         )
     };
-    // 1. Run source (PA-R204): a child, a report, a schedule or any trigger; and a shared App's
-    // run (owner decision 13, compare `grants.rs` `app_run`).
+    // 1. Run source (PA-R204 as amended, DS-R1, DS-R2): a person's run or exactly a schedule
+    // broker's run passes; a child, a report or any other trigger is refused. A shared App's
+    // run is refused after it, scheduled or not (owner decision 13, compare `grants.rs`
+    // `app_run`).
     if run_id.trim().is_empty() {
         return Err(unchecked("the run"));
     }
     match store.run_source(run_id) {
         Ok(None) => {}
+        Ok(Some(source)) if source == SCHEDULE_RUN_SOURCE => {}
         Ok(Some(_)) => return Err(not_from_person()),
         Err(_) => return Err(unchecked("the run")),
     }
@@ -2294,6 +2300,98 @@ mod tests {
         "run-person".to_string()
     }
 
+    /// The schedule broker's id, as `SCHEDULE_RUN_SOURCE` names it.
+    const SCHEDULE_BROKER: &str = "vam.schedule";
+
+    /// The schedule broker approved and enabled.
+    fn approve_schedule_broker(store: &SqliteWorkflowStore) {
+        let manifest = vam_spec::v1::CapabilityManifest {
+            broker_id: SCHEDULE_BROKER.to_string(),
+            ..Default::default()
+        };
+        let json =
+            vam_spec::encoding::proto_to_json("vam.v1.CapabilityManifest", &manifest).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO hsp_broker_approvals (broker_id, trust_tier, manifest_json, enabled, \
+                 updated_at) VALUES (?1, 1, ?2, 1, 0)",
+                params![SCHEDULE_BROKER, json],
+            )
+            .unwrap();
+    }
+
+    /// A run of `ASSISTANT` the schedule started for `u1`, as the gateway records it: source
+    /// `broker:vam.schedule` and a `Trigger` caller whose `key_id` and credential are a live
+    /// grant held by the broker. Returns (run id, grant id).
+    fn schedule_run(store: &SqliteWorkflowStore) -> (String, String) {
+        approve_schedule_broker(store);
+        let (grant, _) = store
+            .insert_grant_credential(&crate::credentials::GrantInsert {
+                name: "daily brief".into(),
+                owner_user_id: "u1".into(),
+                holder: format!("broker:{SCHEDULE_BROKER}"),
+                target_kind: "agent".into(),
+                target_id: ASSISTANT.into(),
+                constraints_json: "{}".into(),
+                issued_via: "approval".into(),
+                source_run_id: None,
+                tool_name: Some("schedule_create".into()),
+                scopes: vec![],
+                expires_at: crate::catalog::unix_timestamp() + 86_400,
+            })
+            .unwrap();
+        let space = assistant_space(store);
+        let run_id = "run-schedule".to_string();
+        add_run(store, &run_id, Some(SCHEDULE_RUN_SOURCE), &space);
+        let caller = crate::inbox::QueuedCaller {
+            key_id: grant.key_id.clone(),
+            name: format!("grant {}", grant.key_id),
+            principal: "u1".to_string(),
+            scopes: crate::keys::default_scopes_for_role(crate::users::UserRole::Member),
+            owner_user_id: "u1".to_string(),
+            role: "member".to_string(),
+            session_token: false,
+            source: Some(RunSource::Trigger {
+                broker_id: SCHEDULE_BROKER.into(),
+                grant_id: grant.key_id.clone(),
+                trigger_ref: "t".into(),
+                fire_at: 0,
+                fire_kind: "once".into(),
+                surface: "api".into(),
+            }),
+            credential_id: Some(grant.key_id.clone()),
+            not_after: None,
+        };
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE run_requests SET caller_json = ?2 WHERE run_id = ?1",
+                params![run_id, serde_json::to_string(&caller).unwrap()],
+            )
+            .unwrap();
+        (run_id, grant.key_id)
+    }
+
+    /// How a schedule's grant stops: deleted (the broker revokes it) or past its expiry.
+    fn end_grant(store: &SqliteWorkflowStore, grant: &str, how: &str) {
+        let sql = match how {
+            "deleted" => "UPDATE api_keys SET revoked_at = 1 WHERE key_id = ?1",
+            "expired" => "UPDATE api_keys SET expires_at = 1 WHERE key_id = ?1",
+            other => panic!("unknown case {other}"),
+        };
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(sql, [grant])
+            .unwrap();
+    }
+
     fn args(pairs: &[(&str, &str)]) -> Struct {
         let mut out = Struct::default();
         for (key, value) in pairs {
@@ -2349,13 +2447,17 @@ mod tests {
     }
 
     #[test]
-    fn refused_in_schedule_and_report_runs() {
+    fn refused_in_other_trigger_child_report_and_app_runs() {
         let store = world();
         let space = assistant_space(&store);
         let person = person_run(&store);
         for (n, source) in [
-            "broker:vam.schedule",
             "broker:vam.other",
+            // Near misses of the schedule source: only the exact word passes.
+            "broker:vam.schedules",
+            "broker:vam.schedule ",
+            "Broker:vam.schedule",
+            "vam.schedule",
             "delegate:urn:vam:run:local.vam.dev/acme/parent",
             "report:urn:vam:run:local.vam.dev/acme/child",
         ]
@@ -2364,25 +2466,37 @@ mod tests {
         {
             add_run(&store, &format!("run-{n}"), Some(source), &space);
         }
-        // A shared App's run (owner decision 13).
+        // A shared App's run, started by a person or by the schedule (owner decision 13).
         let app = store
             .create_shared_app_once("u1", "key", "App", ASSISTANT, "1.0.0")
             .unwrap();
         add_run(&store, "run-app", None, &space);
+        add_run(
+            &store,
+            "run-app-schedule",
+            Some(SCHEDULE_RUN_SOURCE),
+            &space,
+        );
         store
             .connection
             .lock()
             .unwrap()
             .execute(
-                "UPDATE runs SET app_id = ?1 WHERE run_id = 'run-app'",
+                "UPDATE runs SET app_id = ?1 WHERE run_id IN ('run-app', 'run-app-schedule')",
                 [&app.app_id],
             )
             .unwrap();
-        let mut runs: Vec<String> = (0..4).map(|n| format!("run-{n}")).collect();
+        let mut runs: Vec<String> = (0..7).map(|n| format!("run-{n}")).collect();
         runs.push("run-app".to_string());
+        runs.push("run-app-schedule".to_string());
         for run in &runs {
             let err = refused(&store, run, &good(KID), 4);
-            assert!(err.starts_with("delegate_not_from_person:"), "{run}: {err}");
+            assert_eq!(
+                err,
+                "delegate_not_from_person: only a run a person or their schedule started may \
+                 hand a job to another agent",
+                "{run}"
+            );
             // The source is the first check: bad arguments and the run's own agent do not
             // change the answer.
             let err = refused(&store, run, &good(ASSISTANT), 4);
@@ -2405,6 +2519,39 @@ mod tests {
                 parent_run_id: person.clone()
             })
         );
+    }
+
+    #[test]
+    fn a_schedule_started_run_may_delegate() {
+        let store = world();
+        let (run_id, grant) = schedule_run(&store);
+        // It passes the source check and reaches the later checks unchanged.
+        let err = refused(&store, &run_id, &good(ASSISTANT), 4);
+        assert!(err.starts_with("delegate_self:"), "{err}");
+        let err = refused(&store, &run_id, &good(KID), 0);
+        assert!(err.starts_with("delegate_limit:"), "{err}");
+        let ok = check_with_limit(&store, &run_id, &good(KID), 4).unwrap();
+        assert_eq!(
+            (ok.agent_urn.as_str(), ok.owner_user_id.as_str()),
+            (KID, "u1")
+        );
+        // The child copy is a delegation of the scheduled run: not a trigger, no credential
+        // (no queued-fire index or revoke discard), the grant id kept as its `key_id`.
+        assert_eq!(
+            ok.caller.source,
+            Some(RunSource::Delegate {
+                parent_run_id: run_id.clone()
+            })
+        );
+        assert_eq!(ok.caller.credential_id, None);
+        assert_eq!(ok.caller.key_id, grant);
+        // It is re-checked as a grant and runs with the person's live role (DS-R4).
+        let live = ok.caller.to_caller(&store).unwrap();
+        assert_eq!(
+            live.scopes,
+            crate::keys::default_scopes_for_role(crate::users::UserRole::Member)
+        );
+        assert_eq!(live.owner_user_id, "u1");
     }
 
     #[test]
@@ -2693,7 +2840,8 @@ mod tests {
         let store = world();
         let person = person_run(&store);
         let space = assistant_space(&store);
-        add_run(&store, "run-schedule", Some("broker:vam.schedule"), &space);
+        // Another broker's run: a sourced run the source check refuses (DS-R2).
+        add_run(&store, "run-other", Some("broker:vam.other"), &space);
         store.insert_delegation(&delegation("c1", &person)).unwrap();
         let code = |run: &str, a: &Struct| {
             refused(&store, run, a, 1)
@@ -2720,7 +2868,7 @@ mod tests {
         };
         // source, then shape, then self, then access, then threadId, then limit.
         assert_eq!(
-            code("run-schedule", &bad_title(ASSISTANT, "nope")),
+            code("run-other", &bad_title(ASSISTANT, "nope")),
             "delegate_not_from_person"
         );
         assert_eq!(
@@ -3663,6 +3811,92 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// Whether the queue would start `child` now, with the gate of a queued start.
+    fn would_start(state: &crate::api::AppState, store: &SqliteWorkflowStore, child: &str) -> bool {
+        let row = queue_row_of(store, child).expect("still queued");
+        matches!(
+            crate::api::queue::prepare_queued(state, &row),
+            crate::api::queue::Next::Start { .. }
+        )
+    }
+
+    /// The queue pass found `child` may not start: not started, no access (PA-R217).
+    async fn assert_not_started(
+        state: &crate::api::AppState,
+        store: &SqliteWorkflowStore,
+        child: &str,
+        parent: &str,
+        case: &str,
+    ) {
+        crate::api::queue::run_queue_pass(state).await;
+        assert_eq!(run_row(store, child).0, "FAILED", "{case}");
+        assert_eq!(
+            state_and_reason(store, child),
+            (STATE_NOT_STARTED.into(), REASON_NO_ACCESS.into()),
+            "{case}"
+        );
+        assert!(queue_row_of(store, child).is_none(), "{case}");
+        assert_eq!(
+            cards_of(store, parent).last().unwrap()["data"]["state"],
+            "not_started",
+            "{case}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_queued_child_of_a_deleted_schedule_is_not_started() {
+        // While the grant stands, the queued child of a scheduled run starts.
+        let store = std::sync::Arc::new(world());
+        let state = app(store.clone());
+        let (parent, _) = schedule_run(&store);
+        busy_kid_space(&store);
+        let child = queued_child(&store, &parent, "call-1");
+        free_space(&store);
+        assert!(would_start(&state, &store, &child));
+
+        for case in ["deleted", "expired", "deactivated"] {
+            let store = std::sync::Arc::new(world());
+            let state = app(store.clone());
+            let (parent, grant) = schedule_run(&store);
+            busy_kid_space(&store);
+            let child = queued_child(&store, &parent, "call-1");
+            if case == "deactivated" {
+                store.deactivate_user("u1").unwrap();
+            } else {
+                end_grant(&store, &grant, case);
+            }
+            free_space(&store);
+            assert_not_started(&state, &store, &child, &parent, case).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_disabled_schedule_broker_stops_queued_children_and_reports() {
+        // A queued child.
+        let store = std::sync::Arc::new(world());
+        let state = app(store.clone());
+        let (parent, _) = schedule_run(&store);
+        busy_kid_space(&store);
+        let child = queued_child(&store, &parent, "call-1");
+        store.disable_hsp_broker_approval(SCHEDULE_BROKER).unwrap();
+        free_space(&store);
+        assert_not_started(&state, &store, &child, &parent, "child").await;
+
+        // A due report.
+        let store = world();
+        let (parent, _) = schedule_run(&store);
+        let child = started_child(&store, &parent, "call-1");
+        end_child(&store, &child, "SUCCEEDED", "done");
+        age_end(&store, &child);
+        store.disable_hsp_broker_approval(SCHEDULE_BROKER).unwrap();
+        assert!(queue_report_if_due(&store, &child));
+        assert!(report_runs(&store, &child).is_empty(), "no report task");
+        assert_eq!(
+            undelivered_events(&store, &child)[0]["reason"],
+            REASON_NO_ACCESS
+        );
     }
 
     #[tokio::test]
@@ -4634,6 +4868,63 @@ mod tests {
             undelivered_events(&store, &child)[0]["reason"],
             REASON_NO_ACCESS
         );
+    }
+
+    #[test]
+    fn a_report_of_a_deleted_schedule_or_deactivated_person_is_undelivered() {
+        // While the grant stands, the report of a scheduled run's child is queued on its
+        // thread.
+        let store = world();
+        let (parent, _) = schedule_run(&store);
+        let child = started_child(&store, &parent, "call-1");
+        end_child(&store, &child, "SUCCEEDED", "done");
+        age_end(&store, &child);
+        assert!(queue_report_if_due(&store, &child));
+        assert_eq!(report_runs(&store, &child).len(), 1);
+        assert!(undelivered_events(&store, &child).is_empty());
+
+        for case in ["deleted", "expired", "deactivated"] {
+            let store = world();
+            let (parent, grant) = schedule_run(&store);
+            let child = started_child(&store, &parent, "call-1");
+            end_child(&store, &child, "SUCCEEDED", "done");
+            age_end(&store, &child);
+            if case == "deactivated" {
+                store.deactivate_user("u1").unwrap();
+            } else {
+                end_grant(&store, &grant, case);
+            }
+            assert!(queue_report_if_due(&store, &child), "{case}");
+            assert!(
+                report_runs(&store, &child).is_empty(),
+                "{case}: no report task"
+            );
+            let events = undelivered_events(&store, &child);
+            assert_eq!(events.len(), 1, "{case}");
+            assert_eq!(events[0]["reason"], REASON_NO_ACCESS, "{case}");
+        }
+
+        // A store error during the re-check decides nothing: a later sweep tries again.
+        let store = world();
+        let (parent, _) = schedule_run(&store);
+        let child = started_child(&store, &parent, "call-1");
+        end_child(&store, &child, "SUCCEEDED", "done");
+        age_end(&store, &child);
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE hsp_broker_approvals;")
+            .unwrap();
+        assert!(!queue_report_if_due(&store, &child));
+        assert!(report_runs(&store, &child).is_empty());
+        assert!(undelivered_events(&store, &child).is_empty());
+        assert!(store
+            .get_delegation(&child)
+            .unwrap()
+            .unwrap()
+            .reported_at
+            .is_none());
     }
 
     #[test]

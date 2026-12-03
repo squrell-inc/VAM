@@ -3,7 +3,7 @@ title: A scheduled assistant hands work off and reports back
 tags: [delegation, schedule, triggers]
 needs: process
 description: >
-  The member approves a schedule ten seconds ahead. At the fire the assistant's run asks to hand a job to another agent, the member approves, the child runs as the member in a new thread, and one report turn arrives on the routine thread. The scheduled run's receipt names the grant and the delegation.
+  The member approves a daily schedule and, in the same turn, running it once now (a morning cannot be waited for). At that fire the assistant's run asks to hand a job to another agent, the member approves, the child runs as the member in a new thread, and one report turn arrives on the routine thread. The scheduled run's receipt names the grant and the delegation.
 given:
   - { piece: org-member, as: member }
   - schedule-broker
@@ -12,6 +12,8 @@ given:
 when:
   - chat: { text: "e2e-step:plan Every morning ask {{name:kid}} for a quick check. {{name:boss}}", agent: boss, as: member }
   - expect: { approval: pending, tool: schedule_create }
+  - approve: { as: member }
+  - expect: { approval: pending, tool: schedule_run_now }
   - approve: { as: member }
   - expect: { run: succeeded }
   - wait-scheduled-run: { within: 40s, label: fire }
@@ -55,16 +57,19 @@ mock:
           agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
           title: "Quick check"
           message: "e2e-step:child Say done. mock-script:a-scheduled-assistant-hands-work-off-and-reports-back"
-  - when: { afterTool: schedule_create }
-    reply: { text: Scheduled. }
+  - when: { step: plan, afterTool: schedule_run_now }
+    reply: { text: "Scheduled, and the first brief is starting now." }
+  # A morning cannot be waited for: the same turn fires the daily schedule once with run now.
+  # (A one-off schedule's grant is revoked at its fire, so it could not start the child.)
+  - when: { step: plan, afterTool: schedule_create }
+    reply: { toolCall: { name: schedule_run_now, args: { scheduleId: "{{last:sch_}}" } } }
   - when: { step: plan, stepStart: true }
     reply:
       toolCall:
         name: schedule_create
         args:
           title: Daily brief
-          # A morning cannot be waited for: the scenario schedules it ten seconds ahead.
-          when: { once: { in: PT10S } }
+          when: { cron: { expression: "0 7 * * *", timezone: UTC } }
           run:
             message: "e2e-step:fire Hand a check to {{last:kid-}} mock-script:a-scheduled-assistant-hands-work-off-and-reports-back"
             workspace: { mode: SAME }
@@ -72,5 +77,4 @@ mock:
             onBusy: QUEUE
   - when: { step: child, stepStart: true }
     reply: { text: done }
-status: pending
-expectFail: { step: when.8, class: product }
+status: active
