@@ -1,0 +1,80 @@
+id: a-scheduled-assistant-hands-work-off-and-reports-back
+title: A scheduled assistant hands work off and reports back
+tags: [delegation, schedule, triggers]
+needs: process
+description: >
+  The member approves a daily schedule and, in the same turn, running it once now (a morning cannot be waited for). At that fire the assistant's run asks to hand a job to another agent, the member approves, the child runs as the member in a new thread, and one report turn arrives on the routine thread. The scheduled run's receipt names the grant and the delegation.
+given:
+  - { piece: org-member, as: member }
+  - schedule-broker
+  - { piece: agent-that-schedules-and-delegates, as: boss }
+  - { piece: agent-plain, as: kid }
+when:
+  - chat: { text: "e2e-step:plan Every morning ask {{name:kid}} for a quick check. {{name:boss}}", agent: boss, as: member }
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: { as: member }
+  - expect: { approval: pending, tool: schedule_run_now }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-scheduled-run: { within: 40s, label: fire }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: childRunId } }
+  - wait-run: { agent: kid, label: child }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 2, thread-records: { kind: task_start, fields: { detail.source.kind: delegate, detail.source.parentRunId: "{{run:1}}" } } }
+  - expect: { of: 2, thread-info: { fields: { origin.kind: sub_agent } } }
+  - expect: { of: 3, thread-records: { kind: task_start, any: true, max: 1, fields: { detail.source.kind: report, detail.source.childRunId: "{{run:2}}" } } }
+  - expect: { of: 3, thread-records: { kind: message, role: user, contains: "<vam:report", fields: { author.kind: your_agent } } }
+  - expect: { of: 1, thread-info: { fields: { origin.kind: schedule } } }
+  - expect: { of: 1, receipt: { fields: { receipt.requestTrigger.grantId: { contains: "rg_" }, receipt.delegations.0.childRunId: "{{run:2}}" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "The job is done." }
+  - when: { step: fire, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started" }
+  - when: { step: fire, lastRole: user, contains: "did not complete" }
+    reply: { text: "The hand-off was refused." }
+  - when: { step: fire, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Quick check"
+          message: "e2e-step:child Say done. mock-script:a-scheduled-assistant-hands-work-off-and-reports-back"
+  - when: { step: plan, afterTool: schedule_run_now }
+    reply: { text: "Scheduled, and the first brief is starting now." }
+  # A morning cannot be waited for: the same turn fires the daily schedule once with run now.
+  # (A one-off schedule's grant is revoked at its fire, so it could not start the child.)
+  - when: { step: plan, afterTool: schedule_create }
+    reply: { toolCall: { name: schedule_run_now, args: { scheduleId: "{{last:sch_}}" } } }
+  - when: { step: plan, stepStart: true }
+    reply:
+      toolCall:
+        name: schedule_create
+        args:
+          title: Daily brief
+          when: { cron: { expression: "0 7 * * *", timezone: UTC } }
+          run:
+            message: "e2e-step:fire Hand a check to {{last:kid-}} mock-script:a-scheduled-assistant-hands-work-off-and-reports-back"
+            workspace: { mode: SAME }
+            thread: { mode: NEW, name: daily-brief }
+            onBusy: QUEUE
+  - when: { step: child, stepStart: true }
+    reply: { text: done }
+status: active

@@ -140,8 +140,7 @@ fn unix_now() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
-/// `runs.source` written for a run the schedule broker started.
-const SCHEDULE_RUN_SOURCE: &str = "broker:vam.schedule";
+use crate::delegation::SCHEDULE_RUN_SOURCE;
 
 impl SqliteWorkflowStore {
     /// The `source` a `task_start` names for a run: `{kind: person}` when `runs.source` is NULL,

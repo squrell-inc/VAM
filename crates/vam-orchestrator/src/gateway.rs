@@ -1037,35 +1037,92 @@ pub fn recheck_queued_fire(
     let RunSource::Trigger { broker_id, .. } = &caller.source else {
         return None;
     };
-    let revoked = || GRANT_REVOKED_MESSAGE.to_string();
     let Some(credential) = caller.credential_id.as_deref() else {
-        return Some(revoked());
+        return Some(GRANT_REVOKED_MESSAGE.to_string());
     };
-    let key = match store.get_api_key_for_owner(credential, &caller.key_owner_user_id) {
+    match recheck_grant(
+        store,
+        broker_id,
+        credential,
+        &caller.key_owner_user_id,
+        &caller.owner_user_id,
+        scopes_of,
+    ) {
+        Ok(_) => None,
+        Err(GrantRecheck::Refused(why) | GrantRecheck::Unreadable(why, _)) => Some(why),
+    }
+}
+
+/// Why [`recheck_grant`] lets nothing start.
+#[derive(Debug)]
+pub enum GrantRecheck {
+    /// The grant, its broker or its person no longer stands.
+    Refused(String),
+    /// A store read failed: nothing is decided. The text is what a queued fire reports; a
+    /// caller that can try again later uses the error instead.
+    Unreadable(String, OrchestratorError),
+}
+
+/// The queued-fire gate on a stored grant, for a queued fire (`recheck_queued_fire`) and for a
+/// child or report copy of a run the grant started (`QueuedCaller::to_caller`, DS-R4): the grant
+/// `credential` exists for `key_owner` and is neither revoked nor expired, `broker_id`'s approval
+/// is enabled, and `owner` is active and may still start runs (`scopes_of` their role). Returns
+/// the role it checked, so a caller builds its scopes from the same read.
+pub fn recheck_grant(
+    store: &crate::workflow::SqliteWorkflowStore,
+    broker_id: &str,
+    credential: &str,
+    key_owner: &str,
+    owner: &str,
+    scopes_of: &dyn Fn(UserRole) -> Vec<String>,
+) -> Result<UserRole, GrantRecheck> {
+    let revoked = || GrantRecheck::Refused(GRANT_REVOKED_MESSAGE.to_string());
+    let transient = |e: &OrchestratorError| {
+        matches!(
+            e,
+            OrchestratorError::StorageUnavailable | OrchestratorError::Database(_)
+        )
+    };
+    let key = match store.get_api_key_for_owner(credential, key_owner) {
         Ok(k) => k,
-        Err(_) => return Some(revoked()),
+        Err(e) if transient(&e) => {
+            return Err(GrantRecheck::Unreadable(
+                GRANT_REVOKED_MESSAGE.to_string(),
+                e,
+            ))
+        }
+        Err(_) => return Err(revoked()),
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     if key.revoked_at.is_some() || key.expires_at.is_none_or(|at| at <= now) {
-        return Some(revoked());
+        return Err(revoked());
     }
+    let disabled = "the broker was disabled";
     match store.get_hsp_broker_approval(broker_id) {
         Ok(Some(a)) if a.enabled => {}
-        _ => return Some("the broker was disabled".to_string()),
+        Err(e) if transient(&e) => return Err(GrantRecheck::Unreadable(disabled.to_string(), e)),
+        _ => return Err(GrantRecheck::Refused(disabled.to_string())),
     }
-    let role = match store.get_user(&caller.owner_user_id) {
-        Ok(user) if user.is_deactivated() => return Some(revoked()),
+    let role = match store.get_user(owner) {
+        Ok(user) if user.is_deactivated() => return Err(revoked()),
         Ok(user) => user.role,
         Err(OrchestratorError::NotFound(_)) => UserRole::Member,
-        Err(_) => return Some("the grant's user could not be read".to_string()),
+        Err(e) => {
+            return Err(GrantRecheck::Unreadable(
+                "the grant's user could not be read".to_string(),
+                e,
+            ))
+        }
     };
     if !scopes_allow_run(&scopes_of(role)) {
-        return Some("the grant's user may no longer start runs".to_string());
+        return Err(GrantRecheck::Refused(
+            "the grant's user may no longer start runs".to_string(),
+        ));
     }
-    None
+    Ok(role)
 }
 
 // ---- store helpers ------------------------------------------------------------------------

@@ -216,6 +216,13 @@ pub(crate) fn prepare_queued(state: &AppState, row: &InboxRow) -> Next {
     };
     let caller = match start.caller.to_caller(store) {
         Ok(caller) => caller,
+        // A store read decides nothing: the message stays queued for a later pass (DS-R5).
+        Err(
+            crate::error::OrchestratorError::StorageUnavailable
+            | crate::error::OrchestratorError::Database(_),
+        ) => {
+            return Next::Nothing;
+        }
         Err(err) => {
             fail(
                 state,
