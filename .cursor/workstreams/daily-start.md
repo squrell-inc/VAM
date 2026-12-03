@@ -66,7 +66,7 @@ Done phase sections are deleted; git history keeps them.
 
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
-| DS1 | Scheduled hand-off (VAM): schedule-started runs may delegate; queued children and reports keep the person's permissions; PA-R204 amended | S | primary-agent release on `main` | breakdown below, awaiting approval |
+| DS1 | Scheduled hand-off (VAM): schedule-started runs may delegate; queued children and reports keep the person's permissions; PA-R204 amended | S | primary-agent release on `main` | verified 2026-12-03 (VAM #299, #300); ready for /release with DS2 and DS3 |
 | DS2 | Routines (vam-marketplace): Squrell PA 1.1.0 with schedule tools, `squrell-routines` skill | S | builds alongside DS1 | not drafted (spec in vam-marketplace) |
 | DS3 | Pilot rollout: deploy vamd with DS1, merge and tag PR 25 and DS2, setup note, one engineer and one head | S | DS1, DS2 | checklist, not a spec |
 
@@ -226,8 +226,8 @@ Unit-test proven, no scenario (spec Proves lines): DS-R2 (plus existing
 
 | Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | Lane | Local check | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0 | DS-1.0 | none (S1, S2 red, right reason) | none | vam | Sonnet 5.5 low | 45 min | approval | no | `scripts/e2e/run.sh --scenarios a-scheduled-assistant-hands-work-off-and-reports-back,a-scheduled-hand-off-to-a-busy-space-waits-and-reports` and `cargo run -p vam-e2e -- check` (YAML only; no `local.sh --fast`) | `CI: scenarios=a-scheduled-assistant-hands-work-off-and-reports-back,a-scheduled-hand-off-to-a-busy-space-waits-and-reports` | [ ] | |
-| 1 | DS-1.1, DS-1.2, DS-1.3 | S1, S2 | DS-R1 to DS-R8 | vam | Opus 5.5 high (widens who may delegate and changes whose rights a later start runs with: authorization) | 90 min | 0 | no | once, before the push: `scripts/ci/local.sh --fast --base origin/feat/daily-start --scenarios <the CI list>` (named scenarios instead of smoke), then `cargo run -p vam-e2e -- check` for the docs page; no `--full` | `CI: scenarios=a-scheduled-assistant-hands-work-off-and-reports-back,a-scheduled-hand-off-to-a-busy-space-waits-and-reports,a-delegated-agent-cannot-delegate-again,the-assistant-hands-work-to-another-agent-and-reports-back,a-delegation-to-a-busy-space-waits-its-turn,a-queued-delegation-whose-access-is-removed-reports-not-started,waiting-reports-survive-a-stop-and-arrive-as-one-task,scheduled-message-runs-at-its-time,trigger-on-a-busy-workspace-runs-after-the-task,a-revoked-member-cannot-start-a-scheduled-run,queued-message-runs-after-the-task,an-app-run-is-refused-after-the-owners-access-is-revoked` | [ ] | |
+| 0 | DS-1.0 | none (S1, S2 red, right reason) | none | vam | Sonnet 5.5 low | 45 min | approval | no | `scripts/e2e/run.sh --scenarios a-scheduled-assistant-hands-work-off-and-reports-back,a-scheduled-hand-off-to-a-busy-space-waits-and-reports` and `cargo run -p vam-e2e -- check` (YAML only; no `local.sh --fast`) | `CI: scenarios=a-scheduled-assistant-hands-work-off-and-reports-back,a-scheduled-hand-off-to-a-busy-space-waits-and-reports` | [x] | #299 |
+| 1 | DS-1.1, DS-1.2, DS-1.3 | S1, S2 | DS-R1 to DS-R8 | vam | Opus 5.5 high (widens who may delegate and changes whose rights a later start runs with: authorization) | 90 min | 0 | no | once, before the push: `scripts/ci/local.sh --fast --base origin/feat/daily-start --scenarios <the CI list>` (named scenarios instead of smoke), then `cargo run -p vam-e2e -- check` for the docs page; no `--full` | `CI: scenarios=a-scheduled-assistant-hands-work-off-and-reports-back,a-scheduled-hand-off-to-a-busy-space-waits-and-reports,a-delegated-agent-cannot-delegate-again,the-assistant-hands-work-to-another-agent-and-reports-back,a-delegation-to-a-busy-space-waits-its-turn,a-queued-delegation-whose-access-is-removed-reports-not-started,waiting-reports-survive-a-stop-and-arrive-as-one-task,scheduled-message-runs-at-its-time,trigger-on-a-busy-workspace-runs-after-the-task,a-revoked-member-cannot-start-a-scheduled-run,queued-message-runs-after-the-task,an-app-run-is-refused-after-the-owners-access-is-revoked` | [x] | #300 |
 
 DS-R1 and DS-R4 go in one wave: with only the source check changed, S1 would still fail at the child's
 start (the grant copy is refused at `to_caller`), so a split buys a CI run and turns nothing green.
@@ -263,6 +263,14 @@ infrastructure failure. W0's YAML change still makes the fast tier test the crat
 **Phase close:** S1, S2 `active` and green in CI; spec `status: verified`; team checklist written here
 from S1 and S2 (DS3 is the pilot itself); release to `main` on the owner's word.
 
+#### Team checklist (DS1)
+
+- A schedule-started run may call `delegate_run`; the assistant's own policy decides ask or allow (Squrell PA keeps `ask` in pilot week 1).
+- Children and the report turn re-check the schedule grant: deleted schedule, disabled schedule broker or deactivated person starts nothing.
+- Only repeating schedules can hand off. A one-off schedule's grant is revoked at its fire, so its hand-off ends `not_started` (owner decision 3, follow-up).
+- Deploy: new vamd only; no schema, route or guest change.
+- Follow-up: `the-assistant-hands-work-to-another-agent-and-reports-back` `then.7` races the asking run's receipt against the child finishing (about 1 in 12 runs, also on the base before DS1).
+
 ## Explicitly later
 
 - DS2 routines listing and skill (vam-marketplace), DS3 pilot rollout.
@@ -273,3 +281,4 @@ from S1 and S2 (DS3 is the pilot itself); release to `main` on the owner's word.
 | Date | Phase | What landed (end with the scoreboard: scenarios green, red, fix cycles, wall time) |
 |---|---|---|
 | 2026-12-03 | DS1 | Tracker opened; DS1 breakdown drafted (2 scenarios, W0 + 1 build wave), awaiting approval |
+| 2026-12-03 | DS1 | W0 #299 (S1, S2 pending, red right reason after one mock fix), W1 #300 (DS-R1 to DS-R8 met). Scenarios: 2 new green, 10 regression green; 0 red. Fix cycles: W0 1, W1 1 (one-off grant revoked at fire: scenarios moved to daily cron + run now). One CI re-run for a pre-existing receipt race. Spec verified. |
