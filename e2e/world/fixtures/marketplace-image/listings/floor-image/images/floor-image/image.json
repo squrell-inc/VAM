@@ -1,0 +1,11 @@
+{
+  "urn": "urn:vam:image:images.community.example/vam-fixture/floor-image",
+  "version": "1.0.0",
+  "description": "An image with a 1024 MiB VM floor",
+  "from": "vam/base:2",
+  "runtimes": [],
+  "vm": {
+    "minVcpu": 1,
+    "minMemory": 1024
+  }
+}

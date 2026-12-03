@@ -11,6 +11,9 @@ pub trait Vamd {
     fn stop(&mut self);
     /// Kills and starts again on the same port and state.
     fn restart(&mut self) -> Result<(), String>;
+    /// Environment laid over the node's own at its next start (`nodeEnv`); an empty list clears
+    /// it. A fake that never starts a process ignores it.
+    fn set_env(&mut self, _env: Vec<(String, String)>) {}
     fn base_url(&self) -> String;
     /// The node's own certificate, which the client trusts (vamd writes it on its first
     /// start). `None` for a node served over plain HTTP.
@@ -64,6 +67,8 @@ pub struct VamdProcess {
     cfg: VamdConfig,
     port: u16,
     child: Option<Child>,
+    /// A scenario's `nodeEnv`, applied after `cfg.extra_env` at each start.
+    overlay: Vec<(String, String)>,
 }
 
 fn free_port() -> std::io::Result<u16> {
@@ -85,6 +90,7 @@ impl VamdProcess {
             cfg,
             port,
             child: None,
+            overlay: Vec::new(),
         })
     }
 
@@ -153,7 +159,7 @@ impl VamdProcess {
                 cmd.env("VAMD_EXAMPLES_DIR", examples);
             }
         }
-        for (k, v) in &self.cfg.extra_env {
+        for (k, v) in self.cfg.extra_env.iter().chain(self.overlay.iter()) {
             cmd.env(k, v);
         }
         let child = cmd
@@ -191,6 +197,10 @@ impl Vamd for VamdProcess {
             let _ = c.wait();
         }
         self.spawn()
+    }
+
+    fn set_env(&mut self, env: Vec<(String, String)>) {
+        self.overlay = env;
     }
 
     fn base_url(&self) -> String {

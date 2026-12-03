@@ -761,6 +761,17 @@ async fn main() {
     let manager_shutdown = manager.clone();
     let manager_sweeper = manager.clone();
 
+    // A microVM node builds image listings itself, in a builder VM with no network device.
+    if vm_node {
+        vam_orchestrator::image_build::runner::register_runner(
+            vam_orchestrator::image_build::runner::node_runner(
+                vmm_factory.clone(),
+                vam_orchestrator::golden::resolve_guest_kernel_path(),
+                jailed_node.then_some((config.jailer_uid, config.jailer_gid)),
+            ),
+        );
+    }
+
     // Extra images bake one at a time in the background, never while the node is full.
     {
         let busy_store = store.clone();

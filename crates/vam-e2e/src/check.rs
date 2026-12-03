@@ -1524,6 +1524,27 @@ fn check_scenario(
         }
     }
 
+    // nodeEnv: only the node's own settings, never a secret or a runner variable.
+    for k in s.node_env.keys() {
+        let ok = (k.starts_with("VAMD_") || k.starts_with("VAM_"))
+            && k.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if !ok {
+            errors.push(CheckError::new(
+                p,
+                "nodeEnv",
+                format!("`{k}` is not a node setting: names start with VAMD_ or VAM_"),
+            ));
+        }
+    }
+    if s.needs == Needs::Ui && !s.node_env.is_empty() {
+        errors.push(CheckError::new(
+            p,
+            "nodeEnv",
+            "a `needs: ui` scenario has no node to start",
+        ));
+    }
+
     // mock.
     let sends_model = s.steps().any(|(_, st)| {
         matches!(

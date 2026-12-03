@@ -2,6 +2,7 @@ pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/vam.v1.rs"));
 }
 
+pub mod apt_index;
 pub mod args_digest;
 pub mod build_info;
 pub mod call_check;
@@ -13,6 +14,8 @@ pub mod connector_listing;
 pub mod encoding;
 pub mod extends;
 pub mod harness;
+pub mod image_dir;
+pub mod image_lock;
 pub mod image_ref;
 pub mod jig;
 pub mod marketplace;
@@ -32,6 +35,7 @@ pub mod skill_frontmatter;
 pub mod text_tool_calls;
 pub mod thread_context;
 pub mod validation;
+pub mod vamfile_lite;
 
 pub use extends::{merge_agent_chain, AgentMergeError, MergedAgent, MAX_EXTENDS_DEPTH};
 pub use playbook::required_skill_refs;

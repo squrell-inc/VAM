@@ -1,0 +1,20 @@
+id: image-draft-by-a-member-without-publish-rights-is-refused
+title: A member without publish rights cannot upload an image draft
+description: >
+  A plain member runs `vam image build ./dir` on a valid recipe and is refused with a reason that
+  names the publish right. A publisher's upload of the same directory is accepted as an
+  org-private draft.
+tags: [release, members]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - org-publisher
+when:
+  - cli: { as: org-member, args: [image, build, "{{root}}"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: fail, contains: ["publish"] }
+then:
+  - cli: { as: org-publisher, args: [image, build, "{{root}}"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: ok, contains: ["draft"] }
+guards:
+  - vam:crates/vam-cli/src/main.rs
+  - vam:crates/vam-orchestrator/src/member_draft.rs
+status: active

@@ -14,6 +14,7 @@ pub mod contacts;
 pub mod decide;
 pub mod delegate_start;
 pub mod error;
+pub mod images;
 pub(crate) mod inbox;
 pub mod login;
 pub mod marketplaces;
@@ -225,6 +226,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(delete_playbook_wildcard),
         )
         .merge(skill_packages::skill_package_routes())
+        .merge(images::image_routes())
         .route("/v1/skills", put(put_skill).get(list_skills))
         .route(
             "/v1/skills/{*rest}",

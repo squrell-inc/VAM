@@ -1,0 +1,23 @@
+id: image-listing-with-a-moved-tag-is-refused
+title: An image listing whose installed tag is re-pointed at another commit is refused, not followed
+description: >
+  The admin installs the `pdf-tools` image listing at its tag. The tag is then moved to a new
+  commit. A refresh and a reinstall are refused with a reason that says the tag moved; the image
+  already installed keeps the commit it was built from. Same pin rule as every other listing.
+tags: [connectors]
+needs: process
+given:
+  - org-admin
+  - marketplace-image
+when:
+  - marketplace-add: { piece: marketplace-image, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-image, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-image, listing: pdf-tools, as: org-admin }
+then:
+  - git-tag: { piece: marketplace-image, tag: pdf-tools-v1.0.0, move: true, overlay: marketplace-image-moved-tag }
+  - marketplace-refresh: { marketplace: marketplace-image, as: org-admin, refused: true, contains: moved }
+  - marketplace-install: { marketplace: marketplace-image, listing: pdf-tools, as: org-admin, refused: true, contains: moved }
+guards:
+  - vam:crates/vam-orchestrator/src/marketplace/import.rs
+  - vam:crates/vam-orchestrator/src/marketplace/mod.rs
+status: active

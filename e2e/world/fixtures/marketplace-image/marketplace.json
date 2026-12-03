@@ -1,0 +1,71 @@
+{
+  "name": "Images",
+  "publisherDomain": "images.community.example",
+  "listings": [
+    {
+      "id": "pdf-tools",
+      "displayName": "PDF tools",
+      "description": "PDF tools.",
+      "artifacts": [
+        {
+          "kind": "image",
+          "path": "listings/pdf-tools/images/pdf-tools"
+        }
+      ],
+      "ref": "pdf-tools-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "run-step-image",
+      "displayName": "Image with a RUN step",
+      "description": "Image with a RUN step.",
+      "artifacts": [
+        {
+          "kind": "image",
+          "path": "listings/run-step-image/images/run-step-image"
+        }
+      ],
+      "ref": "run-step-image-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "unhashed-image",
+      "displayName": "Image without a lock",
+      "description": "Image without a lock.",
+      "artifacts": [
+        {
+          "kind": "image",
+          "path": "listings/unhashed-image/images/unhashed-image"
+        }
+      ],
+      "ref": "unhashed-image-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "failing-test-image",
+      "displayName": "Image whose TEST fails",
+      "description": "Image whose TEST fails.",
+      "artifacts": [
+        {
+          "kind": "image",
+          "path": "listings/failing-test-image/images/failing-test-image"
+        }
+      ],
+      "ref": "failing-test-image-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "fetching-image",
+      "displayName": "Image whose build tries the network",
+      "description": "Image whose build tries the network.",
+      "artifacts": [
+        {
+          "kind": "image",
+          "path": "listings/fetching-image/images/fetching-image"
+        }
+      ],
+      "ref": "fetching-image-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    }
+  ]
+}

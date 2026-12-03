@@ -3,7 +3,8 @@ feature: Primary agent
 code: PA
 lane: primary-agent (branch feat/primary-agent)
 phase: PA1
-status: verified
+status: shipped
+shipped_at: 2026-12-03  # release PR feat/primary-agent into main
 verified_at: 2026-12-02  # waves #267, #269, #273, #275; listing vam-marketplace #25 (held)
 approved_by: Roshan (owner), 2026-12-02, PR #263
 design: design/primary-agent.md (§3 Data, §4 Routes and Marketplace, §5 Setting the primary, §6 last two rows, §8 PA1, §9 decisions 4 and 5)

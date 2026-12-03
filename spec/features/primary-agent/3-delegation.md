@@ -4,7 +4,8 @@ code: PA
 lane: feat/primary-agent
 phase: PA3
 title: Delegation and report back
-status: verified
+status: shipped
+shipped_at: 2026-12-03  # release PR feat/primary-agent into main
 approved_by: Roshan
 approved_at: 2026-12-02  # PR #274, all 15 recommendations taken
 design: design/primary-agent.md (sections 2, 3, 4, 5, 6, 7, 8 row PA3, 9)
