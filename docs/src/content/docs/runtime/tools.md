@@ -79,6 +79,16 @@ the schema is a hint only. A call is refused, with nothing recorded, for a bad s
 the person may not use, a thread that is not theirs, or a fifth delegation in one task (the limit is
 `VAMD_MAX_DELEGATIONS_PER_TASK`, default 4). A delegated agent does not get the tool.
 
+Only a task a person started, or one their schedule started (`runs.source` exactly `broker:vam.schedule`), may
+delegate. Every other sourced task (another broker's trigger, a child, a report turn) and every shared App task,
+scheduled or not, is refused with `delegate_not_from_person:` ("only a run a person or their schedule started may
+hand a job to another agent"). A scheduled task's call goes through the same checks, the assistant's own policy and
+the approval card as a person's. Its child and its report turn may start later: each is then checked again against the
+schedule's grant, as a queued schedule fire is. The grant must still stand (not revoked, expired or deleted with the
+schedule), the schedule broker must be enabled, and the person must be active. If so, the start runs with the person's
+role as it is now, never with the grant's own rights. Otherwise a waiting child is recorded `not_started` and the
+report is undelivered.
+
 The child runs as the person in its own thread, and the tool answers `started` or `queued` (a busy Space makes the
 child wait its turn). When the child ends, its reply comes back to the asking thread as a fenced `<vam:report>` message
 in a new task: the fence carries host attributes (agent, outcome, run, receipt digest) and the child's reply as
@@ -88,7 +98,8 @@ the child run. The receipts name each side: `delegations`, `requestDelegate` and
 ([Run Receipt](/security/run-receipt/)).
 
 Proved by `the-assistant-hands-work-to-another-agent-and-reports-back` (held at one `then` that waits on an owner
-decision) and the scenarios of the delegation lane.
+decision) and the scenarios of the delegation lane; the scheduled hand-off by
+`a-scheduled-assistant-hands-work-off-and-reports-back` and `a-scheduled-hand-off-to-a-busy-space-waits-and-reports`.
 
 ## Host tools
 

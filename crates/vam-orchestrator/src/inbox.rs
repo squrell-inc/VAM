@@ -148,17 +148,28 @@ impl QueuedCaller {
     /// or revoked session (password change, logout) is treated like a live one: its human
     /// queued the message and starts it with their live role (as before, not widened). A
     /// triggered fire (source `Trigger` with a grant credential, set only by the gateway)
-    /// keeps its stored scopes; `recheck_queued_fire` is its gate.
+    /// keeps its stored scopes; `recheck_queued_fire` is its gate. A child or report copy of
+    /// a run a grant started (see [`QueuedCaller::grant_broker`]) passes the same gate
+    /// (`gateway::recheck_grant`) and gets the live role's defaults, never the grant row read
+    /// as an API key (DS-R4); its person must still exist. A store error during that check is
+    /// returned as itself, so a report can try again later (DS-R5).
     pub fn to_caller(
         &self,
         store: &SqliteWorkflowStore,
     ) -> Result<crate::api::run_start::RunCaller, OrchestratorError> {
         use crate::users::UserRole;
         let owner = crate::owner::resolved_owner(&self.owner_user_id).to_string();
+        let grant_broker = self.grant_broker(store)?;
         let role = match store.get_user(&owner) {
             Ok(user) => {
                 crate::users::reject_deactivated_user(&user)?;
                 user.role
+            }
+            // A grant copy is checked against the person as they are now; none, none starts.
+            Err(OrchestratorError::NotFound(_)) if grant_broker.is_some() => {
+                return Err(OrchestratorError::PermissionDenied(
+                    "the grant's user is gone".to_string(),
+                ));
             }
             Err(OrchestratorError::NotFound(_)) => UserRole::from_db(&self.role),
             Err(e) => return Err(e),
@@ -171,6 +182,22 @@ impl QueuedCaller {
         let mut app_id: Option<String> = None;
         let scopes = if grant_holder {
             self.scopes.clone()
+        } else if let Some(broker_id) = grant_broker.as_deref() {
+            let live = |r: UserRole| crate::keys::default_scopes_for_role(r);
+            match crate::gateway::recheck_grant(
+                store,
+                broker_id,
+                &self.key_id,
+                &owner,
+                &owner,
+                &live,
+            ) {
+                Ok(()) => crate::keys::default_scopes_for_role(role),
+                Err(crate::gateway::GrantRecheck::Refused(why)) => {
+                    return Err(OrchestratorError::PermissionDenied(why));
+                }
+                Err(crate::gateway::GrantRecheck::Unreadable(_, e)) => return Err(e),
+            }
         } else if self.session_token || self.key_id.is_empty() {
             crate::keys::default_scopes_for_role(role)
         } else {
@@ -218,6 +245,35 @@ impl QueuedCaller {
             key_owner_user_id: self.owner_user_id.clone(),
             app_id,
         })
+    }
+
+    /// The broker whose grant this copy carries, when it is a child or report copy of a run a
+    /// grant started: the gateway stores the grant id as `key_id` (the copy clears
+    /// `credential_id`, `delegation.rs`), so a `Delegate` or `Report` copy whose `key_id` names
+    /// a row of this owner held by `broker:<id>` holds a grant of `<id>`. A missing row is
+    /// not a grant (the API-key path then refuses it); a store error is returned.
+    pub fn grant_broker(
+        &self,
+        store: &SqliteWorkflowStore,
+    ) -> Result<Option<String>, OrchestratorError> {
+        use crate::api::run_start::RunSource;
+        if !matches!(
+            self.source,
+            Some(RunSource::Delegate { .. } | RunSource::Report { .. })
+        ) || self.session_token
+            || self.key_id.is_empty()
+        {
+            return Ok(None);
+        }
+        match store.get_api_key_for_owner(&self.key_id, &self.owner_user_id) {
+            Ok(key) => Ok(key
+                .holder()
+                .strip_prefix("broker:")
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)),
+            Err(OrchestratorError::NotFound(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -1066,6 +1122,140 @@ mod queued_caller_tests {
         });
         let c = q.to_caller(&store).unwrap();
         assert_eq!(c.scopes, vec!["runs:write".to_string()]);
+    }
+
+    /// A live grant of the schedule broker for `owner` (the broker approved and enabled).
+    fn schedule_grant(store: &SqliteWorkflowStore, owner: &str) -> String {
+        let manifest = vam_spec::v1::CapabilityManifest {
+            broker_id: "vam.schedule".into(),
+            ..Default::default()
+        };
+        let json =
+            vam_spec::encoding::proto_to_json("vam.v1.CapabilityManifest", &manifest).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR IGNORE INTO hsp_broker_approvals (broker_id, trust_tier, \
+                 manifest_json, enabled, updated_at) VALUES ('vam.schedule', 1, ?1, 1, 0)",
+                [json],
+            )
+            .unwrap();
+        let (grant, _) = store
+            .insert_grant_credential(&crate::credentials::GrantInsert {
+                name: "g".into(),
+                owner_user_id: owner.into(),
+                holder: "broker:vam.schedule".into(),
+                target_kind: "agent".into(),
+                target_id: "urn:a".into(),
+                constraints_json: "{}".into(),
+                issued_via: "approval".into(),
+                source_run_id: None,
+                tool_name: Some("schedule_create".into()),
+                // Read as an API key, the row would give these; a copy must never get them.
+                scopes: vec!["users:admin".into(), "catalog:write".into()],
+                expires_at: crate::catalog::unix_timestamp() + 86_400,
+            })
+            .unwrap();
+        grant.key_id
+    }
+
+    #[test]
+    fn a_schedule_grant_copy_is_rechecked_as_a_grant_with_the_live_role() {
+        use crate::api::run_start::RunSource;
+        use crate::keys::default_scopes_for_role;
+        use crate::users::UserRole;
+        let store = mk_store();
+        let grant = schedule_grant(&store, "pat");
+        let copies = [
+            RunSource::Delegate {
+                parent_run_id: "run-schedule".into(),
+            },
+            RunSource::Report {
+                child_run_id: "run-child".into(),
+            },
+        ]
+        .map(|source| {
+            let mut q = queued_by(&grant, false);
+            q.source = Some(source);
+            q
+        });
+        for q in &copies {
+            assert_eq!(
+                q.grant_broker(&store).unwrap().as_deref(),
+                Some("vam.schedule")
+            );
+            let c = q.to_caller(&store).unwrap();
+            assert_eq!(c.scopes, default_scopes_for_role(UserRole::Publisher));
+            assert!(!c.users_admin && c.credential_id.is_none() && c.app_id.is_none());
+        }
+        // A role change shows at the next start.
+        store.set_user_role("pat", UserRole::Member).unwrap();
+        for q in &copies {
+            let c = q.to_caller(&store).unwrap();
+            assert_eq!(c.scopes, default_scopes_for_role(UserRole::Member));
+        }
+        // A person's own key on a copy is not a grant: today's path, unchanged.
+        mint(
+            &store,
+            "k1",
+            &["runs:write"],
+            crate::keys::ScopeMode::Explicit,
+        );
+        let mut own = queued_by("k1", false);
+        own.source = copies[0].source.clone();
+        assert_eq!(own.grant_broker(&store).unwrap(), None);
+        assert_eq!(
+            own.to_caller(&store).unwrap().scopes,
+            vec!["runs:write".to_string()]
+        );
+        // A grant copy whose person is gone starts nothing; the stored role is not used.
+        store.create_user("ghost", "ghost").unwrap();
+        let ghost_grant = schedule_grant(&store, "ghost");
+        {
+            let c = store.connection.lock().unwrap();
+            c.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+            c.execute("DELETE FROM users WHERE user_id = 'ghost'", [])
+                .unwrap();
+        }
+        let mut ghost = queued_by(&ghost_grant, false);
+        ghost.owner_user_id = "ghost".into();
+        ghost.source = copies[0].source.clone();
+        assert!(matches!(
+            ghost.to_caller(&store),
+            Err(OrchestratorError::PermissionDenied(_))
+        ));
+        // A revoked grant is refused, not read as a key.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE api_keys SET revoked_at = 1 WHERE key_id = ?1",
+                [&grant],
+            )
+            .unwrap();
+        for q in &copies {
+            assert!(matches!(
+                q.to_caller(&store),
+                Err(OrchestratorError::PermissionDenied(_))
+            ));
+        }
+        // A store error is returned as itself (a report tries again; a child fails closed).
+        let live = schedule_grant(&store, "pat");
+        let mut q = queued_by(&live, false);
+        q.source = copies[1].source.clone();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE hsp_broker_approvals;")
+            .unwrap();
+        assert!(matches!(
+            q.to_caller(&store),
+            Err(OrchestratorError::Database(_) | OrchestratorError::StorageUnavailable)
+        ));
     }
 
     #[test]
