@@ -85,9 +85,24 @@ struct Busy {
 }
 
 fn busy_run(state: &AppState, workspace_id: &str) -> Result<Option<Busy>, OrchestratorError> {
-    if let Some(active) = find_active_session_on_workspace(&state.store, workspace_id)? {
-        let run_id = state
-            .store
+    busy_run_on(&state.store, workspace_id)
+}
+
+/// The run that holds the workspace, read from the store alone: a delegated child is queued
+/// behind it when `delegate_run` records the child (PA-3.7, PA-R215).
+pub(crate) fn holding_run_on(
+    store: &crate::workflow::SqliteWorkflowStore,
+    workspace_id: &str,
+) -> Result<Option<String>, OrchestratorError> {
+    Ok(busy_run_on(store, workspace_id)?.map(|busy| busy.run_id))
+}
+
+fn busy_run_on(
+    store: &crate::workflow::SqliteWorkflowStore,
+    workspace_id: &str,
+) -> Result<Option<Busy>, OrchestratorError> {
+    if let Some(active) = find_active_session_on_workspace(store, workspace_id)? {
+        let run_id = store
             .find_run_id_for_session(&active.session_id)?
             .unwrap_or_else(|| "unknown".to_string());
         return Ok(Some(Busy {
@@ -103,7 +118,7 @@ fn busy_run(state: &AppState, workspace_id: &str) -> Result<Option<Busy>, Orches
     // A run interrupted by a crash or a restart waits for a new session. It has no session and
     // no reservation, but its workspace is not free: a new task or a fire must not start on it.
     // A message for the same thread steers it (taken in after the resume); the rest queue.
-    if let Some(run_id) = state.store.resume_holding_workspace(workspace_id)? {
+    if let Some(run_id) = store.resume_holding_workspace(workspace_id)? {
         return Ok(Some(Busy {
             refusal: OrchestratorError::AgentRunning {
                 workspace_id: workspace_id.to_string(),
@@ -118,10 +133,7 @@ fn busy_run(state: &AppState, workspace_id: &str) -> Result<Option<Busy>, Orches
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    if let Some(reservation) = state
-        .store
-        .active_workspace_reservation(workspace_id, now)?
-    {
+    if let Some(reservation) = store.active_workspace_reservation(workspace_id, now)? {
         return Ok(Some(Busy {
             refusal: OrchestratorError::WorkspaceReserved {
                 workspace_id: workspace_id.to_string(),

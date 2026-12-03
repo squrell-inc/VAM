@@ -25,6 +25,13 @@ impl Engine {
         {
             *t = self.expand_draft_urns(&self.expand(t, false)?, false)?;
         }
+        if expanded
+            .args
+            .windows(2)
+            .any(|w| w[0] == "node" && w[1] == "pa")
+        {
+            self.node_primary_touched = true;
+        }
         let x = &expanded;
         let what = "the built program runs on the fixture tree";
         let var = x.bin.env_var();

@@ -49,6 +49,11 @@ enum Commands {
         command: cmd::users::UsersCmd,
     },
     Health,
+    /// Your assistant: show it, set it (`set <agent> [--space <sp_id>]`), or clear it.
+    Pa {
+        #[command(subcommand)]
+        command: Option<cmd::pa::PaCmd>,
+    },
     Node {
         #[command(subcommand)]
         command: cmd::node::NodeCmd,
@@ -221,6 +226,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Commands::Passwd(args) => cmd::passwd::run(cli.host, cli.token, args).await,
         Commands::Users { command } => cmd::users::run(cli.host, cli.token, command).await,
         Commands::Health => cmd::health::run(cli.host, cli.token).await,
+        Commands::Pa { command } => cmd::pa::run(cli.host, cli.token, command).await,
         Commands::Node { command } => cmd::node::run(cli.host, cli.token, command).await,
         Commands::Connectors { command } => {
             cmd::connectors::run(cli.host, cli.token, command).await

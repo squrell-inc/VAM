@@ -168,6 +168,26 @@ fn cancel_queued_run(
     Ok(changed > 0)
 }
 
+/// Queues an existing PENDING run with no session (a delegated child, PA-3.7) behind
+/// `new.run_id`, on a connection the caller holds: a QUEUE row whose `started_run_id` is that
+/// run, so the queue starter starts that run and no second run is made. Refused like any
+/// queued message when the run it waits behind has ended (`Conflict`) or its inbox is full,
+/// before anything is written. Returns the row's `seq`; a repeated key returns the stored one.
+pub(crate) fn insert_queued_entry_on(
+    connection: &Connection,
+    new: &NewInboxRow,
+    started_run_id: &str,
+) -> Result<i64, OrchestratorError> {
+    let (row, is_new) = insert_row_locked(connection, new)?;
+    if is_new {
+        connection.execute(
+            "UPDATE run_inbox SET started_run_id = ?3 WHERE run_id = ?1 AND seq = ?2",
+            params![row.run_id, row.seq, started_run_id],
+        )?;
+    }
+    Ok(row.seq)
+}
+
 /// The insert of [`SqliteWorkflowStore::insert_inbox_message_checked`], on a connection
 /// the caller already holds.
 fn insert_row_locked(
@@ -324,6 +344,12 @@ impl SqliteWorkflowStore {
     /// Discards the run's undelivered messages (pending steers and queued messages) and
     /// returns them, text included, for the stop answer. Their text is cleared (decision 23)
     /// and the PENDING run of a queued message is cancelled.
+    ///
+    /// A delegated child (`runs.source` `delegate:`) or a report task (`report:`) queued behind
+    /// the run is not the person's message and is kept: PA-R215 queues a child to start "when
+    /// the Space frees", PA-R229 keeps every queued report, and a stop or a cancel frees the
+    /// Space, so the starter starts them next. A report's `reported_at` is already set, so a
+    /// discarded one would never arrive.
     pub fn discard_run_inbox(&self, run_id: &str) -> Result<Vec<InboxRow>, OrchestratorError> {
         let connection = self
             .connection
@@ -333,7 +359,11 @@ impl SqliteWorkflowStore {
         let rows = {
             let mut statement = transaction.prepare(&format!(
                 "SELECT {COLUMNS} FROM run_inbox
-                 WHERE run_id = ?1 AND state IN ('pending','queued') ORDER BY seq"
+                 WHERE run_id = ?1 AND state IN ('pending','queued')
+                   AND NOT (mode = 'QUEUE' AND started_run_id IN
+                            (SELECT run_id FROM runs
+                             WHERE source LIKE 'delegate:%' OR source LIKE 'report:%'))
+                 ORDER BY seq"
             ))?;
             let rows = statement
                 .query_map(params![run_id], read_row)?

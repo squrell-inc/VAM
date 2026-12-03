@@ -27,6 +27,14 @@ pub enum RunSource {
         fire_kind: String,
         surface: String,
     },
+    /// A child run vamd starts for a `delegate_run` call (PA-R219).
+    Delegate {
+        parent_run_id: String,
+    },
+    /// A report run vamd starts on the asking thread after a child ends (PA-R219).
+    Report {
+        child_run_id: String,
+    },
 }
 
 impl RunSource {
@@ -37,14 +45,27 @@ impl RunSource {
     pub fn surface(&self) -> &str {
         match self {
             RunSource::Person { surface } | RunSource::Trigger { surface, .. } => surface,
+            // vamd starts these itself; no client surface asked for them.
+            RunSource::Delegate { .. } | RunSource::Report { .. } => {
+                crate::run_facts::SURFACE_SYSTEM
+            }
         }
     }
 
-    /// What `runs.source` holds: `broker:<id>` for a trigger, NULL for a person.
+    /// What `runs.source` holds: `broker:<id>` for a trigger, `delegate:<parentRunId>` for a
+    /// child, `report:<childRunId>` for a report, NULL for a person (owner decision 1).
     pub fn record(&self) -> Option<String> {
         match self {
             RunSource::Person { .. } => None,
             RunSource::Trigger { broker_id, .. } => Some(format!("broker:{broker_id}")),
+            RunSource::Delegate { parent_run_id } => Some(format!(
+                "{}{parent_run_id}",
+                crate::delegation::DELEGATE_SOURCE_PREFIX
+            )),
+            RunSource::Report { child_run_id } => Some(format!(
+                "{}{child_run_id}",
+                crate::delegation::REPORT_SOURCE_PREFIX
+            )),
         }
     }
 }
@@ -656,6 +677,19 @@ pub async fn start_run(
         )?;
         spec.inputs = crate::playbook_activation::insert_attached(spec.inputs.clone(), &attached);
     }
+    // `delegate_run` (PA-R201): an agent whose policy names the tool gets the agents the person
+    // may use as a host-written input; any other run carries none.
+    let delegate_agents = if crate::delegation::offers(agent.permissions.as_ref()) {
+        crate::delegation::agent_list(
+            &state.store,
+            caller.owner_user_id.as_str(),
+            caller.users_admin,
+            &crate::run_context::agent_urn(&agent),
+        )?
+    } else {
+        Vec::new()
+    };
+    spec.inputs = crate::delegation::insert_agents(spec.inputs.clone(), &delegate_agents);
 
     let agent_urn = crate::run_context::agent_urn(&agent);
     let agent_digest = crate::run_context::agent_digest_hex(&agent, &spec);

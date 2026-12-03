@@ -703,3 +703,122 @@ async fn a_thread_that_has_not_run_yet_reads_as_empty() {
     .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
+
+/// A message record of `run`.
+fn msg_of(run: &str, w: &WireMessage) -> NewRecord {
+    let mut r = msg(w);
+    r.run = run.into();
+    r
+}
+
+#[tokio::test]
+async fn list_messages_reads_a_delegated_childs_first_message_as_your_agent() {
+    // PA-R210, owner decision 7: the route itself, not a hand-made author map.
+    let w = setup();
+    let boss = "urn:vam:agent:local.vam.dev/acme/boss";
+    let kid = "urn:vam:agent:local.vam.dev/acme/kid";
+    let parent = "urn:vam:run:local.vam.dev/acme/run-parent";
+    let child = "urn:vam:run:local.vam.dev/acme/run-child";
+    let queued = |run_id: &str, agent: &str, source: Option<String>| {
+        vam_orchestrator::inbox_store::NewQueuedRun {
+            run_id: run_id.into(),
+            spec_json: "{}".into(),
+            agent_urn: agent.into(),
+            idempotency_key: Some(run_id.into()),
+            owner_principal: w.user_id.clone(),
+            source,
+            credential_id: None,
+        }
+    };
+    let slot = |key: &str| vam_orchestrator::inbox_store::NewInboxRow {
+        run_id: "run-live".into(),
+        mode: "QUEUE".into(),
+        idempotency_key: key.into(),
+        owner_user_id: w.user_id.clone(),
+        text: String::new(),
+        thread_ref: "main".into(),
+        workspace_id: w.ws.clone(),
+        queued_spec_json: None,
+    };
+    // The asking run of the assistant, and the child it started (`delegate:` source).
+    w.store
+        .insert_queued_message(&slot("p"), &queued(parent, boss, None))
+        .unwrap();
+    w.store
+        .insert_queued_message(
+            &slot("c"),
+            &queued(child, kid, Some(format!("delegate:{parent}"))),
+        )
+        .unwrap();
+
+    w.store
+        .create_session_with_owner("sess-live", None, "vm-live", &w.ws, "default", &w.user_id)
+        .unwrap();
+    let live = Drive9Config::new(w.root.path())
+        .layout()
+        .session_dir("sess-live")
+        .join("materialized");
+    write_log(
+        &live,
+        "main",
+        vec![
+            msg_of(child, &wire("user", "Write the note")),
+            msg_of(child, &wire("assistant", "Done.")),
+            // A later user message of the child run (a person's steer) stays `you`.
+            msg_of(child, &wire("user", "Also add a title")),
+            msg_of("urn:vam:run:t", &wire("user", "Thanks")),
+        ],
+    );
+    let app = test_app(app_state(w.store.clone()));
+    let (st, msgs) = get(
+        &app,
+        &w.secret,
+        &format!("/v1/workspaces/{}/threads/main/messages?view=all", w.ws),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let users: Vec<&serde_json::Value> = msgs["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["kind"] == "message" && r["message"]["role"] == "user")
+        .collect();
+    assert_eq!(users.len(), 3, "{msgs}");
+    assert_eq!(users[0]["author"]["kind"], "your_agent");
+    assert_eq!(users[0]["author"]["agentUrn"], boss);
+    assert_eq!(users[1]["author"]["kind"], "you");
+    assert_eq!(users[2]["author"]["kind"], "you");
+
+    // The context view gives the same author.
+    let (_, ctx) = get(
+        &app,
+        &w.secret,
+        &format!("/v1/workspaces/{}/threads/main/messages?view=context", w.ws),
+    )
+    .await;
+    let first_user = ctx["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["message"]["role"] == "user")
+        .unwrap();
+    assert_eq!(first_user["author"]["agentUrn"], boss);
+
+    // A page that starts after the child's first message does not make the steer a first one.
+    let first_seq = users[0]["seq"].as_u64().unwrap();
+    let (_, page) = get(
+        &app,
+        &w.secret,
+        &format!(
+            "/v1/workspaces/{}/threads/main/messages?view=all&after={first_seq}",
+            w.ws
+        ),
+    )
+    .await;
+    assert!(page["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["kind"] == "message" && r["message"]["role"] == "user")
+        .all(|r| r["author"]["kind"] == "you"));
+}

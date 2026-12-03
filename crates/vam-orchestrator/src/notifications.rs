@@ -18,14 +18,12 @@ pub const MAX_ROWS_PER_USER: i64 = 2000;
 const INFO_RETENTION_SECS: i64 = 30 * 86_400;
 const WARN_RETENTION_SECS: i64 = 90 * 86_400;
 pub const METRIC_NOTIFICATIONS_TOTAL: &str = "vam_notifications_total";
-/// `runs.source` of an asked (delegated) run, reserved for a future delegated-run source
-/// (`broker:vam.delegate`). It starts with `broker:`, so the trigger rule
-/// of `run.finished` must name it to leave it out: the asking user gets `report.arrived` or
-/// `delegation.*` instead.
-pub const DELEGATE_RUN_SOURCE: &str = "broker:vam.delegate";
-/// Prefix of the `runs.source` of a report run (`report:<childRunId>`, reserved for a future
-/// report-back source). Never a person's run and never a trigger's.
-pub const REPORT_RUN_SOURCE_PREFIX: &str = "report:";
+/// Prefix of the `runs.source` of a delegated child run (`delegate:<parentRunId>`, PA-R219).
+/// Neither a child nor a report gets `run.finished` (owner decision 12).
+pub const DELEGATE_RUN_SOURCE_PREFIX: &str = crate::delegation::DELEGATE_SOURCE_PREFIX;
+/// Prefix of the `runs.source` of a report run (`report:<childRunId>`, PA-R219). Never a
+/// person's run and never a trigger's.
+pub const REPORT_RUN_SOURCE_PREFIX: &str = crate::delegation::REPORT_SOURCE_PREFIX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -1121,7 +1119,8 @@ pub fn run_finished_wanted(
     waited: bool,
 ) -> bool {
     if let Some(src) = source {
-        if src == DELEGATE_RUN_SOURCE || src.starts_with(REPORT_RUN_SOURCE_PREFIX) {
+        if src.starts_with(DELEGATE_RUN_SOURCE_PREFIX) || src.starts_with(REPORT_RUN_SOURCE_PREFIX)
+        {
             return false;
         }
     }
@@ -2262,8 +2261,9 @@ mod tests {
             "FAILED",
             Some(r#"{"reason":"stopped"}"#),
         );
-        put_run(&s, "asked", Some(DELEGATE_RUN_SOURCE), "SUCCEEDED", None);
-        put_run(&s, "askedfail", Some(DELEGATE_RUN_SOURCE), "FAILED", None);
+        put_run(&s, "asked", Some("delegate:parent"), "SUCCEEDED", None);
+        put_run(&s, "askedfail", Some("delegate:parent"), "FAILED", None);
+        put_waited(&s, "askedfail");
         put_run(&s, "report", Some("report:child"), "FAILED", None);
         for id in ["trig", "parked", "failed"] {
             assert!(finished(&s, id, Some("sha256:d")), "{id}");

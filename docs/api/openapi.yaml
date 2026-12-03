@@ -121,6 +121,44 @@ paths:
         "401":
           description: Missing, invalid, deactivated, or revoked bearer.
 
+  /v1/me/primary-agent:
+    put:
+      summary: Set or clear the caller's primary agent
+      description: |
+        Pick the agent "My assistant" opens, optionally with one of the caller's own Spaces
+        bound to that agent. An empty `agentUrn` clears the pick and its Space. The agent must
+        exist and be usable by the caller; a Space must be the caller's own and bound to the
+        same agent. Nothing is stored on any refusal. Idempotency-Key is required (presence
+        only; both writes set a value, so a retry gives the same state). The answer is the
+        resolved `primaryAgent` (omitted when none applies).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutMyPrimaryAgentRequest"
+            example:
+              agentUrn: urn:vam:agent:hub.squrell.cloud/squrell/pa
+      responses:
+        "200":
+          description: The caller's resolved primary agent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PutMyPrimaryAgentResponse"
+        "400":
+          description: Missing Idempotency-Key or a malformed body.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: The agent is listed but not usable by the caller (`agent_access_required:`), or the key has no user account.
+        "404":
+          description: The agent is hidden or does not exist (one message for both), or the Space is missing, not the caller's, or a shared App's.
+        "409":
+          description: The Space is not bound to the named agent (`space_agent_mismatch:`).
+
   /v1/me/password:
     post:
       summary: Change your own password
@@ -301,6 +339,68 @@ paths:
           description: Missing or invalid bearer token.
         "403":
           description: Authenticated caller is missing `brokers:admin`.
+
+  /v1/node/primary-agent:
+    get:
+      summary: Read the node default primary agent
+      description: |
+        The agent a member with no usable pick gets as "My assistant". Requires
+        `brokers:admin` (operator only; org admin is 403). Members learn it from
+        `GET /v1/me`. `agentUrn` is an explicit JSON `null` when none is set.
+      responses:
+        "200":
+          description: "The node default, or `agentUrn: null`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNodePrimaryAgentResponse"
+              examples:
+                set:
+                  value:
+                    agentUrn: urn:vam:agent:hub.squrell.cloud/squrell/pa
+                    label: Squrell PA
+                none:
+                  value:
+                    agentUrn: null
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `brokers:admin`.
+    put:
+      summary: Set or clear the node default primary agent
+      description: |
+        Requires `brokers:admin` (org admin is 403). Idempotency-Key is required
+        (presence only). An empty `agentUrn` clears the default. The agent must exist
+        (404 otherwise) and have a released version (422 with message prefix
+        `not_released:` otherwise). The default is unchanged on any refusal. The answer
+        has the shape of the GET.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutNodePrimaryAgentRequest"
+            example:
+              agentUrn: urn:vam:agent:hub.squrell.cloud/squrell/pa
+      responses:
+        "200":
+          description: "The stored default, or `agentUrn: null` after a clear."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNodePrimaryAgentResponse"
+        "400":
+          description: Missing Idempotency-Key or a malformed body.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `brokers:admin`.
+        "404":
+          description: The agent does not exist.
+        "422":
+          description: The agent has no released version (`not_released:`).
 
   /v1/keys:
     post:
@@ -3213,7 +3313,40 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: The Space. }
+        "200":
+          description: The Space.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                properties:
+                  spaceId: { type: string }
+                  name: { type: string }
+                  workspaceId: { type: string }
+                  agentUrn: { type: string }
+                  createdAt: { type: string }
+                  lastActiveAt: { type: string }
+                  createdByGrantId: { type: string }
+                  appId: { type: string }
+                  agentVersion: { type: string }
+                  previousAgentVersion: { type: string }
+                  latestVersion: { type: string }
+                  updateAvailable: { type: boolean }
+                  pinnedVersionYanked: { type: boolean }
+                  threads:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        threadId: { type: string }
+                        spaceId: { type: string }
+                        name: { type: string, nullable: true }
+                        createdAt: { type: integer }
+                        freshStart: { type: boolean }
+                        parentThread: { type: string, nullable: true }
+                        continuedBy: { type: string, nullable: true }
+                        origin: { $ref: "#/components/schemas/ThreadOrigin" }
         "404": { description: No such Space for this caller. }
 
     patch:
@@ -3845,6 +3978,11 @@ paths:
                       digest: { type: string }
                   logBytes: { type: integer }
                   integrity: { type: string, example: ok }
+                  origin: { $ref: "#/components/schemas/ThreadOrigin" }
+                  children:
+                    type: array
+                    description: Delegations this thread made (sub-agents), oldest first. `label` is the child thread's label; `state` `waiting` means the child is paused on a person.
+                    items: { $ref: "#/components/schemas/ThreadChild" }
                   turns:
                     type: integer
                     description: Timeline turns of a legacy thread; 0 otherwise.
@@ -3880,6 +4018,18 @@ paths:
         returns the messages the model sees next (after the latest compaction, without
         rolled-back records), plus `context` (head seq and digest, bytes, digests, gaps).
         A legacy thread is shown as user and assistant turns with `legacy: true`.
+        A user-side message (role `user`, main lane, both views, and legacy user turns)
+        carries `author` (`{kind: you, label: You}`); the first message of a delegated child
+        and the message of a report run carry `{kind: your_agent, agentUrn, label}`
+        (`agentUrn` is absent when joined reports come from several agents); the compaction summary, summary-lane
+        records and other roles carry none. A `task_start` record's `detail.source` names
+        who started the run: `{kind: person}`, `{kind: schedule, grantId}` for a
+        schedule's run, `{kind: delegate, parentRunId, byAgent}` for a run another agent
+        delegated, or `{kind: report, childRunId, agentUrn, outcome, receiptDigest}` for the
+        run that carries a child's report back (`outcome` is `succeeded`, `failed` or
+        `not_started`; `receiptDigest` is null when the child had no receipt; reports that
+        joined name the oldest child); it is absent on records written before it existed and for other
+        run sources.
 
         Paging is by `seq`: pass the previous `nextAfter` as `after`. `limit` defaults to
         100 and is capped at 500; a page also stops after about 8 MiB. `integrity` is the
@@ -3971,6 +4121,8 @@ paths:
                               items: { type: object }
                         usage: { type: object }
                         detail: {}
+                        author:
+                          $ref: "#/components/schemas/MessageAuthor"
                 example:
                   workspaceId: assistant
                   threadId: main
@@ -5537,6 +5689,37 @@ components:
       example: "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
 
   schemas:
+    ThreadOrigin:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [person, sub_agent, schedule] }
+        fromSpaceId: { type: string }
+        fromThreadId: { type: string }
+        fromRunId: { type: string }
+        startedBy:
+          type: object
+          required: [agentUrn, label]
+          properties:
+            agentUrn: { type: string }
+            label: { type: string }
+    ThreadChild:
+      type: object
+      required: [spaceId, threadId, label, agentUrn, agentLabel, state]
+      properties:
+        spaceId: { type: string }
+        threadId: { type: string }
+        label: { type: string }
+        agentUrn: { type: string }
+        agentLabel: { type: string }
+        state: { type: string, enum: [queued, running, waiting, done, failed, not_started] }
+    MessageAuthor:
+      type: object
+      required: [kind, label]
+      properties:
+        kind: { type: string, enum: [you, your_agent] }
+        agentUrn: { type: string, description: "Absent when the label names several agents." }
+        label: { type: string }
     App:
       type: object
       properties:
@@ -5675,6 +5858,63 @@ components:
         pendingAccessRequests:
           type: integer
           description: Pending access requests the caller can decide (every one for an org admin). Omitted when zero.
+        primaryAgent:
+          $ref: "#/components/schemas/PrimaryAgent"
+
+    PrimaryAgent:
+      type: object
+      description: The caller's primary agent. `GetMeResponse.primaryAgent` is omitted when none applies.
+      required: [agentUrn, label, source]
+      properties:
+        agentUrn:
+          type: string
+        label:
+          type: string
+          description: The latest released version's display name, else the caller's own draft's.
+        spaceId:
+          type: string
+          description: The Space chat with this agent lands in. Omitted until that Space exists.
+        source:
+          type: string
+          enum: [user, node]
+        stale:
+          type: boolean
+          description: True when the caller's pick is not usable and the node default is shown. Always present in the answer, true or false.
+
+    PutMyPrimaryAgentRequest:
+      type: object
+      properties:
+        agentUrn:
+          type: string
+          description: Empty clears the pick and its Space.
+        spaceId:
+          type: string
+          description: One of the caller's own Spaces bound to this agent.
+
+    PutMyPrimaryAgentResponse:
+      type: object
+      properties:
+        primaryAgent:
+          $ref: "#/components/schemas/PrimaryAgent"
+
+    GetNodePrimaryAgentResponse:
+      type: object
+      required: [agentUrn]
+      properties:
+        agentUrn:
+          type: string
+          nullable: true
+          description: The node default agent, or `null` when none is set.
+        label:
+          type: string
+          description: Omitted when `agentUrn` is null.
+
+    PutNodePrimaryAgentRequest:
+      type: object
+      properties:
+        agentUrn:
+          type: string
+          description: Empty clears the node default.
 
     NodeStatus:
       type: object

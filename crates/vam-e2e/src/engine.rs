@@ -261,6 +261,8 @@ pub mod channels;
 pub mod cli;
 #[path = "connectors.rs"]
 pub mod connectors;
+#[path = "delegation.rs"]
+pub mod delegation;
 #[path = "effects.rs"]
 pub mod effects;
 #[path = "fixes.rs"]
@@ -300,6 +302,9 @@ pub struct Engine {
     extra_models: Vec<String>,
     /// A `set-node` step changed the node's model settings; the next scenario restores them.
     node_models_touched: bool,
+    /// A step wrote the node's default assistant (`/v1/node/primary-agent`, `vam node pa`); the
+    /// teardown clears it with the bootstrap key.
+    node_primary_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
@@ -333,6 +338,7 @@ impl Engine {
             profile: None,
             extra_models: Vec::new(),
             node_models_touched: false,
+            node_primary_touched: false,
             node_gateway_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
             model_provider: None,
@@ -850,6 +856,27 @@ impl Engine {
         })
     }
 
+    /// Clears the node default assistant a scenario set, before its marketplace goes (the default
+    /// may name an installed agent). A missing route (404/405) is fine: nothing was set.
+    fn cleanup_node_primary(&mut self) {
+        if std::mem::take(&mut self.node_primary_touched) {
+            match self
+                .api
+                .put("/v1/node/primary-agent", &json!({ "agentUrn": "" }))
+            {
+                Ok(r) if r.ok() || matches!(r.status, 404 | 405) => {}
+                Ok(r) => eprintln!(
+                    "vam-e2e: cleanup: the node default assistant could not be cleared ({} {})",
+                    r.status,
+                    self.scrub(&r.body.chars().take(200).collect::<String>())
+                ),
+                Err(_) => eprintln!(
+                    "vam-e2e: cleanup: the node default assistant could not be cleared (no answer)"
+                ),
+            }
+        }
+    }
+
     /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
     /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
@@ -860,6 +887,7 @@ impl Engine {
         // Connectors first: an installed connector's node state (its client and vault secret) can only
         // be cleared while the connector is installed, and removing its marketplace uninstalls it.
         self.cleanup_connectors();
+        self.cleanup_node_primary();
         self.cleanup_marketplaces();
         // The connection's credentials and host must not reach a later scenario's session.
         for id in std::mem::take(&mut self.ctx.mcp_connections) {
@@ -867,6 +895,8 @@ impl Engine {
                 .api
                 .delete(&format!("/v1/mcp/connections/{}?scope=org", seg(&id)));
         }
+        // Runs vamd started on its own (a delegated child the scenario never followed) end too.
+        self.cleanup_unseen_runs();
         for (i, r) in runs.into_iter().enumerate() {
             // As the run's own identity: a member's run is not the bootstrap key's to cancel.
             let key = self.run_key(i);
@@ -1580,7 +1610,7 @@ impl Engine {
     /// The user text of a chat step. The mock reads the `e2e-step:<label>` marker and the
     /// `mock-script:<id>` suffix; a real model gets the text without either.
     fn chat_prompt(&self, text: &str, s: &Scenario) -> String {
-        let text = &self.expand_schedule_id(text);
+        let text = &self.expand_piece_words(&self.expand_schedule_id(text));
         if self.model == MOCK_MODEL {
             format!("{} mock-script:{}", text, s.id)
         } else {
@@ -2093,7 +2123,63 @@ impl Engine {
         }
     }
 
+    /// An assertion. With `of`, the run at that index is read as if it were the latest.
     fn expect(&mut self, e: &crate::scenario::Expect) -> Result<(), Fail> {
+        // `{{run:<index>}}` in an expected value is the run id at that index.
+        let ids: Vec<String> = self.ctx.runs.iter().map(|r| r.run_id.clone()).collect();
+        let mut e = e.clone();
+        let words = self.piece_words();
+        let fields = [
+            e.fields.as_mut(),
+            e.thread_info.as_mut().map(|t| &mut t.fields),
+            e.thread_records.as_mut().map(|t| &mut t.fields),
+            e.receipt.as_mut().map(|t| &mut t.fields),
+        ];
+        for f in fields.into_iter().flatten() {
+            for v in f.values_mut() {
+                delegation::expand_run_ids(v, &ids);
+                delegation::expand_piece_words_in(v, &words);
+            }
+        }
+        let borrowed: Vec<(&str, &str, &str)> = words
+            .iter()
+            .map(|(a, u, n)| (a.as_str(), u.as_str(), n.as_str()))
+            .collect();
+        // `and` is a second `contains`, so it takes the same placeholders (`{{urn:k2}}`).
+        for c in [
+            e.thread_records.as_mut().and_then(|t| t.contains.as_mut()),
+            e.thread.as_mut().map(|t| &mut t.contains),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *c = delegation::expand_words(c, &borrowed);
+        }
+        if let Some(c) = e.thread_records.as_mut().and_then(|t| t.and.as_mut()) {
+            *c = delegation::expand_words(c, &borrowed);
+        }
+        let e = &e;
+        let Some(k) = e.of else {
+            return self.expect_latest(e);
+        };
+        if k >= self.ctx.runs.len() {
+            return Err(Fail::new(
+                Class::Scenario,
+                format!("`of: {k}` names a run the scenario has seen"),
+                format!("{} run(s) so far", self.ctx.runs.len()),
+            ));
+        }
+        // Move the run to the end for the read, then put it back where it was.
+        let rec = self.ctx.runs.remove(k);
+        self.ctx.runs.push(rec);
+        let r = self.expect_latest(e);
+        if let Some(rec) = self.ctx.runs.pop() {
+            self.ctx.runs.insert(k, rec);
+        }
+        r
+    }
+
+    fn expect_latest(&mut self, e: &crate::scenario::Expect) -> Result<(), Fail> {
         if let Some(n) = &e.node {
             return self.expect_node(n);
         }
@@ -2408,6 +2494,10 @@ impl Engine {
             return self.expect_file(f, i);
         } else if let Some(t) = &e.thread {
             return self.expect_thread(t, i);
+        } else if let Some(t) = &e.thread_records {
+            return self.expect_thread_read(i, ThreadRead::Records(t));
+        } else if let Some(t) = &e.thread_info {
+            return self.expect_thread_read(i, ThreadRead::Info(t));
         } else {
             return Ok(());
         };
@@ -2480,6 +2570,73 @@ impl Engine {
                 Probe::Met
             } else {
                 Probe::Pending
+            })
+        });
+        r.map_err(|x| {
+            let mut f = self.wait_fail(x, &what, Some(idx));
+            f.observed = format!("{}; last read: {seen}", f.observed);
+            f
+        })
+    }
+
+    /// `expect: { thread-records | thread-info }`: read the latest run's thread as the identity
+    /// that started it and match; a miss is retried until the settle grace, then a product failure.
+    fn expect_thread_read(&mut self, idx: usize, read: ThreadRead<'_>) -> Result<(), Fail> {
+        let ws = self.ctx.runs[idx].workspace_id.clone();
+        let thread = self.ctx.runs[idx].thread_id.clone();
+        let (path, what) = match &read {
+            ThreadRead::Records(t) => (
+                format!(
+                    "/v1/workspaces/{}/threads/{}/messages?view={}&limit=500",
+                    seg(&ws),
+                    seg(&thread),
+                    t.view.as_deref().unwrap_or("all")
+                ),
+                format!(
+                    "thread {thread} records of kind {}{} match {:?}",
+                    t.kind,
+                    t.role
+                        .as_deref()
+                        .map(|r| format!(" role {r}"))
+                        .unwrap_or_default(),
+                    t.fields.keys().collect::<Vec<_>>()
+                ),
+            ),
+            ThreadRead::Info(t) => (
+                format!("/v1/workspaces/{}/threads/{}", seg(&ws), seg(&thread)),
+                format!(
+                    "thread {thread} read matches {:?}",
+                    t.fields.keys().collect::<Vec<_>>()
+                ),
+            ),
+        };
+        let budget = self.cfg.step_budget;
+        let mut seen = String::from("(not read)");
+        let r = self.wait_for(budget, Some(idx), |en| {
+            let key = en.run_key(idx);
+            let r = en.api.get_as(key.as_deref(), &path).map_err(conn)?;
+            if !r.ok() {
+                seen = format!("GET {path} -> {} {}", r.status, r.body);
+                return Ok(Probe::Pending);
+            }
+            let body = r.json();
+            let verdict = match &read {
+                ThreadRead::Records(t) => thread_records_verdict(&body, t),
+                ThreadRead::Info(t) => {
+                    let bad = field_problems(&body, &t.fields);
+                    if bad.is_empty() {
+                        Ok(1)
+                    } else {
+                        Err(bad.join("; "))
+                    }
+                }
+            };
+            Ok(match verdict {
+                Ok(_) => Probe::Met,
+                Err(why) => {
+                    seen = why;
+                    Probe::Pending
+                }
             })
         });
         r.map_err(|x| {
@@ -2608,6 +2765,7 @@ impl Engine {
             Step::RenameSpace(x) => self.rename_space(x),
             Step::RenameThread(x) => self.rename_thread(x),
             Step::WaitScheduledRun(w) => self.wait_scheduled_run(w),
+            Step::WaitRun(w) => self.wait_run(w),
             Step::StopBroker(x) => self.stop_broker(x),
             Step::StartBroker(x) => self.start_broker(x),
             Step::NotificationMark(m) => self.notification_mark(m),
@@ -2690,6 +2848,65 @@ fn part_text(part: &Value, out: &mut String) {
         }
         _ => {}
     }
+}
+
+enum ThreadRead<'a> {
+    Records(&'a crate::scenario::ThreadRecordsExpect),
+    Info(&'a crate::scenario::ThreadInfoExpect),
+}
+
+/// Select the records of `kind` (and `message.role`) and require each to match `fields`; at least
+/// `min` (default 1) must be selected. `Ok(count)` or the first problems found.
+pub fn thread_records_verdict(
+    body: &Value,
+    t: &crate::scenario::ThreadRecordsExpect,
+) -> Result<usize, String> {
+    let picked: Vec<&Value> = body["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"].as_str() == Some(t.kind.as_str()))
+        .filter(|r| {
+            t.role
+                .as_deref()
+                .is_none_or(|role| r["message"]["role"].as_str() == Some(role))
+        })
+        .filter(|r| {
+            t.contains.as_deref().is_none_or(|want| {
+                let mut text = String::new();
+                for part in r["message"]["parts"].as_array().into_iter().flatten() {
+                    part_text(part, &mut text);
+                }
+                text.contains(want) && t.and.as_deref().is_none_or(|b| text.contains(b))
+            })
+        })
+        .filter(|r| t.any != Some(true) || field_problems(r, &t.fields).is_empty())
+        .collect();
+    if t.max.is_some_and(|m| picked.len() > m) {
+        return Err(format!(
+            "{} matching records (want at most {})",
+            picked.len(),
+            t.max.unwrap_or(0)
+        ));
+    }
+    let min = t.min.unwrap_or(1);
+    if picked.len() < min {
+        return Err(format!(
+            "{} matching records (want at least {min})",
+            picked.len()
+        ));
+    }
+    for (i, r) in picked.iter().enumerate() {
+        let bad = field_problems(r, &t.fields);
+        if !bad.is_empty() {
+            return Err(format!(
+                "record {i} of {}: {}",
+                picked.len(),
+                bad.join("; ")
+            ));
+        }
+    }
+    Ok(picked.len())
 }
 
 /// Does a thread messages response (`{records:[{kind, message:{role, parts[]}}]}`)
@@ -3977,6 +4194,74 @@ fn first_str(values: &[&Value]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thread_records_verdict_selects_by_kind_and_role_and_counts() {
+        use crate::scenario::ThreadRecordsExpect;
+        let body = serde_json::json!({"records": [
+            {"kind": "message", "message": {"role": "user"}, "author": {"kind": "you"}},
+            {"kind": "message", "message": {"role": "assistant"}},
+            {"kind": "task_start", "detail": {"source": {"kind": "person"}}},
+            {"kind": "task_start", "detail": {"source": {"kind": "person"}}},
+        ]});
+        let t = |y: &str| -> ThreadRecordsExpect { serde_yaml::from_str(y).unwrap() };
+        let ok = t("{ kind: task_start, min: 2, fields: { detail.source.kind: person } }");
+        assert_eq!(super::thread_records_verdict(&body, &ok), Ok(2));
+        let few = t("{ kind: task_start, min: 3, fields: { detail.source.kind: person } }");
+        assert!(super::thread_records_verdict(&body, &few).is_err());
+        let one =
+            t("{ kind: task_start, any: true, max: 1, fields: { detail.source.kind: person } }");
+        assert!(
+            super::thread_records_verdict(&body, &one).is_err(),
+            "two match, max 1"
+        );
+        let mixed = serde_json::json!({"records": [
+            {"kind": "task_start", "detail": {"source": {"kind": "person"}}},
+            {"kind": "task_start", "detail": {"source": {"kind": "report"}}},
+        ]});
+        let report =
+            t("{ kind: task_start, any: true, max: 1, fields: { detail.source.kind: report } }");
+        assert_eq!(super::thread_records_verdict(&mixed, &report), Ok(1));
+        let none = t("{ kind: task_start, any: true, fields: { detail.source.kind: schedule } }");
+        assert!(super::thread_records_verdict(&mixed, &none).is_err());
+        let wrong = t("{ kind: task_start, fields: { detail.source.kind: schedule } }");
+        assert!(super::thread_records_verdict(&body, &wrong)
+            .unwrap_err()
+            .contains("record 0"));
+        let user = t("{ kind: message, role: user, fields: { author.kind: you } }");
+        assert_eq!(super::thread_records_verdict(&body, &user), Ok(1));
+        let abs = t("{ kind: message, role: assistant, fields: { author: { absent: true } } }");
+        assert_eq!(super::thread_records_verdict(&body, &abs), Ok(1));
+        let none = t("{ kind: message, role: tool, fields: { author: { absent: true } } }");
+        assert!(super::thread_records_verdict(&body, &none).is_err());
+        // `contains` picks the records whose text holds it, so a field can be said of one message.
+        let body = serde_json::json!({"records": [
+            {"kind": "message", "message": {"role": "user", "parts": [{"type": "text", "text": "hello"}]}, "author": {"kind": "you"}},
+            {"kind": "message", "message": {"role": "user", "parts": [{"type": "text", "text": "<vam:report x>"}]}, "author": {"kind": "your_agent"}},
+        ]});
+        let rep = t("{ kind: message, role: user, contains: '<vam:report', fields: { author.kind: your_agent } }");
+        assert_eq!(super::thread_records_verdict(&body, &rep), Ok(1));
+        let both = t("{ kind: message, role: user, contains: '<vam:report', and: 'x>', max: 1 }");
+        assert_eq!(super::thread_records_verdict(&body, &both), Ok(1));
+        let none = t("{ kind: message, role: user, contains: '<vam:report', and: 'zzz' }");
+        assert!(super::thread_records_verdict(&body, &none).is_err());
+        let few = t("{ kind: message, role: user, max: 1 }");
+        assert!(super::thread_records_verdict(&body, &few)
+            .unwrap_err()
+            .contains("at most"));
+        let all = t("{ kind: message, role: user, fields: { author.kind: your_agent } }");
+        assert!(super::thread_records_verdict(&body, &all).is_err());
+    }
+
+    #[test]
+    fn empty_array_matches_exactly() {
+        let body = serde_json::json!({"children": [], "origin": {"kind": "person"}});
+        let f: std::collections::BTreeMap<String, serde_yaml::Value> =
+            serde_yaml::from_str("{ children: [], origin.kind: person }").unwrap();
+        assert!(super::field_problems(&body, &f).is_empty());
+        let body = serde_json::json!({"children": [1]});
+        assert_eq!(super::field_problems(&body, &f).len(), 2);
+    }
+
     use super::*;
 
     #[test]

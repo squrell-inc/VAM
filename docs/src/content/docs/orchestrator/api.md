@@ -354,6 +354,12 @@ An App key lets an App's backend read its own App. It is an `http` key bound to 
   whose owner is deactivated, is 403. A target kind vamd does not know is 401. Deactivating the App
   revokes its keys.
 
+## Primary agent
+
+`PUT /v1/me/primary-agent` (any signed-in user) sets or clears the caller's assistant and its Space; an empty `agentUrn` clears. The answer is the resolved `primaryAgent`, omitted when none applies. A Space bound to another agent is 409 `space_agent_mismatch:`.
+
+`GET` and `PUT /v1/node/primary-agent` (`brokers:admin`) read and set the node default: `{agentUrn, label}`, or `agentUrn: null` when none. An agent with no released version is 422 `not_released:`. Both PUTs need an `Idempotency-Key` (presence only). The CLI is `vam pa` and `vam node pa`.
+
 ## Not proved here
 
 The status map in Errors is read from `api/error.rs`; `api_tests.rs` covers many codes but not

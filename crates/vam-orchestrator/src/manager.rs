@@ -1390,6 +1390,11 @@ async fn handle_create_session(
             if crate::notifications_tool::session_opted_in(&store_catalog, &session_id_catalog) {
                 builtins.push(crate::notifications_tool::catalog_entry());
             }
+            // `delegate_run`: only for an agent whose policy names `builtin:delegate_run` with
+            // allow or ask (owner decision 3), whatever the run's source.
+            if crate::delegation::session_opted_in(&store_catalog, &session_id_catalog) {
+                builtins.push(crate::delegation::catalog_entry());
+            }
             // Hosted tools come from the SQLite overlay; filter skill-seeded hosted:
             // entries to avoid merge collisions with list_hsp_catalog_entries.
             let skills: Vec<_> = catalog_cache_seed

@@ -12,15 +12,17 @@ mod composition;
 pub mod connectors;
 pub mod contacts;
 pub mod decide;
+pub mod delegate_start;
 pub mod error;
 pub mod images;
-mod inbox;
+pub(crate) mod inbox;
 pub mod login;
 pub mod marketplaces;
 pub mod mcp_connections;
 pub mod mcp_oauth;
 pub mod me;
 pub mod node_notify;
+pub mod node_primary_agent;
 pub mod notifications;
 pub mod org_secrets_admin;
 mod outcomes;
@@ -134,6 +136,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/logout", post(login::logout))
         .route("/v1/me", get(me::get_me))
         .route("/v1/me/password", post(me::change_my_password))
+        .route("/v1/me/primary-agent", put(me::put_my_primary_agent))
         .route("/v1/keys", post(create_key).get(list_keys))
         .route("/v1/keys/{id}", delete(revoke_key))
         .route("/v1/users", users_admin::users_collection_route())
@@ -173,6 +176,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/node/allowed-models",
             allowed_models::allowed_models_route(),
+        )
+        .route(
+            "/v1/node/primary-agent",
+            node_primary_agent::node_primary_agent_route(),
         )
         .route("/v1/agents", put(put_agent).get(list_agents))
         .route(
@@ -3144,8 +3151,9 @@ async fn run_lifecycle(
         if let Some((head, files_hash)) = &heads_before {
             recorder.set_heads_before(head, files_hash);
         }
+        let source = store.run_task_source(&run_id);
         recorder
-            .record_task_start(&user_prompt, &model, &agent_digest, false)
+            .record_task_start(&user_prompt, &model, &agent_digest, false, source)
             .await;
     }
 
@@ -4734,7 +4742,10 @@ async fn resume_run_after_hitl_decision(
         &mut resume_inputs,
     );
     if let Some(recorder) = store.thread_recorder(&session_id) {
-        recorder.record_task_start(&prompt, &model, "", true).await;
+        let source = store.run_task_source(&record.run_id);
+        recorder
+            .record_task_start(&prompt, &model, "", true, source)
+            .await;
     }
     drive_resumed_guest(
         &manager,

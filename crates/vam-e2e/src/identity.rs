@@ -163,8 +163,18 @@ pub struct IdentityRequest {
     /// A fixed `Idempotency-Key` on a write: the runner sends `e2e-<runTag>-<scenario>-<string>`
     /// (unique per run on a shared node, the same everywhere in one scenario), so a second step
     /// with the same string is a retry. Without it each write gets a fresh key.
+    /// `idempotencyKey: false` sends no `Idempotency-Key` header at all (a write refused for the
+    /// missing key).
     #[serde(default, rename = "idempotencyKey")]
-    pub idempotency_key: Option<String>,
+    pub idempotency_key: Option<IdempotencyKey>,
+}
+
+/// `idempotencyKey` of `identity-request`: a fixed string, or `false` to omit the header.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum IdempotencyKey {
+    Omit(bool),
+    Fixed(String),
 }
 
 /// `remember: { field, as }` of `identity-request`.
@@ -815,8 +825,14 @@ impl Engine {
             },
             x.status
         );
+        if x.path.starts_with("/v1/node/primary-agent") && write {
+            self.node_primary_touched = true;
+        }
         let idem = match (&x.idempotency_key, write) {
-            (Some(k), true) => Some(format!("e2e-{}-{}-{}", self.eff_tag().0, scenario_id, k)),
+            (Some(IdempotencyKey::Omit(_)), true) => None,
+            (Some(IdempotencyKey::Fixed(k)), true) => {
+                Some(format!("e2e-{}-{}-{}", self.eff_tag().0, scenario_id, k))
+            }
             (None, true) => Some(self.api.fresh_key()),
             _ => None,
         };
@@ -848,7 +864,9 @@ impl Engine {
             }
         }
         if let Some(rem) = &x.remember {
-            let found = super::get_path(&r.json(), &rem.field).and_then(|v| match v {
+            // `{{name:<piece>}}` in the path picks the Space of a given agent among many.
+            let field = self.expand_draft_urns(&rem.field, false)?;
+            let found = super::get_path(&r.json(), &field).and_then(|v| match v {
                 serde_json::Value::String(s) => Some(s.clone()),
                 serde_json::Value::Number(n) => Some(n.to_string()),
                 serde_json::Value::Bool(b) => Some(b.to_string()),
@@ -860,7 +878,7 @@ impl Engine {
                 }
                 None => {
                     return Err(product(
-                        format!("{want} with a string, number or bool at `{}`", rem.field),
+                        format!("{want} with a string, number or bool at `{field}`"),
                         scrub(&seen, &[&bearer]),
                     ))
                 }
@@ -1065,7 +1083,12 @@ mod tests {
             "{ as: m, credential: key, method: post, path: /v1/x, status: 200, idempotencyKey: req }",
         )
         .unwrap();
-        assert_eq!(x.idempotency_key.as_deref(), Some("req"));
+        assert_eq!(x.idempotency_key, Some(IdempotencyKey::Fixed("req".into())));
+        let x: IdentityRequest = serde_yaml::from_str(
+            "{ as: m, credential: key, method: put, path: /v1/x, status: 400, idempotencyKey: false }",
+        )
+        .unwrap();
+        assert_eq!(x.idempotency_key, Some(IdempotencyKey::Omit(false)));
         assert!(serde_yaml::from_str::<IdentityRequest>(
             "{ as: m, credential: key, path: /v1/x, status: 200 }"
         )

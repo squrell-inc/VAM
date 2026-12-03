@@ -1,0 +1,49 @@
+id: a-delegated-agent-asks-the-member-in-its-own-thread
+title: A delegated agent asks the member in its own thread
+tags: [delegation, approval]
+needs: process
+description: >
+  The child's guarded tool waits for the member on the child run, in the child thread. The asking thread shows the child as waiting, then done after the member approves.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-with-guarded-tool, as: kid }
+when:
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} to write the note", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: kid, label: child }
+  - expect: { approval: pending, tool: write_file }
+  - expect: { of: 0, thread-info: { fields: { children.0.state: waiting } } }
+then:
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { of: 0, thread-info: { fields: { children.0.state: done } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Write the note"
+          message: "e2e-step:child Write note.txt. mock-script:a-delegated-agent-asks-the-member-in-its-own-thread"
+  - when: { step: child, lastRole: user, contains: "has already executed" }
+    reply: { text: written }
+  - when: { step: child, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: child } } }
+  - when: { contains: "<vam:report" }
+    reply: { text: "The note is written." }
+status: active

@@ -1,0 +1,27 @@
+{
+  "spec": {
+    "resourceId": {
+      "urn": "urn:vam:agent:assistant.community.example/community/assistant"
+    },
+    "displayName": "Community assistant",
+    "description": "A personal assistant every member may use.",
+    "role": "Assistant",
+    "systemInstructions": "Answer briefly. Finish with task_complete.",
+    "allowAnyPlaybook": true,
+    "permissions": {
+      "tools": {
+        "default": "deny",
+        "rules": [
+          {
+            "target": "builtin:load_skill",
+            "decision": "allow"
+          },
+          {
+            "target": "builtin:delegate_run",
+            "decision": "ask"
+          }
+        ]
+      }
+    }
+  }
+}

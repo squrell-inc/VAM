@@ -1,0 +1,49 @@
+id: a-continued-thread-keeps-its-origin
+title: A scheduled thread continued in a new thread after an upgrade still reads as schedule-origin
+tags: [schedule, workspace]
+needs: process
+description: A scheduled run replies in text only. The agent's next release drops its skill and the Space moves to it. The next message continues in a new thread, which reads origin.kind schedule.
+given:
+  - org-admin
+  - agent-with-schedule-tools-and-toolchain-skill
+  - schedule-broker
+when:
+  - chat: "e2e-step:create Say hello in twenty seconds"
+  - expect: { approval: pending, tool: schedule_create }
+  - approve: latest
+  - expect: { run: succeeded }
+  - wait-scheduled-run: { within: 40s, label: fired }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: /v1/spaces, status: 200, remember: { field: "spaces.name={{name:agent-with-schedule-tools-and-toolchain-skill}}.spaceId", as: sp } }
+  - edit-agent-draft: { piece: agent-with-schedule-tools-and-toolchain-skill, set: { skillRefs: [] } }
+  - release-agent: { piece: agent-with-schedule-tools-and-toolchain-skill, version: 1.1.0 }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { version: latest }, fields: { agentVersion: 1.1.0, threadsStartingFresh.0: { present: true } } }
+  - chat: { text: "e2e-step:next Carry on", thread: { id: latest } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread-info: { fields: { origin.kind: schedule } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+mock:
+  - when: { step: create, stepStart: true }
+    reply:
+      toolCall:
+        name: schedule_create
+        args:
+          title: Hello later
+          when: { once: { in: PT10S } }
+          run:
+            message: "e2e-step:fired Say hello"
+            workspace: { mode: SAME }
+            thread: { mode: NEW, name: hello-later }
+            onBusy: QUEUE
+  - when: { step: create }
+    reply: { text: Scheduled. }
+  - when: { step: fired, stepStart: true }
+    reply: { text: Hello. }
+  - when: { step: next, stepStart: true }
+    reply: { text: Carrying on. }
+status: active

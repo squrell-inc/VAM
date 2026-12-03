@@ -146,6 +146,64 @@ pub struct ThreadRow {
     pub parent_thread: Option<String>,
     /// The thread that continues this one after an upgrade.
     pub continued_by: Option<String>,
+    /// Stored origin kind; NULL on rows written before PA2. Read it with [`ThreadRow::origin_kind`].
+    pub origin_kind: Option<String>,
+    pub origin_space_id: Option<String>,
+    pub origin_thread_id: Option<String>,
+    pub origin_run_id: Option<String>,
+    pub started_by_agent_urn: Option<String>,
+}
+
+/// Who started a thread. Checked here, in the store path, not by a database CHECK (Part 2 adds
+/// `request`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginKind {
+    Person,
+    SubAgent,
+    Schedule,
+}
+
+impl OriginKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OriginKind::Person => "person",
+            OriginKind::SubAgent => "sub_agent",
+            OriginKind::Schedule => "schedule",
+        }
+    }
+
+    /// The strict parse used on writes.
+    pub fn parse_strict(value: &str) -> Result<Self, OrchestratorError> {
+        match value {
+            "person" => Ok(OriginKind::Person),
+            "sub_agent" => Ok(OriginKind::SubAgent),
+            "schedule" => Ok(OriginKind::Schedule),
+            other => Err(OrchestratorError::InvalidContract(format!(
+                "unknown thread origin kind: {other}"
+            ))),
+        }
+    }
+
+    /// The reading for a thread with no (or an unknown) stored kind: a grant thread is a
+    /// schedule's, any other a person's.
+    pub fn from_created_via(created_via: &str) -> Self {
+        if created_via == "grant" {
+            OriginKind::Schedule
+        } else {
+            OriginKind::Person
+        }
+    }
+}
+
+impl ThreadRow {
+    /// The origin kind: the stored value when it is a known kind, else the `created_via`
+    /// fallback. Never writes the row.
+    pub fn origin_kind(&self) -> OriginKind {
+        self.origin_kind
+            .as_deref()
+            .and_then(|v| OriginKind::parse_strict(v).ok())
+            .unwrap_or_else(|| OriginKind::from_created_via(&self.created_via))
+    }
 }
 
 pub(crate) const SPACE_COLUMNS: &str =
@@ -153,7 +211,8 @@ pub(crate) const SPACE_COLUMNS: &str =
      default_thread_id, created_via, created_by_grant_id, created_at, last_active_at, \
      agent_version, previous_agent_version, app_id, keep";
 const THREAD_COLUMNS: &str = "space_id, thread_id, label, state, created_via, \
-     created_by_grant_id, created_at, fresh_start, parent_thread, continued_by";
+     created_by_grant_id, created_at, fresh_start, parent_thread, continued_by, \
+     origin_kind, origin_space_id, origin_thread_id, origin_run_id, started_by_agent_urn";
 
 pub(crate) fn space_from_row(row: &Row<'_>) -> rusqlite::Result<SpaceRow> {
     Ok(SpaceRow {
@@ -187,6 +246,11 @@ fn thread_from_row(row: &Row<'_>) -> rusqlite::Result<ThreadRow> {
         fresh_start: row.get::<_, i64>(7)? != 0,
         parent_thread: row.get(8)?,
         continued_by: row.get(9)?,
+        origin_kind: row.get(10)?,
+        origin_space_id: row.get(11)?,
+        origin_thread_id: row.get(12)?,
+        origin_run_id: row.get(13)?,
+        started_by_agent_urn: row.get(14)?,
     })
 }
 
@@ -255,6 +319,15 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     )?;
     add_column_if_missing(connection, "threads", "parent_thread", "TEXT")?;
     add_column_if_missing(connection, "threads", "continued_by", "TEXT")?;
+    for column in [
+        "origin_kind",
+        "origin_space_id",
+        "origin_thread_id",
+        "origin_run_id",
+        "started_by_agent_urn",
+    ] {
+        add_column_if_missing(connection, "threads", column, "TEXT")?;
+    }
     add_column_if_missing(connection, "spaces", "keep", "INTEGER NOT NULL DEFAULT 0")?;
     crate::app_quota::init_schema(connection)?;
     connection.execute_batch(
@@ -380,29 +453,30 @@ impl SqliteWorkflowStore {
         kind: DefaultKind,
         label: &str,
     ) -> Result<SpaceRow, OrchestratorError> {
-        let agent = agent_urn.filter(|u| !u.is_empty());
         let conn = self.spaces_conn()?;
-        let t = now();
-        // The partial unique index makes a racing create a no-op; the select then finds the
-        // winner's row.
-        conn.execute(
-            "INSERT OR IGNORE INTO spaces (space_id, owner_user_id, agent_urn, label, is_default, \
-             default_key, created_via, created_at, last_active_at) \
-             VALUES (?1, ?2, ?3, ?4, 1, ?5, 'run', ?6, ?6)",
-            params![mint_id(SPACE_PREFIX), owner, agent, label, kind.as_str(), t],
-        )?;
-        let row = conn
+        let row = default_space_in(&conn, owner, agent_urn, kind, label)?;
+        Ok(self.with_app_filled(&conn, row))
+    }
+
+    /// The owner's default Space for `agent_urn` and `kind`, `None` when it does not exist yet.
+    /// Read-only: unlike [`Self::default_space`] it never creates the row.
+    pub fn find_default_space(
+        &self,
+        owner: &str,
+        agent_urn: &str,
+        kind: DefaultKind,
+    ) -> Result<Option<SpaceRow>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        Ok(conn
             .query_row(
                 &format!(
                     "SELECT {SPACE_COLUMNS} FROM spaces WHERE owner_user_id = ?1 \
                      AND IFNULL(agent_urn, '') = ?2 AND is_default = 1 AND default_key = ?3"
                 ),
-                params![owner, agent.unwrap_or(""), kind.as_str()],
+                params![owner, agent_urn, kind.as_str()],
                 space_from_row,
             )
-            .optional()?;
-        let row = row.ok_or_else(not_found_space)?;
-        Ok(self.with_app_filled(&conn, row))
+            .optional()?)
     }
 
     /// A new (non-default) Space for the owner, labelled as given and bound to `agent_urn` when
@@ -548,10 +622,12 @@ impl SqliteWorkflowStore {
         get_space_in(&conn, owner, space_id)?;
         let thread_id = mint_id(THREAD_PREFIX);
         let t = now();
+        let origin =
+            OriginKind::parse_strict(OriginKind::from_created_via(created_via).as_str())?.as_str();
         conn.execute(
-            "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at) \
-             VALUES (?1, ?2, ?3, 'live', ?4, ?5)",
-            params![space_id, thread_id, label, created_via, t],
+            "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at, \
+             origin_kind) VALUES (?1, ?2, ?3, 'live', ?4, ?5, ?6)",
+            params![space_id, thread_id, label, created_via, t, origin],
         )?;
         conn.execute(
             "UPDATE spaces SET last_active_at = ?2, \
@@ -675,10 +751,25 @@ impl SqliteWorkflowStore {
             return get_thread_in(&conn, owner, space_id, next);
         }
         let new_id = mint_id(THREAD_PREFIX);
+        // The continuation keeps the origin of the thread it continues (its stored columns, or
+        // the `created_via` reading when they are NULL).
+        let kind = OriginKind::parse_strict(old.origin_kind().as_str())?.as_str();
         conn.execute(
             "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at, \
-             parent_thread) VALUES (?1, ?2, ?3, 'live', 'api', ?4, ?5)",
-            params![space_id, new_id, old.label, now(), thread_id],
+             parent_thread, origin_kind, origin_space_id, origin_thread_id, origin_run_id, \
+             started_by_agent_urn) VALUES (?1, ?2, ?3, 'live', 'api', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                space_id,
+                new_id,
+                old.label,
+                now(),
+                thread_id,
+                kind,
+                old.origin_space_id,
+                old.origin_thread_id,
+                old.origin_run_id,
+                old.started_by_agent_urn
+            ],
         )?;
         conn.execute(
             "UPDATE threads SET continued_by = ?3 WHERE space_id = ?1 AND thread_id = ?2",
@@ -722,6 +813,56 @@ impl SqliteWorkflowStore {
         Ok(rows)
     }
 
+    /// Ids of the owner's default Spaces (released and draft) bound to `agent_urn`. Read only:
+    /// unlike [`Self::default_space`] it never creates one.
+    pub fn default_space_ids(
+        &self,
+        owner: &str,
+        agent_urn: &str,
+    ) -> Result<Vec<String>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT space_id FROM spaces WHERE owner_user_id = ?1 \
+             AND IFNULL(agent_urn, '') = ?2 AND is_default = 1",
+        )?;
+        let rows = stmt
+            .query_map(params![owner, agent_urn], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// A live thread `thread_id` that is a sub-agent child thread in a Space the owner holds
+    /// and that is bound to `agent_urn`. Read only. Any miss (foreign, missing, another
+    /// agent's, not a child thread, an App's Space) is `None`.
+    pub fn find_child_thread(
+        &self,
+        owner: &str,
+        agent_urn: &str,
+        thread_id: &str,
+    ) -> Result<Option<(SpaceRow, ThreadRow)>, OrchestratorError> {
+        let space_id = {
+            let conn = self.spaces_conn()?;
+            conn.query_row(
+                "SELECT t.space_id FROM threads t JOIN spaces s ON s.space_id = t.space_id \
+                 WHERE t.thread_id = ?1 AND s.owner_user_id = ?2 AND s.agent_urn = ?3 \
+                 AND t.state = 'live' AND t.origin_kind = 'sub_agent' \
+                 ORDER BY t.created_at LIMIT 1",
+                params![thread_id, owner, agent_urn],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        };
+        let Some(space_id) = space_id else {
+            return Ok(None);
+        };
+        let space = self.get_space(owner, &space_id)?;
+        if self.is_shared_app_space(&space) {
+            return Ok(None);
+        }
+        let thread = self.get_thread(owner, &space_id, thread_id)?;
+        Ok(Some((space, thread)))
+    }
+
     /// The threads of a Space (owner checked), oldest first.
     pub fn list_thread_rows(
         &self,
@@ -740,6 +881,83 @@ impl SqliteWorkflowStore {
     }
 }
 
+/// [`SqliteWorkflowStore::default_space`] on a connection the caller holds (inside its
+/// transaction), without the personal App fill.
+pub(crate) fn default_space_in(
+    conn: &Connection,
+    owner: &str,
+    agent_urn: Option<&str>,
+    kind: DefaultKind,
+    label: &str,
+) -> Result<SpaceRow, OrchestratorError> {
+    let agent = agent_urn.filter(|u| !u.is_empty());
+    let t = now();
+    // The partial unique index makes a racing create a no-op; the select then finds the
+    // winner's row.
+    conn.execute(
+        "INSERT OR IGNORE INTO spaces (space_id, owner_user_id, agent_urn, label, is_default, \
+         default_key, created_via, created_at, last_active_at) \
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, 'run', ?6, ?6)",
+        params![mint_id(SPACE_PREFIX), owner, agent, label, kind.as_str(), t],
+    )?;
+    conn.query_row(
+        &format!(
+            "SELECT {SPACE_COLUMNS} FROM spaces WHERE owner_user_id = ?1 \
+             AND IFNULL(agent_urn, '') = ?2 AND is_default = 1 AND default_key = ?3"
+        ),
+        params![owner, agent.unwrap_or(""), kind.as_str()],
+        space_from_row,
+    )
+    .optional()?
+    .ok_or_else(not_found_space)
+}
+
+/// Where a sub-agent thread came from (PA-R211): the asking run's Space, thread and run, and
+/// the agent that asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubAgentOrigin {
+    pub from_space_id: String,
+    pub from_thread_id: String,
+    pub from_run_id: String,
+    pub started_by_agent_urn: String,
+}
+
+/// A new thread a delegation starts in (owner checked), on a connection the caller holds:
+/// `created_via = 'run'` (today's set) and `origin_kind = sub_agent` with the asking run's ids.
+pub(crate) fn create_sub_agent_thread_in(
+    conn: &Connection,
+    owner: &str,
+    space_id: &str,
+    label: &str,
+    origin: &SubAgentOrigin,
+) -> Result<ThreadRow, OrchestratorError> {
+    get_space_in(conn, owner, space_id)?;
+    let thread_id = mint_id(THREAD_PREFIX);
+    let t = now();
+    conn.execute(
+        "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at, \
+         origin_kind, origin_space_id, origin_thread_id, origin_run_id, started_by_agent_urn) \
+         VALUES (?1, ?2, ?3, 'live', 'run', ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            space_id,
+            thread_id,
+            label,
+            t,
+            OriginKind::SubAgent.as_str(),
+            origin.from_space_id,
+            origin.from_thread_id,
+            origin.from_run_id,
+            origin.started_by_agent_urn,
+        ],
+    )?;
+    conn.execute(
+        "UPDATE spaces SET last_active_at = ?2, \
+         default_thread_id = COALESCE(default_thread_id, ?3) WHERE space_id = ?1",
+        params![space_id, t, thread_id],
+    )?;
+    get_thread_in(conn, owner, space_id, &thread_id)
+}
+
 pub(crate) fn get_space_in(
     conn: &Connection,
     owner: &str,
@@ -754,7 +972,7 @@ pub(crate) fn get_space_in(
     .ok_or_else(not_found_space)
 }
 
-fn get_thread_in(
+pub(crate) fn get_thread_in(
     conn: &Connection,
     owner: &str,
     space_id: &str,
@@ -767,7 +985,14 @@ fn get_thread_in(
         thread_from_row,
     )
     .optional()?
-    .ok_or_else(|| OrchestratorError::NotFound("thread not found".into()))
+    .ok_or_else(not_found_thread)
+}
+
+/// The answer for a thread that is missing, foreign or not the one asked for. One constructor,
+/// so every route that refuses a thread says the same thing (also `delegate_run`, owner
+/// decision 5).
+pub(crate) fn not_found_thread() -> OrchestratorError {
+    OrchestratorError::NotFound("thread not found".into())
 }
 
 /// The Space a route names: an `sp_…` id the owner holds. A name is a label, not a key, so it
@@ -1183,5 +1408,207 @@ mod tests {
             .create_space("alice", Some("urn:agent:a"), "x", "run", None)
             .unwrap();
         assert!(resolve_place(&s, &req("alice", &sp.space_id, "")).is_ok());
+    }
+
+    fn origin_of(s: &SqliteWorkflowStore, space: &str, thread: &str) -> (Option<String>, String) {
+        let row = s.get_thread("alice", space, thread).unwrap();
+        (
+            row.origin_kind.clone(),
+            row.origin_kind().as_str().to_string(),
+        )
+    }
+
+    #[test]
+    fn thread_origin_columns_added_without_rewrite() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE spaces (space_id TEXT PRIMARY KEY, owner_user_id TEXT);
+             CREATE TABLE threads (space_id TEXT, thread_id TEXT, label TEXT, created_via TEXT);
+             INSERT INTO threads VALUES ('s', 't', 'old', 'grant');",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            initialize_schema_threads_only(&conn);
+        }
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(threads)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(|c| c.unwrap())
+            .collect();
+        for c in [
+            "origin_kind",
+            "origin_space_id",
+            "origin_thread_id",
+            "origin_run_id",
+            "started_by_agent_urn",
+        ] {
+            assert!(cols.iter().any(|x| x == c), "missing {c}");
+        }
+        let row: (String, String, String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT space_id, thread_id, label, origin_kind, started_by_agent_urn FROM threads",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("s".into(), "t".into(), "old".into(), None, None));
+    }
+
+    fn initialize_schema_threads_only(conn: &Connection) {
+        for column in [
+            "origin_kind",
+            "origin_space_id",
+            "origin_thread_id",
+            "origin_run_id",
+            "started_by_agent_urn",
+        ] {
+            add_column_if_missing(conn, "threads", column, "TEXT").unwrap();
+        }
+    }
+
+    #[test]
+    fn origin_kind_checked_in_the_store_path() {
+        for ok in ["person", "sub_agent", "schedule"] {
+            assert_eq!(OriginKind::parse_strict(ok).unwrap().as_str(), ok);
+        }
+        assert!(OriginKind::parse_strict("request").is_err());
+        assert!(OriginKind::parse_strict("").is_err());
+        // No database CHECK: a value Part 2 may add is stored, and reads by the fallback.
+        let s = store();
+        let sp = s
+            .create_space("alice", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        let t = s.create_thread("alice", &sp.space_id, "t", "api").unwrap();
+        s.connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE threads SET origin_kind = 'request' WHERE thread_id = ?1",
+                params![t.thread_id],
+            )
+            .unwrap();
+        let (stored, read) = origin_of(&s, &sp.space_id, &t.thread_id);
+        assert_eq!(stored.as_deref(), Some("request"));
+        assert_eq!(read, "person");
+    }
+
+    #[test]
+    fn legacy_thread_rows_read_origin_from_created_via() {
+        let s = store();
+        let sp = s
+            .create_space("alice", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        let mut ids = Vec::new();
+        for via in ["run", "api", "grant"] {
+            let t = s.create_thread("alice", &sp.space_id, via, via).unwrap();
+            ids.push((via, t.thread_id));
+        }
+        s.connection
+            .lock()
+            .unwrap()
+            .execute("UPDATE threads SET origin_kind = NULL", [])
+            .unwrap();
+        for (via, id) in ids {
+            let (stored, read) = origin_of(&s, &sp.space_id, &id);
+            assert_eq!(stored, None, "reading must not write");
+            assert_eq!(read, if via == "grant" { "schedule" } else { "person" });
+        }
+    }
+
+    #[test]
+    fn create_thread_writes_person_origin_for_run_and_api() {
+        let s = store();
+        let sp = s
+            .create_space("alice", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        for via in ["run", "api"] {
+            let t = s.create_thread("alice", &sp.space_id, "t", via).unwrap();
+            assert_eq!(t.origin_kind.as_deref(), Some("person"));
+            assert!(t.origin_space_id.is_none() && t.origin_thread_id.is_none());
+            assert!(t.origin_run_id.is_none() && t.started_by_agent_urn.is_none());
+        }
+    }
+
+    #[test]
+    fn create_thread_writes_schedule_origin_for_grant() {
+        let s = store();
+        let sp = s
+            .create_space("alice", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        let t = s
+            .create_thread("alice", &sp.space_id, "t", "grant")
+            .unwrap();
+        assert_eq!(t.origin_kind.as_deref(), Some("schedule"));
+        assert!(t.origin_space_id.is_none() && t.started_by_agent_urn.is_none());
+    }
+
+    #[test]
+    fn continued_thread_copies_origin_columns() {
+        let s = store();
+        let sp = s
+            .create_space("alice", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        let old = s
+            .create_thread("alice", &sp.space_id, "t", "grant")
+            .unwrap();
+        s.connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE threads SET origin_space_id = 'sp_x', origin_thread_id = 'th_x', \
+                 origin_run_id = 'run_x', started_by_agent_urn = 'urn:agent:z' \
+                 WHERE thread_id = ?1",
+                params![old.thread_id],
+            )
+            .unwrap();
+        let next = s
+            .continue_thread_fresh("alice", &sp.space_id, &old.thread_id)
+            .unwrap();
+        assert_eq!(next.created_via, "api");
+        assert_eq!(next.origin_kind.as_deref(), Some("schedule"));
+        assert_eq!(next.origin_space_id.as_deref(), Some("sp_x"));
+        assert_eq!(next.origin_thread_id.as_deref(), Some("th_x"));
+        assert_eq!(next.origin_run_id.as_deref(), Some("run_x"));
+        assert_eq!(next.started_by_agent_urn.as_deref(), Some("urn:agent:z"));
+    }
+
+    #[test]
+    fn continued_thread_of_null_origin_grant_row_reads_schedule() {
+        let s = store();
+        let sp = s
+            .create_space("alice", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        let old = s
+            .create_thread("alice", &sp.space_id, "t", "grant")
+            .unwrap();
+        s.connection
+            .lock()
+            .unwrap()
+            .execute("UPDATE threads SET origin_kind = NULL", [])
+            .unwrap();
+        let next = s
+            .continue_thread_fresh("alice", &sp.space_id, &old.thread_id)
+            .unwrap();
+        assert_eq!(next.origin_kind.as_deref(), Some("schedule"));
+    }
+
+    #[test]
+    fn real_writers_store_only_strictly_parsed_origin_kinds() {
+        let s = store();
+        let sp = s
+            .create_space("alice", Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        for via in ["run", "grant", "api"] {
+            let t = s.create_thread("alice", &sp.space_id, "t", via).unwrap();
+            let next = s
+                .continue_thread_fresh("alice", &sp.space_id, &t.thread_id)
+                .unwrap();
+            for row in [t, next] {
+                let kind = row.origin_kind.as_deref().expect("kind written");
+                assert!(OriginKind::parse_strict(kind).is_ok(), "{kind}");
+            }
+        }
     }
 }

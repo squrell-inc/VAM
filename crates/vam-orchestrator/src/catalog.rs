@@ -2157,6 +2157,10 @@ impl SqliteWorkflowStore {
                 ],
             )?;
             if adopted > 0 {
+                drop(connection);
+                // A queued delegated child starts here: its row moves `queued` to `running`
+                // before any card says `running` (PA-3.7).
+                crate::delegation::on_child_started(self, run_id);
                 return Ok(());
             }
         }
@@ -2270,6 +2274,7 @@ impl SqliteWorkflowStore {
         if crate::receipt::is_terminal(state) {
             self.queue_wake.notify_one();
         }
+        crate::delegation::on_run_state(self, run_id, state);
         Ok(())
     }
 
@@ -2325,6 +2330,7 @@ impl SqliteWorkflowStore {
         self.session_ends.clear_run_stop(run_id);
         self.clear_persisted_run_stop(run_id);
         self.queue_wake.notify_one();
+        crate::delegation::on_run_state(self, run_id, state);
         Ok(())
     }
 

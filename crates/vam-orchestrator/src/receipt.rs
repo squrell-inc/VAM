@@ -301,6 +301,28 @@ pub struct HarnessFact {
     pub overrides: Option<Value>,
 }
 
+/// A child the asking run delegated to (PA-R231, owner decision 9: ids and digests only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegatedChild {
+    pub child_run_id: String,
+    pub agent_urn: String,
+    /// The child's thread; empty when its place cannot be read.
+    pub thread_id: String,
+    pub state: String,
+    pub request_digest: String,
+}
+
+/// The delegation facts of one run (PA-R231); all empty for a run that took no part.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DelegationFacts {
+    /// The asking run: its children, oldest first.
+    pub delegations: Vec<DelegatedChild>,
+    /// The child run: `(parent run id, the child's agent urn)`.
+    pub requested_by: Option<(String, String)>,
+    /// The report run: one `(child run id, child receipt digest)` per joined child.
+    pub reports: Vec<(String, Option<String>)>,
+}
+
 /// Everything the builder reads; plain data so the builder is a pure function.
 pub struct Input {
     pub run_id: String,
@@ -321,6 +343,7 @@ pub struct Input {
     /// The run's effect journal rows, oldest first. `None` for a run created before the
     /// node first started with the effects section (the Phase 1 object is written).
     pub effects: Option<Vec<EffectRow>>,
+    pub delegation: DelegationFacts,
 }
 
 // ---- gather -------------------------------------------------------------------------------
@@ -446,6 +469,7 @@ pub fn gather(
         trajectory_digest: trajectory,
         harness: spec.as_ref().and_then(harness_fact),
         effects,
+        delegation: crate::delegation::receipt_facts(store, run_id),
     })
 }
 
@@ -915,6 +939,44 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
             })
         }),
     );
+    // PA-R231 (owner decision 9): ids and digests only, never message text.
+    let d = &input.delegation;
+    if !d.delegations.is_empty() {
+        let children: Vec<Value> = d
+            .delegations
+            .iter()
+            .map(|c| {
+                json!({
+                    "childRunId": c.child_run_id,
+                    "agentUrn": c.agent_urn,
+                    "threadId": c.thread_id,
+                    "state": c.state,
+                    "requestDigest": c.request_digest,
+                })
+            })
+            .collect();
+        r.insert("delegations".into(), Value::Array(children));
+    }
+    put(
+        &mut r,
+        "requestDelegate",
+        d.requested_by
+            .as_ref()
+            .map(|(parent, agent)| json!({"parentRunId": parent, "agentUrn": agent})),
+    );
+    if !d.reports.is_empty() {
+        let reports: Vec<Value> = d
+            .reports
+            .iter()
+            .map(|(child, digest)| {
+                let mut e = Map::new();
+                e.insert("childRunId".into(), Value::String(child.clone()));
+                put(&mut e, "receiptDigest", digest.clone().map(Value::String));
+                Value::Object(e)
+            })
+            .collect();
+        r.insert("requestReports".into(), Value::Array(reports));
+    }
     put(&mut r, "startedAt", input.facts.created_at.map(Value::from));
     put(&mut r, "endedAt", input.facts.ended_at.map(Value::from));
 
@@ -1174,6 +1236,8 @@ pub fn issue_receipt(
         &signature.key_id,
     )?;
     tracing::info!(run_id, key_id = %signature.key_id, "[orchestrator] run receipt issued");
+    // A delegated child's report waits for this receipt to name its digest (PA-R224, R220).
+    crate::delegation::queue_report_if_due(store, run_id);
     Ok(())
 }
 
@@ -1316,6 +1380,7 @@ mod tests {
             trajectory_digest: Some("t".into()),
             harness: None,
             effects: None,
+            delegation: DelegationFacts::default(),
         }
     }
 
@@ -1341,6 +1406,58 @@ mod tests {
         let mut without = r.clone();
         without.as_object_mut().unwrap().remove("requestTrigger");
         assert_eq!(without, person);
+    }
+
+    #[test]
+    fn the_asking_run_names_its_delegations_by_digest() {
+        let (plain, _) = build(&input()).unwrap();
+        assert!(plain.get("delegations").is_none());
+        let mut i = input();
+        i.delegation.delegations = vec![DelegatedChild {
+            child_run_id: "run-c".into(),
+            agent_urn: "urn:vam:agent:local.vam.dev/acme/coder".into(),
+            thread_id: "th_c".into(),
+            state: "done".into(),
+            request_digest: "sha256:ab".into(),
+        }];
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(
+            r["delegations"],
+            json!([{"childRunId": "run-c", "agentUrn": "urn:vam:agent:local.vam.dev/acme/coder",
+                    "threadId": "th_c", "state": "done", "requestDigest": "sha256:ab"}])
+        );
+        let mut without = r.clone();
+        without.as_object_mut().unwrap().remove("delegations");
+        assert_eq!(without, plain);
+    }
+
+    #[test]
+    fn the_child_run_names_who_asked() {
+        let mut i = input();
+        i.delegation.requested_by = Some(("run-p".into(), "urn:a".into()));
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(
+            r["requestDelegate"],
+            json!({"parentRunId": "run-p", "agentUrn": "urn:a"})
+        );
+        assert!(r.get("delegations").is_none() && r.get("requestReports").is_none());
+    }
+
+    #[test]
+    fn a_report_run_names_every_joined_child_receipt() {
+        let mut i = input();
+        i.delegation.reports = vec![
+            ("run-1".into(), Some("sha256:11".into())),
+            ("run-2".into(), None),
+        ];
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(
+            r["requestReports"],
+            json!([{"childRunId": "run-1", "receiptDigest": "sha256:11"},
+                   {"childRunId": "run-2"}])
+        );
+        // No text of any message is carried.
+        assert!(!r.to_string().contains("Final reply"));
     }
 
     fn vm_fact(rootfs: Option<&str>) -> RunIsolationFact {

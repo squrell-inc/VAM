@@ -1,0 +1,36 @@
+id: an-assistant-pick-is-refused-for-an-agent-or-space-the-member-may-not-use
+title: An assistant pick is refused for an agent or Space the member may not use
+description: >
+  A member with a pick is refused for an agent that needs approval, for a hidden agent (answered like a missing one), for a Space that is missing or not theirs, and for their own Space bound to another agent. After each refusal the identity still shows the pick.
+tags: [members, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - { piece: org-publisher, as: pub }
+  - agent-plain
+  - agent-plain-second
+when:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/spaces, status: 200, body: { agentUrn: "{{urn:agent-plain-second}}", label: other }, remember: { field: spaceId, as: spOther } }
+  - identity-request: { as: pub, credential: key, method: post, path: /v1/spaces, status: 200, body: { agentUrn: "{{urn:agent-plain}}", label: foreign }, remember: { field: spaceId, as: spForeign } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}" } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain-second}}/access-policy", status: 200, body: { visibility: org, mode: approval } }
+then:
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 403, contains: "agent_access_required:", body: { agentUrn: "{{urn:agent-plain-second}}" } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-plain-second}}/access-policy", status: 200, body: { visibility: restricted, mode: approval } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 404, body: { agentUrn: "{{urn:agent-plain-second}}" }, fields: { message: "agents '{{urn:agent-plain-second}}' not found in catalog" } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 404, body: { agentUrn: "urn:vam:agent:local.vam.dev/e2e/no-such-agent" }, fields: { message: "agents 'urn:vam:agent:local.vam.dev/e2e/no-such-agent' not found in catalog" } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 404, body: { agentUrn: "{{urn:agent-plain}}", spaceId: "{{spForeign}}" } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 404, body: { agentUrn: "{{urn:agent-plain}}", spaceId: sp_does_not_exist } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 409, contains: "space_agent_mismatch:", body: { agentUrn: "{{urn:agent-plain}}", spaceId: "{{spOther}}" } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { primaryAgent.agentUrn: "{{urn:agent-plain}}", primaryAgent.source: user } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/me.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/agent_access.rs
+status: active

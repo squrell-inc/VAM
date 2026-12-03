@@ -1,0 +1,26 @@
+id: a-person-task-start-names-the-person-source
+title: Every task_start of a person's thread names the person as its source, resumed ones too
+tags: [approval, workspace]
+needs: process
+description: A guarded tool call waits for approval and the task resumes after Approve. The thread holds the first and the resumed task_start, and each reads detail.source.kind person.
+given:
+  - org-admin
+  - agent-with-guarded-tool
+when:
+  - chat: "e2e-step:ask Write the note"
+  - expect: { approval: pending, tool: write_file }
+  - approve: latest
+then:
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: task_start, min: 2, fields: { detail.source.kind: person } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+mock:
+  - when: { afterTool: write_file }
+    reply: { text: done }
+  - when: { step: ask }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e } } }
+status: active

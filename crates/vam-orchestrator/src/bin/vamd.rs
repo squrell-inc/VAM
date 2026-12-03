@@ -634,10 +634,19 @@ async fn main() {
             .or_exit("startup reconciliation failed");
 
     tracing::info!("{}", report.to_json());
+    // Read once at start, so an invalid value warns here (PA-R208, owner decision 6).
+    let delegation_limit = vam_orchestrator::delegation::init_limit_from_env();
+    tracing::info!("delegations per task: {delegation_limit}");
     // Terminal runs that never got a receipt (a crash between the end and the issue).
     let reconciled = vam_orchestrator::receipt::issue_missing_receipts(&store, 0);
     if reconciled > 0 {
         tracing::info!("[vamd] issued {reconciled} missing run receipt(s)");
+    }
+    // Reports of children that ended while vamd was down, or before their report was queued
+    // (PA-R225); each child reports once.
+    let reported = vam_orchestrator::delegation::queue_due_reports(&store);
+    if reported > 0 {
+        tracing::info!("[vamd] queued {reported} delegation report(s)");
     }
     if jailed_node {
         // Jails of Firecrackers that are gone (a crash, a kill -9): their directories
@@ -1031,7 +1040,10 @@ async fn main() {
             interval.tick().await;
             let store = receipt_store.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                vam_orchestrator::receipt::issue_missing_receipts(&store, 10)
+                vam_orchestrator::receipt::issue_missing_receipts(&store, 10);
+                // Due delegation reports, including those that waited a minute for a receipt
+                // that cannot be signed (PA-R225).
+                vam_orchestrator::delegation::queue_due_reports(&store);
             })
             .await;
         }

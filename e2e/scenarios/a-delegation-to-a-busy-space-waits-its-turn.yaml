@@ -1,0 +1,57 @@
+id: a-delegation-to-a-busy-space-waits-its-turn
+title: A delegation to a busy Space waits its turn
+tags: [delegation]
+needs: process
+description: >
+  The member's slow task holds the other agent's Space. The tool answers queued, the child waits as a whole run and is not steered into the live task, then runs when the Space frees and finishes.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-with-shell, as: kid }
+when:
+  - chat: { text: "e2e-step:slow Check slowly", agent: kid, as: member, wait: false }
+  - expect: { event: tool.invoked, tool: run }
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} for a quick check", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: queued } }
+  - expect: { thread-info: { fields: { children.0.state: queued } } }
+  - wait-run: { agent: kid, label: child }
+  - expect: { runs: { latest: { state: RUN_STATE_PENDING, sessionId: { absent: true } } } }
+then:
+  - expect: { of: 0, run: succeeded }
+  - expect: { of: 0, event: inbox.delivered, absent: true }
+  - expect: { of: 2, run: succeeded }
+  - expect: { of: 2, thread-records: { kind: task_start, fields: { detail.source.kind: delegate } } }
+  - expect: { of: 2, thread-info: { fields: { origin.kind: sub_agent } } }
+  - expect: { of: 1, thread-info: { fields: { children.0.state: done } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "The job is done." }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply: { text: "Queued." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Quick check"
+          message: "e2e-step:child Say done. mock-script:a-delegation-to-a-busy-space-waits-its-turn"
+  - when: { step: slow, toolName: run }
+    reply: { text: done }
+  - when: { step: slow, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 8" } } }
+  - when: { step: child, stepStart: true }
+    reply: { text: done }
+status: active

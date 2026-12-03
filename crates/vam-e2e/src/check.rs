@@ -627,7 +627,7 @@ fn check_scenario(
                     ));
                 }
                 if e.families() != 1 {
-                    errors.push(CheckError::new(p, "expect", format!("{pos}: an expect needs exactly one of run, event, approval, gate, step, file, thread, refused, node, receipt, plain-http, vmm, secret-absent, flood, grant, fire, spaces, threads, runs, scheduled-runs, ledger, notifications, notification-summary, connectors, mock-requests, marketplaces, listings, catalog, agent-stats, release-diff (has {})", e.families())));
+                    errors.push(CheckError::new(p, "expect", format!("{pos}: an expect needs exactly one of run, event, approval, gate, step, file, thread, thread-records, thread-info, refused, node, receipt, plain-http, vmm, secret-absent, flood, grant, fire, spaces, threads, runs, scheduled-runs, ledger, notifications, notification-summary, connectors, mock-requests, marketplaces, listings, catalog, agent-stats, release-diff (has {})", e.families())));
                 }
                 if e.fields.is_some()
                     && e.event.is_none()
@@ -764,6 +764,49 @@ fn check_scenario(
                             p,
                             "expect",
                             format!("{pos}: thread needs a non-empty `contains`"),
+                        ));
+                    }
+                }
+                if let Some(t) = &e.thread_records {
+                    if t.min == Some(0) {
+                        errors.push(CheckError::new(
+                            p,
+                            "expect",
+                            format!("{pos}: thread-records `min` must be at least 1"),
+                        ));
+                    }
+                    if t.fields.is_empty() {
+                        errors.push(CheckError::new(
+                            p,
+                            "expect",
+                            format!("{pos}: thread-records needs `fields`"),
+                        ));
+                    }
+                    if let Some(r) = &t.role {
+                        if !["user", "assistant", "tool", "system"].contains(&r.as_str()) {
+                            errors.push(CheckError::new(
+                                p,
+                                "expect",
+                                format!("{pos}: thread-records role `{r}` is not one of user, assistant, tool, system"),
+                            ));
+                        }
+                    }
+                    if let Some(v) = &t.view {
+                        if !["all", "context"].contains(&v.as_str()) {
+                            errors.push(CheckError::new(
+                                p,
+                                "expect",
+                                format!("{pos}: thread-records view `{v}` is not all or context"),
+                            ));
+                        }
+                    }
+                }
+                if let Some(t) = &e.thread_info {
+                    if t.fields.is_empty() {
+                        errors.push(CheckError::new(
+                            p,
+                            "expect",
+                            format!("{pos}: thread-info needs `fields`"),
                         ));
                     }
                 }
@@ -1234,7 +1277,15 @@ fn check_scenario(
                         ));
                     }
                 }
-                if let Some(k) = &x.idempotency_key {
+                if x.idempotency_key == Some(crate::engine::identity::IdempotencyKey::Omit(true)) {
+                    errors.push(CheckError::new(
+                        p,
+                        "identity-request",
+                        format!("{pos}: `idempotencyKey: true` is not a value; omit the field or use `false`"),
+                    ));
+                }
+                if let Some(crate::engine::identity::IdempotencyKey::Fixed(k)) = &x.idempotency_key
+                {
                     if k.trim().is_empty()
                         || k.len() > 100
                         || !k
@@ -1247,13 +1298,13 @@ fn check_scenario(
                             format!("{pos}: `idempotencyKey` is 1 to 100 letters, digits, `-`, `_` or `.`"),
                         ));
                     }
-                    if x.method.eq_ignore_ascii_case("get") {
-                        errors.push(CheckError::new(
-                            p,
-                            "identity-request",
-                            format!("{pos}: `idempotencyKey` is for writes; a get sends no key"),
-                        ));
-                    }
+                }
+                if x.idempotency_key.is_some() && x.method.eq_ignore_ascii_case("get") {
+                    errors.push(CheckError::new(
+                        p,
+                        "identity-request",
+                        format!("{pos}: `idempotencyKey` is for writes; a get sends no key"),
+                    ));
                 }
                 if x.contains.as_deref() == Some("") || x.lacks.as_deref() == Some("") {
                     errors.push(CheckError::new(
@@ -1343,6 +1394,23 @@ fn check_scenario(
                     errors.push(CheckError::new(
                         p,
                         "wait-scheduled-run",
+                        format!("{pos}: `within` must look like `30s`"),
+                    ));
+                }
+            }
+            Step::WaitRun(w) => {
+                refer(errors, p, &pos, &aliases, Some(&w.agent));
+                if let Some(l) = &w.label {
+                    lint(errors, p, "label", l);
+                    chat_labels.insert(l.clone());
+                }
+                if w.within
+                    .as_deref()
+                    .is_some_and(|d| crate::engine::parse_duration(d).is_none())
+                {
+                    errors.push(CheckError::new(
+                        p,
+                        "wait-run",
                         format!("{pos}: `within` must look like `30s`"),
                     ));
                 }

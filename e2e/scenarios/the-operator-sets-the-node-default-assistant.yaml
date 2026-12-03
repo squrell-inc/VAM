@@ -1,0 +1,38 @@
+id: the-operator-sets-the-node-default-assistant
+title: The operator sets the node default assistant
+description: >
+  The operator reads, sets and clears the node default assistant. An org admin and a member are refused on both routes. An unknown agent, an agent with no released version and a write without an Idempotency-Key are refused, and the default stays as it was.
+tags: [members, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-administrator, as: administrator }
+  - { piece: org-member, as: member }
+  - agent-plain
+  - agent-inline-probe
+when:
+  - identity-request: { as: admin, credential: key, path: /v1/node/primary-agent, status: 200, fields: { agentUrn: { absent: true } } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}" } }
+  - identity-request: { as: admin, credential: key, path: /v1/node/primary-agent, status: 200, fields: { agentUrn: "{{urn:agent-plain}}", label: Plain chat agent } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/primary-agent, status: 200, body: { agentUrn: "" } }
+  - identity-request: { as: admin, credential: key, path: /v1/node/primary-agent, status: 200, fields: { agentUrn: { absent: true } } }
+  - put-draft: { piece: agent-inline-probe, as: admin, status: 200 }
+then:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}" } }
+  - identity-request: { as: administrator, credential: key, path: /v1/node/primary-agent, status: 403 }
+  - identity-request: { as: administrator, credential: key, method: put, path: /v1/node/primary-agent, status: 403, body: { agentUrn: "" } }
+  - identity-request: { as: member, credential: key, path: /v1/node/primary-agent, status: 403 }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/node/primary-agent, status: 403, body: { agentUrn: "" } }
+  - identity-request: { as: admin, credential: key, path: /v1/node/primary-agent, status: 200, fields: { agentUrn: "{{urn:agent-plain}}" } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/primary-agent, status: 404, body: { agentUrn: "urn:vam:agent:local.vam.dev/e2e/no-such-agent" } }
+  - identity-request: { as: admin, credential: key, path: /v1/node/primary-agent, status: 200, fields: { agentUrn: "{{urn:agent-plain}}" } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/primary-agent, status: 422, contains: "not_released:", body: { agentUrn: "{{urn:agent-inline-probe:admin}}" } }
+  - identity-request: { as: admin, credential: key, path: /v1/node/primary-agent, status: 200, fields: { agentUrn: "{{urn:agent-plain}}" } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/primary-agent, status: 400, idempotencyKey: false, body: { agentUrn: "" } }
+  - identity-request: { as: admin, credential: key, path: /v1/node/primary-agent, status: 200, fields: { agentUrn: "{{urn:agent-plain}}" } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/allowed_models.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/node_primary_agent.rs
+  - vam:crates/vam-orchestrator/src/agent_access.rs
+status: active

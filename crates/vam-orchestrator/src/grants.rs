@@ -113,7 +113,7 @@ enum SpacePlan {
 }
 
 enum ThreadPlan {
-    Existing(ThreadRow),
+    Existing(Box<ThreadRow>),
     New { label: String },
 }
 
@@ -140,7 +140,58 @@ fn unix_now() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+/// `runs.source` written for a run the schedule broker started.
+const SCHEDULE_RUN_SOURCE: &str = "broker:vam.schedule";
+
 impl SqliteWorkflowStore {
+    /// The `source` a `task_start` names for a run: `{kind: person}` when `runs.source` is NULL,
+    /// `{kind: schedule, grantId}` for a schedule run (grant id from `run_requests`), none for any
+    /// other `broker:` source. A schedule run with no grant id, or a failed lookup, yields none
+    /// and a warning; the run itself never fails on it.
+    pub fn run_task_source(&self, run_id: &str) -> Option<serde_json::Value> {
+        let source = match self.run_source(run_id) {
+            Ok(source) => source,
+            Err(e) => {
+                tracing::warn!(run_id, "task source unresolved: {e}");
+                return None;
+            }
+        };
+        match source.as_deref() {
+            None => Some(serde_json::json!({ "kind": "person" })),
+            Some(SCHEDULE_RUN_SOURCE) => {
+                let grant_id = self.connection.lock().ok().and_then(|c| {
+                    c.query_row(
+                        "SELECT grant_id FROM run_requests WHERE run_id = ?1",
+                        [run_id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .ok()
+                    .flatten()
+                    .filter(|g| !g.is_empty())
+                });
+                match grant_id {
+                    Some(grant_id) => {
+                        Some(serde_json::json!({ "kind": "schedule", "grantId": grant_id }))
+                    }
+                    None => {
+                        tracing::warn!(
+                            run_id,
+                            "schedule run has no grant id; task_start has no source"
+                        );
+                        None
+                    }
+                }
+            }
+            Some(source) if source.starts_with(crate::delegation::DELEGATE_SOURCE_PREFIX) => {
+                crate::delegation::delegate_task_source(self, source)
+            }
+            Some(source) if source.starts_with(crate::delegation::REPORT_SOURCE_PREFIX) => {
+                crate::delegation::report_task_source(self, source)
+            }
+            Some(_) => None,
+        }
+    }
+
     /// `runs.source` of a run: `broker:<id>` when a trigger started it, `None` for a person.
     /// A missing run is an error (callers that guard fail closed).
     pub fn run_source(&self, run_id: &str) -> Result<Option<String>, OrchestratorError> {
@@ -194,16 +245,16 @@ pub fn check_call(
     let Some(permission) = manifest.run_request_permission.as_ref() else {
         return Ok(None);
     };
-    // Loop guard (decision 6): the authoritative `runs.source`, never the evidence table.
+    // Loop guard (decision 6): the authoritative `runs.source`, never the evidence table. Any
+    // run a person did not start is refused: a trigger (`broker:`), a delegated child
+    // (`delegate:`) or a report turn (`report:`) (PA-R218, owner decision 2).
     if permission
         .loop_guarded_tools
         .iter()
         .any(|t| t == facts.tool)
     {
         match store.run_source(facts.run_id) {
-            Ok(Some(source)) if source.starts_with("broker:") => {
-                return Err(LOOP_GUARD_MESSAGE.to_string())
-            }
+            Ok(Some(_)) => return Err(LOOP_GUARD_MESSAGE.to_string()),
             Ok(_) => {}
             Err(_) => {
                 return Err(refuse(
@@ -334,11 +385,11 @@ pub fn check_call(
                     "this run has no thread to reuse",
                 ));
             }
-            ThreadPlan::Existing(
+            ThreadPlan::Existing(Box::new(
                 store
                     .get_thread(owner, &row.space_id, &call_thread)
                     .map_err(|_| refuse("thread_not_found", "no such thread in that Space"))?,
-            )
+            ))
         } else if th_mode == PlaceMode::Id as i32 {
             let SpacePlan::Existing(row) = &space else {
                 return Err(refuse(
@@ -353,11 +404,11 @@ pub fn check_call(
                     "thread.id must be a th_ id of that Space",
                 ));
             }
-            ThreadPlan::Existing(
+            ThreadPlan::Existing(Box::new(
                 store
                     .get_thread(owner, &row.space_id, id)
                     .map_err(|_| refuse("thread_not_found", "no such thread in that Space"))?,
-            )
+            ))
         } else {
             return Err(refuse("run_invalid", "unknown thread mode"));
         };
@@ -465,23 +516,32 @@ pub fn check_call(
     }))
 }
 
-/// The calling run's Space and thread ids (empty when unknown).
-fn calling_place(store: &SqliteWorkflowStore, facts: &CallFacts<'_>) -> (String, String) {
+/// The Space and thread ids a run's stored RunSpec names (empty when unknown).
+pub(crate) fn run_place(store: &SqliteWorkflowStore, run_id: &str) -> (String, String) {
     let spec = store
-        .get_run_spec_context(facts.run_id)
+        .get_run_spec_context(run_id)
         .ok()
         .and_then(|(json, _, _)| json)
         .and_then(|json| {
             vam_spec::encoding::json_to_proto::<RunSpec>("vam.v1.RunSpec", &json).ok()
         });
-    let space = spec
-        .as_ref()
-        .map(|s| s.space_id.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| facts.calling_space_fallback.trim().to_string());
-    let thread = spec
-        .map(|s| s.thread_id.trim().to_string())
-        .unwrap_or_default();
+    match spec {
+        Some(s) => (
+            s.space_id.trim().to_string(),
+            s.thread_id.trim().to_string(),
+        ),
+        None => (String::new(), String::new()),
+    }
+}
+
+/// The calling run's Space and thread ids (empty when unknown).
+fn calling_place(store: &SqliteWorkflowStore, facts: &CallFacts<'_>) -> (String, String) {
+    let (space, thread) = run_place(store, facts.run_id);
+    let space = if space.is_empty() {
+        facts.calling_space_fallback.trim().to_string()
+    } else {
+        space
+    };
     (space, thread)
 }
 
@@ -559,7 +619,7 @@ pub fn mint<'a>(
         }
     };
     let thread = match plan.thread {
-        ThreadPlan::Existing(row) => row,
+        ThreadPlan::Existing(row) => *row,
         ThreadPlan::New { label } => {
             let row = store
                 .create_thread(owner, &space.space_id, &label, "grant")
@@ -820,5 +880,107 @@ mod tests {
             assert_eq!(revoked, !keep);
             assert_eq!(store.get_space(&user, &space.space_id).is_ok(), keep);
         }
+    }
+
+    fn put_run_with(s: &SqliteWorkflowStore, id: &str, source: Option<&str>, grant: Option<&str>) {
+        s.persist_run_spec_with_origin(
+            id,
+            "{}",
+            Some("sess"),
+            "urn:vam:agent:local/acme/bot",
+            None,
+            "p",
+            "local",
+            source,
+            None,
+        )
+        .unwrap();
+        s.record_run_request(id, "u1", "api").unwrap();
+        if let Some(g) = grant {
+            s.connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE run_requests SET broker_id = 'vam.schedule', grant_id = ?2 WHERE run_id = ?1",
+                    params![id, g],
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn run_task_source_null_is_person() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        put_run_with(&s, "r1", None, None);
+        assert_eq!(
+            s.run_task_source("r1"),
+            Some(serde_json::json!({"kind": "person"}))
+        );
+    }
+
+    #[test]
+    fn run_task_source_schedule_carries_grant_id() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        put_run_with(&s, "r1", Some("broker:vam.schedule"), Some("rg_1"));
+        assert_eq!(
+            s.run_task_source("r1"),
+            Some(serde_json::json!({"kind": "schedule", "grantId": "rg_1"}))
+        );
+    }
+
+    #[test]
+    fn run_task_source_schedule_without_grant_id_is_none() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        put_run_with(&s, "r1", Some("broker:vam.schedule"), None);
+        assert_eq!(s.run_task_source("r1"), None);
+    }
+
+    #[test]
+    fn run_task_source_other_broker_is_none() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        put_run_with(&s, "r1", Some("broker:vam.other"), Some("rg_1"));
+        assert_eq!(s.run_task_source("r1"), None);
+        assert_eq!(s.run_task_source("missing"), None);
+    }
+
+    #[test]
+    fn loop_guard_refuses_delegate_and_report_runs() {
+        let s = SqliteWorkflowStore::in_memory().unwrap();
+        let manifest = vam_spec::v1::CapabilityManifest {
+            broker_id: "vam.schedule".into(),
+            run_request_permission: Some(vam_spec::v1::RunRequestPermission {
+                grant_tools: vec!["schedule_create".into()],
+                loop_guarded_tools: vec!["schedule_create".into()],
+                surface: "schedule".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let facts = |run_id: &'static str| CallFacts {
+            broker_id: "vam.schedule",
+            tool: "schedule_create",
+            run_id,
+            owner: "local",
+            calling_agent: "urn:vam:agent:local/acme/bot",
+            calling_space_fallback: "",
+        };
+        for (id, source) in [
+            ("child", "delegate:urn:vam:run:local.vam.dev/acme/parent"),
+            ("report", "report:urn:vam:run:local.vam.dev/acme/child"),
+            ("trig", "broker:vam.schedule"),
+        ] {
+            put_run_with(&s, id, Some(source), None);
+            let refused = check_call(&s, &manifest, &facts(id), None)
+                .err()
+                .expect("refused");
+            assert_eq!(refused, LOOP_GUARD_MESSAGE, "{source}");
+        }
+        // A person's run passes the guard (no `run` argument: no grant to issue).
+        put_run_with(&s, "person", None, None);
+        assert!(check_call(&s, &manifest, &facts("person"), None)
+            .unwrap()
+            .is_none());
+        // A missing run fails closed.
+        assert!(check_call(&s, &manifest, &facts("missing"), None).is_err());
     }
 }

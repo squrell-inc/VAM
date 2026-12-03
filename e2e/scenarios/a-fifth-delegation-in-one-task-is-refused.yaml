@@ -1,0 +1,75 @@
+id: a-fifth-delegation-in-one-task-is-refused
+title: A fifth delegation in one task is refused
+tags: [delegation]
+needs: process
+description: >
+  The assistant may delegate without asking and makes five calls in one task. Four children start and show in the asking thread; the fifth call is refused with delegate_limit.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates-without-asking, as: boss }
+  - { piece: agent-plain, as: ka }
+  - { piece: agent-plain-second, as: kb }
+  - { piece: agent-with-builtins, as: kc }
+  - { piece: agent-with-shell, as: kd }
+when:
+  - chat: { text: "e2e-step:ask Hand jobs to {{name:ka}} {{name:kb}} {{name:kc}} {{name:kd}}", agent: boss, as: member, wait: false }
+  - expect: { thread: { role: tool, contains: childRunId } }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: delegate_limit } }
+  - expect: { thread-info: { fields: { children.0.state: { present: true }, children.3.state: { present: true }, children.4: { absent: true } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: ask, toolName: delegate_run, contains: "delegate_limit" }
+    reply: { text: "Limit reached." }
+  - when: { step: ask, toolName: delegate_run, contains: "e2e/kd-" }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:ka-}}"
+          title: "Fifth job"
+          message: "Fifth. mock-script:a-fifth-delegation-in-one-task-is-refused"
+  - when: { step: ask, toolName: delegate_run, contains: "e2e/kc-" }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kd-}}"
+          title: "Fourth job"
+          message: "Fourth. mock-script:a-fifth-delegation-in-one-task-is-refused"
+  - when: { step: ask, toolName: delegate_run, contains: "e2e/kb-" }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kc-}}"
+          title: "Third job"
+          message: "Third. mock-script:a-fifth-delegation-in-one-task-is-refused"
+  - when: { step: ask, toolName: delegate_run, contains: "e2e/ka-" }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kb-}}"
+          title: "Second job"
+          message: "Second. mock-script:a-fifth-delegation-in-one-task-is-refused"
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:ka-}}"
+          title: "First job"
+          message: "First. mock-script:a-fifth-delegation-in-one-task-is-refused"
+  - when: { lastRole: user }
+    reply: { text: done }
+status: active

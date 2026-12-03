@@ -882,6 +882,33 @@ impl SessionSecurityContext {
                 },
                 Err(msg) => return tool_error_response(msg),
             }
+        } else if adapter_id == crate::delegation::TOOL || tool_name == crate::delegation::TOOL {
+            // Reached only after the policy allowed it or the person allowed it on the card.
+            // Run, owner and source come from the leased run, never from the arguments.
+            let outcome = if crate::delegation::session_opted_in(store, &self.session_id) {
+                crate::delegation::run(store, &run_id, &args, &request.call_id)
+            } else {
+                Err("delegate_run is refused: the agent has no rule that names \
+                     builtin:delegate_run"
+                    .to_string())
+            };
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            match outcome {
+                Ok(text) => HostToolOutput {
+                    text,
+                    artifact: None,
+                },
+                Err(msg) => return tool_error_response(msg),
+            }
         } else if adapter_id == RUN_STEP_ADAPTER_ID || tool_name == RUN_STEP_ADAPTER_ID {
             match self
                 .execute_run_step(

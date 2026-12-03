@@ -435,7 +435,7 @@ pub fn skip_card(
     );
 }
 
-fn append_card_event(
+pub(crate) fn append_card_event(
     store: &SqliteWorkflowStore,
     run_id: &str,
     event_type: &str,

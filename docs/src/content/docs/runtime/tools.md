@@ -69,6 +69,27 @@ skill before the run; a Python tool then runs with `PYTHONPATH=<skill>/.vam/pyth
 None of this is proved by a test or scenario. The page does not claim that a tool cannot read or write outside
 the workspace, only that these calls are made.
 
+## Delegating to another agent
+
+An agent the owner has opted in (a permission rule naming `builtin:delegate_run`) gets one more host tool,
+`delegate_run`, which hands a job to another agent the person may use. Its arguments are `agentUrn`, `title` (1 to 80
+characters, one line), `message` (1 to 32 KiB) and an optional `threadId` to continue an earlier child thread. The
+host takes the person, the Space and the asking task from the leased run, never from the arguments; the agent list in
+the schema is a hint only. A call is refused, with nothing recorded, for a bad shape, the assistant itself, an agent
+the person may not use, a thread that is not theirs, or a fifth delegation in one task (the limit is
+`VAMD_MAX_DELEGATIONS_PER_TASK`, default 4). A delegated agent does not get the tool.
+
+The child runs as the person in its own thread, and the tool answers `started` or `queued` (a busy Space makes the
+child wait its turn). When the child ends, its reply comes back to the asking thread as a fenced `<vam:report>` message
+in a new task: the fence carries host attributes (agent, outcome, run, receipt digest) and the child's reply as
+untrusted text. Reports that wait for the same thread arrive as one task, one fence per child in the order the
+children ended. A report that cannot be delivered starts nothing and writes `vam.v1.delegation.report_undelivered` on
+the child run. The receipts name each side: `delegations`, `requestDelegate` and `requestReports`
+([Run Receipt](/security/run-receipt/)).
+
+Proved by `the-assistant-hands-work-to-another-agent-and-reports-back` (held at one `then` that waits on an owner
+decision) and the scenarios of the delegation lane.
+
 ## Host tools
 
 Some tools run on the host and return their result over the port-52 channel. One reply must fit a vsock frame,

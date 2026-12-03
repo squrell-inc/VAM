@@ -1,0 +1,40 @@
+id: a-denied-delegation-starts-nothing
+title: A denied delegation starts nothing
+tags: [delegation, approval]
+needs: process
+description: >
+  The member denies the card. The tool is refused at the call: the asking thread has no children, the other agent has no Space or thread for the member, and it ran nothing.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-delegates, as: boss }
+  - { piece: agent-plain, as: kid }
+when:
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} to write the note", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - deny: { as: member }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread-info: { fields: { children: [] } } }
+  - identity-request: { as: member, credential: key, path: /v1/spaces, status: 200, fields: { "spaces.name={{name:kid}}": { absent: true } } }
+  - identity-request: { as: member, credential: key, path: "/v1/runs?pageSize=1000", status: 200, fields: { "statuses.agentUrn={{urn:kid}}": { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/grants.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: ask, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not started." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Write the note"
+          message: "e2e-step:child Write the note. mock-script:a-denied-delegation-starts-nothing"
+status: active

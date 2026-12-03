@@ -318,6 +318,14 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
   `GET /v1/workspaces/{ws}/threads/{thread}/messages` (`{records:[{seq, kind,
   message:{role, parts[]}}], integrity, source}`) and needs a message of that role
   whose text, tool-call arguments or tool-result text contains the string.
+- `expect: { thread-records: { kind, role, view, min, fields } }` reads the same endpoint
+  (`view` is `all` by default) and selects the records of `kind` (and of `message.role` when
+  given); at least `min` (default 1) must exist and every one must match `fields` (dotted paths
+  into the record: exact, `contains`, `matches`, `present`, `absent`), so `detail.source.kind`
+  or `author: { absent: true }` can be said of all of them. It is waited like `thread`.
+- `expect: { thread-info: { fields } }` reads `GET /v1/workspaces/{ws}/threads/{thread}` of the
+  latest run's thread, as the identity that started it, and matches `fields` (`children: []`
+  is an exact empty list).
 - A chat text may carry several `e2e-step:` markers (a replayed history); the
   mock uses the last one. Mock rule `anyContains` matches any earlier
   non-system message, so a follow-up can depend on an earlier tool result.
@@ -455,7 +463,7 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   arrangement, not the behaviour under test.
 - `identity-request` also takes `body` and `remember`. `body` is a YAML mapping sent as the JSON request body, every
   string expanded with the placeholders below; without it a POST sends `{}` and the other methods send no body.
-  `remember: { field, as }` keeps the string, number or bool at the dotted `field` of the JSON answer (after the status
+  `remember: { field, as }` (`{{name:<piece>}}` in `field` is expanded, so `spaces.name={{name:agent}}.spaceId` picks the Space of a given agent) keeps the string, number or bool at the dotted `field` of the JSON answer (after the status
   and the matchers pass; a missing field is class `product`) as `{{<as>}}`, for later `path`, `contains`, `lacks`,
   `fields` values and `body` (a remembered word is percent-encoded in a `path`). `{{urn:<agent piece>}}` (no `:<as>`)
   is the URN of a given agent piece, in the same places. `check` refuses a `{{urn:<piece>}}` whose piece is not in
@@ -464,6 +472,8 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   `e2e-<runTag>-<scenario>-<string>`, unique per run on a shared node and the same everywhere in one scenario, so a
   second step with the same string is a retry of the first. Without it every write gets a fresh key, as before.
   `check` refuses an empty or odd string (1 to 100 of letters, digits, `-`, `_`, `.`) and the field on a `get`.
+  `idempotencyKey: false` sends no `Idempotency-Key` header at all, for a write refused for the missing key (`check` refuses `true`).
+- A scenario that writes the node default assistant (`identity-request` to `/v1/node/primary-agent`, or `cli` `node pa`) gets it cleared at teardown with the bootstrap key (an empty `agentUrn`), before the marketplace reset, so a default naming an installed agent does not outlive it. A 404 or 405 (route missing) is ignored.
 
 ## Receipt expectations and offline verify
 
@@ -693,6 +703,28 @@ PT10S}}`), never cron, so no clock seam is needed; cron, DST and catch-up arithm
 - Mock placeholder `{{last:<prefix>}}` in a reply's `toolCall.args` string values
   (`vam-inference/src/mock_script.rs`): the newest word that starts with `<prefix>` in the
   request's user and tool messages. Mock only.
+
+### Delegation (`crates/vam-e2e/src/delegation.rs`)
+
+For work vamd starts on its own after a person's run (a child that `delegate_run` started, and the
+report run that brings its result back).
+
+- `wait-run: { agent, within, label }` waits (default 30s) for a run of the agent piece `agent`
+  that the scenario has not seen, listed as the identity of the run before it. It becomes the latest
+  run. `label` is the `e2e-step` label of the child's message (a report run has none: its mock rule
+  matches `contains: "<vam:report"`). None in time is `product`.
+- `of: <index>` on an `expect` reads the run at that index (from 0, in the order the scenario saw its
+  runs) instead of the latest: `run`, `event`, `approval`, `thread`, `thread-records`, `thread-info`,
+  `receipt`, `runs`. `stop: { of: <index> }` stops that run.
+- `{{run:<index>}}` in an expected value (`fields`) is the run id at that index;
+  `{{urn:<piece>}}` and `{{name:<piece>}}` also expand in expected values and in `contains`.
+- A `chat` text expands `{{urn:<piece>}}` and `{{name:<piece>}}` as `cli` does, so the model can be
+  told a target by name; a mock tool call reads it back as `urn:vam:agent:local.vam.dev/e2e/{{last:<alias>-}}`
+  (give each target its own alias, none a prefix of another).
+- `thread-records` takes `contains: <text>`: only message records whose text holds it are selected,
+  so a field can be said of one message (the report) among the thread's others.
+- At the end of a scenario, runs of its agent pieces that it never followed (a child no `wait-run`
+  read) are cancelled and their sessions ended with the scenario's own runs.
 
 Results the scenarios read (the contract the tools must meet; a change is a spec change):
 
