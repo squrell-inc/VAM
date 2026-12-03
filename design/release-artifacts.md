@@ -224,8 +224,9 @@ owner approves the exact artifacts.
    `commit` differs from its first parent only by the prepare change (`version_only_diff` in
    `scripts/release/lib.sh`), its push run is the quick `version` tier, so the full
    `rust.yml` run on the code it carries (its first parent, or further back through consecutive
-   prepare merges) must also have succeeded; a green `workflow_dispatch` run on `commit` (always
-   full) is enough on its own.
+   prepare merges) must also have succeeded. A run counts as full only when its `cargo test
+   (workspace)` and `scenarios (smoke)` jobs both succeeded (read from the run's jobs, so a
+   `lane_only` dispatch or a quick run never counts); a full run on `commit` is enough on its own.
 4. `Cargo.toml` at `commit` has `version == inputs.version` exactly (the prepare PR, §3.3, is
    merged at or before `commit`).
 5. Tag `v<version>` does not exist locally or on the remote, and no release (draft included)

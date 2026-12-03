@@ -70,8 +70,9 @@ Decisions 3, 5, 7, 8, 10, 11, 14 and 15 changed 2026-11-18 (owner), each marked.
    takes its place, because new advisories appear after the push run. **Changed 2026-12-03
    (owner):** guard 3 also accepts a version-only commit (`version_only_diff`, the prepare change)
    whose own quick `version`-tier push run is green when full CI passed on the code it carries
-   (its first parent, or further back through consecutive prepare merges); a green
-   `workflow_dispatch` run on the commit is always enough.
+   (its first parent, or further back through consecutive prepare merges). A run is full only when
+   its `cargo test (workspace)` and `scenarios (smoke)` jobs succeeded; a full run on the commit
+   is always enough.
 6. Tags are immutable: immutable releases on; a `v*` ruleset restricts updates and deletions with
    no bypass. A tag is never moved, deleted or reused; a failed publish takes the next number.
 7. The publish job creates a draft release targeting the exact commit, uploads every asset,

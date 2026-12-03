@@ -269,7 +269,7 @@ jobs:
     needs: changes
     if: ${{ !inputs.lane_only && github.event.pull_request.draft != true && needs.changes.outputs.scenarios != '' }}
     # The build (~1-2 min with the cache) plus the smoke budget below, plus the artifact upload.
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"

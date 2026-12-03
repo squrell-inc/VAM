@@ -51,8 +51,11 @@ record() {
 # api <fixture-name> <path>: JSON on stdout; fails (closed) when it cannot be read.
 api() {
   if [ -n "${GUARDS_API_FIXTURES:-}" ]; then
-    [ -f "$GUARDS_API_FIXTURES/$1.json" ] || { echo "no fixture $1.json" >&2; return 1; }
-    cat "$GUARDS_API_FIXTURES/$1.json"
+    local f="$GUARDS_API_FIXTURES/$1.json"
+    # A run's jobs fall back to jobs.json, so most fixtures need only one jobs answer.
+    case "$1" in jobs-*) [ -f "$f" ] || f="$GUARDS_API_FIXTURES/jobs.json" ;; esac
+    [ -f "$f" ] || { echo "no fixture $1.json" >&2; return 1; }
+    cat "$f"
   else
     command -v gh >/dev/null || { echo "gh is not installed" >&2; return 1; }
     gh api -H 'Accept: application/vnd.github+json' --paginate "$2"
@@ -104,60 +107,71 @@ guard_2() {
   record 2 "first-parent" pass "$COMMIT is on the first-parent history of $MAIN_REF"
 }
 
-# --- 3: CI green on that exact SHA ---------------------------------------------------------------------
+# --- 3: full CI green on the code being released --------------------------------------------------
+# A run is full evidence only when its test jobs ran and succeeded. The run's jobs decide it, not the
+# event or a diff: a version-only push gets the quick tier (scripts/ci/plan.sh), and a dispatch with
+# lane_only skips the tests. The advisory firecracker job is not required.
+FULL_JOBS='["cargo test (workspace)","scenarios (smoke)"]'
+
+# runs_on <sha>: the rust.yml push and workflow_dispatch runs on main at exactly <sha>, as a JSON array.
+runs_on() {
+  local raw
+  raw="$(api rust-runs "repos/$REPO/actions/workflows/rust.yml/runs?head_sha=$1&per_page=100" 2>&1)" \
+    || { printf 'cannot read the rust.yml runs for %s from the Actions API (needs actions: read): %s' "$1" "$(printf '%s' "$raw" | head -n 3 | tr '\n' ' ')"; return 1; }
+  printf '%s' "$raw" | jq -cs --arg c "$1" '[ .[] | (.workflow_runs // [])[]
+      | select(.head_sha == $c and .head_branch == "main" and (.event == "push" or .event == "workflow_dispatch")) ]' 2>/dev/null \
+    || { printf 'the Actions API answer is not the expected JSON: %s' "$(printf '%s' "$raw" | head -c 200)"; return 1; }
+}
+
+# run_is_full <run id>: true when every job in FULL_JOBS concluded success. Fails closed.
+run_is_full() {
+  local jobs
+  jobs="$(api "jobs-$1" "repos/$REPO/actions/runs/$1/jobs?per_page=100" 2>/dev/null)" || return 1
+  printf '%s' "$jobs" | jq -es --argjson need "$FULL_JOBS" \
+    '[ .[] | (.jobs // [])[] ] as $j | all($need[]; . as $n | any($j[]; .name == $n and .conclusion == "success"))' >/dev/null 2>&1
+}
+
+# first_full <runs array>: prints the URL of the first green run that is full.
+first_full() {
+  local id url
+  while IFS=$'\t' read -r id url; do
+    [ -n "$id" ] || continue
+    if run_is_full "$id"; then printf '%s' "$url"; return 0; fi
+  done < <(printf '%s' "$1" | jq -r '.[] | select(.status == "completed" and .conclusion == "success") | "\(.id // "none")\t\(.html_url)"')
+  return 1
+}
+
 guard_3() {
-  local runs summary good
-  if ! runs="$(api rust-runs "repos/$REPO/actions/workflows/rust.yml/runs?head_sha=$COMMIT&per_page=100" 2>&1)"; then
-    record 3 "ci" FAIL "cannot read the rust.yml runs for $COMMIT from the Actions API (needs actions: read): $(printf '%s' "$runs" | head -n 3 | tr '\n' ' ')"; return
-  fi
-  # Runs of rust.yml on main at exactly this SHA: the push run, or a workflow_dispatch run.
-  runs="$(printf '%s' "$runs" | jq -cs --arg c "$COMMIT" '[ .[] | (.workflow_runs // [])[]
-      | select(.head_sha == $c and .head_branch == "main" and (.event == "push" or .event == "workflow_dispatch")) ]' 2>&1)" \
-    || { record 3 "ci" FAIL "the Actions API answer is not the expected JSON: $runs"; return; }
+  local runs summary good full
+  runs="$(runs_on "$COMMIT")" || { record 3 "ci" FAIL "$runs"; return; }
   good="$(printf '%s' "$runs" | jq -r '[ .[] | select(.status == "completed" and .conclusion == "success") ][0] | if . then .html_url else empty end')"
   if [ -n "$good" ]; then
-    # A version-only commit (the prepare change) gets the quick CI tier (scripts/ci/plan.sh), which
-    # builds but does not test. Its code is its first parent's, so full CI must have passed on the
-    # code it carries (locked decision 5, changed 2026-12-03).
-    local parent
-    parent="$(git rev-parse -q --verify "$COMMIT^1^{commit}" 2>/dev/null)" || parent=""
-    local dispatched
-    dispatched="$(printf '%s' "$runs" | jq -r '[ .[] | select(.event == "workflow_dispatch" and .status == "completed" and .conclusion == "success") ][0] | if . then .html_url else empty end')"
-    # A workflow_dispatch run is always the full tier.
-    if [ -n "$dispatched" ] || [ -z "$parent" ] || ! version_only_diff "$parent" "$COMMIT"; then
-      record 3 "ci" pass "rust.yml succeeded on $COMMIT: $good"; return
+    if full="$(first_full "$runs")"; then
+      record 3 "ci" pass "full rust.yml succeeded on $COMMIT: $full"; return
     fi
-    # Walk back through version-only commits (consecutive prepare merges) to the code they carry:
-    # a version-only ancestor's push run was the quick tier too, so only a workflow_dispatch run on
-    # it, or a green push or dispatch run on the first commit that changed code, is full evidence.
-    local c="$parent" up runs_c full steps=0
+    # Green, but the tests did not run. That is enough only for a version-only commit (the prepare
+    # change, quick tier) whose code is an ancestor's that passed full CI (locked decision 5, changed
+    # 2026-12-03). Walk back through version-only commits (consecutive prepare merges) to it.
+    local parent hand="Run the full tier on $COMMIT by hand (gh workflow run rust.yml --ref main without lane_only, only while it is the head of main) and dispatch again once it is green."
+    parent="$(git rev-parse -q --verify "$COMMIT^1^{commit}" 2>/dev/null)" || parent=""
+    if [ -z "$parent" ] || ! version_only_diff "$parent" "$COMMIT"; then
+      record 3 "ci" FAIL "rust.yml succeeded on $COMMIT ($good) but did not run the full tier (cargo test and scenarios), and $COMMIT changes more than the version. $hand"; return
+    fi
+    local c="$parent" up runs_c steps=0
     while :; do
       steps=$((steps + 1))
       if [ "$steps" -gt 20 ]; then
-        record 3 "ci" FAIL "more than 20 version-only commits before $COMMIT; run the full tier on it by hand (gh workflow run rust.yml --ref main)"; return
+        record 3 "ci" FAIL "more than 20 version-only commits before $COMMIT. $hand"; return
       fi
-      if ! runs_c="$(api rust-runs "repos/$REPO/actions/workflows/rust.yml/runs?head_sha=$c&per_page=100" 2>&1)"; then
-        record 3 "ci" FAIL "cannot read the rust.yml runs for $c from the Actions API: $(printf '%s' "$runs_c" | head -n 3 | tr '\n' ' ')"; return
+      runs_c="$(runs_on "$c")" || { record 3 "ci" FAIL "$runs_c"; return; }
+      if full="$(first_full "$runs_c")"; then
+        record 3 "ci" pass "rust.yml succeeded on $COMMIT ($good), a version-only change from $c, whose full rust.yml run succeeded: $full"; return
       fi
       up="$(git rev-parse -q --verify "$c^1^{commit}" 2>/dev/null)" || up=""
-      if [ -n "$up" ] && version_only_diff "$up" "$c"; then
-        full="$(printf '%s' "$runs_c" | jq -rs --arg c "$c" '[ .[] | (.workflow_runs // [])[]
-            | select(.head_sha == $c and .head_branch == "main" and .event == "workflow_dispatch"
-                     and .status == "completed" and .conclusion == "success") ][0] | if . then .html_url else empty end' 2>/dev/null)" || full=""
-        if [ -z "$full" ]; then c="$up"; continue; fi
-      else
-        full="$(printf '%s' "$runs_c" | jq -rs --arg c "$c" '[ .[] | (.workflow_runs // [])[]
-            | select(.head_sha == $c and .head_branch == "main" and (.event == "push" or .event == "workflow_dispatch")
-                     and .status == "completed" and .conclusion == "success") ][0] | if . then .html_url else empty end' 2>/dev/null)" || full=""
-      fi
-      if [ -n "$full" ]; then
-        record 3 "ci" pass "rust.yml succeeded on $COMMIT ($good), a version-only change from $c, whose full rust.yml run succeeded: $full"
-      else
-        record 3 "ci" FAIL "$COMMIT changes only the version, so its quick rust.yml run builds but does not test; the code it carries ($c) has no successful full rust.yml run on main. Run the full tier on $COMMIT by hand (gh workflow run rust.yml --ref main, only while it is the head of main; a workflow_dispatch run is always full) and dispatch again once it is green."
-      fi
+      if [ -n "$up" ] && version_only_diff "$up" "$c"; then c="$up"; continue; fi
+      record 3 "ci" FAIL "$COMMIT changes only the version, so its quick rust.yml run builds but does not test; the code it carries ($c) has no successful full rust.yml run on main. $hand"
       return
     done
-    return
   fi
   summary="$(printf '%s' "$runs" | jq -r '.[] | "  \(.html_url) (event \(.event), status \(.status), conclusion \(.conclusion // "none"))"')"
   if [ -n "$summary" ]; then
