@@ -302,8 +302,9 @@ jobs:
             # 182 scenarios used 837-859 s of scenario time, and two runs on slower runners were cut
             # at 900 s with 14 scenarios left (#134 5623777, #137 e26853d). 187 scenarios need
             # ~880 s on a normal runner. 25m leaves room to grow; the per-scenario budgets are
-            # unchanged.
-            scripts/e2e/run.sh --smoke --budget 25m --out "$RUNNER_TEMP/e2e"
+            # unchanged. By 2026-12 the set was 321 scenarios at ~24.6 min on main, and two #303
+            # runs were cut at 25m with 4 and 11 scenarios left, so the budget is now 40m.
+            scripts/e2e/run.sh --smoke --budget 40m --out "$RUNNER_TEMP/e2e"
           else
             scripts/e2e/run.sh --scenarios "$SCENARIOS" --out "$RUNNER_TEMP/e2e"
           fi
