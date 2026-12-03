@@ -56,7 +56,7 @@ permissions:
 
 jobs:
   # Plans the run (scripts/ci/plan.sh; working-agreement.md, CI rule). Push, workflow_dispatch, PRs
-  # into main and fork PRs get the full tier. A PR into any other branch gets the fast tier: checks,
+  # into main and fork PRs get the full tier, except a version-only push or PR (version tier). A PR into any other branch gets the fast tier: checks,
   # clippy and the tests of the affected crates (scripts/ci/affected-crates.sh); its body's `CI:`
   # line asks for more. The PR body is untrusted: it reaches the script only through env.
   changes:
@@ -90,6 +90,11 @@ jobs:
           # A release PR: into main from an epic base (feat/*), or labelled `release`. plan.sh
           # forces the lane on for it (launch audit S4).
           RELEASE: ${{ github.base_ref == 'main' && (startsWith(github.head_ref, 'feat/') || contains(github.event.pull_request.labels.*.name, 'release')) }}
+          # A version-only change (scripts/release/prepare.sh) is measured from the branch tip
+          # before a push (every commit the push brought in), or from the base side of a PR's
+          # merge ref. A missing or unknown base means the full tier. It gets the version tier
+          # (checks and clippy); release guard 3 then needs full CI on the code it carries.
+          VERSION_BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
         run: |
           # Ignored parts of the CI: line are logged on stderr and listed in the job summary.
           PLAN_SUMMARY="$GITHUB_STEP_SUMMARY" scripts/ci/plan.sh > "$RUNNER_TEMP/plan.txt"
@@ -264,7 +269,7 @@ jobs:
     needs: changes
     if: ${{ !inputs.lane_only && github.event.pull_request.draft != true && needs.changes.outputs.scenarios != '' }}
     # The build (~1-2 min with the cache) plus the smoke budget below, plus the artifact upload.
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -297,8 +302,9 @@ jobs:
             # 182 scenarios used 837-859 s of scenario time, and two runs on slower runners were cut
             # at 900 s with 14 scenarios left (#134 5623777, #137 e26853d). 187 scenarios need
             # ~880 s on a normal runner. 25m leaves room to grow; the per-scenario budgets are
-            # unchanged.
-            scripts/e2e/run.sh --smoke --budget 25m --out "$RUNNER_TEMP/e2e"
+            # unchanged. By 2026-12 the set was 321 scenarios at ~24.6 min on main, and two #303
+            # runs were cut at 25m with 4 and 11 scenarios left, so the budget is now 40m.
+            scripts/e2e/run.sh --smoke --budget 40m --out "$RUNNER_TEMP/e2e"
           else
             scripts/e2e/run.sh --scenarios "$SCENARIOS" --out "$RUNNER_TEMP/e2e"
           fi

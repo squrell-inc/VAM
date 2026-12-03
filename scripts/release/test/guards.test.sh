@@ -52,13 +52,30 @@ new_case() {
   ( cd "$t_tmp/case/work" && git remote set-url origin "$t_tmp/case/remote.git" )
   case_dir="$t_tmp/case"; fixtures="$case_dir/api"; mkdir -p "$fixtures"
   : > "$case_dir/deny.log"
-  runs_json "$M2" push main completed success > "$fixtures/rust-runs.json"
+  # Runs' jobs default to the full tier; M2 (version-only) gets the quick tier, as CI gives it.
+  jobs_json success > "$fixtures/jobs.json"
+  jobs_json skipped > "$fixtures/jobs-quick.json"
+  runs_json "$M2" push main completed success quick > "$fixtures/rust-runs.json"
+  with_parent_green
   echo '[]' > "$fixtures/releases.json"
 }
 # runs_json <sha> <event> <branch> <status> <conclusion>
+# runs_json <sha> <event> <branch> <status> <conclusion> [run id]: a run id of "quick" answers with
+# jobs-quick.json (tests skipped); any other id falls back to jobs.json (full).
 runs_json() {
-  jq -n --arg s "$1" --arg e "$2" --arg b "$3" --arg st "$4" --arg c "$5" \
-    '{workflow_runs: [{head_sha: $s, event: $e, head_branch: $b, status: $st, conclusion: (if $c == "null" then null else $c end), html_url: ("https://example.invalid/runs/" + $e + "-" + $c)}]}'
+  jq -n --arg s "$1" --arg e "$2" --arg b "$3" --arg st "$4" --arg c "$5" --arg id "${6:-1}" \
+    '{workflow_runs: [{id: $id, head_sha: $s, event: $e, head_branch: $b, status: $st, conclusion: (if $c == "null" then null else $c end), html_url: ("https://example.invalid/runs/" + $e + "-" + $c)}]}'
+}
+# jobs_json <conclusion of the test jobs> [conclusion of checks]: a run's jobs answer.
+jobs_json() {
+  jq -n --arg c "$1" --arg k "${2:-success}" '{jobs: [{name:"changes", conclusion:"success"}, {name:"checks", conclusion:$k},
+    {name:"cargo test (workspace)", conclusion:$c}, {name:"scenarios (smoke)", conclusion:$c},
+    {name:"firecracker (microVM, advisory)", conclusion:"failure"}]}'
+}
+# with_parent_green: adds a green push run for M1 (M2's parent; M2 is a version-only change).
+with_parent_green() {
+  local f="$fixtures/rust-runs.json"
+  jq --arg s "$M1" '.workflow_runs += [{head_sha:$s, event:"push", head_branch:"main", status:"completed", conclusion:"success", html_url:"https://example.invalid/runs/parent-push-success"}]' "$f" > "$f.new" && mv "$f.new" "$f"
 }
 # guards [VAR=value ...]: runs guards.sh in the case checkout with good defaults, overrides last.
 guards_run() {
@@ -89,8 +106,10 @@ SECONDS=0
 echo "good inputs"
 new_case; case_passes "a good input passes"
 expect_match "…and names the CI run" 'rust.yml succeeded on .*runs/push-success' "$T_OUT"
+expect_match "…and, as M2 is version-only, its parent's run" 'version-only change from .*runs/parent-push-success' "$T_OUT"
 grep -q "ran in $M2 with: --exclude-dev check advisories" "$case_dir/deny.log" && ok "…cargo deny --exclude-dev ran in a checkout of the commit" || bad "cargo deny did not run at the commit" "$(cat "$case_dir/deny.log")"
-new_case; runs_json "$M2" workflow_dispatch main completed success > "$fixtures/rust-runs.json"; case_passes "a workflow_dispatch run of rust.yml on main is accepted"
+new_case; runs_json "$M2" workflow_dispatch main completed success > "$fixtures/rust-runs.json"; case_passes "a full workflow_dispatch run of rust.yml on main is accepted (no parent needed)"
+new_case; runs_json "$M2" push main completed success > "$fixtures/rust-runs.json"; case_passes "a full push run on a version-only commit is accepted on its own"
 new_case; case_passes "an empty commit means the head of main" COMMIT=
 new_case; case_passes "a dry run runs the same guards" DRY_RUN=true
 new_case
@@ -132,7 +151,7 @@ case_fails "a commit not on main at all" 2 "is not on origin/main" COMMIT="$U"
 echo "guard 3: CI on that exact SHA"
 new_case; echo '{"workflow_runs": []}' > "$fixtures/rust-runs.json"
 case_fails "no rust.yml run" 3 "no rust.yml run on main at $M2.*gh workflow run rust.yml --ref main"
-new_case; runs_json "$M2" push main completed failure > "$fixtures/rust-runs.json"
+new_case; jobs_json failure > "$fixtures/jobs.json"; runs_json "$M2" push main completed failure > "$fixtures/rust-runs.json"
 case_fails "a red run, named" 3 "runs/push-failure.*conclusion failure"
 new_case; runs_json "$M2" push main completed cancelled > "$fixtures/rust-runs.json"
 case_fails "a cancelled run" 3 "runs/push-cancelled.*conclusion cancelled"
@@ -144,6 +163,43 @@ new_case; runs_json "$M2" push feat/x completed success > "$fixtures/rust-runs.j
 case_fails "a green run on another branch does not count" 3 "no rust.yml run on main at $M2"
 new_case; runs_json "$M2" pull_request main completed success > "$fixtures/rust-runs.json"
 case_fails "a green pull_request run does not count" 3 "no rust.yml run on main at $M2"
+new_case; runs_json "$M2" push main completed success quick > "$fixtures/rust-runs.json"
+case_fails "a version-only commit whose parent has no green run" 3 "changes only the version.*carries \\($M1\\) has no successful full rust.yml run"
+new_case; jobs_json failure > "$fixtures/jobs.json"; runs_json "$M2" push main completed success quick > "$fixtures/rust-runs.json"
+jq --arg s "$M1" '.workflow_runs += [{head_sha:$s, event:"push", head_branch:"main", status:"completed", conclusion:"failure", html_url:"u"}]' "$fixtures/rust-runs.json" > "$fixtures/x" && mv "$fixtures/x" "$fixtures/rust-runs.json"
+case_fails "a version-only commit whose parent's run is red" 3 "carries \\($M1\\) has no successful full"
+new_case; runs_json "$M2" push main completed success quick > "$fixtures/rust-runs.json"
+jq --arg s "$M1" '.workflow_runs += [{id:"quick", head_sha:$s, event:"push", head_branch:"main", status:"completed", conclusion:"success", html_url:"u"}]' "$fixtures/rust-runs.json" > "$fixtures/x" && mv "$fixtures/x" "$fixtures/rust-runs.json"
+case_fails "a version-only commit whose parent's green run skipped the tests" 3 "carries \\($M1\\) has no successful full"
+new_case; runs_json "$M2" workflow_dispatch main completed success quick > "$fixtures/rust-runs.json"
+case_fails "a lane_only dispatch (tests skipped) is not full evidence" 3 "carries \\($M1\\) has no successful full"
+new_case; runs_json "$M1" push main completed success quick > "$fixtures/rust-runs.json"
+case_fails "a code commit whose green run skipped the tests" "3 4" "did not run the full tier.*changes more than the version" COMMIT="$M1"
+new_case; runs_json "$M2" push main completed failure > "$fixtures/rust-runs.json"
+case_passes "a run red only from the advisory microVM job counts as full"
+new_case; jobs_json success failure > "$fixtures/jobs.json"; runs_json "$M2" push main completed failure > "$fixtures/rust-runs.json"
+case_fails "a run with a failed required job does not count" 3 "runs/push-failure.*conclusion failure"
+new_case; echo 'not json' > "$fixtures/jobs-quick.json"; runs_json "$M2" push main completed success quick > "$fixtures/rust-runs.json"
+case_fails "an unreadable jobs answer is not full evidence" 3 "has no successful full"
+# Two prepare merges in a row: M3 (0.2.0-rc.2) on top of M2 (0.2.0-rc.1). M2's own push run was the
+# quick tier, so only M1's run (or a dispatch run on M2) is full evidence.
+prepare_again() {
+  ( cd "$case_dir/work" && git_quiet checkout -q -b release/prepare2 main \
+    && sed -i 's/^version = .*/version = "0.2.0-rc.2"/' Cargo.toml && git_quiet commit -qam "release: prepare v0.2.0-rc.2" \
+    && git_quiet checkout -q main && git_quiet merge -q --no-ff release/prepare2 -m "M3: release: prepare v0.2.0-rc.2 (#2)" \
+    && git_quiet push -q origin main 2>/dev/null && git rev-parse HEAD > "$case_dir/m3" )
+  M3="$(cat "$case_dir/m3")"
+  runs_json "$M3" push main completed success quick > "$fixtures/rust-runs.json"
+  jq --arg s "$M2" '.workflow_runs += [{id:"quick", head_sha:$s, event:"push", head_branch:"main", status:"completed", conclusion:"success", html_url:"https://example.invalid/runs/quick-push"}]' "$fixtures/rust-runs.json" > "$fixtures/x" && mv "$fixtures/x" "$fixtures/rust-runs.json"
+}
+new_case; prepare_again
+case_fails "consecutive prepare merges: a quick run on the first is not full evidence" 3 "carries \\($M1\\) has no successful full" COMMIT="$M3" VERSION=0.2.0-rc.2
+new_case; prepare_again; with_parent_green
+case_passes "consecutive prepare merges: the code commit's green run is found" COMMIT="$M3" VERSION=0.2.0-rc.2
+expect_match "…and named" "version-only change from $M1.*parent-push-success" "$T_OUT"
+new_case; prepare_again
+jq --arg s "$M2" '.workflow_runs += [{head_sha:$s, event:"workflow_dispatch", head_branch:"main", status:"completed", conclusion:"success", html_url:"https://example.invalid/runs/m2-dispatch"}]' "$fixtures/rust-runs.json" > "$fixtures/x" && mv "$fixtures/x" "$fixtures/rust-runs.json"
+case_passes "consecutive prepare merges: a dispatch run on the first counts" COMMIT="$M3" VERSION=0.2.0-rc.2
 new_case; rm "$fixtures/rust-runs.json"
 case_fails "an unreadable API fails closed" 3 "cannot read the rust.yml runs"
 new_case; echo 'not json' > "$fixtures/rust-runs.json"
@@ -191,5 +247,6 @@ before="$(git -C "$case_dir/work" worktree list | wc -l)"
 guards_run STUB_DENY_RC=1 >/dev/null
 expect_eq "no worktree is left behind" "$before" "$(git -C "$case_dir/work" worktree list | wc -l)"
 
-[ "$SECONDS" -le 10 ] && ok "the suite runs in ${SECONDS} s (limit 10)" || bad "the suite took ${SECONDS} s (limit 10)"
+# About 70 cases, each in a real git checkout: ~10 s here, so 20 s catches a runaway case without flaking.
+[ "$SECONDS" -le 20 ] && ok "the suite runs in ${SECONDS} s (limit 20)" || bad "the suite took ${SECONDS} s (limit 20)"
 finish

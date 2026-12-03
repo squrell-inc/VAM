@@ -100,6 +100,11 @@ moment the owner decides to release.
   commit that gets tagged (its `rust.yml` push run is the CI-green proof, guard 3). So the tagged
   source says `0.3.0` inside, and a build from the tag's source archive reports `0.3.0`. For an rc,
   the prepare PR sets `0.3.0-rc.1`; the final needs its own prepare PR.
+  **Changed 2026-12-03 (owner):** when a binary release follows a lane release, the prepare
+  change goes inside that lane's release PR, so one full CI run covers both and its merge is the
+  tagged commit. A standalone prepare PR (a fix release) is version-only: `rust.yml` gives it the
+  `version` tier (checks and clippy, no tests, scenarios or lane; `scripts/ci/plan.sh`), because
+  its code is its parent's.
 - **No post-release PR.** Between releases `Cargo.toml` simply still names the last release.
 - **Release build**: only the release workflow sets `VAM_BUILD_CHANNEL=release`, and it refuses
   unless `Cargo.toml` at the commit equals the version asked for.
@@ -215,7 +220,15 @@ owner approves the exact artifacts.
    `workflow_dispatch` run of `rust.yml` on `main` at that SHA, concluded `success` (Actions
    API, `head_sha` filter). That run includes the release gate (`rust.yml:121-123`) and the
    microVM lane. If it is missing, cancelled or red, the release fails and names the run; the
-   owner re-runs `rust.yml` for that SHA, never the release.
+   owner re-runs `rust.yml` for that SHA, never the release. **Changed 2026-12-03 (owner):** when
+   `commit` differs from its first parent only by the prepare change (`version_only_diff` in
+   `scripts/release/lib.sh`), its push run is the quick `version` tier, so the full
+   `rust.yml` run on the code it carries (its first parent, or further back through consecutive
+   prepare merges) must also have succeeded. A run counts as full only when its `cargo test
+   (workspace)` and `scenarios (smoke)` jobs both succeeded (read from the run's jobs, so a
+   `lane_only` dispatch or a quick run never counts); a full run on `commit` is enough on its own.
+   Advisory jobs (the microVM lane) are not required: a run red only because of one still counts
+   when every other job passed (owner, 2026-12-03).
 4. `Cargo.toml` at `commit` has `version == inputs.version` exactly (the prepare PR, §3.3, is
    merged at or before `commit`).
 5. Tag `v<version>` does not exist locally or on the remote, and no release (draft included)

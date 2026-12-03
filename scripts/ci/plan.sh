@@ -10,7 +10,7 @@
 # `git diff --name-only origin/$BASE_REF...HEAD`), PLAN_SUMMARY (a file the markdown plan is
 # appended to, the job summary in CI).
 # Outputs, one key=value per line:
-#   tier=full|fast   tests_scope=workspace|affected|none   affected=<crates>
+#   tier=full|fast|version   tests_scope=workspace|affected|none   affected=<crates>
 #   scenarios=smoke|<id,id>|(empty)   lane=true|false   vm=<same as lane>   release_build=true|false
 #
 # Tiers (owner, 2026-11-19; working-agreement.md, CI rule):
@@ -18,6 +18,13 @@
 #                                                    paths change (always on a release PR)
 #   PR into any other branch                         fast: affected-crate tests; the PR body's `CI:`
 #                                                    line asks for more (parse-ci-line.sh)
+#   push or pull request whose change is version-only  version: checks and clippy only (owner,
+#   (scripts/release/lib.sh version_only_diff, the     2026-12-03): the code is its parent's, which
+#   change prepare.sh makes; not a release PR)         the full tier tested; release guard 3 checks
+#                                                      that parent's run
+# VERSION_BASE is the commit the change is measured from (rust.yml passes the branch tip before a
+# push, or HEAD^1, the base side of a PR's merge ref); an unknown base means not version-only.
+# VERSION_ONLY=true|false overrides the check (tests).
 # release_build is true only when rust.yml itself must call release-build.yml: a PR into main gets
 # the release builds from release-build.yml's own pull_request trigger.
 set -euo pipefail
@@ -52,7 +59,21 @@ full_lane() {
 
 tier=full tests_scope=workspace affected="" scenarios=smoke lane=true release_build=false
 reason="" tests_reason="" ignored_log=""
-if [ "$event" != pull_request ]; then
+
+version_only() {
+  case "${VERSION_ONLY:-}" in true) return 0 ;; false) return 1 ;; esac
+  [ -n "${VERSION_BASE:-}" ] || return 1
+  local b; b="$(git rev-parse -q --verify "${VERSION_BASE}^{commit}" 2>/dev/null)" || return 1
+  # shellcheck source=scripts/release/lib.sh
+  . "$here/../release/lib.sh"
+  version_only_diff "$b" HEAD
+}
+
+if { [ "$event" = push ] || [ "$event" = pull_request ]; } && [ "${RELEASE:-false}" != true ] && version_only; then
+  tier=version tests_scope=none scenarios="" lane=false
+  reason="$event: version-only change (Cargo.toml version and the workspace crates in Cargo.lock): checks and clippy only"
+  tests_reason="version-only"
+elif [ "$event" != pull_request ]; then
   reason="$event: always full"
 else
   changed="$(changed_list)"
