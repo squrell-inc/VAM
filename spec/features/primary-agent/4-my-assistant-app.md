@@ -4,7 +4,8 @@ code: PA
 lane: feat/primary-agent
 phase: PA4
 title: My assistant in the Squrell App
-status: verified
+status: shipped
+shipped_at: 2026-12-03  # release PR feat/primary-agent into main
 verified_at: 2026-12-02  # Squrell-App #49-#57 on its feat/primary-agent lane; whole-phase review clean
 approved_by: Roshan
 approved_at: 2026-12-02  # PR #283, all 12 recommendations taken; two-group build order

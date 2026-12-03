@@ -332,7 +332,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     if: ${{ needs.changes.outputs.lane == 'true' && github.event.pull_request.draft != true }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         # pipefail: a failing step must not be masked by the `| tee` log pipes below.
@@ -479,13 +479,17 @@ jobs:
           # Five extra golden bakes at startup, each bake and restore in its own jail
           # (never publishes; run.sh fails on a leftover jail directory).
           VAM_GOLDEN_BAKE_SOAK: "5"
+          # An image build that has not finished in 10 minutes is stuck: fail it, with its
+          # console in the diagnostics, instead of holding the lane for the default 20.
+          VAMD_IMAGE_BUILD_TIMEOUT_SECS: "600"
         run: |
           mkdir -p "$RUNNER_TEMP/vmlogs"
           # Hosted runners ignore `sudo -E`: pass the VAM/VAMD variables explicitly.
           mapfile -t VENV < <(env | grep -E '^VAMD?_[A-Za-z0-9_]*=')
           sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$PWD/target/e2e-bin-vm/vamd" \
             VAM_E2E_TEST_BROKER="$PWD/target/e2e-bin-vm/hsp-echo-broker" \
-            scripts/e2e/run.sh --firecracker --out "$RUNNER_TEMP/e2e-fc" 2>&1 | tee "$RUNNER_TEMP/vmlogs/scenarios.log"
+            VAM_E2E_CLI="$PWD/target/e2e-bin-vm/vam" \
+            scripts/e2e/run.sh --firecracker --budget 40m --out "$RUNNER_TEMP/e2e-fc" 2>&1 | tee "$RUNNER_TEMP/vmlogs/scenarios.log"
       # Mock bench trials on the vm node: prove the real-model path's plumbing (task on the
       # microVM lane, `inputs.model`, results file) without a key or a cent. One `--bench` call per
       # task-set version (the runner refuses to mix versions), each with its own --out.
@@ -566,6 +570,13 @@ jobs:
             n=$((n + 1)); [ "$n" -le 8 ] || break
             echo "::group::restored console $f (last checkpoint: $(grep -a 'resume:' "$f" | tail -n 1 | tr -d '\r' || true))"
             tail -n 30 "$f" | tr -d '\r'
+            echo "::endgroup::"
+          done
+          # The image builder and test VMs: how far each guest got (they have no vsock listener).
+          for f in /tmp/vam-fc-image-build-*.stdout*; do
+            [ -s "$f" ] || continue
+            echo "::group::image build console $f"
+            tr -d '\r' < "$f" | tail -n 120 || true
             echo "::endgroup::"
           done
           for f in /tmp/vam-fc-*.stderr; do [ -s "$f" ] && { echo "::group::$f"; tail -n 20 "$f"; echo "::endgroup::"; }; done || true

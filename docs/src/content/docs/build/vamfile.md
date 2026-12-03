@@ -4,6 +4,8 @@ description: Syntax versioning, lexical rules, variable expansion, and structure
 status: planned
 ---
 
+The subset that ships first is [Vamfile Lite](/build/image-lite/): no `RUN`, every package locked.
+
 ## Overview
 
 A `Vamfile` is a declarative, versioned recipe file used by `vam-build` to compile a customized guest operating system block device (`rootfs.ext4`). Conceptually similar to a `Dockerfile`, a `Vamfile` is optimized specifically for generating minimal ext4 filesystems rather than container layers.

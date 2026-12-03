@@ -164,6 +164,11 @@ enum Commands {
         #[command(subcommand)]
         command: cmd::thread::ThreadCmd,
     },
+    /// Work with VAM image recipes (Vamfile Lite).
+    Image {
+        #[command(subcommand)]
+        command: cmd::image::ImageCmd,
+    },
     /// Copy this `vam` to a per-user directory and put it on your PATH (Linux and macOS; no admin rights).
     Dock(cmd::dock::DockArgs),
     /// Remove the `vam` that `vam dock` copied and the PATH lines it added.
@@ -259,6 +264,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Commands::Workspace { command } => cmd::workspace::run(cli.host, cli.token, command).await,
         Commands::Space { command } => cmd::space::run(cli.host, cli.token, command).await,
         Commands::Thread { command } => cmd::thread::run(cli.host, cli.token, command).await,
+        Commands::Image { command } => cmd::image::run(cli.host, cli.token, command).await,
         Commands::Dock(args) => cmd::dock::run_dock(args),
         Commands::Undock(args) => cmd::dock::run_undock(args),
         Commands::Upgrade(args) => cmd::upgrade::run(args).await,

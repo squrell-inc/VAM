@@ -4,7 +4,8 @@ code: PA
 lane: feat/primary-agent
 phase: PA2
 title: Thread tree fields
-status: verified
+status: shipped
+shipped_at: 2026-12-03  # release PR feat/primary-agent into main
 verified_at: 2026-12-02  # waves #265, #266, #268, #270
 approved_by: Roshan
 approved_at: 2026-12-02

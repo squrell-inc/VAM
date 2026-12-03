@@ -1,0 +1,11 @@
+{
+  "urn": "urn:vam:image:images.community.example/vam-fixture/failing-test-image",
+  "version": "1.0.0",
+  "description": "Image whose TEST fails",
+  "from": "vam/base:2",
+  "runtimes": [],
+  "vm": {
+    "minVcpu": 1,
+    "minMemory": 512
+  }
+}

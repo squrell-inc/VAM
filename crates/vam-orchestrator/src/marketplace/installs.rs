@@ -361,6 +361,7 @@ impl SqliteWorkflowStore {
             )?;
         }
         removed += tx.execute("DELETE FROM connector_releases", [])?;
+        removed += tx.execute("DELETE FROM image_releases", [])?;
         // A connector that was installed is gone, and so is what the admin decided about it.
         let builtin: Vec<String> = vam_spec::connector::builtin_connectors()
             .iter()

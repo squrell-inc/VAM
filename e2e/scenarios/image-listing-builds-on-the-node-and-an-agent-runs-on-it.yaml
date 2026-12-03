@@ -1,0 +1,51 @@
+id: image-listing-builds-on-the-node-and-an-agent-runs-on-it
+title: An image listing builds on the node, and an agent that names it runs on it and restores from its golden snapshot
+description: >
+  A publisher uploads the `pdf-tools` recipe as a draft and releases it (the VM lane's default vamd takes no marketplace by URL, so the listing path is proved at the process layer). The node builds the recipe in the
+  builder microVM, its TEST passes, the package list equals `packages.txt`, and the image is
+  reported `ready` with its VM floor. An agent that names the image runs on it; the second run
+  restores from the image's own golden snapshot and the receipt names the image.
+tags: [chat, release, slow]
+needs: firecracker
+given:
+  - org-admin
+  - agent-on-listed-image
+when:
+  - cli: { as: org-admin, args: [image, build, "{{root}}"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: ok }
+  - expect:
+      node:
+        within: 20m
+        fields:
+          status.images.name=vam-fixture/pdf-tools:1.state: ready
+  - cli: { as: org-admin, args: [image, release, vam-fixture/pdf-tools:1], root: { from: version/empty }, exit: ok }
+  - put-draft: { piece: agent-on-listed-image, status: 200 }
+  - release-agent: { piece: agent-on-listed-image, version: 1.0.0 }
+  - chat: "e2e-step:first Hello"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:second Hello again", thread: new }
+  - expect: { run: succeeded }
+  # The image's snapshot is baked in the background at its own size, which `GET /v1/node` does not
+  # report, so two more runs give the queue time before the one that must restore.
+  - chat: { text: "e2e-step:third Hello again", thread: new }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:fourth Hello again", thread: new }
+then:
+  - expect: { event: session.booted, fields: { data.bootPath: restore } }
+  - expect:
+      receipt:
+        fields:
+          receipt.image.imageUrn: { present: true }
+          receipt.image.imageVersion: "1"
+guards:
+  - vam:crates/vam-orchestrator/src/marketplace/import.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+mock:
+  - when: { step: first }
+    reply: { text: first reply }
+  - when: { step: second }
+    reply: { text: second reply }
+  - when: { step: third }
+    reply: { text: third reply }
+  - when: { step: fourth }
+    reply: { text: fourth reply }
+status: active

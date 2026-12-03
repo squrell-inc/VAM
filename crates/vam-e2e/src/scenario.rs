@@ -48,6 +48,12 @@ pub struct Scenario {
     pub model: Option<ModelBlock>,
     pub status: Status,
     pub expect_fail: Option<ExpectFail>,
+    /// `nodeEnv: { VAMD_VM_MAX: 2x1024 }`: environment variables this scenario needs the node to
+    /// start with, laid over the lane's own. The runner restarts vamd with them before the
+    /// scenario's `given`, and back without them before the next scenario that names none.
+    /// Names start with `VAMD_` or `VAM_`; `check` refuses any other.
+    #[serde(default)]
+    pub node_env: std::collections::BTreeMap<String, String>,
 }
 
 /// The `model` block of a benchmark task. The trial passes when every `then` holds.

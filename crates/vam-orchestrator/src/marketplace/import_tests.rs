@@ -1672,6 +1672,7 @@ fn prepared_connector(def: vam_spec::connector::Connector) -> Prepared {
             warnings: Vec::new(),
         },
         skill: None,
+        image: None,
     }
 }
 

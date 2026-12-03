@@ -783,7 +783,7 @@ async fn print_versions(c: &Client, collection: &str, urn: &str, json: bool) -> 
     Ok(())
 }
 
-fn tar_gz_directory(dir: &Path) -> Result<Vec<u8>> {
+pub(crate) fn tar_gz_directory(dir: &Path) -> Result<Vec<u8>> {
     if !dir.is_dir() {
         anyhow::bail!("publish path must be a directory: {}", dir.display());
     }
@@ -814,7 +814,16 @@ fn append_dir_to_tar(
             .strip_prefix(base)
             .with_context(|| format!("strip prefix for {}", path.display()))?;
         let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if path.is_dir() {
+        let kind = fs::symlink_metadata(&path)
+            .with_context(|| format!("stat {}", path.display()))?
+            .file_type();
+        if kind.is_symlink() {
+            anyhow::bail!(
+                "{} is a symbolic link; upload real files only (a link could pull in files from outside the directory)",
+                path.display()
+            );
+        }
+        if kind.is_dir() {
             append_dir_to_tar(builder, base, &path)?;
         } else {
             let mut file =
