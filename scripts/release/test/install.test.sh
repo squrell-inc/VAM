@@ -265,6 +265,7 @@ for sh in dash bash; do
   mk_release "$bad_rel" "$v"; mk_node "$bad_rel" "$v" "vam 9.9.9"; mk_sums "$bad_rel"
   fresh; expect_fail "a node bundle whose vam reports another version" "does not report vam $v" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$np" --dir "$nb" --from "$bad_rel" --version "v$v"
   fresh; expect_fail "a prefix with .. is refused" "must not hold . or .. parts" env PATH="$stubs:$PATH" "$sh" "$inst" --node --prefix /opt/../root/vam --from "$rel" --version "v$v"
+  fresh; expect_fail "a prefix with // is refused" "must not hold . or .. parts or //" env PATH="$stubs:$PATH" "$sh" "$inst" --node --prefix //home/vam --from "$rel" --version "v$v"
   if [ -d /home ]; then
     fresh; ln -sfn /home "$t_tmp/to-home"
     expect_fail "a prefix that links into /home is refused" "resolves to /home/vam-test" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$t_tmp/to-home/vam-test" --dir "$nb" --from "$rel" --version "v$v"

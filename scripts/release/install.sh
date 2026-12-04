@@ -92,7 +92,7 @@ if [ "$node" = 1 ]; then
   case "$prefix" in /*) ;; *) die "--prefix must be an absolute path, got '$prefix'" ;; esac
   case "$dock_dir" in /*) ;; *) die "--dir must be an absolute path with --node, got '$dock_dir'" ;; esac
   case "$prefix/" in
-    */../*|*/./*) die "--prefix must not hold . or .. parts, got '$prefix'" ;;
+    */../*|*/./*|*//*) die "--prefix must not hold . or .. parts or //, got '$prefix'" ;;
     /home/*|/root/*|/run/user/*) die "--prefix $prefix is hidden from the node's systemd units (ProtectHome=yes); use a path such as /opt/vam" ;;
   esac
 fi
@@ -312,6 +312,7 @@ if [ "$node" = 1 ]; then
   p=$prefix; rest=
   while [ ! -d "$p" ]; do rest="/${p##*/}$rest"; p=${p%/*}; [ -n "$p" ] || p=/; done
   real=$(cd "$p" && pwd -P) || die "cannot resolve $prefix"
+  while case "$real" in //*) true ;; *) false ;; esac; do real=${real#/}; done
   [ "$real" != / ] || real=
   real="$real$rest"
   case "$real/" in
