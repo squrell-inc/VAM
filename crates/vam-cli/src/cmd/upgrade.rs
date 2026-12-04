@@ -957,12 +957,16 @@ mod imp {
         }
         writeln!(
             out,
-            "upgraded the node {} -> {}; the old bundle stays at {} for a rollback (rerun \
-             `vam node init` from it), remove it once the node runs well",
+            "upgraded the node {} -> {}; the old bundle stays at {} (remove it once the node \
+             runs well). To roll back, as root:",
             env.current_text,
             target.tag(),
             exe_dir.display()
         )?;
+        for l in &links {
+            writeln!(out, "  ln -sfn {} {}", env.exe.display(), l.display())?;
+        }
+        writeln!(out, "  {} {}", env.exe.display(), init.join(" "))?;
         Ok(())
     }
 

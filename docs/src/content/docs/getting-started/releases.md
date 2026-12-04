@@ -177,7 +177,13 @@ When `vamd` sits beside the `vam` you run, `vam upgrade` upgrades the whole node
 3. It repoints every `vam` link on your `PATH` that led to the old bundle.
 4. It runs `vam node init` from the new bundle, with `--broker` set to the brokers already installed (one `/etc/vam/broker-<name>.env` each).
 
-The old bundle stays where it was, so you can go back by running `sudo vam node init` from it. Remove it once the node runs well. `--no-init` stops after step 3 and prints the `vam node init` command to run yourself.
+The old bundle stays where it was. Remove it once the node runs well. To go back, point the link at the old bundle and run the old bundle's own `vam` (the upgrade prints these lines with your paths and brokers):
+
+```bash
+sudo ln -sfn /opt/vam/<old version>/vam /usr/local/bin/vam
+sudo /opt/vam/<old version>/vam node init --broker <the same list>
+```
+ `--no-init` stops after step 3 and prints the `vam node init` command to run yourself.
 
 By hand instead: extract the newer bundle and run `sudo ./vam node init` from it, with the same `--broker` list you used before. The base is rebuilt because the bundle changed. The state database and the admin key stay as they are, so `vam node init` prints no new key.
 

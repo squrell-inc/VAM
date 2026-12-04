@@ -92,6 +92,7 @@ if [ "$node" = 1 ]; then
   case "$prefix" in /*) ;; *) die "--prefix must be an absolute path, got '$prefix'" ;; esac
   case "$dock_dir" in /*) ;; *) die "--dir must be an absolute path with --node, got '$dock_dir'" ;; esac
   case "$prefix/" in
+    */../*|*/./*) die "--prefix must not hold . or .. parts, got '$prefix'" ;;
     /home/*|/root/*|/run/user/*) die "--prefix $prefix is hidden from the node's systemd units (ProtectHome=yes); use a path such as /opt/vam" ;;
   esac
 fi
@@ -307,9 +308,22 @@ esac
 
 # --- node: unpack into PREFIX/<version> and link vam ------------------------------------------------
 if [ "$node" = 1 ]; then
+  # A symlink can still lead into a hidden path: resolve the deepest part that exists.
+  p=$prefix; rest=
+  while [ ! -d "$p" ]; do rest="/${p##*/}$rest"; p=${p%/*}; [ -n "$p" ] || p=/; done
+  real=$(cd "$p" && pwd -P) || die "cannot resolve $prefix"
+  [ "$real" != / ] || real=
+  real="$real$rest"
+  case "$real/" in
+    /home/*|/root/*|/run/user/*) die "--prefix $prefix resolves to $real, which is hidden from the node's systemd units (ProtectHome=yes); use a path such as /opt/vam" ;;
+  esac
+  prefix=$real
   dest="$prefix/$version"
   mkdir -p "$prefix" 2>/dev/null && [ -w "$prefix" ] || die "cannot write to $prefix; --node must run as root"
   mkdir -p "$dock_dir" 2>/dev/null && [ -w "$dock_dir" ] || die "cannot write to $dock_dir; --node must run as root"
+  if [ -d "$dock_dir/vam" ] && [ ! -L "$dock_dir/vam" ]; then
+    die "$dock_dir/vam is a directory; move it away, or pass another --dir"
+  fi
   stage="$prefix/.$version.new.$$"
   rm -rf "$stage"
   say "unpacking the bundle into $dest"
