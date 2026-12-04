@@ -1,7 +1,9 @@
 #!/bin/sh
-# Installs the `vam` CLI from a GitHub release of squrell-inc/VAM and docks it (`vam dock`).
+# Installs the `vam` CLI from a GitHub release of squrell-inc/VAM and docks it (`vam dock`), or, with
+# --node, a whole node bundle (vamd, vam, the brokers, the guest init and the base recipe).
 #
 #   install.sh [--version vX.Y.Z[-rc.N]] [--dir DIR] [--no-modify-path] [--from DIR] [--help]
+#   install.sh --node [--version vX] [--prefix DIR] [--dir DIR] [--from DIR]   (as root)
 #
 # What it does, in order (each step is printed first):
 #   1. picks the archive for this OS and CPU: Linux x86_64 or aarch64 (glibc), macOS arm64 or x86_64;
@@ -26,6 +28,14 @@
 #                  attestation is not checked); with no --version, the version is read from
 #                  SHA256SUMS
 #
+# --node (x86_64 Linux only) installs the node bundle instead of the CLI archive: the same version,
+# hash and attestation checks, then the whole bundle is unpacked into PREFIX/<version> (default
+# /opt/vam, outside /home because the node's systemd units run with ProtectHome=yes) and
+# DIR/vam (default /usr/local/bin/vam) is linked to the bundle's vam. A link, not a copy:
+# `vam node init` finds vamd, the brokers and the base recipe beside the real vam. Nothing is
+# started; run `vam node init` as root next. Re-running replaces that version's directory.
+# --node writes to PREFIX and DIR, so it runs as root; the CLI mode never needs root.
+#
 # Environment: VAM_INSTALL_BASE_URL points the download at a local release server for tests; only
 # file://, http://127.0.0.1 and http://localhost are accepted, anything else is refused.
 # Compatible with dash and the bash 3.2 that macOS ships as /bin/sh.
@@ -43,29 +53,48 @@ die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'EOF'
 usage: install.sh [--version vX.Y.Z[-rc.N]] [--dir DIR] [--no-modify-path] [--from DIR]
+       install.sh --node [--version vX] [--prefix DIR] [--dir DIR] [--from DIR]
 
 Installs the vam CLI from a GitHub release of squrell-inc/VAM and runs `vam dock`.
   --version vX      the release to install; default is the latest final release
                     (a release candidate needs --version v0.1.0-rc.N)
-  --dir DIR         where `vam dock` puts vam
+  --dir DIR         where `vam dock` puts vam (with --node: where the vam link goes,
+                    default /usr/local/bin)
   --no-modify-path  print the PATH line instead of editing your profile files
   --from DIR        use the archive and SHA256SUMS found in DIR (no network)
+  --node            install the node bundle (x86_64 Linux, as root) into PREFIX/<version>
+                    and link vam onto the PATH; then run `vam node init` as root
+  --prefix DIR      with --node: where bundles go (default /opt/vam; not under /home,
+                    /root or /run/user)
 EOF
 }
 
-version=""; version_given=0; dock_dir=""; no_modify=0; from=""
+version=""; version_given=0; dock_dir=""; no_modify=0; from=""; node=0; prefix=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --no-modify-path) no_modify=1 ;;
-    --version|--dir|--from)
+    --node) node=1 ;;
+    --version|--dir|--from|--prefix)
       [ $# -ge 2 ] || die "$1 needs a value"
-      case "$1" in --version) version="$2"; version_given=1 ;; --dir) dock_dir="$2" ;; --from) from="$2" ;; esac
+      case "$1" in --version) version="$2"; version_given=1 ;; --dir) dock_dir="$2" ;; --from) from="$2" ;; --prefix) prefix="$2" ;; esac
       shift ;;
     *) usage >&2; die "unknown argument: $1" ;;
   esac
   shift
 done
+
+if [ "$node" = 0 ] && [ -n "$prefix" ]; then die "--prefix goes with --node"; fi
+if [ "$node" = 1 ]; then
+  [ "$no_modify" = 0 ] || die "--no-modify-path does not go with --node (it links vam into --dir)"
+  [ -n "$prefix" ] || prefix=/opt/vam
+  [ -n "$dock_dir" ] || dock_dir=/usr/local/bin
+  case "$prefix" in /*) ;; *) die "--prefix must be an absolute path, got '$prefix'" ;; esac
+  case "$dock_dir" in /*) ;; *) die "--dir must be an absolute path with --node, got '$dock_dir'" ;; esac
+  case "$prefix/" in
+    /home/*|/root/*|/run/user/*) die "--prefix $prefix is hidden from the node's systemd units (ProtectHome=yes); use a path such as /opt/vam" ;;
+  esac
+fi
 
 # --- the version, validated -------------------------------------------------------------------------
 if [ "$version_given" = 1 ]; then
@@ -101,7 +130,12 @@ if [ "$os" = linux ]; then
 else
   if [ "$arch" = aarch64 ]; then triple="aarch64-apple-darwin"; else triple="x86_64-apple-darwin"; fi
 fi
+if [ "$node" = 1 ] && [ "$triple" != x86_64-unknown-linux-gnu ]; then
+  die "--node needs x86_64 Linux: releases ship the node bundle for x86_64-unknown-linux-gnu only (this is $triple)"
+fi
 say "detected $os_name $cpu: the release asset target is $triple"
+# the archive name's stem: vam-<V>-<triple> for the CLI, vam-node-<V>-<triple> for a node
+if [ "$node" = 1 ]; then stem=vam-node; else stem=vam; fi
 
 # --- tools ------------------------------------------------------------------------------------------
 # fetch URL OUT MAX_BYTES: curl, or wget for https downloads when curl is missing.
@@ -148,13 +182,15 @@ if [ -n "$from" ]; then
   [ -d "$from" ] || die "--from: no such directory '$from'"
   [ -f "$from/SHA256SUMS" ] || die "--from: $from has no SHA256SUMS"
   if [ -z "$version" ]; then
-    # the one CLI archive this platform has in SHA256SUMS
-    found="$(awk -v t="$triple" '
+    # the one CLI archive (or, with --node, node bundle) this platform has in SHA256SUMS
+    found="$(awk -v t="$triple" -v node="$node" '
       NF == 2 { f = $2; sub(/^\*/, "", f)
-        if (f ~ /^vam-.*\.tar\.gz$/ && f !~ /^vam-node-/ && index(f, "-" t ".tar.gz") > 0) print f }' "$from/SHA256SUMS")"
-    [ -n "$found" ] || die "--from: SHA256SUMS lists no vam archive for $triple; pass --version"
-    [ "$(printf '%s\n' "$found" | wc -l | tr -d ' ')" = 1 ] || die "--from: SHA256SUMS lists several vam archives for $triple; pass --version"
-    version="${found#vam-}"; version="${version%-"$triple".tar.gz}"
+        if (index(f, "-" t ".tar.gz") == 0 || f !~ /\.tar\.gz$/) next
+        if (node == 1 && f ~ /^vam-node-/) print f
+        if (node == 0 && f ~ /^vam-/ && f !~ /^vam-node-/) print f }' "$from/SHA256SUMS")"
+    [ -n "$found" ] || die "--from: SHA256SUMS lists no $stem archive for $triple; pass --version"
+    [ "$(printf '%s\n' "$found" | wc -l | tr -d ' ')" = 1 ] || die "--from: SHA256SUMS lists several $stem archives for $triple; pass --version"
+    version="${found#"$stem"-}"; version="${version%-"$triple".tar.gz}"
     printf '%s\n' "$version" | grep -Eq "$SEMVER_RE" || die "--from: cannot read a version from '$found'; pass --version"
   fi
 elif [ -z "$version" ]; then
@@ -183,9 +219,9 @@ elif [ -z "$version" ]; then
 fi
 
 tag="v$version"
-archive="vam-$version-$triple.tar.gz"
-top="vam-$version-$triple"
-say "installing vam $version ($archive)"
+archive="$stem-$version-$triple.tar.gz"
+top="$stem-$version-$triple"
+say "installing $stem $version ($archive)"
 
 # --- get the archive and SHA256SUMS ------------------------------------------------------------------
 if [ -n "$from" ]; then
@@ -228,7 +264,7 @@ else
 fi
 
 # --- extract ----------------------------------------------------------------------------------------
-say "extracting vam"
+say "extracting $stem"
 listing="$tmp/listing"
 tar -tzf "$tmp/$archive" > "$listing" 2>/dev/null || die "$archive is not a readable tar.gz archive; nothing was installed"
 if grep -Eq '^/|(^|/)\.\.(/|$)' "$listing"; then
@@ -236,7 +272,18 @@ if grep -Eq '^/|(^|/)\.\.(/|$)' "$listing"; then
 fi
 grep -Fxq "$top/vam" "$listing" || die "$archive does not hold $top/vam; nothing was installed"
 mkdir "$tmp/x"
-tar -xzf "$tmp/$archive" -C "$tmp/x" "$top/vam" || die "cannot extract $top/vam; nothing was installed"
+if [ "$node" = 1 ]; then
+  grep -Fxq "$top/vamd" "$listing" || die "$archive does not hold $top/vamd; nothing was installed"
+  if grep -Ev "^$top(/|\$)" "$listing" | grep -q .; then
+    die "$archive holds files outside $top/; nothing was installed"
+  fi
+  # a link inside the bundle could point anywhere once unpacked under PREFIX
+  tar -tvzf "$tmp/$archive" 2>/dev/null | cut -c1 | grep -q '[lh]' \
+    && die "$archive holds a symbolic or hard link; nothing was installed"
+  tar -xzf "$tmp/$archive" -C "$tmp/x" || die "cannot extract $archive; nothing was installed"
+else
+  tar -xzf "$tmp/$archive" -C "$tmp/x" "$top/vam" || die "cannot extract $top/vam; nothing was installed"
+fi
 vam="$tmp/x/$top/vam"
 { [ -f "$vam" ] && [ ! -L "$vam" ]; } || die "$top/vam is not a regular file; nothing was installed"
 chmod 755 "$vam"
@@ -257,6 +304,33 @@ case "$line" in
     [ "$dev_ok" = ok ] || die "the downloaded vam does not report vam $version (printed '$line'); nothing was installed"
     ;;
 esac
+
+# --- node: unpack into PREFIX/<version> and link vam ------------------------------------------------
+if [ "$node" = 1 ]; then
+  dest="$prefix/$version"
+  mkdir -p "$prefix" 2>/dev/null && [ -w "$prefix" ] || die "cannot write to $prefix; --node must run as root"
+  mkdir -p "$dock_dir" 2>/dev/null && [ -w "$dock_dir" ] || die "cannot write to $dock_dir; --node must run as root"
+  stage="$prefix/.$version.new.$$"
+  rm -rf "$stage"
+  say "unpacking the bundle into $dest"
+  mv "$tmp/x/$top" "$stage" || { rm -rf "$stage"; die "cannot move the bundle into $prefix; nothing was installed"; }
+  chmod 755 "$stage"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    old="$prefix/.$version.old.$$"
+    mv "$dest" "$old" || { rm -rf "$stage"; die "cannot replace $dest"; }
+    mv "$stage" "$dest" || { mv "$old" "$dest"; rm -rf "$stage"; die "cannot replace $dest; the old copy is back"; }
+    rm -rf "$old"
+    say "replaced the earlier copy of $version"
+  else
+    mv "$stage" "$dest" || { rm -rf "$stage"; die "cannot move the bundle to $dest"; }
+  fi
+  ln -sfn "$dest/vam" "$dock_dir/vam" || die "cannot link $dock_dir/vam to $dest/vam"
+  say "linked $dock_dir/vam -> $dest/vam"
+  say "done: the vam $version node bundle is in $dest. Next, as root:"
+  say "  vam node init --check"
+  say "  vam node init --broker web,schedule,notify"
+  exit 0
+fi
 
 # --- dock -------------------------------------------------------------------------------------------
 set -- dock
