@@ -135,7 +135,7 @@ if [ "$node" = 1 ] && [ "$triple" != x86_64-unknown-linux-gnu ]; then
 fi
 say "detected $os_name $cpu: the release asset target is $triple"
 # the archive name's stem: vam-<V>-<triple> for the CLI, vam-node-<V>-<triple> for a node
-if [ "$node" = 1 ]; then stem=vam-node; else stem=vam; fi
+if [ "$node" = 1 ]; then stem="vam-node"; else stem="vam"; fi
 
 # --- tools ------------------------------------------------------------------------------------------
 # fetch URL OUT MAX_BYTES: curl, or wget for https downloads when curl is missing.

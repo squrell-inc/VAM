@@ -265,7 +265,9 @@ for sh in dash bash; do
   mk_release "$bad_rel" "$v"; mk_node "$bad_rel" "$v" "vam 9.9.9"; mk_sums "$bad_rel"
   fresh; expect_fail "a node bundle whose vam reports another version" "does not report vam $v" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$np" --dir "$nb" --from "$bad_rel" --version "v$v"
   if [ "$(id -u)" != 0 ]; then
-    fresh; expect_fail "an unwritable PREFIX names root" "--node must run as root" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix /opt/vam-test-unwritable --dir "$nb" --from "$rel" --version "v$v"
+    fresh; ro="$t_tmp/ro"; mkdir -p "$ro"; chmod 555 "$ro"
+    expect_fail "an unwritable PREFIX names root" "--node must run as root" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$ro/vam" --dir "$nb" --from "$rel" --version "v$v"
+    chmod 755 "$ro"
   fi
 
   echo "arguments"
