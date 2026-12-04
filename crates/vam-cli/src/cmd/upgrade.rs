@@ -27,6 +27,10 @@ pub struct UpgradeArgs {
     /// Also consider pre-releases (rc) when choosing the latest release.
     #[arg(long)]
     pub pre: bool,
+    /// On a node (vam beside vamd): unpack the new bundle and move the vam link, but do not run
+    /// `vam node init` from it.
+    #[arg(long)]
+    pub no_init: bool,
 }
 
 #[cfg(unix)]
@@ -70,6 +74,10 @@ mod imp {
     const MAX_ARCHIVE: u64 = 200 << 20;
     const MAX_BINARY: u64 = 256 << 20;
     const SMOKE_LIMIT: Duration = Duration::from_secs(20);
+    /// The only target a node bundle ships for (design §5.1).
+    const NODE_TRIPLE: &str = "x86_64-unknown-linux-gnu";
+    /// Where `vam node init --broker` writes one `broker-<name>.env` per installed broker.
+    const BROKER_ENV_DIR: &str = "/etc/vam";
     const ATTEST_LIMIT: Duration = Duration::from_secs(120);
 
     // ---- versions ------------------------------------------------------------------------
@@ -244,6 +252,11 @@ mod imp {
     /// The archive `package.sh` makes: the version without the tag's `v`.
     fn asset_name(v: &Version, triple: &str) -> String {
         format!("vam-{v}-{triple}.tar.gz")
+    }
+
+    /// The node bundle `package.sh` makes.
+    fn node_asset_name(v: &Version) -> String {
+        format!("vam-node-{v}-{NODE_TRIPLE}.tar.gz")
     }
 
     /// The hash `SHA256SUMS` lists for `name` (`<hash>  <name>` or `<hash> *<name>`).
@@ -713,6 +726,246 @@ mod imp {
         Ok(())
     }
 
+    // ---- a node: the whole bundle ------------------------------------------------------------
+
+    /// A directory removed on drop unless it was renamed away.
+    struct StagedDir(PathBuf);
+
+    impl Drop for StagedDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Unpacks a node bundle (one top directory holding `vam` and `vamd`) into `dest`, which must
+    /// not exist. Only plain directories and regular files are accepted: a link, a device or a
+    /// path that leaves the bundle fails the whole unpack.
+    fn unpack_bundle(archive: &[u8], dest: &Path) -> Result<()> {
+        fs::create_dir(dest).with_context(|| format!("create {}", dest.display()))?;
+        let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+        let mut top: Option<OsString> = None;
+        let (mut vam, mut vamd) = (false, false);
+        for entry in ar.entries().context("read the node bundle")? {
+            let mut entry = entry.context("read a node bundle entry")?;
+            let path = entry
+                .path()
+                .context("read a node bundle path")?
+                .into_owned();
+            let mut names: Vec<OsString> = Vec::new();
+            for c in path.components() {
+                match c {
+                    Component::Normal(n) => names.push(n.to_owned()),
+                    Component::CurDir => {}
+                    _ => bail!(
+                        "the node bundle holds the path {}, which leaves the bundle",
+                        path.display()
+                    ),
+                }
+            }
+            let Some((first, rest)) = names.split_first() else {
+                continue;
+            };
+            match &top {
+                None => top = Some(first.clone()),
+                Some(t) if t == first => {}
+                Some(_) => bail!("the node bundle holds more than one top directory"),
+            }
+            let rel: PathBuf = rest.iter().collect();
+            let kind = entry.header().entry_type();
+            if kind.is_dir() {
+                fs::create_dir_all(dest.join(&rel))?;
+                continue;
+            }
+            if !kind.is_file() || rel.as_os_str().is_empty() {
+                bail!(
+                    "the node bundle holds {}, which is not a regular file or directory",
+                    path.display()
+                );
+            }
+            let out = dest.join(&rel);
+            if let Some(dir) = out.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            let mode = entry.header().mode().unwrap_or(0o644) & 0o777;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode | 0o600)
+                .open(&out)
+                .with_context(|| format!("create {}", out.display()))?;
+            let mut body = (&mut entry).take(MAX_BINARY + 1);
+            let n =
+                io::copy(&mut body, &mut f).with_context(|| format!("write {}", out.display()))?;
+            if n > MAX_BINARY {
+                bail!(
+                    "{} in the node bundle is larger than {MAX_BINARY} bytes",
+                    rel.display()
+                );
+            }
+            f.set_permissions(fs::Permissions::from_mode(mode))?;
+            vam |= rel == Path::new("vam");
+            vamd |= rel == Path::new("vamd");
+        }
+        if !vam || !vamd {
+            bail!("the node bundle does not hold both vam and vamd at its top");
+        }
+        Ok(())
+    }
+
+    /// Where the new bundle goes: beside the running one. A bundle directory named after its
+    /// version (what `install.sh --node` makes, /opt/vam/<version>) gets the new version's
+    /// name; anything else gets the bundle's own name, vam-node-<version>-<triple>.
+    fn new_bundle_dir(exe_dir: &Path, current: &str, target: &Version) -> Result<PathBuf> {
+        let parent = exe_dir
+            .parent()
+            .ok_or_else(|| anyhow!("{} has no parent directory", exe_dir.display()))?;
+        let by_version = exe_dir
+            .file_name()
+            .is_some_and(|n| n == OsStr::new(current));
+        Ok(if by_version {
+            parent.join(target.to_string())
+        } else {
+            parent.join(format!("vam-node-{target}-{NODE_TRIPLE}"))
+        })
+    }
+
+    /// The brokers `vam node init --broker` installed: one `broker-<name>.env` each.
+    fn installed_brokers(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let n = e.file_name().into_string().ok()?;
+                let name = n.strip_prefix("broker-")?.strip_suffix(".env")?.to_string();
+                (!name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase())).then_some(name)
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Repoints every `vam` link on PATH that resolves to `old` at `new`; returns the links.
+    fn relink_on_path(path: &OsStr, old: &Path, new: &Path) -> Result<Vec<PathBuf>> {
+        let old = old.canonicalize().unwrap_or_else(|_| old.to_path_buf());
+        let mut done = Vec::new();
+        for dir in std::env::split_paths(path) {
+            let link = dir.join("vam");
+            let is_link = fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink());
+            if !is_link || link.canonicalize().ok().as_deref() != Some(old.as_path()) {
+                continue;
+            }
+            let tmp = dir.join(format!(".vam.link.{}", std::process::id()));
+            let _ = fs::remove_file(&tmp);
+            std::os::unix::fs::symlink(new, &tmp)
+                .with_context(|| format!("create a link in {}", dir.display()))?;
+            fs::rename(&tmp, &link).with_context(|| format!("replace {}", link.display()))?;
+            done.push(link);
+        }
+        Ok(done)
+    }
+
+    /// Steps 8 to 10 for a node: unpack beside the running bundle, smoke-run the new vam, move
+    /// it into place, repoint the PATH link and run `vam node init` from the new bundle.
+    async fn upgrade_node<W: Write>(
+        env: &Env,
+        args: &UpgradeArgs,
+        target: &Version,
+        archive: &[u8],
+        broker_dir: &Path,
+        out: &mut W,
+    ) -> Result<()> {
+        let exe_dir = env
+            .exe
+            .parent()
+            .ok_or_else(|| anyhow!("{} has no directory", env.exe.display()))?;
+        let dest = new_bundle_dir(exe_dir, &env.current_text, target)?;
+        if dest == exe_dir {
+            bail!(
+                "the new bundle would replace the running one at {}",
+                dest.display()
+            );
+        }
+        let parent = dest.parent().unwrap_or(Path::new("/"));
+        let leaf = dest
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let stage = StagedDir(parent.join(format!(".{leaf}.new.{}", std::process::id())));
+        let _ = fs::remove_dir_all(&stage.0);
+        writeln!(
+            out,
+            "unpacking the node bundle beside {}",
+            exe_dir.display()
+        )?;
+        unpack_bundle(archive, &stage.0)?;
+        let line = smoke(&stage.0.join("vam"), target).await?;
+        if fs::symlink_metadata(&dest).is_ok() {
+            let old = StagedDir(parent.join(format!(".{leaf}.old.{}", std::process::id())));
+            fs::rename(&dest, &old.0).with_context(|| format!("move {} aside", dest.display()))?;
+            if let Err(e) = fs::rename(&stage.0, &dest) {
+                let _ = fs::rename(&old.0, &dest);
+                return Err(e).with_context(|| format!("replace {}", dest.display()));
+            }
+        } else {
+            fs::rename(&stage.0, &dest)
+                .with_context(|| format!("move the bundle to {}", dest.display()))?;
+        }
+        let new_vam = dest.join("vam");
+        writeln!(
+            out,
+            "unpacked {} into {} ({line})",
+            target.tag(),
+            dest.display()
+        )?;
+        let links = relink_on_path(&env.path, &env.exe, &new_vam)?;
+        for l in &links {
+            writeln!(out, "linked {} -> {}", l.display(), new_vam.display())?;
+        }
+        if links.is_empty() {
+            writeln!(
+                out,
+                "no vam link on PATH pointed at the old bundle; run {} from now on",
+                new_vam.display()
+            )?;
+        }
+        let brokers = installed_brokers(broker_dir);
+        let mut init = vec!["node".to_string(), "init".to_string()];
+        if !brokers.is_empty() {
+            init.push("--broker".to_string());
+            init.push(brokers.join(","));
+        }
+        let shown = format!("{} {}", new_vam.display(), init.join(" "));
+        if args.no_init {
+            writeln!(out, "--no-init: not running it. Next, as root: {shown}")?;
+        } else {
+            writeln!(out, "running {shown}")?;
+            out.flush()?;
+            let status = std::process::Command::new(&new_vam)
+                .args(&init)
+                .status()
+                .with_context(|| format!("run {shown}"))?;
+            if !status.success() {
+                bail!(
+                    "`vam node init` from the new bundle failed (exit {:?}); fix what it names and \
+                     run `{shown}` again as root. The old bundle is still at {}",
+                    status.code(),
+                    exe_dir.display()
+                );
+            }
+        }
+        writeln!(
+            out,
+            "upgraded the node {} -> {}; the old bundle stays at {} for a rollback (rerun \
+             `vam node init` from it), remove it once the node runs well",
+            env.current_text,
+            target.tag(),
+            exe_dir.display()
+        )?;
+        Ok(())
+    }
+
     // ---- the command -----------------------------------------------------------------------
 
     struct Env {
@@ -759,17 +1012,21 @@ mod imp {
             (None, false) => Selection::Final,
         };
         let bundle = in_node_bundle(&env.exe);
-        if bundle && !args.check {
-            bail!(
-                "{} sits beside vamd, so it belongs to a node bundle: upgrade the node from its \
-                 bundle (extract the new node bundle and run `sudo ./vam node init` from it). \
-                 vam upgrade only replaces a standalone vam",
-                env.exe.display()
-            );
-        }
         let triple = asset_triple(&env.target)?;
+        if bundle && triple != NODE_TRIPLE {
+            bail!("node bundles ship for {NODE_TRIPLE} only; this vam is built for {triple}");
+        }
+        if args.no_init && !bundle {
+            bail!("--no-init is for a node (vam beside vamd); this vam is standalone");
+        }
         if !args.check {
             let dir = env.exe.parent().unwrap_or(Path::new("."));
+            // A node's new bundle goes beside the running one, so its parent must be writable.
+            let dir = if bundle {
+                dir.parent().unwrap_or(dir)
+            } else {
+                dir
+            };
             probe_writable(dir)?;
         }
         let cur = env.current_text.as_str();
@@ -785,8 +1042,8 @@ mod imp {
         if bundle {
             writeln!(
                 out,
-                "note: vamd is beside this vam (a node bundle): vam upgrade will refuse here; \
-                 upgrade the node from its bundle"
+                "vamd is beside this vam (a node bundle): vam upgrade upgrades the whole node \
+                 (run it as root)"
             )?;
         }
 
@@ -837,7 +1094,11 @@ mod imp {
         }
 
         // 4. Assets, 5. downloads.
-        let archive_name = asset_name(&target, triple);
+        let archive_name = if bundle {
+            node_asset_name(&target)
+        } else {
+            asset_name(&target, triple)
+        };
         let archive_asset = release.asset(&archive_name)?;
         let sums_asset = release.asset("SHA256SUMS")?;
         writeln!(out, "{verb} {}: downloading SHA256SUMS", target.tag())?;
@@ -892,6 +1153,11 @@ mod imp {
                     cmd.join(" ")
                 )?;
             }
+        }
+
+        if bundle {
+            return upgrade_node(env, args, &target, &archive, Path::new(BROKER_ENV_DIR), out)
+                .await;
         }
 
         // 8. Extract beside the running file, 9. smoke-run it, 10. rename over it.
@@ -1324,6 +1590,7 @@ mod imp {
                 check,
                 version: version.map(str::to_string),
                 pre,
+                no_init: false,
             }
         }
 
@@ -1525,23 +1792,275 @@ mod imp {
             assert!(out.is_empty());
         }
 
+        /// A bundle's vam: reports `version`, and records the args of any other call beside itself.
+        fn bundle_vam(version: &str, init_code: i32) -> Vec<u8> {
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'vam {version} (new)'; exit 0; fi\n\
+                 echo \"$@\" > \"$(dirname \"$0\")/init-args\"\nexit {init_code}\n"
+            )
+            .into_bytes()
+        }
+
+        fn node_bundle(top: &str, version: &str, init_code: i32) -> Vec<u8> {
+            pack(&[
+                file(&format!("{top}/vam"), &bundle_vam(version, init_code)),
+                file(&format!("{top}/vamd"), b"#!/bin/sh\n"),
+                file(&format!("{top}/share/vam/base/manifest.json"), b"{}"),
+            ])
+        }
+
+        impl Fx {
+            /// Makes the fixture a node: vamd beside vam, and a `vam` link on PATH to it.
+            fn as_node(&self) {
+                fs::write(self.bin.join("vamd"), "x").unwrap();
+                std::os::unix::fs::symlink(self.exe(), self.path.join("vam")).unwrap();
+            }
+
+            fn release_node(&self, tag: &str, archive: &[u8]) {
+                let ver = tag.trim_start_matches('v');
+                let name = node_asset_name(&v(ver));
+                let sums = format!("{}  {name}\n", sha256_hex(archive));
+                let (a, s) = (format!("/assets/{name}"), "/assets/SHA256SUMS".to_string());
+                self.server.route(a.clone(), 200, archive);
+                self.server.route(s.clone(), 200, sums);
+                let rel = serde_json::json!({
+                    "tag_name": tag, "prerelease": false, "draft": false,
+                    "assets": [
+                        {"name": name, "browser_download_url": self.server.url(&a)},
+                        {"name": "SHA256SUMS", "browser_download_url": self.server.url(&s)},
+                    ],
+                });
+                let base = format!("/repos/{REPO}/releases");
+                let body = rel.to_string();
+                self.server
+                    .route(format!("{base}/tags/{tag}"), 200, body.clone());
+                self.server
+                    .route(format!("{base}/latest"), 200, body.clone());
+                self.server.route(base, 200, format!("[{body}]"));
+            }
+
+            fn new_bundle(&self) -> PathBuf {
+                self.dir
+                    .path()
+                    .join(format!("vam-node-1.0.0-{NODE_TRIPLE}"))
+            }
+        }
+
         #[tokio::test]
-        async fn inside_a_node_bundle_it_refuses_but_check_reports() {
+        async fn on_a_node_it_unpacks_the_bundle_relinks_and_runs_node_init() {
             let fx = Fx::new();
-            fx.release("v1.0.0", false, &new_vam(), None);
-            fs::write(fx.bin.join("vamd"), "x").unwrap();
+            fx.as_node();
+            let top = format!("vam-node-1.0.0-{NODE_TRIPLE}");
+            fx.release_node("v1.0.0", &node_bundle(&top, "1.0.0", 0));
             let before = fs::read(fx.exe()).unwrap();
-            let (r, _) = exec(&fx, "0.1.0", args(false, None, false)).await;
-            let e = r.unwrap_err().to_string();
-            assert!(e.contains("upgrade the node from its bundle"), "{e}");
+            let (r, out) = exec(&fx, "0.1.0", args(false, None, false)).await;
+            r.unwrap();
+            let new = fx.new_bundle();
+            assert!(
+                new.join("vamd").is_file() && new.join("share/vam/base/manifest.json").is_file()
+            );
+            assert_eq!(fs::read_link(fx.path.join("vam")).unwrap(), new.join("vam"));
+            let init = fs::read_to_string(new.join("init-args")).unwrap();
+            assert!(init.starts_with("node init"), "{init}");
+            // The old bundle stays for a rollback, untouched.
             assert_eq!(fs::read(fx.exe()).unwrap(), before);
+            assert!(fx.bin.join("vamd").is_file());
+            assert!(out.contains("upgraded the node 0.1.0 -> v1.0.0"), "{out}");
+            let strays: Vec<_> = fs::read_dir(fx.dir.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with('.'))
+                .collect();
+            assert!(strays.is_empty(), "{strays:?}");
+        }
+
+        #[tokio::test]
+        async fn on_a_node_check_reports_and_no_init_skips_node_init() {
+            let fx = Fx::new();
+            fx.as_node();
+            let top = format!("vam-node-1.0.0-{NODE_TRIPLE}");
+            fx.release_node("v1.0.0", &node_bundle(&top, "1.0.0", 0));
             let (r, out) = exec(&fx, "0.1.0", args(true, None, false)).await;
             r.unwrap();
             assert!(
-                out.contains("node bundle") && out.contains("v1.0.0"),
+                out.contains("upgrades the whole node") && out.contains("v1.0.0"),
                 "{out}"
             );
-            assert!(fx.bin.join("vamd").is_file());
+            assert!(!fx.new_bundle().exists());
+            let mut a = args(false, None, false);
+            a.no_init = true;
+            let (r, out) = exec(&fx, "0.1.0", a).await;
+            r.unwrap();
+            assert!(out.contains("--no-init"), "{out}");
+            assert!(fx.new_bundle().join("vam").is_file());
+            assert!(!fx.new_bundle().join("init-args").exists());
+        }
+
+        #[tokio::test]
+        async fn on_a_node_a_bad_new_vam_leaves_everything_in_place() {
+            let fx = Fx::new();
+            fx.as_node();
+            let top = format!("vam-node-1.0.0-{NODE_TRIPLE}");
+            // Reports the wrong version: the smoke run fails before anything moves.
+            fx.release_node("v1.0.0", &node_bundle(&top, "0.9.0", 0));
+            let (r, _) = exec(&fx, "0.1.0", args(false, None, false)).await;
+            assert!(r.unwrap_err().to_string().contains("does not report"));
+            assert!(!fx.new_bundle().exists());
+            assert_eq!(fs::read_link(fx.path.join("vam")).unwrap(), fx.exe());
+            let names: Vec<_> = fs::read_dir(fx.dir.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(names.iter().all(|n| !n.starts_with('.')), "{names:?}");
+        }
+
+        #[tokio::test]
+        async fn on_a_node_a_failed_node_init_is_an_error_that_names_the_rerun() {
+            let fx = Fx::new();
+            fx.as_node();
+            let top = format!("vam-node-1.0.0-{NODE_TRIPLE}");
+            fx.release_node("v1.0.0", &node_bundle(&top, "1.0.0", 3));
+            let (r, _) = exec(&fx, "0.1.0", args(false, None, false)).await;
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains("node init") && e.contains("exit Some(3)"), "{e}");
+        }
+
+        #[tokio::test]
+        async fn no_init_is_refused_for_a_standalone_vam() {
+            let fx = Fx::new();
+            fx.release("v1.0.0", false, &new_vam(), None);
+            let mut a = args(false, None, false);
+            a.no_init = true;
+            let (r, _) = exec(&fx, "0.1.0", a).await;
+            assert!(r
+                .unwrap_err()
+                .to_string()
+                .contains("--no-init is for a node"));
+        }
+
+        #[tokio::test]
+        async fn upgrade_node_passes_the_installed_brokers_to_node_init() {
+            let fx = Fx::new();
+            fx.as_node();
+            let etc = tempfile::tempdir().unwrap();
+            for n in [
+                "broker-web.env",
+                "broker-notify.env",
+                "vamd.env",
+                "broker-.env",
+            ] {
+                fs::write(etc.path().join(n), "").unwrap();
+            }
+            let top = format!("vam-node-1.0.0-{NODE_TRIPLE}");
+            let archive = node_bundle(&top, "1.0.0", 0);
+            let mut out = Vec::new();
+            let env = fx.env("0.1.0");
+            upgrade_node(
+                &env,
+                &args(false, None, false),
+                &v("1.0.0"),
+                &archive,
+                etc.path(),
+                &mut out,
+            )
+            .await
+            .unwrap();
+            let init = fs::read_to_string(fx.new_bundle().join("init-args")).unwrap();
+            assert_eq!(init.trim(), "node init --broker notify,web");
+        }
+
+        #[test]
+        fn unpack_bundle_accepts_files_and_refuses_links_escapes_and_missing_vamd() {
+            let good = node_bundle("b", "1.0.0", 0);
+            let d = tempfile::tempdir().unwrap();
+            unpack_bundle(&good, &d.path().join("ok")).unwrap();
+            let mode = fs::metadata(d.path().join("ok/vam"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o111, 0o111);
+            let cases: [(&str, Vec<u8>); 4] = [
+                (
+                    "not a regular file",
+                    pack(&[
+                        file("b/vam", b"x"),
+                        file("b/vamd", b"x"),
+                        ("b/sh".into(), vec![], tar::EntryType::Symlink),
+                    ]),
+                ),
+                (
+                    "leaves the bundle",
+                    raw_tgz(&[("b/vam", b"x"), ("b/../vamd", b"x")]),
+                ),
+                (
+                    "more than one top",
+                    pack(&[file("b/vam", b"x"), file("c/vamd", b"x")]),
+                ),
+                ("both vam and vamd", pack(&[file("b/vam", b"x")])),
+            ];
+            for (i, (want, ar)) in cases.iter().enumerate() {
+                let e = unpack_bundle(ar, &d.path().join(format!("bad{i}"))).unwrap_err();
+                assert!(format!("{e:#}").contains(want), "{want}: {e:#}");
+            }
+        }
+
+        /// A tgz with headers written by hand, since the tar builder refuses `..`.
+        fn raw_tgz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut raw = Vec::new();
+            {
+                let mut b = tar::Builder::new(&mut raw);
+                for (name, body) in entries {
+                    let mut h = tar::Header::new_gnu();
+                    h.set_size(body.len() as u64);
+                    h.set_mode(0o755);
+                    h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+                    h.set_cksum();
+                    b.append(&h, *body).unwrap();
+                }
+                b.finish().unwrap();
+            }
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gz.write_all(&raw).unwrap();
+            gz.finish().unwrap()
+        }
+
+        #[test]
+        fn new_bundle_dir_follows_the_install_layout() {
+            let t = v("1.2.0");
+            assert_eq!(
+                new_bundle_dir(Path::new("/opt/vam/1.1.0"), "1.1.0", &t).unwrap(),
+                PathBuf::from("/opt/vam/1.2.0")
+            );
+            assert_eq!(
+                new_bundle_dir(Path::new("/opt/vam-node-1.1.0-x"), "1.1.0", &t).unwrap(),
+                PathBuf::from(format!("/opt/vam-node-1.2.0-{NODE_TRIPLE}"))
+            );
+        }
+
+        #[test]
+        fn relink_only_moves_links_to_the_old_vam() {
+            let d = tempfile::tempdir().unwrap();
+            let (a, b, c) = (d.path().join("a"), d.path().join("b"), d.path().join("c"));
+            for x in [&a, &b, &c] {
+                fs::create_dir(x).unwrap();
+            }
+            let old = d.path().join("old-vam");
+            let new = d.path().join("new-vam");
+            let other = d.path().join("other");
+            for f in [&old, &new, &other] {
+                fs::write(f, "x").unwrap();
+            }
+            std::os::unix::fs::symlink(&old, a.join("vam")).unwrap();
+            std::os::unix::fs::symlink(&other, b.join("vam")).unwrap();
+            fs::write(c.join("vam"), "plain").unwrap();
+            let path = std::env::join_paths([&a, &b, &c]).unwrap();
+            let done = relink_on_path(&path, &old, &new).unwrap();
+            assert_eq!(done, vec![a.join("vam")]);
+            assert_eq!(fs::read_link(a.join("vam")).unwrap(), new);
+            assert_eq!(fs::read_link(b.join("vam")).unwrap(), other);
+            assert_eq!(fs::read(c.join("vam")).unwrap(), b"plain");
         }
 
         #[tokio::test]

@@ -1,6 +1,6 @@
 ---
 title: Releases
-description: Install the vam CLI with one command, which release archive fits which machine, how to check a download, how to upgrade, and how to install a node from the bundle with no checkout.
+description: Install the vam CLI or a whole node with one command, which release archive fits which machine, how to check a download, how to upgrade, and how to install a node from the bundle with no checkout.
 status: shipped
 proves:
   - cli-prints-its-version-and-commit
@@ -41,6 +41,8 @@ sh install.sh --version <tag>
 | `--dir DIR` | Where `vam` goes. Passed to `vam dock`. The default is `~/.local/bin`. |
 | `--no-modify-path` | Print the `PATH` line instead of editing your profile files. Passed to `vam dock`. |
 | `--from DIR` | Use the archive and `SHA256SUMS` in `DIR`. No network, and no attestation check. |
+| `--node` | Install the node bundle (x86_64 Linux only, as root). See below. |
+| `--prefix DIR` | With `--node`: where bundles go. The default is `/opt/vam`. Must be absolute and outside `/home`, `/root` and `/run/user`. |
 
 The script prints each step before it runs it:
 
@@ -53,7 +55,7 @@ The script prints each step before it runs it:
 
 The script refuses Windows, musl (Alpine) and 32-bit systems. A Windows `vam.exe` and an aarch64 node bundle come in v0.2.0. On Windows, use [WSL2](/getting-started/windows-wsl/).
 
-`install.sh` installs the CLI only. For a node, see [Install a node from the bundle](#install-a-node-from-the-bundle).
+With `--node`, `install.sh` installs a whole node instead. See [Install a node with one command](#install-a-node-with-one-command).
 
 ---
 
@@ -113,9 +115,34 @@ A release build prints its exact version. Any other build prints the nearest tag
 
 ---
 
+## Install a node with one command
+
+On an x86_64 Linux host, as root:
+
+```bash
+curl -fsSL https://github.com/squrell-inc/VAM/releases/download/<tag>/install.sh | sudo sh -s -- --node --version <tag>
+```
+
+It runs the same checks as the CLI install (hash, then attestation when `gh` is present), then:
+
+1. It unpacks the node bundle into `/opt/vam/<version>` (change the parent with `--prefix`). The bundle must hold only plain files and directories under one top directory, with `vamd` in it.
+2. It links `/usr/local/bin/vam` to the bundle's `vam` (change the directory with `--dir`).
+3. It prints the next steps.
+
+Then set up the node:
+
+```bash
+sudo vam node init --check                        # read-only: what the host lacks
+sudo vam node init --broker web,schedule,notify   # install and start
+```
+
+`vam` follows the link back to the bundle, so `vam node init` finds `vamd`, the brokers and the base recipe there. Running the script again for the same version replaces that bundle; a newer version goes beside it. To move to a newer release later, see [Upgrade a node](#upgrade-a-node).
+
+---
+
 ## Install a node from the bundle
 
-Extract the bundle outside `/home`, `/root` and `/run/user` (for example under `/opt`). The `vamd` and broker units run with `ProtectHome=yes`, which hides those three paths, so systemd cannot start binaries from them.
+To do it by hand instead, extract the bundle outside `/home`, `/root` and `/run/user` (for example under `/opt`). The `vamd` and broker units run with `ProtectHome=yes`, which hides those three paths, so systemd cannot start binaries from them.
 
 ```bash
 sudo tar xzf vam-node-<V>-x86_64-unknown-linux-gnu.tar.gz -C /opt
@@ -138,7 +165,21 @@ A base you name yourself wins. The order is `--base`, then `--kit DIR`, then `--
 
 ### Upgrade a node
 
-Extract the newer bundle and run `sudo ./vam node init` from it (add the same `--broker` list you used before). `vam upgrade` does not upgrade a node. The base is rebuilt because the bundle changed. The state database and the admin key stay as they are, so `vam node init` prints no new key.
+```bash
+sudo vam upgrade --check --pre   # report only
+sudo vam upgrade --pre           # upgrade the node (drop --pre after v0.1.0)
+```
+
+When `vamd` sits beside the `vam` you run, `vam upgrade` upgrades the whole node:
+
+1. It downloads the newer node bundle and checks its hash (and attestation when `gh` is present), as for the CLI.
+2. It unpacks it beside the running bundle: `/opt/vam/<new version>` after a one-command install, otherwise `vam-node-<new version>-x86_64-unknown-linux-gnu` in the same parent directory. It checks that the new `vam` starts and reports the new version. A failure here changes nothing.
+3. It repoints every `vam` link on your `PATH` that led to the old bundle.
+4. It runs `vam node init` from the new bundle, with `--broker` set to the brokers already installed (one `/etc/vam/broker-<name>.env` each).
+
+The old bundle stays where it was, so you can go back by running `sudo vam node init` from it. Remove it once the node runs well. `--no-init` stops after step 3 and prints the `vam node init` command to run yourself.
+
+By hand instead: extract the newer bundle and run `sudo ./vam node init` from it, with the same `--broker` list you used before. The base is rebuilt because the bundle changed. The state database and the admin key stay as they are, so `vam node init` prints no new key.
 
 ---
 
@@ -195,7 +236,7 @@ vam upgrade --version v0.1.0-rc.2   # a named release, newer or older
 
 * `--check` changes nothing. It prints whether an upgrade, or a downgrade, is available and the command to run.
 * It never downgrades by itself. If your `vam` is newer than the latest release it says so and stops; pass `--version` to go back.
-* It refuses inside a node bundle (when `vamd` sits beside `vam`): upgrade the node from its bundle. `--check` still reports there. It never touches `vamd`.
+* Inside a node bundle (when `vamd` sits beside `vam`) it upgrades the whole node instead. See [Upgrade a node](#upgrade-a-node). Run it as root there.
 * Before the first final release, plain `vam upgrade` says `no final release yet`. Use `--pre` or `--version`.
 * It only runs when you run it. No other command goes to the network on its own. Set `GH_TOKEN` to avoid GitHub's rate limit.
 

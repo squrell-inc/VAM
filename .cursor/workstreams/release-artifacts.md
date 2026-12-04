@@ -977,7 +977,10 @@ field, offline broker registration; all moved or decided by the 2026-11-18 restr
 5. **Unsigned binaries.** Default: the docs explain macOS quarantine (a browser download; `curl`
    sets none); code signing is later.
 6. **`vam upgrade` inside a node bundle.** Default: refused when `vamd` sits beside `vam` ("upgrade
-   the node from its bundle"), so a node's CLI never drifts from its bundle unseen.
+   the node from its bundle"), so a node's CLI never drifts from its bundle unseen. **Changed
+   2026-12-04 (owner's ask, rc.4):** it now upgrades the whole node: new bundle beside the old,
+   `vam` links repointed, `vam node init` rerun with the installed brokers (`--no-init` skips it).
+   `install.sh --node` installs a node in one command.
 7. **Broker units.** Default: `vam-broker@.service`, an argument file `/etc/vam/broker-<name>.env`
    (no secrets), `User=root` like `vamd`, `After=` and `Requires=vamd.service`; socket
    `/var/lib/vam/brokers/<name>.sock` (0600); state `/var/lib/vam/brokers/<name>/`.
@@ -1007,8 +1010,8 @@ Setup: rc.2; a Linux and a macOS user account without `vam`; the node from the P
    earlier threads still listed; `vam node status` says `0.1.0-rc.2`.
 6. `vam secrets set web/brave-api-key …`, then a chat that searches the web. **See:** an answer
    with sources.
-7. Inside the bundle directory: `./vam upgrade`. **See:** refused, "upgrade the node from its
-   bundle".
+7. Inside the bundle directory: `sudo ./vam upgrade --check`. **See:** names the node upgrade
+   (refused before rc.4; see decision 6).
 8. `vam undock` on Linux and macOS. **See:** the binary and the marked lines are gone.
 
 Report: "Phase B pass", or the step number with the error text.
