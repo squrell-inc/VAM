@@ -320,8 +320,8 @@ if [ "$node" = 1 ]; then
   esac
   prefix=$real
   dest="$prefix/$version"
-  mkdir -p "$prefix" 2>/dev/null && [ -w "$prefix" ] || die "cannot write to $prefix; --node must run as root"
-  mkdir -p "$dock_dir" 2>/dev/null && [ -w "$dock_dir" ] || die "cannot write to $dock_dir; --node must run as root"
+  if ! mkdir -p "$prefix" 2>/dev/null || [ ! -w "$prefix" ]; then die "cannot write to $prefix; --node must run as root"; fi
+  if ! mkdir -p "$dock_dir" 2>/dev/null || [ ! -w "$dock_dir" ]; then die "cannot write to $dock_dir; --node must run as root"; fi
   if [ -d "$dock_dir/vam" ] && [ ! -L "$dock_dir/vam" ]; then
     die "$dock_dir/vam is a directory; move it away, or pass another --dir"
   fi
