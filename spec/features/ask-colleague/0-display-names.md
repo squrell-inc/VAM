@@ -4,7 +4,9 @@ code: AC
 lane: feat/ask-colleague
 phase: AC0
 title: Display names
-status: draft
+status: approved
+approved_by: Roshan
+approved_at: 2026-12-05
 design: design/ask-colleague.md (sections 3 users row, 4 "person", 5, 6 "Names can't impersonate", 8 proto row, 9 row AC0, 10 decisions 2 and 4)
 tracker: .cursor/workstreams/ask-colleague.md (made at /build)
 new_routes:
@@ -329,6 +331,13 @@ Existing scenarios that must stay green: `new-user-gets-a-generated-id-it-cannot
 12. **Extra routes that return a user.** Deactivate, the two password routes and
     `/v1/login/refresh` return the same user shape as the routes the design names, so they gain
     `displayName` too (AC-R10, AC-R11). Recommended: yes, one shape everywhere.
+
+## Owner decisions (Roshan, 2026-12-05)
+
+Roshan approved the spec on 2026-12-05. Q1 and Q3 to Q12 take the recommended answers. Q2
+(the `owner` person on catalog records, which needs proto messages beyond design section 8) is
+waiting for his explicit yes or no. Until he answers, AC-R13 and
+`a-catalog-agent-shows-its-owners-display-name` stay conditional and are not built.
 
 ## Spec changes
 
