@@ -354,10 +354,10 @@ e2fsck -fn "$ROOTFS_OUT"
 
 # 2. debugfs assertions
 echo "=== debugfs: Verify sbin/init exists and is root-owned ==="
-$SUDO PAGER=cat debugfs -R "stat /sbin/init" "$ROOTFS_OUT"
+$SUDO env PAGER=cat debugfs -R "stat /sbin/init" "$ROOTFS_OUT"
 
 echo "=== debugfs: Verify etc/passwd contains guest ==="
-PASSWD_IN_IMAGE="$($SUDO PAGER=cat debugfs -R "cat /etc/passwd" "$ROOTFS_OUT")"
+PASSWD_IN_IMAGE="$($SUDO env PAGER=cat debugfs -R "cat /etc/passwd" "$ROOTFS_OUT")"
 echo "$PASSWD_IN_IMAGE"
 printf '%s\n' "$PASSWD_IN_IMAGE" | grep -q '^guest:x:1000:100:'
 
@@ -366,21 +366,21 @@ if [ "$VAM_BASE" = standard ]; then
   if [ "$VAM_IMAGE" = node ]; then verify_files="$verify_files /usr/local/bin/node"; fi
   for f in $verify_files; do
     echo "=== debugfs: Verify $f exists ==="
-    $SUDO PAGER=cat debugfs -R "stat $f" "$ROOTFS_OUT"
+    $SUDO env PAGER=cat debugfs -R "stat $f" "$ROOTFS_OUT"
   done
   echo "=== debugfs: Verify /bin/busybox exists (PID 1 brings up loopback with it) ==="
-  BB_STAT="$($SUDO PAGER=cat debugfs -R "stat /bin/busybox" "$ROOTFS_OUT" 2>/dev/null || true)"
+  BB_STAT="$($SUDO env PAGER=cat debugfs -R "stat /bin/busybox" "$ROOTFS_OUT" 2>/dev/null || true)"
   if ! printf '%s\n' "$BB_STAT" | grep -q 'Inode:'; then
-    $SUDO PAGER=cat debugfs -R "stat /usr/bin/busybox" "$ROOTFS_OUT"
+    $SUDO env PAGER=cat debugfs -R "stat /usr/bin/busybox" "$ROOTFS_OUT"
   fi
   echo "=== debugfs: Verify the mount points exist ==="
   for d in /proc /sys /dev /tmp /work /home/guest /mnt/drive9; do
-    D_STAT="$($SUDO PAGER=cat debugfs -R "stat $d" "$ROOTFS_OUT")"
+    D_STAT="$($SUDO env PAGER=cat debugfs -R "stat $d" "$ROOTFS_OUT")"
     printf '%s\n' "$D_STAT" | grep -q 'Type: directory' || { echo "mount point $d missing" >&2; exit 1; }
   done
 elif [ "${VAM_ROOTFS_SKIP_BUN:-0}" != "1" ]; then
   echo "=== debugfs: Verify usr/local/bin/bun exists ==="
-  $SUDO PAGER=cat debugfs -R "stat /usr/local/bin/bun" "$ROOTFS_OUT"
+  $SUDO env PAGER=cat debugfs -R "stat /usr/local/bin/bun" "$ROOTFS_OUT"
 fi
 
 echo "=== Writing the base manifest beside the image ==="

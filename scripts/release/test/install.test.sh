@@ -58,6 +58,17 @@ VAM
   chmod 755 "$t_tmp/pkg/$top/vam"
   tar -czf "$d/$top.tar.gz" -C "$t_tmp/pkg" "$top"
 }
+mk_node() { # <dir> <version> [vam-version-line]: a node bundle with vam, vamd, a broker and the kit
+  local d="$1" ver="$2" line="${3:-vam $2}" top
+  top="vam-node-$ver-x86_64-unknown-linux-gnu"
+  rm -rf "$t_tmp/npkg"; mkdir -p "$t_tmp/npkg/$top/share/vam/base"
+  printf '#!/bin/sh\nif [ "${1:-}" = "--version" ]; then echo "%s"; exit 0; fi\nprintf "%%s\\n" "$*" >> "${DOCK_LOG:-/dev/null}"\n' "$line" > "$t_tmp/npkg/$top/vam"
+  printf '#!/bin/sh\necho vamd\n' > "$t_tmp/npkg/$top/vamd"
+  printf '#!/bin/sh\necho web\n' > "$t_tmp/npkg/$top/vam-web-broker"
+  echo '{}' > "$t_tmp/npkg/$top/share/vam/base/manifest.json"
+  chmod 755 "$t_tmp/npkg/$top/vam" "$t_tmp/npkg/$top/vamd" "$t_tmp/npkg/$top/vam-web-broker"
+  tar -czf "$d/$top.tar.gz" -C "$t_tmp/npkg" "$top"
+}
 mk_sums() { # <dir>: SHA256SUMS over every file in the directory except itself
   (cd "$1" && for f in $(ls | grep -v '^SHA256SUMS$'); do printf '%s  %s\n' "$(sha256sum "$f" | awk '{print $1}')" "$f"; done > SHA256SUMS)
 }
@@ -65,7 +76,7 @@ mk_release() { # <dir> <version>: every CLI triple, a node bundle and the runtim
   local d="$1" ver="$2" t
   rm -rf "$d"; mkdir -p "$d"
   for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do mk_archive "$d" "$ver" "$t"; done
-  echo node > "$d/vam-node-$ver-x86_64-unknown-linux-gnu.tar.gz"
+  mk_node "$d" "$ver"
   echo runtime > "$d/vam-runtime-$ver-x86_64-unknown-linux-musl"
   mk_sums "$d"
 }
@@ -217,6 +228,57 @@ for sh in dash bash; do
     fresh; expect_fail "VAM_INSTALL_BASE_URL=$u is refused" "must be a file:// or loopback http:// URL" env VAM_INSTALL_BASE_URL="$u" PATH="$stubs:$PATH" HOME="$t_tmp/home" "$sh" "$inst" --version "v$v"
   done
   fresh; expect_fail "a loopback URL that is not listening fails to download" "cannot download SHA256SUMS" env VAM_INSTALL_BASE_URL="http://127.0.0.1:9" PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --version "v$v"
+
+  echo "--node: the bundle into PREFIX/<version>, vam linked"
+  np="$t_tmp/opt/vam"; nb="$t_tmp/usr/bin"
+  run_node() { run_inst "$sh" --node --prefix "$np" --dir "$nb" "$@"; }
+  fresh; rm -rf "$t_tmp/opt" "$t_tmp/usr"
+  run_cmd run_node --from "$rel" --version "v$v"
+  expect_eq "exits 0" "0" "$T_RC$([ "$T_RC" = 0 ] || echo " $T_OUT")"
+  expect_match "takes the node bundle" "installing vam-node $v \(vam-node-$v-x86_64-unknown-linux-gnu.tar.gz\)" "$T_OUT"
+  expect_match "…and names the next step" "vam node init --broker web,schedule,notify" "$T_OUT"
+  expect_ok "…unpacks vamd, the broker and the kit beside vam" test -x "$np/$v/vamd" -a -x "$np/$v/vam-web-broker" -a -f "$np/$v/share/vam/base/manifest.json"
+  expect_eq "…links DIR/vam to the bundle's vam" "$np/$v/vam" "$(readlink "$nb/vam")"
+  expect_eq "…never docks" "" "$(cat "$DOCK_LOG" 2>/dev/null)"
+  expect_eq "…and leaves no staging directory" "$v" "$(ls -A "$np" | tr '\n' ' ' | sed 's/ $//')"
+  echo stale > "$np/$v/stale"
+  fresh; run_cmd run_node --from "$rel" --version "v$v"
+  expect_eq "a re-run replaces that version's directory" "0 no" "$T_RC $([ -e "$np/$v/stale" ] && echo yes || echo no)"
+  fresh; run_cmd run_node --from "$rel"
+  expect_eq "--from reads the node bundle's version from SHA256SUMS" "0" "$T_RC"
+  fresh; expect_fail "--node on macOS is refused" "--node needs x86_64 Linux" env STUB_S=Darwin STUB_M=arm64 PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$np" --dir "$nb" --from "$rel" --version "v$v"
+  fresh; expect_fail "--node on aarch64 Linux is refused" "--node needs x86_64 Linux" env STUB_M=aarch64 PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$np" --dir "$nb" --from "$rel" --version "v$v"
+  for hp in /home/ec2-user/vam /root/vam /run/user/0/vam; do
+    fresh; expect_fail "--prefix $hp (hidden by ProtectHome) is refused" "hidden from the node's systemd units" env PATH="$stubs:$PATH" "$sh" "$inst" --node --prefix "$hp" --from "$rel" --version "v$v"
+  done
+  fresh; expect_fail "a relative --prefix is refused" "must be an absolute path" env PATH="$stubs:$PATH" "$sh" "$inst" --node --prefix opt --from "$rel" --version "v$v"
+  fresh; expect_fail "--prefix without --node is refused" "--prefix goes with --node" env PATH="$stubs:$PATH" "$sh" "$inst" --prefix /opt/vam --from "$rel" --version "v$v"
+  fresh; expect_fail "--no-modify-path with --node is refused" "does not go with --node" env PATH="$stubs:$PATH" "$sh" "$inst" --node --no-modify-path --from "$rel" --version "v$v"
+  mk_release "$bad_rel" "$v"; echo tamper >> "$bad_rel/vam-node-$v-x86_64-unknown-linux-gnu.tar.gz"
+  fresh; rm -rf "$t_tmp/opt"; expect_fail "a tampered node bundle" "hash mismatch for vam-node-$v" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$np" --dir "$nb" --from "$bad_rel" --version "v$v"
+  expect_eq "…and nothing is unpacked" "" "$(ls -A "$t_tmp/opt" 2>/dev/null)"
+  mk_release "$bad_rel" "$v"; ntop="vam-node-$v-x86_64-unknown-linux-gnu"
+  ln -s /etc/passwd "$t_tmp/npkg/$ntop/evil"; tar -czf "$bad_rel/$ntop.tar.gz" -C "$t_tmp/npkg" "$ntop"; mk_sums "$bad_rel"
+  fresh; expect_fail "a node bundle holding a symbolic link" "holds a symbolic or hard link" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$np" --dir "$nb" --from "$bad_rel" --version "v$v"
+  mk_release "$bad_rel" "$v"; rm "$t_tmp/npkg/$ntop/vamd"; tar -czf "$bad_rel/$ntop.tar.gz" -C "$t_tmp/npkg" "$ntop"; mk_sums "$bad_rel"
+  fresh; expect_fail "a node bundle without vamd" "does not hold $ntop/vamd" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$np" --dir "$nb" --from "$bad_rel" --version "v$v"
+  mk_release "$bad_rel" "$v"; mk_node "$bad_rel" "$v" "vam 9.9.9"; mk_sums "$bad_rel"
+  fresh; expect_fail "a node bundle whose vam reports another version" "does not report vam $v" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$np" --dir "$nb" --from "$bad_rel" --version "v$v"
+  fresh; expect_fail "a prefix with .. is refused" "must not hold . or .. parts" env PATH="$stubs:$PATH" "$sh" "$inst" --node --prefix /opt/../root/vam --from "$rel" --version "v$v"
+  fresh; expect_fail "a prefix with // is refused" "must not hold . or .. parts or //" env PATH="$stubs:$PATH" "$sh" "$inst" --node --prefix //home/vam --from "$rel" --version "v$v"
+  if [ -d /home ]; then
+    fresh; ln -sfn /home "$t_tmp/to-home"
+    expect_fail "a prefix that links into /home is refused" "resolves to /home/vam-test" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$t_tmp/to-home/vam-test" --dir "$nb" --from "$rel" --version "v$v"
+    rm -f "$t_tmp/to-home"
+  fi
+  fresh; mkdir -p "$t_tmp/dirlink/vam"
+  expect_fail "a directory where the vam link goes is refused" "is a directory" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$np" --dir "$t_tmp/dirlink" --from "$rel" --version "v$v"
+  rm -rf "$t_tmp/dirlink"
+  if [ "$(id -u)" != 0 ]; then
+    fresh; ro="$t_tmp/ro"; mkdir -p "$ro"; chmod 555 "$ro"
+    expect_fail "an unwritable PREFIX names root" "--node must run as root" env PATH="$stubs:$PATH" HOME="$t_tmp/home" TMPDIR="$tmpd" "$sh" "$inst" --node --prefix "$ro/vam" --dir "$nb" --from "$rel" --version "v$v"
+    chmod 755 "$ro"
+  fi
 
   echo "arguments"
   for ver in "1" "0.1" "01.2.3" "0.1.0-rc" "0.1.0-rc.01" "0.1.0+build" "0.1.0-beta.1" "latest" ""; do

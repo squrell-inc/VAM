@@ -721,10 +721,10 @@ These three commands need no node and no login. Linux and macOS only; on Windows
 ```bash
 vam dock [--dir DIR] [--no-modify-path]   # copy this vam to ~/.local/bin (or DIR), add it to PATH
 vam undock [--dir DIR]                    # remove that copy and the PATH lines
-vam upgrade [--check] [--version vX | --pre]
+vam upgrade [--check] [--version vX | --pre] [--no-init]
 ```
 
-`vam dock` is idempotent: a second run prints `unchanged` lines. `vam upgrade --version` and `--pre` cannot be combined. A hash mismatch exits `9` (`verify_failed`); every other failure exits non-zero with the reason on stderr. Details, the checks `upgrade` runs and the refusal inside a node bundle: [Releases](/getting-started/releases/#put-vam-on-your-path).
+`vam dock` is idempotent: a second run prints `unchanged` lines. `vam upgrade --version` and `--pre` cannot be combined. A hash mismatch exits `9` (`verify_failed`); every other failure exits non-zero with the reason on stderr. On a node (`vamd` beside `vam`) it upgrades the whole bundle and reruns `vam node init`; `--no-init` skips that last step. Details and the checks `upgrade` runs: [Releases](/getting-started/releases/#put-vam-on-your-path).
 
 ---
 
