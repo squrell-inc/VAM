@@ -1,0 +1,78 @@
+id: a-reply-to-a-busy-asker-waits-and-survives-a-stop
+title: A reply to a busy asker waits behind the live task and survives a Stop
+tags: [members, delegation, approval]
+needs: process
+description: >
+  The asker's Space has a live task when the colleague replies. The report queues behind it and is not steered in. The asker stops the live task and the report task still runs afterwards, once.
+given:
+  - { piece: org-member, as: asker }
+  - { piece: org-member-email, as: ada }
+  - { piece: agent-that-asks-colleagues, as: asks }
+  - { piece: agent-that-answers-colleagues, as: answers }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:answers}}" } }
+  - chat: { text: "e2e-step:ask Ask {ada.username} to send me the Q3 figures", agent: asks, as: asker, mentions: ["{ada.userId}"] }
+  - expect: { approval: pending, tool: ask_person }
+  - approve: { as: asker }
+  - expect: { run: succeeded }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.threadId, as: rq_thread } }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.spaceId, as: rq_space } }
+  - chat: { text: "e2e-step:busy Check slowly", agent: asks, as: asker, wait: false }
+  - expect: { event: tool.invoked, tool: run }
+  - chat: { text: "e2e-step:ada Please answer the request", agent: answers, as: ada, thread: { id: "{{rq_thread}}", space: "{{rq_space}}" } }
+  - expect: { approval: pending, tool: request_reply, fields: { approvalMessage: { contains: "Reply to " } } }
+  - approve: { as: ada }
+  - expect: { run: succeeded }
+  - stop: { of: 1 }
+  - wait-run: { agent: asks, as: asker }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 1, event: inbox.delivered, absent: true }
+  - expect: { of: 3, thread-records: { kind: message, role: user, contains: "<vam:reply", min: 1, max: 1, fields: { message.role: user } } }
+  - expect: { of: 3, thread-records: { kind: task_start, fields: { detail.source.kind: request } } }
+guards:
+  - vam:crates/vam-orchestrator/src/requests.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/inbox_store.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/notifications.rs
+  - vam:crates/vam-orchestrator/src/delegation/report.rs
+mock:
+  - when: { step: ask, toolName: ask_person }
+    reply: { text: "Asked." }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { contains: "<vam:reply" }
+    reply: { text: "Ada has answered." }
+  - when: { step: busy, toolName: run }
+    reply: { text: "Stopped." }
+  - when: { step: busy, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 40" } } }
+  - when: { step: ada, toolName: request_reply }
+    reply: { text: "Done." }
+  - when: { step: ada, lastRole: user, contains: "has already executed" }
+    reply: { text: "Done." }
+  - when: { step: ada, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not sent." }
+  - when: { step: ada, stepStart: true }
+    reply:
+      toolCall:
+        name: request_reply
+        args: { text: "Q3 figures attached in the next message: revenue 4.2M." }
+status: pending
+expectFail: { step: when.10, class: product }
