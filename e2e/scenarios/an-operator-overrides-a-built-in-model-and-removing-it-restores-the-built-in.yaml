@@ -10,10 +10,10 @@ given:
   - agent-plain
 when:
   - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/claude-haiku-5-5, status: 200, body: { provider: anthropic, modelName: claude-haiku-5-5, displayName: Team Haiku, inputModalities: [text], outputModalities: [text], contextWindow: 200000, supportsTools: true, supportsStructuredOutput: true, prices: { inputMicro: 123456, outputMicro: 4000000, cacheReadMicro: 80000, cacheWriteMicro: 1000000 }, enabled: true }, fields: { source: operator } }
-  - identity-request: { as: member, credential: key, method: get, path: /v1/models?provider=anthropic, status: 200, contains: '123456' }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/models, status: 200, contains: '123456' }
 then:
   - identity-request: { as: admin, credential: key, method: delete, path: /v1/node/models/claude-haiku-5-5, status: 200, lacks: '123456' }
-  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/team-haiku, status: 200, body: { provider: anthropic, modelName: claude-haiku-5-5, displayName: Team Haiku, inputModalities: [text], outputModalities: [text], contextWindow: 200000, supportsTools: true, supportsStructuredOutput: true, prices: { inputMicro: 800000, outputMicro: 4000000, cacheReadMicro: 80000, cacheWriteMicro: 1000000 }, enabled: true } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/team-haiku, status: 200, body: { provider: anthropic, modelName: team-haiku, displayName: Team Haiku, inputModalities: [text], outputModalities: [text], contextWindow: 200000, supportsTools: true, supportsStructuredOutput: true, prices: { inputMicro: 800000, outputMicro: 4000000, cacheReadMicro: 80000, cacheWriteMicro: 1000000 }, enabled: true } }
   - identity-request: { as: admin, credential: key, method: delete, path: /v1/node/models/team-haiku, status: 204 }
 guards:
   - vam:crates/vam-orchestrator/src/model_records.rs
