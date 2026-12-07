@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: memory
-current_phase: M4
+current_phase: M5
 design_docs:
   - design/memory.md
   - design/memory-personal.md
@@ -39,15 +39,15 @@ search indexes, embeddings. No change to Ask a colleague.
 | M1 | Context contract | none | `spec/features/memory/1-context-contract.md` | [x] |
 | M2 | Agent discovery | M1 | `spec/features/memory/2-agent-discovery.md` | [x] |
 | M3 | Squrell PA and descriptions | M2 | `spec/features/memory/3-pa-and-descriptions.md` | [x] |
-| M4 | Memory broker and rules (event log) | M1 | `spec/features/memory/4-memory-broker.md` | [ ] |
+| M4 | Memory broker and rules (event log) | M1 | `spec/features/memory/4-memory-broker.md` | [x] |
 | M5 | Personal and Space kinds | M4 | `spec/features/memory/5-personal-and-space.md` | [ ] |
-| M6 | Pinned brief | M4 | `spec/features/memory/6-pinned-brief.md` | [ ] |
+| M6 | Pinned brief | M4, M5 | `spec/features/memory/6-pinned-brief.md` | [ ] |
 | M7 | Benchmark harness (LoCoMo, LongMemEval, mem0 OSS baseline) | M5 | tbd | [ ] |
 | M8 | Episodic ingest | M7 | tbd | [ ] |
 | M9 | Embeddings from model records + sqlite-vec, hybrid search | M8, model records | tbd | [ ] |
 | M10 | Strength score, tiers, daily sweep | M9 | tbd | [ ] |
 | M11 | Similar-fact check, `replaces` | M9 | tbd | [ ] |
-| M12 | Erase hook, re-embed, rebuild | M9 | tbd | [ ] |
+| M12 | Erase hook (also the prompt store and per-run hook context rows), re-embed, rebuild | M9 | tbd | [ ] |
 | M13 | Qdrant, then Pinecone, as vector storage | M12 | tbd | [ ] |
 | M14 | Nightly review run | M10 | tbd | [ ] |
 | M15, M16 | Reranker and entity links if needed; crypto-shredding, multi-node | later | tbd | [ ] |
@@ -294,3 +294,4 @@ All defaults below taken. OQ4: class A row on MB-R2, W2 adds `vam-memory-broker`
 | 2026-12-07 | Part 3 design (`design/memory-personal.md`) approved: coordinator for Roshan, P1 by Roshan. Broker internals (`design/memory-broker.md`) approved by Roshan, Q1-Q10 as recommended. Decision 25 added. Phases M4-M16 listed; release is one combined release planned by the coordinator. |
 | 2026-12-07 | M4 built on the phase branch: W0 stub + S7-S9; W1 store (event log, fact_texts, rules, rebuild); W3 remember/recall/docs; W2 host-only exports + node init memory + bundle. Mock gains `unoffered: true` so S8 can send a call the model was never offered (harness only, no `then` change). S7, S8, S9 and the must-stay-green set pass locally. PR into the lane waits for #320. |
 | 2026-12-07 | M4 phase review: all 28 requirements met, no blocking finding. Class A rows added (R7 stricter split, R12 unknown keys ignored, R13 idempotency table, one-call-at-a-time mutex, mock `unoffered` flag); docs say `recall` is called from M5. Tracked: tenant ids that differ only by case on case-insensitive filesystems (Linux production unaffected); idempotency table pruning with M10; S8 could assert the refusal text. |
+| 2026-12-07 | M4 closed: VAM #328 merged into the lane (a7ba726), CI green; spec verified. M5 (MS-R1..R21) and M6 (MPB-R1..R20, depends on M4 and M5) specs approved by the coordinator on Roshan's behalf. |
