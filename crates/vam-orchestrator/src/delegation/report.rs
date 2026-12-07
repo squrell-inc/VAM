@@ -788,6 +788,7 @@ fn enqueue_report_on(
             thread_ref: row.parent_thread_id.clone(),
             workspace_id: row.parent_space_id.clone(),
             queued_spec_json: Some(queued_spec_json),
+            mentions: None,
         },
         report_run_id,
     )

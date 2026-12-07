@@ -59,7 +59,8 @@ pub fn handle_pull_inbox(
                 .into_iter()
                 .map(|row| InboxMessage {
                     seq: row.seq,
-                    text: row.text,
+                    // The person's text, then a host line per person it tags (AC-R25).
+                    text: crate::mentions::delivered_text(store, &row.text, &row.mention_ids()),
                 })
                 .collect(),
             error: None,
@@ -493,6 +494,7 @@ pub fn merged_task(
         source: None,
         credential_id: None,
     };
+    let mentions = crate::mentions::union(steers.iter().map(InboxRow::mention_ids));
     let new = NewInboxRow {
         run_id: run_id.to_string(),
         mode: "QUEUE".into(),
@@ -504,6 +506,7 @@ pub fn merged_task(
         queued_spec_json: Some(
             serde_json::to_string(&start).map_err(|e| OrchestratorError::Core(e.to_string()))?,
         ),
+        mentions: crate::mentions::ids_to_json(&mentions),
     };
     Ok((new, queued))
 }
@@ -567,7 +570,16 @@ fn queue_run_steers(store: &SqliteWorkflowStore, run_id: &str) -> Result<bool, O
             Vec::new()
         }
     };
-    let pairs: Vec<(i64, String)> = steers.iter().map(|r| (r.seq, r.text.clone())).collect();
+    // The thread log holds what the guest was given: the text with its host lines.
+    let pairs: Vec<(i64, String)> = steers
+        .iter()
+        .map(|r| {
+            (
+                r.seq,
+                crate::mentions::delivered_text(store, &r.text, &r.mention_ids()),
+            )
+        })
+        .collect();
     let already = steers_in_log(&logged, &pairs);
     if !already.is_empty() {
         let done = store.mark_steers_delivered_by_seq(run_id, &already)?;
@@ -643,6 +655,7 @@ mod tests {
                 thread_ref: "main".into(),
                 workspace_id: "ws".into(),
                 queued_spec_json: None,
+                mentions: None,
             })
             .unwrap()
             .seq
@@ -929,6 +942,7 @@ mod tests {
                 thread_ref: "main".into(),
                 workspace_id: "ws".into(),
                 queued_spec_json: None,
+                mentions: None,
             })
             .unwrap();
         assert!(pull(&store, 0).messages.is_empty());

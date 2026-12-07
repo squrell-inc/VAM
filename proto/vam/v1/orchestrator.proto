@@ -1019,6 +1019,14 @@ message CreateRunRequest {
   // PUT /v1/playbooks and run it by spec.playbook_ref. The field number is kept.
   PlaybookSpec inline_playbook = 3;
   string idempotency_key = 4;
+  // People tagged in this message (AC-R22, AC-R24). Refused with 400 `mention_invalid:` for an unknown,
+  // deactivated or seeded user, the caller, or more than the limit; refused 403 for an App key.
+  repeated Mention mentions = 5;
+}
+
+// A tagged person, by user id.
+message Mention {
+  string user_id = 1;
 }
 
 message CreateRunResponse {

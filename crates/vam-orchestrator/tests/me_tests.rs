@@ -595,3 +595,43 @@ async fn get_me_shows_the_display_name_only_when_set() {
     let (_, me) = send(&app, "GET", "/v1/me", &key, None, "").await;
     assert_eq!(me["displayName"], "Alice A");
 }
+
+#[tokio::test]
+async fn notification_prefs_accept_request_received() {
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    store
+        .create_managed_user("alice", "alice", "alice-secret", UserRole::Member)
+        .unwrap();
+    let key = mint_owned_key(&store, "alice", MEMBER_SCOPES);
+    let app = test_app(app_state_http_only(store));
+
+    // The kind is listed with its default before anything is set.
+    let (status, body) = send(&app, "GET", "/v1/me/notification-prefs", &key, None, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["effective"]["request.received"], "immediate", "{body}");
+    // It can be turned off and sent inside quiet hours like any other kind.
+    let (status, body) = send(
+        &app,
+        "PUT",
+        "/v1/me/notification-prefs",
+        &key,
+        Some("p1"),
+        r#"{"kinds":{"request.received":"off"},"always":["request.received"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kinds"]["request.received"], "off", "{body}");
+    assert_eq!(body["always"], serde_json::json!(["request.received"]));
+    assert_eq!(body["effective"]["request.received"], "off", "{body}");
+    // An unknown kind is still refused.
+    let (status, _) = send(
+        &app,
+        "PUT",
+        "/v1/me/notification-prefs",
+        &key,
+        Some("p2"),
+        r#"{"kinds":{"request.nope":"off"}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

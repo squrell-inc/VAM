@@ -13990,3 +13990,289 @@ async fn admin_display_name_route_scopes_and_targets() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["user"].get("displayName").is_none(), "{body}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Ask-colleague AC1: GET /v1/people and mentions on POST /v1/runs
+// ---------------------------------------------------------------------------------------------
+
+async fn get_people(app: &axum::Router, secret: &str, q: &str) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .clone()
+        .oneshot(bearer_get(&format!("/v1/people?q={q}"), secret))
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response_body(response).await;
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+    )
+}
+
+fn people_ids(body: &serde_json::Value) -> Vec<String> {
+    body["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["userId"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn release_plain_agent(store: &SqliteWorkflowStore, urn: &str) {
+    let spec = vam_spec::v1::AgentSpec {
+        resource_id: Some(ResourceId { urn: urn.into() }),
+        display_name: "Plain".into(),
+        description: "t".into(),
+        role: "t".into(),
+        instruction_source: Some(
+            vam_spec::v1::agent_spec::InstructionSource::SystemInstructions("t".into()),
+        ),
+        allow_any_playbook: true,
+        ..Default::default()
+    };
+    store
+        .put_agent_released_with_owner(&spec, vam_orchestrator::users::LOCAL_USER_ID)
+        .expect("agent");
+}
+
+#[tokio::test]
+async fn people_list_matches_words_and_usernames_and_leaves_out_who_it_must() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    store.initialize_catalog_schema().unwrap();
+    let me_secret = member_secret_for(&store, "usr_me", "pplme");
+    let ada = store.create_user("usr_ada", "pplada").unwrap().user_id;
+    let raj = store.create_user("usr_raj", "pplraj").unwrap().user_id;
+    let gone = store
+        .create_user("usr_gone", "pplrao-gone")
+        .unwrap()
+        .user_id;
+    let nora = store.create_user("usr_nora", "pplnora").unwrap().user_id;
+    store.set_display_name(&ada, Some("Ada Rao")).unwrap();
+    store.set_display_name(&gone, Some("Rao Gone")).unwrap();
+    store.set_display_name("usr_me", Some("Rao Me")).unwrap();
+    store.deactivate_user(&gone).unwrap();
+    // Seeded rows and a marketplace owner row never appear.
+    store.create_user("marketplace:rao", "pplrao-market").ok();
+    // Seven more matches to prove the cap and the order.
+    for n in 0..7 {
+        store
+            .create_user(&format!("usr_z{n}"), &format!("pplzed{n}"))
+            .unwrap();
+    }
+    release_plain_agent(&store, "urn:vam:agent:local.vam.dev/acme/ppl-plain");
+    store
+        .set_user_primary(
+            &ada,
+            Some(("urn:vam:agent:local.vam.dev/acme/ppl-plain", None)),
+        )
+        .unwrap();
+    let app = test_app(app_state_http_only(store.clone()));
+
+    // A word of the display name, case ignored; hasAssistant true for ada, false for raj.
+    store.set_display_name(&raj, Some("Raj Rao")).unwrap();
+    let (status, body) = get_people(&app, &me_secret, "RA").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Order by label: "Ada Rao", "Raj Rao"; never the caller ("Rao Me"), the deactivated
+    // "Rao Gone", or the marketplace row.
+    assert_eq!(people_ids(&body), vec![ada.clone(), raj.clone()], "{body}");
+    assert_eq!(body["people"][0]["label"], "Ada Rao");
+    assert_eq!(body["people"][0]["username"], "pplada");
+    assert_eq!(body["people"][0]["hasAssistant"], true);
+    assert_eq!(body["people"][1]["hasAssistant"], false);
+    // A username prefix, and a name prefix that is not a word start finds nobody.
+    let (_, body) = get_people(&app, &me_secret, "pplno").await;
+    assert_eq!(people_ids(&body), vec![nora.clone()]);
+    let (_, body) = get_people(&app, &me_secret, "ao").await;
+    assert!(people_ids(&body).is_empty(), "{body}");
+    // The caller is never listed, even by their own username.
+    let (_, body) = get_people(&app, &me_secret, "pplme").await;
+    assert!(people_ids(&body).is_empty(), "{body}");
+    // The seeded rows and the marketplace row.
+    for q in [
+        "op",
+        "operator",
+        "lo",
+        "local",
+        "ppl%72ao-market",
+        "marketplace",
+    ] {
+        let (status, body) = get_people(&app, &me_secret, q).await;
+        assert_eq!(status, StatusCode::OK, "{q}: {body}");
+        assert!(
+            people_ids(&body)
+                .iter()
+                .all(|id| id != "operator" && id != "local" && !id.starts_with("marketplace:")),
+            "{q}: {body}"
+        );
+    }
+    // `%` and `_` are literal: they match no name.
+    for q in ["%%", "__", "p%"] {
+        let (status, body) = get_people(&app, &me_secret, &q.replace('%', "%25")).await;
+        assert_eq!(status, StatusCode::OK, "{q}: {body}");
+        assert!(people_ids(&body).is_empty(), "{q}: {body}");
+    }
+    // At most five, in label then username order.
+    let (_, body) = get_people(&app, &me_secret, "pplzed").await;
+    let ids = people_ids(&body);
+    assert_eq!(ids.len(), 5, "{body}");
+    assert_eq!(ids, (0..5).map(|n| format!("usr_z{n}")).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn people_list_needs_runs_write_and_a_valid_q() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let secret = member_secret_for(&store, "usr_q", "pplq");
+    // A key without runs:write is refused.
+    let weak = mint_api_key_secret();
+    store
+        .create_api_key_owned(
+            "weak-key",
+            "weak",
+            &weak,
+            "User::\"weak\"",
+            &["catalog:read".to_string()],
+            "usr_q",
+        )
+        .unwrap();
+    let app = test_app(app_state_http_only(store));
+    let (status, body) = get_people(&app, &weak, "ad").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    // q: trimmed, 2 to 64 characters; missing is the same 400.
+    for q in ["", "n", "%20n%20", &"x".repeat(65)] {
+        let (status, body) = get_people(&app, &secret, q).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{q}: {body}");
+    }
+    let response = app
+        .clone()
+        .oneshot(bearer_get("/v1/people", &secret))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let (status, body) = get_people(&app, &secret, "%20ad%20").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = get_people(&app, &secret, &"x".repeat(64)).await;
+    assert_eq!(status, StatusCode::OK);
+    // No token: 401.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/people?q=ad")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn mentions_are_checked_in_one_message_and_stored_deduplicated() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let (store, app, secret) = inbox_app().await;
+    let ada = store.create_user("usr_ada", "mnada").unwrap().user_id;
+    let bob = store.create_user("usr_bob", "mnbob").unwrap().user_id;
+    let gone = store.create_user("usr_gone", "mngone").unwrap().user_id;
+    store.deactivate_user(&gone).unwrap();
+    live_task(&store, "mention-ws", "main", LOCAL_USER_ID);
+    let with = |key: &str, mentions: serde_json::Value| {
+        let mut body = steer_body(
+            "mention-ws",
+            "main",
+            key,
+            serde_json::json!({"prompt": format!("hi {key}"), "model": "mock-model"}),
+        );
+        body["mentions"] = mentions;
+        body
+    };
+    let m = |ids: &[&str]| {
+        serde_json::Value::Array(
+            ids.iter()
+                .map(|id| serde_json::json!({ "userId": id }))
+                .collect(),
+        )
+    };
+
+    // Refused in one message, and nothing is steered or queued.
+    let five: Vec<String> = (0..5)
+        .map(|n| {
+            store
+                .create_user(&format!("usr_f{n}"), &format!("mnf{n}"))
+                .unwrap()
+                .user_id
+        })
+        .collect();
+    let five_refs: Vec<&str> = five.iter().map(String::as_str).collect();
+    for (n, bad) in [
+        m(&["usr_aaaaaaaaaaaaaaaaaaaaaaaaaa"]),
+        m(&[LOCAL_USER_ID]),
+        m(&["operator"]),
+        m(&["marketplace:x"]),
+        m(&[&gone]),
+        m(&[&ada, &gone]),
+        m(&five_refs),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (status, body) = post_json(
+            &app,
+            "/v1/runs",
+            &secret,
+            &format!("bad-{n}"),
+            with(&format!("bad-{n}"), bad),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{n}: {body}");
+        assert!(body.to_string().contains("mention_invalid:"), "{n}: {body}");
+    }
+    assert!(store.list_inbox_messages(INBOX_RUN).unwrap().is_empty());
+
+    // A steered message stores its ids once each, in the order sent.
+    let (status, body) = post_json(
+        &app,
+        "/v1/runs",
+        &secret,
+        "good-1",
+        with("good-1", m(&[&bob, &ada, &bob])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let rows = store.list_inbox_messages(INBOX_RUN).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].mention_ids(), vec![bob.clone(), ada.clone()]);
+    // The person's text is kept as typed; the host line is added only on delivery.
+    assert_eq!(rows[0].text, "hi good-1");
+
+    // A message with no tags stores none.
+    let (status, _) = post_json(
+        &app,
+        "/v1/runs",
+        &secret,
+        "good-2",
+        steer_body(
+            "mention-ws",
+            "main",
+            "good-2",
+            serde_json::json!({"prompt": "plain", "model": "mock-model"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let rows = store.list_inbox_messages(INBOX_RUN).unwrap();
+    assert!(rows[1].mentions.is_none());
+
+    // A queued message (another thread on the busy Space) keeps them in its row.
+    let mut queued = with("good-3", m(&[&ada]));
+    queued["spec"]["inboxMode"] = serde_json::json!("QUEUE");
+    let (status, body) = post_json(&app, "/v1/runs", &secret, "good-3", queued).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let rows = store.list_inbox_messages(INBOX_RUN).unwrap();
+    assert_eq!(rows[2].mode, "QUEUE");
+    assert_eq!(rows[2].mention_ids(), vec![ada.clone()]);
+}

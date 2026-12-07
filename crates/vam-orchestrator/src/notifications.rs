@@ -62,10 +62,12 @@ pub enum Kind {
     AgentUpdated,
     ChangeRequested,
     ChangeDecided,
+    /// A colleague's request reached the recipient's request thread (ask-colleague AC1).
+    RequestReceived,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 17] = [
+    pub const ALL: [Kind; 18] = [
         Kind::ApprovalPending,
         Kind::QuestionAsked,
         Kind::GateOpened,
@@ -83,6 +85,7 @@ impl Kind {
         Kind::AgentUpdated,
         Kind::ChangeRequested,
         Kind::ChangeDecided,
+        Kind::RequestReceived,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -104,6 +107,7 @@ impl Kind {
             Kind::AgentUpdated => "agent.updated",
             Kind::ChangeRequested => "change.requested",
             Kind::ChangeDecided => "change.decided",
+            Kind::RequestReceived => "request.received",
         }
     }
 
@@ -120,7 +124,8 @@ impl Kind {
             | Kind::GateOpened
             | Kind::ConnectionNeedsReauth
             | Kind::AccessRequested
-            | Kind::ChangeRequested => Severity::Action,
+            | Kind::ChangeRequested
+            | Kind::RequestReceived => Severity::Action,
             Kind::RunFinished
             | Kind::ReportArrived
             | Kind::TriggerFired
@@ -198,6 +203,8 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::ChangeRequested => format!("{agent} proposes a change: {detail}"),
         // `detail` is `approved`, `refused` or `failed`.
         Kind::ChangeDecided => format!("Your proposed change for {agent} was {detail}"),
+        // `detail` is the asker's label (a name the host owns), never the request text.
+        Kind::RequestReceived => format!("Request from {detail}"),
     };
     let mut body = match kind {
         Kind::ApprovalPending => format!("Tool: {detail}"),
@@ -208,6 +215,7 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::AgentUpdated => "Open the Space to see the change.".to_string(),
         Kind::ChangeRequested => "Open the change request to approve or refuse it.".to_string(),
         Kind::ChangeDecided => "Open the change request to see the outcome.".to_string(),
+        Kind::RequestReceived => "Open the request thread to read it and reply.".to_string(),
         _ => detail.to_string(),
     };
     if let Some(at) = expires_at {
@@ -720,6 +728,52 @@ fn record_access_requested_copy(
                 "verb": kind.action_verb(),
                 "target": { "kind": "access_request", "id": request_id },
                 "api": format!("POST /v1/access-requests/{request_id}/decide"),
+            }),
+        },
+    )
+}
+
+/// `request.received` for a request that was just stored: `action`, verb `open`, subject = the
+/// request id, target the request thread. The stored title and body are host text; the asker's
+/// message is never copied (reads attach it, fenced). Not a decision kind here. Runs on the
+/// transaction that holds the request, so it records nothing twice.
+#[allow(dead_code)] // called by `ask_person` (AC1 W2)
+pub(crate) fn record_request_received(
+    tx: &Connection,
+    request_id: &str,
+    asker_user_id: &str,
+    recipient_user_id: &str,
+    space_id: &str,
+    thread_id: &str,
+    agent_urn: &str,
+) -> Result<RecordOutcome, OrchestratorError> {
+    let kind = Kind::RequestReceived;
+    let asker = crate::users::person_on(tx, asker_user_id)
+        .map(|p| p.label)
+        .unwrap_or_else(|| "a colleague".to_string());
+    let agent_label = access_agent_label(tx, agent_urn);
+    let (title, body) = render(kind, &agent_label, &asker, None);
+    record(
+        tx,
+        &NewNotification {
+            user_id: recipient_user_id.to_string(),
+            kind,
+            severity: kind.severity(),
+            subject_key: request_id.to_string(),
+            run_id: None,
+            space_id: Some(space_id.to_string()),
+            thread_id: Some(thread_id.to_string()),
+            approval_id: None,
+            grant_id: None,
+            receipt_digest: None,
+            agent_urn: agent_urn.to_string(),
+            agent_label,
+            via: None,
+            title,
+            body,
+            action: json!({
+                "verb": kind.action_verb(),
+                "target": { "kind": "thread", "id": thread_id },
             }),
         },
     )
@@ -2340,6 +2394,47 @@ mod tests {
             receipt_digest: Some("sha256:r".into()),
             succeeded,
         }
+    }
+
+    #[test]
+    fn request_received_is_recorded_without_the_message() {
+        let s = store();
+        let asker = s.create_user("ada", "ada").unwrap().user_id;
+        let to = s.create_user("bob", "bob").unwrap().user_id;
+        s.set_display_name(&asker, Some("Ada Rao")).unwrap();
+        let secret_text = "please send the contract";
+        let c = s.connection.lock().unwrap();
+        let RecordOutcome::Inserted(id) = record_request_received(
+            &c,
+            "rq_1",
+            &asker,
+            &to,
+            "sp_b",
+            "th_b",
+            "urn:vam:agent:a/b/c",
+        )
+        .unwrap() else {
+            panic!("inserted")
+        };
+        // The same request records nothing twice.
+        assert!(matches!(
+            record_request_received(&c, "rq_1", &asker, &to, "sp_b", "th_b", "urn:vam:agent:a/b/c")
+                .unwrap(),
+            RecordOutcome::Updated(u) if u == id
+        ));
+        drop(c);
+        let j = s.get_notification(&to, &id).unwrap().to_json();
+        assert_eq!(j["kind"], "request.received");
+        assert_eq!(j["severity"], "action");
+        assert_eq!(j["title"], "Request from Ada Rao");
+        assert_eq!(j["action"]["verb"], "open");
+        assert_eq!(j["action"]["target"]["id"], "th_b");
+        assert_eq!(j["threadId"], "th_b");
+        assert!(!j.to_string().contains(secret_text));
+        assert!(Kind::ALL.contains(&Kind::RequestReceived));
+        assert_eq!(Kind::parse("request.received"), Some(Kind::RequestReceived));
+        // Not a decision kind: nothing here resolves it.
+        assert!(!Kind::RequestReceived.is_decision());
     }
 
     #[test]

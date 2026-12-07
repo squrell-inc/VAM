@@ -911,6 +911,9 @@ impl SqliteWorkflowStore {
         // the grant credential that fired it.
         let _ = connection.execute("ALTER TABLE runs ADD COLUMN source TEXT", []);
         let _ = connection.execute("ALTER TABLE runs ADD COLUMN credential_id TEXT", []);
+        // The people tagged in the message that started this task: a JSON array of user ids, NULL
+        // for none (ask-colleague AC-R24). Nullable, added at start.
+        let _ = connection.execute("ALTER TABLE runs ADD COLUMN mentions TEXT", []);
         Ok(())
     }
 

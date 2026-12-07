@@ -75,6 +75,8 @@ pub struct Candidate<'a> {
     pub workspace_id: &'a str,
     pub thread_ref: &'a str,
     pub skip_if_busy: bool,
+    /// The people tagged in this message, already checked (`create_run`).
+    pub mentions: &'a [String],
 }
 
 struct Busy {
@@ -264,6 +266,7 @@ fn submit(
     thread_ref: &str,
     workspace_id: &str,
     queued_spec_json: Option<String>,
+    mentions: &[String],
 ) -> Result<InboxReceipt, OrchestratorError> {
     if text.trim().is_empty() {
         return Err(invalid("a message needs text"));
@@ -284,6 +287,7 @@ fn submit(
         thread_ref: thread_ref.to_string(),
         workspace_id: workspace_id.to_string(),
         queued_spec_json,
+        mentions: crate::mentions::ids_to_json(mentions),
     })?;
     if is_new {
         crate::inbox::emit_received(&state.store, run_id, row.seq, mode);
@@ -314,6 +318,7 @@ fn queue_message(
     idempotency_key: &str,
     thread_ref: &str,
     workspace_id: &str,
+    mentions: &[String],
 ) -> Result<InboxReceipt, OrchestratorError> {
     let text = input_string(resolved, "prompt").unwrap_or_default();
     if text.trim().is_empty() {
@@ -351,6 +356,7 @@ fn queue_message(
         queued_spec_json: Some(
             serde_json::to_string(&start).map_err(|e| OrchestratorError::Core(e.to_string()))?,
         ),
+        mentions: crate::mentions::ids_to_json(mentions),
     };
     let queued = NewQueuedRun {
         run_id: queued_id,
@@ -523,6 +529,7 @@ pub fn admit(c: Candidate<'_>) -> Result<Admit, ApiError> {
             &c.spec.idempotency_key,
             c.thread_ref,
             c.workspace_id,
+            c.mentions,
         ) {
             Ok(receipt) => Ok(Admit::Queued { receipt }),
             // The run ended between the check and the insert.
@@ -549,6 +556,7 @@ pub fn admit(c: Candidate<'_>) -> Result<Admit, ApiError> {
         c.thread_ref,
         c.workspace_id,
         None,
+        c.mentions,
     ) {
         Ok(receipt) => Ok(Admit::Steered {
             run_id: busy.run_id,
@@ -656,6 +664,7 @@ pub(super) async fn send_run_message(
             &key,
             &thread_ref,
             &workspace_id,
+            &[],
         )?;
         return queued_message_response(state, receipt);
     }
@@ -669,6 +678,7 @@ pub(super) async fn send_run_message(
         &thread_ref,
         &workspace_id,
         None,
+        &[],
     )?;
     let resp = SendRunMessageResponse {
         status: Some(build_run_status(state, run_id)?),

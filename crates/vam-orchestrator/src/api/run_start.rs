@@ -305,6 +305,41 @@ fn require_agent_admission(
         .map(|_| ())
 }
 
+/// The host's side of a tagged first message (AC-R25): one host line per person after the
+/// person's text, and the people as the reserved `mentioned_people` input (a client-sent value is
+/// dropped; with no people the input is absent and the text is untouched).
+fn apply_mentions(spec: &mut vam_spec::v1::RunSpec, people: &[vam_spec::v1::Person]) {
+    spec.inputs = crate::mentions::insert_people(spec.inputs.take(), people);
+    if !people.is_empty() {
+        let text = crate::run_context::extract_prompt_from_inputs(spec);
+        crate::inbox::set_prompt(spec, &crate::mentions::with_host_lines(&text, people));
+    }
+}
+
+fn app_key_mention_refusal() -> OrchestratorError {
+    OrchestratorError::PermissionDenied("an App key cannot tag people".into())
+}
+
+/// Checks the tags of a message that comes in at `POST /v1/runs`, before anything is started,
+/// queued or steered: an App key is refused (403); an entry that is unknown, deactivated, the
+/// caller, a seeded or `marketplace:` row, or more than the limit is one 400 `mention_invalid:`.
+/// Returns the ids de-duplicated, in the order sent.
+pub fn check_mentions(
+    store: &crate::workflow::SqliteWorkflowStore,
+    caller: &RunCaller,
+    mentions: &[vam_spec::v1::Mention],
+    max: usize,
+) -> Result<Vec<String>, OrchestratorError> {
+    if mentions.is_empty() {
+        return Ok(Vec::new());
+    }
+    if caller.app_id.is_some() {
+        return Err(app_key_mention_refusal());
+    }
+    let ids: Vec<String> = mentions.iter().map(|m| m.user_id.clone()).collect();
+    crate::mentions::validate(store, &caller.owner_user_id, &ids, max)
+}
+
 /// Starts a run for `caller` from `req`, or hands the message to the live run / the queue.
 pub async fn start_run(
     state: &AppState,
@@ -314,6 +349,13 @@ pub async fn start_run(
 ) -> Result<StartOutcome, StartError> {
     // First, before the idempotency lookup, a Space, an inbox admission or any write.
     refuse_inline_parts(&req)?;
+    // The tags were checked where the message came in (`check_mentions`); a queued message
+    // brings its stored ones. An App key never carries any.
+    let mentions: Vec<String> =
+        crate::mentions::dedupe(req.mentions.iter().map(|m| m.user_id.clone()));
+    if !mentions.is_empty() && caller.app_id.is_some() {
+        return Err(app_key_mention_refusal().into());
+    }
     let mut spec = req
         .spec
         .ok_or_else(|| OrchestratorError::InvalidContract("RunSpec required".into()))?;
@@ -443,6 +485,7 @@ pub async fn start_run(
         workspace_id: &workspace_id,
         thread_ref: &thread_ref,
         skip_if_busy: opts.skip_if_busy,
+        mentions: &mentions,
     })? {
         inbox::Admit::Proceed => {}
         inbox::Admit::Steered { run_id, receipt } => {
@@ -691,6 +734,13 @@ pub async fn start_run(
     };
     spec.inputs = crate::delegation::insert_agents(spec.inputs.clone(), &delegate_agents);
 
+    // Tags (AC-R25): the host line per person after the person's text, and the people as the
+    // reserved run input the `ask_person` schema reads. A client-sent value is dropped.
+    apply_mentions(
+        &mut spec,
+        &crate::mentions::people_for(&state.store, &mentions),
+    );
+
     let agent_urn = crate::run_context::agent_urn(&agent);
     let agent_digest = crate::run_context::agent_digest_hex(&agent, &spec);
     let spec_json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec)
@@ -717,6 +767,9 @@ pub async fn start_run(
         caller.credential_id.as_deref(),
     )?;
 
+    if !mentions.is_empty() {
+        state.store.set_run_mentions(&run_id, &mentions)?;
+    }
     state.store.create_run(&ResourceId {
         urn: run_id.clone(),
     })?;
@@ -884,4 +937,157 @@ pub async fn start_run(
         session_id,
         agent_version,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workflow::SqliteWorkflowStore;
+    use vam_spec::v1::{Mention, Person, RunSpec};
+
+    fn caller(owner: &str, app_id: Option<&str>) -> RunCaller {
+        RunCaller {
+            owner_user_id: owner.to_string(),
+            principal: format!("User::\"{owner}\""),
+            role: crate::users::UserRole::Member,
+            scopes: vec!["runs:write".to_string()],
+            credential_id: None,
+            users_admin: false,
+            source: RunSource::Person {
+                surface: "api".to_string(),
+            },
+            not_after: None,
+            key_id: "key".to_string(),
+            name: "key".to_string(),
+            session_token: false,
+            key_owner_user_id: owner.to_string(),
+            app_id: app_id.map(String::from),
+        }
+    }
+
+    fn tags(ids: &[&str]) -> Vec<Mention> {
+        ids.iter()
+            .map(|id| Mention {
+                user_id: id.to_string(),
+            })
+            .collect()
+    }
+
+    fn members() -> (SqliteWorkflowStore, String, String, String) {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let me = store.create_user("me", "me").unwrap().user_id;
+        let ada = store.create_user("ada", "ada").unwrap().user_id;
+        let bob = store.create_user("bob", "bob").unwrap().user_id;
+        (store, me, ada, bob)
+    }
+
+    #[test]
+    fn an_app_key_cannot_mention() {
+        let (store, me, ada, _) = members();
+        let app = caller(&me, Some("app_abcdefghijklmnopqrstuvwxyz"));
+        let err = check_mentions(&store, &app, &tags(&[&ada]), 4).unwrap_err();
+        assert!(
+            matches!(err, OrchestratorError::PermissionDenied(_)),
+            "{err:?}"
+        );
+        // No tags, no refusal: an App key still starts runs.
+        assert!(check_mentions(&store, &app, &[], 4).unwrap().is_empty());
+        // The same tags from an ordinary key pass.
+        assert_eq!(
+            check_mentions(&store, &caller(&me, None), &tags(&[&ada]), 4).unwrap(),
+            vec![ada]
+        );
+    }
+
+    #[test]
+    fn invalid_mentions_on_a_live_task_queue_and_steer_nothing() {
+        // The check runs in `create_run` before `start_run` admits a message to a live task, so
+        // a refusal is the whole answer: it returns before anything can be queued or steered.
+        let (store, me, ada, bob) = members();
+        let gone = store.create_user("gone", "gone").unwrap().user_id;
+        store.deactivate_user(&gone).unwrap();
+        let live = caller(&me, None);
+        let five: Vec<String> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|n| store.create_user(n, n).unwrap().user_id)
+            .collect();
+        let five_refs: Vec<&str> = five.iter().map(String::as_str).collect();
+        for bad in [
+            tags(&["usr_aaaaaaaaaaaaaaaaaaaaaaaaaa"]),
+            tags(&[&me]),
+            tags(&[&gone]),
+            tags(&["operator"]),
+            tags(&["local"]),
+            tags(&["marketplace:x"]),
+            tags(&[&ada, ""]),
+            tags(&five_refs),
+        ] {
+            match check_mentions(&store, &live, &bad, 4) {
+                Err(OrchestratorError::InvalidContract(m)) => {
+                    assert!(m.starts_with("mention_invalid:"), "{m}")
+                }
+                other => panic!("expected mention_invalid for {bad:?}, got {other:?}"),
+            }
+        }
+        // De-duplicated before counting; the limit follows the override.
+        assert_eq!(
+            check_mentions(&store, &live, &tags(&[&ada, &bob, &ada]), 2).unwrap(),
+            vec![ada.clone(), bob.clone()]
+        );
+        assert!(check_mentions(&store, &live, &tags(&[&ada, &bob]), 1).is_err());
+        // Nothing was queued or steered.
+        assert!(store.list_queued().unwrap().is_empty());
+    }
+
+    #[test]
+    fn mentions_reach_the_prompt_and_the_run_input() {
+        let ada = Person {
+            user_id: "usr_a".into(),
+            label: "Ada Rao".into(),
+            username: "ada".into(),
+        };
+        let mut spec = RunSpec::default();
+        crate::inbox::set_prompt(&mut spec, "ask her");
+        // A client cannot send the reserved input.
+        spec.inputs.as_mut().unwrap().fields.insert(
+            crate::mentions::MENTIONED_PEOPLE_FIELD.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("forged".into())),
+            },
+        );
+        apply_mentions(&mut spec, std::slice::from_ref(&ada));
+        assert_eq!(
+            crate::run_context::extract_prompt_from_inputs(&spec),
+            "ask her\n\n[vam: mentioned Ada Rao (@ada), user id usr_a]"
+        );
+        let field =
+            spec.inputs.as_ref().unwrap().fields[crate::mentions::MENTIONED_PEOPLE_FIELD].clone();
+        let Some(prost_types::value::Kind::StringValue(json)) = field.kind else {
+            panic!("a string input")
+        };
+        let people: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            people,
+            serde_json::json!([{"userId": "usr_a", "label": "Ada Rao", "username": "ada"}])
+        );
+        // No tags: the text is untouched and the input is absent, even a forged one.
+        let mut plain = RunSpec::default();
+        crate::inbox::set_prompt(&mut plain, "hello");
+        plain.inputs.as_mut().unwrap().fields.insert(
+            crate::mentions::MENTIONED_PEOPLE_FIELD.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("forged".into())),
+            },
+        );
+        apply_mentions(&mut plain, &[]);
+        assert_eq!(
+            crate::run_context::extract_prompt_from_inputs(&plain),
+            "hello"
+        );
+        assert!(!plain
+            .inputs
+            .unwrap()
+            .fields
+            .contains_key(crate::mentions::MENTIONED_PEOPLE_FIELD));
+    }
 }

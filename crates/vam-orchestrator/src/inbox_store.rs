@@ -54,6 +54,9 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     )?;
     // The credential a triggered queued fire came from (NULL for a person). Additive.
     let _ = connection.execute("ALTER TABLE run_inbox ADD COLUMN credential_id TEXT", []);
+    // The people tagged in a steered or queued message: a JSON array of user ids, NULL for none
+    // (ask-colleague AC-R24). Additive.
+    let _ = connection.execute("ALTER TABLE run_inbox ADD COLUMN mentions TEXT", []);
     // Backstop for "one queued fire per credential": the admit check is the answer, this
     // makes a race lose cleanly.
     connection.execute_batch(
@@ -76,6 +79,8 @@ pub struct NewInboxRow {
     pub workspace_id: String,
     /// The `RunSpec` JSON a QUEUE message will start. None for a steer.
     pub queued_spec_json: Option<String>,
+    /// The tagged user ids as a JSON array, None for none.
+    pub mentions: Option<String>,
 }
 
 /// A stored message.
@@ -95,11 +100,35 @@ pub struct InboxRow {
     pub delivered_at: Option<i64>,
     pub log_record_id: Option<String>,
     pub started_run_id: Option<String>,
+    /// The tagged user ids as a JSON array, None for none.
+    pub mentions: Option<String>,
+}
+
+/// [`SqliteWorkflowStore::run_mentions`] on a connection the caller holds.
+pub(crate) fn run_mentions_on(
+    connection: &Connection,
+    run_id: &str,
+) -> Result<Vec<String>, OrchestratorError> {
+    let raw: Option<Option<String>> = connection
+        .query_row(
+            "SELECT mentions FROM runs WHERE run_id = ?1",
+            params![run_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(crate::mentions::ids_from_json(raw.flatten().as_deref()))
+}
+
+impl InboxRow {
+    /// The tagged user ids, in the order they were sent.
+    pub fn mention_ids(&self) -> Vec<String> {
+        crate::mentions::ids_from_json(self.mentions.as_deref())
+    }
 }
 
 const COLUMNS: &str = "run_id, seq, mode, idempotency_key, owner_user_id, text, thread_ref,
     workspace_id, queued_spec_json, state, created_at, delivered_at, log_record_id,
-    started_run_id";
+    started_run_id, mentions";
 
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InboxRow> {
     Ok(InboxRow {
@@ -117,6 +146,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InboxRow> {
         delivered_at: row.get(11)?,
         log_record_id: row.get(12)?,
         started_run_id: row.get(13)?,
+        mentions: row.get(14)?,
     })
 }
 
@@ -242,10 +272,10 @@ fn insert_row_locked(
     connection.execute(
         "INSERT INTO run_inbox
            (run_id, seq, mode, idempotency_key, owner_user_id, text, thread_ref,
-            workspace_id, queued_spec_json, state, created_at)
+            workspace_id, queued_spec_json, state, created_at, mentions)
          VALUES (?1,
            (SELECT COALESCE(MAX(seq), 0) + 1 FROM run_inbox WHERE run_id = ?1),
-           ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+           ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             new.run_id,
             new.mode,
@@ -256,7 +286,8 @@ fn insert_row_locked(
             new.workspace_id,
             new.queued_spec_json,
             state,
-            crate::catalog::unix_timestamp()
+            crate::catalog::unix_timestamp(),
+            new.mentions
         ],
     )?;
     Ok((connection.query_row(&by_key, key_params, read_row)?, true))
@@ -466,6 +497,33 @@ impl SqliteWorkflowStore {
         Ok(ended)
     }
 
+    /// Stores the people tagged in the message that started `run_id` (a JSON array of user ids).
+    /// An empty list stores NULL.
+    pub fn set_run_mentions(
+        &self,
+        run_id: &str,
+        user_ids: &[String],
+    ) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        connection.execute(
+            "UPDATE runs SET mentions = ?2 WHERE run_id = ?1",
+            params![run_id, crate::mentions::ids_to_json(user_ids)],
+        )?;
+        Ok(())
+    }
+
+    /// The people tagged in the message that started `run_id`.
+    pub fn run_mentions(&self, run_id: &str) -> Result<Vec<String>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        run_mentions_on(&connection, run_id)
+    }
+
     /// Every queued message, oldest first (any workspace).
     pub fn list_queued(&self) -> Result<Vec<InboxRow>, OrchestratorError> {
         let connection = self
@@ -548,8 +606,8 @@ impl SqliteWorkflowStore {
         transaction.execute(
             "INSERT INTO run_inbox
                (run_id, seq, mode, idempotency_key, owner_user_id, text, thread_ref,
-                workspace_id, queued_spec_json, state, created_at, started_run_id)
-             VALUES (?1, ?2, 'QUEUE', ?3, ?4, ?5, ?6, ?7, ?8, 'queued', ?9, ?10)",
+                workspace_id, queued_spec_json, state, created_at, started_run_id, mentions)
+             VALUES (?1, ?2, 'QUEUE', ?3, ?4, ?5, ?6, ?7, ?8, 'queued', ?9, ?10, ?11)",
             params![
                 run_id,
                 seq,
@@ -560,7 +618,8 @@ impl SqliteWorkflowStore {
                 new.workspace_id,
                 new.queued_spec_json,
                 crate::catalog::unix_timestamp(),
-                queued.run_id
+                queued.run_id,
+                new.mentions
             ],
         )?;
         for steer in seqs {
@@ -890,7 +949,70 @@ mod tests {
             thread_ref: thread.into(),
             workspace_id: "ws1".into(),
             queued_spec_json: (mode == "QUEUE").then(|| "{\"threadRef\":\"t2\"}".into()),
+            mentions: None,
         }
+    }
+
+    #[test]
+    fn mentions_columns_added_and_read_null() {
+        // An older node's tables get both columns; rows written before read as no mentions.
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE run_inbox (
+                run_id TEXT NOT NULL, seq INTEGER NOT NULL, mode TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL, owner_user_id TEXT NOT NULL, text TEXT NOT NULL,
+                thread_ref TEXT NOT NULL DEFAULT 'main', workspace_id TEXT NOT NULL DEFAULT '',
+                queued_spec_json TEXT, state TEXT NOT NULL, created_at INTEGER NOT NULL,
+                delivered_at INTEGER, log_record_id TEXT, started_run_id TEXT,
+                PRIMARY KEY (run_id, seq));
+             INSERT INTO run_inbox (run_id, seq, mode, idempotency_key, owner_user_id, text,
+                state, created_at) VALUES ('r1', 1, 'STEER', 'k', 'u', 't', 'pending', 1);",
+        )
+        .unwrap();
+        initialize_schema(&c).unwrap();
+        initialize_schema(&c).unwrap();
+        let cols: Vec<String> = c
+            .prepare("PRAGMA table_info(run_inbox)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+        assert!(cols.iter().any(|x| x == "mentions"));
+        let row = c
+            .query_row(&format!("SELECT {COLUMNS} FROM run_inbox"), [], read_row)
+            .unwrap();
+        assert_eq!(row.mentions, None);
+        assert!(row.mention_ids().is_empty());
+        // The runs column reads NULL as no mentions too.
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        live_run(&store, "r9");
+        assert!(store.run_mentions("r9").unwrap().is_empty());
+        assert!(store.run_mentions("missing").unwrap().is_empty());
+    }
+
+    #[test]
+    fn queued_message_mentions_copy_to_the_started_run() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        live_run(&store, "r1");
+        let ids = vec!["usr_a".to_string(), "usr_b".to_string()];
+        let row = store
+            .insert_inbox_message(&NewInboxRow {
+                mentions: crate::mentions::ids_to_json(&ids),
+                ..new("r1", "k1", "QUEUE", "t2")
+            })
+            .unwrap();
+        assert_eq!(row.mention_ids(), ids);
+        let queued = store.list_queued().unwrap();
+        assert_eq!(queued[0].mention_ids(), ids);
+        // The starter hands the row's ids to the run it starts, which keeps them.
+        live_run(&store, "r2");
+        store
+            .set_run_mentions("r2", &queued[0].mention_ids())
+            .unwrap();
+        assert_eq!(store.run_mentions("r2").unwrap(), ids);
+        store.set_run_mentions("r2", &[]).unwrap();
+        assert!(store.run_mentions("r2").unwrap().is_empty());
     }
 
     #[test]

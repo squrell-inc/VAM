@@ -739,6 +739,7 @@ async fn list_messages_reads_a_delegated_childs_first_message_as_your_agent() {
         thread_ref: "main".into(),
         workspace_id: w.ws.clone(),
         queued_spec_json: None,
+        mentions: None,
     };
     // The asking run of the assistant, and the child it started (`delegate:` source).
     w.store

@@ -84,7 +84,7 @@ Status: pending
 override) THE SYSTEM SHALL answer 429 with the existing rate-limit headers.
 Proves: Unproven (unit test: vam-orchestrator::api::people::tests::people_list_is_rate_limited_per_user)
 Contract: GET /v1/people, 429
-Status: pending
+Status: met
 
 **AC-R22** WHEN `POST /v1/runs` carries `mentions: [{userId}]`, on a new task or a message to a
 live task (today prompt only, api/inbox.rs:488-499), and any entry is unknown, deactivated,
@@ -99,7 +99,7 @@ Status: pending
 SHALL answer 403 and start, queue or steer nothing.
 Proves: Unproven (unit test: vam-orchestrator::api::run_start::tests::an_app_key_cannot_mention)
 Contract: POST /v1/runs, 403
-Status: pending
+Status: met
 
 **AC-R24** WHEN mentions pass AC-R22 THE SYSTEM SHALL store the user ids, de-duplicated, in
 `runs.mentions` for a new task or in `run_inbox.mentions` for a queued or steered message
@@ -226,7 +226,7 @@ on `vam run` (sent as `mentions`), as design section 9 says every phase includes
 Proves: Unproven (unit tests: vam-cli::people::people_prints_matches,
 vam-cli::run::mention_flag_is_repeatable_and_sent_as_mentions)
 Contract: GET /v1/people, POST /v1/runs `mentions`
-Status: pending
+Status: met
 
 **AC-R38** WHEN AC1 ships THE SYSTEM SHALL add the display-only built-in Jig `vam.request` as
 `spec/jig/builtins/request.json` (data: person label and username, 140-character excerpt,
@@ -248,7 +248,7 @@ regenerate the descriptor baseline; `GET /v1/people` gets no proto message (desi
 lists none).
 Proves: Unproven (unit test: vam-spec::conformance::test_protocol_compatibility)
 Contract: proto/vam/v1/orchestrator.proto; proto/vam/v1/baseline/vam_descriptor.bin
-Status: pending
+Status: met
 
 **AC-R41** WHEN the AC1 release PR is opened THE SYSTEM SHALL document in `docs/api/openapi.yaml`
 `GET /v1/people`, `mentions` and 400 `mention_invalid:` and 403 on `POST /v1/runs`, `request` in

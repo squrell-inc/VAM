@@ -140,6 +140,8 @@ enum Commands {
     },
     /// What waits for you: list, show and mark read.
     Notifications(cmd::notifications::NotificationsArgs),
+    /// Find a colleague by name, to tag with `vam run --mention`.
+    People(cmd::people::PeopleArgs),
     Evidence {
         #[command(subcommand)]
         command: cmd::evidence::EvidenceCmd,
@@ -259,6 +261,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Commands::Run(args) => cmd::run::run(cli.host, cli.token, args).await,
         Commands::Approve { command } => cmd::approve::run(cli.host, cli.token, command).await,
         Commands::Notifications(args) => cmd::notifications::run(cli.host, cli.token, args).await,
+        Commands::People(args) => cmd::people::run(cli.host, cli.token, args).await,
         Commands::Evidence { command } => cmd::evidence::run(cli.host, cli.token, command).await,
         Commands::Receipt { command } => cmd::receipt::run(cli.host, cli.token, command).await,
         Commands::Workspace { command } => cmd::workspace::run(cli.host, cli.token, command).await,

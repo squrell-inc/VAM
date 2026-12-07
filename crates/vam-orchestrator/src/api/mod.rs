@@ -27,6 +27,7 @@ pub mod notifications;
 pub mod org_secrets_admin;
 mod outcomes;
 mod paging;
+pub mod people;
 mod permissions;
 mod permissions_migrate;
 pub mod publish_grant;
@@ -138,6 +139,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/me/password", post(me::change_my_password))
         .route("/v1/me/primary-agent", put(me::put_my_primary_agent))
         .route("/v1/me/display-name", put(me::put_my_display_name))
+        .route("/v1/people", get(people::list_people))
         .route("/v1/keys", post(create_key).get(list_keys))
         .route("/v1/keys/{id}", delete(revoke_key))
         .route("/v1/users", users_admin::users_collection_route())
@@ -1573,8 +1575,21 @@ async fn create_run(
     };
     state.pdp.authorize(&auth, "CreateRun", start_scope)?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
-    let req: CreateRunRequest = parse_json_body("vam.v1.CreateRunRequest", &body)?;
+    let mut req: CreateRunRequest = parse_json_body("vam.v1.CreateRunRequest", &body)?;
     let caller = run_start::RunCaller::from_auth(&auth, request_surface(&headers));
+    // Tags are checked once, before a run starts or a message is queued or steered (AC-R22,
+    // AC-R23); what passes is stored de-duplicated.
+    let tagged = run_start::check_mentions(
+        &state.store,
+        &caller,
+        &req.mentions,
+        crate::mentions::max_mentions(),
+    )
+    .map_err(ApiError::from)?;
+    req.mentions = tagged
+        .into_iter()
+        .map(|user_id| vam_spec::v1::Mention { user_id })
+        .collect();
     let opts = run_start::StartOpts {
         skip_if_busy: false,
         idempotency_key: idempotency,
