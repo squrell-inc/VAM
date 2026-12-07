@@ -96,7 +96,7 @@ Unit tests the spec names: R1, R2, R4, R5 (incl. the grep check), R6, R10, R15.
 | Wave | Items | Turns green | Requirements | Model | Budget | Depends on | Lane | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|
 | W0 | S1 to S9 as `pending` with `expectFail` | none (red for the right reason) | all, as tests | Sonnet 5.5 low | 45 min | spec | no | `CI: scenarios=<S1..S9>` | [x] | #324 |
-| W1 | MR1.1 models store: table, seed, effective list, validation (R1-R4, R11); MR1.2 `ModelCatalog` built from records + shared list on the store, callers moved, session snapshot (R5, R6); MR1.3 proto + openapi + `GET /v1/models`, `PUT`/`DELETE /v1/node/models/{id}`, audit (R7-R17); flip S1-S5, S8 `active` | S1, S2, S3, S4, S5, S8 | R1-R17 | Sonnet 5.5 high | 120 min | W0 | no | `CI: scenarios=<S1..S5,S8>` | [ ] | open |
+| W1 | MR1.1 models store: table, seed, effective list, validation (R1-R4, R11); MR1.2 `ModelCatalog` built from records + shared list on the store, callers moved, session snapshot (R5, R6); MR1.3 proto + openapi + `GET /v1/models`, `PUT`/`DELETE /v1/node/models/{id}`, audit (R7-R17); flip S1-S5, S8 `active` | S1, S2, S3, S4, S5, S8 | R1-R17 | Sonnet 5.5 high | 120 min | W0 | no | `CI: scenarios=<S1..S5,S8>` | [x] | #327 |
 | W2 | MR1.4 run refusals: disabled, default disabled, text-less (R18-R21); MR1.5 `vam node models` CLI (R22); flip S6, S7, S9 `active` | S6, S7, S9 | R18-R22 | Sonnet 5.5 medium | 75 min | W1 | no | `CI: scenarios=<S6,S7,S9> ` plus the existing allowlist scenarios | [ ] | |
 
 Cost: three fast-tier PRs (affected crates + named process scenarios), no microVM lane.
@@ -113,3 +113,4 @@ Cost: three fast-tier PRs (affected crates + named process scenarios), no microV
 |---|---|---|
 | 2026-12-07 | MR1 | Tracker opened; breakdown W0 + W1 + W2 approved by the coordinator (fast-track) |
 | 2026-12-07 | MR1 | W0 merged (#324, 9 pending, 9 red right reason, 0 fix cycles). W1 built: S1-S5, S8 green locally, 0 fix cycles; spec R1 and R11 class A wording (stale built-in rows removed, negative contextWindow refused) |
+| 2026-12-07 | MR1 | W1 merged (#327, spec review 17/17 met, CI green). W2 built: S6, S7, S9 green, 0 fix cycles; S7 W0 setup step corrected (allowlist route is name-based); e2e runner removes operator model rows at teardown |
