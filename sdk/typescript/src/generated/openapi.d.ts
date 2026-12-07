@@ -3474,7 +3474,9 @@ export interface paths {
          * @description Promotes the caller's draft to an immutable released version; the caller must own the
          *     agent and hold `publish:grant`. A release whose `tools` rules give `builtin:ask_person`
          *     the decision `allow` is 400 and releases nothing: asking a colleague needs a person's
-         *     approval every time, so only `ask` is accepted for that tool.
+         *     approval every time, so only `ask` is accepted for that tool. The same holds for
+         *     `builtin:request_reply` and `builtin:request_decline`, the tools that answer or decline
+         *     a colleague's request.
          *
          */
         post: {
@@ -3510,7 +3512,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description A malformed body, or `allow` on `builtin:ask_person`. */
+                /** @description A malformed body, or `allow` on `builtin:ask_person`, `builtin:request_reply` or `builtin:request_decline`. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -7697,15 +7699,19 @@ export interface paths {
          *     A user-side message (role `user`, main lane, both views, and legacy user turns)
          *     carries `author` (`{kind: you, label: You}`); the first message of a delegated child
          *     and the message of a report run carry `{kind: your_agent, agentUrn, label}`
-         *     (`agentUrn` is absent when joined reports come from several agents); the compaction summary, summary-lane
+         *     (`agentUrn` is absent when joined reports come from several agents); the message of a
+         *     reply report (the run that brings a colleague's answer, decline, expiry or close back to
+         *     the asker) carries `{kind: person, userId, label, username}` naming the colleague, read
+         *     when the response is built; the compaction summary, summary-lane
          *     records and other roles carry none. A `task_start` record's `detail.source` names
          *     who started the run: `{kind: person}`, `{kind: schedule, grantId}` for a
          *     schedule's run, `{kind: delegate, parentRunId, byAgent}` for a run another agent
          *     delegated, or `{kind: report, childRunId, agentUrn, outcome, receiptDigest}` for the
          *     run that carries a child's report back (`outcome` is `succeeded`, `failed` or
          *     `not_started`; `receiptDigest` is null when the child had no receipt; reports that
-         *     joined name the oldest child); it is absent on records written before it existed and for other
-         *     run sources.
+         *     joined name the oldest child), or `{kind: request, requestId, outcome}` for a reply
+         *     report (`outcome` is `replied`, `declined`, `expired` or `closed`); it is absent on
+         *     records written before it existed and for other run sources.
          *
          *     Paging is by `seq`: pass the previous `nextAfter` as `after`. `limit` defaults to
          *     100 and is capped at 500; a page also stops after about 8 MiB. `integrity` is the
@@ -10433,12 +10439,14 @@ export interface components {
             from: components["schemas"]["Person"];
             message: string;
             /**
-             * @description Only `open` is stored for now; the end states arrive later.
+             * @description `open` until the request ends; each request ends once. `expired` is 14 days without an answer; `closed` is a request that can no longer be received.
              * @enum {string}
              */
-            state: "open";
+            state: "open" | "replied" | "declined" | "expired" | "closed";
             /** @description Unix seconds. */
             createdAt: number;
+            /** @description Unix seconds the request ended; absent while `open`. */
+            endedAt?: number;
         };
         ThreadChild: {
             spaceId: string;
@@ -10451,9 +10459,13 @@ export interface components {
         };
         MessageAuthor: {
             /** @enum {string} */
-            kind: "you" | "your_agent";
-            /** @description Absent when the label names several agents. */
+            kind: "you" | "your_agent" | "person";
+            /** @description Only for `your_agent`; absent when the label names several agents. */
             agentUrn?: string;
+            /** @description Only for `person`: the colleague who wrote the reply. */
+            userId?: string;
+            /** @description Only for `person`. */
+            username?: string;
             label: string;
         };
         App: {
