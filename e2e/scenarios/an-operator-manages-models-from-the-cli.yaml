@@ -1,0 +1,22 @@
+id: an-operator-manages-models-from-the-cli
+title: An operator manages models from the CLI
+description: >
+  vam node models add, list, disable and remove work, and a bad provider is explained.
+tags: [chat, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+when:
+  - cli: { as: admin, args: [node, models, add, team-haiku, --provider, anthropic, --model-name, claude-haiku-5-5, --output, text], root: { from: version/empty }, exit: ok, contains: ["team-haiku"] }
+then:
+  - cli: { as: admin, args: [node, models, list], root: { from: version/empty }, exit: ok, contains: ["team-haiku", "operator"] }
+  - cli: { as: admin, args: [node, models, disable, team-haiku], root: { from: version/empty }, exit: ok, contains: ["team-haiku", "no"] }
+  - cli: { as: admin, args: [node, models, remove, team-haiku], root: { from: version/empty }, exit: ok, contains: ["team-haiku"] }
+  - cli: { as: admin, args: [node, models, add, bad, --provider, acme, --model-name, x, --output, text], root: { from: version/empty }, exit: fail, contains: ["provider"] }
+guards:
+  - vam:crates/vam-orchestrator/src/model_records.rs
+  - vam:crates/vam-orchestrator/src/api/models.rs
+  - vam:crates/vam-orchestrator/src/allowed_models.rs
+  - vam:crates/vam-cli/src/cmd/node.rs
+status: pending
+expectFail: { step: when.0, class: product }

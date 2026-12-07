@@ -1,0 +1,26 @@
+id: models-can-be-listed-by-what-they-make
+title: Models can be listed by what they make
+description: >
+  An embedding record is listed by ?output=embedding alone, a bad output filter is 400, the allowlist includes it, and chat naming it is refused.
+tags: [chat, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-plain
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/team-embed, status: 200, body: { provider: openai, modelName: text-embedding-3-small, inputModalities: [text], outputModalities: [embedding], embeddingDimensions: 1536, contextWindow: 8191, prices: { inputMicro: 20000, outputMicro: 0, cacheReadMicro: 0, cacheWriteMicro: 0 }, enabled: true } }
+then:
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/models?output=embedding, status: 200, contains: team-embed, lacks: mock-model }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/models?output=smell, status: 400, contains: output }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/allowed-models, status: 200, contains: team-embed }
+  - chat: { text: "e2e-step:hi Say hi", model: team-embed, refused: true }
+  - expect: { refused: true, contains: "can't be used for chat" }
+guards:
+  - vam:crates/vam-orchestrator/src/model_records.rs
+  - vam:crates/vam-orchestrator/src/api/models.rs
+  - vam:crates/vam-orchestrator/src/allowed_models.rs
+mock:
+  - when: { step: hi }
+    reply: { text: hi }
+status: pending
+expectFail: { step: when.0, class: product }
