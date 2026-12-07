@@ -40,3 +40,4 @@ search indexes, embeddings. No change to Ask a colleague.
 | Date | Change |
 |---|---|
 | 2026-12-07 | Design approved; lane cut from `main` 4c354c1. |
+| 2026-12-07 | Specs M1 (MC, 15), M2 (MD, 16), M3 (MP, 8) approved under the fast-track instruction; independent spec review passed with no blocking findings. |

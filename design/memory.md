@@ -85,9 +85,9 @@ stateDiagram-v2
   InView --> Summarized: compaction
 ```
 
-The runtime keeps the original text of each result it clears, for this task only. On a crash
-or park, history is rebuilt from the thread log (locked decision 23), which holds the full
-results, so the copies come back too.
+The runtime keeps the original text of each result it clears, in the VM's memory, for this
+task only. After a crash, park or a new task the copies are gone and `open` answers
+`memory_not_found:` (spec MC-R11; reading them back from the thread log is on the later list).
 
 ### The map
 
@@ -175,8 +175,9 @@ A cleared result says: `[Cleared <tool> result (<n> bytes, call <id>). Open it w
 
 ## 5. Permissions and safety
 
-- **Who gets the tool.** `memory` is offered to every agent, read-only. A policy can turn it
-  off with a deny rule on `builtin:memory`. The agents kind is offered only where
+- **Who gets the tool.** `memory` is a read-only built-in decided by the agent's tool policy
+  like the others: allowed by default, off with a deny rule or a `default: deny` policy that has
+  no allow rule for `builtin:memory`. The agents kind is offered only where
   `delegate_run` is offered and allowed (PA-R201, PA-R204 as amended by DS-R1).
 - **Whose view.** vamd takes the person and org-admin flag from the leased run, never from
   arguments.
@@ -192,7 +193,7 @@ A cleared result says: `[Cleared <tool> result (<n> bytes, call <id>). Open it w
 | Case | What happens |
 |---|---|
 | vamd error or timeout on agents kind | `memory_unavailable:`; run kind unaffected |
-| VM crash or park mid-task | History and cleared copies rebuilt from the thread log on resume |
+| VM crash or park mid-task | Copies are gone; `open` answers `memory_not_found:`, re-run the tool (MC-R11) |
 | Agent removed after it was found | `delegate_run` answers the missing-agent text (PA-R206) |
 | Access revoked after it was found | `agent_access_required:` (PA-R207), or hidden text if it became restricted |
 | Result summarized by compaction | `memory_not_found:` with "re-run the tool" |
@@ -226,8 +227,8 @@ A cleared result says: `[Cleared <tool> result (<n> bytes, call <id>). Open it w
 | M2 Agent discovery | Agents kind in vamd; `delegate_run` takes any usable agent with the hint list; card label from access read; map agents lines | S | M1 |
 | M3 Squrell PA and descriptions | PA principle line, CI warning for thin descriptions, developer docs stress descriptions (vam-marketplace + docs). Marketplace merge held until nodes run M2 | S | M2 |
 
-Later, tracked: a `request_access` tool; opening results from before a compaction through the
-host thread log; a search index for very large catalogs; meaning-based search through org vector
+Later, tracked: a `request_access` tool; opening results from before a compaction, an earlier
+task or a resume through the host thread log; a search index for very large catalogs; meaning-based search through org vector
 database connectors (Part 7); remembered picks and routing preferences (Part 4); `remember`,
 personal and Space memory (Part 3); org page (Part 5); marketplace agents not yet installed;
 extra agent fields; a harness lever to switch the map off for benchmarks.
