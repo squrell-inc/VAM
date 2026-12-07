@@ -42,7 +42,7 @@ Do not re-litigate without editing this list.
 
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
-| F1 | Edit files in place | S | nothing | approved 2026-12-07 (coordinator, fast-track) |
+| F1 | Edit files in place | S | nothing | verified 2026-12-07 (VAM #322, #326) |
 
 ### Phase F1 — Edit files in place
 
@@ -85,8 +85,8 @@ lane, numbers in the W1 PR body.
 
 | Wave | Items | Turns green | Requirements | Model | Budget | Depends on | Lane | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|
-| W0 | S1, S2 as `pending` with `expectFail` | none (red for the right reason) | all, as tests | Sonnet 5.5 low | 45 min | spec | yes | `CI: scenarios=a-script-updates-existing-workspace-files-in-place,an-agent-writes-a-binary-file-and-reads-its-type lane=yes` | [ ] | |
-| W1 | F1.1 hand-over helper in guest init, both mount paths (R1, R2, R4); F1.2 builtins: owner after writes (R7), `content_base64` (R5, R6, R10), binary `read_file` (R8), binary `edit_file` error (R9); F1.3 vam-storage owner-only test (R11); F1.4 measure R12 on the lane; flip S1, S2 `active`, FU-R `met` | S1, S2 | FU-R1 to R12 | Sonnet 5.5 high | 90 min | W0 | yes | same as W0 | [~] | |
+| W0 | S1, S2 as `pending` with `expectFail` | none (red for the right reason) | all, as tests | Sonnet 5.5 low | 45 min | spec | yes | `CI: scenarios=a-script-updates-existing-workspace-files-in-place,an-agent-writes-a-binary-file-and-reads-its-type lane=yes` | [x] | #322 |
+| W1 | F1.1 hand-over helper in guest init, both mount paths (R1, R2, R4); F1.2 builtins: owner after writes (R7), `content_base64` (R5, R6, R10), binary `read_file` (R8), binary `edit_file` error (R9); F1.3 vam-storage owner-only test (R11); F1.4 measure R12 on the lane; flip S1, S2 `active`, FU-R `met` | S1, S2 | FU-R1 to R12 | Sonnet 5.5 high | 90 min | W0 | yes | same as W0 | [x] | #326 |
 
 Cost: two wave PRs, each the fast tier plus 2 scenarios and one microVM lane run (~10 min).
 
@@ -107,3 +107,14 @@ Cost: two wave PRs, each the fast tier plus 2 scenarios and one microVM lane run
 | Date | Phase | Note |
 |---|---|---|
 | 2026-12-07 | F1 | Tracker opened; breakdown W0 + W1 approved by the coordinator (fast-track) |
+| 2026-12-07 | F1 | W0 #322 merged (S1 red at then.1 on the microVM lane: real-VM reproduction). W1 #326 merged: both scenarios active and green, microVM lane green, FU-R1 to R12 met; spec verified. Release folded into the coordinator's combined release with AC1 W2's guest image. |
+
+### Follow-ups
+
+- `a-second-image-build-waits-for-the-first` and `image-listing-builds-on-the-node-and-an-agent-runs-on-it` depend on scenario timing (pdf-tools must still be `building`); they went red on #322 when a longer scenario ran before them, green again on #326.
+- Deferred by design: base64 output from `read_file`; binary `edit_file`.
+
+### Team checklist (deploy)
+
+- Rebuild the guest image (vam-runtime changed) and roll out vamd, together with Ask a colleague AC1 W2.
+- After rollout: upload a .docx to a workspace, ask an agent to edit it with a script, check the same path changed and no copy appeared.

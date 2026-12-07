@@ -4,7 +4,8 @@ code: FU
 lane: fix/file-update
 phase: F1
 title: Edit files in place
-status: approved
+status: verified
+verified_at: 2026-12-07  # W0 VAM #322, W1 VAM #326; microVM lane green on 7b1a9d4; phase review passed
 approved_by: Roshan (coordinator on fast-track)
 approved_at: 2026-12-07  # owner page questions 1 and 2 taken as recommended
 design: design/file-update.md (sections 1, 2, 4, 5, 6, 8 row F1, 9)
@@ -115,7 +116,7 @@ SHALL finish the hand-over in under 2 seconds, and on a later boot or snapshot r
 are already 1000:100 in under 0.5 seconds. (These numbers make the design's "within the current
 boot budget" testable.)
 Proves: Unproven (measured once on the KVM CI job in the wave PR, numbers in the PR body; a scenario would make every run slow)
-Status: pending
+Status: met
 
 ## Scenarios this phase adds
 
@@ -134,3 +135,7 @@ Status: pending
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-07 | FU-R5 | A | coordinator | VAM #326 | Build note: the host policy size estimate (`vam-orchestrator/src/security.rs` `write_file_size_bytes`) also sizes `content_base64` from its encoded length; without it every base64 write was refused by the WriteFile policy. No behaviour beyond FU-R5. |
+| 2026-12-07 | FU-R7 | A | coordinator | VAM #326 | Build note: agent `write_file` calls under the top-level `.vam/` also keep root, consistent with FU-R3. |
+| 2026-12-07 | FU-R12 | A | coordinator | phase close | Measured with the walk from #326 on 10,100 entries (container, not a microVM disk): cold 28 ms (10,101 lchown), warm 15 ms (0 lchown). Far under 2 s / 0.5 s. Real-VM scenario run: 9 s end to end, PASS. |
+| 2026-12-07 | scenario S1 | A | coordinator | VAM #322 | Lane finding: script-made files keep uid 1000 across runs; S1 now uploads the files (host-written) and uses a `write_file` file, the two cases that were root. No `then` changed. |
