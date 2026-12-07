@@ -28,8 +28,7 @@ mock:
   - when: { step: control }
     reply: { text: remember missing }
   - when: { step: probe, stepStart: true }
-    reply: { toolCall: { name: recall, args: { query: German } } }
+    reply: { toolCall: { name: recall, args: { query: German }, unoffered: true } }
   - when: { step: probe }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.4, class: product }
+status: active

@@ -208,7 +208,7 @@ and invoke path), `agent-reads-what-waits-without-acting`, `a-policy-that-denies
 
 #### Items
 
-- [ ] **MB-4.0** (W0; no requirement flips): stub `brokers/vam-memory` (package `vam-memory`, bin
+- [x] **MB-4.0** (W0; no requirement flips): stub `brokers/vam-memory` (package `vam-memory`, bin
   `vam-memory-broker`): root member, workspace `ulid`, every dependency the phase needs declared now so
   `Cargo.lock` changes once (OQ5); `manifest` prints the full MB-R1 manifest; serve on UDS with flags
   `--socket --state-dir --rules` (rules unread), state lock; Register and ListTools answer from the
@@ -226,7 +226,7 @@ and invoke path), `agent-reads-what-waits-without-acting`, `a-policy-that-denies
   `retire_unused(scope_key, now)` entry (pinned exempt) that MB-4.3 must call first on every call;
   `rebuild` subcommand (refused under the lock, `last_used` rule); no fact text in logs. Tests: the
   spec's `vam-memory::{rules,store,rebuild,serve}` names.
-- [ ] **MB-4.2** (W2, vam-orchestrator + vam-cli; MB-R2, R17, R26, R27): one helper `host_only_exports`
+- [x] **MB-4.2** (W2, vam-orchestrator + vam-cli; MB-R2, R17, R26, R27): one helper `host_only_exports`
   beside `manifest_is_web` reading the approved label; filter in `list_hsp_catalog_entries` (covers all
   three callers) and `seed_hsp_skills` (OQ2); `invoke_hosted_tool` refuses a host-only export as "not in
   the catalog" right after the approval lookup, before any dial (`invoke_admitted` untouched); refusal in
@@ -292,3 +292,4 @@ All defaults below taken. OQ4: class A row on MB-R2, W2 adds `vam-memory-broker`
 | 2026-12-07 | Phases closed: M1 (VAM #310, #312), M2 (VAM #314), M3 (vam-marketplace #31, docs in #314). All 39 requirements met, S1-S6 active and green in CI. Specs verified. Review follow-ups done: vamd re-validates agents args; `memory` reserved for skill/MCP names; denied calls not counted. Lane ready for release on Roshan's word; D2 still open. Deploy: new vamd + rebuilt guest image together; marketplace release after nodes run it. |
 | 2026-12-07 | D2 = yes (Roshan 16:39Z): `MAX_AGENTS` 20 -> 5, PA-R201 and MD-R13 rows recorded. |
 | 2026-12-07 | Part 3 design (`design/memory-personal.md`) approved: coordinator for Roshan, P1 by Roshan. Broker internals (`design/memory-broker.md`) approved by Roshan, Q1-Q10 as recommended. Decision 25 added. Phases M4-M16 listed; release is one combined release planned by the coordinator. |
+| 2026-12-07 | M4 built on the phase branch: W0 stub + S7-S9; W1 store (event log, fact_texts, rules, rebuild); W3 remember/recall/docs; W2 host-only exports + node init memory + bundle. Mock gains `unoffered: true` so S8 can send a call the model was never offered (harness only, no `then` change). S7, S8, S9 and the must-stay-green set pass locally. PR into the lane waits for #320. |
