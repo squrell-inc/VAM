@@ -4,7 +4,7 @@ code: AC
 lane: feat/ask-colleague
 phase: AC3a
 title: App names
-status: approved
+status: verified
 approved_by: coordinator for Roshan (fast-track)
 approved_at: 2026-12-07
 design: design/ask-colleague.md (sections 4 "person", 5, 6 "Names can't impersonate", 9 row AC3a, 10 decisions 2 and 4)
@@ -82,7 +82,7 @@ keep a `displayName` from the login answer (`:643-646`) until `/v1/me` answers.
 Proves: Unproven (unit tests: src/types/vam.me.test.ts::keeps displayName from /v1/me;
 src/types/vam.me.test.ts::a live /v1/me without displayName clears the saved one)
 Contract: GET /v1/me `displayName` (AC-R10); POST /v1/login `displayName` (AC-R11)
-Status: pending
+Status: met
 
 **AC-R101** WHEN the app runs as the desktop (Tauri) build THE SYSTEM SHALL carry `displayName`
 through `MeInfo` and `LoginSession` (`src-tauri/src/vamd.rs:37-61`, `:464-476`, which drop it
@@ -92,14 +92,14 @@ today) and send the two PUTs through new commands `put_my_display_name` and
 Proves: Unproven (unit tests: src-tauri/src/vamd.rs::me_info_keeps_display_name;
 src-tauri/src/vamd.rs::put_display_name_commands_send_the_idempotency_key_and_path)
 Contract: GET /v1/me; POST /v1/login; PUT /v1/me/display-name; PUT /v1/users/{id}/display-name
-Status: pending
+Status: met
 
 **AC-R102** WHEN the app names a person THE SYSTEM SHALL use one rule: the served `label`, else
 the trimmed `displayName`, else `username`, else `userId`; and show it as plain text (never
 markdown or HTML), truncated with the full name in a tooltip.
 Proves: Unproven (unit test: src/types/person.test.ts::label falls back from label to displayName to username to userId)
 Contract: Person `label`; `displayName`
-Status: pending
+Status: met
 
 ### Header and Profile
 
@@ -111,28 +111,28 @@ passes `displayEmail`) SHALL show the real username in place of that made-up add
 Proves: the-header-and-profile-show-the-display-name; Unproven (unit test:
 src/components/dashboard/DashboardHeader.test.tsx::shows the display name with the username under it)
 Contract: GET /v1/me `displayName`, `username`
-Status: pending
+Status: met
 
 **AC-R104** WHEN the Profile page opens THE SYSTEM SHALL show the name (AC-R102) in the identity
 summary (`ProfilePage.tsx:189-192`) and, in Account details (`:211-245`), a "Display name" row
 with the current value or "Not set", an Edit control, and the Username row unchanged.
 Proves: the-header-and-profile-show-the-display-name
 Contract: GET /v1/me `displayName`
-Status: pending
+Status: met
 
 **AC-R105** WHEN the person saves a display name THE SYSTEM SHALL send `PUT /v1/me/display-name`
 with `{displayName}` trimmed and a new `Idempotency-Key` for each save; saving an empty field
 clears the name. The field accepts at most 64 characters; every other rule is left to the server.
 Proves: a-member-sets-and-clears-their-display-name
 Contract: PUT /v1/me/display-name (PutMyDisplayNameRequest, Idempotency-Key)
-Status: pending
+Status: met
 
 **AC-R106** WHEN `PUT /v1/me/display-name` answers 200 THE SYSTEM SHALL store `user.displayName`
 from the answer (absent meaning none) on the identity through `persistCurrentUser`
 (`src/types/vam.ts:847`), so the Profile page and the header show it without a reload.
 Proves: a-member-sets-and-clears-their-display-name
 Contract: PUT /v1/me/display-name, 200 `{user}` (UserAccount)
-Status: pending
+Status: met
 
 **AC-R107** WHEN `PUT /v1/me/display-name` answers 400 with `display_name_invalid:` THE SYSTEM
 SHALL show the server's message after that prefix under the field; on any other error it SHALL
@@ -140,7 +140,7 @@ show "Could not save your name. Try again."; in both cases the shown and stored 
 they were.
 Proves: a-refused-display-name-is-explained
 Contract: PUT /v1/me/display-name, 400 `display_name_invalid:`
-Status: pending
+Status: met
 
 ### Org users
 
@@ -153,7 +153,7 @@ the shown name.
 Proves: an-org-admin-names-users; Unproven (unit test:
 src/components/org/userAdminView.test.ts::search matches the display name and sort uses the shown name)
 Contract: GET /v1/users `users[].displayName` (UserAccount)
-Status: pending
+Status: met
 
 **AC-R109** WHEN an org admin creates a user THE SYSTEM SHALL offer an optional "Display name"
 field in the create dialog (`CreateUserDialog.tsx:36-61`) and send it as `displayName` on
@@ -162,7 +162,7 @@ field in the create dialog (`CreateUserDialog.tsx:36-61`) and send it as `displa
 the username field, with the dialog kept open and no user added to the list.
 Proves: an-org-admin-names-users
 Contract: POST /v1/users `CreateUserRequest.displayName`; 400 `display_name_invalid:`; 409 `username_matches_display_name:`
-Status: pending
+Status: met
 
 **AC-R110** WHEN an org admin opens a user in the inspector that is not the `operator` row
 (`isOperator`, `userAdminView.ts:221`) THE SYSTEM SHALL offer "Edit name", send
@@ -171,7 +171,7 @@ replace the user in the list from the `{user}` answer, and show a 400 `display_n
 message as AC-R107 does; a deactivated user may be named.
 Proves: an-org-admin-names-users
 Contract: PUT /v1/users/{id}/display-name, 200 `{user}`, 400
-Status: pending
+Status: met
 
 ### Access requests
 
@@ -183,7 +183,7 @@ use the same name in the Approve, Deny and Revoke button labels (today `row.user
 Proves: an-access-request-shows-the-requesters-name; Unproven (unit test:
 src/types/agentAccess.test.ts::parseAccessRequest keeps label)
 Contract: GET /v1/access-requests `requests[].label` (AccessRequest)
-Status: pending
+Status: met
 
 ### Marketplace owners
 
@@ -196,7 +196,7 @@ show no owner line; it never shows a raw `ownerUserId` (today `MarketplaceAgents
 copies it into `publisher`).
 Proves: marketplace-owner-lines-show-names-not-ids
 Contract: AgentRecord / GetAgentResponse `owner` (Person); CatalogOrigin `marketplace`
-Status: pending
+Status: met
 
 **AC-R113** WHEN a Marketplace skill's owner line shows (`MarketplaceSkillDetailView.tsx:790-795`,
 fed by `MarketplaceSkillsList.tsx:149-155`) THE SYSTEM SHALL show `owner.label`, else
@@ -205,7 +205,7 @@ never a raw `ownerUserId`. The app's `origin` type (`src/types/vam.ts:1231-1237`
 `listingSlug`) SHALL read VAM's keys (`marketplace`, `listing`, `ref`, `commit`, `packageDigest`).
 Proves: marketplace-owner-lines-show-names-not-ids
 Contract: SkillRecord / SkillPackageRecord `owner` (Person); CatalogOrigin
-Status: pending
+Status: met
 
 **AC-R114** WHEN the app decides whether the person owns an artifact ("created" filters, edit and
 release rights: `isCreatedByCurrentUser`, `src/types/vam.ts:2837-2952`; callers such as
@@ -214,7 +214,7 @@ release rights: `isCreatedByCurrentUser`, `src/types/vam.ts:2837-2952`; callers 
 Proves: marketplace-owner-lines-show-names-not-ids (the "created" filter step); Unproven (unit test:
 src/components/marketplace/MarketplaceAgentsList.access.test.tsx::the created filter matches the owner id, not the owner label)
 Contract: `ownerUserId`; Person `userId`
-Status: pending
+Status: met
 
 **AC-R115** WHEN an org admin opens the policy detail owner line or the reassign list
 (`MarketplacePolicyDetailView.tsx:158-163`, `:838`, `:937`, `:1010`) THE SYSTEM SHALL show the
@@ -224,7 +224,7 @@ provides an owner, else `@username`; policies have no owner in VAM, so nothing i
 members.
 Proves: Unproven (unit test: src/components/marketplace/MarketplacePoliciesList.test.tsx::policy owner shows the display name and username)
 Contract: GET /v1/users `users[].displayName`
-Status: pending
+Status: met
 
 **AC-R116** WHEN Org Settings shows a skill or policy owner (`SkillsTable.tsx:103-106`,
 `PoliciesTable.tsx:104`) or the agent wizard's skill step shows one (`AgentSkillsStep.tsx:57-61`,
@@ -235,7 +235,7 @@ for members have no owner in VAM, so none is shown.
 Proves: Unproven (unit tests: src/components/org/OrgSettingsSkillsWorkspace.test.tsx::owner column shows the display name;
 src/components/agents/AgentSkillsStep.test.tsx::shows the owner's label)
 Contract: SkillPackageRecord `owner`; GET /v1/users `displayName`
-Status: pending
+Status: met
 
 ### Staying inside the frozen JSON
 
@@ -245,7 +245,7 @@ SHALL be listed in `E2E_SPECS` (`.github/workflows/pr-tests.yml:26-29`).
 Proves: every scenario in e2e/display-names.spec.ts (its mock answers 404 to any other vamd path
 and the test fails if one is called)
 Contract: VAM docs/api/openapi.yaml after AC0
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 

@@ -1250,7 +1250,7 @@ finalised from S1 to S6; release to `main` on the owner's word together with AC1
 image (AC3b may start once W1's notification JSON and W3's `author.kind: person` land; AC4 waits for
 the release).
 
-#### Team checklist (AC2, draft)
+#### Team checklist (AC2)
 
 Setup: deploy vamd, the `vam` CLI **and the new runtime image** from `feat/ask-colleague` (AC1 and
 AC2). AC2 adds no table, column or env var (the `requests` columns came with AC1; expiry is fixed at
@@ -1579,7 +1579,7 @@ No route or contract change is proposed; no other owner decision is needed.
 the VAM close PR flips AC-R100 to R117 to `met` and the spec to `verified`; team checklist below
 finalised; release on the owner's word.
 
-#### Team checklist (AC3a, draft)
+#### Team checklist (AC3a)
 
 About 10 minutes. Setup: deploy vamd from VAM `feat/ask-colleague` (AC0 merged) and build the app from
 Squrell-App `feat/ask-colleague`. You need an org admin, a member who can request an agent that needs
@@ -2000,3 +2000,6 @@ Report: "AC3b pass", or the step number with a screenshot.
 | 2026-12-07 | AC1 | W0 #315 merged; W1+W2 as one PR #316 (security review: leftover approval grant fixed, tests added) |
 | 2026-12-07 | AC3a | W0-W3 merged (Squrell-App #62-#65); W4 close #66 (combined check clean, AC0-shaped fixtures) |
 | 2026-12-07 | AC3b | Spec approved (coordinator for Roshan); breakdown drafted (W0-W4), awaiting approval |
+| 2026-12-07 | AC3b | W0 #67, W1 #68, W2 #69, W3 #70 merged (Squrell-App); W4 #71 open (real-JSON pass, 8/8 strict) |
+| 2026-12-07 | AC2 | W0 #319, W1 #323, W2 #325, W3 #329 merged; every AC2 scenario active and green; spec review and security review passed; spec verified. Scenario then edit (any/max on one task_start check in two scenarios) approved by Roshan's standing rule |
+| 2026-12-07 | AC3a | Phase closed: AC-R100..R117 met (Squrell-App #62-#66), spec verified |

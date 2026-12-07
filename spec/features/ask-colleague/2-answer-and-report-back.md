@@ -4,7 +4,7 @@ code: AC
 lane: feat/ask-colleague
 phase: AC2
 title: Answer and report back
-status: approved
+status: verified
 approved_by: coordinator for Roshan (fast-track)
 approved_at: 2026-12-07
 design: design/ask-colleague.md (sections 2 state diagram and end-state table, 3 rows requests end columns, runs.source and notifications, 4 request_reply, request_decline, the reply fence, report back and the card, 6 receipts, 7 rows on replies, reports and ends, 8 Part 1 report back and opt-in rows, 9 row AC2, 10 decisions 3, 6, 7)
