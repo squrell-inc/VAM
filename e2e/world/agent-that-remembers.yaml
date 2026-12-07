@@ -1,0 +1,17 @@
+piece: agent-that-remembers
+kind: agent
+release: true
+requires: [memory-broker]
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that can save and forget facts
+    description: Agent offered the memory broker's remember tool
+    role: Tester
+    systemInstructions: Use remember when the user asks you to keep or forget something. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:remember", decision: allow }

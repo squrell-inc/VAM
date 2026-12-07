@@ -1,0 +1,15 @@
+piece: agent-with-every-tool-and-memory
+kind: agent
+release: true
+requires: [memory-broker]
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent offered every tool, the memory broker's included
+    description: Agent whose policy allows every tool by default
+    role: Tester
+    systemInstructions: Answer briefly. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: allow
