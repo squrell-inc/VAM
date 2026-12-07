@@ -219,7 +219,7 @@ and invoke path), `agent-reads-what-waits-without-acting`, `a-policy-that-denies
   the right reason: S7 at the first `Remembered f_` (stub refuses), S8 at the control (vamd offers
   `recall`), S9 at `when.0` (`--broker memory` unknown). Wrong: any `given` failure, a card, class
   `harness`/`scenario`. Checks: `scripts/e2e/run.sh --scenarios <S7,S8,S9>`, `cargo run -p vam-e2e -- check`.
-- [ ] **MB-4.1** (W1, `brokers/vam-memory` only; MB-R3, R4, R5, R16, R19, R20, R21, R28; R28 = `fact_texts` table, events hold id + SHA-256 only): `clock.rs` seam;
+- [x] **MB-4.1** (W1, `brokers/vam-memory` only; MB-R3, R4, R5, R16, R19, R20, R21, R28; R28 = `fact_texts` table, events hold id + SHA-256 only): `clock.rs` seam;
   `rules.rs` (compiled defaults, whole-file replace, MB-R19 validation with file:line, refusal before
   `listen`); `state.rs` lock, `tenants/<id>.db` 0700/0600 with the tenant rule (OQ5); `store.rs` event log
   (ULID, valid-from = recorded), derived `facts` + FTS5 in one transaction, append-only;

@@ -66,39 +66,39 @@ Status: pending
 `retention_days_unused: 90`, `max_facts {personal: 200, space: 200, pinned: 10}`) if the rules file
 is absent, and otherwise the file alone, replacing the defaults whole.
 Proves: Unit: vam-memory::rules::{absent_file_uses_the_defaults, a_file_replaces_the_defaults_whole}
-Status: pending
+Status: met
 
 **MB-R19** WHEN the rules file does not parse, misses a key, has an unknown key, has a `version` other
 than 1, a `max_facts` value outside 1 to 10000 or a `retention_days_unused` outside 1 to 3650 THE
 SYSTEM SHALL stop the broker before it listens, exit non-zero and log the file and line, with no
 fallback to the defaults.
 Proves: Unit: vam-memory::rules::bad_files_are_refused_with_the_line, vam-memory::serve::a_bad_rules_file_stops_the_broker_before_it_listens
-Status: pending
+Status: met
 
 **MB-R4** WHEN the broker writes memory THE SYSTEM SHALL append events (`added`, `retired`, `pinned`,
 `unpinned`) to the tenant's own database `<state-dir>/tenants/<tenant_id>.db` (dir `0700`, file
 `0600`), each with a ULID, tenant, scope key, valid-from (equal to the recorded time in M4) and
 recorded time, and never update or delete an event.
 Proves: Unit: vam-memory::store::{events_are_never_updated_or_deleted, tenants_get_separate_files}
-Status: pending
+Status: met
 
 **MB-R28** WHEN the broker saves a fact THE SYSTEM SHALL keep its text out of every event (events
 carry the fact id and a SHA-256 of the text) and store the text in one `fact_texts` row per fact in
 the same transaction, so a later purge or erase can delete every copy of the words while the event
 log stays append-only; a rebuild treats a fact whose `fact_texts` row is gone as purged.
 Proves: Unit: vam-memory::store::{events_never_hold_fact_text, rebuild_skips_a_fact_whose_text_row_is_gone}
-Status: pending
+Status: met
 
 **MB-R20** WHEN the broker appends events THE SYSTEM SHALL update, in the same transaction, the
 derived `facts` table (id `f_<ULID>`, scope, user id, agent URN for personal, Space id for space,
 text, category, lobe, pinned, source `said`, run id, thread id, valid-from, recorded, last_used,
 strength, retired at, retired why) and its FTS5 index, so a failure leaves all of a write or none.
 Proves: Unit: vam-memory::store::{one_transaction_per_write, a_failure_mid_save_leaves_no_event_and_no_fact}
-Status: pending
+Status: met
 
 **MB-R21** WHEN the broker logs THE SYSTEM SHALL never write fact text or recall query text to its log.
 Proves: Unit: vam-memory::store::fact_text_is_never_logged
-Status: pending
+Status: met
 
 **MB-R5** WHEN `vam-memory-broker rebuild --state-dir <dir>` runs THE SYSTEM SHALL refuse while the
 broker holds the state lock, and otherwise drop and replay each tenant's derived `facts` table and
@@ -106,7 +106,7 @@ FTS5 index from the log, giving the same rows and search answers as before excep
 becomes the later of the rebuild time and the fact's newest event time, so no fact retires because of
 a rebuild.
 Proves: Unit: vam-memory::rebuild::{replay_equals_the_live_tables, refused_while_the_broker_runs, rebuild_does_not_retire_a_recently_used_fact}
-Status: pending
+Status: met
 
 **MB-R6** WHEN `remember` is called for any action THE SYSTEM SHALL first apply the locked gate, which
 no rules file can loosen, answering `memory_scope_refused:` with the reason when `run_source` is not
@@ -204,7 +204,7 @@ Status: pending
 than `retention_days_unused` days; pinned facts never retire this way (design-broker §7 Q5, §3.3
 floors).
 Proves: Unit: vam-memory::store::{unused_facts_retire_after_the_retention_days, pinned_facts_never_retire_as_unused}
-Status: pending
+Status: met
 
 **MB-R17** WHEN an approved manifest carries label `vam.host_only` (comma-separated export names) THE
 SYSTEM SHALL leave those exports out of the session tool catalog, the seeded hosted skill, the

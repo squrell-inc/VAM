@@ -4,8 +4,7 @@ use std::path::PathBuf;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use vam_memory::manifest::MANIFEST_JSON;
-use vam_memory::serve::{bind_unix_listener, serve_unix};
-use vam_memory::state::StateLock;
+use vam_memory::serve::{serve_unix, start};
 use vam_memory::MemoryBroker;
 
 #[derive(Debug, Parser)]
@@ -27,7 +26,7 @@ struct Args {
     #[arg(long)]
     state_dir: Option<PathBuf>,
 
-    /// The node's rules file (unread in this build).
+    /// The node's rules file (absent means the compiled defaults; a bad file stops the broker).
     #[arg(long)]
     rules: Option<PathBuf>,
 }
@@ -36,6 +35,13 @@ struct Args {
 enum Command {
     /// Print the manifest to register with `PUT /v1/hosted/brokers`.
     Manifest,
+    /// Drop and replay each tenant's derived tables from the event log (refused while the broker
+    /// runs).
+    Rebuild {
+        /// The broker's state directory.
+        #[arg(long)]
+        state_dir: PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -50,6 +56,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args = Args::parse();
     if let Some(Command::Manifest) = args.command {
         println!("{MANIFEST_JSON}");
+        return Ok(());
+    }
+    if let Some(Command::Rebuild { state_dir }) = args.command {
+        let n = vam_memory::rebuild::rebuild(&state_dir, chrono::Utc::now())?;
+        println!("rebuilt {n} tenant database(s)");
         return Ok(());
     }
     let (Some(socket), Some(state_dir)) = (args.socket.clone(), args.state_dir.clone()) else {
@@ -69,15 +80,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         )
         .init();
 
-    // Lock first: a second process on this state dir exits before it touches the socket.
-    let state = StateLock::open(&state_dir)?;
-    let listener = bind_unix_listener(&socket)?;
+    // Rules, then the lock, then the socket: a bad rules file exits before anything listens.
+    let started = start(&socket, &state_dir, args.rules.as_deref())?;
     tracing::info!(
         socket = %socket.display(),
-        state_dir = %state.dir().display(),
+        state_dir = %started.lock.dir().display(),
         rules = args.rules.is_some(),
+        retention_days_unused = started.rules.retention_days_unused,
         "vam-memory-broker listening"
     );
-    serve_unix(listener, MemoryBroker::new()).await?;
+    serve_unix(started.listener, MemoryBroker::new()).await?;
     Ok(())
 }

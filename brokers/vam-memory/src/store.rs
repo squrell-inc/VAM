@@ -1,0 +1,1245 @@
+//! The event log and the tables derived from it (MB-R4, MB-R20, MB-R28), one SQLite file per
+//! tenant under `<state-dir>/tenants/<tenant_id>.db`.
+//!
+//! Events are append-only (triggers refuse UPDATE and DELETE) and never hold fact text, only the
+//! fact id and a SHA-256 of the text. The text lives in `fact_texts`, one row per fact, so a later
+//! purge can delete every copy of the words. `facts` and `facts_fts` are derived and rebuilt from
+//! the log by [`crate::rebuild`]. Every write is one transaction.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use chrono::{DateTime, Duration, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
+
+use crate::clock::Clock;
+use crate::error::MemoryError;
+
+/// Schema versions, applied in order and tracked by `PRAGMA user_version`. Add, never edit.
+pub const MIGRATIONS: &[&str] = &[r#"
+CREATE TABLE events (
+    id          TEXT PRIMARY KEY,
+    tenant      TEXT NOT NULL,
+    scope_key   TEXT NOT NULL,
+    kind        TEXT NOT NULL CHECK (kind IN ('added','retired','pinned','unpinned')),
+    fact_id     TEXT NOT NULL,
+    text_sha256 TEXT,
+    why         TEXT,
+    detail      TEXT,
+    valid_from  TEXT NOT NULL,
+    recorded    TEXT NOT NULL
+);
+CREATE INDEX events_fact ON events (fact_id);
+CREATE TRIGGER events_no_update BEFORE UPDATE ON events
+BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+CREATE TRIGGER events_no_delete BEFORE DELETE ON events
+BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+CREATE TABLE fact_texts (
+    fact_id TEXT PRIMARY KEY,
+    text    TEXT NOT NULL
+);
+CREATE TABLE facts (
+    id          TEXT PRIMARY KEY,
+    tenant      TEXT NOT NULL,
+    scope_key   TEXT NOT NULL,
+    scope       TEXT NOT NULL CHECK (scope IN ('personal','space')),
+    user_id     TEXT,
+    agent_urn   TEXT,
+    space_id    TEXT,
+    text        TEXT NOT NULL,
+    category    TEXT NOT NULL,
+    lobe        TEXT NOT NULL,
+    pinned      INTEGER NOT NULL DEFAULT 0,
+    source      TEXT NOT NULL,
+    run_id      TEXT,
+    thread_id   TEXT,
+    valid_from  TEXT NOT NULL,
+    recorded    TEXT NOT NULL,
+    last_used   TEXT,
+    strength    REAL,
+    retired_at  TEXT,
+    retired_why TEXT
+);
+CREATE INDEX facts_scope ON facts (scope_key, retired_at);
+CREATE VIRTUAL TABLE facts_fts USING fts5(text, fact_id UNINDEXED);
+"#];
+
+/// The caller's memory scope: (user, agent) for personal, the Space for space. The tenant is
+/// separate: it picks the database file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    Personal { user_id: String, agent_urn: String },
+    Space { space_id: String },
+}
+
+impl Scope {
+    /// The scope key stored on events and facts. Length-prefixed so two different (user, agent)
+    /// pairs can never share a key.
+    pub fn key(&self) -> String {
+        match self {
+            Scope::Personal { user_id, agent_urn } => {
+                format!("personal:{}:{user_id}:{agent_urn}", user_id.len())
+            }
+            Scope::Space { space_id } => format!("space:{space_id}"),
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Scope::Personal { .. } => "personal",
+            Scope::Space { .. } => "space",
+        }
+    }
+}
+
+/// A fact to save.
+#[derive(Debug, Clone)]
+pub struct NewFact {
+    pub scope: Scope,
+    pub text: String,
+    pub category: String,
+    pub lobe: String,
+    pub run_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub pin: bool,
+}
+
+/// A row of the derived `facts` table. Times are `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fact {
+    pub id: String,
+    pub tenant: String,
+    pub scope_key: String,
+    pub scope: String,
+    pub user_id: Option<String>,
+    pub agent_urn: Option<String>,
+    pub space_id: Option<String>,
+    pub text: String,
+    pub category: String,
+    pub lobe: String,
+    pub pinned: bool,
+    pub source: String,
+    pub run_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub valid_from: String,
+    pub recorded: String,
+    pub last_used: Option<String>,
+    pub strength: Option<f64>,
+    pub retired_at: Option<String>,
+    pub retired_why: Option<String>,
+}
+
+/// What a pin or unpin did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinOutcome {
+    Changed,
+    /// The fact was already in that state; nothing appended.
+    Unchanged,
+    /// No live fact has that id.
+    NotFound,
+}
+
+/// A row of the event log (no fact text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub id: String,
+    pub tenant: String,
+    pub scope_key: String,
+    pub kind: String,
+    pub fact_id: String,
+    pub text_sha256: Option<String>,
+    pub why: Option<String>,
+    pub detail: Option<String>,
+    pub valid_from: String,
+    pub recorded: String,
+}
+
+pub(crate) const FACT_COLS: &str = "id, tenant, scope_key, scope, user_id, agent_urn, space_id, \
+    text, category, lobe, pinned, source, run_id, thread_id, valid_from, recorded, last_used, \
+    strength, retired_at, retired_why";
+
+fn fact_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
+    Ok(Fact {
+        id: r.get(0)?,
+        tenant: r.get(1)?,
+        scope_key: r.get(2)?,
+        scope: r.get(3)?,
+        user_id: r.get(4)?,
+        agent_urn: r.get(5)?,
+        space_id: r.get(6)?,
+        text: r.get(7)?,
+        category: r.get(8)?,
+        lobe: r.get(9)?,
+        pinned: r.get::<_, i64>(10)? != 0,
+        source: r.get(11)?,
+        run_id: r.get(12)?,
+        thread_id: r.get(13)?,
+        valid_from: r.get(14)?,
+        recorded: r.get(15)?,
+        last_used: r.get(16)?,
+        strength: r.get(17)?,
+        retired_at: r.get(18)?,
+        retired_why: r.get(19)?,
+    })
+}
+
+/// The tenant id rule (a local copy of `vam_telemetry::TenantId`): 1 to 64 ASCII alphanumerics,
+/// `-` or `_`, so the id is safe as a file name.
+pub fn valid_tenant(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub(crate) fn fmt_ts(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+pub(crate) fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Path of a tenant's database under a state dir.
+pub fn tenant_db_path(state_dir: &Path, tenant: &str) -> PathBuf {
+    state_dir.join("tenants").join(format!("{tenant}.db"))
+}
+
+pub struct Store {
+    state_dir: PathBuf,
+    clock: Arc<dyn Clock>,
+    retention_days: i64,
+    conns: Mutex<HashMap<String, Connection>>,
+    ids: Mutex<ulid::Generator>,
+    #[cfg(test)]
+    fail_after_event: std::sync::atomic::AtomicBool,
+}
+
+impl Store {
+    /// Open the store under `state_dir` (create `tenants/` 0700). The caller holds the state lock.
+    pub fn open(
+        state_dir: &Path,
+        clock: Arc<dyn Clock>,
+        retention_days_unused: u32,
+    ) -> Result<Self, MemoryError> {
+        let dir = state_dir.join("tenants");
+        std::fs::create_dir_all(&dir).map_err(|e| MemoryError::io(&dir, e))?;
+        set_mode(&dir, 0o700)?;
+        Ok(Self {
+            state_dir: state_dir.to_path_buf(),
+            clock,
+            retention_days: i64::from(retention_days_unused),
+            conns: Mutex::new(HashMap::new()),
+            ids: Mutex::new(ulid::Generator::new()),
+            #[cfg(test)]
+            fail_after_event: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
+    }
+
+    fn next_ulid(&self, now: DateTime<Utc>) -> Result<String, MemoryError> {
+        let at = SystemTime::UNIX_EPOCH
+            + std::time::Duration::from_millis(now.timestamp_millis().max(0) as u64);
+        let mut g = self.ids.lock().unwrap_or_else(|p| p.into_inner());
+        g.generate_from_datetime(at)
+            .map(|u| u.to_string())
+            .map_err(|e| MemoryError::Internal(e.to_string()))
+    }
+
+    /// Run `f` on the tenant's connection, opening and migrating the database on first use.
+    pub(crate) fn with_conn<T>(
+        &self,
+        tenant: &str,
+        f: impl FnOnce(&mut Connection) -> Result<T, MemoryError>,
+    ) -> Result<T, MemoryError> {
+        if !valid_tenant(tenant) {
+            return Err(MemoryError::BadTenant);
+        }
+        let mut conns = self.conns.lock().unwrap_or_else(|p| p.into_inner());
+        if !conns.contains_key(tenant) {
+            let conn = open_tenant_db(&tenant_db_path(&self.state_dir, tenant))?;
+            conns.insert(tenant.to_string(), conn);
+        }
+        let conn = conns.get_mut(tenant).expect("just inserted");
+        f(conn)
+    }
+
+    /// Save an event `added` and the fact, its text row and its FTS entry in one transaction. A
+    /// `pin` also appends `pinned`. Caps and duplicates are the caller's checks (MB-4.3).
+    pub fn save_fact(&self, tenant: &str, new: &NewFact) -> Result<Fact, MemoryError> {
+        let now = self.clock.now();
+        let ts = fmt_ts(now);
+        let fact_id = format!("f_{}", self.next_ulid(now)?);
+        let added_id = self.next_ulid(now)?;
+        let pinned_id = self.next_ulid(now)?;
+        let scope_key = new.scope.key();
+        let (user_id, agent_urn, space_id) = match &new.scope {
+            Scope::Personal { user_id, agent_urn } => {
+                (Some(user_id.as_str()), Some(agent_urn.as_str()), None)
+            }
+            Scope::Space { space_id } => (None, None, Some(space_id.as_str())),
+        };
+        let detail = serde_json::json!({
+            "scope": new.scope.kind(),
+            "user_id": user_id,
+            "agent_urn": agent_urn,
+            "space_id": space_id,
+            "category": new.category,
+            "lobe": new.lobe,
+            "run_id": new.run_id,
+            "thread_id": new.thread_id,
+        })
+        .to_string();
+        let sha = sha256_hex(&new.text);
+        self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            insert_event(
+                &tx,
+                &EventRow {
+                    id: &added_id,
+                    tenant,
+                    scope_key: &scope_key,
+                    kind: "added",
+                    fact_id: &fact_id,
+                    text_sha256: Some(&sha),
+                    why: None,
+                    detail: Some(&detail),
+                    at: &ts,
+                },
+            )?;
+            #[cfg(test)]
+            if self
+                .fail_after_event
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(MemoryError::Internal("injected failure".into()));
+            }
+            tx.execute(
+                "INSERT INTO fact_texts (fact_id, text) VALUES (?1, ?2)",
+                params![fact_id, new.text],
+            )?;
+            tx.execute(
+                "INSERT INTO facts (id, tenant, scope_key, scope, user_id, agent_urn, space_id, \
+                 text, category, lobe, pinned, source, run_id, thread_id, valid_from, recorded) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'said',?12,?13,?14,?14)",
+                params![
+                    fact_id,
+                    tenant,
+                    scope_key,
+                    new.scope.kind(),
+                    user_id,
+                    agent_urn,
+                    space_id,
+                    new.text,
+                    new.category,
+                    new.lobe,
+                    i64::from(new.pin),
+                    new.run_id,
+                    new.thread_id,
+                    ts
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO facts_fts (text, fact_id) VALUES (?1, ?2)",
+                params![new.text, fact_id],
+            )?;
+            if new.pin {
+                insert_event(
+                    &tx,
+                    &EventRow {
+                        id: &pinned_id,
+                        tenant,
+                        scope_key: &scope_key,
+                        kind: "pinned",
+                        fact_id: &fact_id,
+                        text_sha256: None,
+                        why: None,
+                        detail: None,
+                        at: &ts,
+                    },
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })?;
+        tracing::info!(tenant, fact_id = %fact_id, "memory event appended: added");
+        self.get(tenant, &fact_id)?
+            .ok_or_else(|| MemoryError::Internal("saved fact is missing".into()))
+    }
+
+    /// Retire a live fact (events `retired` with `why`). `false` when no live fact has the id.
+    pub fn retire(&self, tenant: &str, fact_id: &str, why: &str) -> Result<bool, MemoryError> {
+        let now = self.clock.now();
+        let ts = fmt_ts(now);
+        let event_id = self.next_ulid(now)?;
+        let done = self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let key: Option<String> = tx
+                .query_row(
+                    "SELECT scope_key FROM facts WHERE id = ?1 AND retired_at IS NULL",
+                    [fact_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(key) = key else { return Ok(false) };
+            retire_row(&tx, tenant, &key, fact_id, why, &event_id, &ts)?;
+            tx.commit()?;
+            Ok(true)
+        })?;
+        if done {
+            tracing::info!(tenant, fact_id, why, "memory event appended: retired");
+        }
+        Ok(done)
+    }
+
+    /// Pin or unpin a live fact (events `pinned`, `unpinned`). Caps are the caller's check.
+    pub fn set_pinned(
+        &self,
+        tenant: &str,
+        fact_id: &str,
+        pinned: bool,
+    ) -> Result<PinOutcome, MemoryError> {
+        let now = self.clock.now();
+        let ts = fmt_ts(now);
+        let event_id = self.next_ulid(now)?;
+        let outcome = self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let row: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT scope_key, pinned FROM facts WHERE id = ?1 AND retired_at IS NULL",
+                    [fact_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((key, was)) = row else {
+                return Ok(PinOutcome::NotFound);
+            };
+            if (was != 0) == pinned {
+                return Ok(PinOutcome::Unchanged);
+            }
+            insert_event(
+                &tx,
+                &EventRow {
+                    id: &event_id,
+                    tenant,
+                    scope_key: &key,
+                    kind: if pinned { "pinned" } else { "unpinned" },
+                    fact_id,
+                    text_sha256: None,
+                    why: None,
+                    detail: None,
+                    at: &ts,
+                },
+            )?;
+            tx.execute(
+                "UPDATE facts SET pinned = ?1 WHERE id = ?2",
+                params![i64::from(pinned), fact_id],
+            )?;
+            tx.commit()?;
+            Ok(PinOutcome::Changed)
+        })?;
+        if outcome == PinOutcome::Changed {
+            tracing::info!(tenant, fact_id, pinned, "memory event appended: pin change");
+        }
+        Ok(outcome)
+    }
+
+    /// MB-R16: retire (why `unused`) the scope's unpinned live facts whose `last_used`, or recorded
+    /// time when never used, is older than the retention days. Pinned facts never retire this way.
+    /// MB-4.3 calls this first on every remember and recall. Returns the retired ids.
+    pub fn retire_unused(&self, tenant: &str, scope: &Scope) -> Result<Vec<String>, MemoryError> {
+        let now = self.clock.now();
+        let ts = fmt_ts(now);
+        let cutoff = fmt_ts(now - Duration::days(self.retention_days));
+        let key = scope.key();
+        let ids = self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let ids: Vec<String> = {
+                let mut st = tx.prepare(
+                    "SELECT id FROM facts WHERE scope_key = ?1 AND retired_at IS NULL \
+                     AND pinned = 0 AND COALESCE(last_used, recorded) < ?2 ORDER BY rowid",
+                )?;
+                let rows = st.query_map(params![key, cutoff], |r| r.get(0))?;
+                rows.collect::<Result<_, _>>()?
+            };
+            for id in &ids {
+                let event_id = self.next_ulid(now)?;
+                retire_row(&tx, tenant, &key, id, "unused", &event_id, &ts)?;
+            }
+            tx.commit()?;
+            Ok(ids)
+        })?;
+        for id in &ids {
+            tracing::info!(tenant, fact_id = %id, why = "unused", "memory event appended: retired");
+        }
+        Ok(ids)
+    }
+
+    /// Any fact by id, live or retired.
+    pub fn get(&self, tenant: &str, fact_id: &str) -> Result<Option<Fact>, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            Ok(conn
+                .query_row(
+                    &format!("SELECT {FACT_COLS} FROM facts WHERE id = ?1"),
+                    [fact_id],
+                    fact_from_row,
+                )
+                .optional()?)
+        })
+    }
+
+    /// A live fact by id inside one scope (a fact of another scope answers `None`).
+    pub fn live_in_scope(
+        &self,
+        tenant: &str,
+        scope: &Scope,
+        fact_id: &str,
+    ) -> Result<Option<Fact>, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            Ok(conn
+                .query_row(
+                    &format!(
+                        "SELECT {FACT_COLS} FROM facts WHERE id = ?1 AND scope_key = ?2 \
+                         AND retired_at IS NULL"
+                    ),
+                    params![fact_id, scope.key()],
+                    fact_from_row,
+                )
+                .optional()?)
+        })
+    }
+
+    /// The scope's live fact with exactly this text, if any (MB-R9 duplicates).
+    pub fn find_live_by_text(
+        &self,
+        tenant: &str,
+        scope: &Scope,
+        text: &str,
+    ) -> Result<Option<Fact>, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            Ok(conn
+                .query_row(
+                    &format!(
+                        "SELECT {FACT_COLS} FROM facts WHERE scope_key = ?1 AND text = ?2 \
+                         AND retired_at IS NULL ORDER BY rowid LIMIT 1"
+                    ),
+                    params![scope.key(), text],
+                    fact_from_row,
+                )
+                .optional()?)
+        })
+    }
+
+    /// Live facts in the scope, and how many of them are pinned (MB-R10 caps).
+    pub fn count_live(&self, tenant: &str, scope: &Scope) -> Result<(u32, u32), MemoryError> {
+        self.with_conn(tenant, |conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(pinned), 0) FROM facts \
+                 WHERE scope_key = ?1 AND retired_at IS NULL",
+                [scope.key()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+    }
+
+    /// Keyword search: live facts of the scope matching any word of `query` (FTS5, best match
+    /// first). Words are quoted, so no query text can act as FTS syntax. The query text is never
+    /// logged (MB-R21).
+    pub fn search(
+        &self,
+        tenant: &str,
+        scope: &Scope,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Fact>, MemoryError> {
+        let words: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| format!("\"{w}\""))
+            .collect();
+        if words.is_empty() {
+            return Ok(vec![]);
+        }
+        let fts = words.join(" OR ");
+        self.with_conn(tenant, |conn| {
+            let cols = FACT_COLS
+                .split(", ")
+                .map(|c| format!("f.{}", c.trim()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut st = conn.prepare(&format!(
+                "SELECT {cols} FROM facts_fts JOIN facts f ON f.id = facts_fts.fact_id \
+                 WHERE facts_fts MATCH ?1 AND f.scope_key = ?2 AND f.retired_at IS NULL \
+                 ORDER BY facts_fts.rank, f.rowid LIMIT ?3"
+            ))?;
+            let rows = st.query_map(params![fts, scope.key(), limit as i64], fact_from_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
+    /// Set `last_used` to now on live facts (MB-R24; bookkeeping only, no event).
+    pub fn mark_used(&self, tenant: &str, ids: &[String]) -> Result<(), MemoryError> {
+        let ts = fmt_ts(self.clock.now());
+        self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            for id in ids {
+                tx.execute(
+                    "UPDATE facts SET last_used = ?1 WHERE id = ?2 AND retired_at IS NULL",
+                    params![ts, id],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// The tenant's whole event log, oldest first.
+    pub fn events(&self, tenant: &str) -> Result<Vec<Event>, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            let mut st = conn.prepare(
+                "SELECT id, tenant, scope_key, kind, fact_id, text_sha256, why, detail, \
+                 valid_from, recorded FROM events ORDER BY rowid",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok(Event {
+                    id: r.get(0)?,
+                    tenant: r.get(1)?,
+                    scope_key: r.get(2)?,
+                    kind: r.get(3)?,
+                    fact_id: r.get(4)?,
+                    text_sha256: r.get(5)?,
+                    why: r.get(6)?,
+                    detail: r.get(7)?,
+                    valid_from: r.get(8)?,
+                    recorded: r.get(9)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+}
+
+struct EventRow<'a> {
+    id: &'a str,
+    tenant: &'a str,
+    scope_key: &'a str,
+    kind: &'a str,
+    fact_id: &'a str,
+    text_sha256: Option<&'a str>,
+    why: Option<&'a str>,
+    detail: Option<&'a str>,
+    /// Valid-from and recorded are the same instant in M4.
+    at: &'a str,
+}
+
+fn insert_event(tx: &rusqlite::Transaction<'_>, e: &EventRow<'_>) -> Result<(), MemoryError> {
+    tx.execute(
+        "INSERT INTO events (id, tenant, scope_key, kind, fact_id, text_sha256, why, detail, \
+         valid_from, recorded) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
+        params![
+            e.id,
+            e.tenant,
+            e.scope_key,
+            e.kind,
+            e.fact_id,
+            e.text_sha256,
+            e.why,
+            e.detail,
+            e.at
+        ],
+    )?;
+    Ok(())
+}
+
+fn retire_row(
+    tx: &rusqlite::Transaction<'_>,
+    tenant: &str,
+    scope_key: &str,
+    fact_id: &str,
+    why: &str,
+    event_id: &str,
+    ts: &str,
+) -> Result<(), MemoryError> {
+    insert_event(
+        tx,
+        &EventRow {
+            id: event_id,
+            tenant,
+            scope_key,
+            kind: "retired",
+            fact_id,
+            text_sha256: None,
+            why: Some(why),
+            detail: None,
+            at: ts,
+        },
+    )?;
+    tx.execute(
+        "UPDATE facts SET retired_at = ?1, retired_why = ?2 WHERE id = ?3",
+        params![ts, why, fact_id],
+    )?;
+    tx.execute("DELETE FROM facts_fts WHERE fact_id = ?1", [fact_id])?;
+    Ok(())
+}
+
+/// Open (creating 0600) and migrate a tenant database file.
+pub(crate) fn open_tenant_db(path: &Path) -> Result<Connection, MemoryError> {
+    if !path.exists() {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(path).map_err(|e| MemoryError::io(path, e))?;
+    }
+    set_mode(path, 0o600)?;
+    let conn = Connection::open(path)?;
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+fn migrate(conn: &Connection) -> Result<(), MemoryError> {
+    let supported = MIGRATIONS.len() as u32;
+    let found: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if found > supported {
+        return Err(MemoryError::StoreTooNew { found, supported });
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+        let version = i as u32 + 1;
+        let script = format!("BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;");
+        if let Err(e) = conn.execute_batch(&script) {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(MemoryError::Migration {
+                version,
+                message: e.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Drop and replay the derived tables from the log (MB-R5, MB-R28). A fact whose `fact_texts` row
+/// is gone is treated as purged and skipped. `last_used` becomes the later of `now` and the fact's
+/// newest event time.
+pub(crate) fn replay(conn: &mut Connection, now: DateTime<Utc>) -> Result<(), MemoryError> {
+    let now_ts = fmt_ts(now);
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM facts", [])?;
+    tx.execute("DELETE FROM facts_fts", [])?;
+    let events: Vec<Event> = {
+        let mut st = tx.prepare(
+            "SELECT id, tenant, scope_key, kind, fact_id, text_sha256, why, detail, valid_from, \
+             recorded FROM events ORDER BY rowid",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(Event {
+                id: r.get(0)?,
+                tenant: r.get(1)?,
+                scope_key: r.get(2)?,
+                kind: r.get(3)?,
+                fact_id: r.get(4)?,
+                text_sha256: r.get(5)?,
+                why: r.get(6)?,
+                detail: r.get(7)?,
+                valid_from: r.get(8)?,
+                recorded: r.get(9)?,
+            })
+        })?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut newest: HashMap<String, String> = HashMap::new();
+    for e in &events {
+        let slot = newest.entry(e.fact_id.clone()).or_default();
+        if e.recorded > *slot {
+            *slot = e.recorded.clone();
+        }
+    }
+    let mut live: HashMap<String, ()> = HashMap::new();
+    for e in &events {
+        match e.kind.as_str() {
+            "added" => {
+                let text: Option<String> = tx
+                    .query_row(
+                        "SELECT text FROM fact_texts WHERE fact_id = ?1",
+                        [&e.fact_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(text) = text else { continue };
+                let d: serde_json::Value =
+                    serde_json::from_str(e.detail.as_deref().unwrap_or("{}"))
+                        .map_err(|err| MemoryError::Internal(err.to_string()))?;
+                let s = |k: &str| d.get(k).and_then(|v| v.as_str()).map(str::to_string);
+                tx.execute(
+                    "INSERT INTO facts (id, tenant, scope_key, scope, user_id, agent_urn, \
+                     space_id, text, category, lobe, pinned, source, run_id, thread_id, \
+                     valid_from, recorded) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,'said',?11,\
+                     ?12,?13,?14)",
+                    params![
+                        e.fact_id,
+                        e.tenant,
+                        e.scope_key,
+                        s("scope").unwrap_or_default(),
+                        s("user_id"),
+                        s("agent_urn"),
+                        s("space_id"),
+                        text,
+                        s("category").unwrap_or_default(),
+                        s("lobe").unwrap_or_default(),
+                        s("run_id"),
+                        s("thread_id"),
+                        e.valid_from,
+                        e.recorded
+                    ],
+                )?;
+                live.insert(e.fact_id.clone(), ());
+            }
+            "pinned" | "unpinned" if live.contains_key(&e.fact_id) => {
+                tx.execute(
+                    "UPDATE facts SET pinned = ?1 WHERE id = ?2",
+                    params![i64::from(e.kind == "pinned"), e.fact_id],
+                )?;
+            }
+            "retired" if live.contains_key(&e.fact_id) => {
+                tx.execute(
+                    "UPDATE facts SET retired_at = ?1, retired_why = ?2 WHERE id = ?3",
+                    params![e.recorded, e.why, e.fact_id],
+                )?;
+            }
+            _ => {}
+        }
+    }
+    for id in live.keys() {
+        let newest_ts = newest.get(id).map(String::as_str).unwrap_or("");
+        let last_used = if newest_ts > now_ts.as_str() {
+            newest_ts
+        } else {
+            now_ts.as_str()
+        };
+        tx.execute(
+            "UPDATE facts SET last_used = ?1 WHERE id = ?2",
+            params![last_used, id],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO facts_fts (text, fact_id) \
+         SELECT text, id FROM facts WHERE retired_at IS NULL ORDER BY rowid",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) -> Result<(), MemoryError> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| MemoryError::io(path, e))
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: u32) -> Result<(), MemoryError> {
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+    use crate::clock::TestClock;
+
+    pub(crate) fn t0() -> DateTime<Utc> {
+        "2026-01-01T00:00:00Z".parse().unwrap()
+    }
+
+    pub(crate) fn store(dir: &Path) -> (Store, TestClock) {
+        let clock = TestClock::new(t0());
+        let s = Store::open(dir, Arc::new(clock.clone()), 90).unwrap();
+        (s, clock)
+    }
+
+    pub(crate) fn personal() -> Scope {
+        Scope::Personal {
+            user_id: "u1".into(),
+            agent_urn: "vam:agent:a1".into(),
+        }
+    }
+
+    pub(crate) fn new_fact(text: &str, pin: bool) -> NewFact {
+        NewFact {
+            scope: personal(),
+            text: text.into(),
+            category: "preference".into(),
+            lobe: "personal".into(),
+            run_id: Some("run1".into()),
+            thread_id: Some("th1".into()),
+            pin,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::*;
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn count(s: &Store, tenant: &str, table: &str) -> i64 {
+        s.with_conn(tenant, |c| {
+            Ok(c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn save_writes_event_fact_text_and_index_together() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let f = s
+            .save_fact("acme", &new_fact("Reply in German", false))
+            .unwrap();
+        assert!(f.id.starts_with("f_"));
+        assert_eq!(f.source, "said");
+        assert_eq!(f.valid_from, f.recorded);
+        assert_eq!(f.last_used, None);
+        assert_eq!(
+            s.search("acme", &personal(), "german", 5).unwrap()[0].id,
+            f.id
+        );
+        let ev = s.events("acme").unwrap();
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].kind, "added");
+        assert_eq!(ev[0].valid_from, ev[0].recorded);
+    }
+
+    #[test]
+    fn one_transaction_per_write() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let f = s.save_fact("acme", &new_fact("likes tea", true)).unwrap();
+        // A pinned save: two events, one fact, one text, one FTS row, all together.
+        assert_eq!(count(&s, "acme", "events"), 2);
+        assert_eq!(count(&s, "acme", "facts"), 1);
+        assert_eq!(count(&s, "acme", "fact_texts"), 1);
+        assert_eq!(count(&s, "acme", "facts_fts"), 1);
+        assert!(f.pinned);
+        // Retire: event, fact flag and FTS removal together.
+        assert!(s.retire("acme", &f.id, "forgotten").unwrap());
+        assert_eq!(count(&s, "acme", "events"), 3);
+        assert_eq!(count(&s, "acme", "facts_fts"), 0);
+        let got = s.get("acme", &f.id).unwrap().unwrap();
+        assert_eq!(got.retired_why.as_deref(), Some("forgotten"));
+        assert!(got.retired_at.is_some());
+        // A retired fact is not found again.
+        assert!(!s.retire("acme", &f.id, "forgotten").unwrap());
+    }
+
+    #[test]
+    fn a_failure_mid_save_leaves_no_event_and_no_fact() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        s.fail_after_event.store(true, Ordering::SeqCst);
+        assert!(s
+            .save_fact("acme", &new_fact("secret-ish words", false))
+            .is_err());
+        for table in ["events", "facts", "fact_texts", "facts_fts"] {
+            assert_eq!(count(&s, "acme", table), 0, "{table}");
+        }
+        s.fail_after_event.store(false, Ordering::SeqCst);
+        s.save_fact("acme", &new_fact("second try", false)).unwrap();
+        assert_eq!(count(&s, "acme", "events"), 1);
+    }
+
+    #[test]
+    fn events_are_never_updated_or_deleted() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let f = s.save_fact("acme", &new_fact("a fact", false)).unwrap();
+        s.set_pinned("acme", &f.id, true).unwrap();
+        s.retire("acme", &f.id, "forgotten").unwrap();
+        s.with_conn("acme", |c| {
+            let u = c.execute("UPDATE events SET why = 'x'", []).unwrap_err();
+            assert!(u.to_string().contains("append-only"), "{u}");
+            let del = c.execute("DELETE FROM events", []).unwrap_err();
+            assert!(del.to_string().contains("append-only"), "{del}");
+            Ok(())
+        })
+        .unwrap();
+        let kinds: Vec<String> = s
+            .events("acme")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, ["added", "pinned", "retired"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tenants_get_separate_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        s.save_fact("acme", &new_fact("acme fact", false)).unwrap();
+        s.save_fact("beta_2", &new_fact("beta fact", false))
+            .unwrap();
+        let a = tenant_db_path(d.path(), "acme");
+        let b = tenant_db_path(d.path(), "beta_2");
+        assert!(a.exists() && b.exists() && a != b);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&d.path().join("tenants")), 0o700);
+        assert_eq!(mode(&a), 0o600);
+        assert_eq!(mode(&b), 0o600);
+        assert_eq!(s.events("acme").unwrap().len(), 1);
+        assert_eq!(s.search("beta_2", &personal(), "acme", 5).unwrap().len(), 0);
+        // The tenant id is a file name, so traversal is refused.
+        for bad in ["", "../x", "a/b", "a.b", &"x".repeat(65)] {
+            assert!(
+                matches!(
+                    s.save_fact(bad, &new_fact("t", false)),
+                    Err(MemoryError::BadTenant)
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn events_never_hold_fact_text() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let text = "zebra-unique-phrase about tea";
+        let f = s.save_fact("acme", &new_fact(text, true)).unwrap();
+        s.retire("acme", &f.id, "forgotten").unwrap();
+        let dump = format!("{:?}", s.events("acme").unwrap());
+        assert!(!dump.contains("zebra"), "{dump}");
+        let added = &s.events("acme").unwrap()[0];
+        assert_eq!(added.fact_id, f.id);
+        assert_eq!(
+            added.text_sha256.as_deref(),
+            Some(sha256_hex(text).as_str())
+        );
+        // The words live in fact_texts, one row per fact.
+        let stored: String = s
+            .with_conn("acme", |c| {
+                Ok(c.query_row(
+                    "SELECT text FROM fact_texts WHERE fact_id = ?1",
+                    [&f.id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(stored, text);
+        assert_eq!(count(&s, "acme", "fact_texts"), 1);
+    }
+
+    #[test]
+    fn rebuild_skips_a_fact_whose_text_row_is_gone() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let keep = s
+            .save_fact("acme", &new_fact("keep this one", false))
+            .unwrap();
+        let gone = s
+            .save_fact("acme", &new_fact("purge this one", true))
+            .unwrap();
+        s.with_conn("acme", |c| {
+            c.execute("DELETE FROM fact_texts WHERE fact_id = ?1", [&gone.id])?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        crate::rebuild::rebuild(d.path(), t0()).unwrap();
+        let (s, _) = store(d.path());
+        assert!(s.get("acme", &gone.id).unwrap().is_none());
+        assert!(s
+            .search("acme", &personal(), "purge", 5)
+            .unwrap()
+            .is_empty());
+        assert!(s.get("acme", &keep.id).unwrap().is_some());
+        // The log still has every event for the purged fact.
+        assert_eq!(s.events("acme").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn unused_facts_retire_after_the_retention_days() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let never = s.save_fact("acme", &new_fact("never used", false)).unwrap();
+        let used = s.save_fact("acme", &new_fact("used later", false)).unwrap();
+        let other = s
+            .save_fact(
+                "acme",
+                &NewFact {
+                    scope: Scope::Space {
+                        space_id: "sp1".into(),
+                    },
+                    ..new_fact("other scope", false)
+                },
+            )
+            .unwrap();
+        clock.advance(Duration::days(80));
+        s.mark_used("acme", std::slice::from_ref(&used.id)).unwrap();
+        clock.advance(Duration::days(10));
+        // Day 90 exactly is not older than 90 days.
+        assert!(s.retire_unused("acme", &personal()).unwrap().is_empty());
+        clock.advance(Duration::days(1));
+        assert_eq!(
+            s.retire_unused("acme", &personal()).unwrap(),
+            vec![never.id.clone()]
+        );
+        let r = s.get("acme", &never.id).unwrap().unwrap();
+        assert_eq!(r.retired_why.as_deref(), Some("unused"));
+        assert!(s
+            .get("acme", &used.id)
+            .unwrap()
+            .unwrap()
+            .retired_at
+            .is_none());
+        // Only the touched scope key retires.
+        assert!(s
+            .get("acme", &other.id)
+            .unwrap()
+            .unwrap()
+            .retired_at
+            .is_none());
+        let last = s.events("acme").unwrap().pop().unwrap();
+        assert_eq!(
+            (last.kind.as_str(), last.why.as_deref()),
+            ("retired", Some("unused"))
+        );
+    }
+
+    #[test]
+    fn pinned_facts_never_retire_as_unused() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let pinned = s.save_fact("acme", &new_fact("pinned one", true)).unwrap();
+        let later = s
+            .save_fact("acme", &new_fact("pinned later", false))
+            .unwrap();
+        assert_eq!(
+            s.set_pinned("acme", &later.id, true).unwrap(),
+            PinOutcome::Changed
+        );
+        assert_eq!(
+            s.set_pinned("acme", &later.id, true).unwrap(),
+            PinOutcome::Unchanged
+        );
+        clock.advance(Duration::days(1000));
+        assert!(s.retire_unused("acme", &personal()).unwrap().is_empty());
+        // Once unpinned it is subject to the rule again.
+        assert_eq!(
+            s.set_pinned("acme", &later.id, false).unwrap(),
+            PinOutcome::Changed
+        );
+        assert_eq!(
+            s.retire_unused("acme", &personal()).unwrap(),
+            vec![later.id.clone()]
+        );
+        assert!(s
+            .get("acme", &pinned.id)
+            .unwrap()
+            .unwrap()
+            .retired_at
+            .is_none());
+        assert_eq!(
+            s.set_pinned("acme", &later.id, true).unwrap(),
+            PinOutcome::NotFound
+        );
+    }
+
+    #[test]
+    fn lookups_stay_inside_the_scope() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let f = s
+            .save_fact("acme", &new_fact("shared word", false))
+            .unwrap();
+        let other_agent = Scope::Personal {
+            user_id: "u1".into(),
+            agent_urn: "vam:agent:a2".into(),
+        };
+        assert!(s
+            .live_in_scope("acme", &personal(), &f.id)
+            .unwrap()
+            .is_some());
+        assert!(s
+            .live_in_scope("acme", &other_agent, &f.id)
+            .unwrap()
+            .is_none());
+        assert!(s
+            .search("acme", &other_agent, "shared", 5)
+            .unwrap()
+            .is_empty());
+        assert!(s
+            .find_live_by_text("acme", &personal(), "shared word")
+            .unwrap()
+            .is_some());
+        assert_eq!(s.count_live("acme", &personal()).unwrap(), (1, 0));
+        // Query text cannot act as FTS syntax.
+        assert!(
+            s.search("acme", &personal(), "\"shared\" AND NOT (", 5)
+                .unwrap()
+                .len()
+                <= 1
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buf {
+        type Writer = Buf;
+        fn make_writer(&'a self) -> Buf {
+            self.clone()
+        }
+    }
+
+    #[test]
+    fn fact_text_is_never_logged() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let buf = Buf::default();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        tracing::subscriber::with_default(sub, || {
+            let f = s
+                .save_fact("acme", &new_fact("quokka marmalade", false))
+                .unwrap();
+            s.search("acme", &personal(), "quokka query", 5).unwrap();
+            s.set_pinned("acme", &f.id, true).unwrap();
+            s.set_pinned("acme", &f.id, false).unwrap();
+            clock.advance(Duration::days(100));
+            s.retire_unused("acme", &personal()).unwrap();
+            let g = s.save_fact("acme", &new_fact("wombat jam", false)).unwrap();
+            s.retire("acme", &g.id, "forgotten").unwrap();
+        });
+        let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(log.contains("memory event appended"), "nothing was logged");
+        for word in ["quokka", "marmalade", "wombat", "jam"] {
+            assert!(!log.contains(word), "{word} leaked into the log: {log}");
+        }
+    }
+}

@@ -1,0 +1,159 @@
+//! `vam-memory-broker rebuild` (MB-R5): drop and replay each tenant's derived tables from the log.
+
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+
+use crate::error::MemoryError;
+use crate::state::StateLock;
+use crate::store::{open_tenant_db, replay};
+
+/// Rebuild every tenant database under `state_dir`. Refused (`MemoryError::Locked`) while the
+/// broker holds the state lock. `last_used` becomes the later of `now` and the fact's newest event
+/// time, so no fact retires because of a rebuild. Returns the tenant files rebuilt.
+pub fn rebuild(state_dir: &Path, now: DateTime<Utc>) -> Result<usize, MemoryError> {
+    let _lock = StateLock::open(state_dir)?;
+    let dir = state_dir.join("tenants");
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .map_err(|e| MemoryError::io(&dir, e))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "db"))
+        .collect();
+    files.sort();
+    for path in &files {
+        let mut conn = open_tenant_db(path)?;
+        replay(&mut conn, now)?;
+        tracing::info!(file = %path.display(), "tenant tables rebuilt");
+    }
+    Ok(files.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::Clock;
+    use crate::store::tests_support::*;
+    use crate::store::{PinOutcome, Scope};
+    use chrono::Duration;
+
+    type Rows = (Vec<Vec<String>>, Vec<(String, String)>);
+
+    // Every `facts` column except last_used, and the FTS contents.
+    fn snapshot(s: &crate::store::Store) -> Rows {
+        s.with_conn("acme", |c| {
+            let mut st = c.prepare(
+                "SELECT id, tenant, scope_key, scope, IFNULL(user_id,''), IFNULL(agent_urn,''), \
+                 IFNULL(space_id,''), text, category, lobe, pinned, source, IFNULL(run_id,''), \
+                 IFNULL(thread_id,''), valid_from, recorded, IFNULL(strength,''), \
+                 IFNULL(retired_at,''), IFNULL(retired_why,'') FROM facts ORDER BY id",
+            )?;
+            let n = st.column_count();
+            let facts = st
+                .query_map([], |r| {
+                    (0..n)
+                        .map(|i| {
+                            r.get::<_, rusqlite::types::Value>(i).map(|v| match v {
+                                rusqlite::types::Value::Text(t) => t,
+                                rusqlite::types::Value::Integer(i) => i.to_string(),
+                                other => format!("{other:?}"),
+                            })
+                        })
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })?
+                .collect::<Result<_, _>>()?;
+            let mut st = c.prepare("SELECT fact_id, text FROM facts_fts ORDER BY fact_id")?;
+            let fts = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            Ok((facts, fts))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn replay_equals_the_live_tables() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let a = s.save_fact("acme", &new_fact("alpha tea", true)).unwrap();
+        clock.advance(Duration::hours(1));
+        let b = s
+            .save_fact("acme", &new_fact("beta coffee", false))
+            .unwrap();
+        s.save_fact(
+            "acme",
+            &crate::store::NewFact {
+                scope: Scope::Space {
+                    space_id: "sp1".into(),
+                },
+                ..new_fact("space gamma", false)
+            },
+        )
+        .unwrap();
+        clock.advance(Duration::hours(1));
+        assert_eq!(
+            s.set_pinned("acme", &a.id, false).unwrap(),
+            PinOutcome::Changed
+        );
+        assert_eq!(
+            s.set_pinned("acme", &b.id, true).unwrap(),
+            PinOutcome::Changed
+        );
+        s.retire("acme", &a.id, "forgotten").unwrap();
+        let before = snapshot(&s);
+        let search_before = s.search("acme", &personal(), "beta alpha", 5).unwrap();
+        drop(s);
+        assert_eq!(rebuild(d.path(), clock.now()).unwrap(), 1);
+        let (s, _) = store(d.path());
+        assert_eq!(snapshot(&s), before);
+        let strip = |v: Vec<crate::store::Fact>| {
+            v.into_iter()
+                .map(|mut f| {
+                    f.last_used = None;
+                    f
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            strip(s.search("acme", &personal(), "beta alpha", 5).unwrap()),
+            strip(search_before)
+        );
+    }
+
+    #[test]
+    fn refused_while_the_broker_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        s.save_fact("acme", &new_fact("a fact", false)).unwrap();
+        let held = StateLock::open(d.path()).unwrap();
+        let err = rebuild(d.path(), t0()).unwrap_err();
+        assert!(matches!(err, MemoryError::Locked { .. }), "{err}");
+        drop(held);
+        assert_eq!(rebuild(d.path(), t0()).unwrap(), 1);
+    }
+
+    #[test]
+    fn rebuild_does_not_retire_a_recently_used_fact() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let f = s
+            .save_fact("acme", &new_fact("old but kept", false))
+            .unwrap();
+        clock.advance(Duration::days(100));
+        drop(s);
+        // Without the rebuild this fact (never used, 100 days old) would retire on touch.
+        rebuild(d.path(), clock.now()).unwrap();
+        let (s, _) = {
+            let s = crate::store::Store::open(d.path(), std::sync::Arc::new(clock.clone()), 90)
+                .unwrap();
+            (s, ())
+        };
+        assert!(s.retire_unused("acme", &personal()).unwrap().is_empty());
+        let got = s.get("acme", &f.id).unwrap().unwrap();
+        assert!(got.retired_at.is_none());
+        assert_eq!(got.last_used.as_deref(), Some("2026-04-11T00:00:00.000Z"));
+    }
+}
