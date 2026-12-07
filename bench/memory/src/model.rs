@@ -34,9 +34,36 @@ impl fmt::Debug for OpenAiChat {
     }
 }
 
+/// The key is sent as a bearer token, so plain `http://` is refused unless the host is loopback.
+pub fn check_base_url(base_url: &str) -> Result<(), String> {
+    if base_url.starts_with("https://") {
+        return Ok(());
+    }
+    if let Some(rest) = base_url.strip_prefix("http://") {
+        let host = rest.split(['/', '?']).next().unwrap_or("");
+        let host = if host.starts_with('[') {
+            host.split(']')
+                .next()
+                .map(|h| format!("{h}]"))
+                .unwrap_or_default()
+        } else {
+            host.rsplit_once(':')
+                .map(|(h, _)| h.to_string())
+                .unwrap_or_else(|| host.to_string())
+        };
+        if matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "--base-url must be https:// (plain http:// only for localhost): {base_url}"
+    ))
+}
+
 impl OpenAiChat {
     /// Reads the key from `key_env`. The error names the variable, never a value.
     pub fn from_env(base_url: &str, key_env: &str) -> Result<Self, String> {
+        check_base_url(base_url)?;
         let key = std::env::var(key_env)
             .ok()
             .filter(|k| !k.trim().is_empty())
@@ -141,6 +168,17 @@ impl ChatModel for ScriptedChat {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_http_is_refused_unless_loopback() {
+        assert!(super::check_base_url("https://api.example.invalid/v1").is_ok());
+        assert!(super::check_base_url("http://localhost:8080/v1").is_ok());
+        assert!(super::check_base_url("http://127.0.0.1/v1").is_ok());
+        assert!(super::check_base_url("http://[::1]:9/v1").is_ok());
+        assert!(super::check_base_url("http://api.example.invalid/v1").is_err());
+        assert!(super::check_base_url("http://localhost.example.invalid/v1").is_err());
+        assert!(super::check_base_url("ftp://x").is_err());
+    }
+
     use super::*;
 
     #[test]

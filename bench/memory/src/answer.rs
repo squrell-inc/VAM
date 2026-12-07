@@ -127,7 +127,8 @@ mod tests {
         let shown = format!("{m:?}");
         assert!(!shown.contains("sk-secret-value-123"));
         std::env::remove_var("VAM_BENCH_TEST_KEY_NEVER_WRITTEN");
-        let e = OpenAiChat::from_env("http://x", "VAM_BENCH_TEST_KEY_NEVER_WRITTEN").unwrap_err();
+        let e = OpenAiChat::from_env("https://x.invalid", "VAM_BENCH_TEST_KEY_NEVER_WRITTEN")
+            .unwrap_err();
         assert!(e.contains("VAM_BENCH_TEST_KEY_NEVER_WRITTEN") && !e.contains("sk-"));
         // The request body carries the model and prompt, never the key.
         let body = OpenAiChat::request_body("m", "p", 8);
