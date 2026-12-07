@@ -277,6 +277,8 @@ message GetAgentResponse {
   // True when a marketplace installed the row: nobody changes it but the import (M2).
   bool read_only = 6;
   CatalogOrigin origin = 7;
+  // The owning person; unset for marketplace owners and unknown owners.
+  Person owner = 8;
 }
 
 message ListAgentsRequest {
@@ -363,6 +365,8 @@ message PlaybookRecord {
   // True when a marketplace installed the row (M2).
   bool read_only = 7;
   CatalogOrigin origin = 8;
+  // The owning person; unset for marketplace owners and unknown owners.
+  Person owner = 9;
 }
 
 // `POST /v1/agent-checks`. Informational: it never blocks put, run or release.
@@ -480,6 +484,8 @@ message SkillRecord {
   // `package` (a `skill_packages` row, `POST /v1/skills/packages`) or `manifest`
   // (a `skills` row, `PUT /v1/skills`).
   string source = 9;
+  // The owning person; unset for marketplace owners and unknown owners.
+  Person owner = 10;
 }
 
 enum SkillChannel {
@@ -505,6 +511,8 @@ message AgentRecord {
   // True when a marketplace installed the row (M2).
   bool read_only = 7;
   CatalogOrigin origin = 8;
+  // The owning person; unset for marketplace owners and unknown owners.
+  Person owner = 9;
 }
 
 message SkillPackageRecord {
@@ -528,6 +536,8 @@ message SkillPackageRecord {
   // The language packages the skill's lockfile brings, one entry per ecosystem
   // (`python`, `js`); empty when the skill has no lockfile.
   repeated SkillPackageSet packages = 14;
+  // The owning person; unset for marketplace owners and unknown owners.
+  Person owner = 15;
 }
 
 // What a skill's lockfile resolved to on this node (VAM image I1).
@@ -682,6 +692,8 @@ message UserAccount {
   // The user's own URN namespace: unique on the node, set once at create, kept across renames.
   // Read only; the value `GET /v1/me` reports to that user as `defaultNamespace`.
   string namespace = 8;
+  // How the user is shown to other people; empty when unset (show the username).
+  string display_name = 9;
 }
 
 message CreateUserRequest {
@@ -695,6 +707,7 @@ message CreateUserRequest {
   // must be empty. A non-empty value is refused with 400 and creates no user. The field number
   // stays so old clients still decode.
   string user_id = 4;
+  string display_name = 5;
 }
 
 message CreateUserResponse {
@@ -764,6 +777,7 @@ message GetMeResponse {
   int32 pending_access_requests = 9;
   // The caller's primary agent (their pick, else the node default). Omitted when none applies.
   PrimaryAgent primary_agent = 10;
+  string display_name = 11;
 }
 
 // A member's primary agent. `source` is `user` (their own pick) or `node` (the node default).
@@ -1531,4 +1545,27 @@ service Vamd {
   rpc PutHostedBroker(PutHostedBrokerRequest) returns (PutHostedBrokerResponse);
   rpc GetHostedBroker(GetHostedBrokerRequest) returns (GetHostedBrokerResponse);
   rpc ListHostedBrokers(ListHostedBrokersRequest) returns (ListHostedBrokersResponse);
+}
+
+// A person as shown to others: id, label (display name, else username) and username.
+message Person {
+  string user_id = 1;
+  string label = 2;
+  string username = 3;
+}
+
+message PutMyDisplayNameRequest {
+  string display_name = 1;
+}
+
+message PutMyDisplayNameResponse {
+  UserAccount user = 1;
+}
+
+message PutUserDisplayNameRequest {
+  string display_name = 1;
+}
+
+message PutUserDisplayNameResponse {
+  UserAccount user = 1;
 }

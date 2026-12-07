@@ -28,4 +28,4 @@ guards:
   - vam:crates/vam-orchestrator/src/marketplace/installs.rs
   - vam:crates/vam-orchestrator/src/api/mod.rs
 status: pending
-expectFail: { step: when.0, class: product }
+expectFail: { step: when.3, class: product }

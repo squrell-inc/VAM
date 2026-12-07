@@ -137,6 +137,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/me", get(me::get_me))
         .route("/v1/me/password", post(me::change_my_password))
         .route("/v1/me/primary-agent", put(me::put_my_primary_agent))
+        .route("/v1/me/display-name", put(me::put_my_display_name))
         .route("/v1/keys", post(create_key).get(list_keys))
         .route("/v1/keys/{id}", delete(revoke_key))
         .route("/v1/users", users_admin::users_collection_route())
@@ -147,6 +148,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/users/{id}/password",
             users_admin::reset_user_password_route(),
+        )
+        .route(
+            "/v1/users/{id}/display-name",
+            users_admin::user_display_name_route(),
         )
         .route(
             "/v1/users/{id}/publish-grant",
@@ -745,6 +750,7 @@ async fn get_agent_wildcard(
         tier: record.tier,
         read_only: record.read_only,
         origin: record.origin,
+        owner: record.owner,
     };
     let (code, json) = json_response("vam.v1.GetAgentResponse", &resp)?;
     Ok(json_http_response(code, json))

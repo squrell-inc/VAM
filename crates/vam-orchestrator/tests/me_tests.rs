@@ -456,3 +456,142 @@ async fn get_me_namespace_for_email_username() {
         "{body}"
     );
 }
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    bearer: &str,
+    key: Option<&str>,
+    body: &str,
+) -> (StatusCode, serde_json::Value) {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("content-type", "application/json");
+    if let Some(k) = key {
+        b = b.header("Idempotency-Key", k);
+    }
+    let response = app
+        .clone()
+        .oneshot(b.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response_body(response).await;
+    let json = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
+    (status, json)
+}
+
+#[tokio::test]
+async fn put_my_display_name_sets_trims_and_clears() {
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    store
+        .create_managed_user("alice", "alice", "alice-secret", UserRole::Member)
+        .unwrap();
+    store
+        .create_managed_user("bob", "bob", "bob-secret", UserRole::Member)
+        .unwrap();
+    let key = mint_owned_key(&store, "alice", MEMBER_SCOPES);
+    let app = test_app(app_state_http_only(store));
+
+    let (status, body) = send(
+        &app,
+        "PUT",
+        "/v1/me/display-name",
+        &key,
+        Some("k1"),
+        r#"{"displayName":"  Ada Member  "}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user"]["displayName"], "Ada Member");
+    let (_, me) = send(&app, "GET", "/v1/me", &key, None, "").await;
+    assert_eq!(me["displayName"], "Ada Member");
+    // A fresh login shows it too.
+    let (status, login) = {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"alice","password":"alice-secret"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let s = response.status();
+        (
+            s,
+            serde_json::from_str::<serde_json::Value>(&response_body(response).await).unwrap(),
+        )
+    };
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(login["displayName"], "Ada Member");
+
+    // Refused names store nothing.
+    for bad in [r#"{"displayName":"Bob"}"#, r#"{"displayName":"a\tb"}"#] {
+        let (status, body) = send(&app, "PUT", "/v1/me/display-name", &key, Some("k2"), bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.to_string().contains("display_name_invalid:"), "{body}");
+    }
+    let (_, me) = send(&app, "GET", "/v1/me", &key, None, "").await;
+    assert_eq!(me["displayName"], "Ada Member");
+
+    // Empty (and an absent field) clears it.
+    let (status, body) = send(
+        &app,
+        "PUT",
+        "/v1/me/display-name",
+        &key,
+        Some("k3"),
+        r#"{"displayName":""}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["user"].get("displayName").is_none(), "{body}");
+    let (_, me) = send(&app, "GET", "/v1/me", &key, None, "").await;
+    assert!(me.get("displayName").is_none(), "{me}");
+}
+
+#[tokio::test]
+async fn put_my_display_name_needs_a_key_and_a_user_row() {
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    store
+        .create_managed_user("alice", "alice", "alice-secret", UserRole::Member)
+        .unwrap();
+    let key = mint_owned_key(&store, "alice", MEMBER_SCOPES);
+    let app = test_app(app_state_http_only(store.clone()));
+    let (status, body) = send(
+        &app,
+        "PUT",
+        "/v1/me/display-name",
+        &key,
+        None,
+        r#"{"displayName":"X"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(store.get_user("alice").unwrap().display_name, None);
+    // The no-user-row 403 is not reachable here: every key owner is a user row.
+}
+
+#[tokio::test]
+async fn get_me_shows_the_display_name_only_when_set() {
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    store
+        .create_managed_user("alice", "alice", "alice-secret", UserRole::Member)
+        .unwrap();
+    let key = mint_owned_key(&store, "alice", MEMBER_SCOPES);
+    let app = test_app(app_state_http_only(store.clone()));
+    let (_, me) = send(&app, "GET", "/v1/me", &key, None, "").await;
+    assert!(me.get("displayName").is_none(), "{me}");
+    store.set_display_name("alice", Some("Alice A")).unwrap();
+    let (_, me) = send(&app, "GET", "/v1/me", &key, None, "").await;
+    assert_eq!(me["displayName"], "Alice A");
+}
