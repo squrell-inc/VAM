@@ -1,4 +1,4 @@
-//! `vam node init --broker web,schedule,notify`: install the first-party brokers a node asks for
+//! `vam node init --broker web,schedule,notify,memory`: install the first-party brokers a node asks for
 //! and register them with `vamd` through the API (release-artifacts RA-B.4).
 //!
 //! One template unit `vam-broker@.service`, one argument file per broker under `/etc/vam/`
@@ -37,6 +37,7 @@ pub enum Broker {
     Web,
     Schedule,
     Notify,
+    Memory,
 }
 
 impl Broker {
@@ -45,6 +46,7 @@ impl Broker {
             Broker::Web => "web",
             Broker::Schedule => "schedule",
             Broker::Notify => "notify",
+            Broker::Memory => "memory",
         }
     }
 
@@ -54,6 +56,7 @@ impl Broker {
             Broker::Web => "vam.web",
             Broker::Schedule => "vam.schedule",
             Broker::Notify => "vam.notify",
+            Broker::Memory => "vam.memory",
         }
     }
 
@@ -62,13 +65,19 @@ impl Broker {
             Broker::Web => "vam-web-broker",
             Broker::Schedule => "vam-schedule-broker",
             Broker::Notify => "vam-notify-broker",
+            Broker::Memory => "vam-memory-broker",
         }
     }
 
-    /// Schedule and notify keep a database or a log in a directory of their own and are given a
-    /// gateway socket by `vamd` once registered.
+    /// Schedule, notify and memory keep a database or a log in a directory of their own;
+    /// schedule and notify are given a gateway socket by `vamd` once registered (memory never is).
     fn has_state(self) -> bool {
         !matches!(self, Broker::Web)
+    }
+
+    /// Only schedule and notify can be handed a gateway socket; the memory broker never is.
+    fn takes_gateway(self) -> bool {
+        matches!(self, Broker::Schedule | Broker::Notify)
     }
 }
 
@@ -114,6 +123,14 @@ fn broker_args(b: Broker, prefix: &str, gateway: Option<&str>) -> Vec<String> {
         Broker::Web => {
             a.push("--provider".into());
             a.push("brave".into());
+        }
+        // MB-R2: paths only, never a gateway socket. The rules file is the operator's to write;
+        // `node init` writes none, and an absent file means the compiled defaults.
+        Broker::Memory => {
+            a.push("--state-dir".into());
+            a.push(format!("{prefix}{}", state_path(b)));
+            a.push("--rules".into());
+            a.push(format!("{prefix}{ETC_DIR}/memory-rules.yaml"));
         }
         Broker::Schedule | Broker::Notify => {
             a.push("--state-dir".into());
@@ -666,7 +683,7 @@ pub(crate) async fn run_brokers(p: Plan<'_>) -> Result<()> {
                     Registered::Unchanged => unchanged(&step, "registered"),
                     Registered::Done => done(&step, "registered"),
                 }
-                if let Some(g) = gateway.filter(|_| b.has_state()) {
+                if let Some(g) = gateway.filter(|_| b.takes_gateway()) {
                     let file = under(p.root, &args_file(*b));
                     let known = std::fs::read_to_string(&file)
                         .ok()
@@ -804,6 +821,47 @@ mod tests {
         let e = parse(&["--broker", "web,files"]).unwrap_err().to_string();
         assert!(e.contains("files") && e.contains("schedule"), "{e}");
         assert!(parse(&["--broker", "all"]).is_err());
+        assert_eq!(
+            parse(&["--broker", "memory,web,memory"]).unwrap(),
+            vec![Broker::Memory, Broker::Web]
+        );
+    }
+
+    #[test]
+    fn the_memory_broker_gets_paths_only_state_and_rules_and_never_a_gateway() {
+        let b = Broker::Memory;
+        assert_eq!(
+            (b.name(), b.id(), b.binary()),
+            ("memory", "vam.memory", "vam-memory-broker")
+        );
+        assert!(b.has_state(), "its state dir is made 0700");
+        assert!(!b.takes_gateway());
+        let text = args_file_text(b, None);
+        assert!(
+            text.contains(
+                "BROKER_ARGS=--socket /var/lib/vam/brokers/memory.sock \
+                 --state-dir /var/lib/vam/brokers/memory --rules /etc/vam/memory-rules.yaml\n"
+            ),
+            "{text}"
+        );
+        // A gateway socket handed in is dropped, and the rules path follows a redirected root.
+        assert_eq!(
+            gateway_in(&args_file_text(b, Some("/run/vam/gw.sock"))),
+            None
+        );
+        assert_eq!(args_file_text(b, Some("/x")), text);
+        assert_eq!(
+            broker_args(b, "/srv/n", None),
+            [
+                "--socket",
+                "/srv/n/var/lib/vam/brokers/memory.sock",
+                "--state-dir",
+                "/srv/n/var/lib/vam/brokers/memory",
+                "--rules",
+                "/srv/n/etc/vam/memory-rules.yaml"
+            ]
+        );
+        assert!(!text.to_lowercase().contains("key="));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 #   <target>   x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu | aarch64-apple-darwin |
 #              x86_64-apple-darwin | x86_64-unknown-linux-musl (the guest init, --set guest only)
 #   --set cli    vam
-#   --set node   vamd, vam, vam-web-broker, vam-schedule-broker, vam-notify-broker
+#   --set node   vamd, vam, vam-web-broker, vam-schedule-broker, vam-notify-broker, vam-memory-broker
 #   --set guest  vam-runtime, through scripts/release/build-guest.sh (the one way to build it)
 #   --out DIR    the binaries are copied here by name
 #
@@ -89,8 +89,8 @@ fi
 pkgs=(-p vam-cli --bin vam)
 bins=(vam)
 if [ "$set_name" = node ]; then
-  pkgs+=(-p vam-orchestrator --bin vamd -p vam-web --bin vam-web-broker -p vam-schedule --bin vam-schedule-broker -p vam-notify --bin vam-notify-broker)
-  bins=(vamd vam vam-web-broker vam-schedule-broker vam-notify-broker)
+  pkgs+=(-p vam-orchestrator --bin vamd -p vam-web --bin vam-web-broker -p vam-schedule --bin vam-schedule-broker -p vam-notify --bin vam-notify-broker -p vam-memory --bin vam-memory-broker)
+  bins=(vamd vam vam-web-broker vam-schedule-broker vam-notify-broker vam-memory-broker)
 fi
 
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$remap_rust"

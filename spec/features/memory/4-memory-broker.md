@@ -60,7 +60,7 @@ only: `--socket`, `--state-dir /var/lib/vam/brokers/memory`, `--rules /etc/vam/m
 state dir `0700`, no gateway, `PUT /v1/hosted/brokers` with the printed manifest, unchanged on a
 re-run; it writes no rules file.
 Proves: node-init-installs-and-registers-the-memory-broker
-Status: pending
+Status: met
 
 **MB-R3** WHEN the broker starts THE SYSTEM SHALL use the compiled VAM defaults (design-personal §5:
 `retention_days_unused: 90`, `max_facts {personal: 200, space: 200, pinned: 10}`) if the rules file
@@ -210,18 +210,18 @@ Status: met
 SYSTEM SHALL leave those exports out of the session tool catalog, the seeded hosted skill, the
 permissions view and every model tool list.
 Proves: recall-is-never-offered-to-the-model; Unit: vam-orchestrator::hsp_store::host_only_exports_stay_out_of_the_catalog
-Status: pending
+Status: met
 
 **MB-R26** WHEN the model calls an export its broker's approved manifest names in `vam.host_only` THE
 SYSTEM SHALL refuse it in `host_tools.rs::invoke_hosted_tool` as not in the catalog, without dialing
 the broker; vamd's own call through `hsp_registry::invoke_admitted` still works.
 Proves: recall-is-never-offered-to-the-model; Unit: vam-orchestrator::host_tools::a_model_call_to_a_host_only_export_is_refused
-Status: pending
+Status: met
 
 **MB-R27** WHEN a broker registers with a `vam.host_only` label naming a tool the manifest does not
 export THE SYSTEM SHALL refuse the registration.
 Proves: Unit: vam-orchestrator::hsp_registry::host_only_label_must_name_declared_tools
-Status: pending
+Status: met
 
 **MB-R18** WHEN M4 ships THE SYSTEM SHALL describe the broker in `docs/src/content/docs/hosted/memory.md`:
 install, rules file and defaults, locked rules, `remember`, errors, `rebuild`, and that a forgotten

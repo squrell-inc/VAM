@@ -407,6 +407,19 @@ impl SqliteWorkflowStore {
         )
     }
 
+    /// The exports the approved manifest of `broker_id` names in `vam.host_only` (MB-R17).
+    /// Fails closed: a missing approval or an unreadable one is an error, and the callers
+    /// then leave the broker's tools out of every model-facing list.
+    pub fn hsp_broker_host_only(
+        &self,
+        broker_id: &str,
+    ) -> Result<std::collections::BTreeSet<String>, OrchestratorError> {
+        let approval = self.get_hsp_broker_approval(broker_id)?.ok_or_else(|| {
+            OrchestratorError::NotFound(format!("approval of hosted broker '{broker_id}'"))
+        })?;
+        Ok(crate::hsp_registry::host_only_exports(&approval.manifest))
+    }
+
     /// An enabled web broker with at least one registered tool exists.
     pub fn web_broker_available(&self) -> bool {
         self.list_enabled_hsp_broker_ids()
@@ -461,11 +474,28 @@ impl SqliteWorkflowStore {
             })?;
             mapped.collect::<Result<Vec<_>, _>>()?
         };
-        Ok(rows
-            .into_iter()
-            .filter(|(broker_id, _)| web_enabled || !self.hsp_broker_is_web(broker_id))
-            .map(|(_, entry)| entry)
-            .collect())
+        // MB-R17: an export the approved label names host-only is never in a model's catalog.
+        // One read per broker; an unreadable approval drops the broker's tools (fail closed).
+        let mut host_only: std::collections::HashMap<
+            String,
+            Option<std::collections::BTreeSet<String>>,
+        > = std::collections::HashMap::new();
+        let mut out = Vec::new();
+        for (broker_id, entry) in rows {
+            if !web_enabled && self.hsp_broker_is_web(&broker_id) {
+                continue;
+            }
+            let names = host_only
+                .entry(broker_id.clone())
+                .or_insert_with(|| self.hsp_broker_host_only(&broker_id).ok());
+            if names
+                .as_ref()
+                .is_some_and(|names| !names.contains(&entry.tool_name))
+            {
+                out.push(entry);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -500,12 +530,34 @@ pub fn seed_hsp_skills(
             }
             continue;
         }
-        let tools = store.list_hsp_broker_tools(&broker_id)?;
+        let registered = store.list_hsp_broker_tools(&broker_id)?;
+        if registered.is_empty() {
+            continue;
+        }
+        // MB-R17: host-only exports are not in the seeded skill; an unreadable approval seeds
+        // nothing for the broker.
+        let tools: Vec<_> = match store.hsp_broker_host_only(&broker_id) {
+            Ok(host_only) => registered
+                .into_iter()
+                .filter(|tool| !host_only.contains(&tool.tool_name))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        let skill_dir = skills_dir.join(format!("hosted-{broker_id}"));
         if tools.is_empty() {
+            // Everything it registered is host-only: a directory an earlier seed left goes,
+            // as for a web broker with web off.
+            if skill_dir.is_dir() {
+                std::fs::remove_dir_all(&skill_dir).map_err(|err| {
+                    OrchestratorError::Core(format!(
+                        "failed to remove skill dir '{}': {err}",
+                        skill_dir.display()
+                    ))
+                })?;
+            }
             continue;
         }
 
-        let skill_dir = skills_dir.join(format!("hosted-{broker_id}"));
         std::fs::create_dir_all(&skill_dir).map_err(|err| {
             OrchestratorError::Core(format!(
                 "failed to create HSP skill dir '{}': {err}",
@@ -887,5 +939,90 @@ mod tests {
         seed_hsp_skills(&skills, &store, false).unwrap();
         assert!(!skills.join("hosted-vam.web").exists());
         assert!(skills.join("hosted-echo").is_dir());
+    }
+
+    /// A broker with `remember` and `recall`, `recall` named host-only by the approved label.
+    fn register_memory_like(store: &SqliteWorkflowStore, host_only: &str) {
+        let mut manifest = sample_manifest("vam.memory");
+        manifest.tools = ["remember", "recall"]
+            .iter()
+            .map(|name| ToolExport {
+                tool_name: name.to_string(),
+                side_effect: 1,
+                required_secrets: vec![],
+                destination_policy: Default::default(),
+                effect: None,
+            })
+            .collect();
+        manifest
+            .labels
+            .insert("vam.host_only".to_string(), host_only.to_string());
+        store.upsert_hsp_broker_approval(&manifest).unwrap();
+        let snapshots: Vec<_> = ["remember", "recall"]
+            .iter()
+            .map(|name| HspBrokerToolSnapshot {
+                tool_name: name.to_string(),
+                adapter_id: format!("hosted:vam.memory:{name}"),
+                side_effect: 1,
+                description: String::new(),
+                input_schema_json: "{}".to_string(),
+            })
+            .collect();
+        store
+            .replace_hsp_broker_tools("vam.memory", &snapshots)
+            .unwrap();
+    }
+
+    #[test]
+    fn host_only_exports_stay_out_of_the_catalog() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        register_memory_like(&store, "recall");
+        register_with_tool(&store, "echo", false);
+        for web in [false, true] {
+            let names: Vec<String> = store
+                .list_hsp_catalog_entries(web)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.tool_name)
+                .collect();
+            assert!(names.contains(&"remember".to_string()), "{names:?}");
+            assert!(names.contains(&"echo_tool".to_string()), "{names:?}");
+            assert!(!names.contains(&"recall".to_string()), "{names:?}");
+        }
+
+        // The snapshot itself keeps `recall`: vamd's own call reads it.
+        assert_eq!(store.list_hsp_broker_tools("vam.memory").unwrap().len(), 2);
+
+        // The seeded skill leaves it out too: manifest and SKILLS.md.
+        let dir = tempfile::tempdir().unwrap();
+        let skills = dir.path().join("skills");
+        seed_hsp_skills(&skills, &store, true).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(skills.join("hosted-vam.memory/manifest.json")).unwrap(),
+        )
+        .unwrap();
+        let seeded: Vec<&str> = manifest["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(seeded, vec!["remember"]);
+        let md = std::fs::read_to_string(skills.join("hosted-vam.memory/SKILLS.md")).unwrap();
+        assert!(md.contains("`remember`") && !md.contains("recall"), "{md}");
+    }
+
+    #[test]
+    fn a_broker_whose_every_export_is_host_only_seeds_no_skill_and_drops_a_stale_one() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        register_memory_like(&store, "recall");
+        let dir = tempfile::tempdir().unwrap();
+        let skills = dir.path().join("skills");
+        seed_hsp_skills(&skills, &store, true).unwrap();
+        assert!(skills.join("hosted-vam.memory").is_dir());
+        register_memory_like(&store, "remember, recall,");
+        seed_hsp_skills(&skills, &store, true).unwrap();
+        assert!(!skills.join("hosted-vam.memory").exists());
+        assert!(store.list_hsp_catalog_entries(true).unwrap().is_empty());
     }
 }
