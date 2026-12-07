@@ -127,8 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             if args.flagged_read {
                 broker = broker.flagged_read();
             }
-            vam_orchestrator::hsp_echo_effects::serve_unix_effects(listener, broker)
-            .await?;
+            vam_orchestrator::hsp_echo_effects::serve_unix_effects(listener, broker).await?;
             return Ok(());
         }
         if args.triggers {

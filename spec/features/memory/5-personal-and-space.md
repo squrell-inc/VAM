@@ -63,7 +63,7 @@ Status: met
 again from the leased run the conditions of MS-R1 and, when any check fails, answer the same
 `memory_kind_unavailable:` text for every failed check and dial nothing.
 Proves: space-memory-is-shared-within-its-space-only, memory-kinds-are-absent-without-the-memory-broker; Unit: vam-orchestrator::memory_tool::personal_and_space_are_rechecked_from_the_leased_run
-Status: pending
+Status: met
 
 **MS-R15** WHEN the checks of MS-R3 pass THE SYSTEM SHALL invoke `recall` through
 `hsp_registry::invoke_admitted` with arguments `{scope: <kind>, query, limit}` only and the
@@ -80,7 +80,7 @@ Status: pending
 `memory_bad_request:`) THE SYSTEM SHALL pass that error to the guest unwrapped, prefix and text as
 the broker wrote them.
 Proves: a-shared-app-run-cannot-reach-personal-memory; Unit: vam-orchestrator::memory_tool::a_broker_typed_error_passes_unwrapped
-Status: pending
+Status: met
 
 **MS-R17** WHEN the guest receives a `personal` or `space` answer that is not a typed error THE
 SYSTEM SHALL fence it as data with source `vam:memory:<kind>`, as MD-R9.
@@ -111,13 +111,13 @@ reads as "not a shared App" (fail open). The rule applies to every stamp: every 
 `dispatch_on_request`, `dispatch_on_complete`, `dispatch_on_response`, `dispatch_on_paused` return
 the error).
 Proves: a-shared-app-run-cannot-reach-personal-memory; Unit: vam-orchestrator::caller_context::{a_shared_app_run_stamps_its_app_id, an_unreadable_app_fails_the_stamp} (replaces stamped_context_has_an_empty_app_id)
-Status: pending
+Status: met
 
 **MS-R7** WHEN a shared-App run calls `remember` THE SYSTEM SHALL let the broker's locked gate
 decide (MB-R6): `scope: personal` and any personal fact answer `memory_scope_refused:`, and Space
 memory only when `shared_app_memory` is true.
 Proves: a-shared-app-run-cannot-reach-personal-memory
-Status: pending
+Status: met
 
 **MS-R8** WHEN Cedar has allowed a call to broker `vam.memory`'s export `remember` (save, forget,
 pin or unpin) and `host_tools::run_untrusted_seen` is true for the run THE SYSTEM SHALL park the
@@ -277,6 +277,7 @@ Must stay green: S7 to S9 of M4, `a-cleared-tool-result-is-opened-with-memory`,
 | 2026-12-07 | MB-R9, MB-R11 | A | coordinator 2026-12-07 | spec | MS-R11. MB-R9 "answer `Remembered f_<ULID>`" reads "answer `Remembered f_<ULID> (<scope>)`"; its duplicate case "answers its own id and appends nothing" reads "answers `Remembered f_<id> (<scope>, already saved)` and appends nothing" (the exact-duplicate answer carries the scope too, and MS-R13 does not list it as a write). MB-R11 "answer `Forgot`, `Pinned` or `Unpinned f_<id>`" reads "... `f_<id> (<scope>)`". The `Remembered f_`/`Forgot f_` prefixes stay; an MB-R13 replay answers the stored text. |
 | 2026-12-07 | MC-R13 | A | coordinator 2026-12-07 | spec | MS-R21. "a run with no answered call has no `memory` object" reads "a run with no answered call, no write (MS-R13) and no brief (MPB-R19) has no `memory` object; when only writes or a brief exist, `reads` is `{}`". One presence rule, stated once in MS-R21; M6 references it. |
 | 2026-12-07 | MS-R6 (`stamp_caller_context`) | A (bug fix) | orchestrator 2026-12-07 | spec | `stamp_user_id` answered an empty id when the run's App could not be read, and an empty `app_id` reads as "not a shared App" (fail open). `stamp_caller_context` now returns `Err` there; every host tool call answers a tool error and every `dispatch_*` hook returns the error, so no broker or host tool runs. |
+| 2026-12-07 | MS-R3, MS-R6, MS-R7, MS-R16 (proof) | A | orchestrator 2026-12-07 | spec | S12 thread read uses run events for App Spaces (harness only; no App-Space thread route exists). Run events carry no tool-result text, so the harness reads which `lastRole: tool` mock rule matched (`mock.rule_matched`); S12's mock rules now key on the tool-result text. |
 
 ## Open questions (each with a recommended answer)
 

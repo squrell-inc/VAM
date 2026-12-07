@@ -29,21 +29,20 @@ guards:
 mock:
   - when: { step: kind, stepStart: true }
     reply: { toolCall: { name: memory, args: { kind: personal, query: German }, unoffered: true } }
-  - when: { step: kind }
+  - when: { step: kind, lastRole: tool, contains: "memory_kind_unavailable:" }
     reply: { text: Done. }
   - when: { step: personal, stepStart: true }
     reply:
       toolCall:
         name: remember
         args: { text: "Reply in German", category: preference, scope: personal }
-  - when: { step: personal }
+  - when: { step: personal, lastRole: tool, contains: "memory_scope_refused:" }
     reply: { text: Done. }
   - when: { step: space, stepStart: true }
     reply:
       toolCall:
         name: remember
         args: { text: "The standup is at nine", category: preference, scope: space }
-  - when: { step: space }
+  - when: { step: space, lastRole: tool, contains: "memory_scope_refused:" }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.3, class: product }
+status: active
