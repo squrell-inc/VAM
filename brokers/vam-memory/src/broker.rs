@@ -316,7 +316,7 @@ mod tests {
         .await;
         let said = text(&save);
         assert!(said.starts_with("Remembered f_"), "{said}");
-        let id = said.strip_prefix("Remembered ").unwrap().to_string();
+        let id = said.split_whitespace().nth(1).unwrap().to_string();
         let found = invoke(
             &b,
             request(
@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(out["facts"][0]["text"], "Reply in German");
         assert_eq!(out["more"], json!(false));
         let gone = invoke(&b, request("remember", json!({"forget": id}), "")).await;
-        assert_eq!(text(&gone), format!("Forgot {id}"));
+        assert_eq!(text(&gone), format!("Forgot {id} (personal)"));
         let again = invoke(&b, request("remember", json!({"forget": id}), "")).await;
         let e = again.error.unwrap();
         assert!(e.message.starts_with("memory_not_found:"));

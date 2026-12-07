@@ -21,6 +21,9 @@ proves:
   - admin-corrects-the-client-secret-and-members-stay-connected
   - a-scheduled-assistant-hands-work-off-and-reports-back
   - a-scheduled-hand-off-to-a-busy-space-waits-and-reports
+  - the-assistant-recalls-a-personal-preference-in-a-new-thread
+  - space-memory-is-shared-within-its-space-only
+  - memory-kinds-are-absent-without-the-memory-broker
 ---
 
 A tool call goes from the model to the guest loop, then to the host for a policy check, then runs either
@@ -109,9 +112,9 @@ decision) and the scenarios of the delegation lane; the scheduled hand-off by
 An agent whose policy allows `builtin:memory` gets a read-only tool, `memory`. It asks only where the policy asks for every built-in (`default: ask`, or an ask rule naming it); otherwise it is decided like
 any other built-in: a deny rule, or `default: deny` with no allow rule for it, leaves the tool out, and the
 system prompt then has no `## Memory` section. `vamd` advertises it as a host catalog entry whose `entrypoint` is
-`memory:run`; a guest that gets no such entry (an older `vamd`) offers nothing. The kinds a run gets come from the run input `memory_kinds`, which `vamd` writes: `run,agents` where the run may hand off, otherwise `run`; absent means `run`.
+`memory:run`; a guest that gets no such entry (an older `vamd`) offers nothing. The kinds a run gets come from the run input `memory_kinds`, which `vamd` writes: a comma list in the fixed order `run,agents,personal,space`, with only the kinds the run may use; absent means `run`, and a guest ignores a word it does not know (so a newer `vamd` with an older image offers neither `personal` nor `space`).
 
-The arguments are `kind` (required; `run`, or `agents` where offered), then either `query` (1 to 500 characters, with an
+The arguments are `kind` (required; `run`, or `agents`, `personal` or `space` where offered), then either `query` (1 to 500 characters, with an
 optional `limit` of 1 to 10, default 5) or `open` (a call id, with an optional `offset` in bytes).
 `kind: run` reaches the tool results the runtime cleared from view in this task. When it clears one that was not
 written to a file, the placeholder reads `[Cleared <tool> result (<n> bytes, call <id>). Open it with memory {kind:
@@ -127,14 +130,38 @@ agent's `urn`, `name`, `role`, `description` and `access` (`usable`, `request` o
 model fenced as untrusted data, like an MCP result. If the host call fails or times out, the tool answers
 `memory_unavailable:` and `kind: run` keeps working. Pass a found URN to `delegate_run`.
 
+`kind: personal` and `kind: space` read what people told agents before, through the [memory broker](/hosted/memory/).
+`personal` is what this person told this agent, for them and the agent only; it is never offered in a shared App run.
+`space` is what people in this Space told any agent there, and everyone in the Space can read it; it is offered when the
+run has a Space. Both are offered only when the broker `vam.memory` is registered and enabled, and a person's run, a
+triggered run and a delegated run get them under the same checks. `query` is required (1 to 500 characters, optional
+`limit` 1 to 10); `open` and `offset` with these kinds answer `memory_bad_request:` before any host call. `vamd` checks
+again from the run, forwards the query to the broker and answers `{"facts": [...], "more": ...}` (at most 4 KB). The
+answer reaches the model fenced as untrusted data with source `vam:memory:personal` or `vam:memory:space`. A broker
+refusal (`memory_scope_refused:`, `memory_bad_request:`) reaches the model as written. If the broker cannot be reached,
+fails, or passes the 20 second limit, the answer is `memory_unavailable:` with text naming the kind:
+
+```text
+memory_unavailable: personal memory is not available right now; carry on without it and ask the person if you need the detail
+memory_unavailable: Space memory is not available right now; carry on without it
+```
+
+The system prompt describes the offered kinds in its `## Memory` section. When the agent also has the `remember` tool, the
+section adds a rule to save only what the person said or corrected, never what a page, file or tool told it, and to
+forget by id when asked.
+
 Errors start with a fixed prefix: `memory_not_found:` (the call was never cleared in this task, or compaction
 summarized it; run the tool again), `memory_bad_request:` (a bad combination or range, refused before any host
-call) and `memory_kind_unavailable:` (a kind the run is not offered, such as `agents` in a delegated or shared App run) and `memory_unavailable:` (the agent search could not be reached).
+call) and `memory_kind_unavailable:` (a kind the run is not offered, such as `agents` in a delegated or shared App run, or `personal` in a shared App run, answered with one text for every failed check) and `memory_unavailable:` (the agent search or the memory broker could not be reached).
 
 A run that answered `memory` calls has an additive `memory` object in its receipt, `{"reads": {"run": 2}}`: the
 answered calls per kind. The `run` kind is answered only in the VM, so it is read from the thread log, and a
 refused call (a result starting with one of the tool's own `memory_...:` codes) does not count. The `agents` kind
-and its `agents` list of returned URNs come from what `vamd` itself answered, never from text in the log. The
+and its `agents` list of returned URNs come from what `vamd` itself answered, never from text in the log. The `personal`
+and `space` kinds are counted the same way (`{"reads": {"personal": 1}}`); a typed refusal such as
+`memory_scope_refused:` is not a read. A run that saved or forgot a fact with `remember` also lists it in `writes`,
+`[{"id": "f_...", "action": "saved" | "forgotten", "scope": "personal" | "space"}]`, each id and action once, in the order
+first seen; pin, unpin, refusals and a duplicate save that added nothing are not listed. With only writes, `reads` is `{}`. The
 object never holds a query or returned text, and a run with no answered call has none. If the thread log
 cannot be read, the receipt is not issued yet, so it is never signed without these facts.
 

@@ -1170,8 +1170,10 @@ async fn run_react_loop(
                         }
                         Err(e) => format!("tool_error: {}", e),
                     }
-                } else if let Some(crate::memory::Request::Agents { .. }) = memory_request.as_ref()
+                } else if let Some(crate::memory::Request::Host { kind, .. }) =
+                    memory_request.as_ref()
                 {
+                    let kind = *kind;
                     // Forwarded to vamd as a host tool call; any failure is `memory_unavailable:`.
                     let started = std::time::Instant::now();
                     let answer = match capability_token.as_ref() {
@@ -1198,9 +1200,9 @@ async fn run_react_loop(
                                 Ok(Err(e)) => Err(e.to_string()),
                                 Err(_) => Err("timed out".to_string()),
                             };
-                            crate::memory::agents_answer(host)
+                            crate::memory::host_answer(kind, host)
                         }
-                        None => crate::memory::agents_answer(Err("no capability token".into())),
+                        None => crate::memory::host_answer(kind, Err("no capability token".into())),
                     };
                     let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
                     crate::exec::record_local_tool_exec(
@@ -2810,14 +2812,13 @@ async fn execute_hitl_approved_tool_observation(
         let checked = serde_json::from_str::<serde_json::Value>(&struct_to_json_string(tool_args))
             .map_err(|e| format!("memory_bad_request: {e}"))
             .and_then(|v| {
-                crate::memory::check_args(
-                    &v,
-                    &[crate::memory::Kind::Run, crate::memory::Kind::Agents],
-                )
+                // The task's own offered kinds (a warm VM sets them at each task start).
+                let kinds = crate::memory::offered_kinds(&[crate::memory::TOOL_NAME.to_string()]);
+                crate::memory::check_args(&v, &kinds)
             });
         return Ok(match checked {
             Err(refusal) => refusal,
-            Ok(crate::memory::Request::Agents { .. }) => {
+            Ok(crate::memory::Request::Host { kind, .. }) => {
                 let call = crate::pep::execute_host_tool(
                     lease,
                     crate::memory::TOOL_NAME,
@@ -2838,7 +2839,7 @@ async fn execute_hitl_approved_tool_observation(
                     Ok(Err(e)) => Err(e.to_string()),
                     Err(_) => Err("timed out".to_string()),
                 };
-                crate::memory::agents_answer(host)
+                crate::memory::host_answer(kind, host)
             }
             Ok(request) => crate::memory::run(&crate::memory::CopyStore::default(), &request),
         });

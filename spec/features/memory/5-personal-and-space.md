@@ -57,7 +57,7 @@ tool's `kind` enum and description in the guest, require `query`, and answer `me
 for `open` or `offset` with them, before any host call; a guest that does not know a kind ignores
 it, so a newer vamd with an older image offers neither.
 Proves: Unit: vam-runtime::memory::{personal_and_space_come_from_the_run_input, open_with_personal_or_space_is_a_bad_request}
-Status: pending
+Status: met
 
 **MS-R3** WHEN vamd receives a `memory` call with kind `personal` or `space` THE SYSTEM SHALL check
 again from the leased run the conditions of MS-R1 and, when any check fails, answer the same
@@ -85,7 +85,7 @@ Status: pending
 **MS-R17** WHEN the guest receives a `personal` or `space` answer that is not a typed error THE
 SYSTEM SHALL fence it as data with source `vam:memory:<kind>`, as MD-R9.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread; Unit: vam-runtime::memory::personal_and_space_answers_are_fenced
-Status: pending
+Status: met
 
 **MS-R5** WHEN the broker cannot be dialed, the Invoke fails or passes the guest's 20 s host-call
 limit, or the answer breaks MS-R4's shape or size THE SYSTEM SHALL answer `memory_unavailable:` with
@@ -99,7 +99,7 @@ memory_unavailable: Space memory is not available right now; carry on without it
 
 The `agents` text stays "agent search is not available right now; try again later".
 Proves: Unit: vam-orchestrator::memory_tool::{a_broker_failure_is_unavailable, unavailable_text_names_the_kind}, vam-runtime::memory::host_failure_is_unavailable_and_run_kind_still_works (extended to personal and space)
-Status: pending
+Status: met
 
 **MS-R6** WHEN vamd stamps a CallerContext THE SYSTEM SHALL set `app_id` from `run_shared_app_id`
 (empty for a run that is not a shared-App run), replacing the empty value at `caller_context.rs:81`.
@@ -154,7 +154,7 @@ run and agents lines, the lines for the offered kinds:
 ```
 
 Proves: Unit: vam-runtime::instruction::memory_map_section_follows_the_offered_kinds
-Status: pending
+Status: met
 
 **MS-R10** WHEN the map section is shown and `remember` is among the offered tools THE SYSTEM SHALL
 add, before the "Facts about VAM" line:
@@ -166,7 +166,7 @@ by its id.
 ```
 
 Proves: Unit: vam-runtime::instruction::the_remember_lines_follow_the_remember_tool
-Status: pending
+Status: met
 
 **MS-R11** WHEN `remember` answers a save, forget, pin or unpin THE SYSTEM SHALL end the answer with
 ` (personal)` or ` (space)`, the scope of the fact (`Remembered f_<id> (personal)`,
@@ -174,7 +174,7 @@ Status: pending
 saved)`, also when its `pin: true` pins the live fact. This amends the answers of MB-R9 and MB-R11;
 a replay (MB-R13) answers the stored text.
 Proves: Unit: vam-memory::remember::{answers_name_the_scope, an_exact_duplicate_names_its_scope_and_says_already_saved}
-Status: pending
+Status: met
 
 **MS-R12** WHEN vamd issues a receipt THE SYSTEM SHALL count answered `personal` and `space` calls
 in `memory.reads` as MC-R13 (a typed refusal, `memory_scope_refused:` included, is not a read), and
@@ -203,7 +203,7 @@ errors and the receipt fields in `docs/src/content/docs/runtime/tools.md`, and i
 `docs/src/content/docs/hosted/memory.md` that vamd calls `recall`, that shared-App runs are
 Space-only, and the ask after flagged text.
 Proves: Unproven (docs only; the docs build checks the page)
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 

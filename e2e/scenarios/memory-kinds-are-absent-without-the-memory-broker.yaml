@@ -30,5 +30,4 @@ mock:
     reply: { toolCall: { name: memory, args: { kind: personal, query: x }, unoffered: true } }
   - when: { step: probe }
     reply: { text: Done. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
