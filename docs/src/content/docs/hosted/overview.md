@@ -27,6 +27,7 @@ The broker serves `HostedBroker` (`hosted_services.proto:280-287`) with seven ca
 * **Manifest.** The manifest lists the tools the broker exports, each with a side-effect class and a destination policy, plus the secrets and egress domains it needs. `vamd` checks it before the tools join the catalog. Test: `hsp_manifest.rs`.
 * **Invoke.** A tool call from the guest reaches the broker as `Invoke`. Test: `hsp_invoke.rs`.
 * **Hooks.** `vamd` calls the hooks around a run: before the guest starts, after the agent finishes, before the API reply, and when a run pauses for an approval. Test: `hsp_hooks.rs`.
+* **Hook context.** From this release, `OnRequest` context blocks from core and first-party brokers reach the run's system prompt, fenced as data and capped at 1 KB per broker; blocks from operator and third-party brokers are dropped, and a not-required hook that fails degrades. Of the brokers VAM ships, only `vam.memory` answers with a block. See [Memory](/hosted/memory/#the-pinned-brief).
 * **Trust tiers.** Each broker has a tier: core, first party, operator or third party. `vamd` pairs a tier with a transport and refuses a mismatch. Core is in-process and is refused. First party and operator brokers may use a Unix socket. A third party broker needs vsock, which is not built, so it is refused (`hsp_registry.rs:344-370`). Test: `hsp_trust.rs`.
 * **Secrets.** A broker call receives only the secrets listed on that tool's export in its manifest. See [Web Broker](/hosted/web/).
 

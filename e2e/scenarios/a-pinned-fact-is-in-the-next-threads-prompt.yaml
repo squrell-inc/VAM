@@ -39,5 +39,4 @@ mock:
     reply: { text: brief present }
   - when: { step: brief }
     reply: { text: no brief }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active

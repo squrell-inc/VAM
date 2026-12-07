@@ -32,7 +32,7 @@ proves:
 | `remember` | Local write, idempotent | The model, when its agent's policy allows `builtin:remember`. |
 | `recall` | Read only | `vamd` alone, from M5 (the `memory` tool's personal and Space kinds). The manifest names it in the label `vam.host_only`, so `vamd` never offers it to a model and refuses a model call to it. |
 
-The manifest is first party tier, needs no secrets, names no egress domains and no hooks, and requires the tenant, user and agent identity. `vam-memory-broker manifest` prints it.
+The manifest is first party tier, needs no secrets, names no egress domains, declares one hook (`OnRequest`, not required; see [The pinned brief](#the-pinned-brief)), and requires the tenant, user and agent identity. `vam-memory-broker manifest` prints it.
 
 ## Install
 
@@ -135,6 +135,17 @@ Order of checks for a save: the locked gate, the arguments, the secret check, th
 * **`personal`** is offered to a run only when it is not a shared App run. **`space`** is offered when the run has a Space. A shared App run is Space-only: its context carries the App id, so the broker refuses `scope: personal` for `remember` and `recall`, and Space memory only answers when `shared_app_memory` is true. `vamd` checks the same conditions again from the leased run when the call arrives.
 * **A flagged run asks before it changes memory.** Once a run has read web or tool text that the security scan flagged, each `remember` call (save, forget, pin or unpin) stops on the usual approval card with the locked reason "a memory change after flagged web or tool text is confirmed each time", unless the person already allowed those exact arguments. A run that read nothing flagged saves with no card.
 * **The receipt** lists the reads per kind and each saved or forgotten fact (id, action, scope), never the text or the query.
+
+## The pinned brief
+
+At run start `vamd` calls the broker's `OnRequest` hook, and the broker answers with the caller's pinned facts. The brief is not a search: it lists pinned facts only, newest first (by valid-from date, ties by id), one line each, `- f_<id> (<date>, personal|space): <text>`, under the line `Pinned facts (newest first):`. It is capped at 1 KB: whole facts only, and when some are left out a last line `+<n> older pinned facts not shown.` says how many.
+
+* **Whose facts.** A run outside an App gets the person's personal facts for this agent, plus the Space facts when the run has a Space and `space_memory` is on. A shared App run gets Space facts only, and only when `shared_app_memory` is on. Every id comes from the stamped context. A scheduled or triggered run gets its owner's pins.
+* **Read only.** The brief writes nothing: no event, no `last_used` change and no unused-fact retire pass.
+* **Not required.** If the broker is stopped, slow or fails, `vamd` records `vam.v1.hsp.hook.degraded` and the run starts with no brief. With nothing pinned there is no block and no error.
+* **In the prompt.** `vamd` fences the block as data and puts it in the system prompt under `## Pinned context`, before the memory map. What the person says in the task wins over it.
+* **Kept for a parked run.** The fenced text is kept in one host-only row until the run ends, so a run resumed after an approval or a crash gets the same brief without calling the broker again. The row is deleted at every end state and when a Space is erased. Unpinning or forgetting a fact removes it from later briefs only. The brief text also reaches the host prompt store, which keeps the rendered system prompt.
+* **The receipt** lists the fact ids of the brief, in order, in its `memory` block as `brief`.
 
 ## Unused facts
 
