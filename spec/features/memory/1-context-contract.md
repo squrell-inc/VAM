@@ -44,7 +44,8 @@ the reads.
 ## Requirements
 
 **MC-R1** WHEN a session starts and vamd advertises the `memory` tool THE SYSTEM SHALL offer the
-model a read-only built-in tool `memory` that never asks, with input `kind` (required, `run` or
+model a read-only built-in tool `memory` that asks only where the tool policy asks for every built-in
+(`default: ask` or an ask rule naming it), with input `kind` (required, `run` or
 `agents`), `query` (1 to 500 chars), `open` (a call id), `offset` (bytes, default 0, with `open`)
 and `limit` (1 to 10, default 5, with `query`), to every agent whose tool policy allows it,
 decided like any other built-in (no opt-in rule is needed under a default that allows read-only tools).
@@ -74,7 +75,8 @@ that points to the file (`context_window.rs:217`).
 Proves: Unproven (unit test: vam-runtime::context_window::the_placeholder_names_the_file_when_there_is_one, existing, stays green)
 Status: met
 
-**MC-R6** WHEN the runtime clears a tool result THE SYSTEM SHALL keep the original text in the
+**MC-R6** WHEN the runtime clears a tool result that was not written to a file (MC-R5) and was produced in
+the current task THE SYSTEM SHALL keep the original text in the
 VM's memory, keyed by call id, for the current task while the VM holds it, and never write it anywhere.
 Proves: a-cleared-tool-result-is-opened-with-memory
 Status: met
@@ -176,3 +178,4 @@ Status: met
 |---|---|---|---|---|---|
 | 2026-12-07 | MC-R11 | A | orchestrator (fast-track) | spec | Simpler than design §6 "rebuilt from the thread log on resume": the thread log keeps originals only before a `rollback`, so rebuilding needs a host read. Copies now live only while the VM holds the task; design updated to match. |
 | 2026-12-07 | MC-R1, MC-R2 | A | orchestrator (fast-track) | spec | "Offered to every agent" reads as "decided by the tool policy like other built-ins": a `default: deny` policy needs an allow rule (M3 adds one to Squrell PA). |
+| 2026-12-07 | MC-R1, MC-R6 | A | orchestrator (fast-track) | release review (#320) | MC-R1: "never asks" read as "read-only, so allowed by default"; under `default: ask` it asks like every built-in. MC-R6: a result written to a file keeps its file placeholder (MC-R5) and no copy; a result restored from an earlier task gets none either (MC-R8). Wording to match the behaviour already approved. |
