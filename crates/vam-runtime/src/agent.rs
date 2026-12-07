@@ -478,6 +478,13 @@ async fn run_react_loop(
     // follow-up task starts empty (MC-R11).
     let mut memory_copies = crate::memory::CopyStore::default();
     let memory_kinds = crate::memory::kinds_in_tools(&tools_list);
+    // Results already in the history when this run starts belong to an earlier task:
+    // `memory` holds only this task's results (MC-R6, MC-R8).
+    let restored_results: std::collections::HashSet<String> = messages
+        .iter()
+        .filter(|m| m.role == "tool")
+        .map(|m| m.tool_call_id.clone())
+        .collect();
     let mut forced_compaction: Option<&'static str> = None;
     let mut limit_retry_used = false;
 
@@ -587,7 +594,13 @@ async fn run_react_loop(
                     &mut messages,
                     clear_floor,
                     extract_reread_path,
-                    |id, tool, text| memory_copies.keep(id, tool, text),
+                    |id, tool, text| {
+                        if memory_kinds.is_empty() || restored_results.contains(id) {
+                            return false;
+                        }
+                        memory_copies.keep(id, tool, text);
+                        true
+                    },
                 ) > 0
             {
                 rounds_since_clear = 0;
@@ -2785,6 +2798,47 @@ async fn execute_hitl_approved_tool_observation(
     };
 
     append_tool_observation(&ws_root, tool_name, "authorized", "hitl-resume executing");
+
+    // `memory` under an ask policy: answered as in the loop. The host already checked that the
+    // agents kind is offered to this run; the copies of cleared results did not survive the
+    // suspension (MC-R11), so a `run` kind call finds nothing.
+    if tool_name == crate::memory::TOOL_NAME {
+        let checked = serde_json::from_str::<serde_json::Value>(&struct_to_json_string(tool_args))
+            .map_err(|e| format!("memory_bad_request: {e}"))
+            .and_then(|v| {
+                crate::memory::check_args(
+                    &v,
+                    &[crate::memory::Kind::Run, crate::memory::Kind::Agents],
+                )
+            });
+        return Ok(match checked {
+            Err(refusal) => refusal,
+            Ok(crate::memory::Request::Agents { .. }) => {
+                let call = crate::pep::execute_host_tool(
+                    lease,
+                    crate::memory::TOOL_NAME,
+                    Some(tool_args),
+                    &capability_token,
+                    call_id,
+                );
+                let host = match tokio::time::timeout(
+                    Duration::from_secs(crate::memory::AGENTS_TIMEOUT_SECS),
+                    call,
+                )
+                .await
+                {
+                    Ok(Ok(resp)) => match resp.error {
+                        None => Ok(resp.text_result),
+                        Some(e) => Err(e.message),
+                    },
+                    Ok(Err(e)) => Err(e.to_string()),
+                    Err(_) => Err("timed out".to_string()),
+                };
+                crate::memory::agents_answer(host)
+            }
+            Ok(request) => crate::memory::run(&crate::memory::CopyStore::default(), &request),
+        });
+    }
 
     let tool_output = if crate::outbox::is_tool(tool_name) {
         crate::outbox::execute(lease, tool_name, tool_args, Some(&capability_token)).await

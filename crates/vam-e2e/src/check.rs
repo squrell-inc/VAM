@@ -112,6 +112,18 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                 ));
             }
         }
+        // `copies` is checked before the kind, so no other kind can carry it unnoticed. A deferred
+        // piece keeps one identity for the later step, so it takes no copies.
+        if w.copies.is_some() && (w.kind != PieceKind::Agent || w.fixed_urn || w.deferred) {
+            errors.push(CheckError::new(
+                &p,
+                "piece-body",
+                "`copies` is for an agent piece without `fixedUrn` or `deferred`",
+            ));
+        }
+        if w.copies.is_some_and(|n| !(1..=50).contains(&n)) {
+            errors.push(CheckError::new(&p, "piece-body", "`copies` is 1 to 50"));
+        }
         match w.kind {
             PieceKind::Org | PieceKind::Secret | PieceKind::Broker => {}
             PieceKind::ReleaseServer => {
@@ -205,16 +217,6 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                 }
             }
             PieceKind::Agent | PieceKind::Playbook | PieceKind::Skill => {
-                if w.copies.is_some() && (w.kind != PieceKind::Agent || w.fixed_urn) {
-                    errors.push(CheckError::new(
-                        &p,
-                        "piece-body",
-                        "`copies` is for an agent piece without `fixedUrn`",
-                    ));
-                }
-                if w.copies.is_some_and(|n| !(1..=50).contains(&n)) {
-                    errors.push(CheckError::new(&p, "piece-body", "`copies` is 1 to 50"));
-                }
                 match w.urn() {
                 Some(u) if u.contains("{{name}}") => {}
                 // A playbook may carry a fixed urn so a mock script can name it, and an agent may with `fixedUrn`; each must be

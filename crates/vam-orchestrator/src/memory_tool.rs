@@ -75,10 +75,15 @@ fn is_refusal(result: &str) -> bool {
     let Some(rest) = result.trim_start().strip_prefix("memory_") else {
         return false;
     };
-    let reason = rest.split(':').next().unwrap_or("");
-    rest.contains(':')
-        && !reason.is_empty()
-        && reason.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+    // Only the codes the tool itself answers, so an opened copy that happens to begin
+    // `memory_<word>:` still counts as a read (MC-R13).
+    let Some((reason, _)) = rest.split_once(':') else {
+        return false;
+    };
+    matches!(
+        reason,
+        "bad_request" | "not_found" | "kind_unavailable" | "unavailable"
+    )
 }
 
 /// The guest's text for a call the policy, the user or the host security authority stopped before
@@ -213,6 +218,14 @@ pub fn receipt_facts(store: &SqliteWorkflowStore, run_id: &str) -> crate::receip
 /// A typed refusal, `memory_<code>: <advice>` (the prefix `is_refusal` reads).
 fn refuse(code: &str, advice: impl std::fmt::Display) -> String {
     format!("memory_{code}: {advice}")
+}
+
+/// The answer for any failure that is not a typed refusal (MD-R10).
+pub fn unavailable_text() -> String {
+    refuse(
+        "unavailable",
+        "agent search is not available right now; try again later",
+    )
 }
 
 /// Every reason the agents kind is not offered here answers the same text, so a caller learns
@@ -406,9 +419,12 @@ pub fn answer_agents(
         if urn == asker.own_agent {
             continue;
         }
-        let Ok(record) = store.get_agent_record_admitted(&urn, &asker.owner, asker.org_admin)
-        else {
-            continue;
+        // Gone or not visible: as if it did not exist. Any other failure fails the whole
+        // call, so a broken read never looks like "no match" (MD-R10).
+        let record = match store.get_agent_record_admitted(&urn, &asker.owner, asker.org_admin) {
+            Ok(record) => record,
+            Err(crate::error::OrchestratorError::NotFound(_)) => continue,
+            Err(_) => return Err(refuse("unavailable", "the agents could not be read")),
         };
         let own_draft = record.channel == vam_spec::v1::SkillChannel::Draft as i32
             && crate::owner::resolved_owner(&record.owner_user_id)
@@ -425,8 +441,8 @@ pub fn answer_agents(
                 state: Some(crate::agent_access::LiveState::Pending),
             }) => "requested",
             Ok(crate::agent_access::AgentAccess::Visible { .. }) => "request",
-            // Hidden, or unreadable: as if it did not exist.
-            Ok(crate::agent_access::AgentAccess::Hidden) | Err(_) => continue,
+            Ok(crate::agent_access::AgentAccess::Hidden) => continue,
+            Err(_) => return Err(refuse("unavailable", "the agents could not be read")),
         };
         let Some(spec) = record.spec.as_ref() else {
             continue;

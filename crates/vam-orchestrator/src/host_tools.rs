@@ -909,7 +909,22 @@ impl SessionSecurityContext {
                     text,
                     artifact: None,
                 },
-                Err(msg) => return tool_error_response(msg),
+                // A typed refusal goes back as is, never wrapped in `tool_error:`, so the guest
+                // shows it as the refusal it is and the receipt does not count it (MD-R10).
+                Err(msg) => {
+                    let text = if msg.starts_with("memory_") {
+                        msg
+                    } else {
+                        crate::memory_tool::unavailable_text()
+                    };
+                    return ExecuteHostToolResponse {
+                        text_result: text,
+                        artifact_relpath: String::new(),
+                        artifact_bytes: Vec::new(),
+                        extra_artifacts: Vec::new(),
+                        error: None,
+                    };
+                }
             }
         } else if adapter_id == crate::delegation::TOOL || tool_name == crate::delegation::TOOL {
             // Reached only after the policy allowed it or the person allowed it on the card.
