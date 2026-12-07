@@ -425,7 +425,7 @@ fn openapi_has_people_mentions_and_request_threads() {
     assert!(runs["responses"]["403"].is_mapping());
     assert!(schemas["CreateRunRequest"]["properties"]["mentions"].is_mapping());
     assert!(schemas["Mention"]["properties"]["userId"].is_mapping());
-    // Request threads: origin kind and fromUser, ThreadRequest, no endedAt yet.
+    // Request threads: origin kind and fromUser, ThreadRequest.
     let kinds = schemas["ThreadOrigin"]["properties"]["kind"]["enum"]
         .as_sequence()
         .expect("kinds");
@@ -439,8 +439,8 @@ fn openapi_has_people_mentions_and_request_threads() {
         );
     }
     assert!(
-        request["properties"]["endedAt"].is_null(),
-        "endedAt arrives with AC2"
+        request["properties"]["endedAt"].is_mapping(),
+        "AC2 adds endedAt"
     );
     // The thread read carries `request`, the messages read carries `mentions`, the release 400.
     let thread = &paths["/v1/workspaces/{id}/threads/{thread}"]["get"]["responses"]["200"]
