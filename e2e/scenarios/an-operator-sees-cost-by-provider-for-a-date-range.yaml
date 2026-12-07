@@ -1,0 +1,21 @@
+id: an-operator-sees-cost-by-provider-for-a-date-range
+title: An operator sees cost by provider for a date range
+description: >
+  With no query the usage answer is grouped by provider; a bad date, from after to and by=user are 400 naming the field; a member gets 403.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/model-usage, status: 200, contains: '"by":"provider"' }
+then:
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/model-usage?from=2026-13-01", status: 400, contains: from }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/model-usage?from=2026-12-05&to=2026-12-01", status: 400, contains: from }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/model-usage?by=user", status: 400, contains: by }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/node/model-usage, status: 403, lacks: totals }
+guards:
+  - vam:crates/vam-orchestrator/src/model_usage.rs
+  - vam:crates/vam-orchestrator/src/api/models.rs
+status: pending
+expectFail: { step: when.0, class: product }

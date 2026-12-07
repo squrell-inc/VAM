@@ -1,0 +1,27 @@
+id: an-operator-sees-cost-by-model-after-a-run
+title: An operator sees cost by model after a run
+description: >
+  The operator prices mock-model, a member chats, and usage by model shows mock-model with its record id, calls, tokens and a cost above zero; vam node usage prints it.
+tags: [chat, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - agent-plain
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-model, status: 200, body: { provider: mock, modelName: mock-model, inputModalities: [text], outputModalities: [text], contextWindow: 8000, prices: { inputMicro: 1000000, outputMicro: 2000000, cacheReadMicro: 0, cacheWriteMicro: 0 }, enabled: true } }
+  - chat: { text: "e2e-step:hi Say hi", model: mock-model, as: member }
+then:
+  - expect: { run: succeeded }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/model-usage?by=model", status: 200, contains: '"modelId":"mock-model"', lacks: '"costMicro":0,' }
+  - cli: { as: admin, args: [node, usage, --by, model], root: { from: version/empty }, exit: ok, contains: ["mock-model", "total"] }
+guards:
+  - vam:crates/vam-orchestrator/src/model_usage.rs
+  - vam:crates/vam-orchestrator/src/run_facts.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-cli/src/cmd/node.rs
+mock:
+  - when: { step: hi }
+    reply: { text: hi }
+status: pending
+expectFail: { step: then.1, class: product }
