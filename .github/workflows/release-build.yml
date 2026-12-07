@@ -219,7 +219,7 @@ jobs:
           d="smoke/vam-node-$VERSION-$TARGET"
           "$d/vam" --version
           "$d/vamd" --version
-          for b in vam-web-broker vam-schedule-broker vam-notify-broker; do "$d/$b" --version; done
+          for b in vam-web-broker vam-schedule-broker vam-notify-broker vam-memory-broker; do "$d/$b" --version; done
           file "$d/vam-runtime" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
           jq -e --arg v "$VERSION" '.name == "vam/base:2" and .version == $v and (.files | length) > 0' "$d/share/vam/base/manifest.json"
           (cd "$d/share/vam/base" && jq -r '.files | to_entries[] | "\(.value)  \(.key)"' manifest.json | sha256sum -c -)

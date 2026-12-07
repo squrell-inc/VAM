@@ -3677,6 +3677,17 @@ async fn invoke_hosted_tool(
     )
     .map_err(|err| host_err(format!("{err}")))?;
 
+    // MB-R26: this is the model's path. An export the approved manifest names in `vam.host_only`
+    // belongs to vamd alone (its own call goes through `invoke_admitted`), so a model call is
+    // refused as not in the catalog, here, before any grant, secret or dial. The label is read
+    // from the approval just loaded; a failed read never reaches this point (it failed above).
+    if crate::hsp_registry::host_only_exports(&approval.manifest).contains(call.export_tool_name) {
+        return Err(host_err(format!(
+            "hsp denied: tool '{}' is not in the catalog",
+            call.export_tool_name
+        )));
+    }
+
     // Grants (E5): the loop guard and the read-only checks of a grant request run here, before
     // anything else is touched. Rows and the credential are made only after preflight below.
     let grant_facts = crate::grants::CallFacts {
@@ -8592,6 +8603,12 @@ mod effect_journal_tests {
     }
 
     async fn hsp_world() -> (Arc<SqliteWorkflowStore>, BrokerSeen, tempfile::TempDir) {
+        hsp_world_with_labels(Default::default()).await
+    }
+
+    async fn hsp_world_with_labels(
+        labels: HashMap<String, String>,
+    ) -> (Arc<SqliteWorkflowStore>, BrokerSeen, tempfile::TempDir) {
         let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
         let adapter = vam_spec::validation::hosted_adapter_id("echo", "echo.ping");
         seed(&store, "echo_ping", &adapter);
@@ -8605,6 +8622,7 @@ mod effect_journal_tests {
                 destination_policy: Default::default(),
                 effect: None,
             }],
+            labels,
             ..Default::default()
         };
         store.upsert_hsp_broker_approval(&manifest).unwrap();
@@ -8663,6 +8681,82 @@ mod effect_journal_tests {
             store.effect_get(RUN, "call-h").unwrap().unwrap().state,
             EffectState::Confirmed
         );
+    }
+
+    #[tokio::test]
+    async fn a_model_call_to_a_host_only_export_is_refused() {
+        // MB-R26: the approved manifest names `echo.ping` host-only (a comma list, spaces and
+        // all). The model's call is refused as not in the catalog, the broker is never dialed.
+        let labels = HashMap::from([(
+            "vam.host_only".to_string(),
+            " other.tool , echo.ping ".to_string(),
+        )]);
+        let (store, seen, _dir) = hsp_world_with_labels(labels).await;
+        let adapter = vam_spec::validation::hosted_adapter_id("echo", "echo.ping");
+        let ctx = ctx("echo_ping");
+        let resp = intent(&ctx, &store, "echo_ping", &adapter, "call-h");
+        assert_eq!(resp.disposition, D::Authorized as i32, "{:?}", resp.error);
+        let registry = HostToolRegistry::with_test_adapters();
+        let out = execute(
+            &ctx,
+            &store,
+            &registry,
+            "echo_ping",
+            "call-h",
+            resp.capability_token.unwrap(),
+        )
+        .await;
+        assert!(
+            out.text_result.starts_with("tool_error")
+                && out.text_result.contains("not in the catalog"),
+            "{out:?}"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "the broker was dialed for a host-only export"
+        );
+
+        // vamd's own call to the same export still works: `invoke_admitted` needs only the
+        // manifest export.
+        let endpoint = store.get_hsp_broker_endpoint("echo").unwrap().unwrap();
+        let mut client = crate::hsp::HspClient::new(endpoint);
+        let reply = HspRegistry::new(&store)
+            .invoke_admitted(
+                "echo",
+                &mut client,
+                InvokeRequest {
+                    session_id: SESSION.into(),
+                    run_id: RUN.into(),
+                    tool_name: "echo.ping".into(),
+                    args: Some(Struct::default()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("vamd may call a host-only export");
+        assert!(reply.result.is_some(), "{reply:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_label_that_names_another_export_leaves_the_model_call_alone() {
+        let labels = HashMap::from([("vam.host_only".to_string(), "echo.status".to_string())]);
+        let (store, seen, _dir) = hsp_world_with_labels(labels).await;
+        let adapter = vam_spec::validation::hosted_adapter_id("echo", "echo.ping");
+        let ctx = ctx("echo_ping");
+        let resp = intent(&ctx, &store, "echo_ping", &adapter, "call-h");
+        let registry = HostToolRegistry::with_test_adapters();
+        let out = execute(
+            &ctx,
+            &store,
+            &registry,
+            "echo_ping",
+            "call-h",
+            resp.capability_token.unwrap(),
+        )
+        .await;
+        assert!(!out.text_result.starts_with("tool_error"), "{out:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -5,7 +5,7 @@
 #                              [--runtime PATH]
 #
 #   node     vam-node-<V>-<TRIPLE>.tar.gz   top directory vam-node-<V>-<TRIPLE>/ holding vamd, vam,
-#            vam-web-broker, vam-schedule-broker, vam-notify-broker, vam-runtime (from --runtime),
+#            vam-web-broker, vam-schedule-broker, vam-notify-broker, vam-memory-broker, vam-runtime (from --runtime),
 #            scripts/assets.pins, LICENSE-APACHE, LICENSE-MIT, NOTICE, README.md and
 #            share/vam/base/ (build-rootfs.sh, Dockerfile, pins, resolve-pins.sh, images/*/Dockerfile, manifest.json)
 #   cli      vam-<V>-<TRIPLE>.tar.gz        top directory vam-<V>-<TRIPLE>/ holding vam, the licences, NOTICE
@@ -87,7 +87,7 @@ case "$kind" in
     top="vam-node-$version-$target"; asset="$out/$top.tar.gz"
     d="$stage/$top"; base="$d/share/vam/base"
     mkdir -p "$d/scripts" "$base"
-    for b in vamd vam vam-web-broker vam-schedule-broker vam-notify-broker; do
+    for b in vamd vam vam-web-broker vam-schedule-broker vam-notify-broker vam-memory-broker; do
       need_file "$bins/$b"; install -m 755 "$bins/$b" "$d/$b"
     done
     need_file "$runtime"; install -m 755 "$runtime" "$d/vam-runtime"
