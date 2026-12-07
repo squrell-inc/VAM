@@ -1,0 +1,34 @@
+id: ingest-is-never-offered-to-the-model
+title: The model is offered remember but never ingest, and an ingest call it makes gets an error
+description: >
+  An agent that may use every tool is offered the memory broker's `remember` tool, but not `ingest`: the host alone keeps the person's messages. A control turn answers "ingest absent" only when `remember` is offered and `ingest` is not. A turn in which the model calls `ingest` anyway gets an error back, and nothing is stored.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - agent-with-every-tool-and-memory
+  - memory-broker
+when:
+  - chat: "e2e-step:control Which memory tools do you have?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "ingest absent" } }
+  - chat: { text: "e2e-step:probe Keep this message for me", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Error" } }
+guards:
+  - vam:crates/vam-orchestrator/src/hsp_store.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/permissions_view.rs
+mock:
+  - when: { step: control, offersTool: ingest }
+    reply: { text: ingest offered }
+  - when: { step: control, offersTool: remember }
+    reply: { text: ingest absent }
+  - when: { step: control }
+    reply: { text: remember missing }
+  - when: { step: probe, stepStart: true }
+    reply: { toolCall: { name: ingest, args: { text: "Keep this" }, unoffered: true } }
+  - when: { step: probe }
+    reply: { text: Done. }
+status: active
