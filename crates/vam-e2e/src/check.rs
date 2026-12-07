@@ -1183,7 +1183,16 @@ fn check_scenario(
                     ));
                 }
             }
-            Step::Login(x) => refer_org(errors, p, &pos, &org_aliases, Some(&x.as_)),
+            Step::Login(x) => {
+                refer_org(errors, p, &pos, &org_aliases, Some(&x.as_));
+                for text in x
+                    .fields
+                    .iter()
+                    .flat_map(crate::engine::identity::fields_texts)
+                {
+                    refer_placeholders(errors, p, &pos, &org_aliases, &text);
+                }
+            }
             Step::ChangePassword(x) => {
                 refer_org(errors, p, &pos, &org_aliases, x.as_.as_deref());
                 if x.as_.is_none() && x.via != crate::engine::identity::ChangeVia::Key {
@@ -1239,6 +1248,9 @@ fn check_scenario(
                     }
                 }
                 let mut texts: Vec<String> = Vec::new();
+                if let Some(f) = &x.fields {
+                    texts.extend(crate::engine::identity::fields_texts(f));
+                }
                 let mut collect = |v: &serde_yaml::Value| {
                     fn walk(v: &serde_yaml::Value, out: &mut Vec<String>) {
                         match v {
@@ -1250,10 +1262,6 @@ fn check_scenario(
                     }
                     walk(v, &mut texts);
                 };
-                x.fields
-                    .iter()
-                    .flat_map(|f| f.values())
-                    .for_each(&mut collect);
                 if let Some(b) = &x.body {
                     collect(b);
                 }

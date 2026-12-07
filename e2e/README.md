@@ -377,11 +377,12 @@ with a `username` tests what the node accepts: if the node refuses the create, t
 `product` at `given` (a pending scenario names it with `expectFail: { step: given, class: product }`);
 without a `username` a refused create is class `harness`. `world/org-member-email.yaml` is such a piece.
 
-- `login: { as, password: current | previous, case: as-created | lower | upper, refused }`: `POST /v1/login`
+- `login: { as, password: current | previous, case: as-created | lower | upper, refused, fields }`: `POST /v1/login`
   with the identity's username and its current (default) or previous password. `case` is the letter case the
   username is sent in: as created (default), lower or upper. On 200 the returned `token` becomes the
   identity's current session; the session it replaces is kept as `previous-session`. `refused: true` passes
-  only on 401 and stores nothing.
+  only on 401 and stores nothing. `fields` (optional) matches dotted paths over the login answer with the same
+  matchers as `identity-request`; the token and refresh token never show in a failure.
 - `change-password: { as, via: session | key, current: right | wrong, new: fresh | same, idempotencyKey,
   status, contains }`: `POST /v1/me/password` with `{ currentPassword, newPassword }`, bearer the identity's
   current session (`via: session`, default) or its API key (`via: key`). `as` may be omitted with `via: key`
@@ -398,7 +399,8 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   the usual matchers (exact value, `{ contains }`, `{ matches: <regex> }`, `{ present }`, `{ absent }`; an array
   element is picked with `key=value`, e.g. `keys.name=e2e.userId`). In `path`, `contains`, `lacks` and in the
   string values of `fields`, `{<alias>.userId}`, `{<alias>.username}` and `{<alias>.USERNAME}` (the username
-  upper-cased) are replaced by that `org` identity's values; in `path` each value is percent-encoded. `<alias>`
+  upper-cased) are replaced by that `org` identity's values (the keys of `fields` take them too, and
+  `{{remembered}}` words); in `path` each value is percent-encoded. `<alias>`
   may be any `org` piece of `given`, not only `as`. `as` naming an `org` piece of role Owner (it has no account)
   works with `credential: key` only: the request goes out with the bootstrap key.
 - `create-user: { as, username, userId, status, contains }`: `POST /v1/users` (`role: member`, a fresh
