@@ -86,7 +86,7 @@ lane, numbers in the W1 PR body.
 | Wave | Items | Turns green | Requirements | Model | Budget | Depends on | Lane | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|
 | W0 | S1, S2 as `pending` with `expectFail` | none (red for the right reason) | all, as tests | Sonnet 5.5 low | 45 min | spec | yes | `CI: scenarios=a-script-updates-existing-workspace-files-in-place,an-agent-writes-a-binary-file-and-reads-its-type lane=yes` | [ ] | |
-| W1 | F1.1 hand-over helper in guest init, both mount paths (R1, R2, R4); F1.2 builtins: owner after writes (R7), `content_base64` (R5, R6, R10), binary `read_file` (R8), binary `edit_file` error (R9); F1.3 vam-storage owner-only test (R11); F1.4 measure R12 on the lane; flip S1, S2 `active`, FU-R `met` | S1, S2 | FU-R1 to R12 | Sonnet 5.5 high | 90 min | W0 | yes | same as W0 | [ ] | |
+| W1 | F1.1 hand-over helper in guest init, both mount paths (R1, R2, R4); F1.2 builtins: owner after writes (R7), `content_base64` (R5, R6, R10), binary `read_file` (R8), binary `edit_file` error (R9); F1.3 vam-storage owner-only test (R11); F1.4 measure R12 on the lane; flip S1, S2 `active`, FU-R `met` | S1, S2 | FU-R1 to R12 | Sonnet 5.5 high | 90 min | W0 | yes | same as W0 | [~] | |
 
 Cost: two wave PRs, each the fast tier plus 2 scenarios and one microVM lane run (~10 min).
 
