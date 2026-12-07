@@ -117,7 +117,7 @@ The `agents` lines appear only where the agents kind is offered.
 | What | Type | Who writes it | Change |
 |---|---|---|---|
 | New tables | None | n/a | The agents kind reads the catalog live (D1). No search index table in the first cut. |
-| Cleared-result copies | In-VM map, call id to text, per task | Runtime, when it clears | New, in memory only, rebuilt from the thread log |
+| Cleared-result copies | In-VM map, call id to text, per task | Runtime, when it clears | New, in memory only; gone after a compaction, a resume or a new task (MC-R11) |
 | Run input `delegate_agents` | JSON `[{urn,label}]` | vamd | Same shape. Count is one constant, `MAX_AGENTS` = 5 (D2, Roshan 2026-12-07) |
 | Receipt `memory` block | JSON object, additive | vamd, when issuing the receipt | New: `reads` per kind, and the agent URNs the agents kind returned |
 | Agent fields | `display_name`, `role`, `description`, skill names | Developer, at publish | Used as is; no new field |
