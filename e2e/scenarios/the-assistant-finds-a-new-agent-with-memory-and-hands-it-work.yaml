@@ -49,5 +49,4 @@ mock:
     reply: { toolCall: { name: memory, args: { kind: agents, query: reconciler } } }
   - when: { step: child, stepStart: true }
     reply: { text: done }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

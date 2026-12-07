@@ -71,7 +71,7 @@ Status: pending
 that the description is what the assistant reads to find an agent, so it should say plainly what
 the agent does, in at least 12 words, and that marketplace CI warns below that.
 Proves: Unproven (docs only; the docs build checks the page)
-Status: pending
+Status: met
 
 **MP-R7** WHEN the Squrell PA listing is next released THE SYSTEM SHALL add the tool rule
 `{ "target": "builtin:memory", "decision": "allow" }`, because its tools default is `deny` (MC-R2).

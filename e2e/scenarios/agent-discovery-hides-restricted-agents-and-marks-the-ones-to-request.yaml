@@ -42,5 +42,4 @@ mock:
     reply: { text: "The answer did not hold the agents I expected." }
   - when: { step: ask, stepStart: true }
     reply: { toolCall: { name: memory, args: { kind: agents, query: ledger } } }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active

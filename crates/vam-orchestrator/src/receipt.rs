@@ -323,10 +323,12 @@ pub struct DelegationFacts {
     pub reports: Vec<(String, Option<String>)>,
 }
 
-/// The `memory` tool facts of one run (MC-R13): answered calls per kind, nothing else.
+/// The `memory` tool facts of one run: answered calls per kind (MC-R13) and the agent URNs the
+/// agents kind returned, each once, in the order first returned (MD-R11). Never a query.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryFacts {
     pub reads: std::collections::BTreeMap<String, u64>,
+    pub agents: Vec<String>,
 }
 
 /// Everything the builder reads; plain data so the builder is a pure function.
@@ -987,7 +989,12 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
     }
     // MC-R13: counts per kind, never a query or a returned text; absent with no answered call.
     if input.memory.reads.values().any(|n| *n > 0) {
-        r.insert("memory".into(), json!({"reads": input.memory.reads}));
+        let mut memory = Map::new();
+        memory.insert("reads".into(), json!(input.memory.reads));
+        if !input.memory.agents.is_empty() {
+            memory.insert("agents".into(), json!(input.memory.agents));
+        }
+        r.insert("memory".into(), Value::Object(memory));
     }
     put(&mut r, "startedAt", input.facts.created_at.map(Value::from));
     put(&mut r, "endedAt", input.facts.ended_at.map(Value::from));
@@ -1395,6 +1402,26 @@ mod tests {
             delegation: DelegationFacts::default(),
             memory: MemoryFacts::default(),
         }
+    }
+
+    #[test]
+    fn the_memory_block_lists_the_returned_agent_urns() {
+        let mut i = input();
+        i.memory.reads.insert("agents".into(), 2);
+        i.memory.agents = vec!["urn:a".into(), "urn:b".into()];
+        let r = build(&i).unwrap().0;
+        assert_eq!(
+            r["memory"],
+            json!({"reads": {"agents": 2}, "agents": ["urn:a", "urn:b"]})
+        );
+        // No agents read: the block has no `agents` key (and is absent with no read at all).
+        i.memory.agents.clear();
+        assert_eq!(
+            build(&i).unwrap().0["memory"],
+            json!({"reads": {"agents": 2}})
+        );
+        i.memory.reads.clear();
+        assert!(build(&i).unwrap().0.get("memory").is_none());
     }
 
     #[test]

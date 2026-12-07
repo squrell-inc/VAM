@@ -32,7 +32,7 @@ search indexes, embeddings. No change to Ask a colleague.
 | Phase | Name | Depends on | Spec | Status |
 |---|---|---|---|---|
 | M1 | Context contract | none | `spec/features/memory/1-context-contract.md` | [ ] |
-| M2 | Agent discovery | M1 | `spec/features/memory/2-agent-discovery.md` | [ ] |
+| M2 | Agent discovery | M1 | `spec/features/memory/2-agent-discovery.md` | [x] |
 | M3 | Squrell PA and descriptions | M2 | `spec/features/memory/3-pa-and-descriptions.md` | [ ] |
 
 ### Phase M1 — Context contract
@@ -120,7 +120,7 @@ their W0 are in Phase M1 above. Code map: `delegation.rs:41` (`MAX_AGENTS`), `:3
 
 #### Items
 
-- [ ] **MD-2.1** (W1, vam-orchestrator; MD-R1 host side, R2, R3, R4, R5, R6, R7, R8, R11, R14):
+- [x] **MD-2.1** (W1, vam-orchestrator; MD-R1 host side, R2, R3, R4, R5, R6, R7, R8, R11, R14):
   advertise `memory:run,agents` only where `delegate_run` is offered and the run may hand off (reuse the
   `:568` source rule, one function); host-tool handler for `kind: agents`: person and admin flag from the
   leased run, refuse with `memory_kind_unavailable:` otherwise; live catalog read (released + own, caller
@@ -129,7 +129,7 @@ their W0 are in Phase M1 above. Code map: `delegation.rs:41` (`MAX_AGENTS`), `:3
   `memory.agents` (URNs once, first-returned order); card label from an access-checked read, display name
   only when Usable. Read as security code (hidden agents must equal missing ones). Tests: the spec's
   `vam-orchestrator::{memory_tool,receipt,delegation}` names.
-- [ ] **MD-2.2** (W2, vam-runtime + docs; MD-R1 guest side, R9, R10, R12, R13, R15, R16; MP-R6):
+- [x] **MD-2.2** (W2, vam-runtime + docs; MD-R1 guest side, R9, R10, R12, R13, R15, R16; MP-R6):
   `agents` kind forwarded to the host tool, answer fenced as data, any host failure or timeout →
   `memory_unavailable:` with the run kind unaffected; map gets the agents lines when offered; drop the
   `agentUrn` enum, keep the hint list (`MAX_AGENTS`, 20) and add "find others with memory". Docs:
@@ -143,7 +143,7 @@ their W0 are in Phase M1 above. Code map: `delegation.rs:41` (`MAX_AGENTS`), `:3
 | Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
 | M2 W1 | MD-2.1 | none alone (unit tests) | Sonnet 5.5 high (access filtering and run identity: hidden agents must not leak) | 120 min | M1 closed | no | `CI: scenarios=the-assistant-finds-a-new-agent-with-memory-and-hands-it-work,agent-discovery-hides-restricted-agents-and-marks-the-ones-to-request,a-delegated-agent-cannot-discover-agents,a-cleared-tool-result-is-opened-with-memory,a-delegation-to-an-agent-the-member-may-not-use-is-refused,the-assistant-hands-work-to-another-agent-and-reports-back,an-assistant-cannot-delegate-to-itself,a-delegated-agent-cannot-delegate-again,a-denied-delegation-starts-nothing,a-scheduled-assistant-hands-work-off-and-reports-back` | [ ] | |
-| M2 W2 | MD-2.2 | S4, S5, S6 | Sonnet 5.5 medium (guest tool + schema change) | 90 min | M1 closed; merges after W1 | yes (guest) | same scenarios as M2 W1, plus `lane=yes` | [ ] | |
+| M2 W2 | MD-2.2 | S4, S5, S6 | Sonnet 5.5 medium (guest tool + schema change) | 90 min | M1 closed; merges after W1 | yes (guest) | same scenarios as M2 W1, plus `lane=yes` | [x] | |
 
 **Parallel:** W1 (vam-orchestrator) and W2 (vam-runtime, docs, specs) share no file; run both after M1
 closes, W2 rebases after W1 merges, flips S4-S6 and pushes once. Not in parallel with M1: M2 W1 edits
@@ -163,3 +163,4 @@ M1 W2's `memory_tool.rs`/`receipt.rs`, M2 W2 edits M1 W1's `memory.rs`/`instruct
 | 2026-12-07 | Design approved; lane cut from `main` 4c354c1. |
 | 2026-12-07 | Specs M1 (MC, 15), M2 (MD, 16), M3 (MP, 8) approved under the fast-track instruction; independent spec review passed with no blocking findings. |
 | 2026-12-07 | M1 integration fix: S1, S2, S3 green and `active` (no `then` edited); `follow-up-after-compaction`, `compaction-keeps-an-early-correction`, `agent-reads-what-waits-without-acting` green. 2 fix cycles on S1 (cycle 1: guest presented no script digest for `memory`, now `host_tool_digest`, and the guest records a `tool.exec` span so `tool.completed` is emitted; cycle 2: receipt read the session tree that is gone after the run, now reads the committed head). All MC-R1..R15 `Status: met`. |
+| 2026-12-07 | M2 integration: S4, S5, S6 green and `active` (no `then` edited); the delegation set and M1 must-stay-green scenarios pass. All MD-R1..R16 `Status: met`. 1 fix cycle: the guest rebuilt the `ExecuteHostTool` arguments, so the capability token's argument digest did not verify (every `kind: agents` call answered `memory_unavailable:`); it now sends the exact arguments the PEP authorized. Review follow-ups: a skill or MCP tool named `memory` is refused (guest-handled name list); the receipt read count skips a policy or security denial text (`Error: Tool 'memory' was denied ...`), with a unit test. |
