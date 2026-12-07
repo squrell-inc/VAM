@@ -4,7 +4,8 @@ code: MBM
 lane: memory
 phase: M7
 title: Memory benchmark harness (keyword baseline)
-status: approved
+status: verified
+verified_on: 2026-12-07 (VAM #335, 39c10fd); MBM-R20 unproven until Roshan approves the paid runs
 approved_by: coordinator for Roshan (standing rules, 2026-12-07 22:41Z); no paid benchmark runs until Roshan says so
 depends_on: [M4, M5]
 design: design/memory-broker.md (section 5 incl. "Replay path", section 6 row M7, section 7 Q10, Decisions Q2) and design/benchmark.md (sections 3, 4); memory-broker.md wins where they differ
