@@ -951,10 +951,9 @@ impl SqliteWorkflowStore {
         let approval_message = match custom {
             Some(custom) => custom.message.clone(),
             // The existing card shows the agent, title and exact message (PA-R202).
-            None if tool_name == crate::delegation::TOOL => crate::delegation::approval_message(
-                &args_value,
-                &crate::delegation::run_offered_agents(self, &key.run_id),
-            ),
+            None if tool_name == crate::delegation::TOOL => {
+                crate::delegation::approval_message_for_run(self, &key.run_id, &args_value)
+            }
             None => {
                 render_approval_message_with_description(tool_name, model_description.as_deref())
             }

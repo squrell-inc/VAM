@@ -120,7 +120,7 @@ their W0 are in Phase M1 above. Code map: `delegation.rs:41` (`MAX_AGENTS`), `:3
 
 #### Items
 
-- [ ] **MD-2.1** (W1, vam-orchestrator; MD-R1 host side, R2, R3, R4, R5, R6, R7, R8, R11, R14):
+- [x] **MD-2.1** (W1, vam-orchestrator; MD-R1 host side, R2, R3, R4, R5, R6, R7, R8, R11, R14):
   advertise `memory:run,agents` only where `delegate_run` is offered and the run may hand off (reuse the
   `:568` source rule, one function); host-tool handler for `kind: agents`: person and admin flag from the
   leased run, refuse with `memory_kind_unavailable:` otherwise; live catalog read (released + own, caller
