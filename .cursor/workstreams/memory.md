@@ -674,7 +674,7 @@ onward cite MBM-R20's files once they exist.
 
 #### Items
 
-- [ ] **MBM-7.0** (W0; no requirement flips except R6): crate skeleton `bench/memory` (package `vam-memory-bench`,
+- [x] **MBM-7.0** (W0; no requirement flips except R6): crate skeleton `bench/memory` (package `vam-memory-bench`,
   `publish = false`, `license.workspace`, bin `vam-memory-bench`, deps `vam-memory = { path, features =
   ["bench"] }`, workspace `reqwest`/`serde`/`serde_json`/`sha2`/`tokio`/`clap`, dev `tempfile`; nothing new in
   `Cargo.lock` if avoidable), added to workspace `members`; `vam-memory` gains `[features] bench = []` (empty).
@@ -732,7 +732,7 @@ onward cite MBM-R20's files once they exist.
 
 | Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| M7 W0 | MBM-7.0 | MBM-R6 (layout + release line) | Sonnet 5.5 medium (new workspace member, fixtures, pinned hashes, release-test assertion) | 60 min | approval | no | `CI: scenarios=node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request tests=workspace` | [ ] | |
+| M7 W0 | MBM-7.0 | MBM-R6 (layout + release line) | Sonnet 5.5 medium (new workspace member, fixtures, pinned hashes, release-test assertion) | 60 min | approval | no | `CI: scenarios=node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request tests=workspace` | [x] | |
 | M7 W1 | MBM-7.1 | MBM-R1..R5 | Sonnet 5.5 high (tenant isolation and the import refusal rules; event shape change touches replay) | 120 min | W0 | no | `CI: scenarios=node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,a-pinned-fact-is-in-the-next-threads-prompt,recall-is-never-offered-to-the-model` | [ ] | |
 | M7 W2 | MBM-7.2 | MBM-R7..R10 | Sonnet 5.5 medium (data adapters on fixtures, no broker call) | 90 min | W0 | no | no `CI:` line (affected scope selects `vam-memory-bench`) | [ ] | |
 | M7 W3 | MBM-7.3 | MBM-R11..R19 | Sonnet 5.5 medium (pipeline glue, mock model, report; no security path — the bench caller is synthetic) | 180 min | W1, W2 | no | no `CI:` line (affected scope selects `vam-memory-bench`) | [ ] | |

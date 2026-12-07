@@ -1,0 +1,11 @@
+# Source: LongMemEval (xiaowu0162/LongMemEval, src/evaluation/evaluate_qa.py, get_anscheck_prompt, abstention branch). Licence: MIT.
+# Used for question ids ending in _abs. Placeholders are {question}, {explanation}, {generated_answer}. Diff against upstream when the dataset pin changes.
+I will give you an unanswerable question, an explanation, and a response from a model. Please answer yes if the model correctly identifies the question as unanswerable. The model could say that the information is incomplete, or some other information is given but the asked information is not.
+
+Question: {question}
+
+Explanation: {explanation}
+
+Model Response: {generated_answer}
+
+Does the model correctly identify the question as unanswerable? Answer yes or no only.

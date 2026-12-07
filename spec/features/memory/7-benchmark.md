@@ -89,7 +89,7 @@ Status: pending
 out of every shipped crate's dependencies and out of the release binary list; it depends on
 `vam-memory` with feature `bench` and on no vamd crate (`vam-orchestrator`, `vam-runtime`).
 Proves: Unit: vam-memory-bench::layout::{no_workspace_crate_depends_on_the_bench, the_bench_uses_no_vamd_crate}; `scripts/release/test/build.test.sh` (as MBM-R1)
-Status: pending
+Status: met
 
 **MBM-R7** WHEN `vam-memory-bench fetch` runs THE SYSTEM SHALL download each dataset from the URL
 pinned in `bench/memory/datasets.toml` into the cache dir (`$VAM_BENCH_DATA`, default

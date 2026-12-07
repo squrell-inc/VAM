@@ -1,0 +1,2 @@
+{"question_id": "locomo-conv-1:0", "system": "mem0-oss@0.0.0", "items": [{"date": "2023-05-08", "text": "Caroline went to a support group."}], "context_bytes": 33, "latency_ms": 42}
+{"question_id": "locomo-conv-1:1", "system": "mem0-oss@0.0.0", "items": [], "context_bytes": 0, "latency_ms": 37}

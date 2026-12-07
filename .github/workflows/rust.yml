@@ -231,6 +231,9 @@ jobs:
           else
             cargo test --workspace --no-fail-fast
           fi
+      - name: cargo test vam-memory without the bench feature
+        # Run alone so features are not unified with the bench crate (MBM-R1, M7 OQ2).
+        run: "cargo test -p vam-memory --lib cli::"
       - name: Disk after tests
         if: always()
         run: df -h /

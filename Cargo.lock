@@ -4640,6 +4640,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "vam-memory-bench"
+version = "0.1.0-rc.4"
+dependencies = [
+ "clap",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "vam-memory",
+]
+
+[[package]]
 name = "vam-network"
 version = "0.1.0-rc.4"
 dependencies = [
