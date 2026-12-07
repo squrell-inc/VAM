@@ -66,7 +66,7 @@ Status: pending
 name or role and 1 for each found only in the description or a skill name, break ties by the person's most recent run (today's
 `agent_list` order, `delegation.rs:368-374`), and return no agent that matches no query word.
 Proves: Unproven (unit test: vam-orchestrator::memory_tool::name_and_role_rank_above_description_and_skills)
-Status: pending
+Status: met
 
 **MD-R5** WHEN vamd builds the answer THE SYSTEM SHALL read access per agent at answer time
 (`agent_access`) and drop every Hidden agent before ranking, counting or `more`, so an answer with
@@ -88,7 +88,7 @@ Status: pending
 **MD-R8** WHEN the answer would pass 4 KB THE SYSTEM SHALL drop whole agents from the end until it
 fits and set `more` to true.
 Proves: Unproven (unit test: vam-orchestrator::memory_tool::the_answer_drops_whole_agents_to_fit_4_kb)
-Status: pending
+Status: met
 
 **MD-R9** WHEN the agents answer reaches the model THE SYSTEM SHALL fence it as data, as MCP results
 are fenced (AR-0.6).
@@ -177,3 +177,4 @@ Status: pending
 | 2026-12-07 | PA-R202 | B | Roshan | design | Extended by MD-R14: the card label also comes from an access-checked read, not only the hint list (design §7). |
 | pending | MD-R13 (PA-R201 count) | B | owner (pending) | n/a | D2: hint list 20 to 5 is Roshan's choice. The value is `delegation::MAX_AGENTS`, 20 until he answers; a yes changes only the constant and its test. |
 | 2026-12-07 | MD-R4, MD-R11, MD-R14 | A | orchestrator (fast-track) | spec | Settled details the design left open: word split and weights, receipt field `memory.agents`, card name only for Usable agents. |
+| 2026-12-07 | MD-R1, MD-R15 | A | orchestrator (fast-track) | spec | Kinds reach the guest through the host-written run input `memory_kinds` (`run` or `run,agents`, written beside `delegate_agents`, a caller value dropped first); the catalog `entrypoint` value from M1 is not read by the guest. |
