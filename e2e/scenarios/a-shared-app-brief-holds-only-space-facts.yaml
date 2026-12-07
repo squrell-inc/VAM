@@ -13,6 +13,7 @@ when:
   - identity-request: { as: shared-app-that-remembers, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-remembers}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
   - chat: { text: "e2e-step:owner Please remember that I like replies in German, pinned", as: org-publisher, wait: true }
   - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
   - chat: { text: "e2e-step:space Please remember that invoices go to finance, pinned", app: shared-app-that-remembers, space: "{{sp}}", wait: true }
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: "Remembered f_" } }

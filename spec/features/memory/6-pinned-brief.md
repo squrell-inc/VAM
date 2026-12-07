@@ -245,6 +245,7 @@ All new, layer `process`, `needs: process`.
 | 2026-12-07 | MPB-R14 (W1) | A | orchestrator 2026-12-07 | spec | A single fact line that alone passes 1024 bytes cannot fit as a whole fact, so it yields no block (and no "+n older" line when nothing could be shown); whole facts are never cut. Newlines in fact text become spaces in the brief line, so one fact is always one line. |
 | 2026-12-07 | S17 (W0) | A | orchestrator 2026-12-07 | spec | `PUT /v1/hosted/brokers` dials and registers fail-closed, so no piece can register a dead socket. S17 uses the plain `memory-broker` piece, then the test-only `stop-broker: { broker: vam.memory }` step. |
 | 2026-12-07 | S18 receipt leg (W0, OQ6) | A | orchestrator 2026-12-07 | spec | The harness reads the App run's receipt, so S18 keeps `receipt.memory.brief.0` `matches: ^f_`; no leg was dropped. |
+| 2026-12-07 | MPB-R2 (proof) | A | orchestrator 2026-12-07 | VAM #334 | S18 proves the Space brief through a `memory {kind: space}` call gated on the mock's `systemContains` and a matched `lastRole: tool` rule (App Space threads have no read route), not a "space brief" text answer; the owner's personal save is checked so the leak check is not vacuous. |
 
 ## Open questions (each with a recommended answer)
 
