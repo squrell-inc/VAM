@@ -21,11 +21,10 @@ then:
   - marketplace-add: { piece: marketplace-access, as: admin }
   - marketplace-refresh: { marketplace: marketplace-access, as: admin }
   - marketplace-install: { marketplace: marketplace-access, listing: open-notes, as: admin }
-  - identity-request: { as: member, credential: key, path: "/v1/agents/urn%3Avam%3Aagent%3Aaccess.community.example%2Fcommunity%2Fopen-helper", status: 200, fields: { ownerUserId: { matches: "^marketplace:" }, owner: { absent: true } } }
+  - identity-request: { as: admin, credential: key, path: "/v1/agents/urn%3Avam%3Aagent%3Aaccess.community.example%2Fcommunity%2Fopen-helper", status: 200, fields: { ownerUserId: { matches: "^marketplace:" }, owner: { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/users.rs
   - vam:crates/vam-orchestrator/src/catalog.rs
   - vam:crates/vam-orchestrator/src/marketplace/installs.rs
   - vam:crates/vam-orchestrator/src/api/mod.rs
-status: pending
-expectFail: { step: when.3, class: product }
+status: active

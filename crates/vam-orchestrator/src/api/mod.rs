@@ -742,6 +742,9 @@ async fn get_agent_wildcard(
     state
         .store
         .attach_agent_origins(std::slice::from_mut(&mut record))?;
+    state
+        .store
+        .attach_agent_owners(std::slice::from_mut(&mut record))?;
     let resp = GetAgentResponse {
         spec: record.spec,
         owner_user_id: record.owner_user_id,
@@ -893,6 +896,7 @@ async fn list_agents(
         .store
         .list_agent_records_visible(auth.owner_user_id(), auth.has_users_admin())?;
     state.store.attach_agent_origins(&mut records)?;
+    state.store.attach_agent_owners(&mut records)?;
     let specs = records.iter().filter_map(|row| row.spec.clone()).collect();
     let resp = ListAgentsResponse {
         specs,
@@ -990,6 +994,7 @@ async fn list_skills(
     };
     let mut records: Vec<_> = rows.into_iter().map(|(record, _)| record).collect();
     state.store.attach_skill_origins(&mut records)?;
+    state.store.attach_skill_owners(&mut records)?;
     let resp = vam_spec::v1::ListSkillsResponse {
         records,
         pagination: Some(vam_spec::v1::PaginationResponse {
@@ -1023,6 +1028,7 @@ async fn list_playbooks(
         .store
         .list_playbook_records_visible(auth.owner_user_id())?;
     state.store.attach_playbook_origins(&mut records)?;
+    state.store.attach_playbook_owners(&mut records)?;
     let specs = records
         .iter()
         .filter_map(|record| record.spec.clone())

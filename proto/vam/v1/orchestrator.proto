@@ -1394,6 +1394,8 @@ message AccessRequest {
   string decided_by = 9;
   google.protobuf.Timestamp decided_at = 10;
   string reason = 11;
+  // The requester's display name, else username; left out when there is no user row.
+  string label = 12;
 }
 
 // The caller's standing on one agent in the browse list.
@@ -1460,6 +1462,8 @@ message AgentAdmin {
   string added_by = 3;
   google.protobuf.Timestamp added_at = 4;
   bool deactivated = 5;              // present only when true
+  // Display name, else username; left out when there is no user row.
+  string label = 6;
 }
 
 message ListAgentAdminsResponse {
