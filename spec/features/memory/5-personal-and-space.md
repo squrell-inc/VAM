@@ -50,7 +50,7 @@ map and the receipt show the new kinds and the writes.
 Space id. Triggered and delegated runs are offered both kinds under the same checks (Open question
 5). A caller-supplied value is dropped first, as today.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread, memory-kinds-are-absent-without-the-memory-broker; Unit: vam-orchestrator::memory_tool::{kinds_follow_the_broker_the_app_and_the_space, triggered_and_delegated_runs_are_offered_both_kinds}
-Status: pending
+Status: met
 
 **MS-R2** WHEN `memory_kinds` names `personal` or `space` THE SYSTEM SHALL add them to the `memory`
 tool's `kind` enum and description in the guest, require `query`, and answer `memory_bad_request:`
@@ -69,12 +69,12 @@ Status: met
 `hsp_registry::invoke_admitted` with arguments `{scope: <kind>, query, limit}` only and the
 CallerContext from `stamp_caller_context`, never ids from the call's arguments.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread, space-memory-is-shared-within-its-space-only; Unit: vam-orchestrator::memory_tool::{recall_gets_only_scope_query_and_limit, two_people_in_one_space_get_the_same_space_key, a_triggered_run_recalls_the_owners_personal_facts}
-Status: pending
+Status: met
 
 **MS-R4** WHEN `recall` answers with text of at most 4 KB that parses as `{"facts":[...],"more":...}`
 THE SYSTEM SHALL pass it to the guest unchanged.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread; Unit: vam-orchestrator::memory_tool::a_valid_recall_answer_passes_unchanged
-Status: pending
+Status: met
 
 **MS-R16** WHEN `recall` answers a broker `memory_` typed error (`memory_scope_refused:`,
 `memory_bad_request:`) THE SYSTEM SHALL pass that error to the guest unwrapped, prefix and text as
@@ -180,7 +180,7 @@ Status: met
 in `memory.reads` as MC-R13 (a typed refusal, `memory_scope_refused:` included, is not a read), and
 never write the query or a returned fact.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread; Unit: vam-orchestrator::memory_tool::personal_and_space_reads_count_and_refusals_do_not
-Status: pending
+Status: met
 
 **MS-R13** WHEN a run's answered `remember` results include answers that match exactly
 `(Remembered|Forgot) f_<ULID> \((personal|space)\)` THE SYSTEM SHALL list them in the `memory` block
@@ -188,7 +188,7 @@ Status: pending
 seen. Pin, unpin, refusals and an exact duplicate that appended nothing (`..., already saved)`) are
 not listed; never the text.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread; Unit: vam-orchestrator::memory_tool::{writes_list_saved_and_forgotten_ids_with_scope, a_duplicate_save_is_not_a_write, writes_read_the_remember_name_the_catalog_gives}, vam-orchestrator::receipt::the_memory_block_lists_writes
-Status: pending
+Status: met
 
 **MS-R21** WHEN vamd issues a receipt THE SYSTEM SHALL include the `memory` block when the run has
 at least one answered read (any kind), one write (MS-R13) or a non-empty brief (MPB-R19, from M6).
@@ -196,7 +196,7 @@ at least one answered read (any kind), one write (MS-R13) or a non-empty brief (
 none of the three the block is absent. This is the one presence rule for the block; it replaces the
 `reads > 0` condition at `receipt.rs:991` (amends MC-R13), and M6 only adds the brief as an input.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread; Unit: vam-orchestrator::receipt::{a_run_with_only_writes_has_empty_reads, no_reads_writes_or_brief_means_no_memory_block}
-Status: pending
+Status: met
 
 **MS-R14** (docs only, no behaviour) WHEN M5 ships THE SYSTEM SHALL describe the two kinds, their
 errors and the receipt fields in `docs/src/content/docs/runtime/tools.md`, and in
