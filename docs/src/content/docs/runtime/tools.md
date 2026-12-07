@@ -106,7 +106,7 @@ decision) and the scenarios of the delegation lane; the scheduled hand-off by
 
 ## Memory
 
-An agent whose policy allows `builtin:memory` gets a read-only tool, `memory`, that never asks. It is decided like
+An agent whose policy allows `builtin:memory` gets a read-only tool, `memory`. It asks only where the policy asks for every built-in (`default: ask`, or an ask rule naming it); otherwise it is decided like
 any other built-in: a deny rule, or `default: deny` with no allow rule for it, leaves the tool out, and the
 system prompt then has no `## Memory` section. `vamd` advertises it as a host catalog entry whose `entrypoint` is
 `memory:run`; a guest that gets no such entry (an older `vamd`) offers nothing. The kinds a run gets come from the run input `memory_kinds`, which `vamd` writes: `run,agents` where the run may hand off, otherwise `run`; absent means `run`.
@@ -132,9 +132,11 @@ summarized it; run the tool again), `memory_bad_request:` (a bad combination or 
 call) and `memory_kind_unavailable:` (a kind the run is not offered, such as `agents` in a delegated or shared App run) and `memory_unavailable:` (the agent search could not be reached).
 
 A run that answered `memory` calls has an additive `memory` object in its receipt, `{"reads": {"run": 2}}`: the
-answered calls per kind, read from the thread log when the receipt is built. A refused call (a result starting
-with a `memory_...:` prefix) does not count, the object never holds a query or returned text, and a run with no
-answered call has none.
+answered calls per kind. The `run` kind is answered only in the VM, so it is read from the thread log, and a
+refused call (a result starting with one of the tool's own `memory_...:` codes) does not count. The `agents` kind
+and its `agents` list of returned URNs come from what `vamd` itself answered, never from text in the log. The
+object never holds a query or returned text, and a run with no answered call has none. If the thread log
+cannot be read, the receipt is not issued yet, so it is never signed without these facts.
 
 `vamd` and the rebuilt guest image roll out together. A new `vamd` with an old image has no `memory` tool in the
 guest, and a new image with an old `vamd` is not offered it.

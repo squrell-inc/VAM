@@ -166,6 +166,8 @@ async fn run_react_loop(
             tool_call_id: String::new(),
         },
     ];
+    // The call an approval just ran on resume: its result is this task's, not restored history.
+    let mut approved_call_id: Option<String> = None;
 
     let mut total_tokens = TokenUsage::default();
     let mut nudge_count = 0usize;
@@ -351,6 +353,7 @@ async fn run_react_loop(
                     );
                 }
                 if let Some(cp) = checkpoint {
+                    approved_call_id = Some(cp.pending_tool_call_id.clone());
                     apply_hitl_checkpoint_restore(
                         &cp,
                         &system_prompt,
@@ -484,6 +487,7 @@ async fn run_react_loop(
         .iter()
         .filter(|m| m.role == "tool")
         .map(|m| m.tool_call_id.clone())
+        .filter(|id| approved_call_id.as_deref() != Some(id.as_str()))
         .collect();
     let mut forced_compaction: Option<&'static str> = None;
     let mut limit_retry_used = false;
