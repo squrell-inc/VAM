@@ -640,6 +640,223 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List model records
+         * @description Every effective model record, sorted by `id`: the built-in list plus operator
+         *     records, an operator record winning over the built-in one with the same id.
+         *     Requires `node:read` (members have it). `allowed` is true when the record is
+         *     enabled and the allowlist is empty or names its `modelName`. The endpoint and
+         *     secret name of a record are never returned. `?output=<modality>` keeps only
+         *     records whose `outputModalities` include it.
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @example embedding */
+                    output?: "text" | "image" | "audio" | "video" | "embedding";
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The effective records. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ListModelsResponse"];
+                    };
+                };
+                /** @description Unknown output modality. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `node:read`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/models/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add or override a model record
+         * @description Saves one operator record, the whole record. A new id adds a model; a built-in
+         *     id overrides that model (also how a built-in is disabled). The endpoint and
+         *     secret name come from the provider's built-in values, never from the request.
+         *     Requires `brokers:admin` (operator only). Idempotency-Key is required.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path: {
+                    /** @example team-haiku */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutNodeModelRequest"];
+                };
+            };
+            responses: {
+                /** @description The record as `GET /v1/models` shows it. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModelRecord"];
+                    };
+                };
+                /** @description Bad id, unknown provider or modality, input listing `embedding`, empty output, a price below 0 or above 10,000,000,000, `embeddingDimensions` not above 0 for a record that makes `embedding` (or not 0 for one that doesn't), an empty `modelName`, text over 256 characters, a `modelName` used by another record, more than 500 records, or a missing Idempotency-Key. The message names the reason. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `brokers:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        /**
+         * Remove an operator model record
+         * @description Removes the operator record with this id. When it overrode a built-in record,
+         *     the answer is that built-in record, now in effect again. A built-in record
+         *     with no operator record can't be removed: disable it with PUT instead.
+         *     Requires `brokers:admin`. Idempotency-Key is required.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path: {
+                    /** @example team-haiku */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The override is gone; the built-in record now in effect. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModelRecord"];
+                    };
+                };
+                /** @description The operator-only record is gone. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `brokers:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No record has this id. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The id is built in only; disable it instead. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/node/primary-agent": {
         parameters: {
             query?: never;
@@ -10355,6 +10572,62 @@ export interface components {
              * @enum {string}
              */
             defaultGateway?: "vercel" | "openrouter";
+        };
+        /** @description Micro-USD per million tokens. A cache price of 0 means "use the input price". */
+        ModelPrices: {
+            /** Format: int64 */
+            inputMicro?: number;
+            /** Format: int64 */
+            outputMicro?: number;
+            /** Format: int64 */
+            cacheReadMicro?: number;
+            /** Format: int64 */
+            cacheWriteMicro?: number;
+        };
+        ModelRecord: {
+            /** @example team-haiku */
+            id?: string;
+            /** @enum {string} */
+            provider?: "anthropic" | "openai" | "openrouter" | "vercel" | "mock";
+            /** @description What a run names and the allowlist lists. Unique across records. */
+            modelName?: string;
+            displayName?: string;
+            inputModalities?: ("text" | "image" | "audio" | "video")[];
+            outputModalities?: ("text" | "image" | "audio" | "video" | "embedding")[];
+            contextWindow?: number;
+            /** @description Above 0 only for a record that makes `embedding`. */
+            embeddingDimensions?: number;
+            supportsTools?: boolean;
+            supportsStructuredOutput?: boolean;
+            prices?: components["schemas"]["ModelPrices"];
+            enabled?: boolean;
+            /** @description Enabled, and the allowlist is empty or names `modelName`. */
+            allowed?: boolean;
+            /** @enum {string} */
+            source?: "builtin" | "operator";
+        };
+        ListModelsResponse: {
+            models?: components["schemas"]["ModelRecord"][];
+        };
+        /** @description The whole record. `id` is the path; `source` and `allowed` are not sent. */
+        PutNodeModelRequest: {
+            /**
+             * @description `mock` is accepted only on a node started with scripted mocks.
+             * @enum {string}
+             */
+            provider: "anthropic" | "openai" | "openrouter" | "vercel";
+            modelName: string;
+            displayName?: string;
+            inputModalities?: ("text" | "image" | "audio" | "video")[];
+            outputModalities: ("text" | "image" | "audio" | "video" | "embedding")[];
+            contextWindow?: number;
+            /** @description Above 0 for a record that makes `embedding`, otherwise 0. */
+            embeddingDimensions?: number;
+            supportsTools?: boolean;
+            supportsStructuredOutput?: boolean;
+            prices?: components["schemas"]["ModelPrices"];
+            /** @description Omitted means true. */
+            enabled?: boolean;
         };
         ApiKeyRecord: {
             keyId?: components["schemas"]["ResourceId"];

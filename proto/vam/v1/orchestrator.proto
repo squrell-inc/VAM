@@ -222,6 +222,59 @@ message PutOperatorAllowedModelsResponse {
   string default_gateway = 3;
 }
 
+// Model records: GET /v1/models, PUT and DELETE /v1/node/models/{id}.
+// Micro-USD per million tokens; 0 on a cache price means "use the input price".
+message ModelPrices {
+  int64 input_micro = 1;
+  int64 output_micro = 2;
+  int64 cache_read_micro = 3;
+  int64 cache_write_micro = 4;
+}
+
+// One effective model record. No endpoint or secret name: those never leave the host.
+// The bools are `optional` so a false value is printed, not left out.
+message ModelRecord {
+  string id = 1;
+  string provider = 2;
+  string model_name = 3;
+  string display_name = 4;
+  // Reads: text image audio video.
+  repeated string input_modalities = 5;
+  // Makes: text image audio video embedding.
+  repeated string output_modalities = 6;
+  int32 context_window = 7;
+  // Only for a record that makes `embedding`, else 0.
+  int32 embedding_dimensions = 8;
+  optional bool supports_tools = 9;
+  optional bool supports_structured_output = 10;
+  ModelPrices prices = 11;
+  optional bool enabled = 12;
+  // True when the record is enabled and the allowlist is empty or names `model_name`.
+  optional bool allowed = 13;
+  // `builtin` or `operator`.
+  string source = 14;
+}
+
+message ListModelsResponse {
+  repeated ModelRecord models = 1;
+}
+
+// The whole record: PUT replaces it. The id is the path; `source` and `allowed` are not sent.
+message PutNodeModelRequest {
+  string provider = 1;
+  string model_name = 2;
+  string display_name = 3;
+  repeated string input_modalities = 4;
+  repeated string output_modalities = 5;
+  int32 context_window = 6;
+  int32 embedding_dimensions = 7;
+  bool supports_tools = 8;
+  bool supports_structured_output = 9;
+  ModelPrices prices = 10;
+  // Absent means enabled.
+  optional bool enabled = 11;
+}
+
 message HealthResponse {
   enum ServingStatus {
     SERVING_STATUS_UNSPECIFIED = 0;

@@ -17,5 +17,4 @@ guards:
   - vam:crates/vam-orchestrator/src/model_records.rs
   - vam:crates/vam-orchestrator/src/api/models.rs
   - vam:crates/vam-orchestrator/src/allowed_models.rs
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

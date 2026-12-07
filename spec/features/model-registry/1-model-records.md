@@ -53,90 +53,90 @@ of vamd reads one shared list built from the table. Members and the app read the
 
 ### Table and seed
 
-**MR-R1.** WHEN vamd starts, THE SYSTEM SHALL create the `models` table if missing and, in one transaction, write every built-in catalog entry as a `source: builtin` row (insert or refresh its values) without reading or changing any `source: operator` row.
+**MR-R1.** WHEN vamd starts, THE SYSTEM SHALL create the `models` table if missing and, in one transaction, write every built-in catalog entry as a `source: builtin` row (insert or refresh its values, and remove built-in rows the release no longer ships) without reading or changing any `source: operator` row.
 Unproven: schema and seed detail; unit test `seed_writes_builtin_rows_and_keeps_operator_rows` (new) in the models store module.
-Status: unmet
+Status: met
 
 **MR-R2.** WHEN a built-in entry is seeded, THE SYSTEM SHALL give it the id of its model name with each `/` written as `--`, `displayName` equal to the model name, input and output modalities `["text"]`, `embeddingDimensions` 0 and `enabled` true, with prices, context window and support flags copied from the entry.
 Unproven: seed mapping; unit test `builtin_ids_and_fields_follow_the_catalog` (new).
-Status: unmet
+Status: met
 
 **MR-R3.** WHEN an operator row and a built-in row share an id, THE SYSTEM SHALL use the operator row in the shared list; WHEN an operator row no longer validates (MR-R11) at start, THE SYSTEM SHALL skip it with a warning in the log and use the built-in row with that id, if any.
 Scenario: `operator-model-rows-survive-a-restart` (new)
-Status: unmet
+Status: met
 
 **MR-R4.** WHEN the shared list is built, THE SYSTEM SHALL keep harness-only fields (adapter, profile, cache mode, retention, long-cache write price) from the built-in entry with the same id, give an operator-only row the provider defaults (`default_cache_mode`), and keep pricing gateway ids from the maker's record as today.
 Unproven: unit tests `operator_override_keeps_builtin_harness_fields` and `gateway_ids_price_from_the_effective_record` (new).
-Status: unmet
+Status: met
 
 ### One shared list
 
 **MR-R5.** WHEN run start, allowed models, outcomes, run context or a session broker need the model list, THE SYSTEM SHALL read vamd's one shared list instead of building its own copy, and rebuild that list after every successful PUT or DELETE.
 Unproven: structural; CI grep check that `ModelCatalog::new()` appears in no non-test code of `vam-orchestrator`, plus unit test `put_rebuilds_the_shared_list` (new).
-Status: unmet
+Status: met
 
 **MR-R6.** WHEN a session starts, THE SYSTEM SHALL give its broker a snapshot of the shared list, so a record changed while the session runs takes effect only for sessions that start later.
 Unproven: unit test `a_running_session_keeps_its_snapshot` (new).
-Status: unmet
+Status: met
 
 ### Reading `GET /v1/models`
 
 **MR-R7.** WHEN a caller with `node:read` reads `GET /v1/models`, THE SYSTEM SHALL return every effective record sorted by id with `id, provider, modelName, displayName, inputModalities, outputModalities, contextWindow, embeddingDimensions, supportsTools, supportsStructuredOutput, prices {inputMicro, outputMicro, cacheReadMicro, cacheWriteMicro}, enabled, allowed, source`, and no endpoint or secret name.
 Scenario: `an-operator-adds-a-model-and-members-see-it-in-the-list` (new)
 Contract: openapi `GET /v1/models` (`ListModelsResponse`, `ModelRecord`)
-Status: unmet
+Status: met
 
 **MR-R8.** WHEN a record is returned, THE SYSTEM SHALL set `allowed` true only if the record is enabled and the allowlist is empty or names its `modelName`.
 Scenario: `an-operator-adds-a-model-and-members-see-it-in-the-list` (new)
 Contract: openapi `ModelRecord.allowed`
-Status: unmet
+Status: met
 
 **MR-R9.** WHEN the request carries `?output=<modality>`, THE SYSTEM SHALL return only records whose output modalities include it; WHEN the modality is not one of `text image audio video embedding`, THE SYSTEM SHALL answer 400.
 Scenario: `models-can-be-listed-by-what-they-make` (new)
 Contract: openapi `GET /v1/models` (`output` query)
-Status: unmet
+Status: met
 
 **MR-R10.** WHEN the caller has no credentials or lacks `node:read`, THE SYSTEM SHALL answer 401 or 403 as other `node:read` routes do.
 Unproven: route auth matches `GET /v1/node/allowed-models`; unit test `list_models_requires_node_read` (new).
-Status: unmet
+Status: met
 
 ### Writing `PUT /v1/node/models/{id}`
 
-**MR-R11.** WHEN a `brokers:admin` caller sends a PUT, THE SYSTEM SHALL refuse with 400 and save nothing if: the id does not match `[a-z0-9][a-z0-9._-]{0,63}`; the provider is not `anthropic`, `openai`, `openrouter` or `vercel` (`mock` only on a node in scripted mock mode, as the allowlist does); a modality is unknown, input lists `embedding`, or output is empty; a price is negative or above 10,000,000,000 micro-USD per million tokens; `embeddingDimensions` is not above 0 for a record that makes `embedding`, or not 0 for one that doesn't; a text field is empty (`modelName`) or over 256 characters; `modelName` belongs to another effective record; or the node would hold more than 500 records. The message names the reason.
+**MR-R11.** WHEN a `brokers:admin` caller sends a PUT, THE SYSTEM SHALL refuse with 400 and save nothing if: the id does not match `[a-z0-9][a-z0-9._-]{0,63}`; the provider is not `anthropic`, `openai`, `openrouter` or `vercel` (`mock` only on a node in scripted mock mode, as the allowlist does); a modality is unknown, input lists `embedding`, or output is empty; a price is negative or above 10,000,000,000 micro-USD per million tokens; `contextWindow` is negative; `embeddingDimensions` is not above 0 for a record that makes `embedding`, or not 0 for one that doesn't; a text field is empty (`modelName`) or over 256 characters; `modelName` belongs to another effective record; or the node would hold more than 500 records. The message names the reason.
 Scenario: `a-bad-model-record-is-refused-and-nothing-is-saved` (new)
 Contract: openapi `PUT /v1/node/models/{id}` (400)
-Status: unmet
+Status: met
 
 **MR-R12.** WHEN a valid PUT names a new id, THE SYSTEM SHALL save it as `source: operator`, set its endpoint and secret name from the provider's built-in values, and answer 200 with the record as `GET /v1/models` shows it.
 Scenario: `an-operator-adds-a-model-and-members-see-it-in-the-list` (new)
 Contract: openapi `PUT /v1/node/models/{id}` (`PutNodeModelRequest`, `ModelRecord`)
-Status: unmet
+Status: met
 
 **MR-R13.** WHEN a valid PUT names a built-in id, THE SYSTEM SHALL save an operator row that overrides it, and `GET /v1/models` SHALL show the operator values with `source: operator`.
 Scenario: `an-operator-overrides-a-built-in-model-and-removing-it-restores-the-built-in` (new)
 Contract: openapi `PUT /v1/node/models/{id}`
-Status: unmet
+Status: met
 
 **MR-R14.** WHEN a PUT has no `Idempotency-Key`, or the caller lacks `brokers:admin`, THE SYSTEM SHALL refuse it (400 or 403, as `PUT /v1/node/allowed-models` does) and save nothing.
 Scenario: `a-member-cannot-change-model-records` (new)
 Contract: openapi `PUT /v1/node/models/{id}` (403)
-Status: unmet
+Status: met
 
 **MR-R15.** WHEN a PUT or DELETE succeeds, THE SYSTEM SHALL write an audit event naming the operator, the id, the action and the changed fields.
 Unproven: unit test `model_changes_are_audited` (new) on the existing audit ledger.
-Status: unmet
+Status: met
 
 ### Removing `DELETE /v1/node/models/{id}`
 
 **MR-R16.** WHEN a `brokers:admin` caller deletes an operator-only id, THE SYSTEM SHALL remove it and answer 204; WHEN the id overrides a built-in, THE SYSTEM SHALL remove the operator row and answer 200 with the built-in record now in effect.
 Scenario: `an-operator-overrides-a-built-in-model-and-removing-it-restores-the-built-in` (new)
 Contract: openapi `DELETE /v1/node/models/{id}` (200, 204)
-Status: unmet
+Status: met
 
 **MR-R17.** WHEN the id is built-in only, THE SYSTEM SHALL answer 409 with a message saying to disable it instead; WHEN no record has the id, 404; neither changes anything.
 Scenario: `a-built-in-model-cannot-be-removed-only-disabled` (new)
 Contract: openapi `DELETE /v1/node/models/{id}` (404, 409)
-Status: unmet
+Status: met
 
 ### Runs
 
