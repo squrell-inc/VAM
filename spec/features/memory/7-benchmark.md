@@ -96,7 +96,7 @@ pinned in `bench/memory/datasets.toml` into the cache dir (`$VAM_BENCH_DATA`, de
 `target/bench-data`), check its SHA-256 against the pinned one, and on mismatch delete the file and
 exit non-zero. No dataset file is committed; every other command reads only the cache.
 Proves: Unit: vam-memory-bench::fetch::{a_matching_hash_is_kept, a_hash_mismatch_is_refused_and_nothing_is_kept} (local `file://` fixtures, no network)
-Status: pending
+Status: met
 
 **MBM-R8** WHEN the LoCoMo adapter runs THE SYSTEM SHALL write one scope per conversation (user
 `locomo-<sample_id>`, agent `urn:vam:bench:memory`), one turn line per dialogue turn with text
@@ -104,20 +104,20 @@ Status: pending
 session's date plus one second per turn index, and one question line `{id, category, question,
 answer, question_date}` per QA item, `question_date` being the last session's date.
 Proves: Unit: vam-memory-bench::locomo::{turns_carry_speaker_and_session_date, questions_keep_their_category, fixture_parses}
-Status: pending
+Status: met
 
 **MBM-R9** WHEN the LongMemEval-S adapter runs THE SYSTEM SHALL write one scope per question (user
 `lme-<question_id>`), every haystack turn with text `user: <text>` or `assistant: <text>` and
 `said_at` from `haystack_dates` plus one second per turn index, and one question line with
 `question_type`, `question_date`, `answer` and `abstention: true` for ids ending `_abs`.
 Proves: Unit: vam-memory-bench::longmemeval::{each_question_has_its_own_scope, turns_carry_role_and_date, abstention_is_marked}
-Status: pending
+Status: met
 
 **MBM-R10** WHEN an adapter meets a turn over 500 chars THE SYSTEM SHALL split it at word
 boundaries into lines of at most 500 chars with the same speaker prefix and `said_at`; both
 systems get the same `turns.jsonl` and `questions.jsonl`, and `turns.jsonl` is MBM-R2's format.
 Proves: Unit: vam-memory-bench::normal::{a_long_turn_splits_on_words, the_turn_file_is_the_import_format}
-Status: pending
+Status: met
 
 **MBM-R11** WHEN the bench retrieves for system `vam-keyword` THE SYSTEM SHALL run the import
 (MBM-R2, same library function) into a fresh state dir with a bench rules file

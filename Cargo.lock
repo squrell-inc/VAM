@@ -4651,6 +4651,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "vam-memory",
+ "vam-security",
 ]
 
 [[package]]
