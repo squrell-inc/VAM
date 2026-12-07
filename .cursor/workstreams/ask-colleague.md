@@ -439,6 +439,730 @@ set-name` and 400 to `vam users create --display-name`. You need an org admin, a
 
 Report: "AC0 pass", or the step number with the CLI output, the curl answer or a screenshot.
 
+### Phase AC1 — Tag and send
+
+**Goal:** a person finds a colleague by name and tags her; their assistant asks her through
+`ask_person` once the person approves the exact text on a card; vamd stores the request, opens a
+"Request from …" thread on her primary assistant, notifies her, fences the request into her first
+task there, and shows the asker a `vam.request` card and a receipt line.  
+**Depends on:** AC0 merged into `feat/ask-colleague` (PR 311 and `claude/ac0-w2`: `users::person_on`
+/ `persons_on`, proto `Person`, `display_name`); lane at a6b3ed9.  
+**Spec:** `spec/features/ask-colleague/1-tag-and-send.md` (approved 2026-12-07; AC-R19 to AC-R42;
+Decisions 1 to 9).  
+**Plan:** not approved (breakdown below).  
+**Exit:** S1 to S7 `active` and green in CI; the unit tests named below green; every AC-R
+`Status: met`; the must-stay-green set green.
+
+#### Code map (verified on `origin/feat/ask-colleague` at a6b3ed9; AC0 helpers on `origin/claude/ac0-w2` at a2eaafc)
+
+Every spec line ref holds (within three lines) unless noted.
+
+- **Pattern to copy: `delegate_run`.** `delegation.rs`: opt-in `offers` `:304-320` (allow **or** ask;
+  `ask_person` takes ask only), `session_opted_in` `:323`, `catalog_entry` `:332`, typed error
+  `refuse` `:471` (`<code>: <advice>`), checks `check_with_limit` `:554-610` (run source via
+  `run_source`, shared App via `run_shared_app_id`, stored caller → live caller, `app_id` refusal at
+  `:606`), env limit read once `:263-298` (warn at start from `bin/vamd.rs:638`), card `emit_card`
+  `:1772`, receipt facts `receipt_facts` `:1648`, thread origin `origin_json` `:1890-1918` (kind only
+  unless `sub_agent`), digest `request_digest` `:129`. Wiring: host tool branch `host_tools.rs:885-910`,
+  session catalog `manager.rs:1395-1396`, PEP catalog `security.rs:5524`, host tool with no skill gets a
+  target via `PLAYBOOK_CONTROL_TOOLS` `session_targets.rs:33-42`, opt-in deny `session_targets.rs:303-313`,
+  approval text branch `workflow.rs:954-957`, reserved run input `run_context.rs:49`, input written at
+  start `api/run_start.rs:681-692`.
+- **Forced card (AC-R33).** Cedar's generic suspend `security.rs:1590-1660` stamps the session target
+  (`always_offered`), so it may offer "always". The custom-suspend gates are the model:
+  `gate_start_playbook` `:2302` (plan → deny with the model's message, or allow when a one-time grant
+  for this exact digest exists, else `register_hitl_suspend_custom` with `locked_reason`),
+  `gate_ask_user` `:2395`, `gate_propose_change` `:2451`. They run only `if outcome.is_allowed()`
+  (`:1667-1700`); with a rule of `ask` Cedar answers Suspend, so the `ask_person` gate must sit **before**
+  the generic suspend. Grants are per session, tool and args digest (`hitl_grants`,
+  `workflow.rs:1737-1752`), read at `security.rs:1452`.
+- **Runs, inbox, steer.** `create_run` `api/mod.rs:1549`, body parsed `:1564`; one start path
+  `start_run` `api/run_start.rs:312` (queued starts call it from `api/queue.rs:115`; children and reports
+  from `api/delegate_start.rs:37`, `:102`); `runs.source` written `:707-717` (NULL for a person,
+  `RunCaller.source` `:110`); `app_id` on `RunCaller` `:93` (App keys may `POST /v1/runs`: allowlist
+  row at `api/auth.rs:223-224`, so AC-R23 is a handler check). Live-task admit `api/inbox.rs:488-499`
+  (prompt only; `foreign_input` `:236`). `run_inbox` columns `inbox_store.rs:31-46` (`text` `:37`;
+  `log_record_id` `:45` is never written). Steers reach the guest as `{seq, text}` in
+  `handle_pull_inbox` `inbox.rs:42-70`; "is this steer in the log" matches logged user text
+  `steers_in_log` `:364-388`; task-end steers become a queued run `merged_task` `:440-512`.
+  Add-column pattern for `runs`: `catalog.rs:896-911`.
+- **Primary agent and Spaces.** `resolve_primary(store, user, org_admin)` `primary_agent.rs:113-146`
+  (read-only `default_space_id` `:57-71`); `default_space` `spaces.rs:449` (`default_space_in`, creates);
+  `spaces_conn` is the store's one connection (`:412-418`), so AC-R34's single transaction is possible.
+  `OriginKind` `:157-196` (`parse_strict` refuses `request` today; test
+  `origin_kind_checked_in_the_store_path` `:1472-1494` asserts that and must change);
+  `created_via` CHECK `:283` (`run`, `grant`, `api`); `create_sub_agent_thread_in` `:926-959` is the
+  pattern for a request thread on a held connection.
+- **Thread reads.** Thread detail `origin` `api/threads.rs:542`, `thread_origin_json` `:577`; Space read
+  `api/spaces.rs:132`; run-less rows listed `api/threads.rs:468-474`; messages read `:665-760`, authors
+  applied at read time by `(seq, run)` through `agent_authors` (`delegation/report.rs:1235`): the
+  pattern for `mentions [person]`. Thread-log records come from the model exchange
+  (`thread_recorder.rs`), with no link from a record to an inbox row.
+- **Fence.** `neutralise` `delegation/report.rs:168`.
+- **Notifications.** `Kind` and `Kind::ALL` `notifications.rs:47-86` (17 kinds; design's
+  `notification_prefs.rs:300` is a test list, design drift only); `render` `:174-218`; per-recipient
+  record on a transaction `record_access_requested` `:672-723` (pattern); `to_json` `:1512`;
+  `get_one` attaches text for decision kinds only `api/notifications.rs:134-176`.
+- **Rate limit.** Per-user always-on limiter `PasswordAttemptLimiter` `api/rate_limit.rs:180-230`;
+  429 writer `refuse` `:409`; reason header constants `:31-36`.
+- **App key narrowing.** Allowlist `api/auth.rs:156` (11 rows), layer `:325-340`; test module stub
+  router pattern as AC0. `GET /v1/people` gets no row.
+- **Release.** `release_agent_wildcard` `api/catalog_release.rs:35-86`; the check goes before
+  `release_agent_with_meta` (`:63`). There is no crate-root `catalog_release` module.
+- **Receipt.** `delegations` block `receipt.rs:942-958`, facts `DelegationFacts` `:317`, filled `:472`.
+- **Jig.** `spec/jig/builtins/delegation.json` (shape to copy); registration `vam-spec/src/jig.rs:31`,
+  `:43`, `:217`; host-only check `vam-spec/src/jig/tests.rs:729`; `SHOW_JIGS`
+  `vam-spec/src/outbox.rs:62`.
+- **Guest runtime** (`vam-runtime`): `delegate_run_tool_spec` and the `delegate_agents` input
+  `skills.rs:554-640` (spec cites `:554-597`, holds), tool list `:710-712`, input read at task start
+  `agent.rs:54-55`. No builtin-name allowlist in `vam-spec`: `builtin:ask_person` parses today.
+- **Users (AC0).** `person_on` / `persons_on` (`users.rs:1681-1721` on `claude/ac0-w2`; `None` only for
+  an unknown id or `marketplace:`; deactivated users still resolve); `OPERATOR_USER_ID` `:32`,
+  `LOCAL_USER_ID` `:37`; generated ids `usr_` + 26 `[a-z2-7]` `:41-58`.
+- **Proto.** `CreateRunRequest` `orchestrator.proto:998-1008` (last field 4). Struct literals to touch:
+  7 in `vam-cli/src/cmd/run.rs`, `vam-cli/tests/cli_tests.rs`, `gateway.rs`, `api/queue.rs`,
+  `api/delegate_start.rs` (2), `tests/api_tests.rs`. Baseline as AC0.
+- **CLI.** `vam-cli/src/cmd/run.rs:477-482` builds `CreateRunRequest`; no `people` command.
+- **OpenAPI and docs.** `/v1/runs` `openapi.yaml:4374`, `ThreadOrigin` `:5692`, `CreateRunRequest`
+  `:7665`; `docs/src/content/docs/orchestrator/notifications.md`; receipt fields table
+  `docs/src/content/docs/security/run-receipt.md:107`.
+- **e2e runner.** Mock tool args take `{{last:<prefix>}}` (`vam-inference/src/mock_script.rs:759-813`):
+  `{{last:usr_}}` picks the newest user id in the messages, i.e. the host line's id. A scripted call
+  to a tool the product does not offer is class `product` (`vam-e2e/src/engine.rs:1061-1066`), so a
+  W0 call to `ask_person` fails for the right reason. `send` `steer.rs:16-26` and `chat`
+  `scenario.rs:686-727` have no `mentions`; `thread: { id }` takes only `latest` (`:672-674`); identity
+  placeholders `{alias.userId|username|USERNAME}` expand only in `identity-request`, `cli` and node
+  scripts (`identity.rs:606-660`), not in `chat` text or `expect`; `{tag}` exists only in piece
+  usernames (`identity.rs:1023`). `expect: { refused, contains }`, `approval … fields: { alwaysOffered }`,
+  `notifications: {…, absent, as}`, `runs: { count }` and `thread-records: { contains, max }` exist.
+  Scenarios run one at a time; a node default assistant is cleared at teardown (README :478).
+- **CI.** As AC0: `proto/`, `vam-spec` and `vam-security` force workspace tests; `crates/vam-runtime`
+  is a VM path (`scripts/ci/plan.sh:44-45`); the fast tier runs the lane only with `lane=yes`. A
+  `CI:` line takes at most 20 scenario ids.
+
+#### Scenario delta (design/scenarios.md §9)
+
+All seven new, layer `process`, `needs: process`, ids verbatim from the spec. One new world piece:
+`agent-that-asks-colleagues` (released; rules `builtin:run: allow`, `builtin:ask_person: ask`;
+instructions "ask the tagged person with ask_person when asked, then end the turn"). Org pieces reused:
+`org-member` (asker), `org-member-email` (ada), `org-member-name-not-a-slug-other` (bob),
+`org-member-name-not-a-slug` (cy), `org-member-same-local-part-north` (nora, never picks an
+assistant), `org-member-same-local-part-south`, `org-administrator` (deactivates). The recipients'
+assistant is `agent-plain`, picked with `PUT /v1/me/primary-agent`. People-list strings are unique per
+run (O6): the spec's `?q=ra` / `?q=ad` / `?q=bo` become a per-run display-name word and the expanded
+usernames; `?q=n` stays literal.
+
+| # | Scenario | Change | Proves | Given | Why / authoring notes for W0 |
+|---|---|---|---|---|---|
+| S1 | `a-member-finds-colleagues-by-name-to-tag` | new | AC-R19, R20 | `org-administrator` as `admin`, ada, bob, cy, `agent-plain` | ada puts display name `"Ada Rao{tag}"` (200, AC0) and picks `agent-plain`; cy puts `"Rao{tag} Cy"`; admin deactivates cy; bob `GET /v1/people?q=rao{tag}` → 200, `people.0.userId: "{ada.userId}"`, `.label`, `.username`, `.hasAssistant: true`, `lacks` cy's id; `?q={ada.USERNAME}` → ada (case and username prefix); `?q={bob.username}` → `people` empty (never the caller); `?q=n` → 400; 65-character `q` → 400. Red at the first people call (404) |
+| S2 | `a-tag-that-is-not-a-colleague-is-refused` | new | AC-R22 | asker, five members, `admin`, `agent-that-asks-colleagues` | `chat … mentions: ["usr_" + 26 × "a"], refused: true` then `expect: { refused: true, contains: "mention_invalid:" }`; the same for `"{asker.userId}"`, five members, and (after admin deactivates one) the deactivated one; `runs: { count: 0 }`. Red at when.1: today 400 "unknown field `mentions`" lacks `mention_invalid:` |
+| S3 | `the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread` | new | AC-R24 to R27, R32 (duplicate), R33 to R39 | asker, ada, `agent-that-asks-colleagues`, `agent-plain` | ada picks `agent-plain`; asker chats with `mentions: ["{ada.userId}"]`; mock `ask_person {toUserId: "{{last:usr_}}", message: …}`; `expect: { approval: pending, tool: ask_person, fields: { approvalMessage: { contains: ["To ", "@{ada.username}", <message>] }, alwaysOffered: false } }`; approve; tool answer `contains: open`; mock calls the identical `ask_person` again → same `requestId`, no second card; `outbox.card` `data.jig: vam.request`, `data.data.state: open`; receipt `requests.0.toUserId`, `.messageDigest`, `requests.1` absent, no text; asker's message `mentions.0.userId`, `.label`; ada: `notifications: { kind: request.received, as: ada, count: 1 }`, title contains "Request from", detail attaches the text (identity-request, remember id, threadId, spaceId); thread detail `origin.kind: request`, `origin.fromUser.userId`, `request.requestId`, `request.state: open`, `lacks` the asker's Space and thread ids; ada chats into that thread (`thread: { id: "{{rq_thread}}", space: "{{rq_space}}" }`) → first user message `contains: "<vam:request"`; a second task there → `thread-records … contains: "<vam:request", max: 1`. Red at the asker's chat (400 unknown field) |
+| S4 | `a-denied-request-sends-nothing` | new | AC-R33, R37 (absence) | asker, ada, both agents | tag, card, `deny`; `notifications: { kind: request.received, as: ada, absent: true }`; ada's `GET /v1/spaces` holds no `request` origin. Red at the chat |
+| S5 | `the-assistant-cannot-ask-someone-who-was-not-tagged` | new | AC-R30, R33 (no card) | asker, ada, both agents | chat without mentions, text carries `{ada.userId}`; tool answer `contains: recipient_not_mentioned`, no approval; then a task that tags ada (card, deny) and a later task in the same thread that does not → `recipient_not_mentioned`, no card. Red at the first chat: `ask_person` not offered (class product) |
+| S6 | `a-tag-sent-to-a-busy-assistant-counts-in-that-task` | new | AC-R24, R25, R30 | asker, ada, bob, both agents | chat `wait: false`, slow `run`; `send` (steer) with `mentions: ["{ada.userId}"]` and `send` `mode: queue` with `mentions: ["{bob.userId}"]` while it sleeps; first task asks ada → card (deny); queued task asks bob → card (deny). Red at the steer (400 unknown field) |
+| S7 | `a-colleague-with-no-assistant-cannot-be-asked` | new | AC-R20 (`hasAssistant: false`), R30, R33 | asker, nora, `agent-that-asks-colleagues` | asker `GET /v1/people?q={nora.username}` → `hasAssistant: false`; tag nora, ask → `recipient_no_assistant`, no card. Red at the people call (404) |
+
+Unit-test proven, no scenario (spec Proves lines): AC-R19 App key, R21, R22 queued or steered refusal,
+R23, R27 schema, R28, R29, R30 `recipient_not_found`, R31, R32 limits, R40 (compatibility test),
+R42 (CLI tests). AC-R41 is docs, read in review plus the OpenAPI shape test.
+
+**Must stay green** (all exist and are `active`): `the-assistant-hands-work-to-another-agent-and-reports-back`,
+`a-delegated-agent-cannot-delegate-again`, `a-scheduled-assistant-hands-work-off-and-reports-back`,
+`a-person-thread-reads-as-person-origin`, `a-persons-message-reads-as-theirs`,
+`queued-message-runs-after-the-task`, `steer-changes-the-running-task`,
+`notifications-are-never-shown-to-another-user`,
+`a-member-sets-their-assistant-and-sees-it-on-their-identity`,
+`a-hidden-assistant-falls-back-to-the-node-default-and-keeps-the-pick` (call this set **R-ac1**), and
+AC0's six (**R-ac0**). R-ac1 plus S1 to S7 is 17 ids; each wave adds the three most relevant others
+and runs the rest of R-ac0 locally (O7).
+
+**Benchmark delta:** none. AC1 adds a person-to-person path, not agent behaviour on a benchmark task;
+no line in `design/benchmark.md` §1 moves and no baseline run is spent.
+
+#### Items
+
+- [ ] **AC-1.0** (W0, scenarios and runner; sets up the proof of AC-R20 to R39; no requirement flips):
+  S1 to S7 as `status: pending` with `expectFail: { step: when.N, class: product }`, tags from the
+  existing list (`members`, `delegation`, `approval`, `chat`), `guards` on the files the items below
+  change; world piece `agent-that-asks-colleagues`. Runner (`vam-e2e`, `e2e/README.md`):
+  (a) `chat.mentions` and `send.mentions`: a list of strings, placeholders expanded, sent as
+  `mentions: [{userId}]` on `POST /v1/runs`; `check` refuses an unknown alias;
+  (b) `{alias.userId|username|USERNAME}` expand in `chat` and `send` text and in `expect` matcher
+  values (`approval`, `thread`, `thread-records`, `thread-info`, `receipt`, `notifications` fields),
+  and `{tag}` (the scenario's existing per-run tag) in `identity-request` path, body and fields and in
+  chat text; (c) `chat.thread: { id: "{{var}}", space: "{{var}}" }` writes into a remembered thread
+  (one vamd opened). Unit tests: `vam-e2e::engine::tests::chat_and_send_mentions_are_sent_as_user_ids`,
+  `vam-e2e::identity::tests::alias_and_tag_placeholders_expand_in_chat_and_expect`,
+  `vam-e2e::scenario::tests::thread_by_remembered_id_parses`.
+  **Red for the right reason** (all class `product`): S1 and S7 at the first `GET /v1/people` (404
+  where 200 is expected); S2 at its first `expect: { refused, contains: "mention_invalid:" }` (today's
+  400 says "unknown field"); S3, S4 at the asker's chat and S6 at the steer (400 unknown field
+  `mentions` where a run or 200 is expected); S5 at its first chat (the mock calls `ask_person`, which
+  is not offered: `tool_not_offered`). **Wrong reasons:** any failure at `given` (piece create,
+  release), at AC0's display-name PUT (AC0 not merged), at the primary-agent PUT or the deactivate
+  call, a 401/403 on a chat, class `scenario` (mock found no rule) or `harness` (a `check` refusal of
+  `mentions`, a placeholder or `thread.id` means the runner part is missing).
+  Checks: `scripts/ci/local.sh --fast --base origin/feat/ask-colleague --scenarios <W0 list>`,
+  `cargo run -p vam-e2e -- check`.
+  `Decide: NOW — proof 3 (AC1 exit), cost 1 (seven YAML scenarios, one piece, three runner fields), line AC1 exit.`
+- [ ] **AC-1.1** (W1; AC-R40, R24 columns, and the stores AC-R34 and R37 write into): proto
+  `message Mention { string user_id = 1; }`, `CreateRunRequest.repeated Mention mentions = 5`; baseline;
+  the seven struct literals. Nullable JSON `runs.mentions` and `run_inbox.mentions`, added at start.
+  `requests` table with every design §3 column (O3), `rq_` ids; `threads.origin_request_id`;
+  `OriginKind::Request` (`request`), the store test at `spaces.rs:1472` updated;
+  `create_request_thread_in(conn, owner, space, label, request_id)` (created_via `run`, O5).
+  `Kind::RequestReceived` (`request.received`, action, verb `open`) in `Kind::ALL` and the preferences,
+  and `record_request_received(tx, …)`: target the request thread, subject the request id, stored
+  title and body host text without the message; not a decision kind. Tests:
+  `vam-orchestrator::inbox_store::mentions_columns_added_and_read_null` (spec),
+  `vam-orchestrator::spaces::tests::a_request_thread_stores_its_origin_and_request_id`,
+  `vam-orchestrator::notifications::tests::request_received_is_recorded_without_the_message`,
+  `tests/me_tests.rs::notification_prefs_accept_request_received`,
+  `vam-spec::conformance::test_protocol_compatibility` (existing).
+  `Decide: NOW — proof 3 (AC1 exit; AC2 builds on the table), cost 2 (proto field, schema), line AC1 exit.`
+- [ ] **AC-1.2** (W1; AC-R19, R20, R21): `GET /v1/people` in a new `api/people.rs`, registered in
+  `api/mod.rs`: `authorize(…, "ListPeople", "runs:write")` 403 → per-user limiter (60 a minute,
+  `VAMD_PEOPLE_PER_MINUTE`, invalid → default with a warning at start; 429 through `rate_limit::refuse`
+  with a new reason value) → `q` trimmed, 2 to 64 characters else 400 → candidates: active, not the
+  caller, not `operator` or `local`, not `marketplace:%`; username starts with `q`, or any
+  white-space word of the display name starts with `q`, ignoring case (SQL prefilter with `LIKE … ESCAPE`
+  so `%` and `_` in `q` are literal, final match in Rust); order by label then username; at most 5;
+  each as `users::person_on` plus `hasAssistant` from `resolve_primary(store, id, <their admin flag>)`.
+  JSON only (no proto message). Tests: `vam-orchestrator::api::auth::tests::an_app_key_cannot_list_people`
+  (spec), `vam-orchestrator::api::people::tests::people_list_is_rate_limited_per_user` (spec),
+  `tests/api_tests.rs::people_list_matches_words_and_usernames_and_leaves_out_who_it_must` (caller,
+  deactivated, `operator`, `local`, `marketplace:x`, case, `%`/`_` literal, cap 5, order,
+  `hasAssistant` true and false), `tests/api_tests.rs::people_list_needs_runs_write_and_a_valid_q`.
+  Read the filter and scope lines as access code.
+  `Decide: NOW — proof 3, cost 2 (new route, owner-approved), line AC1 exit.`
+- [ ] **AC-1.3** (W1; AC-R22, R23, R24): in `create_run` (`api/mod.rs:1564`), before any start, queue
+  or steer: non-empty `mentions` from an App key → 403; each entry unknown, deactivated, the caller,
+  `operator`/`local` or `marketplace:`, or more than `VAMD_MAX_MENTIONS_PER_MESSAGE` (default 4) →
+  one 400 `mention_invalid: …`; de-duplicate; carry them into `start_run` (write `runs.mentions`) and
+  into the live-task admit (write `run_inbox.mentions` on the steer or queue row). The queue starter
+  (`api/queue.rs:115`) copies a queued row's mentions into the run it starts, without re-checking
+  (O4); `merged_task` carries the union of its steers' mentions (O4). Child and report starts carry
+  none. Tests: `vam-orchestrator::api::run_start::tests::invalid_mentions_on_a_live_task_queue_and_steer_nothing`
+  (spec), `vam-orchestrator::api::run_start::tests::an_app_key_cannot_mention` (spec),
+  `vam-orchestrator::inbox_store::queued_message_mentions_copy_to_the_started_run` (spec),
+  `tests/api_tests.rs::mentions_are_checked_in_one_message_and_stored_deduplicated`.
+  `Decide: NOW — proof 3, cost 1 (fields from AC-1.1), line AC1 exit.`
+- [ ] **AC-1.4** (W1; AC-R25, R26): at task start append one host line per person after the person's
+  text, `[vam: mentioned {label} (@{username}), user id {id}]`, names through `neutralise`; run input
+  `mentioned_people` (JSON `[person]`) written by the host and added to the reserved inputs
+  (`run_context.rs:49`), so a client-sent value is replaced. A steered message with mentions is handed
+  to the guest with its host line (`handle_pull_inbox`), `run_inbox.text` keeps the person's text, and
+  `steers_in_log` compares against the delivered form (O9). Messages read: `mentions [person]` on the
+  run's first user message (from `runs.mentions`) and on steered messages (from `run_inbox.mentions`,
+  matched as `steers_in_log` does), labels from `persons_on` when the response is built, in the
+  `agent_authors` read-time style (O2). Tests:
+  `vam-orchestrator::api::run_start::tests::mentions_reach_the_prompt_and_the_run_input`,
+  `vam-orchestrator::inbox::tests::a_steered_mention_is_delivered_with_its_host_line_and_found_in_the_log`,
+  `vam-orchestrator::api::threads::author_tests::mentions_read_as_people_on_the_persons_messages`.
+  `Decide: NOW — proof 3, cost 1, line AC1 exit.`
+- [ ] **AC-1.5** (W1; AC-R42): `vam people <q>` (new `cmd/people.rs`, prints LABEL, USERNAME,
+  ASSISTANT yes/no) and a repeatable `vam run --mention <user-id>`. Tests (spec names at their real
+  paths): `vam-cli::cmd::people::tests::people_prints_matches`,
+  `vam-cli::cmd::run::tests::mention_flag_is_repeatable_and_sent_as_mentions`. W1 moves the
+  `expectFail.step` of S3, S4, S6, S7 to the step they now fail at (the `ask_person` call, not offered;
+  no `then` edit). The PR flips AC-R19 to R26, R40, R42 to `met` and S1, S2 to `active`.
+  `Decide: NOW — proof 2, cost 1, line AC1 exit.`
+- [ ] **AC-1.6** (W2; AC-R27): guest: `ask_person_tool_spec(&[MentionedPerson])` beside
+  `delegate_run_tool_spec` (host exec, `toUserId`, `message` at most 4 KiB, tagged people listed as a
+  hint and an `enum`), `mentioned_people` read at task start (`agent.rs:54`), pushed in the tool list.
+  vamd: new `ask_person.rs` with `offers` = a rule naming exactly `builtin:ask_person` with decision
+  **ask** (allow, a default or a wildcard never offers it); wired as `delegate_run` is in
+  `session_targets.rs`, `manager.rs`, `security.rs:5524`, `host_tools.rs`. Tests:
+  `vam-orchestrator::ask_person::tests::offered_only_with_an_exact_ask_rule` (spec),
+  `vam-runtime::skills::tests::ask_person_schema_lists_mentioned_people_as_a_hint` (spec).
+  `Decide: NOW — proof 3, cost 3 (guest path) → kept whole: the tool cannot exist without its schema; one wave.`
+- [ ] **AC-1.7** (W2; AC-R28): `release_agent_wildcard` reads the version being released and answers
+  400 when any tools rule gives `builtin:ask_person` the decision `allow`, before
+  `release_agent_with_meta`. Test: `vam-orchestrator::api::catalog_release::tests::allow_on_ask_person_is_refused`
+  (spec names `catalog_release::…`; O10).
+  `Decide: NOW — proof 3, cost 0, line AC1 exit.`
+- [ ] **AC-1.8** (W2; AC-R29 to R33): `ask_person::check(store, run_id, args)`, in the spec's order:
+  `runs.source` not NULL → `request_not_from_person:`; shared App run or stored caller with an App key
+  → `request_from_app:` (live caller re-read as in `delegation.rs:589-608`); `toUserId` not in the
+  task's mentions (`runs.mentions` ∪ delivered `run_inbox.mentions` of this run) →
+  `recipient_not_mentioned:` with "ask the person to tag them again"; not active →
+  `recipient_not_found:`; `resolve_primary` none → `recipient_no_assistant:`; `message` empty after
+  trim or over 4 KiB → typed error; same sender, recipient and digest within 24 hours → the first
+  request (no refusal); then 4 a task, 20 a day per sender, 3 open per pair → `request_limit:`
+  (`VAMD_MAX_REQUESTS_PER_TASK`, `…_PER_DAY`, `VAMD_MAX_OPEN_REQUESTS_PER_PAIR`; read once, warn at
+  start). `gate_ask_person` in `security.rs`, before the generic Cedar suspend (O1): a refusal denies
+  with the typed text and no card; a duplicate passes with no card; otherwise a one-time grant for
+  this exact digest allows (the call resumed after Allow), else `register_hitl_suspend_custom` with
+  the message "To {label} (@{username})" and the exact text, names neutralised, and a `locked_reason`
+  (no "always", no remembered allow); a Cedar deny stays a deny (O1). Nothing is stored before Allow.
+  Tests (spec): `vam-orchestrator::ask_person::tests::refused_in_sourced_runs`,
+  `…::refused_in_app_runs`, `…::deactivated_recipient_is_not_found`, `…::message_is_checked`,
+  `…::duplicate_returns_the_first`, `…::limits_read_the_env_overrides`,
+  `…::card_has_no_always_choice_whatever_the_policy`; plus
+  `vam-orchestrator::security::tests::an_ask_person_refusal_shows_no_card` and
+  `…::an_always_decision_on_an_ask_person_card_is_not_kept`. Read the whole gate as auth code.
+  `Decide: NOW — proof 3, cost 2 (new trust decision on existing PEP), line AC1 exit.`
+- [ ] **AC-1.9** (W2; AC-R34, R38, R39): `ask_person::run` from the `host_tools.rs` branch re-runs
+  `check` (AC-R33's re-check), answers a duplicate with the first request, replays by call id as
+  `delegate_run` does, then in one transaction on the store connection: `requests` row (`state open`,
+  `message_digest` = `sha256:` of `message`, asker's run, Space and thread); recipient's primary Space
+  from `resolve_primary`, else `default_space_in` for that agent; `create_request_thread_in` with
+  label "Request from {asker label}"; `record_request_received`. No run starts. Answer
+  `{requestId, to: person, state: "open", note}` (note: end the turn). `spec/jig/builtins/request.json`
+  (`vam.request`: label, username, 140-character excerpt, state, direction `sent`/`received`,
+  `requestId`, `card_id`; no action, empty result, not in `SHOW_JIGS`; no recipient ids), registered in
+  `vam-spec/src/jig.rs`, emitted on the asking run with `card_id` the request id and state `open`.
+  Receipt `requests [{requestId, toUserId, messageDigest}]` beside `delegations`. W2 moves S3's
+  `expectFail.step` to ada's first read (notification title or thread origin). The PR flips AC-R27 to
+  R34, R38, R39 to `met` and S4 to S7 to `active`. Tests:
+  `vam-orchestrator::ask_person::tests::request_thread_and_notification_in_one_step` (spec; also: a
+  recipient with no default Space gets one; a failed step stores none of the four),
+  `vam-spec::jig::tests::request_builtin_is_display_only` (spec),
+  `vam-orchestrator::receipt::tests::asking_run_lists_requests_ids_and_digests_only`.
+  `Decide: NOW — proof 3, cost 2, line AC1 exit.`
+- [ ] **AC-1.10** (W3; AC-R35): `origin_json` gives `{kind: request, fromUser: person}` (person read
+  from `requests.from_user_id` by `origin_request_id`); thread detail adds
+  `request {requestId, from: person, message, state, createdAt}`; Space read the same `origin`; never
+  the asker's Space, thread or run ids. Test:
+  `vam-orchestrator::api::threads::origin_tests::a_request_thread_reads_its_request_and_never_the_askers_ids`.
+  `Decide: NOW — proof 3 (AC3b reads it), cost 1, line AC1 exit.`
+- [ ] **AC-1.11** (W3; AC-R36): in `start_run` (so a queued first message gets it too), when the
+  thread's `origin_kind` is `request` and no earlier run used that thread, put before her text
+  `<vam:request from="{label} (@{username})" request="{id}" sent="{RFC 3339 UTC}">`, the line
+  "Written by {asker}'s assistant and approved by {asker}, not checked by VAM:", the message and
+  `</vam:request>`, names and text through `neutralise`. Test:
+  `vam-orchestrator::api::run_start::tests::the_first_task_in_a_request_thread_gets_the_fence_once`
+  (a forged `</vam:request>` in the text and in a name is neutralised; the second task has none).
+  `Decide: NOW — proof 3, cost 1, line AC1 exit.`
+- [ ] **AC-1.12** (W3; AC-R37 reads): list and detail render the title "Request from {label}" from the
+  asker's id when read; only `GET /v1/notifications/{id}` attaches the message for `request.received`,
+  labelled as the fence is (O8). Test:
+  `vam-orchestrator::api::notifications::tests::request_received_title_is_rendered_and_only_the_detail_attaches_the_text`
+  (rename shows on the next read).
+  `Decide: NOW — proof 3, cost 1, line AC1 exit.`
+- [ ] **AC-1.13** (W3; AC-R41, and the flips): `docs/api/openapi.yaml`: `GET /v1/people` (200 `Person`
+  plus `hasAssistant`, 400, 403, 429), `mentions` on `CreateRunRequest`, 400 `mention_invalid:` and 403
+  on `POST /v1/runs`, `request` in `ThreadOrigin.kind` with `fromUser`, `ThreadRequest`, `mentions` on
+  messages, the release 400, `request.received`; `npm run gen` in `sdk/typescript`; `request.received`
+  on `orchestrator/notifications.md`; the `requests` row on `security/run-receipt.md` (O11). Test:
+  `vam-spec/tests/openapi_yaml.rs::openapi_has_people_mentions_and_request_threads`. The PR flips
+  AC-R35 to R37 and R41 to `met`, S3 to `active`, the spec to `status: verified` at phase close, and
+  adds the class A rows from O2, O10.
+  `Decide: NOW — proof 2, cost 0, line AC1 exit.`
+
+#### Waves
+
+| Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | Lane | Local check | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | AC-1.0 | none (S1 to S7 red, right reason) | none | vam | Sonnet 5.5 low | 90 min | AC0 merged, approval | no | `scripts/ci/local.sh --fast --base origin/feat/ask-colleague --scenarios <S-all>,<R-ac1>` and `cargo run -p vam-e2e -- check` | `CI: scenarios=a-member-finds-colleagues-by-name-to-tag,a-tag-that-is-not-a-colleague-is-refused,the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread,a-denied-request-sends-nothing,the-assistant-cannot-ask-someone-who-was-not-tagged,a-tag-sent-to-a-busy-assistant-counts-in-that-task,a-colleague-with-no-assistant-cannot-be-asked,the-assistant-hands-work-to-another-agent-and-reports-back,a-delegated-agent-cannot-delegate-again,a-scheduled-assistant-hands-work-off-and-reports-back,a-person-thread-reads-as-person-origin,a-persons-message-reads-as-theirs,queued-message-runs-after-the-task,steer-changes-the-running-task,notifications-are-never-shown-to-another-user,a-member-sets-their-assistant-and-sees-it-on-their-identity,a-hidden-assistant-falls-back-to-the-node-default-and-keeps-the-pick,a-member-sets-their-display-name-and-sees-it-everywhere-they-appear,a-display-name-that-breaks-the-rules-is-refused,an-org-admin-names-a-user-and-creates-one-with-a-name` | [ ] | |
+| 1 | AC-1.1 to 1.5 | S1, S2 | AC-R19 to R26, R40, R42 | vam | Sonnet 5.5 medium (proto and baseline, three schema changes, a new route, the start and inbox paths; crosses vam-spec, vam-orchestrator, vam-cli) | 150 min | AC0 merged; may be built beside W0, pushed after W0 merges | no | `cargo run -p vam-spec --example generate_baseline`, then once before the push `scripts/ci/local.sh --fast --base origin/feat/ask-colleague --scenarios <S-all>,<R-ac1>` | `CI: scenarios=a-member-finds-colleagues-by-name-to-tag,a-tag-that-is-not-a-colleague-is-refused,the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread,a-denied-request-sends-nothing,the-assistant-cannot-ask-someone-who-was-not-tagged,a-tag-sent-to-a-busy-assistant-counts-in-that-task,a-colleague-with-no-assistant-cannot-be-asked,the-assistant-hands-work-to-another-agent-and-reports-back,a-delegated-agent-cannot-delegate-again,a-scheduled-assistant-hands-work-off-and-reports-back,a-person-thread-reads-as-person-origin,a-persons-message-reads-as-theirs,queued-message-runs-after-the-task,steer-changes-the-running-task,notifications-are-never-shown-to-another-user,a-member-sets-their-assistant-and-sees-it-on-their-identity,a-hidden-assistant-falls-back-to-the-node-default-and-keeps-the-pick,a-member-sets-their-display-name-and-sees-it-everywhere-they-appear,an-access-request-shows-the-requesters-display-name,a-catalog-agent-shows-its-owners-display-name tests=workspace` | [ ] | |
+| 2 | AC-1.6 to 1.9 | S4, S5, S6, S7 | AC-R27 to R34, R38, R39 | vam | **Sonnet 5.5 high**: authorization. It decides who may reach whom (tagged-in-this-task, depth one, no App runs, recipient usable), forces a card the policy cannot skip on the PEP path, and writes across two people's data in one transaction; plus a guest change | 180 min | 1 | **yes** (`vam-runtime` tool list) | once before the push `scripts/ci/local.sh --fast --base origin/feat/ask-colleague --scenarios <S3-S7>,<R-ac1>` | `CI: scenarios=the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread,a-denied-request-sends-nothing,the-assistant-cannot-ask-someone-who-was-not-tagged,a-tag-sent-to-a-busy-assistant-counts-in-that-task,a-colleague-with-no-assistant-cannot-be-asked,the-assistant-hands-work-to-another-agent-and-reports-back,a-delegated-agent-cannot-delegate-again,a-scheduled-assistant-hands-work-off-and-reports-back,a-person-thread-reads-as-person-origin,a-persons-message-reads-as-theirs,queued-message-runs-after-the-task,steer-changes-the-running-task,notifications-are-never-shown-to-another-user,a-member-sets-their-assistant-and-sees-it-on-their-identity,a-hidden-assistant-falls-back-to-the-node-default-and-keeps-the-pick,approval-suspends-and-resumes,always-allow-and-always-deny-are-remembered,released-agent-approvals-are-once-only tests=workspace lane=yes` | [ ] | |
+| 3 | AC-1.10 to 1.13 | S3 | AC-R35, R36, R37 (reads), R41 | vam | Sonnet 5.5 medium (run start path, thread and notification reads, OpenAPI, SDK, docs; the fence reuses `neutralise`) | 150 min | 1 to build; merges after 2 | no | after merging W2 in, once before the push `scripts/ci/local.sh --fast --base origin/feat/ask-colleague --scenarios <S-all>,<R-ac1>,<R-ac0>`, `cargo run -p vam-e2e -- check`, `npm run check:gen` in `sdk/typescript` | `CI: scenarios=a-member-finds-colleagues-by-name-to-tag,a-tag-that-is-not-a-colleague-is-refused,the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread,a-denied-request-sends-nothing,the-assistant-cannot-ask-someone-who-was-not-tagged,a-tag-sent-to-a-busy-assistant-counts-in-that-task,a-colleague-with-no-assistant-cannot-be-asked,the-assistant-hands-work-to-another-agent-and-reports-back,a-delegated-agent-cannot-delegate-again,a-scheduled-assistant-hands-work-off-and-reports-back,a-person-thread-reads-as-person-origin,a-persons-message-reads-as-theirs,queued-message-runs-after-the-task,steer-changes-the-running-task,notifications-are-never-shown-to-another-user,a-member-sets-their-assistant-and-sees-it-on-their-identity,a-hidden-assistant-falls-back-to-the-node-default-and-keeps-the-pick,a-scheduled-thread-reads-as-schedule-origin,a-continued-thread-keeps-its-origin,decision-anywhere-clears-the-notification` | [ ] | |
+
+S-all = S1 to S7; R-ac1 and R-ac0 as above. **Parallel worktrees:** W1 may be built beside W0 (W0 is
+YAML and `vam-e2e` only; W1 merges W0 in before its one push, so it can move the `expectFail` steps).
+W2 and W3 are built at the same time in two worktrees once W1 merges: they share no source file (W2:
+`ask_person.rs`, `security.rs`, `host_tools.rs`, `manager.rs`, `session_targets.rs`, `workflow.rs`,
+`api/catalog_release.rs`, `receipt.rs`, `vam-runtime`, the jig; W3: `api/threads.rs`, `api/spaces.rs`,
+`origin_json`, `api/run_start.rs`, `api/notifications.rs`, `notifications.rs` read side, OpenAPI, SDK,
+docs), only different `Status:` lines in the spec. W3 merges after W2 (S3 needs both). Only W3
+regenerates the SDK. W1 changes `proto/`, W2 `vam-spec` (jig), W3 `vam-spec/tests/`: each runs the
+workspace tests whatever the line says. Cost: four PRs, each pushed once when ready, fixes batched,
+at most one re-run for an infrastructure failure. W2 alone runs the lane (about 10 more minutes).
+**Deploy note:** W2 changes the guest runtime (`vam-runtime`: the `ask_person` schema and the
+`mentioned_people` input). Every node needs the new runtime image with the new vamd; with an older
+image the tool is never offered (design §7), so nothing breaks, but AC1 does not work there.
+
+#### Open questions (each with a default)
+
+1. **Where the card is forced.** **Default:** `gate_ask_person` before Cedar's generic suspend, modelled
+   on `gate_start_playbook`; refusals deny with no card; a duplicate passes with no card and the host
+   tool answers the first request (the per-digest grant would otherwise skip the card silently); a
+   one-time grant for this exact call is the only allow; a Cedar deny (an org or node policy that
+   denies the tool) stays a deny, since a gate never allows what Cedar refused. If "whatever the
+   policy says" is meant to override a deny as well: **owner decision needed**.
+2. **`mentions` on messages (AC-R26).** Thread-log records come from the model exchange and cannot be
+   tied to an inbox row. **Default:** read-time join in the `agent_authors` style (ids stay in
+   `runs.mentions` / `run_inbox.mentions`; the read adds `mentions [person]`), plus a class A row
+   saying so; same JSON as the spec. Alternative: write ids into the log record in the recorder
+   (larger, touches `thread_recorder.rs`).
+3. **`requests` columns.** **Default:** create every design §3 column now (AC2's `reply`, `reason`,
+   `ended_at`, `reported_at` stay NULL), so AC2 needs no migration.
+4. **Queued and merged messages.** **Default:** a queued row's mentions are copied to the run it
+   starts without a second check (`ask_person` re-checks the recipient); steers merged into a queued
+   run at a task's end carry the union of their mentions.
+5. **`created_via` of the request thread.** **Default:** `run`, as delegation threads (no CHECK change).
+6. **Unique strings in shared-node scenarios.** **Default:** per-run display-name words and expanded
+   usernames (`{tag}`, `{alias.username}`) in S1 and S7 instead of the spec prose's `ra`/`ad`/`bo`;
+   same behaviour proved.
+7. **The 20-id cap.** **Default:** each wave's line holds S-all (or its slice), R-ac1 and the three
+   nearest others; the rest of R-ac0 runs in W3's local check. A `CI: full` run instead costs a full
+   suite.
+8. **Name of the attached text on `GET /v1/notifications/{id}`.** The spec gives no field name.
+   **Default:** reuse `agentText {label, text}` (the app already draws it), label as the fence's second
+   line. If AC3b wants a distinct field: owner decision (contract shape).
+9. **Steer host line vs. `steers_in_log`.** **Default:** append at delivery, keep `run_inbox.text` as
+   typed, match against the delivered form.
+10. **Unit-test paths.** Spec names `catalog_release::…`, `vam-cli::people::…`, `vam-cli::run::…` and
+    omits `tests::`. **Default:** tests at the real module paths (`api::catalog_release::tests`,
+    `cmd::people::tests`, `cmd::run::tests`); class A row in W3.
+11. **Receipt docs.** AC-R41 lists only the notifications page. **Default:** also add the `requests`
+    row to `security/run-receipt.md` (docs only; the page lists `delegations` today).
+12. **Wave count.** **Default:** three build waves (W2 ‖ W3). Folding W3 into W2 saves one CI run but
+    makes the high-effort session also carry the read side and docs, and drops the parallelism.
+
+**Phase close:** S1 to S7 `active` and green in CI; spec `status: verified`; team checklist below
+finalised from S1 to S7; release to `main` on the owner's word together with the new runtime image
+(AC2 builds on the lane right away; AC3b waits for AC1 and AC2 JSON).
+
+#### Team checklist (AC1, draft)
+
+Setup: deploy vamd, the `vam` CLI **and the new runtime image** from `feat/ask-colleague`. On start vamd
+adds `runs.mentions`, `run_inbox.mentions`, the `requests` table and `threads.origin_request_id`. Optional
+env: `VAMD_MAX_MENTIONS_PER_MESSAGE`, `VAMD_MAX_REQUESTS_PER_TASK`, `VAMD_MAX_REQUESTS_PER_DAY`,
+`VAMD_MAX_OPEN_REQUESTS_PER_PAIR`, `VAMD_PEOPLE_PER_MINUTE`. You need two members, A and B (B with a
+display name and an assistant picked), and a released agent whose tools rules have
+`builtin:ask_person: ask`, picked by A.
+
+1. A: `vam people <first letters of B's name>`. **See:** B's name, username, assistant "yes"; never A.
+2. A: `vam run --mention <B's user id> "Ask B whether she has the contract details"`. **See:** an approval card "To B (@b)" with the exact message and no "always" choice.
+3. A: allow it. **See:** the assistant says the request is open and ends; A's thread shows a `vam.request` card "open"; `GET /v1/runs/<id>/receipt` lists `requests` with ids and a digest, no text.
+4. B: `GET /v1/notifications`. **See:** `request.received` titled "Request from A"; `GET /v1/notifications/<id>` shows the text, labelled as A's assistant's words.
+5. B: open the request thread on her assistant. **See:** origin `request` from A, the request, no run yet, none of A's ids.
+6. B: write in that thread. **See:** her assistant answers knowing the request; a second message later in that thread starts a task without it.
+7. A: repeat step 2 and deny. **See:** B gets nothing new.
+8. A: in a new task without a tag, ask the assistant to ask B again. **See:** it says B must be tagged again; no card.
+9. Try to release an agent with `builtin:ask_person: allow`. **See:** refused (400).
+
+Report: "AC1 pass", or the step number with the CLI output, the curl answer or a screenshot.
+
+<!-- Also for the tracker on merge: Phase list row AC1 → "breakdown below, awaiting approval";
+Explicitly later: none new. Progress log: "AC1 breakdown drafted (7 scenarios, W0 + 3 build waves, W2 ‖ W3)". -->
+
+### Phase AC3a — App names
+
+**Goal:** everywhere the Squrell App shows a person (header, Profile, org users, access requests,
+marketplace and Org Settings owner lines) it shows the display name, with the username as a small
+second line where names could clash. A member sets their own name on Profile; an org admin names
+users on create and in the inspector. The app reads names only from the JSON AC0 froze; no vamd
+change.  
+**Depends on:** AC0's JSON as frozen in `spec/features/ask-colleague/0-display-names.md`
+(approved 2026-12-05, Q2 2026-12-07), not AC0's build. Squrell-App lane `feat/ask-colleague` cut
+from `main` at 7b3b53c. Runs in parallel with AC0's build and with AC1.  
+**Spec:** `spec/features/ask-colleague/3a-app-names.md` (approved 2026-12-07, coordinator for
+Roshan, fast-track; AC-R100 to AC-R117; Decisions 1 to 6).  
+**Plan:** not approved (breakdown below).  
+**Exit:** the six scenarios in `e2e/display-names.spec.ts` green in the Desktop Web project with no
+pending marker left and no unmocked call; the spec-named unit tests green (vitest in CI, the two
+`cargo test` tests in `src-tauri` run locally and pasted); one pass on JSON captured from the VAM
+lane's AC0 (W4); every AC-R1xx `Status: met`; `yarn test` and the four mocked specs in `E2E_SPECS` green.
+
+**Repos and lane.** All code and tests are in Squrell-App. Wave PRs target Squrell-App
+`feat/ask-colleague`; the orchestrator reviews and merges them. VAM changes only this tracker
+section and the spec's `Status:` lines: the section (and the S6 wording fix, question 1) lands in
+the orchestrator's plan-approval commit on the VAM lane, and **one** docs-only VAM PR into
+`feat/ask-colleague` at phase close flips AC-R100 to R117 to `met` and the spec to `verified`, with
+the tracker ticks and progress row. A VAM PR per wave would add four runs and reviews for one-line
+flips.
+
+#### Code map (verified on Squrell-App `origin/feat/ask-colleague` at 7b3b53c)
+
+Every spec file:line holds (within two lines) except where marked **drift**.
+
+- **Identity**: `MeInfo` `src/types/vam.ts:32-49` (no `displayName`); `normalizeMePayload`
+  `:333-385` copies named fields only and already models "absent in a live answer means none, never
+  the fallback" for `adminOfAgents` and `primaryAgent` (`:362-371`), the pattern for AC-R100. Login
+  answer read `:643-646` (`loginData.userId`, `.username`; `displayName` goes on `userMe` here,
+  then `/v1/me` replaces it). `persistCurrentUser` `:847-861` writes both stores and fires
+  `ME_UPDATED_EVENT`; `App.tsx:213` listens and passes the user down, so the header follows a save
+  without a reload.
+- **Tauri**: `MeInfo` `src-tauri/src/vamd.rs:37-61`, `LoginSession` `:464-476` (both drop
+  `displayName`); `authenticated_put_with_key` already exists (`:728`, added by PA4);
+  `vamd::put_my_primary_agent` `:761` and command `lib.rs:869`, registered in `generate_handler!`
+  at `lib.rs:2529`: the pattern for both new commands. `serve_once` test helper `vamd.rs:3269`,
+  pattern tests `me_info_keeps_primary_agent` `:3317` and
+  `put_my_primary_agent_sends_the_idempotency_key_and_path` `:3336`. `list_users` and `create_user`
+  pass raw JSON strings through (`vamd.rs:2068-2078`), so `displayName` on the list and on create
+  needs no Rust change.
+- **PUT service pattern**: `putMyPrimaryAgent` `src/services/primaryAgent.ts:12-33` (`apiPut` with
+  `headers: {"Idempotency-Key"}`, `command`, `tauriArgs: {body, idempotencyKey}`).
+- **Header**: `DashboardHeader.tsx:75-85` (`displayName` = username; `displayEmail` invents
+  `<username>@squrell.ai`), menu top `:310-321`. **Drift:** the Delete account dialog is
+  `DashboardHeader.tsx:491` (`{displayEmail}`), not `ProfilePage.tsx:491` (ProfilePage has 293
+  lines). Existing test `src/components/dashboard/Dashboard.test.tsx:106` asserts
+  `"Alice Cooper@squrell.ai"`: AC-R103 removes that text, so W1 changes the assertion (the spec's
+  must-stay-green list does not name this file).
+- **Profile**: identity summary `ProfilePage.tsx:189-192`; Account details `:211-245` (Username row
+  `:221-227`); `MyAssistantSection` (`components/profile/`) below it is the inline-edit model.
+- **Org users**: `UserAccount` and `parseUserAccount` `src/services/userAdmin.ts:99-115` (drops
+  `displayName`); `createUser` `:182-196` (body `{username, password, role}`); `describeUserAdminError`
+  `:325-339` maps **every** 409 to "That username is already taken": AC-R109's
+  `username_matches_display_name:` must be checked before it. Row title `UsersList.tsx:696`;
+  inspector heading `UserInspector.tsx:285-286`; `filterUsers` `userAdminView.ts:70-89`;
+  `sortUsersBy` `:108-` (the "User" column is sort field `"username"`); `userCapabilities.isOperator`
+  `:221`; `CreateUserDialog.tsx:30-61` (`FieldErrors` has `username`, `password`).
+  `services/orgSettings.ts:43-55` `normalizeUserDirectoryItem` already keeps `displayName` (used by
+  the policy and Org Settings owner lookups, AC-R115/R116).
+- **Access requests**: `AccessRequest` `src/types/agentAccess.ts:44-56`, `parseAccessRequest`
+  `:129-144`; `AccessReviewQueue.tsx:134` (`who = row.username ?? row.userId`), "Requested by"
+  `:148`, aria-labels `:207-228`. `e2e/agent-access.spec.ts` E5/E5b click by those aria-labels with
+  rows that carry no `label`, so they keep working when `who` falls back to the username.
+- **Marketplace agents**: list built from `GET /v1/agents` only (`fetchLiveAgents`,
+  `services/agents.ts:564-`, record to `AgentItem` at `:700-712`, `ownerUserId` `:709`); the app
+  never calls `GET /v1/agents/{urn}`, so `owner` and `origin` must be carried from the list record
+  (AC-R117 forbids a new read). `MarketplaceAgentsList.tsx:166` copies `ownerUserId` into
+  `publisher`; detail `MarketplaceAgentDetailView.tsx:489` (`spec.ownerUserId || agent.publisher`),
+  "by" `:1775-1781`; drawer `MarketplaceAgentPreviewDrawer.tsx:127-130`. **Trap (AC-R114):** the
+  "created" filter `MarketplaceAgentsList.tsx:321-325` falls back to `agent.publisher`, and
+  `MarketplaceSkillsList.tsx:429` passes `skill.publisher`; once `publisher` is a label both must
+  read the owner id instead.
+- **Marketplace skills**: `MarketplaceSkillsList.tsx:149-155` (`publisher` from `ownerUserId`, else
+  "Squrell Platform"/"Workspace Node"); detail "by" `MarketplaceSkillDetailView.tsx:790-795`.
+  `origin` type `src/types/vam.ts:1231-1237` (`marketplaceId`, `listingSlug`) **and a second copy**
+  `services/orgSettings.ts:414-419` (not in the spec); no `.tsx` reads either key, so the rename to
+  VAM's `marketplace`, `listing`, `ref`, `commit`, `packageDigest` is type-only.
+- **Policies and Org Settings**: `MarketplacePolicyDetailView.tsx:158-163` (`ownerUsername`),
+  `:838`, `:937`, `:1010`; `MarketplacePoliciesList.tsx:155` calls `listUsers` for every viewer and
+  swallows a member's 403 to `[]` (an existing call; nothing new). `SkillsTable.tsx:103-106`
+  (`user?.username || ownerId`: a raw id today), `PoliciesTable.tsx:104`; `AgentSkillsStep.tsx:57-61`
+  `ownerName` (URN tail of `ownerUserId`), used `:316`.
+- **Ownership**: `isCreatedByCurrentUser` `src/types/vam.ts:2840-` (ids, usernames, namespaces; never
+  a label).
+- **Tests and CI**: `.github/workflows/pr-tests.yml`: on every PR, `yarn tsc --noEmit` (includes
+  test files), `yarn test`, then Playwright Desktop Web over `E2E_SPECS` (`:26-29`: agent-access,
+  apps, my-assistant); concurrency cancels an in-progress run on a new push; `retries: 2` on CI
+  (`playwright.config.ts`). No `cargo test` in CI. Pending convention (agent access W0 bb96315,
+  PA4 `e2e/my-assistant.spec.ts:23-29`): `const pending = () => test.fail(!strict, "not built yet")`
+  under an env switch, 5 s `actionTimeout` and `expect` timeout so a missing UI fails by assertion,
+  never by test timeout (a timeout is not an expected failure); `beforeEach` skips other projects;
+  `afterEach` asserts no unmocked call on green runs. Mock model `e2e/fixtures/myAssistantMock.ts`
+  (seeds `vam_token`/`vam_saved_user` `:200-201`, 404 + record for anything off the allowlist
+  `:361`, `expectNoUnmockedCalls` `:370`).
+
+#### Scenario delta
+
+All new: Playwright titles in a new `e2e/display-names.spec.ts`, Desktop Web project, vamd mocked by
+a new stateful `e2e/fixtures/displayNamesMock.ts`. Ids verbatim from the spec. Requirement ids and
+plan numbers never appear in test or fixture files.
+
+| # | Scenario | Proves | Given (mock) | Red for the right reason (W0, first failing step) |
+|---|---|---|---|---|
+| D1 | `the-header-and-profile-show-the-display-name` | AC-R103, R104 (R100, R102 through `/v1/me`) | `/v1/me` `username: ada@example.com`, `displayName: "Ada Lovelace"`; second part without `displayName` | the pill reads `ada@example.com`, not "Ada Lovelace" |
+| D2 | `a-member-sets-and-clears-their-display-name` | AC-R105, R106 | no display name; PUT queue 200 `{user}` echoing the trimmed body, then 200 without `displayName` | Profile has no "Display name" row / Edit control |
+| D3 | `a-refused-display-name-is-explained` | AC-R107 | PUT queue 400 `{message: "display_name_invalid: matches another user's username"}`, then 500 | same: no "Display name" row / Edit control |
+| D4 | `an-org-admin-names-users` | AC-R108, R109, R110 | org admin; `GET /v1/users` `bob` ("Bob Stone"), `cara` (none), `operator`; `POST /v1/users` queue 200 `{user}` then 409 `username_matches_display_name: …`; admin PUT 200 `{user}` | `bob`'s row title reads `bob`, not "Bob Stone" |
+| D5 | `an-access-request-shows-the-requesters-name` | AC-R111 | agent admin; `GET /v1/access-requests` one pending request `{userId, username: bob, label: "Bob Stone"}`, one without `label` | the row reads "Requested by bob" |
+| D6 | `marketplace-owner-lines-show-names-not-ids` | AC-R112, R113, R114 | member `userId: usr_bob`; `GET /v1/agents`: one with `ownerUserId: usr_bob`, `owner {userId, label: "Bob Stone", username}`; one `ownerUserId: marketplace:squrell`, `origin.marketplace: squrell`, no `owner`; one with neither; a skill with `owner` | the agent detail reads "by usr_bob" |
+
+AC-R117 is proven by every scenario: the mock answers 404 to any vamd path off its allowlist, and
+`afterEach` fails a green test that made one. Wrong reasons (any of them fails W0's review): a
+failure in arrange (seeding, `page.goto`), a test timeout, an unmocked-call failure, a locator that
+matches the old UI by accident, or a pass without the strict switch off.
+
+Unit-test proven, no scenario (spec Proves lines): AC-R100 (`src/types/vam.me.test.ts::keeps
+displayName from /v1/me`, `::a live /v1/me without displayName clears the saved one`), AC-R101
+(`src-tauri/src/vamd.rs::me_info_keeps_display_name`,
+`::put_display_name_commands_send_the_idempotency_key_and_path`, local `cargo test`), AC-R102
+(`src/types/person.test.ts::label falls back from label to displayName to username to userId`),
+AC-R115 (`src/components/marketplace/MarketplacePoliciesList.test.tsx::policy owner shows the
+display name and username`), AC-R116 (`src/components/org/OrgSettingsSkillsWorkspace.test.tsx::owner
+column shows the display name`, `src/components/agents/AgentSkillsStep.test.tsx::shows the owner's
+label`). Extra unit tests named in scenario-proven requirements: AC-R103
+`DashboardHeader.test.tsx::shows the display name with the username under it`, AC-R108
+`userAdminView.test.ts::search matches the display name and sort uses the shown name`, AC-R111
+`agentAccess.test.ts::parseAccessRequest keeps label`, AC-R114
+`MarketplaceAgentsList.access.test.tsx::the created filter matches the owner id, not the owner label`.
+
+**Must stay green** (spec list; all exist): `e2e/my-assistant.spec.ts`, `e2e/agent-access.spec.ts`,
+`src/pages/ProfilePage.test.tsx`, `src/components/dashboard/DashboardHeader.test.tsx`,
+`src/components/org/OrgSettingsUsersWorkspace.test.tsx`,
+`src/components/marketplace/AccessReviewQueue.test.tsx`, `src/services/userAdmin.test.ts`,
+`src/types/vam.me.test.ts`; plus all of `yarn test` and `e2e/apps.spec.ts` (CI runs them anyway).
+Call this set **R-3a**.
+
+#### Items
+
+- [ ] **AC-3a.0** (W0, scenarios; no requirement flips): `e2e/display-names.spec.ts` with D1 to D6,
+  each starting with `pending()` = `test.fail(!strict, "not built yet")`, strict switch
+  `DISPLAY_NAMES_STRICT=1`; 5 s `actionTimeout` and `expect` timeout; `beforeEach` skips projects other
+  than Desktop Web; `afterEach` asserts `expectNoUnmockedCalls(mock)` is empty on green runs.
+  `e2e/fixtures/displayNamesMock.ts` (`installDisplayNamesMock(page, opts)`), in the style of
+  `myAssistantMock.ts`: seeds the signed-in storage; state for `me` (optional `displayName`, role,
+  scopes), `GET /v1/users` (`UserAccount`, `displayName` left out when none), `GET /v1/access-requests`
+  (flat `label`), `GET /v1/agents` records (`owner` Person with all three fields, left out for
+  `marketplace:` owners; `origin` with VAM's keys), the skills read the Marketplace skills tab uses;
+  answer queues for `PUT /v1/me/display-name`, `PUT /v1/users/{id}/display-name` and `POST /v1/users`;
+  records calls, bodies and the `Idempotency-Key` header; every other path the six screens already
+  call is answered from a minimal state (allowlist taken from one non-strict run on the lane); anything
+  else 404 and recorded. JSON shapes copied from the AC0 spec (AC-R10 to R13), not invented. Add
+  `e2e/display-names.spec.ts` to `E2E_SPECS` in `pr-tests.yml` (part of AC-R117). Unit tests are
+  **not** written in W0: each is written test-first in the wave that turns it green (several need types
+  or modules that do not exist yet, and `yarn tsc --noEmit` checks test files; question 3). Red for the
+  right reason as in the table, checked with the strict switch on; without it the file passes.
+- [ ] **AC-3a.1** (W1; AC-R100): `MeInfo.displayName?: string`; `normalizeMePayload` keeps a trimmed
+  non-empty string, and a live answer without one (absent, blank, not a string) yields none even when
+  the fallback had one; the login answer's `displayName` goes on `userMe` (`vam.ts:643-646`) and is kept
+  until `/v1/me` answers. Tests (new, in the existing file): `src/types/vam.me.test.ts::keeps displayName
+  from /v1/me`, `::a live /v1/me without displayName clears the saved one`.
+- [ ] **AC-3a.2** (W1; AC-R101): Tauri `MeInfo.display_name` and `LoginSession.display_name`
+  (`Option<String>`, camelCase, `skip_serializing_if = "Option::is_none"`); the TS side copies
+  `LoginSession.displayName` onto the identity as the web login does. `vamd::put_my_display_name(host,
+  key, body, idempotency_key)` → `PUT /v1/me/display-name` and `vamd::put_user_display_name(host, key,
+  user_id, body, idempotency_key)` → `PUT /v1/users/{encoded id}/display-name`, both over
+  `authenticated_put_with_key`; commands `put_my_display_name` and `put_user_display_name` beside
+  `put_my_primary_agent` (`lib.rs:869`), registered at `lib.rs:2529`. Tests:
+  `src-tauri/src/vamd.rs::me_info_keeps_display_name`,
+  `::put_display_name_commands_send_the_idempotency_key_and_path` (`serve_once`; both paths and keys),
+  `cargo test display_name` in `src-tauri`, output pasted in the PR.
+- [ ] **AC-3a.3** (W1; AC-R102): new `src/types/person.ts` with `personLabel({label, displayName,
+  username, userId})` (served `label`, else trimmed `displayName`, else `username`, else `userId`) and
+  one small shared `PersonName` component (React text only, never `ChatMarkdown` or HTML; `truncate`
+  with the full name in `title`; optional username second line). Test (new file):
+  `src/types/person.test.ts::label falls back from label to displayName to username to userId`.
+- [ ] **AC-3a.4** (W1; AC-R103): `DashboardHeader` pill and menu top show `personLabel(activeUser)`;
+  the menu's second line is the real username (no `@squrell.ai` synthesis; the `userEmail` prop only
+  when there is no user); the Delete account dialog (`DashboardHeader.tsx:491`) shows the username.
+  `Dashboard.test.tsx:106` changes from the made-up address to the username (the spec requires it).
+  Test: `DashboardHeader.test.tsx::shows the display name with the username under it`.
+- [ ] **AC-3a.5** (W1; AC-R104, R105, R106, R107): Profile identity summary shows the name; Account
+  details gains a "Display name" row (value or "Not set") with an Edit control, Username row unchanged.
+  Service `putMyDisplayName(displayName, idempotencyKey)` beside `putMyPrimaryAgent` (web header;
+  Tauri `put_my_display_name`), body `{displayName}` trimmed, a new key per save, empty clears; the
+  field refuses more than 64 characters (question 4). 200: `persistCurrentUser` with
+  `user.displayName` (absent = none). 400 whose message starts `display_name_invalid:` shows the text
+  after the prefix under the field; anything else "Could not save your name. Try again."; shown and
+  stored name unchanged on any error. Turns green D1, D2, D3.
+- [ ] **AC-3a.6** (W2; AC-R108, R109, R110): `UserAccount.displayName?`, kept by `parseUserAccount`
+  (trimmed, non-empty). Row title and inspector heading use `PersonName` with the username line when a
+  display name is set; `filterUsers` also matches `displayName`; sort field `"username"` orders by
+  `personLabel`. Create dialog: optional "Display name" field (same 64 limit), `createUser` sends
+  `displayName` only when not blank; a 400 `display_name_invalid:` goes to a new `displayName` field
+  error, a 409 `username_matches_display_name:` to the username field error (checked before
+  `describeUserAdminError`'s blanket 409 text); dialog stays open, nothing added. Inspector "Edit name"
+  for every non-`operator` user, deactivated included; service `setUserDisplayName(userId, name, key)`
+  (web header; Tauri `put_user_display_name`); a new key per save; empty clears; the `{user}` answer
+  replaces the row; 400 shown as in AC-R107. Test: `src/components/org/userAdminView.test.ts::search
+  matches the display name and sort uses the shown name`. Turns green D4.
+- [ ] **AC-3a.7** (W2; AC-R111): `AccessRequest.label?`, kept by `parseAccessRequest`;
+  `AccessReviewQueue` `who = personLabel(row)`, "Requested by <who>" with the username beside it when it
+  differs; Approve, Deny and Revoke aria-labels use `who`. Test: `src/types/agentAccess.test.ts::
+  parseAccessRequest keeps label`. Turns green D5.
+- [ ] **AC-3a.8** (W3; AC-R112, R114): `AgentItem` (and the app's `AgentRecord`) carry `owner?: Person`
+  and `origin?: CatalogOrigin` from the `GET /v1/agents` record (`services/agents.ts:700-712`); one
+  helper `ownerLine(owner, origin)` → `owner.label`, else `from <marketplace>` with `squrell` → "Squrell",
+  else none; used by `MarketplaceAgentsList.tsx:166`, the detail view (`:489`, no more
+  `spec.ownerUserId`) and the drawer. The "created" filter reads `ownerUserId` / `owner.userId` only
+  (drop the `agent.publisher` fallback at `:324`). Test:
+  `src/components/marketplace/MarketplaceAgentsList.access.test.tsx::the created filter matches the
+  owner id, not the owner label`.
+- [ ] **AC-3a.9** (W3; AC-R113, R114): skills `publisher` = `owner.label`, else `from <marketplace>`
+  (same mapping), else "Squrell Platform"/"Workspace Node"; never `ownerUserId`. The mapped skill keeps
+  a separate owner id for the "created" filter (`MarketplaceSkillsList.tsx:429` stops passing
+  `publisher`). Rename the `origin` keys in `src/types/vam.ts:1231-1237` and
+  `services/orgSettings.ts:414-419` to `marketplace`, `listing`, `ref`, `commit`, `packageDigest`.
+  Proven by D6 (skill step).
+- [ ] **AC-3a.10** (W3; AC-R115, R116): policy detail owner line and reassign list
+  (`MarketplacePolicyDetailView.tsx:158-163`, `:838`, `:937`, `:1010`) show `<displayName> @<username>`,
+  or `@<username>` alone, from the existing directory read. `SkillsTable.tsx:103-106`,
+  `PoliciesTable.tsx:104` and `AgentSkillsStep.tsx:57-61`/`:316` use `personLabel` from `owner`, else
+  (admin) the directory entry, else `@username`; a skill owner is never a raw id (question 5 for a skill
+  with neither). Tests: `MarketplacePoliciesList.test.tsx::policy owner shows the display name and
+  username`, `OrgSettingsSkillsWorkspace.test.tsx::owner column shows the display name`,
+  `AgentSkillsStep.test.tsx::shows the owner's label`. With AC-3a.8 and 3a.9, turns green D6.
+- [ ] **AC-3a.11** (W4, phase close; AC-R117 and the spec's "one pass against the lane's real vamd"):
+  capture the JSON AC0's serializers produce on the VAM lane (`/v1/me`, both PUT answers, `GET /v1/users`,
+  `GET /v1/access-requests`, `GET /v1/agents` with an `owner` and a `marketplace:` row, from AC0's S1,
+  S3, S4, S6 runs or its unit tests) into `e2e/fixtures/ac0/`, and re-run D1, D4, D5, D6 with the mock
+  serving those bodies (question 2). All six titles strict-green, no `pending()` left, `E2E_SPECS`
+  holds the file: AC-R117 met.
+
+Each wave PR removes the `pending()` line of what it turns green and never edits a scenario's `then`;
+a needed change is a spec change.
+
+#### Waves
+
+Squrell-App has no CI-tier parser: the `CI:` line names what the wave turns green (`e2e=` titles,
+`unit=` vitest tests, `cargo=` local Rust tests); the workflow always runs tsc, all of vitest and the
+four mocked specs. Every PR is pushed once when ready, fixes batched into one push (a new push cancels
+the running workflow), at most one re-run for an infrastructure failure.
+
+| Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | Local check (once before the push) | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | AC-3a.0 | none (D1 to D6 red, right reason) | none | Squrell-App | Sonnet 5.5 low (tests and a mock in an existing style) | ~150K tokens, 60 min | approval | `yarn tsc --noEmit`; `DISPLAY_NAMES_STRICT=1 npx playwright test --project='Desktop Web' e2e/display-names.spec.ts` (all six fail at the step in the table); then without the switch over the four `E2E_SPECS` files (all pass) | `CI: e2e=the-header-and-profile-show-the-display-name,a-member-sets-and-clears-their-display-name,a-refused-display-name-is-explained,an-org-admin-names-users,an-access-request-shows-the-requesters-name,marketplace-owner-lines-show-names-not-ids (all pending)` | [ ] | |
+| 1 | AC-3a.1 to 3a.5 | D1, D2, D3 | AC-R100 to R107 | Squrell-App | Sonnet 5.5 medium (identity store read on every start, web and Tauri Rust with two new write commands, a write path with two refusal kinds) | ~300K tokens, 120 min | 0 | `yarn tsc --noEmit`; `yarn test`; `cd src-tauri && cargo test display_name`; `DISPLAY_NAMES_STRICT=1 npx playwright test --project='Desktop Web' e2e/display-names.spec.ts -g "display-name"` for D1 to D3; non-strict run of the four `E2E_SPECS` | `CI: e2e=the-header-and-profile-show-the-display-name,a-member-sets-and-clears-their-display-name,a-refused-display-name-is-explained unit=src/types/vam.me.test.ts::keeps displayName from /v1/me,src/types/vam.me.test.ts::a live /v1/me without displayName clears the saved one,src/types/person.test.ts::label falls back from label to displayName to username to userId,src/components/dashboard/DashboardHeader.test.tsx::shows the display name with the username under it cargo=vamd::tests::me_info_keeps_display_name,vamd::tests::put_display_name_commands_send_the_idempotency_key_and_path (local, pasted)` | [ ] | |
+| 2 | AC-3a.6, 3a.7 | D4, D5 | AC-R108 to R111 | Squrell-App | Sonnet 5.5 low (web only; reuses W1's person rule, PUT pattern and Tauri command; one form field, one inline editor, a field-routed error) | ~200K tokens, 90 min | 1 | `yarn tsc --noEmit`; `yarn test`; strict run `-g "org-admin-names-users|access-request-shows"`; non-strict four `E2E_SPECS` | `CI: e2e=an-org-admin-names-users,an-access-request-shows-the-requesters-name unit=src/components/org/userAdminView.test.ts::search matches the display name and sort uses the shown name,src/types/agentAccess.test.ts::parseAccessRequest keeps label` | [ ] | |
+| 3 | AC-3a.8, 3a.9, 3a.10 | D6 | AC-R112 to R116 | Squrell-App | Sonnet 5.5 medium (type plumbing through the agent list and two origin types, nine view files, and the ownership rule that must not start reading labels) | ~300K tokens, 120 min | 1 (parallel with 2) | `yarn tsc --noEmit`; `yarn test`; strict run `-g "marketplace-owner-lines"`; non-strict four `E2E_SPECS` | `CI: e2e=marketplace-owner-lines-show-names-not-ids unit=src/components/marketplace/MarketplaceAgentsList.access.test.tsx::the created filter matches the owner id, not the owner label,src/components/marketplace/MarketplacePoliciesList.test.tsx::policy owner shows the display name and username,src/components/org/OrgSettingsSkillsWorkspace.test.tsx::owner column shows the display name,src/components/agents/AgentSkillsStep.test.tsx::shows the owner's label` | [ ] | |
+| 4 | AC-3a.11 | D1, D4, D5, D6 again on captured AC0 JSON; all six strict | AC-R117 | Squrell-App | Sonnet 5.5 low (fixture JSON and a mock switch) | ~100K tokens, 45 min | 2 and 3; **AC0 W2 merged on the VAM lane** (`label`, `owner`) | `DISPLAY_NAMES_STRICT=1 npx playwright test --project='Desktop Web' e2e/display-names.spec.ts` (all six pass); `yarn test` | `CI: e2e=(every title in e2e/display-names.spec.ts)` | [ ] | |
+
+**Order and parallelism.** W0 → W1 → (W2 ∥ W3) → W4. W2 and W3 touch different files (org users and
+access requests vs marketplace and Org Settings owners); both remove `pending()` lines in different
+test bodies of the same spec file, which merge cleanly; the second to merge takes the lane once
+(one extra CI run at most). Only W4 waits for AC0's build; W0 to W3 run on the frozen JSON with vamd
+mocked and do not wait for AC0 or AC1. If AC0 W2 has merged by the time W3 starts, fold W4 into W3
+and save one CI run and one session. Cost: four or five Squrell-App PRs, one CI run each, plus one
+docs-only VAM PR at close.
+
+#### Open questions (each with a default)
+
+1. **D6's `then` contradicts AC-R112.** The scenario says the install reads "from squrell"; AC-R112 and
+   Decision 4 map `squrell` to "Squrell". **Default:** the orchestrator fixes the scenario line to
+   "from Squrell" as a class A row (the requirement and decision are explicit) in the plan-approval
+   commit, before W0 writes the test. Same commit: the Delete-dialog ref in AC-R103 becomes
+   `DashboardHeader.tsx:491` (class A).
+2. **"One pass against the lane's real vamd".** **Default:** as PA4 question 4, capture JSON produced by
+   AC0 on the VAM lane as fixtures and re-run the reads (W4); no live vamd in Squrell-App tests. The
+   owner's team checklist below is the live pass.
+3. **Unit tests in W0.** **Default:** written test-first in their build wave, not as `it.fails` in W0
+   (`tsc --noEmit` checks test files, and `person.test.ts` imports a module that does not exist yet).
+   Cheaper W0, same proof.
+4. **The 64-character limit.** An HTML `maxLength` counts UTF-16 units and would cut valid names with
+   emoji that the server (Unicode scalar values) accepts. **Default:** count code points
+   (`[...s].length`) and refuse over 64 with a field message; no `maxLength` attribute. App-only detail
+   within Decision 6.
+5. **Owner decision needed (small): a skill owner with neither `owner` nor a directory entry**
+   (a member's view of a `marketplace:` install in the wizard or Org Settings). AC-R116 forbids a raw id
+   but does not say what to show. **Default:** "from <marketplace>" as AC-R113 does (else nothing),
+   applied unless the owner objects.
+6. **Pending marker.** **Default:** the repo's `test.fail(!strict, "not built yet")` with
+   `DISPLAY_NAMES_STRICT=1`, not `test.fixme`, which skips the test and cannot show it is red for the
+   right reason or go red when it passes early.
+7. **Members and `GET /v1/users`.** `MarketplacePoliciesList` already calls it for every viewer and
+   swallows the 403. **Default:** leave it (AC-R117 allows existing calls; gating it is out of scope).
+8. **Release order.** On a vamd without AC0 the Profile and admin PUTs answer 404 (shown as the generic
+   error) and names fall back to usernames. **Default:** the Squrell-App release PR opens only after
+   VAM's ask-colleague release (or an AC0-bearing release) merges to `main`.
+
+No route or contract change is proposed; no other owner decision is needed.
+
+**Phase close:** D1 to D6 green in strict mode in CI with no `pending()` left; W4 pass on AC0 JSON;
+the VAM close PR flips AC-R100 to R117 to `met` and the spec to `verified`; team checklist below
+finalised; release on the owner's word.
+
+#### Team checklist (AC3a, draft)
+
+About 10 minutes. Setup: deploy vamd from VAM `feat/ask-colleague` (AC0 merged) and build the app from
+Squrell-App `feat/ask-colleague`. You need an org admin, a member who can request an agent that needs
+approval, that agent's admin, and a publisher.
+
+1. Member: open the app. **See:** the header pill and menu show the username; the menu's second line is
+   the username (no `@squrell.ai`).
+2. Member: Profile, Display name, Edit, type `  Test Person  `, Save. **See:** "Test Person" in Profile
+   and the header without a reload.
+3. Member: set the display name to an org admin's username. **See:** the server's reason under the field;
+   the old name stays.
+4. Member: clear the field and save. **See:** Profile reads "Not set"; the header shows the username.
+5. Org admin: Org Settings, Users. Create a user with display name "New Person". **See:** the row reads
+   "New Person" with the username under it; searching "person" finds it.
+6. Org admin: open another user, Edit name, "Renamed Person". **See:** the row updates. The `operator`
+   user offers no Edit name.
+7. Member names themselves again and requests access to the approval agent; its admin opens Review.
+   **See:** "Requested by <name>" with the username beside it; the Approve button names them.
+8. Publisher names themselves and releases an agent; member opens it in the Marketplace. **See:** "by
+   <publisher name>"; a marketplace-installed agent reads "from Squrell"; no page shows a `usr_` or
+   `marketplace:` id.
+
+Report: "AC3a pass", or the step number with a screenshot.
+
 ## Explicitly later
 
 - AC1, AC2, AC3a, AC3b, AC4 breakdowns (each after its spec is approved).
@@ -451,3 +1175,5 @@ Report: "AC0 pass", or the step number with the CLI output, the curl answer or a
 | Date | Phase | What landed (end with the scoreboard: scenarios green, red, fix cycles, wall time) |
 |---|---|---|
 | 2026-12-07 | AC0 | Tracker opened; AC0 breakdown drafted (6 scenarios, W0 + 2 build waves), awaiting approval |
+| 2026-12-07 | AC0 | W0 #309, W1 #311 merged; W2 #313 open |
+| 2026-12-07 | AC1, AC3a | Specs approved (coordinator for Roshan, fast-track); breakdowns drafted (AC1 W0-W3, AC3a W0-W4), awaiting approval |

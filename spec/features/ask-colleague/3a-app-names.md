@@ -106,7 +106,7 @@ Status: pending
 **AC-R103** WHEN the header shows the signed-in person THE SYSTEM SHALL show their name
 (AC-R102) in the profile pill and at the top of the profile menu, and their username as the
 menu's second line (today `DashboardHeader.tsx:76-85` shows the username and a made-up
-`<username>@squrell.ai` address; Q3). The Delete account dialog (`ProfilePage.tsx:491`, which
+`<username>@squrell.ai` address; Q3). The Delete account dialog (`DashboardHeader.tsx:491`, which
 passes `displayEmail`) SHALL show the real username in place of that made-up address.
 Proves: the-header-and-profile-show-the-display-name; Unproven (unit test:
 src/components/dashboard/DashboardHeader.test.tsx::shows the display name with the username under it)
@@ -279,7 +279,7 @@ All in `e2e/display-names.spec.ts`, Desktop Web project, vamd mocked by `display
   `usr_bob` carrying `owner` {label "Bob Stone"}, one marketplace install with
   `ownerUserId: marketplace:squrell`, `origin.marketplace: squrell` and no `owner`, and one agent
   with neither; when a member opens each agent's detail, and a skill with `owner`; then they read
-  "by Bob Stone", "from squrell" and no owner line, the skill reads "by Bob Stone", no page shows
+  "by Bob Stone", "from Squrell" and no owner line, the skill reads "by Bob Stone", no page shows
   `usr_bob` or `marketplace:squrell`, and the "Created by me" filter, for a member whose `userId`
   is `usr_bob`, lists the first agent.
 
@@ -291,7 +291,7 @@ Existing tests that must stay green: `e2e/my-assistant.spec.ts`, `e2e/agent-acce
 
 ## Decisions
 
-Pending coordinator approval. Q1, Q2, Q3, Q5 and Q6 are accepted as recommended; Q4 as below.
+Approved by the coordinator for Roshan under his fast-track, 2026-12-07. Q1, Q2, Q3, Q5 and Q6 are accepted as recommended; Q4 as below.
 
 1. **Owner lines outside the Marketplace:** included (AC-R116), no new JSON.
 2. **Admins renaming an existing user:** "Edit name" in the user inspector, hidden for the
@@ -303,3 +303,9 @@ Pending coordinator approval. Q1, Q2, Q3, Q5 and Q6 are accepted as recommended;
 5. **Policy owners:** only the directory's display name for admins (AC-R115); nothing for members.
 6. **Client-side checks:** trim and a 64-character limit only; the server's rules stay
    server-side.
+
+## Spec changes
+
+| date | requirement | class | approved by | PR | note |
+|---|---|---|---|---|---|
+| 2026-12-07 | AC-R103, scenario text | A | orchestrator | direct commit | Delete-account dialog is in `DashboardHeader.tsx:491`; marketplace scenario expects "from Squrell" (matches Decision 4). |
