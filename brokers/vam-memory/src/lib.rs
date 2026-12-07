@@ -5,6 +5,7 @@
 //! node's rules file (`rules`). `remember` saves, forgets, pins and unpins; `recall` is a keyword
 //! search only vamd calls.
 
+pub mod brief;
 pub mod broker;
 pub mod clock;
 pub mod error;

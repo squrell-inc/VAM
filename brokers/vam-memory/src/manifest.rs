@@ -8,6 +8,7 @@ pub const MANIFEST_JSON: &str = r#"{
   "egressDomains": [],
   "identityRequirement": { "tenantId": true, "userId": true, "agent": true },
   "labels": { "vam.host_only": "recall" },
+  "hooks": [{ "phase": "HOOK_PHASE_ON_REQUEST", "required": false }],
   "tools": [
     {
       "toolName": "remember",
@@ -30,13 +31,24 @@ mod tests {
 
     #[test]
     fn equals_the_e2e_piece_manifest() {
-        let yaml = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../e2e/world/memory-broker.yaml"
-        ))
-        .expect("piece file");
-        let piece: serde_json::Value = serde_yaml::from_str(&yaml).expect("piece yaml");
-        assert_eq!(piece["body"]["manifest"], manifest());
+        for name in ["memory-broker", "memory-broker-shared-app-memory"] {
+            let yaml = std::fs::read_to_string(format!(
+                "{}/../../e2e/world/{name}.yaml",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .expect("piece file");
+            let piece: serde_json::Value = serde_yaml::from_str(&yaml).expect("piece yaml");
+            assert_eq!(piece["body"]["manifest"], manifest(), "{name}");
+        }
+    }
+
+    #[test]
+    fn declares_one_optional_on_request_hook() {
+        let m = manifest();
+        assert_eq!(
+            m["hooks"],
+            serde_json::json!([{ "phase": "HOOK_PHASE_ON_REQUEST", "required": false }])
+        );
     }
 
     #[test]

@@ -373,7 +373,9 @@ pub fn receipt_facts(
             };
         }
     }
-    agents_facts(&store.read_outbox_for_run(run_id, 0)?, &mut facts);
+    let events = store.read_outbox_for_run(run_id, 0)?;
+    agents_facts(&events, &mut facts);
+    crate::hook_context::brief_facts(&events, &mut facts);
     Ok(facts)
 }
 

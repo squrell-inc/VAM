@@ -30,10 +30,20 @@ pub struct WaitScheduledRun {
     pub label: Option<String>,
 }
 
-/// `stop-broker: {}` and `start-broker: {}`
+/// `stop-broker: { broker }` and `start-broker: { broker }`. `broker` is the broker id of a
+/// `broker` piece in `given` (default `vam.schedule`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BrokerStep {}
+pub struct BrokerStep {
+    pub broker: Option<String>,
+}
+
+impl BrokerStep {
+    /// The broker id the step names.
+    pub fn broker_id(&self) -> &str {
+        self.broker.as_deref().unwrap_or(SCHEDULE_BROKER)
+    }
+}
 
 /// `scheduled-runs: { count, within }`
 #[derive(Debug, Clone, Deserialize)]
@@ -185,12 +195,12 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn stop_broker(&mut self, _x: &BrokerStep) -> Result<(), Fail> {
-        self.stop_broker_proc(SCHEDULE_BROKER)
+    pub(super) fn stop_broker(&mut self, x: &BrokerStep) -> Result<(), Fail> {
+        self.stop_broker_proc(x.broker_id())
     }
 
-    pub(super) fn start_broker(&mut self, _x: &BrokerStep) -> Result<(), Fail> {
-        self.start_broker_proc(SCHEDULE_BROKER)
+    pub(super) fn start_broker(&mut self, x: &BrokerStep) -> Result<(), Fail> {
+        self.start_broker_proc(x.broker_id())
     }
 
     /// Cleanup: removes the scenario's brokers from the node (so their tools do not reach later
@@ -355,5 +365,18 @@ impl Engine {
             Some(id) => text.replace("{{schedule-id}}", &id),
             None => text.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod broker_step_tests {
+    use super::*;
+
+    #[test]
+    fn the_broker_defaults_to_the_schedule_broker() {
+        let none: BrokerStep = serde_yaml::from_str("{}").unwrap();
+        assert_eq!(none.broker_id(), "vam.schedule");
+        let named: BrokerStep = serde_yaml::from_str("{ broker: vam.memory }").unwrap();
+        assert_eq!(named.broker_id(), "vam.memory");
     }
 }

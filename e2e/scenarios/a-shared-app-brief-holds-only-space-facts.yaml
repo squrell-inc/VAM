@@ -1,0 +1,54 @@
+id: a-shared-app-brief-holds-only-space-facts
+title: A shared App's brief holds the Space's pinned facts and never the owner's personal ones
+description: >
+  The memory broker's rules let a shared App use Space memory. The owner pins a personal fact outside the App, and a run in the App pins a Space fact. In a new thread in the App the system prompt holds the Space fact and not the personal one, and the run's receipt lists one fact id in the brief.
+tags: [apps, chat]
+needs: process
+given:
+  - org-publisher
+  - agent-that-remembers
+  - memory-broker-shared-app-memory
+  - shared-app-that-remembers
+when:
+  - identity-request: { as: shared-app-that-remembers, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-remembers}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:owner Please remember that I like replies in German, pinned", as: org-publisher, wait: true }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:space Please remember that invoices go to finance, pinned", app: shared-app-that-remembers, space: "{{sp}}", wait: true }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:brief What do you know about invoices?", app: shared-app-that-remembers, space: "{{sp}}", wait: true }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Invoices go to finance" } }
+  - expect: { event: memory.brief, fields: { broker_id: vam.memory } }
+then:
+  - expect: { receipt: { fields: { receipt.memory.brief.0: { matches: "^f_" } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/hsp_hooks.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:brokers/vam-memory/src/broker.rs
+mock:
+  - when: { step: owner, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply in German", category: preference, scope: personal, pin: true }
+  - when: { step: owner }
+    reply: { text: Saved. }
+  - when: { step: space, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Invoices go to finance", category: preference, scope: space, pin: true }
+  - when: { step: space, lastRole: tool, contains: "Remembered f_" }
+    reply: { text: Saved. }
+  - when: { step: brief, stepStart: true, systemContains: "Reply in German" }
+    reply: { text: brief leaked }
+  - when: { step: brief, stepStart: true, systemContains: "Invoices go to finance" }
+    reply: { toolCall: { name: memory, args: { kind: space, query: Invoices }, unoffered: true } }
+  - when: { step: brief, lastRole: tool, contains: "Invoices go to finance" }
+    reply: { text: space brief }
+  - when: { step: brief }
+    reply: { text: no brief }
+status: active

@@ -119,8 +119,26 @@ pub struct MockCondition {
     pub tool_described: Option<MockToolDescribed>,
     /// The request offers a tool with this name.
     pub offers_tool: Option<String>,
-    /// A substring of the `content` of any `system` message.
-    pub system_contains: Option<String>,
+    /// A substring of the `content` of any `system` message. A list holds several substrings,
+    /// each of which must be in some `system` message.
+    pub system_contains: Option<TextOrList>,
+}
+
+/// One text, or a list of texts (all must hold).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum TextOrList {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl TextOrList {
+    pub fn texts(&self) -> &[String] {
+        match self {
+            TextOrList::One(t) => std::slice::from_ref(t),
+            TextOrList::Many(v) => v,
+        }
+    }
 }
 
 /// `toolDescribed`: the offered tool named `tool` has a description containing `contains`.
@@ -447,12 +465,12 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
             return Err("tool names in conditions must not be empty".to_string());
         }
     }
-    for (key, value) in [
-        ("offersTool", &when.offers_tool),
-        ("systemContains", &when.system_contains),
-    ] {
-        if value.as_deref() == Some("") {
-            return Err(format!("{key} must not be empty"));
+    if when.offers_tool.as_deref() == Some("") {
+        return Err("offersTool must not be empty".to_string());
+    }
+    if let Some(list) = &when.system_contains {
+        if list.texts().is_empty() || list.texts().iter().any(|t| t.is_empty()) {
+            return Err("systemContains must not be empty".to_string());
         }
     }
     if let Some(d) = &when.tool_described {
@@ -698,10 +716,12 @@ fn condition_holds(
             .offers_tool
             .as_deref()
             .is_none_or(|name| tools.iter().any(|t| t.name == name))
-        && when.system_contains.as_deref().is_none_or(|needle| {
-            messages
-                .iter()
-                .any(|m| m.role == "system" && m.content.contains(needle))
+        && when.system_contains.as_ref().is_none_or(|wanted| {
+            wanted.texts().iter().all(|needle| {
+                messages
+                    .iter()
+                    .any(|m| m.role == "system" && m.content.contains(needle.as_str()))
+            })
         })
         && when.tool_described.as_ref().is_none_or(|want| {
             tools
@@ -1557,6 +1577,31 @@ mod tests {
             ));
             assert!(MockScripts::from_scripts(vec![s]).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn system_contains_list_needs_every_entry() {
+        let s = script(
+            r###"{"id":"l","rules":[
+              {"when":{"systemContains":["## Pinned context","Reply in German"]},"reply":{"text":"both"}},
+              {"when":{"systemContains":"Reply in German"},"reply":{"text":"one"}},
+              {"reply":{"text":"none"}}]}"###,
+        );
+        MockScripts::from_scripts(vec![s.clone()]).expect("valid");
+        let text = |msgs: &[ChatMessage]| plan_reply(&s, &[], msgs).unwrap().text;
+        let both = [message("system", "## Pinned context\nReply in German")];
+        let one = [message("system", "Reply in German")];
+        let other = [message("system", "## Pinned context")];
+        assert_eq!(text(&both), "both");
+        assert_eq!(text(&one), "one");
+        assert_eq!(text(&other), "none");
+        let bad =
+            script(r#"{"id":"b","rules":[{"when":{"systemContains":[]},"reply":{"text":"x"}}]}"#);
+        assert!(MockScripts::from_scripts(vec![bad]).is_err());
+        let bad = script(
+            r#"{"id":"b","rules":[{"when":{"systemContains":["a",""]},"reply":{"text":"x"}}]}"#,
+        );
+        assert!(MockScripts::from_scripts(vec![bad]).is_err());
     }
 
     #[test]

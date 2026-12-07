@@ -12,6 +12,7 @@ use vam_spec::v1::{
     RegisterResponse, ToolResult, VamErrorCode,
 };
 
+use crate::brief::{self, Brief};
 use crate::error::ToolError;
 use crate::gate::Caller;
 use crate::recall::{self, RecallCall};
@@ -203,13 +204,24 @@ impl HostedBroker for MemoryBroker {
 
     async fn on_request(
         &self,
-        _request: tonic::Request<OnRequestRequest>,
+        request: tonic::Request<OnRequestRequest>,
     ) -> Result<tonic::Response<OnRequestResponse>, tonic::Status> {
-        Ok(tonic::Response::new(OnRequestResponse {
-            error: None,
-            injected_context: vec![],
-            disposition: HookDisposition::Ok as i32,
-        }))
+        // The pinned brief (MPB-R2): read-only, built on a blocking thread under the same mutex as
+        // Invoke, scope ids from the stamp only. It never answers `FAIL` or `error` (MPB-R5).
+        let req = request.into_inner();
+        let broker = self.clone();
+        let brief = tokio::task::spawn_blocking(move || {
+            let inner = &broker.inner;
+            let caller = Caller::from_context(req.caller_context.as_ref());
+            let _one_at_a_time = inner.serial.lock().unwrap_or_else(|p| p.into_inner());
+            brief::build(&inner.store, &inner.rules, &caller)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "memory brief worker failed");
+            Brief::Degraded
+        });
+        Ok(tonic::Response::new(brief.into_response()))
     }
 
     async fn on_complete(
@@ -336,6 +348,52 @@ mod tests {
         let e = again.error.unwrap();
         assert!(e.message.starts_with("memory_not_found:"));
         assert_eq!(e.code, VamErrorCode::NotFound as i32);
+    }
+
+    #[tokio::test]
+    async fn on_request_answers_the_brief_over_the_hook() {
+        let (b, _d) = broker();
+        let hook = |ctx: Option<CallerContext>| OnRequestRequest {
+            run_id: "run1".into(),
+            caller_context: ctx,
+            ..Default::default()
+        };
+        let ctx = request("remember", json!({}), "").caller_context;
+        // Nothing pinned: OK, no block.
+        let r = b
+            .on_request(tonic::Request::new(hook(ctx.clone())))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(r.disposition, HookDisposition::Ok as i32);
+        assert!(r.injected_context.is_empty() && r.error.is_none());
+        let save = invoke(
+            &b,
+            request(
+                "remember",
+                json!({"text": "Reply in German", "category": "preference", "scope": "personal", "pin": true}),
+                "",
+            ),
+        )
+        .await;
+        let id = text(&save).split_whitespace().nth(1).unwrap().to_string();
+        let r = b
+            .on_request(tonic::Request::new(hook(ctx)))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(r.disposition, HookDisposition::Ok as i32);
+        assert_eq!(r.injected_context.len(), 1);
+        assert!(r.injected_context[0].content.contains("Reply in German"));
+        assert_eq!(r.injected_context[0].citations[0].label, id);
+        // No stamp at all: degraded, never an error.
+        let r = b
+            .on_request(tonic::Request::new(hook(None)))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(r.disposition, HookDisposition::Degraded as i32);
+        assert!(r.injected_context.is_empty() && r.error.is_none());
     }
 
     #[tokio::test]

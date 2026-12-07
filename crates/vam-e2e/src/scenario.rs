@@ -218,7 +218,7 @@ pub enum Step {
     /// `wait-run: { agent, within, label }`: follows the first run of an agent piece that vamd
     /// started on its own (a delegated child, or a report on the asking agent).
     WaitRun(crate::engine::delegation::WaitRun),
-    /// `stop-broker: {}`: stops the schedule broker process.
+    /// `stop-broker: { broker }`: stops a broker process (default the schedule broker).
     StopBroker(crate::engine::schedule::BrokerStep),
     /// `start-broker: {}`: starts it again with the same dir and sockets.
     StartBroker(crate::engine::schedule::BrokerStep),

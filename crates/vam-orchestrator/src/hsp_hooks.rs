@@ -16,6 +16,10 @@ use crate::workflow::SqliteWorkflowStore;
 pub const EVENT_HOOK_COMPLETED: &str = "vam.v1.hsp.hook.completed";
 pub const EVENT_HOOK_DEGRADED: &str = "vam.v1.hsp.hook.degraded";
 pub const EVENT_HOOK_FAILED: &str = "vam.v1.hsp.hook.failed";
+/// A context block a broker sent that never reaches the prompt: `{broker_id, reason}`, no text.
+pub const EVENT_CONTEXT_DROPPED: &str = "vam.v1.hsp.hook.context_dropped";
+/// Most `content` bytes of context blocks one broker may put into a run's prompt (MPB-R7).
+pub const MAX_CONTEXT_BYTES: usize = 1024;
 
 /// Per-phase per-broker RPC budgets (overridable in tests).
 #[derive(Debug, Clone)]
@@ -37,10 +41,21 @@ impl Default for HookTimeouts {
     }
 }
 
-/// Aggregated OnRequest dispatch outcome.
+/// A context block that passed the tier and size gates, with the broker it came from and the
+/// trust tier the operator approved for that broker (never the tier the broker presented).
+#[derive(Debug, Clone)]
+pub struct HookBlock {
+    pub broker_id: String,
+    pub trust_tier: i32,
+    pub block: ContextBlock,
+}
+
+/// Aggregated OnRequest dispatch outcome. `injected_context` holds only kept blocks: those of
+/// `CORE` and `FIRST_PARTY` brokers, whole, within [`MAX_CONTEXT_BYTES`] per broker, in broker-id
+/// order and, per broker, in the order the broker sent them (MPB-R6, R7).
 #[derive(Debug, Clone, Default)]
 pub struct OnRequestDispatchResult {
-    pub injected_context: Vec<ContextBlock>,
+    pub injected_context: Vec<HookBlock>,
     pub aborted: bool,
     pub abort_reason: Option<String>,
 }
@@ -93,6 +108,8 @@ struct Participant {
     broker_id: String,
     endpoint: HspEndpoint,
     required: bool,
+    /// The approval's `trust_tier` (operator-approved, not what the broker presents).
+    trust_tier: i32,
     depends_on: Vec<String>,
     known_brokers: HashSet<String>,
 }
@@ -146,10 +163,42 @@ impl<'a> HspHookDispatcher<'a> {
             abort_reason: outcome.abort_reason,
             ..Default::default()
         };
-        for item in outcome.collected {
+        if result.aborted {
+            return Ok(result);
+        }
+        // Per broker, in broker-id order (completion order is not stable), blocks in sent order.
+        let mut per_broker: std::collections::BTreeMap<String, Vec<ContextBlock>> =
+            std::collections::BTreeMap::new();
+        for (broker_id, item) in outcome.collected {
             if let CollectedPayload::InjectedContext(blocks) = item {
-                result.injected_context.extend(blocks);
+                per_broker.entry(broker_id).or_default().extend(blocks);
             }
+        }
+        for (broker_id, blocks) in per_broker {
+            let blocks: Vec<ContextBlock> = blocks
+                .into_iter()
+                .filter(|b| !b.content.trim().is_empty())
+                .collect();
+            if blocks.is_empty() {
+                continue;
+            }
+            // The tier is the approval's: the operator decided it, the broker cannot claim one.
+            let trust_tier = outcome.tiers.get(&broker_id).copied().unwrap_or(0);
+            if !tier_may_inject(trust_tier) {
+                emit_context_dropped(self.store, run_id, &broker_id, "tier")?;
+                continue;
+            }
+            let (kept, dropped) = cap_blocks(blocks);
+            if dropped {
+                emit_context_dropped(self.store, run_id, &broker_id, "size")?;
+            }
+            result
+                .injected_context
+                .extend(kept.into_iter().map(|block| HookBlock {
+                    broker_id: broker_id.clone(),
+                    trust_tier,
+                    block,
+                }));
         }
         Ok(result)
     }
@@ -179,7 +228,7 @@ impl<'a> HspHookDispatcher<'a> {
             abort_reason: outcome.abort_reason,
             ..Default::default()
         };
-        for item in outcome.collected {
+        for (_, item) in outcome.collected {
             if let CollectedPayload::RetentionLabels(labels) = item {
                 result.retention_labels.extend(labels);
             }
@@ -213,7 +262,7 @@ impl<'a> HspHookDispatcher<'a> {
             abort_reason: outcome.abort_reason,
             ..Default::default()
         };
-        for item in outcome.collected {
+        for (_, item) in outcome.collected {
             if let CollectedPayload::ResponseBlocks(blocks) = item {
                 result.response_blocks.extend(blocks);
             }
@@ -267,6 +316,10 @@ impl<'a> HspHookDispatcher<'a> {
         if participants.is_empty() {
             return Ok(PhaseOutcome::default());
         }
+        let tiers: HashMap<String, i32> = participants
+            .iter()
+            .map(|p| (p.broker_id.clone(), p.trust_tier))
+            .collect();
 
         let waves = match build_waves(&participants) {
             Ok(waves) => waves,
@@ -284,7 +337,7 @@ impl<'a> HspHookDispatcher<'a> {
                         return Ok(PhaseOutcome {
                             aborted: true,
                             abort_reason: Some(err.reason.clone()),
-                            collected: vec![],
+                            ..Default::default()
                         });
                     }
                     drop_ids.insert(err.broker_id.clone());
@@ -309,7 +362,10 @@ impl<'a> HspHookDispatcher<'a> {
         };
 
         let budget = self.budget_for(phase);
-        let mut outcome = PhaseOutcome::default();
+        let mut outcome = PhaseOutcome {
+            tiers,
+            ..Default::default()
+        };
 
         let phase_str = phase_name(phase);
         let metrics = vam_telemetry::VamMetricsRegistry::global();
@@ -360,7 +416,9 @@ impl<'a> HspHookDispatcher<'a> {
                     );
                 }
                 if let Some(payload) = broker_outcome.collected {
-                    outcome.collected.push(payload);
+                    outcome
+                        .collected
+                        .push((broker_outcome.broker_id.clone(), payload));
                 }
                 if broker_outcome.aborts {
                     outcome.aborted = true;
@@ -425,6 +483,7 @@ impl<'a> HspHookDispatcher<'a> {
                 broker_id,
                 endpoint,
                 required: hook.required,
+                trust_tier: approval.manifest.trust_tier,
                 depends_on: approval.manifest.depends_on.clone(),
                 known_brokers: known.clone(),
             });
@@ -605,7 +664,10 @@ fn build_waves(
 struct PhaseOutcome {
     aborted: bool,
     abort_reason: Option<String>,
-    collected: Vec<CollectedPayload>,
+    /// What each broker answered, with the broker's id.
+    collected: Vec<(String, CollectedPayload)>,
+    /// The approved trust tier of each participating broker.
+    tiers: HashMap<String, i32>,
 }
 
 enum CollectedPayload {
@@ -628,15 +690,22 @@ async fn run_broker_hook(
     endpoint: HspEndpoint,
     broker_id: String,
     required: bool,
-    _phase: HookPhase,
+    phase: HookPhase,
     budget: Duration,
     request: HookRequest,
 ) -> BrokerHookOutcome {
     if let Err(err) = admit_result {
+        // MPB-R8: a not-required OnRequest hook that admission refuses degrades; every other
+        // hook keeps today's abort.
+        let degrades = !required && phase == HookPhase::OnRequest;
         return BrokerHookOutcome {
             broker_id,
-            disposition: AuditDisposition::Failed,
-            aborts: true,
+            disposition: if degrades {
+                AuditDisposition::Degraded
+            } else {
+                AuditDisposition::Failed
+            },
+            aborts: !degrades,
             reason: Some(err.to_string()),
             collected: None,
         };
@@ -667,7 +736,7 @@ async fn run_broker_hook(
     };
 
     match rpc_result {
-        Ok(mapped) => map_rpc_mapped(&broker_id, required, mapped),
+        Ok(mapped) => map_rpc_mapped(&broker_id, required, phase, mapped),
         Err(err) => map_transport_error(&broker_id, required, err),
     }
 }
@@ -678,12 +747,24 @@ struct RpcMapped {
     collected: CollectedPayload,
 }
 
-fn map_rpc_mapped(broker_id: &str, _required: bool, mapped: RpcMapped) -> BrokerHookOutcome {
+fn map_rpc_mapped(
+    broker_id: &str,
+    required: bool,
+    phase: HookPhase,
+    mapped: RpcMapped,
+) -> BrokerHookOutcome {
     if mapped.error {
+        // MPB-R8: an `error` from a not-required OnRequest hook degrades and takes no block; an
+        // explicit FAIL disposition (below) and every other phase keep today's abort.
+        let degrades = !required && phase == HookPhase::OnRequest;
         return BrokerHookOutcome {
             broker_id: broker_id.to_string(),
-            disposition: AuditDisposition::Failed,
-            aborts: true,
+            disposition: if degrades {
+                AuditDisposition::Degraded
+            } else {
+                AuditDisposition::Failed
+            },
+            aborts: !degrades,
             reason: Some(format!("hook error from broker {broker_id}")),
             collected: None,
         };
@@ -763,6 +844,40 @@ fn is_unreachable_or_timeout(err: &OrchestratorError) -> bool {
     }
 }
 
+/// Context from these tiers may reach the prompt; operator, third-party and unspecified never.
+fn tier_may_inject(tier: i32) -> bool {
+    tier == vam_spec::v1::TrustTier::Core as i32
+        || tier == vam_spec::v1::TrustTier::FirstParty as i32
+}
+
+/// Whole blocks in the order sent while their `content` fits [`MAX_CONTEXT_BYTES`] in total;
+/// the first block that does not fit, and every block after it, is dropped. Never cuts a block.
+fn cap_blocks(blocks: Vec<ContextBlock>) -> (Vec<ContextBlock>, bool) {
+    let mut total = 0usize;
+    let mut kept = Vec::with_capacity(blocks.len());
+    let mut dropped = false;
+    for block in blocks {
+        if dropped || total + block.content.len() > MAX_CONTEXT_BYTES {
+            dropped = true;
+            continue;
+        }
+        total += block.content.len();
+        kept.push(block);
+    }
+    (kept, dropped)
+}
+
+/// `vam.v1.hsp.hook.context_dropped` `{broker_id, reason}`: no text, once per broker and reason.
+fn emit_context_dropped(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    broker_id: &str,
+    reason: &str,
+) -> Result<(), OrchestratorError> {
+    let payload = serde_json::json!({"broker_id": broker_id, "reason": reason}).to_string();
+    store.append_outbox_event(run_id, EVENT_CONTEXT_DROPPED, &payload)
+}
+
 fn emit_hook_event(
     store: &SqliteWorkflowStore,
     run_id: &str,
@@ -778,4 +893,403 @@ fn emit_hook_event(
     })
     .to_string();
     store.append_outbox_event(run_id, disposition.event_type(), &payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hsp_echo::{spawn_scripted_hook_unix, ScriptedHookBehavior, ScriptedHookBroker};
+    use vam_spec::v1::{CapabilityManifest, HookParticipation, RegisterRequest, ToolExport};
+
+    fn manifest(broker_id: &str, tier: i32, required: bool) -> CapabilityManifest {
+        CapabilityManifest {
+            broker_id: broker_id.to_string(),
+            trust_tier: tier,
+            secret_bindings: vec![],
+            egress_domains: vec![],
+            hooks: vec![HookParticipation {
+                phase: HookPhase::OnRequest as i32,
+                required,
+            }],
+            tools: vec![ToolExport {
+                tool_name: "echo.ping".to_string(),
+                side_effect: 0,
+                required_secrets: vec![],
+                destination_policy: Default::default(),
+                effect: None,
+            }],
+            depends_on: vec![],
+            labels: Default::default(),
+            identity_requirement: None,
+            run_request_permission: None,
+            notification_channel: None,
+        }
+    }
+
+    /// An approved, registered broker answering `behavior` on a Unix socket.
+    async fn broker(
+        store: &SqliteWorkflowStore,
+        dir: &std::path::Path,
+        broker_id: &str,
+        tier: i32,
+        required: bool,
+        behavior: ScriptedHookBehavior,
+    ) {
+        let sock = dir.join(format!("{broker_id}.sock"));
+        let scripted = ScriptedHookBroker::default().with_on_request(behavior);
+        let (_path, handle) = spawn_scripted_hook_unix(sock.clone(), scripted).unwrap();
+        // The listener lives as long as the test process; the join handle is not awaited.
+        std::mem::forget(handle);
+        let manifest = manifest(broker_id, tier, required);
+        store.upsert_hsp_broker_approval(&manifest).unwrap();
+        let mut client = HspClient::connect_with_timeout(
+            HspEndpoint::Unix(sock),
+            std::time::Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        HspRegistry::new(store)
+            .register_admitted(
+                &mut client,
+                RegisterRequest {
+                    broker_id: broker_id.to_string(),
+                    broker_version: "m6".to_string(),
+                    manifest: Some(manifest),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    fn block(content: &str) -> ContextBlock {
+        ContextBlock {
+            content: content.to_string(),
+            citations: vec![],
+            source_file: None,
+        }
+    }
+
+    fn run(store: &SqliteWorkflowStore, run_id: &str) {
+        store
+            .create_run(&ResourceId {
+                urn: run_id.to_string(),
+            })
+            .unwrap();
+    }
+
+    fn events(store: &SqliteWorkflowStore, run_id: &str, kind: &str) -> Vec<serde_json::Value> {
+        store
+            .read_outbox_for_run(run_id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event_type == kind)
+            .map(|e| serde_json::from_str(&e.payload).unwrap())
+            .collect()
+    }
+
+    async fn on_request(store: &SqliteWorkflowStore, run_id: &str) -> OnRequestDispatchResult {
+        HspHookDispatcher::new(store)
+            .dispatch_on_request(run_id, "sess-1", None)
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn only_core_and_first_party_tiers_may_inject() {
+        assert!(tier_may_inject(1));
+        assert!(tier_may_inject(2));
+        for tier in [0, 3, 4, -1, 99] {
+            assert!(!tier_may_inject(tier), "tier {tier}");
+        }
+    }
+
+    #[tokio::test]
+    async fn blocks_keep_their_broker() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Registered in reverse id order: the result is in broker-id order all the same.
+        broker(
+            &store,
+            dir.path(),
+            "vam.b",
+            2,
+            false,
+            ScriptedHookBehavior::Blocks(vec![block("b1"), block("b2")]),
+        )
+        .await;
+        broker(
+            &store,
+            dir.path(),
+            "vam.a",
+            2,
+            false,
+            ScriptedHookBehavior::Ok {
+                context: Some(block("a1")),
+            },
+        )
+        .await;
+        run(&store, "urn:vam:run:local.vam.dev/acme/run-1");
+        let result = on_request(&store, "urn:vam:run:local.vam.dev/acme/run-1").await;
+        let got: Vec<(&str, i32, &str)> = result
+            .injected_context
+            .iter()
+            .map(|b| (b.broker_id.as_str(), b.trust_tier, b.block.content.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![("vam.a", 2, "a1"), ("vam.b", 2, "b1"), ("vam.b", 2, "b2")]
+        );
+        assert!(events(
+            &store,
+            "urn:vam:run:local.vam.dev/acme/run-1",
+            EVENT_CONTEXT_DROPPED
+        )
+        .is_empty());
+    }
+
+    #[tokio::test]
+    async fn operator_and_third_party_context_never_reaches_the_prompt() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Operator tier reaches the broker over a Unix socket; its block is dropped by tier.
+        broker(
+            &store,
+            dir.path(),
+            "vam.op",
+            3,
+            false,
+            ScriptedHookBehavior::Ok {
+                context: Some(block("operator text")),
+            },
+        )
+        .await;
+        broker(
+            &store,
+            dir.path(),
+            "vam.ok",
+            2,
+            false,
+            ScriptedHookBehavior::Ok {
+                context: Some(block("first-party text")),
+            },
+        )
+        .await;
+        // A third-party broker cannot be dialed over a Unix socket (vsock required): admission
+        // refuses it, so it degrades and never contributes a block either.
+        store
+            .upsert_hsp_broker_approval(&manifest("vam.third", 4, false))
+            .unwrap();
+        store
+            .set_hsp_broker_endpoint(
+                "vam.third",
+                &HspEndpoint::Unix(dir.path().join("none.sock")),
+            )
+            .unwrap();
+        run(&store, "urn:vam:run:local.vam.dev/acme/run-1");
+        let result = on_request(&store, "urn:vam:run:local.vam.dev/acme/run-1").await;
+        assert!(!result.aborted);
+        let ids: Vec<&str> = result
+            .injected_context
+            .iter()
+            .map(|b| b.broker_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["vam.ok"]);
+        let dropped = events(
+            &store,
+            "urn:vam:run:local.vam.dev/acme/run-1",
+            EVENT_CONTEXT_DROPPED,
+        );
+        assert_eq!(
+            dropped,
+            vec![serde_json::json!({"broker_id": "vam.op", "reason": "tier"})]
+        );
+        // The event carries no text.
+        assert!(!store
+            .read_outbox_for_run("urn:vam:run:local.vam.dev/acme/run-1", 0)
+            .unwrap()
+            .iter()
+            .any(|e| e.event_type == EVENT_CONTEXT_DROPPED && e.payload.contains("operator text")));
+    }
+
+    #[tokio::test]
+    async fn context_over_1_kb_drops_whole_blocks() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let blocks = vec![
+            block(&"a".repeat(600)),
+            block(&"b".repeat(424)), // 1024 in total: fits exactly
+            block("c"),              // one byte over
+            block("d"),              // after a drop nothing more is kept
+        ];
+        broker(
+            &store,
+            dir.path(),
+            "vam.a",
+            2,
+            false,
+            ScriptedHookBehavior::Blocks(blocks),
+        )
+        .await;
+        // Another broker has its own 1 KB.
+        broker(
+            &store,
+            dir.path(),
+            "vam.b",
+            2,
+            false,
+            ScriptedHookBehavior::Ok {
+                context: Some(block(&"z".repeat(1024))),
+            },
+        )
+        .await;
+        run(&store, "urn:vam:run:local.vam.dev/acme/run-1");
+        let result = on_request(&store, "urn:vam:run:local.vam.dev/acme/run-1").await;
+        let sizes: Vec<(&str, usize)> = result
+            .injected_context
+            .iter()
+            .map(|b| (b.broker_id.as_str(), b.block.content.len()))
+            .collect();
+        assert_eq!(sizes, vec![("vam.a", 600), ("vam.a", 424), ("vam.b", 1024)]);
+        assert_eq!(
+            events(
+                &store,
+                "urn:vam:run:local.vam.dev/acme/run-1",
+                EVENT_CONTEXT_DROPPED
+            ),
+            vec![serde_json::json!({"broker_id": "vam.a", "reason": "size"})]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_single_block_over_1_kb_is_dropped() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        broker(
+            &store,
+            dir.path(),
+            "vam.a",
+            2,
+            false,
+            ScriptedHookBehavior::Ok {
+                context: Some(block(&"x".repeat(1025))),
+            },
+        )
+        .await;
+        run(&store, "urn:vam:run:local.vam.dev/acme/run-1");
+        let result = on_request(&store, "urn:vam:run:local.vam.dev/acme/run-1").await;
+        assert!(result.injected_context.is_empty(), "a block is never cut");
+        assert!(!result.aborted);
+        assert_eq!(
+            events(
+                &store,
+                "urn:vam:run:local.vam.dev/acme/run-1",
+                EVENT_CONTEXT_DROPPED
+            ),
+            vec![serde_json::json!({"broker_id": "vam.a", "reason": "size"})]
+        );
+    }
+
+    #[tokio::test]
+    async fn optional_on_request_error_degrades_and_continues() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        broker(
+            &store,
+            dir.path(),
+            "vam.a",
+            2,
+            false,
+            ScriptedHookBehavior::ErrorSet,
+        )
+        .await;
+        run(&store, "urn:vam:run:local.vam.dev/acme/run-1");
+        let result = on_request(&store, "urn:vam:run:local.vam.dev/acme/run-1").await;
+        assert!(
+            !result.aborted,
+            "a not-required hook that answers error degrades"
+        );
+        assert!(result.injected_context.is_empty());
+        let degraded = events(
+            &store,
+            "urn:vam:run:local.vam.dev/acme/run-1",
+            EVENT_HOOK_DEGRADED,
+        );
+        assert_eq!(degraded.len(), 1);
+        assert_eq!(degraded[0]["broker_id"], "vam.a");
+        assert_eq!(degraded[0]["phase"], "on_request");
+        // A required hook with `error`, and an explicit FAIL, still abort.
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        broker(
+            &store,
+            dir.path(),
+            "vam.r",
+            2,
+            true,
+            ScriptedHookBehavior::ErrorSet,
+        )
+        .await;
+        run(&store, "urn:vam:run:local.vam.dev/acme/run-2");
+        assert!(
+            on_request(&store, "urn:vam:run:local.vam.dev/acme/run-2")
+                .await
+                .aborted
+        );
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        broker(
+            &store,
+            dir.path(),
+            "vam.f",
+            2,
+            false,
+            ScriptedHookBehavior::Fail,
+        )
+        .await;
+        run(&store, "urn:vam:run:local.vam.dev/acme/run-3");
+        assert!(
+            on_request(&store, "urn:vam:run:local.vam.dev/acme/run-3")
+                .await
+                .aborted,
+            "FAIL stays a veto"
+        );
+    }
+
+    #[tokio::test]
+    async fn optional_on_request_admit_refusal_degrades() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Third-party over a Unix socket: admission refuses ("vsock required").
+        store
+            .upsert_hsp_broker_approval(&manifest("vam.t", 4, false))
+            .unwrap();
+        store
+            .set_hsp_broker_endpoint("vam.t", &HspEndpoint::Unix(dir.path().join("none.sock")))
+            .unwrap();
+        run(&store, "urn:vam:run:local.vam.dev/acme/run-1");
+        let result = on_request(&store, "urn:vam:run:local.vam.dev/acme/run-1").await;
+        assert!(!result.aborted);
+        assert!(result.injected_context.is_empty());
+        assert_eq!(
+            events(
+                &store,
+                "urn:vam:run:local.vam.dev/acme/run-1",
+                EVENT_HOOK_DEGRADED
+            )
+            .len(),
+            1
+        );
+        // The same refusal on a required hook aborts as before.
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        store
+            .upsert_hsp_broker_approval(&manifest("vam.t", 4, true))
+            .unwrap();
+        store
+            .set_hsp_broker_endpoint("vam.t", &HspEndpoint::Unix(dir.path().join("none.sock")))
+            .unwrap();
+        run(&store, "urn:vam:run:local.vam.dev/acme/run-2");
+        assert!(
+            on_request(&store, "urn:vam:run:local.vam.dev/acme/run-2")
+                .await
+                .aborted
+        );
+    }
 }

@@ -191,7 +191,10 @@ async fn scripted_inject_collects_context() {
         .unwrap();
     assert!(!result.aborted);
     assert_eq!(result.injected_context.len(), 1);
-    assert_eq!(result.injected_context[0].content, "injected-knowledge");
+    assert_eq!(
+        result.injected_context[0].block.content,
+        "injected-knowledge"
+    );
 }
 
 #[tokio::test]

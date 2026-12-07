@@ -320,6 +320,9 @@ pub async fn start_run(
     if spec.idempotency_key.is_empty() {
         spec.idempotency_key = opts.idempotency_key.clone();
     }
+    // MPB-R18: `hook_context` is the host's alone. A caller's value goes before anything reads
+    // the inputs, as `memory_kinds` does, so no later step (hooks, the stored spec) sees it.
+    crate::hook_context::remove_caller_value(&mut spec.inputs);
 
     if let Some(existing_run_id) = state
         .store
@@ -861,6 +864,14 @@ pub async fn start_run(
     let agent_digest_bg = agent_digest.clone();
     let user_prompt = crate::run_context::extract_prompt_from_inputs(&spec);
     let run_inputs = crate::run_context::merge_agent_into_inputs(spec.inputs.clone(), &agent);
+    // The kept `OnRequest` context, fenced, goes into the run's host-only inputs here and nowhere
+    // else: `spec_json` was taken above and never holds it (MPB-R17).
+    let run_inputs = crate::hook_context::apply(
+        &state.store,
+        &run_id,
+        run_inputs,
+        &on_request.injected_context,
+    );
     let owner = caller.principal.clone();
     let owner_user_id = caller.owner_user_id.as_str().to_string();
     let model_bg = model.clone();
