@@ -9,7 +9,7 @@
       "label": { "type": "string", "minLength": 1, "maxLength": 200 },
       "username": { "type": "string", "minLength": 1, "maxLength": 200 },
       "excerpt": { "type": "string", "maxLength": 400 },
-      "state": { "type": "string", "enum": ["open", "asked", "replied", "declined", "expired", "closed"] },
+      "state": { "type": "string", "enum": ["open", "replied", "declined", "expired", "closed"] },
       "direction": { "type": "string", "enum": ["sent", "received"] },
       "requestId": { "type": "string", "minLength": 1, "maxLength": 200 },
       "card_id": { "type": "string", "minLength": 1, "maxLength": 200 }

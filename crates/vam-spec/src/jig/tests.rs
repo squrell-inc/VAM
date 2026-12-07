@@ -765,7 +765,7 @@ fn request_builtin_is_display_only() {
     // Host-only: `show` cannot display it.
     assert!(!crate::outbox::SHOW_JIGS.contains(&"vam.request"));
     // Every state and both directions fit; the card holds no user id field.
-    for state in ["open", "asked", "replied", "declined", "expired", "closed"] {
+    for state in ["open", "replied", "declined", "expired", "closed"] {
         for direction in ["sent", "received"] {
             let data = json!({"label": "Ada Rao", "username": "ada", "excerpt": "Please send the figures",
                 "state": state, "direction": direction, "requestId": "rq_1", "card_id": "rq_1"});
