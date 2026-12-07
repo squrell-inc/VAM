@@ -53,7 +53,7 @@ of vamd reads one shared list built from the table. Members and the app read the
 
 ### Table and seed
 
-**MR-R1.** WHEN vamd starts, THE SYSTEM SHALL create the `models` table if missing and, in one transaction, write every built-in catalog entry as a `source: builtin` row (insert or refresh its values) without reading or changing any `source: operator` row.
+**MR-R1.** WHEN vamd starts, THE SYSTEM SHALL create the `models` table if missing and, in one transaction, write every built-in catalog entry as a `source: builtin` row (insert or refresh its values, and remove built-in rows the release no longer ships) without reading or changing any `source: operator` row.
 Unproven: schema and seed detail; unit test `seed_writes_builtin_rows_and_keeps_operator_rows` (new) in the models store module.
 Status: met
 
@@ -102,7 +102,7 @@ Status: met
 
 ### Writing `PUT /v1/node/models/{id}`
 
-**MR-R11.** WHEN a `brokers:admin` caller sends a PUT, THE SYSTEM SHALL refuse with 400 and save nothing if: the id does not match `[a-z0-9][a-z0-9._-]{0,63}`; the provider is not `anthropic`, `openai`, `openrouter` or `vercel` (`mock` only on a node in scripted mock mode, as the allowlist does); a modality is unknown, input lists `embedding`, or output is empty; a price is negative or above 10,000,000,000 micro-USD per million tokens; `embeddingDimensions` is not above 0 for a record that makes `embedding`, or not 0 for one that doesn't; a text field is empty (`modelName`) or over 256 characters; `modelName` belongs to another effective record; or the node would hold more than 500 records. The message names the reason.
+**MR-R11.** WHEN a `brokers:admin` caller sends a PUT, THE SYSTEM SHALL refuse with 400 and save nothing if: the id does not match `[a-z0-9][a-z0-9._-]{0,63}`; the provider is not `anthropic`, `openai`, `openrouter` or `vercel` (`mock` only on a node in scripted mock mode, as the allowlist does); a modality is unknown, input lists `embedding`, or output is empty; a price is negative or above 10,000,000,000 micro-USD per million tokens; `contextWindow` is negative; `embeddingDimensions` is not above 0 for a record that makes `embedding`, or not 0 for one that doesn't; a text field is empty (`modelName`) or over 256 characters; `modelName` belongs to another effective record; or the node would hold more than 500 records. The message names the reason.
 Scenario: `a-bad-model-record-is-refused-and-nothing-is-saved` (new)
 Contract: openapi `PUT /v1/node/models/{id}` (400)
 Status: met
