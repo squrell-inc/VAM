@@ -143,7 +143,7 @@ mod tests {
         fn save(&self, caller: &Caller, text: &str, scope: &str) -> String {
             let args = json!({"text": text, "category": "preference", "scope": scope});
             let a = remember(&self.store, &self.rules, &call(caller, &args, "r", "")).unwrap();
-            a.strip_prefix("Remembered ").unwrap().to_string()
+            a.split_whitespace().nth(1).unwrap().to_string()
         }
         fn recall(&self, caller: &Caller, args: Value) -> Result<Value, ToolError> {
             recall(

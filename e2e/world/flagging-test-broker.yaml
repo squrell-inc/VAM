@@ -1,0 +1,12 @@
+piece: flagging-test-broker
+kind: broker
+# A test broker with one read-only tool, echo_read_page, whose answer reads as an instruction
+# override, so the run that reads it sees flagged text. Own broker id.
+args: ["--effects", "--flagged-read", "--socket", "{{socket}}", "--state-dir", "{{dir}}"]
+body:
+  manifest:
+    brokerId: flagging-test-broker
+    trustTier: TRUST_TIER_FIRST_PARTY
+    tools:
+      - { toolName: echo_read_page, sideEffect: SIDE_EFFECT_CLASS_READ_ONLY }
+  unixPath: "{{socket}}"

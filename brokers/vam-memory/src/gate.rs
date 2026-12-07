@@ -216,7 +216,7 @@ mod tests {
         let saved =
             crate::remember::remember(&store, &rules, &call(&own, &pref("personal"), "r", ""))
                 .unwrap();
-        let id = saved.strip_prefix("Remembered ").unwrap().to_string();
+        let id = saved.split_whitespace().nth(1).unwrap().to_string();
         // The same person in a shared app: personal save and every action on the personal fact
         // are refused, whatever the rules file says.
         let mut app = own.clone();

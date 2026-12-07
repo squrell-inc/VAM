@@ -50,42 +50,42 @@ map and the receipt show the new kinds and the writes.
 Space id. Triggered and delegated runs are offered both kinds under the same checks (Open question
 5). A caller-supplied value is dropped first, as today.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread, memory-kinds-are-absent-without-the-memory-broker; Unit: vam-orchestrator::memory_tool::{kinds_follow_the_broker_the_app_and_the_space, triggered_and_delegated_runs_are_offered_both_kinds}
-Status: pending
+Status: met
 
 **MS-R2** WHEN `memory_kinds` names `personal` or `space` THE SYSTEM SHALL add them to the `memory`
 tool's `kind` enum and description in the guest, require `query`, and answer `memory_bad_request:`
 for `open` or `offset` with them, before any host call; a guest that does not know a kind ignores
 it, so a newer vamd with an older image offers neither.
 Proves: Unit: vam-runtime::memory::{personal_and_space_come_from_the_run_input, open_with_personal_or_space_is_a_bad_request}
-Status: pending
+Status: met
 
 **MS-R3** WHEN vamd receives a `memory` call with kind `personal` or `space` THE SYSTEM SHALL check
 again from the leased run the conditions of MS-R1 and, when any check fails, answer the same
 `memory_kind_unavailable:` text for every failed check and dial nothing.
 Proves: space-memory-is-shared-within-its-space-only, memory-kinds-are-absent-without-the-memory-broker; Unit: vam-orchestrator::memory_tool::personal_and_space_are_rechecked_from_the_leased_run
-Status: pending
+Status: met
 
 **MS-R15** WHEN the checks of MS-R3 pass THE SYSTEM SHALL invoke `recall` through
 `hsp_registry::invoke_admitted` with arguments `{scope: <kind>, query, limit}` only and the
 CallerContext from `stamp_caller_context`, never ids from the call's arguments.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread, space-memory-is-shared-within-its-space-only; Unit: vam-orchestrator::memory_tool::{recall_gets_only_scope_query_and_limit, two_people_in_one_space_get_the_same_space_key, a_triggered_run_recalls_the_owners_personal_facts}
-Status: pending
+Status: met
 
 **MS-R4** WHEN `recall` answers with text of at most 4 KB that parses as `{"facts":[...],"more":...}`
 THE SYSTEM SHALL pass it to the guest unchanged.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread; Unit: vam-orchestrator::memory_tool::a_valid_recall_answer_passes_unchanged
-Status: pending
+Status: met
 
 **MS-R16** WHEN `recall` answers a broker `memory_` typed error (`memory_scope_refused:`,
 `memory_bad_request:`) THE SYSTEM SHALL pass that error to the guest unwrapped, prefix and text as
 the broker wrote them.
 Proves: a-shared-app-run-cannot-reach-personal-memory; Unit: vam-orchestrator::memory_tool::a_broker_typed_error_passes_unwrapped
-Status: pending
+Status: met
 
 **MS-R17** WHEN the guest receives a `personal` or `space` answer that is not a typed error THE
 SYSTEM SHALL fence it as data with source `vam:memory:<kind>`, as MD-R9.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread; Unit: vam-runtime::memory::personal_and_space_answers_are_fenced
-Status: pending
+Status: met
 
 **MS-R5** WHEN the broker cannot be dialed, the Invoke fails or passes the guest's 20 s host-call
 limit, or the answer breaks MS-R4's shape or size THE SYSTEM SHALL answer `memory_unavailable:` with
@@ -98,8 +98,8 @@ memory_unavailable: Space memory is not available right now; carry on without it
 ```
 
 The `agents` text stays "agent search is not available right now; try again later".
-Proves: Unit: vam-orchestrator::memory_tool::{a_broker_failure_is_unavailable, unavailable_text_names_the_kind}, vam-runtime::memory::host_failure_is_unavailable_and_run_kind_still_works (extended to personal and space)
-Status: pending
+Proves: Unit: vam-orchestrator::memory_tool::{a_broker_failure_is_unavailable, unavailable_text_names_the_kind}, vam-runtime::memory::{host_failure_is_unavailable_and_run_kind_still_works, per_kind_unavailable_texts}
+Status: met
 
 **MS-R6** WHEN vamd stamps a CallerContext THE SYSTEM SHALL set `app_id` from `run_shared_app_id`
 (empty for a run that is not a shared-App run), replacing the empty value at `caller_context.rs:81`.
@@ -111,13 +111,13 @@ reads as "not a shared App" (fail open). The rule applies to every stamp: every 
 `dispatch_on_request`, `dispatch_on_complete`, `dispatch_on_response`, `dispatch_on_paused` return
 the error).
 Proves: a-shared-app-run-cannot-reach-personal-memory; Unit: vam-orchestrator::caller_context::{a_shared_app_run_stamps_its_app_id, an_unreadable_app_fails_the_stamp} (replaces stamped_context_has_an_empty_app_id)
-Status: pending
+Status: met
 
 **MS-R7** WHEN a shared-App run calls `remember` THE SYSTEM SHALL let the broker's locked gate
 decide (MB-R6): `scope: personal` and any personal fact answer `memory_scope_refused:`, and Space
 memory only when `shared_app_memory` is true.
 Proves: a-shared-app-run-cannot-reach-personal-memory
-Status: pending
+Status: met
 
 **MS-R8** WHEN Cedar has allowed a call to broker `vam.memory`'s export `remember` (save, forget,
 pin or unpin) and `host_tools::run_untrusted_seen` is true for the run THE SYSTEM SHALL park the
@@ -125,23 +125,23 @@ call on the existing custom HITL suspend (no new card type), with the tool, its 
 locked reason "a memory change after flagged web or tool text is confirmed each time", unless a
 grant for these exact arguments exists.
 Proves: remember-asks-after-the-run-reads-flagged-text; Unit: vam-orchestrator::security::{remember_asks_after_the_run_saw_flagged_text, a_grant_for_the_same_arguments_skips_the_ask}
-Status: pending
+Status: met
 
 **MS-R18** WHEN MS-R8 applies and the run's flagged-text mark cannot be read THE SYSTEM SHALL ask,
 as if the mark were set (fail closed).
 Proves: Unit: vam-orchestrator::security::remember_asks_when_the_mark_cannot_be_read
-Status: pending
+Status: met
 
 **MS-R19** WHEN the policy already suspends a `remember` call (an `ask` rule) in a run that has seen
 flagged text THE SYSTEM SHALL show one ask card for it, not two, and the call runs once after
 Allow.
 Proves: Unit: vam-orchestrator::security::a_remember_the_policy_already_asks_for_asks_once
-Status: pending
+Status: met
 
 **MS-R20** WHEN a run has seen no flagged text THE SYSTEM SHALL run an allowed `remember` call with
 no card.
 Proves: the-assistant-remembers-a-preference-and-forgets-it-on-request (existing, stays green); Unit: vam-orchestrator::security::remember_runs_without_a_card_in_a_clean_run
-Status: pending
+Status: met
 
 **MS-R9** WHEN `personal` or `space` is offered THE SYSTEM SHALL add to the map section, after the
 run and agents lines, the lines for the offered kinds:
@@ -154,7 +154,7 @@ run and agents lines, the lines for the offered kinds:
 ```
 
 Proves: Unit: vam-runtime::instruction::memory_map_section_follows_the_offered_kinds
-Status: pending
+Status: met
 
 **MS-R10** WHEN the map section is shown and `remember` is among the offered tools THE SYSTEM SHALL
 add, before the "Facts about VAM" line:
@@ -166,7 +166,7 @@ by its id.
 ```
 
 Proves: Unit: vam-runtime::instruction::the_remember_lines_follow_the_remember_tool
-Status: pending
+Status: met
 
 **MS-R11** WHEN `remember` answers a save, forget, pin or unpin THE SYSTEM SHALL end the answer with
 ` (personal)` or ` (space)`, the scope of the fact (`Remembered f_<id> (personal)`,
@@ -174,13 +174,13 @@ Status: pending
 saved)`, also when its `pin: true` pins the live fact. This amends the answers of MB-R9 and MB-R11;
 a replay (MB-R13) answers the stored text.
 Proves: Unit: vam-memory::remember::{answers_name_the_scope, an_exact_duplicate_names_its_scope_and_says_already_saved}
-Status: pending
+Status: met
 
 **MS-R12** WHEN vamd issues a receipt THE SYSTEM SHALL count answered `personal` and `space` calls
 in `memory.reads` as MC-R13 (a typed refusal, `memory_scope_refused:` included, is not a read), and
 never write the query or a returned fact.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread; Unit: vam-orchestrator::memory_tool::personal_and_space_reads_count_and_refusals_do_not
-Status: pending
+Status: met
 
 **MS-R13** WHEN a run's answered `remember` results include answers that match exactly
 `(Remembered|Forgot) f_<ULID> \((personal|space)\)` THE SYSTEM SHALL list them in the `memory` block
@@ -188,7 +188,7 @@ Status: pending
 seen. Pin, unpin, refusals and an exact duplicate that appended nothing (`..., already saved)`) are
 not listed; never the text.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread; Unit: vam-orchestrator::memory_tool::{writes_list_saved_and_forgotten_ids_with_scope, a_duplicate_save_is_not_a_write, writes_read_the_remember_name_the_catalog_gives}, vam-orchestrator::receipt::the_memory_block_lists_writes
-Status: pending
+Status: met
 
 **MS-R21** WHEN vamd issues a receipt THE SYSTEM SHALL include the `memory` block when the run has
 at least one answered read (any kind), one write (MS-R13) or a non-empty brief (MPB-R19, from M6).
@@ -196,14 +196,14 @@ at least one answered read (any kind), one write (MS-R13) or a non-empty brief (
 none of the three the block is absent. This is the one presence rule for the block; it replaces the
 `reads > 0` condition at `receipt.rs:991` (amends MC-R13), and M6 only adds the brief as an input.
 Proves: the-assistant-recalls-a-personal-preference-in-a-new-thread; Unit: vam-orchestrator::receipt::{a_run_with_only_writes_has_empty_reads, no_reads_writes_or_brief_means_no_memory_block}
-Status: pending
+Status: met
 
 **MS-R14** (docs only, no behaviour) WHEN M5 ships THE SYSTEM SHALL describe the two kinds, their
 errors and the receipt fields in `docs/src/content/docs/runtime/tools.md`, and in
 `docs/src/content/docs/hosted/memory.md` that vamd calls `recall`, that shared-App runs are
 Space-only, and the ask after flagged text.
 Proves: Unproven (docs only; the docs build checks the page)
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
@@ -216,8 +216,9 @@ All new, layer `process`, `needs: process`.
   `memory.reads` `{}` and `memory.writes[0]` `{action: saved, scope: personal}`, the second
   `memory.reads.personal` 1.
 - `space-memory-is-shared-within-its-space-only`: a run in Space S saves `scope: space`; a new
-  thread in S reads it with `memory {kind: space}`; a run with no Space calls `kind: space` and
-  gets `memory_kind_unavailable:`.
+  thread in S reads it with `memory {kind: space}`; a run in a second Space T calls `kind: space`
+  and finds nothing saved there (every run gets a Space, so the no-Space answer
+  `memory_kind_unavailable:` is proven by the unit test of MS-R3).
 - `a-shared-app-run-cannot-reach-personal-memory`: a shared App over an agent with `memory` and
   `remember`; `kind: personal` answers `memory_kind_unavailable:`, `remember` with `scope:
   personal` answers `memory_scope_refused:`, and `scope: space` too (defaults: off in a shared App).
@@ -277,6 +278,8 @@ Must stay green: S7 to S9 of M4, `a-cleared-tool-result-is-opened-with-memory`,
 | 2026-12-07 | MB-R9, MB-R11 | A | coordinator 2026-12-07 | spec | MS-R11. MB-R9 "answer `Remembered f_<ULID>`" reads "answer `Remembered f_<ULID> (<scope>)`"; its duplicate case "answers its own id and appends nothing" reads "answers `Remembered f_<id> (<scope>, already saved)` and appends nothing" (the exact-duplicate answer carries the scope too, and MS-R13 does not list it as a write). MB-R11 "answer `Forgot`, `Pinned` or `Unpinned f_<id>`" reads "... `f_<id> (<scope>)`". The `Remembered f_`/`Forgot f_` prefixes stay; an MB-R13 replay answers the stored text. |
 | 2026-12-07 | MC-R13 | A | coordinator 2026-12-07 | spec | MS-R21. "a run with no answered call has no `memory` object" reads "a run with no answered call, no write (MS-R13) and no brief (MPB-R19) has no `memory` object; when only writes or a brief exist, `reads` is `{}`". One presence rule, stated once in MS-R21; M6 references it. |
 | 2026-12-07 | MS-R6 (`stamp_caller_context`) | A (bug fix) | orchestrator 2026-12-07 | spec | `stamp_user_id` answered an empty id when the run's App could not be read, and an empty `app_id` reads as "not a shared App" (fail open). `stamp_caller_context` now returns `Err` there; every host tool call answers a tool error and every `dispatch_*` hook returns the error, so no broker or host tool runs. |
+| 2026-12-07 | MS-R3, MS-R6, MS-R7, MS-R16 (proof) | A | orchestrator 2026-12-07 | spec | S12 thread read uses run events for App Spaces (harness only; no App-Space thread route exists). Run events carry no tool-result text, so the harness reads which `lastRole: tool` mock rule matched (`mock.rule_matched`); S12's mock rules now key on the tool-result text. |
+| 2026-12-07 | MS-R3 (proof), MS-R5 (proof) | A | orchestrator 2026-12-07 | VAM #332 | Every run gets a Space (`run_start` falls back to one), so S11's "run with no Space" leg cannot happen: S11 runs a second Space instead and the no-Space answer is proven by `personal_and_space_are_rechecked_from_the_leased_run`. MS-R5's runtime proof is the new `per_kind_unavailable_texts`. Build note: the guest's approval-resume `memory` path now uses the task's offered kinds instead of a fixed run/agents pair, so resumed calls see personal and space too. |
 
 ## Open questions (each with a recommended answer)
 

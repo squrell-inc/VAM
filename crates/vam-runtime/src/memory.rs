@@ -23,6 +23,8 @@ const MAX_LIMIT: usize = 10;
 pub enum Kind {
     Run,
     Agents,
+    Personal,
+    Space,
 }
 
 impl Kind {
@@ -30,6 +32,23 @@ impl Kind {
         match self {
             Kind::Run => "run",
             Kind::Agents => "agents",
+            Kind::Personal => "personal",
+            Kind::Space => "space",
+        }
+    }
+
+    /// Kinds vamd answers by a host call (everything but `run`).
+    pub fn is_host(self) -> bool {
+        self != Kind::Run
+    }
+
+    fn from_word(word: &str) -> Option<Kind> {
+        match word {
+            "run" => Some(Kind::Run),
+            "agents" => Some(Kind::Agents),
+            "personal" => Some(Kind::Personal),
+            "space" => Some(Kind::Space),
+            _ => None,
         }
     }
 }
@@ -40,10 +59,8 @@ pub fn kinds_from_entrypoint(entrypoint: &str) -> Vec<Kind> {
     let list = entrypoint.strip_prefix("memory:").unwrap_or("");
     let mut kinds: Vec<Kind> = Vec::new();
     for word in list.split(',') {
-        let kind = match word.trim() {
-            "run" => Kind::Run,
-            "agents" => Kind::Agents,
-            _ => continue,
+        let Some(kind) = Kind::from_word(word.trim()) else {
+            continue;
         };
         if !kinds.contains(&kind) {
             kinds.push(kind);
@@ -58,8 +75,9 @@ pub fn kinds_from_entrypoint(entrypoint: &str) -> Vec<Kind> {
 /// Run input vamd writes: the kinds this run may use (`run` or `run,agents`).
 pub const KINDS_INPUT: &str = "memory_kinds";
 
-/// Kinds from the `memory_kinds` run input. `run` is always offered; `agents`
-/// only when the value names it. Absent or unreadable means `run` (MD-R1).
+/// Kinds from the `memory_kinds` run input. `run` is always offered; the others
+/// only when the value names them, in the fixed order run, agents, personal,
+/// space; unknown words are ignored (MD-R1, MS-R2). Absent or unreadable means `run`.
 pub fn kinds_from_inputs(inputs: Option<&prost_types::Struct>) -> Vec<Kind> {
     let text = inputs
         .and_then(|s| s.fields.get(KINDS_INPUT))
@@ -69,8 +87,10 @@ pub fn kinds_from_inputs(inputs: Option<&prost_types::Struct>) -> Vec<Kind> {
         })
         .unwrap_or("");
     let mut kinds = vec![Kind::Run];
-    if text.split(',').any(|w| w.trim() == "agents") {
-        kinds.push(Kind::Agents);
+    for kind in [Kind::Agents, Kind::Personal, Kind::Space] {
+        if text.split(',').any(|w| w.trim() == kind.as_str()) {
+            kinds.push(kind);
+        }
     }
     kinds
 }
@@ -111,11 +131,7 @@ pub fn kinds_in_tools(tools: &[ToolSpec]) -> Vec<Kind> {
         .map(|names| {
             names
                 .iter()
-                .filter_map(|n| match n.as_str() {
-                    Some("run") => Some(Kind::Run),
-                    Some("agents") => Some(Kind::Agents),
-                    _ => None,
-                })
+                .filter_map(|n| n.as_str().and_then(Kind::from_word))
                 .collect()
         })
         .unwrap_or_default();
@@ -155,6 +171,16 @@ fn description_for(kinds: &[Kind]) -> String {
     if kinds.contains(&Kind::Agents) {
         text.push_str(
             " kind agents: find an agent of the organisation by what it does; pass query (required).",
+        );
+    }
+    if kinds.contains(&Kind::Personal) {
+        text.push_str(
+            " kind personal: what this person told you before, kept for them and you only; pass query (required).",
+        );
+    }
+    if kinds.contains(&Kind::Space) {
+        text.push_str(
+            " kind space: what people in this Space told any agent here, readable by everyone in the Space; pass query (required).",
         );
     }
     text.push_str(" Read-only.");
@@ -205,8 +231,10 @@ pub enum Request {
         query: String,
         limit: usize,
     },
-    /// `kind: agents`, forwarded to the host after the checks (MD-R9, MD-R10).
-    Agents {
+    /// `kind: agents`, `personal` or `space`, forwarded to the host after the
+    /// checks (MD-R9, MD-R10, MS-R2).
+    Host {
+        kind: Kind,
         query: String,
         limit: usize,
     },
@@ -245,19 +273,28 @@ pub fn agents_struct(query: &str, limit: usize) -> prost_types::Struct {
 /// Seconds the host call for `kind: agents` may take before it counts as failed.
 pub const AGENTS_TIMEOUT_SECS: u64 = 20;
 
-/// The text the model sees for the host's outcome of an agents call.
+/// The `memory_unavailable:` text for a kind (MS-R5).
+pub fn unavailable_text(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Personal => "memory_unavailable: personal memory is not available right now; carry on without it and ask the person if you need the detail",
+        Kind::Space => "memory_unavailable: Space memory is not available right now; carry on without it",
+        _ => "memory_unavailable: agent search is not available right now; try again later",
+    }
+}
+
+/// The text the model sees for the host's outcome of a forwarded call.
 /// `Err` is any failure (transport, host error, timeout): the answer is
-/// `memory_unavailable:` and nothing else is said (MD-R10). A host answer with
-/// a `memory_` error prefix passes through; any other text is fenced as data,
-/// as MCP results are (AR-0.6, MD-R9).
-pub fn agents_answer(host: Result<String, String>) -> String {
+/// `memory_unavailable:` for the kind and nothing else is said (MD-R10, MS-R5).
+/// A host answer with a `memory_` error prefix passes through; any other text is
+/// fenced as data with source `vam:memory:<kind>`, as MCP results are (AR-0.6,
+/// MD-R9, MS-R17).
+pub fn host_answer(kind: Kind, host: Result<String, String>) -> String {
     match host {
-        Err(_) => "memory_unavailable: agent search is not available right now; try again later"
-            .to_string(),
+        Err(_) => unavailable_text(kind).to_string(),
         Ok(text) if text.starts_with("memory_") => text,
         Ok(text) => {
             vam_security::vendor_text::fence(
-                "vam:memory:agents",
+                &format!("vam:memory:{}", kind.as_str()),
                 vam_security::vendor_text::VendorTextKind::ToolResult,
                 &fence_nonce(),
                 &text,
@@ -265,6 +302,11 @@ pub fn agents_answer(host: Result<String, String>) -> String {
             .text
         }
     }
+}
+
+/// [`host_answer`] for `kind: agents`.
+pub fn agents_answer(host: Result<String, String>) -> String {
+    host_answer(Kind::Agents, host)
 }
 
 fn fence_nonce() -> vam_security::vendor_text::FenceNonce {
@@ -305,10 +347,16 @@ fn int_arg(args: &Value, key: &str, min: i64, max: i64) -> Result<Option<usize>,
 /// Checks the arguments in the VM, before any host call (MC-R10, MC-R15).
 /// `offered` are the kinds this run may use.
 pub fn check_args(args: &Value, offered: &[Kind]) -> Result<Request, String> {
-    let kind = match args.get("kind").and_then(Value::as_str) {
-        Some("run") => Kind::Run,
-        Some("agents") => Kind::Agents,
-        _ => return Err(bad("kind must be run or agents")),
+    let kind = match args
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(Kind::from_word)
+    {
+        Some(kind) => kind,
+        None => {
+            let names: Vec<&str> = offered.iter().map(|k| k.as_str()).collect();
+            return Err(bad(&format!("kind must be {}", names.join(", "))));
+        }
     };
     let query = match args.get("query") {
         None => None,
@@ -331,7 +379,7 @@ pub fn check_args(args: &Value, offered: &[Kind]) -> Result<Request, String> {
     }
     let offset = int_arg(args, "offset", 0, i64::MAX)?;
     let limit = int_arg(args, "limit", 1, MAX_LIMIT as i64)?;
-    if open.is_some() && kind == Kind::Agents {
+    if open.is_some() && kind.is_host() {
         return Err(bad("open is for kind run"));
     }
     if offset.is_some() && open.is_none() {
@@ -351,7 +399,8 @@ pub fn check_args(args: &Value, offered: &[Kind]) -> Result<Request, String> {
             call_id,
             offset: offset.unwrap_or(0),
         },
-        (_, Some(query)) if kind == Kind::Agents => Request::Agents {
+        (_, Some(query)) if kind.is_host() => Request::Host {
+            kind,
             query,
             limit: limit.unwrap_or(DEFAULT_LIMIT),
         },
@@ -381,7 +430,7 @@ fn ceil_boundary(text: &str, mut i: usize) -> usize {
 pub fn run(store: &CopyStore, request: &Request) -> String {
     match request {
         // Never answered here: the caller forwards it to the host.
-        Request::Agents { .. } => agents_answer(Err("forwarded by the caller".into())),
+        Request::Host { kind, .. } => host_answer(*kind, Err("forwarded by the caller".into())),
         Request::Open { call_id, offset } => open(store, call_id, *offset),
         Request::Query { query, limit } => query_results(store, query, *limit),
     }
@@ -646,7 +695,8 @@ mod tests {
         let req = check_args(&json!({"kind":"agents","query":"billing","limit":3}), &both).unwrap();
         assert_eq!(
             req,
-            Request::Agents {
+            Request::Host {
+                kind: Kind::Agents,
                 query: "billing".into(),
                 limit: 3
             }
@@ -667,6 +717,96 @@ mod tests {
             let err = check_args(&args, &both).unwrap_err();
             assert!(err.starts_with("memory_bad_request:"), "{args}: {err}");
         }
+    }
+
+    #[test]
+    fn personal_and_space_come_from_the_run_input() {
+        let with = |v: &str| {
+            let mut s = prost_types::Struct::default();
+            s.fields.insert(
+                KINDS_INPUT.into(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(v.into())),
+                },
+            );
+            kinds_from_inputs(Some(&s))
+        };
+        assert_eq!(
+            with("run,agents,personal,space"),
+            vec![Kind::Run, Kind::Agents, Kind::Personal, Kind::Space]
+        );
+        assert_eq!(with("run,space,future"), vec![Kind::Run, Kind::Space]);
+        assert_eq!(with("run,personalx"), vec![Kind::Run]);
+        let spec = tool_spec(&[Kind::Run, Kind::Personal, Kind::Space]).unwrap();
+        assert_eq!(
+            kinds_in_tools(std::slice::from_ref(&spec)),
+            vec![Kind::Run, Kind::Personal, Kind::Space]
+        );
+        assert!(spec.description.contains("kind personal"));
+        assert!(spec.description.contains("kind space"));
+        assert!(!tool_spec(&[Kind::Run])
+            .unwrap()
+            .description
+            .contains("personal"));
+        assert_eq!(
+            kinds_from_entrypoint("memory:run,personal,bogus"),
+            vec![Kind::Run, Kind::Personal]
+        );
+    }
+
+    #[test]
+    fn open_with_personal_or_space_is_a_bad_request() {
+        let all = [Kind::Run, Kind::Agents, Kind::Personal, Kind::Space];
+        for kind in ["personal", "space"] {
+            for args in [
+                json!({"kind":kind,"open":"c1"}),
+                json!({"kind":kind,"query":"x","offset":0}),
+                json!({"kind":kind}),
+                json!({"kind":kind,"query":""}),
+            ] {
+                let err = check_args(&args, &all).unwrap_err();
+                assert!(err.starts_with("memory_bad_request:"), "{args}: {err}");
+            }
+            let req = check_args(&json!({"kind":kind,"query":"German"}), &all).unwrap();
+            assert!(matches!(req, Request::Host { query, limit: 5, .. } if query == "German"));
+        }
+        // Not offered: unavailable, not a bad request.
+        let err = check_args(&json!({"kind":"personal","query":"x"}), &[Kind::Run]).unwrap_err();
+        assert!(err.starts_with("memory_kind_unavailable:"), "{err}");
+    }
+
+    #[test]
+    fn personal_and_space_answers_are_fenced() {
+        for (kind, source) in [
+            (Kind::Personal, "source=vam:memory:personal kind=result"),
+            (Kind::Space, "source=vam:memory:space kind=result"),
+        ] {
+            let ok = host_answer(kind, Ok(r#"{"facts":[],"more":false}"#.into()));
+            assert!(ok.starts_with("<<<VAM-UNTRUSTED-DATA v1 id="), "{ok}");
+            assert!(ok.contains(source), "{ok}");
+            let err = host_answer(kind, Ok("memory_scope_refused: no".into()));
+            assert_eq!(err, "memory_scope_refused: no");
+        }
+    }
+
+    #[test]
+    fn per_kind_unavailable_texts() {
+        for kind in [Kind::Agents, Kind::Personal, Kind::Space] {
+            let out = host_answer(kind, Err("timed out".into()));
+            assert_eq!(out, unavailable_text(kind));
+        }
+        assert_eq!(
+            unavailable_text(Kind::Personal),
+            "memory_unavailable: personal memory is not available right now; carry on without it and ask the person if you need the detail"
+        );
+        assert_eq!(
+            unavailable_text(Kind::Space),
+            "memory_unavailable: Space memory is not available right now; carry on without it"
+        );
+        assert_eq!(
+            unavailable_text(Kind::Agents),
+            "memory_unavailable: agent search is not available right now; try again later"
+        );
     }
 
     #[test]

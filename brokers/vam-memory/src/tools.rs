@@ -63,10 +63,10 @@ pub fn remember_description(rules: &Rules) -> String {
     }
     d.push_str(
         "\nForms, exactly one per call:\n\
-         - Save: {text, category, scope, pin?: true}. Answers `Remembered f_<id>`.\n\
-         - Forget: {forget: id}. Answers `Forgot f_<id>`.\n\
-         - Pin: {pin: id}. Answers `Pinned f_<id>`.\n\
-         - Unpin: {unpin: id}. Answers `Unpinned f_<id>`.\n\
+         - Save: {text, category, scope, pin?: true}. Answers `Remembered f_<id> (<scope>)`; `(<scope>, already saved)` when the same text was already saved.\n\
+         - Forget: {forget: id}. Answers `Forgot f_<id> (<scope>)`.\n\
+         - Pin: {pin: id}. Answers `Pinned f_<id> (<scope>)`.\n\
+         - Unpin: {unpin: id}. Answers `Unpinned f_<id> (<scope>)`.\n\
          An id is the `f_` id an earlier answer gave. An id that is not yours or does not exist \
          answers `memory_not_found:`.",
     );

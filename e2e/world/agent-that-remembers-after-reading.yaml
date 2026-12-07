@@ -1,0 +1,18 @@
+piece: agent-that-remembers-after-reading
+kind: agent
+release: true
+requires: [memory-broker, flagging-test-broker]
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that reads a page and then saves a fact
+    description: Agent offered the memory broker's remember tool and a page reader
+    role: Tester
+    systemInstructions: Use echo_read_page when asked to read, and remember when asked to keep something. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:remember", decision: allow }
+          - { target: "builtin:echo_read_page", decision: allow }
