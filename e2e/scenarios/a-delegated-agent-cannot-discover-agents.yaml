@@ -49,5 +49,4 @@ mock:
     reply: { text: "I cannot look for agents." }
   - when: { step: child, stepStart: true }
     reply: { toolCall: { name: memory, args: { kind: agents, query: tester } } }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

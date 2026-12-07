@@ -79,6 +79,12 @@ fn is_refusal(result: &str) -> bool {
         && reason.chars().all(|c| c.is_ascii_lowercase() || c == '_')
 }
 
+/// The guest's text for a call the policy, the user or the host security authority stopped before
+/// the memory tool ran (`Error: Tool 'memory' was denied ...`, `... was not sent ...`). Not a read.
+fn is_policy_denial(result: &str) -> bool {
+    result.trim_start().starts_with("Error: Tool '")
+}
+
 fn call_kind(arguments: &str) -> Option<String> {
     let value: Value = serde_json::from_str(arguments).ok()?;
     value.get("kind")?.as_str().map(str::to_string)
@@ -151,7 +157,9 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
                             _ => None,
                         })
                         .collect();
-                    let Some(kind) = kind.filter(|_| !is_refusal(&text)) else {
+                    let Some(kind) =
+                        kind.filter(|_| !is_refusal(&text) && !is_policy_denial(&text))
+                    else {
                         continue;
                     };
                     if kind == "agents" {
@@ -500,6 +508,8 @@ mod tests {
                         ("c2", r#"{"kind":"run","query":"secret words"}"#),
                         ("c3", r#"{"kind":"agents"}"#),
                         ("c4", r#"{"kind":"run","open":"y"}"#),
+                        ("c5", r#"{"kind":"run","open":"z"}"#),
+                        ("c6", r#"{"kind":"agents"}"#),
                     ],
                     "",
                 ),
@@ -507,6 +517,20 @@ mod tests {
                 record("r1", "tool", "{\"matches\":[]}", &[], "c2"),
                 record("r1", "tool", "memory_kind_unavailable: agents", &[], "c3"),
                 record("r1", "tool", "memory_not_found: y", &[], "c4"),
+                record(
+                    "r1",
+                    "tool",
+                    "Error: Tool 'memory' was denied by security policy: no allow rule",
+                    &[],
+                    "c5",
+                ),
+                record(
+                    "r1",
+                    "tool",
+                    "Error: Tool 'memory' was not sent: journal unavailable",
+                    &[],
+                    "c6",
+                ),
                 // Another run in the same thread, and another tool with the same call id.
                 record("r0", "assistant", "", &[("c9", r#"{"kind":"run"}"#)], ""),
                 record("r0", "tool", "old", &[], "c9"),

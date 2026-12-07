@@ -47,19 +47,19 @@ and the map) only where `delegate_run`
 is offered (PA-R201) and the run may hand off (PA-R204 as amended by DS-R1: a person's run or
 exactly a schedule run, not a shared App's run).
 Proves: the-assistant-finds-a-new-agent-with-memory-and-hands-it-work, a-delegated-agent-cannot-discover-agents
-Status: pending
+Status: met
 
 **MD-R2** WHEN `memory` is called with `kind: agents` in any other run (no opt-in rule, a child,
 report or other trigger run, a shared App run) THE SYSTEM SHALL answer `memory_kind_unavailable:`
 and read nothing, checked again by vamd from the leased run (this replaces MC-R15's "in M1, always").
 Proves: a-delegated-agent-cannot-discover-agents; Unproven (unit test: vam-orchestrator::memory_tool::agents_kind_is_unavailable_where_the_run_may_not_hand_off)
-Status: pending
+Status: met
 
 **MD-R3** WHEN vamd answers `kind: agents` THE SYSTEM SHALL take the person and the org-admin flag
 from the leased run, never from the arguments, and read the catalog live: released agents and the
 person's own agents, the run's own agent left out.
 Proves: the-assistant-finds-a-new-agent-with-memory-and-hands-it-work; Unproven (unit test: vam-orchestrator::memory_tool::agents_reads_released_and_own_and_leaves_out_the_caller)
-Status: pending
+Status: met
 
 **MD-R4** WHEN vamd ranks agents for a query THE SYSTEM SHALL split the query and the fields into words
 (case ignored, split on anything not a letter or digit), score 2 for each query word found in the
@@ -72,18 +72,18 @@ Status: met
 (`agent_access`) and drop every Hidden agent before ranking, counting or `more`, so an answer with
 only hidden matches equals `{"agents":[],"more":false}`, the answer for no match.
 Proves: agent-discovery-hides-restricted-agents-and-marks-the-ones-to-request; Unproven (unit test: vam-orchestrator::memory_tool::hidden_agents_are_never_counted)
-Status: pending
+Status: met
 
 **MD-R6** WHEN an agent is Usable for the person THE SYSTEM SHALL give it `access: "usable"`; when
 it is Visible with a Pending live request, `"requested"`; when it is otherwise Visible, `"request"`.
 Proves: agent-discovery-hides-restricted-agents-and-marks-the-ones-to-request
-Status: pending
+Status: met
 
 **MD-R7** WHEN vamd returns agents THE SYSTEM SHALL answer `{"agents": [{"urn", "name", "role",
 "description", "access"}], "more": true | false}`, at most `limit` items (default 5), each
 `description` the first 300 chars, and `more` true only when further non-hidden matches were left out.
 Proves: the-assistant-finds-a-new-agent-with-memory-and-hands-it-work; Unproven (unit test: vam-orchestrator::memory_tool::descriptions_are_cut_at_300_chars)
-Status: pending
+Status: met
 
 **MD-R8** WHEN the answer would pass 4 KB THE SYSTEM SHALL drop whole agents from the end until it
 fits and set `more` to true.
@@ -104,12 +104,12 @@ Status: met
 the `memory` block an `agents` array of the URNs the agents kind returned, each once, in the order
 first returned, beside `reads` (MC-R13), and never the query.
 Proves: the-assistant-finds-a-new-agent-with-memory-and-hands-it-work; Unproven (unit test: vam-orchestrator::receipt::the_memory_block_lists_the_returned_agent_urns)
-Status: pending
+Status: met
 
 **MD-R12** WHEN `delegate_run` is offered THE SYSTEM SHALL drop the `enum` on `agentUrn`
 (`skills.rs:606-607`) and accept any URN, leaving PA-R205 to PA-R209 to decide it unchanged.
 Proves: the-assistant-finds-a-new-agent-with-memory-and-hands-it-work, a-delegation-to-an-agent-the-member-may-not-use-is-refused (existing, stays green)
-Status: pending
+Status: met
 
 **MD-R13** WHEN `delegate_run` is offered THE SYSTEM SHALL list in its description the hint agents
 (recently used, at most `delegation::MAX_AGENTS`, whose value stays 20 until D2 is answered) and say
@@ -122,7 +122,7 @@ THE SYSTEM SHALL show the display name from an access-checked read when the agen
 the person, and only the URN otherwise (Visible, Hidden or missing; the call is then refused by
 PA-R206 or PA-R207).
 Proves: the-assistant-finds-a-new-agent-with-memory-and-hands-it-work; Unproven (unit test: vam-orchestrator::delegation::approval_label_comes_from_an_access_checked_read)
-Status: pending
+Status: met
 
 **MD-R15** WHEN the agents kind is offered THE SYSTEM SHALL add to the map section, after the run
 lines, the agents lines of design §2:

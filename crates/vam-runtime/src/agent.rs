@@ -1153,18 +1153,18 @@ async fn run_react_loop(
                         }
                         Err(e) => format!("tool_error: {}", e),
                     }
-                } else if let Some(crate::memory::Request::Agents { query, limit }) =
-                    memory_request.as_ref()
+                } else if let Some(crate::memory::Request::Agents { .. }) = memory_request.as_ref()
                 {
                     // Forwarded to vamd as a host tool call; any failure is `memory_unavailable:`.
                     let started = std::time::Instant::now();
                     let answer = match capability_token.as_ref() {
                         Some(token) => {
-                            let args = crate::memory::agents_struct(query, *limit);
+                            // The very arguments the PEP authorized: the capability token binds
+                            // their digest, so a rebuilt struct would not verify.
                             let call = crate::pep::execute_host_tool(
                                 lease,
                                 crate::memory::TOOL_NAME,
-                                Some(&args),
+                                Some(&args_struct),
                                 token,
                                 &tc.id,
                             );
