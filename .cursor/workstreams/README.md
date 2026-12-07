@@ -27,6 +27,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `vam-image` | VAM image: curated bases, skill lockfiles, `imageRef`, Vamfile Lite via the marketplace, full Vamfile later (`design/vam-image.md`) | active | 1 (plan not drafted) |
 | `schedule-lifecycle` | Schedule lifecycle: revoke shows on the schedule, user-direct create in the chosen workspace, version per fire, one schedule per workspace (`design/schedule-lifecycle.md`); branch `feat/scheduler-lifecycle` | active | 0: W0 to W5 done on the lane; release PR to `main` on the owner's word |
 | `primary-agent` | Primary agent, Part 1 (My assistant): a per-user assistant and a node default on `/v1/me`, depth-one delegation with reports, the app opens on the assistant (`design/primary-agent.md`, specs in `spec/features/primary-agent/`); branch `feat/primary-agent` | active | PA1 verified 2026-12-02 (#267, #269, #273, #275; listing vam-marketplace #25 held); PA2 verified 2026-12-02 (#265, #266, #268, #270) |
+| `ask-colleague` | Ask a colleague (Primary agent, Part 2): display names, tag a colleague and ask through your assistant, the approved reply reported back (`design/ask-colleague.md`, specs in `spec/features/ask-colleague/`); branch `feat/ask-colleague` (VAM and Squrell-App) | active | AC0 breakdown drafted 2026-12-07, awaiting approval |
 
 ## Backlog (no tracker)
 

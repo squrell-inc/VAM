@@ -32,7 +32,7 @@ changed_routes:
   - GET /v1/agents/{urn}                          # owner, only if Q2 is answered as recommended
   - GET /v1/playbooks                             # records[].owner, only if Q2 is answered as recommended
   - GET /v1/skills                                # records[].owner, only if Q2 is answered as recommended
-  - GET /v1/skill-packages and its reads          # package(s).owner, only if Q2 is answered as recommended
+  - GET /v1/skills/packages and its reads         # package(s).owner, only if Q2 is answered as recommended
 locked_decisions_relied_on:
   - Design decision 2 (owner, 2026-12-05): display names with two routes, and the proto changes in design section 8, are approved.
   - Design decision 4: both the person and an admin may set a display name.
@@ -88,7 +88,9 @@ Status: pending
 white space, store NULL when nothing is left (an absent `displayName` reads as empty, as with
 `PUT /v1/me/primary-agent`), and otherwise refuse with 400 `display_name_invalid:` and store
 nothing when the name is longer than 64 characters (Unicode scalar values, as usernames count,
-users.rs:1491-1495) or holds a control character (Unicode category Cc; see Q8 for format characters).
+users.rs:1491-1495) or holds a control character (Unicode category Cc), a bidi control (U+202A to U+202E, U+2066 to
+U+2069, U+200E, U+200F, U+061C) or a zero-width character (U+200B, U+2060, U+FEFF); the joiners
+U+200C and U+200D are allowed (Q8, Roshan 2026-12-07).
 Proves: a-display-name-that-breaks-the-rules-is-refused
 Contract: PUT /v1/me/display-name, PUT /v1/users/{id}/display-name, POST /v1/users; 400 `display_name_invalid:`
 Status: pending
@@ -344,3 +346,6 @@ Roshan approved the spec on 2026-12-05. Q1 and Q3 to Q12 take the recommended an
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-07 | AC-R13, AC-R18 | B | Roshan | direct commit | Q2 yes: `Person` proto message and `owner` on AgentRecord, GetAgentResponse, PlaybookRecord, SkillRecord, SkillPackageRecord (beyond design section 8). |
+| 2026-12-07 | AC-R2 | B | Roshan | direct commit | Q8 exact set: refuse Cc, bidi controls and zero-width U+200B, U+2060, U+FEFF; allow joiners U+200C, U+200D (decision card). |
+| 2026-12-07 | AC-R13 | A | orchestrator | direct commit | Route is `/v1/skills/packages`, not `/v1/skill-packages`. `owner` is filled on the listed reads only (Contract line), not on publish or release answers. |
+| 2026-12-07 | AC-R17 | A | orchestrator | direct commit | OpenAPI has no `PlaybookRecord` or `GET /v1/playbooks`; `owner` on playbooks ships in code, its OpenAPI entry is later (tracker). |
