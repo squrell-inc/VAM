@@ -323,6 +323,12 @@ pub struct DelegationFacts {
     pub reports: Vec<(String, Option<String>)>,
 }
 
+/// The `memory` tool facts of one run (MC-R13): answered calls per kind, nothing else.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryFacts {
+    pub reads: std::collections::BTreeMap<String, u64>,
+}
+
 /// Everything the builder reads; plain data so the builder is a pure function.
 pub struct Input {
     pub run_id: String,
@@ -344,6 +350,7 @@ pub struct Input {
     /// node first started with the effects section (the Phase 1 object is written).
     pub effects: Option<Vec<EffectRow>>,
     pub delegation: DelegationFacts,
+    pub memory: MemoryFacts,
 }
 
 // ---- gather -------------------------------------------------------------------------------
@@ -470,6 +477,7 @@ pub fn gather(
         harness: spec.as_ref().and_then(harness_fact),
         effects,
         delegation: crate::delegation::receipt_facts(store, run_id),
+        memory: crate::memory_tool::receipt_facts(store, run_id),
     })
 }
 
@@ -977,6 +985,10 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
             .collect();
         r.insert("requestReports".into(), Value::Array(reports));
     }
+    // MC-R13: counts per kind, never a query or a returned text; absent with no answered call.
+    if input.memory.reads.values().any(|n| *n > 0) {
+        r.insert("memory".into(), json!({"reads": input.memory.reads}));
+    }
     put(&mut r, "startedAt", input.facts.created_at.map(Value::from));
     put(&mut r, "endedAt", input.facts.ended_at.map(Value::from));
 
@@ -1381,7 +1393,23 @@ mod tests {
             harness: None,
             effects: None,
             delegation: DelegationFacts::default(),
+            memory: MemoryFacts::default(),
         }
+    }
+
+    #[test]
+    fn the_memory_block_counts_reads_per_kind() {
+        let (plain, _) = build(&input()).unwrap();
+        assert!(plain.get("memory").is_none());
+        let mut i = input();
+        i.memory.reads.insert("run".into(), 2);
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(r["memory"], json!({"reads": {"run": 2}}));
+        let mut without = r.clone();
+        without.as_object_mut().unwrap().remove("memory");
+        assert_eq!(without, plain);
+        i.memory.reads.insert("run".into(), 0);
+        assert!(build(&i).unwrap().0.get("memory").is_none());
     }
 
     #[test]

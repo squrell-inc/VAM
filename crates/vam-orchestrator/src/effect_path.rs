@@ -66,6 +66,7 @@ pub fn is_internal_adapter(name: &str) -> bool {
             | "check_playbook_finish"
             | "start_playbook"
             | "notifications_list"
+            | "memory"
     )
 }
 
