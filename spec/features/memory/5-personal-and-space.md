@@ -98,7 +98,7 @@ memory_unavailable: Space memory is not available right now; carry on without it
 ```
 
 The `agents` text stays "agent search is not available right now; try again later".
-Proves: Unit: vam-orchestrator::memory_tool::{a_broker_failure_is_unavailable, unavailable_text_names_the_kind}, vam-runtime::memory::host_failure_is_unavailable_and_run_kind_still_works (extended to personal and space)
+Proves: Unit: vam-orchestrator::memory_tool::{a_broker_failure_is_unavailable, unavailable_text_names_the_kind}, vam-runtime::memory::{host_failure_is_unavailable_and_run_kind_still_works, per_kind_unavailable_texts}
 Status: met
 
 **MS-R6** WHEN vamd stamps a CallerContext THE SYSTEM SHALL set `app_id` from `run_shared_app_id`
@@ -216,8 +216,9 @@ All new, layer `process`, `needs: process`.
   `memory.reads` `{}` and `memory.writes[0]` `{action: saved, scope: personal}`, the second
   `memory.reads.personal` 1.
 - `space-memory-is-shared-within-its-space-only`: a run in Space S saves `scope: space`; a new
-  thread in S reads it with `memory {kind: space}`; a run with no Space calls `kind: space` and
-  gets `memory_kind_unavailable:`.
+  thread in S reads it with `memory {kind: space}`; a run in a second Space T calls `kind: space`
+  and finds nothing saved there (every run gets a Space, so the no-Space answer
+  `memory_kind_unavailable:` is proven by the unit test of MS-R3).
 - `a-shared-app-run-cannot-reach-personal-memory`: a shared App over an agent with `memory` and
   `remember`; `kind: personal` answers `memory_kind_unavailable:`, `remember` with `scope:
   personal` answers `memory_scope_refused:`, and `scope: space` too (defaults: off in a shared App).
@@ -278,6 +279,7 @@ Must stay green: S7 to S9 of M4, `a-cleared-tool-result-is-opened-with-memory`,
 | 2026-12-07 | MC-R13 | A | coordinator 2026-12-07 | spec | MS-R21. "a run with no answered call has no `memory` object" reads "a run with no answered call, no write (MS-R13) and no brief (MPB-R19) has no `memory` object; when only writes or a brief exist, `reads` is `{}`". One presence rule, stated once in MS-R21; M6 references it. |
 | 2026-12-07 | MS-R6 (`stamp_caller_context`) | A (bug fix) | orchestrator 2026-12-07 | spec | `stamp_user_id` answered an empty id when the run's App could not be read, and an empty `app_id` reads as "not a shared App" (fail open). `stamp_caller_context` now returns `Err` there; every host tool call answers a tool error and every `dispatch_*` hook returns the error, so no broker or host tool runs. |
 | 2026-12-07 | MS-R3, MS-R6, MS-R7, MS-R16 (proof) | A | orchestrator 2026-12-07 | spec | S12 thread read uses run events for App Spaces (harness only; no App-Space thread route exists). Run events carry no tool-result text, so the harness reads which `lastRole: tool` mock rule matched (`mock.rule_matched`); S12's mock rules now key on the tool-result text. |
+| 2026-12-07 | MS-R3 (proof), MS-R5 (proof) | A | orchestrator 2026-12-07 | VAM #332 | Every run gets a Space (`run_start` falls back to one), so S11's "run with no Space" leg cannot happen: S11 runs a second Space instead and the no-Space answer is proven by `personal_and_space_are_rechecked_from_the_leased_run`. MS-R5's runtime proof is the new `per_kind_unavailable_texts`. Build note: the guest's approval-resume `memory` path now uses the task's offered kinds instead of a fixed run/agents pair, so resumed calls see personal and space too. |
 
 ## Open questions (each with a recommended answer)
 
