@@ -35,6 +35,7 @@ pub const REASON_KEY_CREATE: &str = "key-create-rate";
 pub const REASON_IP_AUTH: &str = "ip-auth-rate";
 pub const REASON_PASSWORD_ATTEMPT: &str = "password-attempt-rate";
 pub const REASON_MCP_OAUTH: &str = "mcp-oauth-rate";
+pub const REASON_PEOPLE: &str = "people-rate";
 
 /// Wrong `currentPassword` tries one user may make in a burst on `POST /v1/me/password`.
 pub const PASSWORD_ATTEMPT_BURST: u32 = 5;
@@ -226,6 +227,43 @@ impl PasswordAttemptLimiter {
     #[cfg(test)]
     fn tracked(&self) -> usize {
         self.buckets.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+/// A per-user limit of calls a minute on one route (`GET /v1/people`): a token bucket of
+/// `per_minute` tokens that refills at the same rate, per `user_id`, in memory and per node.
+/// Always on, like [`PasswordAttemptLimiter`]: `VAMD_RATE_LIMIT=off` does not switch it off.
+#[derive(Default)]
+pub struct PerUserLimiter {
+    buckets: Mutex<HashMap<String, Bucket>>,
+}
+
+impl PerUserLimiter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Takes one token for `user_id` under `reason`, or refuses with the wait for the next.
+    pub fn try_take(
+        &self,
+        user_id: &str,
+        per_minute: u32,
+        reason: &'static str,
+        now: Instant,
+    ) -> Result<(), Refusal> {
+        let burst = f64::from(per_minute.max(1));
+        let rps = burst / 60.0;
+        let mut m = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        if m.len() >= KEY_SWEEP_AT && !m.contains_key(user_id) {
+            m.retain(|_, b| !b.is_full(now, rps, burst));
+        }
+        m.entry(user_id.to_string())
+            .or_insert_with(|| Bucket::full(burst, now))
+            .take(now, rps, burst)
+            .map_err(|wait| Refusal {
+                reason,
+                retry_after_secs: secs(wait),
+            })
     }
 }
 

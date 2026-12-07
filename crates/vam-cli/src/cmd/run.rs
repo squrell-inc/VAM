@@ -78,6 +78,11 @@ pub struct RunArgs {
     #[arg(long = "input", value_name = "KEY=VALUE")]
     input: Vec<String>,
 
+    /// Tag a colleague by user id (`vam people <name>` finds it). Repeat for each person, up to
+    /// four. The assistant may then ask them, once you approve the exact text on a card.
+    #[arg(long = "mention", value_name = "USER-ID")]
+    mention: Vec<String>,
+
     /// Resolve refs, print allowed / denied / HITL tools, and do not start a run.
     #[arg(long)]
     dry_run: bool,
@@ -390,6 +395,36 @@ fn inline_urns(
     Ok((agent_urn, playbook_urn))
 }
 
+/// The `--mention` values: trimmed, none empty. The server checks who they are.
+fn parse_mentions(raw: &[String]) -> Result<Vec<String>> {
+    raw.iter()
+        .map(|m| {
+            let id = m.trim();
+            if id.is_empty() {
+                Err(usage(
+                    "--mention needs a user id. Find one with: vam people <name>",
+                ))
+            } else {
+                Ok(id.to_string())
+            }
+        })
+        .collect()
+}
+
+/// The `POST /v1/runs` body: the spec, and the tagged user ids as `mentions`.
+fn create_request(spec: RunSpec, mentions: &[String]) -> CreateRunRequest {
+    CreateRunRequest {
+        spec: Some(spec),
+        mentions: mentions
+            .iter()
+            .map(|user_id| vam_spec::v1::Mention {
+                user_id: user_id.clone(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
 /// A pin to the caller's own draft: the version `PUT /v1/agents` and `PUT /v1/playbooks` write.
 fn draft_ref(urn: &str) -> ResourceRef {
     ResourceRef {
@@ -440,6 +475,7 @@ async fn start_run(
     inline_agent: Option<AgentSpec>,
     inline_playbook: Option<PlaybookSpec>,
     follow: bool,
+    mentions: &[String],
 ) -> Result<()> {
     let (agent_urn, playbook_urn) =
         inline_urns(&spec, inline_agent.as_ref(), inline_playbook.as_ref())?;
@@ -474,10 +510,7 @@ async fn start_run(
     } else {
         Some(spec.idempotency_key.clone())
     };
-    let req = CreateRunRequest {
-        spec: Some(spec),
-        ..Default::default()
-    };
+    let req = create_request(spec, mentions);
     let body = c
         .post_json("/v1/runs", "vam.v1.CreateRunRequest", &req, idem.as_deref())
         .await?;
@@ -995,6 +1028,46 @@ mod tests {
 
     const SP: &str = "sp_k3q7xw2m5b4n6a7c3d2e3f4g5h";
     const TH: &str = "th_k3q7xw2m5b4n6a7c3d2e3f4g5h";
+
+    #[test]
+    fn mention_flag_is_repeatable_and_sent_as_mentions() {
+        let args = RunArgs::try_parse_from([
+            "run",
+            "agent",
+            "-p",
+            "ask them",
+            "--mention",
+            "usr_aaa",
+            "--mention",
+            " usr_bbb ",
+        ])
+        .unwrap();
+        let launch = direct_launch(args).unwrap();
+        assert_eq!(launch.mentions, vec!["usr_aaa", "usr_bbb"]);
+        let req = super::create_request(Default::default(), &launch.mentions);
+        let body = vam_spec::encoding::proto_to_json("vam.v1.CreateRunRequest", &req).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v["mentions"],
+            json!([{"userId": "usr_aaa"}, {"userId": "usr_bbb"}])
+        );
+        // No flag, no field.
+        let none =
+            direct_launch(RunArgs::try_parse_from(["run", "agent", "-p", "x"]).unwrap()).unwrap();
+        assert!(none.mentions.is_empty());
+        let v: serde_json::Value = serde_json::from_str(
+            &vam_spec::encoding::proto_to_json(
+                "vam.v1.CreateRunRequest",
+                &super::create_request(Default::default(), &none.mentions),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(v.get("mentions").is_none());
+        // An empty value is a usage error.
+        let blank = RunArgs::try_parse_from(["run", "agent", "-p", "x", "--mention", " "]).unwrap();
+        assert!(direct_launch(blank).is_err());
+    }
 
     #[test]
     fn sequence_string_from_proto_json_parses() {
@@ -1567,6 +1640,8 @@ struct Launch {
     playbook: Option<String>,
     inputs: Vec<(String, String)>,
     dry_run: bool,
+    /// `--mention` user ids, sent as `mentions` on the run request.
+    mentions: Vec<String>,
     /// `--model` on a first launch (agent or run file); a thread continue carries its own.
     model: Option<String>,
 }
@@ -1602,6 +1677,7 @@ struct LaunchInput {
     playbook: Option<String>,
     inputs: Vec<(String, String)>,
     dry_run: bool,
+    mentions: Vec<String>,
     /// True for `vam run` with no subcommand.
     direct: bool,
 }
@@ -1622,10 +1698,12 @@ fn direct_launch(args: RunArgs) -> Result<Launch> {
         idempotency_key,
         playbook,
         input,
+        mention,
         dry_run,
         command: _,
     } = args;
     let inputs = parse_input_pairs(&input)?;
+    let mentions = parse_mentions(&mention)?;
     launch_from_input(LaunchInput {
         target: agent,
         file,
@@ -1638,6 +1716,7 @@ fn direct_launch(args: RunArgs) -> Result<Launch> {
         playbook,
         inputs,
         dry_run,
+        mentions,
         direct: true,
     })
 }
@@ -1662,6 +1741,7 @@ fn launch_from_start(
         playbook: None,
         inputs: Vec::new(),
         dry_run: false,
+        mentions: Vec::new(),
         direct: false,
     })
 }
@@ -1679,6 +1759,7 @@ fn launch_from_input(input: LaunchInput) -> Result<Launch> {
         playbook,
         inputs,
         dry_run,
+        mentions,
         direct,
     } = input;
 
@@ -1762,6 +1843,7 @@ fn launch_from_input(input: LaunchInput) -> Result<Launch> {
             playbook: None,
             inputs,
             dry_run,
+            mentions,
             model: None,
         });
     }
@@ -1775,6 +1857,7 @@ fn launch_from_input(input: LaunchInput) -> Result<Launch> {
             playbook: None,
             inputs,
             dry_run,
+            mentions,
             model,
         });
     }
@@ -1794,6 +1877,7 @@ fn launch_from_input(input: LaunchInput) -> Result<Launch> {
             playbook,
             inputs,
             dry_run,
+            mentions,
             model,
         });
     }
@@ -1840,6 +1924,7 @@ async fn launch_run(c: &Client, launch: Launch) -> Result<()> {
         playbook,
         inputs,
         dry_run,
+        mentions,
         model,
     } = launch;
     match source {
@@ -1855,6 +1940,7 @@ async fn launch_run(c: &Client, launch: Launch) -> Result<()> {
                 thread,
                 idempotency_key,
                 model.as_deref(),
+                &mentions,
             )
             .await
         }
@@ -1897,7 +1983,7 @@ async fn launch_run(c: &Client, launch: Launch) -> Result<()> {
                 return Ok(());
             }
             put_model_input(&mut spec, model.as_deref());
-            start_run(c, spec, None, None, follow).await
+            start_run(c, spec, None, None, follow, &mentions).await
         }
         LaunchSource::Continue { workspace, model } => {
             let spec = spec_for_continue(
@@ -1907,7 +1993,7 @@ async fn launch_run(c: &Client, launch: Launch) -> Result<()> {
                 model.as_deref(),
                 idempotency_key,
             )?;
-            start_run(c, spec, None, None, follow).await
+            start_run(c, spec, None, None, follow, &mentions).await
         }
     }
 }
@@ -1947,6 +2033,7 @@ async fn dry_run_file(c: &Client, path: &str) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // flat parameter list is the established call shape; a params struct would change callers
 async fn start_from_path(
     c: &Client,
     path: &str,
@@ -1955,6 +2042,7 @@ async fn start_from_path(
     thread: Option<String>,
     idempotency_key: Option<String>,
     model: Option<&str>,
+    mentions: &[String],
 ) -> Result<()> {
     let (mut spec, inline_agent, inline_playbook) = load_run_inputs(path, prompt)?;
     if let Some(t) = label_only(thread)? {
@@ -1962,7 +2050,7 @@ async fn start_from_path(
     }
     put_model_input(&mut spec, model);
     spec.idempotency_key = idempotency_key.unwrap_or_else(new_idempotency_key);
-    start_run(c, spec, inline_agent, inline_playbook, follow).await
+    start_run(c, spec, inline_agent, inline_playbook, follow, mentions).await
 }
 
 fn classify_run_target(token: &str) -> Result<ClassifiedTarget> {

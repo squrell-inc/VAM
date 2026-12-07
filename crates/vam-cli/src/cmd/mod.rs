@@ -28,6 +28,7 @@ pub mod notifications;
 mod outcomes;
 pub mod pa;
 pub mod passwd;
+pub mod people;
 pub mod permissions;
 pub mod playbook_local;
 pub mod receipt;

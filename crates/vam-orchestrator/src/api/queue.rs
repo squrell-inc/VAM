@@ -112,8 +112,15 @@ async fn start_queued(state: &AppState, row: &InboxRow) -> bool {
     let _starting = store.begin_queue_start(&queued_run);
     // A report that joined this one while it waited is in the stored message (PA-R228).
     crate::delegation::refresh_report_prompt(store, &queued_run, &mut spec);
+    // The message's tags go to the run it starts, without a second check (the recipient is
+    // re-checked when the assistant asks).
     let req = CreateRunRequest {
         spec: Some(*spec),
+        mentions: row
+            .mention_ids()
+            .into_iter()
+            .map(|user_id| vam_spec::v1::Mention { user_id })
+            .collect(),
         ..Default::default()
     };
     match start_run(state, &caller, req, opts).await {

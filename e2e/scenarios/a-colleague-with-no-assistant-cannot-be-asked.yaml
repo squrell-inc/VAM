@@ -35,5 +35,4 @@ mock:
         args:
           toUserId: "{{last:usr_}}"
           message: "Please send me the report."
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

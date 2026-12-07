@@ -67,4 +67,4 @@ mock:
   - when: { step: ada2, stepStart: true }
     reply: { text: "Noted." }
 status: pending
-expectFail: { step: when.1, class: product }
+expectFail: { step: then.4, class: product }

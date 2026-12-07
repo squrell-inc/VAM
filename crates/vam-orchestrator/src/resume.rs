@@ -293,7 +293,12 @@ pub fn ack_logged_steers(store: &SqliteWorkflowStore, run_id: &str) -> i64 {
     let pending: Vec<(i64, String)> = rows
         .iter()
         .filter(|r| r.mode == "STEER" && r.state == crate::inbox_store::STATE_PENDING)
-        .map(|r| (r.seq, r.text.clone()))
+        .map(|r| {
+            (
+                r.seq,
+                crate::mentions::delivered_text(store, &r.text, &r.mention_ids()),
+            )
+        })
         .collect();
     if !pending.is_empty() {
         let logged = crate::inbox::logged_user_messages(store, run_id).unwrap_or_default();

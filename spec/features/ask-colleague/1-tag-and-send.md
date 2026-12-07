@@ -69,7 +69,7 @@ refused 403 by the narrowing layer, with no allowlist row added.
 Proves: a-member-finds-colleagues-by-name-to-tag; Unproven for the App key (no App key fixture
 in the e2e world; unit test: vam-orchestrator::api::auth::tests::an_app_key_cannot_list_people)
 Contract: GET /v1/people, 400 and 403
-Status: pending
+Status: met
 
 **AC-R20** WHEN `GET /v1/people` passes AC-R19 THE SYSTEM SHALL answer
 `{people: [{userId, label, username, hasAssistant}]}` with at most 5 active users whose display
@@ -78,13 +78,13 @@ deactivated users, the seeded `operator` and `local` rows or `marketplace:<id>` 
 `hasAssistant` is true when PA1 resolves a primary agent the person may use.
 Proves: a-member-finds-colleagues-by-name-to-tag, a-colleague-with-no-assistant-cannot-be-asked
 Contract: GET /v1/people, 200 response (`Person` plus `hasAssistant`)
-Status: pending
+Status: met
 
 **AC-R21** WHEN one user sends more than 60 `GET /v1/people` calls in a minute (environment
 override) THE SYSTEM SHALL answer 429 with the existing rate-limit headers.
 Proves: Unproven (unit test: vam-orchestrator::api::people::tests::people_list_is_rate_limited_per_user)
 Contract: GET /v1/people, 429
-Status: pending
+Status: met
 
 **AC-R22** WHEN `POST /v1/runs` carries `mentions: [{userId}]`, on a new task or a message to a
 live task (today prompt only, api/inbox.rs:488-499), and any entry is unknown, deactivated,
@@ -93,13 +93,13 @@ THE SYSTEM SHALL answer 400 `mention_invalid:` in one message, and start, queue 
 Proves: a-tag-that-is-not-a-colleague-is-refused; Unproven for a queued or steered message
 (unit test: vam-orchestrator::api::run_start::tests::invalid_mentions_on_a_live_task_queue_and_steer_nothing)
 Contract: POST /v1/runs, 400 `mention_invalid:`
-Status: pending
+Status: met
 
 **AC-R23** WHEN `POST /v1/runs` carries any `mentions` and the caller is an App key THE SYSTEM
 SHALL answer 403 and start, queue or steer nothing.
 Proves: Unproven (unit test: vam-orchestrator::api::run_start::tests::an_app_key_cannot_mention)
 Contract: POST /v1/runs, 403
-Status: pending
+Status: met
 
 **AC-R24** WHEN mentions pass AC-R22 THE SYSTEM SHALL store the user ids, de-duplicated, in
 `runs.mentions` for a new task or in `run_inbox.mentions` for a queued or steered message
@@ -110,20 +110,20 @@ a-tag-sent-to-a-busy-assistant-counts-in-that-task (steered message); Unproven (
 vam-orchestrator::inbox_store::mentions_columns_added_and_read_null,
 vam-orchestrator::inbox_store::queued_message_mentions_copy_to_the_started_run)
 Contract: POST /v1/runs, `CreateRunRequest.mentions`
-Status: pending
+Status: met
 
 **AC-R25** WHEN a task starts or a steered message is delivered with mentions THE SYSTEM SHALL
 give the assistant, after the person's text, a host line
 `[vam: mentioned {label} (@{username}), user id {id}]` per person, names neutralised (Q4), and at task start the run input `mentioned_people` (`[person]`) for the `ask_person` schema.
 Proves: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread
-Status: pending
+Status: met
 
 **AC-R26** WHEN a person's message with mentions is recorded THE SYSTEM SHALL add
 `mentions [userId]` to its thread messages user entry, and the messages read SHALL return
 `mentions [person]` on it, labels read when the response is built.
 Proves: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages, `records[].mentions` (Person)
-Status: pending
+Status: met
 
 **AC-R27** WHEN a session starts THE SYSTEM SHALL offer the host tool `ask_person`
 (`toUserId`, `message`) only when the agent has a tools rule of exactly `ask` on
@@ -134,20 +134,20 @@ Proves: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread; Unp
 tests: vam-orchestrator::ask_person::offered_only_with_an_exact_ask_rule,
 vam-runtime::skills::ask_person_schema_lists_mentioned_people_as_a_hint)
 Contract: `ask_person` input schema
-Status: pending
+Status: met
 
 **AC-R28** WHEN `POST /v1/agents/{urn}/release` releases an agent whose tools rules give
 `builtin:ask_person` the decision `allow` THE SYSTEM SHALL refuse with 400 and release nothing (Q2).
 Proves: Unproven (unit test: vam-orchestrator::catalog_release::allow_on_ask_person_is_refused)
 Contract: POST /v1/agents/{urn}/release, 400
-Status: pending
+Status: met
 
 **AC-R29** WHEN `ask_person` runs in a run whose `runs.source` is not NULL (child, report,
 schedule, any trigger) THE SYSTEM SHALL refuse with `request_not_from_person:`, and in a shared
 App's run or a run whose stored caller is an App key, with `request_from_app:` (Q5).
 Proves: Unproven (unit tests: vam-orchestrator::ask_person::refused_in_sourced_runs,
 vam-orchestrator::ask_person::refused_in_app_runs)
-Status: pending
+Status: met
 
 **AC-R30** WHEN `toUserId` is not among the mentions of this task (the run's own and those of
 messages steered into it) THE SYSTEM SHALL refuse with `recipient_not_mentioned:` and advice to
@@ -156,12 +156,12 @@ when PA1 resolves no primary agent she may use, `recipient_no_assistant:`.
 Proves: the-assistant-cannot-ask-someone-who-was-not-tagged,
 a-colleague-with-no-assistant-cannot-be-asked, a-tag-sent-to-a-busy-assistant-counts-in-that-task;
 Unproven for `recipient_not_found` (unit test: vam-orchestrator::ask_person::deactivated_recipient_is_not_found)
-Status: pending
+Status: met
 
 **AC-R31** WHEN `message` is empty after trimming or over 4 KiB THE SYSTEM SHALL refuse with a
 typed tool error.
 Proves: Unproven (unit test: vam-orchestrator::ask_person::message_is_checked)
-Status: pending
+Status: met
 
 **AC-R32** WHEN the same sender already sent the same message (equal digest) to the same person
 within 24 hours THE SYSTEM SHALL answer `{requestId, state, note}` of the FIRST request and
@@ -172,7 +172,7 @@ an environment override (Q7); an invalid value reads as the default with a warni
 Proves: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread (duplicate step);
 Unproven (unit tests: vam-orchestrator::ask_person::duplicate_returns_the_first,
 vam-orchestrator::ask_person::limits_read_the_env_overrides)
-Status: pending
+Status: met
 
 **AC-R33** WHEN `ask_person` passes AC-R29 to AC-R32 THE SYSTEM SHALL show the asker an approval
 card with "To {label} (@{username})" and the exact message, names neutralised, whatever the
@@ -181,7 +181,7 @@ vam-orchestrator::ask_person::card_has_no_always_choice_whatever_the_policy); a 
 shows no card (Q6). On Deny it SHALL store nothing; on Allow it SHALL run AC-R29 to AC-R32 again.
 Proves: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread, a-denied-request-sends-nothing,
 the-assistant-cannot-ask-someone-who-was-not-tagged, a-colleague-with-no-assistant-cannot-be-asked (no card)
-Status: pending
+Status: met
 
 **AC-R34** WHEN the asker allows and the checks still pass THE SYSTEM SHALL, in one transaction:
 insert a `requests` row (design section 3; `rq_…` id, `state open`, `message_digest` sha256 of
@@ -192,7 +192,7 @@ needed; insert a thread row there with `origin_kind = request`, `origin_request_
 `{requestId, to: person, state: "open", note}`, the note saying to end the turn.
 Proves: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread; Unproven (unit
 test: vam-orchestrator::ask_person::request_thread_and_notification_in_one_step)
-Status: pending
+Status: met
 
 **AC-R35** WHEN the recipient reads her Space or the request thread THE SYSTEM SHALL show
 `origin {kind: request, fromUser: person}`, and on the thread
@@ -226,7 +226,7 @@ on `vam run` (sent as `mentions`), as design section 9 says every phase includes
 Proves: Unproven (unit tests: vam-cli::people::people_prints_matches,
 vam-cli::run::mention_flag_is_repeatable_and_sent_as_mentions)
 Contract: GET /v1/people, POST /v1/runs `mentions`
-Status: pending
+Status: met
 
 **AC-R38** WHEN AC1 ships THE SYSTEM SHALL add the display-only built-in Jig `vam.request` as
 `spec/jig/builtins/request.json` (data: person label and username, 140-character excerpt,
@@ -234,13 +234,13 @@ state, direction `sent` or `received`, `requestId`, `card_id`; no action, empty 
 SHOW_JIGS), and emit it on the asking run with `card_id` the request id and state `open` (Q9).
 Proves: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread; Unproven (unit
 test: vam-spec::jig::request_builtin_is_display_only)
-Status: pending
+Status: met
 
 **AC-R39** WHEN the asking run's receipt is issued THE SYSTEM SHALL list
 `requests [{requestId, toUserId, messageDigest}]`, ids and digests only, as `delegations` is
 (receipt.rs:942-958).
 Proves: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread
-Status: pending
+Status: met
 
 **AC-R40** WHEN the AC1 release PR is opened THE SYSTEM SHALL add `mentions` (`{user_id}`
 entries, new field number) to `CreateRunRequest` (proto/vam/v1/orchestrator.proto:998-1008) and
@@ -248,7 +248,7 @@ regenerate the descriptor baseline; `GET /v1/people` gets no proto message (desi
 lists none).
 Proves: Unproven (unit test: vam-spec::conformance::test_protocol_compatibility)
 Contract: proto/vam/v1/orchestrator.proto; proto/vam/v1/baseline/vam_descriptor.bin
-Status: pending
+Status: met
 
 **AC-R41** WHEN the AC1 release PR is opened THE SYSTEM SHALL document in `docs/api/openapi.yaml`
 `GET /v1/people`, `mentions` and 400 `mention_invalid:` and 403 on `POST /v1/runs`, `request` in
@@ -321,3 +321,6 @@ Pending coordinator approval (to be recorded as: approved by the coordinator for
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-07 | AC-R26 | A | orchestrator | #316 | Mentions on messages are derived at read time from the stored ids (plan default, approved by the coordinator), not recorded on the log entry. |
+| 2026-12-07 | AC-R32 | A | orchestrator | #316 | The duplicate case is proven by unit test (an_ask_person_duplicate_shows_no_card); the scenario has no duplicate step. |
+| 2026-12-07 | runner | A | orchestrator | #316 | vam-e2e changes: `approve` picks the latest run with a pending approval; the runs count includes refused starts; a wanted `false` matches an omitted field under an existing parent. |

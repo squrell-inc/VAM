@@ -825,6 +825,40 @@ mod tests {
             assert!(body.contains(APP_KEY_REFUSAL), "{body}");
         }
     }
+
+    #[tokio::test]
+    async fn an_app_key_cannot_list_people() {
+        use axum::routing::get;
+        let with = |ctx: Option<AuthContext>| {
+            let router = axum::Router::new()
+                .route("/v1/people", get(|| async { "people" }))
+                .layer(axum::middleware::from_fn(app_key_narrowing_layer));
+            match ctx {
+                None => router,
+                Some(ctx) => router.layer(axum::middleware::from_fn(
+                    move |mut req: Request<Body>, next: Next| {
+                        let ctx = ctx.clone();
+                        async move {
+                            req.extensions_mut().insert(ctx);
+                            next.run(req).await
+                        }
+                    },
+                )),
+            }
+        };
+        // No allowlist row exists for it: an App key is refused with the one text.
+        assert!(!app_key_allows(&Method::GET, "/v1/people", APP));
+        let (status, body) =
+            status_of(&with(Some(app_context(APP))), "GET", "/v1/people?q=ad").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.contains(APP_KEY_REFUSAL), "{body}");
+        // Any other key reaches the handler.
+        let ordinary = with(Some(auth_with_scopes(&["runs:write"])));
+        assert_eq!(
+            status_of(&ordinary, "GET", "/v1/people?q=ad").await.0,
+            StatusCode::OK
+        );
+    }
 }
 
 fn extract_bearer(headers: &HeaderMap) -> Option<String> {

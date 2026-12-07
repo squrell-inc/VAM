@@ -637,6 +637,19 @@ async fn main() {
     // Read once at start, so an invalid value warns here (PA-R208, owner decision 6).
     let delegation_limit = vam_orchestrator::delegation::init_limit_from_env();
     tracing::info!("delegations per task: {delegation_limit}");
+    // Ask-colleague limits, read once so an invalid value warns here (AC-R21, AC-R22).
+    tracing::info!(
+        "mentions per message: {}; people lookups per minute: {}",
+        vam_orchestrator::mentions::max_mentions(),
+        vam_orchestrator::api::people::per_minute()
+    );
+    let ask_limits = vam_orchestrator::ask_person::init_limits_from_env();
+    tracing::info!(
+        "ask_person requests per task: {}, per day: {}, open per pair: {}",
+        ask_limits.per_task,
+        ask_limits.per_day,
+        ask_limits.open_per_pair
+    );
     // Terminal runs that never got a receipt (a crash between the end and the issue).
     let reconciled = vam_orchestrator::receipt::issue_missing_receipts(&store, 0);
     if reconciled > 0 {
