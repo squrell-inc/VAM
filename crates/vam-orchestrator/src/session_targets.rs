@@ -36,6 +36,8 @@ const PLAYBOOK_CONTROL_TOOLS: &[&str] = &[
     "check_playbook_finish",
     crate::playbook_activation::START_PLAYBOOK_TOOL,
     crate::notifications_tool::TOOL,
+    // Read-only and decided like any built-in: `builtin:memory`, no opt-in rule.
+    crate::memory_tool::TOOL,
     // A host tool with no skill: without this it would get no target. Classified as
     // `builtin:delegate_run` (PA-R202).
     crate::delegation::TOOL,
@@ -1015,6 +1017,36 @@ mod tests {
                 assert_eq!(row.agent_rule, ScopeRule::Deny, "{name} {kind:?}");
             }
         }
+    }
+
+    #[test]
+    fn memory_is_a_builtin_target_decided_like_any_read_only_builtin() {
+        let cat = [crate::memory_tool::catalog_entry()];
+        let (rows, skipped) = targets_for_agent(Some(&deny_by_default()), &draft(), &cat, &[]);
+        assert!(skipped.is_empty());
+        let row = by_name(&rows, "memory");
+        assert_eq!(row.target, "builtin:memory");
+        assert_eq!(row.source_kind, SourceKind::Builtin);
+        assert_eq!(row.agent_rule, ScopeRule::Deny);
+        assert!(row.agent_deny_is_default());
+        // An allow rule opts back in under `default: deny`.
+        let mut permissions = deny_by_default();
+        permissions.tools.as_mut().unwrap().rules = vec![PermissionRule {
+            target: "builtin:memory".to_string(),
+            decision: PermissionDecision::Allow as i32,
+        }];
+        let (rows, _) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+        assert_eq!(by_name(&rows, "memory").agent_rule, ScopeRule::Allow);
+        // A permissive default allows it with no rule.
+        let allow = AgentPermissions {
+            tools: Some(ToolPermissions {
+                default: ToolDefault::Allow as i32,
+                rules: vec![],
+            }),
+            ..Default::default()
+        };
+        let (rows, _) = targets_for_agent(Some(&allow), &draft(), &cat, &[]);
+        assert_eq!(by_name(&rows, "memory").agent_rule, ScopeRule::Allow);
     }
 
     #[test]

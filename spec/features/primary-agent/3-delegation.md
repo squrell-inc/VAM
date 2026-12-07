@@ -53,9 +53,10 @@ result comes back into the asking thread exactly once, labelled as the other age
 
 **PA-R201** WHEN a session starts for an agent whose policy names exactly `builtin:delegate_run`
 (owner decision 3), whatever the run's source, THE SYSTEM SHALL offer the host tool `delegate_run`
-with `agentUrn` (required; at most 20 agents the person may use, the run's own left out), `title`
+with `agentUrn` (required; any URN, with a hint list of at most 5 recently used agents the person
+may use, the run's own left out; amended by memory M2 and D2), `title`
 (1 to 80 chars), `message` (up to 32 KiB) and optional `threadId`.
-Proves: the-assistant-hands-work-to-another-agent-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::agent_list_leaves_out_the_caller_and_stops_at_20)
+Proves: the-assistant-hands-work-to-another-agent-and-reports-back; Unproven (unit test: vam-orchestrator::delegation::agent_list_leaves_out_the_caller_and_stops_at_max_agents)
 Contract: `delegate_run` input schema (beside `notifications_list_tool_spec`, `crates/vam-runtime/src/skills.rs:529`)
 Status: met
 
@@ -315,3 +316,5 @@ All fifteen recommendations were taken ("go with recommendations").
 | 2026-12-03 | PA-R224 | B | Roshan (card) | close | Scenario the-assistant-hands-work-to-another-agent-and-reports-back then.5 matches the one `report` task_start on the asking thread (`any: true, max: 1`), because that thread also holds the person's task starts (R224). No behaviour change. |
 | 2026-12-03 | PA-R231 | A | plan (class A) | W8 | `requestDelegate.agentUrn` names the asking run's agent, as decision 9 and "the child's requesting run and agent" read. |
 | 2026-12-03 | PA-R204 | B | Roshan | DS1 W1 | Amended by daily-start DS1 (DS-R1, DS-R2): a run whose `runs.source` is exactly `broker:vam.schedule`, and which is not a shared App's run, may call `delegate_run`; every other sourced run and every shared App run is still refused, with the text "only a run a person or their schedule started may hand a job to another agent". Its child and report copies are re-checked as a grant (DS-R4). See `spec/features/daily-start/1-scheduled-hand-off.md`. |
+| 2026-12-07 | PA-R201 | B | Roshan | design | Amended by memory M2 (MD-R12, MD-R13): `agentUrn` has no `enum`; any URN is accepted and PA-R205 to PA-R207 decide. The at most 20 agents become a hint list in the description, which also says "find others with memory" (scope Q3, Roshan 2026-12-07). |
+| 2026-12-07 | PA-R201 | B | Roshan | D2 | The hint list holds at most 5 agents (`delegation::MAX_AGENTS`), was 20 (memory D2, approved by Roshan 2026-12-07 16:39Z: "lets go with your recommendation before release"). |

@@ -882,6 +882,50 @@ impl SessionSecurityContext {
                 },
                 Err(msg) => return tool_error_response(msg),
             }
+        } else if adapter_id == crate::memory_tool::TOOL
+            || tool_name == crate::memory_tool::TOOL
+            || adapter_id.starts_with("memory:")
+        {
+            // The `run` kind never reaches the host; only `kind: agents` is answered here (MD-R2).
+            // Run, person and admin flag come from the leased run, never from the arguments.
+            let outcome = crate::memory_tool::answer_agents(
+                store,
+                &run_id,
+                crate::delegation::session_opted_in(store, &self.session_id),
+                &args,
+            );
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            match outcome {
+                Ok(text) => HostToolOutput {
+                    text,
+                    artifact: None,
+                },
+                // A typed refusal goes back as is, never wrapped in `tool_error:`, so the guest
+                // shows it as the refusal it is and the receipt does not count it (MD-R10).
+                Err(msg) => {
+                    let text = if msg.starts_with("memory_") {
+                        msg
+                    } else {
+                        crate::memory_tool::unavailable_text()
+                    };
+                    return ExecuteHostToolResponse {
+                        text_result: text,
+                        artifact_relpath: String::new(),
+                        artifact_bytes: Vec::new(),
+                        extra_artifacts: Vec::new(),
+                        error: None,
+                    };
+                }
+            }
         } else if adapter_id == crate::delegation::TOOL || tool_name == crate::delegation::TOOL {
             // Reached only after the policy allowed it or the person allowed it on the card.
             // Run, owner and source come from the leased run, never from the arguments.

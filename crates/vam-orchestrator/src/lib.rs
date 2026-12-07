@@ -74,6 +74,7 @@ pub mod mcp_client;
 pub(crate) mod mcp_oauth_refresh;
 pub mod mcp_registry;
 pub mod member_draft;
+pub mod memory_tool;
 pub mod mentions;
 pub mod metrics_scrape;
 pub mod node_base;

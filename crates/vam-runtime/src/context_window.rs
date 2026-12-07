@@ -210,14 +210,25 @@ fn tool_name_for(messages: &[ChatMessage], before: usize, call_id: &str) -> Stri
 }
 
 /// The placeholder for a cleared result. It names the file when the output was
-/// written to one, otherwise the `tool_call_id` that finds the thread-log record.
-pub fn clear_placeholder(tool: &str, call_id: &str, bytes: usize, file: Option<&str>) -> String {
+/// written to one; otherwise, when the VM kept a copy (`in_memory`), it says how to
+/// reopen it with the `memory` tool, and when it did not (memory not offered, or a
+/// result from before this task), it says to re-run the tool.
+pub fn clear_placeholder(
+    tool: &str,
+    call_id: &str,
+    bytes: usize,
+    file: Option<&str>,
+    in_memory: bool,
+) -> String {
     match file {
         Some(path) => format!(
             "{CLEARED_PREFIX}{tool} result ({bytes} bytes, call {call_id}). Full output: read_file {path} if needed]"
         ),
+        None if in_memory => format!(
+            "{CLEARED_PREFIX}{tool} result ({bytes} bytes, call {call_id}). Open it with memory {{kind: run, open: {call_id}}} if needed]"
+        ),
         None => format!(
-            "{CLEARED_PREFIX}{tool} result ({bytes} bytes, call {call_id}). Full text is in the thread log (record for call {call_id}); re-run the tool if needed]"
+            "{CLEARED_PREFIX}{tool} result ({bytes} bytes, call {call_id}). Re-run the tool if needed]"
         ),
     }
 }
@@ -240,6 +251,19 @@ pub fn clear_old_results_from(
     messages: &mut [ChatMessage],
     floor: usize,
     file_of: impl Fn(&str) -> Option<String>,
+) -> usize {
+    clear_old_results_keeping(messages, floor, file_of, |_, _, _| false)
+}
+
+/// [`clear_old_results_from`] that hands every cleared result that was not
+/// written to a file to `keep(call_id, tool, original_text)` first, so the VM
+/// can hold the copy for the `memory` tool (MC-R6). `keep` answers whether it
+/// kept the copy; only then does the placeholder point to `memory`.
+pub fn clear_old_results_keeping(
+    messages: &mut [ChatMessage],
+    floor: usize,
+    file_of: impl Fn(&str) -> Option<String>,
+    mut keep: impl FnMut(&str, &str, &str) -> bool,
 ) -> usize {
     let tool_indices: Vec<usize> = messages
         .iter()
@@ -269,11 +293,14 @@ pub fn clear_old_results_from(
     for &i in &eligible {
         let tool = tool_name_for(messages, i, &messages[i].tool_call_id);
         let file = file_of(&messages[i].content);
+        let in_memory =
+            file.is_none() && keep(&messages[i].tool_call_id, &tool, &messages[i].content);
         let placeholder = clear_placeholder(
             &tool,
             &messages[i].tool_call_id,
             messages[i].content.len(),
             file.as_deref(),
+            in_memory,
         );
         messages[i].content = placeholder;
     }
@@ -439,6 +466,58 @@ mod tests {
         let first = m.iter().find(|x| x.role == "tool").unwrap();
         assert!(first.content.contains("read_file notes/out.txt"));
         assert!(!first.content.contains("thread log"));
+        assert!(!first.content.contains("memory"));
+    }
+
+    #[test]
+    fn the_placeholder_points_to_memory() {
+        let text = clear_placeholder("grep", "call-7", 4096, None, true);
+        assert_eq!(
+            text,
+            "[Cleared grep result (4096 bytes, call call-7). Open it with memory {kind: run, open: call-7} if needed]"
+        );
+        let mut m = conversation(8, 20_000);
+        let mut kept = Vec::new();
+        clear_old_results_keeping(
+            &mut m,
+            0,
+            |_| None,
+            |id, _, text| {
+                kept.push((id.to_string(), text.len()));
+                true
+            },
+        );
+        let first = m.iter().find(|x| x.role == "tool").unwrap();
+        assert!(first
+            .content
+            .contains("Open it with memory {kind: run, open: "));
+        assert!(!kept.is_empty());
+        assert!(kept.iter().all(|(_, n)| *n == 20_000));
+        let mut files = conversation(8, 20_000);
+        let mut kept_files = 0;
+        clear_old_results_keeping(
+            &mut files,
+            0,
+            |_| Some("a.txt".into()),
+            |_, _, _| {
+                kept_files += 1;
+                true
+            },
+        );
+        assert_eq!(kept_files, 0, "a result written to a file is not copied");
+    }
+
+    #[test]
+    fn a_result_with_no_kept_copy_says_to_re_run_the_tool() {
+        assert_eq!(
+            clear_placeholder("grep", "call-7", 4096, None, false),
+            "[Cleared grep result (4096 bytes, call call-7). Re-run the tool if needed]"
+        );
+        let mut m = conversation(8, 20_000);
+        assert!(clear_old_results_keeping(&mut m, 0, |_| None, |_, _, _| false) > 0);
+        let first = m.iter().find(|x| x.role == "tool").unwrap();
+        assert!(first.content.contains("Re-run the tool"));
+        assert!(!first.content.contains("memory"));
     }
     #[test]
     fn clearing_never_touches_messages_below_the_floor() {

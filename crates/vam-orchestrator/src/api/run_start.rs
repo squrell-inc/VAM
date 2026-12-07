@@ -755,6 +755,17 @@ pub async fn start_run(
         Vec::new()
     };
     spec.inputs = crate::delegation::insert_agents(spec.inputs.clone(), &delegate_agents);
+    // The `memory` kinds this run is offered (MD-R1): `agents` only where `delegate_run` is
+    // offered and the run may hand off (the one source rule, PA-R204 as amended by DS-R1).
+    let may_hand_off = caller.app_id.is_none()
+        && crate::delegation::may_hand_off(
+            caller.source.record().as_deref(),
+            !spec.app_id.is_empty(),
+        );
+    spec.inputs = crate::memory_tool::insert_kinds(
+        spec.inputs.clone(),
+        crate::delegation::offers(agent.permissions.as_ref()) && may_hand_off,
+    );
 
     // Tags (AC-R25): the host line per person after the person's text, and the people as the
     // reserved run input the `ask_person` schema reads. A client-sent value is dropped.

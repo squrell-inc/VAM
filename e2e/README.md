@@ -335,6 +335,12 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
 - A chat text may carry several `e2e-step:` markers (a replayed history); the
   mock uses the last one. Mock rule `anyContains` matches any earlier
   non-system message, so a follow-up can depend on an earlier tool result.
+- Mock rules also read what the request offers: `offersTool: <name>` holds when the request's tool
+  list has a tool of that name, and `systemContains: <text>` when a system message contains the text.
+  Use both to show that a tool and its prompt section are present for one agent and absent for another.
+- An `agent` piece with `copies: n` (1 to 50, no `fixedUrn`) makes `n` agents from its body, named
+  `<name>-1` to `<name>-<n>` and released like the piece. `{{urn:<piece>}}` is the first copy's URN. Use
+  it to fill the catalog with usable agents beside the ones a scenario names.
 - Assert what a user sees (CLI, API, events), not internals.
 - New scenarios land `status: pending` and must fail at the step the phase adds
   (class `product`; `expectFail.step` is `when.N`, `then.N` or `given` when an `org` piece's create is

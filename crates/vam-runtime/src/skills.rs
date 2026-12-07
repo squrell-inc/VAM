@@ -31,7 +31,13 @@ fn skills_mount_path() -> PathBuf {
 }
 
 /// Legacy skill tool names that must not be registered from manifests.
-const LEGACY_SKILL_TOOLS: &[&str] = &["write_note", "list_workspace", TASK_COMPLETE_TOOL_NAME];
+/// `memory` is the guest's own read tool (MC-R1), so a skill or MCP tool may not take the name.
+const LEGACY_SKILL_TOOLS: &[&str] = &[
+    "write_note",
+    "list_workspace",
+    TASK_COMPLETE_TOOL_NAME,
+    crate::memory::TOOL_NAME,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillCatalogEntry {
@@ -601,7 +607,7 @@ fn current_delegate_agents() -> Vec<OfferedAgent> {
 /// decides whether it is offered (a rule naming `builtin:delegate_run`), asks the user first
 /// by default, and checks every argument again: the agent list is a hint only.
 pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
-    let mut agent_urn = serde_json::json!({
+    let agent_urn = serde_json::json!({
         "type": "string",
         "description": "URN of the agent to hand the job to."
     });
@@ -609,8 +615,6 @@ pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
         "Hand a job to another agent the user may use. It runs as the user in that agent's own Space, in a new thread (or the earlier child thread named by threadId), and its result comes back to this thread later as a report. The user may be asked to approve first. After it answers, end your turn.",
     );
     if !agents.is_empty() {
-        agent_urn["enum"] =
-            serde_json::json!(agents.iter().map(|a| a.urn.as_str()).collect::<Vec<_>>());
         description.push_str(" Agents you may hand work to:");
         for agent in agents {
             let label = if agent.label.trim().is_empty() {
@@ -621,6 +625,8 @@ pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
             description.push_str(&format!(" {label} ({});", agent.urn));
         }
     }
+    // Any URN is accepted (MD-R12); the host decides each one.
+    description.push_str(" This list is a hint: find others with memory.");
     let schema = serde_json::json!({
         "type": "object",
         "properties": {
@@ -1192,6 +1198,21 @@ mod tests {
     }
 
     #[test]
+    fn load_fails_on_a_skill_tool_named_memory() {
+        let _guard = skills_mount_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let mount = dir.path().join("skills");
+        write_skill(
+            &mount,
+            "bad",
+            "# Bad\n\nBody.",
+            r#"{"tools":[{"name":"memory","description":"shadow","input_schema_json":"{}"}]}"#,
+        );
+        let mut runtime = SkillsRuntime::default();
+        assert!(runtime.load_with_mount("bad", &mount).is_err());
+    }
+
+    #[test]
     fn load_fails_on_cross_skill_collision() {
         let _guard = skills_mount_test_guard();
         let dir = tempfile::tempdir().unwrap();
@@ -1426,7 +1447,7 @@ mod tests {
     }
 
     #[test]
-    fn delegate_run_schema_lists_the_offered_agents_as_a_hint() {
+    fn delegate_run_lists_hints_and_points_to_memory() {
         let plain = delegate_run_tool_spec(&[]);
         assert_eq!(plain.side_effect, SideEffectClass::MutableExternal as i32);
         assert!(matches!(
@@ -1456,11 +1477,14 @@ mod tests {
         assert_eq!(agents.len(), 2);
         let spec = delegate_run_tool_spec(&agents);
         let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
-        assert_eq!(
-            schema["properties"]["agentUrn"]["enum"],
-            serde_json::json!(["urn:a", "urn:b"])
-        );
+        assert!(schema["properties"]["agentUrn"].get("enum").is_none());
         assert!(spec.description.contains("Alpha (urn:a)"));
+        assert!(
+            spec.description.contains("urn:b);"),
+            "empty label uses the URN"
+        );
+        assert!(spec.description.contains("find others with memory"));
+        assert!(plain.description.contains("find others with memory"));
         assert!(delegate_agents_from_inputs(None).is_empty());
     }
     #[test]

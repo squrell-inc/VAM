@@ -358,6 +358,14 @@ pub struct DelegationFacts {
     pub reports: Vec<(String, Option<String>)>,
 }
 
+/// The `memory` tool facts of one run: answered calls per kind (MC-R13) and the agent URNs the
+/// agents kind returned, each once, in the order first returned (MD-R11). Never a query.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryFacts {
+    pub reads: std::collections::BTreeMap<String, u64>,
+    pub agents: Vec<String>,
+}
+
 /// Everything the builder reads; plain data so the builder is a pure function.
 pub struct Input {
     pub run_id: String,
@@ -379,6 +387,7 @@ pub struct Input {
     /// node first started with the effects section (the Phase 1 object is written).
     pub effects: Option<Vec<EffectRow>>,
     pub delegation: DelegationFacts,
+    pub memory: MemoryFacts,
 }
 
 // ---- gather -------------------------------------------------------------------------------
@@ -505,6 +514,7 @@ pub fn gather(
         harness: spec.as_ref().and_then(harness_fact),
         effects,
         delegation: crate::delegation::receipt_facts(store, run_id),
+        memory: crate::memory_tool::receipt_facts(store, run_id),
     })
 }
 
@@ -1062,6 +1072,15 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
             .collect();
         r.insert("requestReports".into(), Value::Array(reports));
     }
+    // MC-R13: counts per kind, never a query or a returned text; absent with no answered call.
+    if input.memory.reads.values().any(|n| *n > 0) {
+        let mut memory = Map::new();
+        memory.insert("reads".into(), json!(input.memory.reads));
+        if !input.memory.agents.is_empty() {
+            memory.insert("agents".into(), json!(input.memory.agents));
+        }
+        r.insert("memory".into(), Value::Object(memory));
+    }
     put(&mut r, "startedAt", input.facts.created_at.map(Value::from));
     put(&mut r, "endedAt", input.facts.ended_at.map(Value::from));
 
@@ -1466,7 +1485,43 @@ mod tests {
             harness: None,
             effects: None,
             delegation: DelegationFacts::default(),
+            memory: MemoryFacts::default(),
         }
+    }
+
+    #[test]
+    fn the_memory_block_lists_the_returned_agent_urns() {
+        let mut i = input();
+        i.memory.reads.insert("agents".into(), 2);
+        i.memory.agents = vec!["urn:a".into(), "urn:b".into()];
+        let r = build(&i).unwrap().0;
+        assert_eq!(
+            r["memory"],
+            json!({"reads": {"agents": 2}, "agents": ["urn:a", "urn:b"]})
+        );
+        // No agents read: the block has no `agents` key (and is absent with no read at all).
+        i.memory.agents.clear();
+        assert_eq!(
+            build(&i).unwrap().0["memory"],
+            json!({"reads": {"agents": 2}})
+        );
+        i.memory.reads.clear();
+        assert!(build(&i).unwrap().0.get("memory").is_none());
+    }
+
+    #[test]
+    fn the_memory_block_counts_reads_per_kind() {
+        let (plain, _) = build(&input()).unwrap();
+        assert!(plain.get("memory").is_none());
+        let mut i = input();
+        i.memory.reads.insert("run".into(), 2);
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(r["memory"], json!({"reads": {"run": 2}}));
+        let mut without = r.clone();
+        without.as_object_mut().unwrap().remove("memory");
+        assert_eq!(without, plain);
+        i.memory.reads.insert("run".into(), 0);
+        assert!(build(&i).unwrap().0.get("memory").is_none());
     }
 
     #[test]

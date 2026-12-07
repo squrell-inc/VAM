@@ -37,8 +37,8 @@ pub const SCHEDULE_RUN_SOURCE: &str = "broker:vam.schedule";
 /// Run-input field carrying the agents the tool offers (a JSON array of [`OfferedAgent`], as a
 /// string). Host-written; a caller cannot set it.
 pub const AGENTS_FIELD: &str = "delegate_agents";
-/// At most this many agents are offered (PA-R201).
-pub const MAX_AGENTS: usize = 20;
+/// At most this many agents are offered as a hint (PA-R201, D2: 5, Roshan 2026-12-07).
+pub const MAX_AGENTS: usize = 5;
 /// `title` is 1 to 80 characters (PA-R201).
 pub const MAX_TITLE_CHARS: usize = 80;
 /// `message` is at most 32 KiB (PA-R201).
@@ -319,6 +319,14 @@ pub fn offers(permissions: Option<&vam_spec::v1::AgentPermissions>) -> bool {
         })
 }
 
+/// The run-source rule of PA-R204 as amended by DS-R1, in one place: a person's run (`source`
+/// `None`) or exactly a schedule broker's run may hand off; a child, a report, any other trigger
+/// and any shared App's run may not. `delegate_run`'s checks, the advertised `memory` kinds
+/// (MD-R1) and the `memory` agents answer (MD-R2) all read it.
+pub fn may_hand_off(source: Option<&str>, shared_app: bool) -> bool {
+    !shared_app && matches!(source, None | Some(SCHEDULE_RUN_SOURCE))
+}
+
 /// Host-side lookup for a session: the agent the run is pinned to, never the tool args.
 pub fn session_opted_in(store: &SqliteWorkflowStore, session_id: &str) -> bool {
     crate::policy_legacy::load_session_agent(store, session_id, None)
@@ -352,6 +360,30 @@ pub struct OfferedAgent {
     pub label: String,
 }
 
+/// The URNs of the agents a person may be offered, in the order `agent_list` ranks them: those
+/// with a released version and the person's own, the one they ran most recently first. No access
+/// rule is applied here; every caller reads access per agent.
+pub(crate) fn candidate_urns(
+    store: &SqliteWorkflowStore,
+    owner_user_id: &str,
+) -> Result<Vec<String>, OrchestratorError> {
+    let owner = crate::owner::resolved_owner(owner_user_id).to_string();
+    let c = store
+        .connection
+        .lock()
+        .map_err(|_| OrchestratorError::StorageUnavailable)?;
+    let mut stmt = c.prepare(
+        "SELECT a.urn FROM agents a
+         WHERE a.channel = 'released' OR a.owner_user_id = ?1
+         GROUP BY a.urn
+         ORDER BY COALESCE((SELECT MAX(r.rowid) FROM runs r
+                            WHERE r.agent_urn = a.urn AND r.owner_user_id = ?1), 0) DESC,
+                  MAX(a.rowid) DESC",
+    )?;
+    let rows = stmt.query_map([&owner], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// Up to [`MAX_AGENTS`] agents the person may use, most recently run by them first, the run's
 /// own agent left out (PA-R201). "May use" is the catalog's own admitted read with the agent
 /// access rule (`get_agent_record_visible`, PA1); a hint only, the tool's checks decide.
@@ -361,23 +393,7 @@ pub fn agent_list(
     org_admin: bool,
     caller_agent_urn: &str,
 ) -> Result<Vec<OfferedAgent>, OrchestratorError> {
-    let owner = crate::owner::resolved_owner(owner_user_id).to_string();
-    let candidates: Vec<String> = {
-        let c = store
-            .connection
-            .lock()
-            .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        let mut stmt = c.prepare(
-            "SELECT a.urn FROM agents a
-             WHERE a.channel = 'released' OR a.owner_user_id = ?1
-             GROUP BY a.urn
-             ORDER BY COALESCE((SELECT MAX(r.rowid) FROM runs r
-                                WHERE r.agent_urn = a.urn AND r.owner_user_id = ?1), 0) DESC,
-                      MAX(a.rowid) DESC",
-        )?;
-        let rows = stmt.query_map([&owner], |row| row.get::<_, String>(0))?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
+    let candidates = candidate_urns(store, owner_user_id)?;
     let mut out = Vec::new();
     for urn in candidates {
         if out.len() >= MAX_AGENTS {
@@ -441,9 +457,14 @@ pub fn run_offered_agents(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Offe
 // ---------------------------------------------------------------------------------------------
 
 /// The approval card's message for a `delegate_run` call: the agent, the title and the exact
-/// message (PA-R202). The agent's label comes only from the run's offered list (agents the
-/// person may use), so a hidden agent's name never shows; otherwise the URN as asked.
-pub fn approval_message(args: &serde_json::Value, offered: &[OfferedAgent]) -> String {
+/// message (PA-R202). The agent's label comes from the run's offered list, else from `read_name`
+/// (an access-checked read that answers a name only for an agent the person may use, MD-R14);
+/// otherwise the URN as asked, so a hidden or missing agent's name never shows.
+pub fn approval_message(
+    args: &serde_json::Value,
+    offered: &[OfferedAgent],
+    read_name: &dyn Fn(&str) -> Option<String>,
+) -> String {
     let text = |key: &str| {
         args.get(key)
             .and_then(serde_json::Value::as_str)
@@ -451,8 +472,13 @@ pub fn approval_message(args: &serde_json::Value, offered: &[OfferedAgent]) -> S
             .to_string()
     };
     let urn = text("agentUrn");
-    let agent = match offered.iter().find(|a| a.urn == urn) {
-        Some(a) => format!("{} ({urn})", a.label),
+    let label = offered
+        .iter()
+        .find(|a| a.urn == urn)
+        .map(|a| a.label.clone())
+        .or_else(|| read_name(&urn));
+    let agent = match label {
+        Some(label) => format!("{label} ({urn})"),
         None => urn.clone(),
     };
     let mut out = format!(
@@ -465,6 +491,46 @@ pub fn approval_message(args: &serde_json::Value, offered: &[OfferedAgent]) -> S
     }
     out.push_str(&format!("Message:\n{}", text("message")));
     out
+}
+
+/// The display name of `urn` when it is Usable for `owner` (the catalog's access-checked read,
+/// `get_agent_record_visible`); `None` for a Visible, Hidden or missing agent (MD-R14).
+pub fn usable_display_name(
+    store: &SqliteWorkflowStore,
+    urn: &str,
+    owner_user_id: &str,
+    org_admin: bool,
+) -> Option<String> {
+    let record = store
+        .get_agent_record_visible(urn, owner_user_id, org_admin)
+        .ok()?;
+    record
+        .spec
+        .as_ref()
+        .map(|s| s.display_name.trim().to_string())
+        .filter(|l| !l.is_empty())
+}
+
+/// [`approval_message`] for the run that asks: the person and their admin flag come from the
+/// run (its owner and stored caller), never from the arguments.
+pub fn approval_message_for_run(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    args: &serde_json::Value,
+) -> String {
+    let owner = store.run_owner_user_id(run_id).unwrap_or_default();
+    let org_admin = store
+        .run_caller(run_id)
+        .ok()
+        .flatten()
+        .and_then(|c| c.to_caller(store).ok())
+        .is_some_and(|c| c.users_admin);
+    approval_message(args, &run_offered_agents(store, run_id), &|urn| {
+        if owner.trim().is_empty() {
+            return None;
+        }
+        usable_display_name(store, urn, &owner, org_admin)
+    })
 }
 
 /// `<code>: <advice>`, the typed tool error shape (`grants.rs` `refuse`).
@@ -570,16 +636,12 @@ pub(crate) fn check_with_limit(
     if run_id.trim().is_empty() {
         return Err(unchecked("the run"));
     }
-    match store.run_source(run_id) {
-        Ok(None) => {}
-        Ok(Some(source)) if source == SCHEDULE_RUN_SOURCE => {}
-        Ok(Some(_)) => return Err(not_from_person()),
-        Err(_) => return Err(unchecked("the run")),
-    }
-    match store.run_shared_app_id(run_id) {
-        Ok(None) => {}
-        Ok(Some(_)) => return Err(not_from_person()),
-        Err(_) => return Err(unchecked("the run")),
+    let source = store.run_source(run_id).map_err(|_| unchecked("the run"))?;
+    let shared_app = store
+        .run_shared_app_id(run_id)
+        .map_err(|_| unchecked("the run"))?;
+    if !may_hand_off(source.as_deref(), shared_app.is_some()) {
+        return Err(not_from_person());
     }
     let owner = store
         .run_owner_user_id(run_id)
@@ -1957,7 +2019,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_list_leaves_out_the_caller_and_stops_at_20() {
+    fn agent_list_leaves_out_the_caller_and_stops_at_max_agents() {
         let store = SqliteWorkflowStore::in_memory().unwrap();
         store.initialize_catalog_schema().unwrap();
         for user in ["u1", "owner"] {
@@ -2006,7 +2068,7 @@ mod tests {
         assert_eq!(list[0].label, "Agent 3");
         assert_eq!(list[1].urn, urn(7));
 
-        // The caller's own slot is not counted against the 20.
+        // The caller's own slot is not counted against MAX_AGENTS.
         let all = agent_list(&store, "owner", false, caller).unwrap();
         assert_eq!(all.len(), MAX_AGENTS);
         assert!(all.iter().all(|a| a.urn != caller));
@@ -2160,13 +2222,55 @@ mod tests {
             urn: "urn:vam:agent:local.vam.dev/acme/kid".into(),
             label: "Kid".into(),
         }];
-        let text = approval_message(&args, &offered);
+        let text = approval_message(&args, &offered, &|_| None);
         assert!(text.contains("Agent: Kid (urn:vam:agent:local.vam.dev/acme/kid)"));
         assert!(text.contains("Title: Write the note"));
         assert!(text.ends_with("Message:\nLine one.\nLine two, exactly."));
         // Not on the offered list: the URN only, no label from the catalog.
-        let text = approval_message(&args, &[]);
+        let text = approval_message(&args, &[], &|_| None);
         assert!(text.contains("Agent: urn:vam:agent:local.vam.dev/acme/kid\n"));
+    }
+
+    #[test]
+    fn approval_label_comes_from_an_access_checked_read() {
+        let store = world();
+        let run = person_run(&store);
+        let card = |urn: &str| {
+            approval_message_for_run(
+                &store,
+                &run,
+                &serde_json::json!({"agentUrn": urn, "title": "T", "message": "M"}),
+            )
+        };
+        // Usable but not in the hint list (none is stored): the display name from the read.
+        assert!(
+            card(KID).contains(&format!("Agent: Kid ({KID})\n")),
+            "{}",
+            card(KID)
+        );
+        // Visible (to request), Hidden and missing: the URN only, never a name.
+        for urn in [VISIBLE, HIDDEN, MISSING] {
+            let text = card(urn);
+            assert!(text.contains(&format!("Agent: {urn}\n")), "{text}");
+            assert!(
+                !text.contains("Visible (") && !text.contains("Hidden ("),
+                "{text}"
+            );
+        }
+        // A hint-list entry keeps its label without the read.
+        let text = approval_message(
+            &serde_json::json!({"agentUrn": HIDDEN}),
+            &[OfferedAgent {
+                urn: HIDDEN.into(),
+                label: "Offered".into(),
+            }],
+            &|_| panic!("the offered list answers first"),
+        );
+        assert!(text.contains(&format!("Agent: Offered ({HIDDEN})")));
+        // A run that cannot be read gives the URN only.
+        let text =
+            approval_message_for_run(&store, "no-such-run", &serde_json::json!({"agentUrn": KID}));
+        assert!(text.contains(&format!("Agent: {KID}\n")));
     }
 
     #[test]

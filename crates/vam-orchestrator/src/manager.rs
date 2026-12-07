@@ -1390,6 +1390,9 @@ async fn handle_create_session(
             if crate::notifications_tool::session_opted_in(&store_catalog, &session_id_catalog) {
                 builtins.push(crate::notifications_tool::catalog_entry());
             }
+            // `memory`: read-only, decided like any built-in (a deny rule or `default: deny`
+            // leaves it out of the agent's tools); the entrypoint names the kinds on offer.
+            builtins.push(crate::memory_tool::catalog_entry());
             // `delegate_run`: only for an agent whose policy names `builtin:delegate_run` with
             // allow or ask (owner decision 3), whatever the run's source.
             if crate::delegation::session_opted_in(&store_catalog, &session_id_catalog) {

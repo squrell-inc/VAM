@@ -610,54 +610,66 @@ impl Engine {
             piece_name(alias, &scenario.id, &self.eff_tag())
         };
         let mut urn = String::new();
-        if let Some(body) = &wp.body {
-            let text = self.subst(body.to_string(), &name);
-            let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            urn = body
-                .pointer("/spec/resourceId/urn")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let coll = match wp.kind {
-                PieceKind::Agent => "agents",
-                PieceKind::Playbook => "playbooks",
-                PieceKind::Org
-                | PieceKind::Secret
-                | PieceKind::McpConnection
-                | PieceKind::Skill
-                | PieceKind::Broker
-                | PieceKind::WorkspaceSeed
-                | PieceKind::MockProvider
-                | PieceKind::GitMarketplace
-                | PieceKind::ReleaseServer
-                | PieceKind::App => "",
-            };
-            // A deferred playbook, or a deferred agent that is not released, is written by a
-            // `put-draft` step, as an identity.
-            let skip_put = wp.written_by_step();
-            if !coll.is_empty() && !skip_put {
-                let r = self.api.put(&format!("/v1/{coll}"), &body).map_err(conn)?;
-                if !r.ok() {
-                    return Err(Fail::new(
-                        Class::Harness,
-                        format!("PUT /v1/{coll} for piece `{piece}`"),
-                        format!("{} {}", r.status, r.body),
-                    ));
+        // `copies: n` on an agent piece makes `n` agents named `<name>-1` to `<name>-<n>`; the
+        // piece's URN is the first copy's. Without it, one agent under `<name>`.
+        let made: Vec<String> = match (wp.kind, wp.copies) {
+            (PieceKind::Agent, Some(n)) => (1..=n).map(|i| format!("{name}-{i}")).collect(),
+            _ => vec![name.clone()],
+        };
+        for (copy, made_name) in made.iter().enumerate() {
+            if let Some(body) = &wp.body {
+                let text = self.subst(body.to_string(), made_name);
+                let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                let copy_urn = body
+                    .pointer("/spec/resourceId/urn")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if copy == 0 {
+                    urn = copy_urn.clone();
                 }
-                if wp.release && !wp.deferred {
-                    let r = self
-                        .api
-                        .post(
-                            &format!("/v1/{coll}/{}/release", seg(&urn)),
-                            &json!({ "version": { "major": 1, "minor": 0, "patch": 0 } }),
-                        )
-                        .map_err(conn)?;
+                let urn = copy_urn;
+                let coll = match wp.kind {
+                    PieceKind::Agent => "agents",
+                    PieceKind::Playbook => "playbooks",
+                    PieceKind::Org
+                    | PieceKind::Secret
+                    | PieceKind::McpConnection
+                    | PieceKind::Skill
+                    | PieceKind::Broker
+                    | PieceKind::WorkspaceSeed
+                    | PieceKind::MockProvider
+                    | PieceKind::GitMarketplace
+                    | PieceKind::ReleaseServer
+                    | PieceKind::App => "",
+                };
+                // A deferred playbook, or a deferred agent that is not released, is written by a
+                // `put-draft` step, as an identity.
+                let skip_put = wp.written_by_step();
+                if !coll.is_empty() && !skip_put {
+                    let r = self.api.put(&format!("/v1/{coll}"), &body).map_err(conn)?;
                     if !r.ok() {
                         return Err(Fail::new(
                             Class::Harness,
-                            format!("release of piece `{piece}`"),
+                            format!("PUT /v1/{coll} for piece `{piece}`"),
                             format!("{} {}", r.status, r.body),
                         ));
+                    }
+                    if wp.release && !wp.deferred {
+                        let r = self
+                            .api
+                            .post(
+                                &format!("/v1/{coll}/{}/release", seg(&urn)),
+                                &json!({ "version": { "major": 1, "minor": 0, "patch": 0 } }),
+                            )
+                            .map_err(conn)?;
+                        if !r.ok() {
+                            return Err(Fail::new(
+                                Class::Harness,
+                                format!("release of piece `{piece}`"),
+                                format!("{} {}", r.status, r.body),
+                            ));
+                        }
                     }
                 }
             }
