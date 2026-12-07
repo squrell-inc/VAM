@@ -592,6 +592,10 @@ pub enum ScriptedHookBehavior {
     Ok {
         context: Option<vam_spec::v1::ContextBlock>,
     },
+    /// Return OK with these injected context blocks, in order (OnRequest).
+    Blocks(Vec<vam_spec::v1::ContextBlock>),
+    /// Return OK disposition with `error` set (OnRequest).
+    ErrorSet,
     /// Return FAIL disposition.
     Fail,
     /// Return DEGRADED disposition.
@@ -698,6 +702,21 @@ async fn apply_scripted_on_request(
                 disposition: HookDisposition::Ok as i32,
             }))
         }
+        ScriptedHookBehavior::Blocks(blocks) => Ok(tonic::Response::new(OnRequestResponse {
+            error: None,
+            injected_context: blocks.clone(),
+            disposition: HookDisposition::Ok as i32,
+        })),
+        ScriptedHookBehavior::ErrorSet => Ok(tonic::Response::new(OnRequestResponse {
+            error: Some(vam_spec::v1::ErrorStatus {
+                code: 0,
+                message: "scripted hook error".to_string(),
+                retryable: false,
+                details: vec![],
+            }),
+            injected_context: vec![],
+            disposition: HookDisposition::Ok as i32,
+        })),
         ScriptedHookBehavior::Fail => Ok(tonic::Response::new(OnRequestResponse {
             error: None,
             injected_context: vec![],
@@ -726,7 +745,9 @@ async fn apply_scripted_on_complete(
         .on_complete_calls
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     match &broker.on_complete {
-        ScriptedHookBehavior::Ok { .. } => Ok(tonic::Response::new(OnCompleteResponse {
+        ScriptedHookBehavior::Ok { .. }
+        | ScriptedHookBehavior::Blocks(_)
+        | ScriptedHookBehavior::ErrorSet => Ok(tonic::Response::new(OnCompleteResponse {
             error: None,
             retention_labels: vec![],
             disposition: HookDisposition::Ok as i32,
@@ -759,7 +780,9 @@ async fn apply_scripted_on_paused(
         .on_paused_calls
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     match &broker.on_paused {
-        ScriptedHookBehavior::Ok { .. } => Ok(tonic::Response::new(OnPausedResponse {
+        ScriptedHookBehavior::Ok { .. }
+        | ScriptedHookBehavior::Blocks(_)
+        | ScriptedHookBehavior::ErrorSet => Ok(tonic::Response::new(OnPausedResponse {
             error: None,
             disposition: HookDisposition::Ok as i32,
         })),
@@ -788,7 +811,9 @@ async fn apply_scripted_on_response(
         .on_response_calls
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     match &broker.on_response {
-        ScriptedHookBehavior::Ok { .. } => Ok(tonic::Response::new(OnResponseResponse {
+        ScriptedHookBehavior::Ok { .. }
+        | ScriptedHookBehavior::Blocks(_)
+        | ScriptedHookBehavior::ErrorSet => Ok(tonic::Response::new(OnResponseResponse {
             error: None,
             response_blocks: vec![],
             disposition: HookDisposition::Ok as i32,

@@ -664,6 +664,12 @@ async fn main() {
             }
         }
     }
+    // Hook context rows of runs that ended while vamd was down (MPB-R20).
+    match vam_orchestrator::hook_context::sweep_finished_rows(&store) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
+        Err(e) => tracing::warn!("[vamd] hook context sweep failed: {e}"),
+    }
     #[cfg(feature = "process-guest")]
     if let Some(mode) = &process_mode {
         let n = vam_orchestrator::process_mode::sweep_known_sessions(&store, mode);
@@ -972,6 +978,12 @@ async fn main() {
                     tracing::info!("[vamd] expired {} stale HITL approval(s)", expired);
                 }
                 Err(e) => tracing::error!("[vamd] HITL expiry sweeper error: {}", e),
+            }
+            // After the approval sweep, so a run it just expired loses its hook context row now.
+            match vam_orchestrator::hook_context::sweep_finished_rows(&store_sweeper) {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
+                Err(e) => tracing::error!("[vamd] hook context sweeper error: {e}"),
             }
             match store_sweeper.prune_notifications(
                 std::time::SystemTime::now()

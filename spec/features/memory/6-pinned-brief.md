@@ -99,13 +99,13 @@ broker it came from and that broker's approved `trust_tier`. It drops every bloc
 `OPERATOR`, `THIRD_PARTY` or `UNSPECIFIED` tier broker and appends outbox event
 `vam.v1.hsp.hook.context_dropped` `{broker_id, reason: "tier"}`, with no text.
 Proves: Unit: vam-orchestrator::hsp_hooks::{operator_and_third_party_context_never_reaches_the_prompt, blocks_keep_their_broker}
-Status: pending
+Status: met
 
 **MPB-R7** WHEN one broker's kept blocks add up to more than 1024 bytes of `content` THE SYSTEM SHALL
 keep whole blocks in the order the broker sent them while the total fits, never cut a block, and
 drop the rest. The same event fires with `reason: "size"`.
 Proves: Unit: vam-orchestrator::hsp_hooks::{context_over_1_kb_drops_whole_blocks, a_single_block_over_1_kb_is_dropped}
-Status: pending
+Status: met
 
 **MPB-R8** WHEN a not-required `OnRequest` hook is refused at admission, fails in transport, passes
 the existing `on_request` budget (`HookTimeouts`, 30 s) or answers with `error` set THE SYSTEM
@@ -132,7 +132,7 @@ Status: pending
 it before anything else reads the inputs, as with `memory_kinds`, so a run with no kept block has
 no `hook_context`.
 Proves: Unit: vam-orchestrator::hook_context::a_caller_hook_context_input_is_removed
-Status: pending
+Status: met
 
 **MPB-R10** WHEN run input `hook_context` is not empty THE SYSTEM SHALL add a system-prompt section
 `## Pinned context` right before the memory map section. It holds the fixed line "Facts the
@@ -146,7 +146,7 @@ Status: pending
 give the resumed task the same `hook_context`, read from the run's hook context row (MPB-R20),
 without calling `OnRequest` again; with no row the resumed task has no `hook_context`.
 Proves: Unit: vam-orchestrator::hook_context::{an_approval_resumed_task_gets_the_same_hook_context, a_crash_resumed_task_gets_the_same_hook_context}
-Status: pending
+Status: met
 
 **MPB-R20** WHEN `hook_context` is not empty at run start THE SYSTEM SHALL keep the fenced text in
 one `run_hook_context` row (run id, text, created at), host-only, never returned by an API, and
@@ -158,13 +158,13 @@ runs once at vamd start and in vamd's sweeper loop beside `sweep_expired_approva
 abandoned after a crash, a parked run whose approval expired, and a run ended by a path that writes
 its state directly all lose their row within one sweep.
 Proves: Unit: vam-orchestrator::hook_context::{the_row_is_deleted_when_the_run_ends, the_sweep_deletes_rows_of_terminal_and_missing_runs, erasing_a_space_deletes_its_runs_rows, no_row_without_hook_context}
-Status: pending
+Status: met
 
 **MPB-R12** WHEN a `vam.memory` block reaches the prompt THE SYSTEM SHALL append outbox event
 `vam.v1.memory.brief` `{broker_id, fact_ids}`, ids being the block's citation labels that match
 `f_` plus 26 ULID characters, never text.
 Proves: Unit: vam-orchestrator::hook_context::{the_brief_event_carries_ids_only, labels_that_are_not_fact_ids_are_skipped}
-Status: pending
+Status: met
 
 **MPB-R19** WHEN vamd issues a receipt for a run with a non-empty brief THE SYSTEM SHALL add `brief`,
 the ids of MPB-R12 in brief order, to the `memory` block, which is present or absent by the one

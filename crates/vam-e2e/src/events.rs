@@ -15,11 +15,13 @@ pub const KNOWN_EVENTS: &[&str] = &[
     "hitl.expired",
     "hitl.paused",
     "host_tool.completed",
+    "hsp.hook.degraded",
     "inbox.delivered",
     "inbox.discarded",
     "inbox.received",
     "inbox.started",
     "inference.completed",
+    "memory.brief",
     "mock.rule_matched",
     "mock.unmatched",
     "model.fallback",
@@ -49,7 +51,7 @@ pub fn bare(name: &str) -> &str {
 
 /// Events a pending scenario names before vamd emits them. Move a name to `KNOWN_EVENTS` in the
 /// wave that emits it (the sync test reads vamd's sources for `KNOWN_EVENTS` only).
-pub const PLANNED_EVENTS: &[&str] = &["hsp.hook.degraded", "memory.brief"];
+pub const PLANNED_EVENTS: &[&str] = &[];
 
 pub fn is_known(name: &str) -> bool {
     KNOWN_EVENTS.contains(&bare(name)) || PLANNED_EVENTS.contains(&bare(name))
