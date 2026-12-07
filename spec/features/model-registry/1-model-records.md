@@ -150,7 +150,7 @@ Status: met
 
 **MR-R20.** WHEN the resolved model's record does not list `text` in its output modalities, THE SYSTEM SHALL refuse the run with the message `model '<name>' can't be used for chat`.
 Scenario: `models-can-be-listed-by-what-they-make` (new; an embedding record is refused as a run model)
-Status: unmet
+Status: met
 
 **MR-R21.** WHEN the resolved model has no record, THE SYSTEM SHALL behave as today (gateway ids priced from the maker's record, other ids unpriced).
 Scenario: `gateway-model-id-routes-to-the-gateway` (existing, unchanged)

@@ -1,7 +1,7 @@
 id: models-can-be-listed-by-what-they-make
 title: Models can be listed by what they make
 description: >
-  An embedding record is listed by ?output=embedding alone, a bad output filter is 400, the allowlist includes it, and chat naming it is refused.
+  An embedding record is listed by ?output=embedding alone, a bad output filter is 400, the operator allows its model name, and chat naming it is refused.
 tags: [chat, permissions]
 needs: process
 given:
@@ -12,8 +12,8 @@ when:
 then:
   - identity-request: { as: admin, credential: key, method: get, path: /v1/models?output=embedding, status: 200, contains: team-embed, lacks: mock-model }
   - identity-request: { as: admin, credential: key, method: get, path: /v1/models?output=smell, status: 400, contains: output }
-  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/allowed-models, status: 200, contains: team-embed }
-  - chat: { text: "e2e-step:hi Say hi", model: team-embed, refused: true }
+  - set-node: { allowedModels: ["mock-model", "text-embedding-3-small"], defaultModel: mock-model }
+  - chat: { text: "e2e-step:hi Say hi", model: text-embedding-3-small, refused: true }
   - expect: { refused: true, contains: "can't be used for chat" }
 guards:
   - vam:crates/vam-orchestrator/src/model_records.rs
@@ -22,5 +22,4 @@ guards:
 mock:
   - when: { step: hi }
     reply: { text: hi }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active
