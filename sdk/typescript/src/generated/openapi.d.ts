@@ -3460,6 +3460,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/agents/{urn}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Release an agent version
+         * @description Promotes the caller's draft to an immutable released version; the caller must own the
+         *     agent and hold `publish:grant`. A release whose `tools` rules give `builtin:ask_person`
+         *     the decision `allow` is 400 and releases nothing: asking a colleague needs a person's
+         *     approval every time, so only `ask` is accepted for that tool.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path: {
+                    /** @description Percent-encoded agent URN. */
+                    urn: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @example 1.0.0 */
+                        version?: string;
+                        note?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description The released agent. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description A malformed body, or `allow` on `builtin:ask_person`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
+                /** @description Not the owner, or no `publish:grant`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/agents/{urn}/access-policy": {
         parameters: {
             query?: never;
@@ -7553,6 +7629,8 @@ export interface paths {
                             /** @example ok */
                             integrity?: string;
                             origin?: components["schemas"]["ThreadOrigin"];
+                            /** @description Present on a request thread only. */
+                            request?: components["schemas"]["ThreadRequest"];
                             /** @description Delegations this thread made (sub-agents), oldest first. `label` is the child thread's label; `state` `waiting` means the child is paused on a person. */
                             children?: components["schemas"]["ThreadChild"][];
                             /** @description Timeline turns of a legacy thread; 0 otherwise. */
@@ -7697,6 +7775,8 @@ export interface paths {
                                 usage?: Record<string, never>;
                                 detail?: unknown;
                                 author?: components["schemas"]["MessageAuthor"];
+                                /** @description The people the person tagged in this message, labels read now. Only on a person's message that carried tags. */
+                                mentions?: components["schemas"]["Person"][];
                             }[];
                         };
                     };
@@ -8178,6 +8258,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find colleagues by name to tag
+         * @description Needs `runs:write`; an App key is refused 403. `q` is trimmed and must be 2 to 64
+         *     characters (400 otherwise). Answers at most 5 active users whose display name (any
+         *     word) or username starts with `q`, ignoring letter case, ordered by label then
+         *     username. Never the caller, a deactivated user, the seeded `operator` and `local`
+         *     rows or a `marketplace:` row. `hasAssistant` is true when the person has a primary
+         *     agent they may use (the same rule as `GET /v1/me/primary-agent`). Each person is read
+         *     from the user row now. More than 60 calls a minute from one user is 429
+         *     (`VAMD_PEOPLE_PER_MINUTE`).
+         *
+         */
+        get: {
+            parameters: {
+                query: {
+                    q: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Up to five matching people. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            people: (components["schemas"]["Person"] & {
+                                hasAssistant: boolean;
+                            })[];
+                        };
+                    };
+                };
+                /** @description `q` is shorter than 2 or longer than 64 characters. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
+                /** @description The key lacks `runs:write`, or it is an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
+                429: components["responses"]["RateLimited"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs": {
         parameters: {
             query?: never;
@@ -8245,6 +8397,13 @@ export interface paths {
          *     (retryable). Over 20 undelivered messages: `429` `inbox_full`. This door is charged to the
          *     run-creation rate limit; `POST /v1/runs/{urn}/messages` is not.
          *
+         *     `mentions` (`[{userId}]`) tags colleagues in the message, on a new task or on a message to
+         *     a live task. Any entry that is unknown, deactivated, the caller, a seeded or `marketplace:`
+         *     row, or more than 4 (`VAMD_MAX_MENTIONS_PER_MESSAGE`) is one 400 `mention_invalid:`, and
+         *     nothing is started, queued or steered. An App key that sends any `mentions` is 403. The
+         *     ids are stored de-duplicated, and the assistant is told whom the message tagged after the
+         *     person's text. A tag counts only in the task that carried it.
+         *
          */
         post: {
             parameters: {
@@ -8292,6 +8451,26 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["CreateRunResponse"];
+                    };
+                };
+                /** @description A refused request. With `mentions`: `mention_invalid:` names why (an unknown,
+                 *     deactivated, own, seeded or `marketplace:` id, or more than 4 entries).
+                 *      */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
+                    };
+                };
+                /** @description An App key sent `mentions`, or the key may not start runs. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApiError"];
                     };
                 };
             };
@@ -10234,7 +10413,9 @@ export interface components {
     schemas: {
         ThreadOrigin: {
             /** @enum {string} */
-            kind: "person" | "sub_agent" | "schedule";
+            kind: "person" | "sub_agent" | "schedule" | "request";
+            /** @description A colleague's request (`kind: request`): who asked, read now. Never the asker's Space, thread or run ids. */
+            fromUser?: components["schemas"]["Person"];
             fromSpaceId?: string;
             fromThreadId?: string;
             fromRunId?: string;
@@ -10242,6 +10423,22 @@ export interface components {
                 agentUrn: string;
                 label: string;
             };
+        };
+        /** @description The request a request thread was opened for, on the recipient's thread read. The message
+         *     is the asker's words, approved by them and not checked by VAM.
+         *      */
+        ThreadRequest: {
+            /** @example rq_k3q7xw2m5b4n6a7c3d2e3f4g5h */
+            requestId: string;
+            from: components["schemas"]["Person"];
+            message: string;
+            /**
+             * @description Only `open` is stored for now; the end states arrive later.
+             * @enum {string}
+             */
+            state: "open";
+            /** @description Unix seconds. */
+            createdAt: number;
         };
         ThreadChild: {
             spaceId: string;
@@ -11518,6 +11715,12 @@ export interface components {
             /** @description Refused: any inlinePlaybook is answered 400 before anything is written. Save the playbook with PUT /v1/playbooks and run it by spec.playbookRef. The field number is kept. */
             inlinePlaybook?: components["schemas"]["PlaybookSpec"];
             idempotencyKey?: string;
+            /** @description People tagged in this message (at most 4, de-duplicated). See `POST /v1/runs`. */
+            mentions?: components["schemas"]["Mention"][];
+        };
+        Mention: {
+            /** @example usr_k3q7xw2m5b4n6a7c3d2e3f4g5h */
+            userId: string;
         };
         RunStatus: {
             runId?: components["schemas"]["ResourceId"];

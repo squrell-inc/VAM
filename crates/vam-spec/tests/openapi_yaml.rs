@@ -404,3 +404,47 @@ fn openapi_has_app_routes() {
         .iter()
         .any(|p| p["name"].as_str() == Some("Idempotency-Key")));
 }
+
+#[test]
+fn openapi_has_people_mentions_and_request_threads() {
+    let doc = load();
+    let paths = &doc["paths"];
+    let schemas = &doc["components"]["schemas"];
+    // GET /v1/people: q, 200, 400, 403, 429.
+    let people = &paths["/v1/people"]["get"];
+    assert!(people.is_mapping(), "missing GET /v1/people");
+    assert_eq!(people["parameters"][0]["name"].as_str(), Some("q"));
+    for code in ["200", "400", "403", "429"] {
+        assert!(people["responses"][code].is_mapping(), "people {code}");
+    }
+    // POST /v1/runs: mentions, 400 mention_invalid, 403.
+    let runs = &paths["/v1/runs"]["post"];
+    assert!(runs["responses"]["400"]["description"]
+        .as_str()
+        .is_some_and(|d| d.contains("mention_invalid:")));
+    assert!(runs["responses"]["403"].is_mapping());
+    assert!(schemas["CreateRunRequest"]["properties"]["mentions"].is_mapping());
+    assert!(schemas["Mention"]["properties"]["userId"].is_mapping());
+    // Request threads: origin kind and fromUser, ThreadRequest, no endedAt yet.
+    let kinds = schemas["ThreadOrigin"]["properties"]["kind"]["enum"]
+        .as_sequence()
+        .expect("kinds");
+    assert!(kinds.iter().any(|k| k.as_str() == Some("request")));
+    assert!(schemas["ThreadOrigin"]["properties"]["fromUser"].is_mapping());
+    let request = &schemas["ThreadRequest"];
+    for field in ["requestId", "from", "message", "state", "createdAt"] {
+        assert!(
+            request["properties"][field].is_mapping(),
+            "ThreadRequest.{field}"
+        );
+    }
+    assert!(
+        request["properties"]["endedAt"].is_null(),
+        "endedAt arrives with AC2"
+    );
+    // The thread read carries `request`, the messages read carries `mentions`, the release 400.
+    let thread = &paths["/v1/workspaces/{id}/threads/{thread}"]["get"]["responses"]["200"]
+        ["content"]["application/json"]["schema"]["properties"];
+    assert!(thread["request"].is_mapping());
+    assert!(paths["/v1/agents/{urn}/release"]["post"]["responses"]["400"].is_mapping());
+}

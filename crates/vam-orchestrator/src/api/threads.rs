@@ -608,6 +608,15 @@ async fn get_thread(
             &thread,
         )?,
     );
+    // A request thread carries the request it opened for (AC-R35).
+    if let Ok(row) = state
+        .store
+        .get_thread(auth.owner_user_id(), &guest_workspace_id, &thread)
+    {
+        if let Some(request) = crate::requests::thread_request_json(&state.store, &row) {
+            out.insert("request".into(), request);
+        }
+    }
     // The delegations this thread made, oldest first (PA-R221).
     out.insert(
         "children".into(),
@@ -881,6 +890,85 @@ mod origin_tests {
             thread_origin_json(&store, "u1", false, &space.space_id, "th_logonly").unwrap(),
             json!({"kind": "person"})
         );
+    }
+
+    #[test]
+    fn a_request_thread_reads_its_request_and_never_the_askers_ids() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let asker = store.create_user("ann", "ann").unwrap().user_id;
+        let ada = store.create_user("ada", "ada").unwrap().user_id;
+        let space = store
+            .create_space(&ada, Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        let thread = {
+            let c = store.connection.lock().unwrap();
+            let thread = crate::spaces::create_request_thread_in(
+                &c,
+                &ada,
+                &space.space_id,
+                "Request from ann",
+                "rq_o",
+            )
+            .unwrap();
+            crate::requests::insert_request_on(
+                &c,
+                &crate::requests::NewRequest {
+                    request_id: "rq_o".into(),
+                    from_user_id: asker.clone(),
+                    from_run_id: "run-asker-secret".into(),
+                    from_space_id: "sp_asker_secret".into(),
+                    from_thread_id: "th_asker_secret".into(),
+                    to_user_id: ada.clone(),
+                    to_space_id: space.space_id.clone(),
+                    to_thread_id: thread.thread_id.clone(),
+                    message: "send me the contract".into(),
+                    message_digest: "sha256:00".into(),
+                    caller_json: None,
+                },
+            )
+            .unwrap();
+            thread
+        };
+        let origin =
+            thread_origin_json(&store, &ada, false, &space.space_id, &thread.thread_id).unwrap();
+        assert_eq!(
+            origin,
+            json!({"kind": "request",
+                   "fromUser": {"userId": asker, "label": "ann", "username": "ann"}})
+        );
+        let row = store
+            .get_thread(&ada, &space.space_id, &thread.thread_id)
+            .unwrap();
+        let request = crate::requests::thread_request_json(&store, &row).unwrap();
+        assert_eq!(request["requestId"], "rq_o");
+        assert_eq!(request["from"]["userId"], json!(asker));
+        assert_eq!(request["message"], "send me the contract");
+        assert_eq!(request["state"], "open");
+        assert!(request["createdAt"].is_i64());
+        let both = format!("{origin}{request}");
+        for secret in ["secret", "sp_asker", "th_asker", "run-asker"] {
+            assert!(!both.contains(secret), "{secret} leaked: {both}");
+        }
+        // A rename shows on the next read.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE users SET display_name = 'Ann Lee' WHERE user_id = ?1",
+                [&asker],
+            )
+            .unwrap();
+        assert_eq!(
+            thread_origin_json(&store, &ada, false, &space.space_id, &thread.thread_id).unwrap()
+                ["fromUser"]["label"],
+            "Ann Lee"
+        );
+        // An ordinary thread has no `request`.
+        let chat = store
+            .create_thread(&ada, &space.space_id, "c", "run")
+            .unwrap();
+        assert!(crate::requests::thread_request_json(&store, &chat).is_none());
     }
 }
 

@@ -200,14 +200,14 @@ Status: pending
 grant threads are (api/threads.rs:471-477); never the asker's Space, thread or run ids.
 Proves: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread
 Contract: GET /v1/spaces/{id}, GET /v1/workspaces/{id}/threads/{thread} (`ThreadOrigin`, `ThreadRequest`)
-Status: pending
+Status: met
 
 **AC-R36** WHEN the first task in a request thread starts THE SYSTEM SHALL put before her
 message `<vam:request from="{label} (@{username})" request="{id}" sent="{time}">`, the line
 "Written by {asker}'s assistant and approved by {asker}, not checked by VAM:" and the
 message, names and text neutralised (delegation/report.rs:168); later tasks get no fence.
 Proves: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread
-Status: pending
+Status: met
 
 **AC-R37** WHEN a request is stored THE SYSTEM SHALL record `request.received` for the recipient
 (action, verb `open`, subject the request id, target the request thread; added to `Kind::ALL`
@@ -218,7 +218,7 @@ shows the title only. It is not a decision kind here (AC2 clears it).
 Proves: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread,
 a-denied-request-sends-nothing
 Contract: GET /v1/notifications, GET /v1/notifications/{id}, GET and PUT /v1/me/notification-prefs
-Status: pending
+Status: met
 
 **AC-R42** WHEN AC1 ships THE SYSTEM SHALL add the CLI `vam people <q>` (calls `GET /v1/people`,
 prints label, username and whether she has an assistant) and a repeatable `--mention <user-id>`
@@ -255,9 +255,9 @@ Status: met
 `ThreadOrigin.kind` with `fromUser`, `ThreadRequest`, `mentions` on messages and the 400 on
 release; regenerate the TypeScript SDK types; and add `request.received` to the notifications
 page (docs/src/content/docs/orchestrator/notifications.md).
-Proves: Unproven (no CI check compares responses with openapi.yaml; `npm run check:gen` keeps the SDK in step)
+Proves: Unproven (no CI check compares responses with openapi.yaml; `npm run check:gen` keeps the SDK in step; shape test: vam-spec::openapi_yaml::openapi_has_people_mentions_and_request_threads)
 Contract: docs/api/openapi.yaml
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
@@ -321,3 +321,7 @@ Pending coordinator approval (to be recorded as: approved by the coordinator for
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-07 | AC-R26 | A | orchestrator | this wave | `mentions [person]` on a message is read when the response is built, from `runs.mentions` and `run_inbox.mentions`, not written into the thread log (the log records come from the model exchange and cannot be tied to an inbox row). The JSON is the same. |
+| 2026-12-07 | AC-R37 | A | orchestrator | this wave | The text attached on `GET /v1/notifications/{id}` reuses the `agentText {label, text}` field, labelled as the fence is, and is not capped at 500 characters for this kind. |
+| 2026-12-07 | unit-test paths | A | orchestrator | this wave | Tests named in the Proves lines sit at their real module paths (`api::catalog_release::tests`, `cmd::people::tests`, `cmd::run::tests`). |
+| 2026-12-07 | AC-R41 | A | orchestrator | this wave | The receipt page `security/run-receipt.md` also documents `requests`; the OpenAPI file also documents `POST /v1/agents/{urn}/release` (the 400 for `allow` on `builtin:ask_person`). |
