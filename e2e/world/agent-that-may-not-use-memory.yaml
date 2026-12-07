@@ -1,0 +1,16 @@
+piece: agent-that-may-not-use-memory
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent whose policy denies memory
+    description: Agent that may use every built-in tool except memory
+    role: Tester
+    systemInstructions: Answer briefly. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: allow
+        rules:
+          - { target: "builtin:memory", decision: deny }

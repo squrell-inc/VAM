@@ -1114,6 +1114,36 @@ pub async fn execute_tool_subprocess_with_token(
 }
 
 /// Record stdout/stderr first, then `tool.exec`, so a FIFO flush delivers bodies before the span.
+/// The `tool.exec` span and log of a tool the guest answers itself (no subprocess, no builtin
+/// primitive), so the host's trajectory records it as completed or failed like any other.
+pub(crate) fn record_local_tool_exec(
+    tool_name: &str,
+    lease_id: Option<&str>,
+    refused: bool,
+    duration: Duration,
+    trace_context: Option<&vam_spec::v1::TraceContext>,
+    output: &str,
+) {
+    let mut extra = HashMap::new();
+    extra.insert("tool.builtin".to_string(), "true".to_string());
+    let (exit_code, stdout, stderr) = if refused {
+        extra.insert("tool.error".to_string(), "true".to_string());
+        (1, &[][..], output.as_bytes())
+    } else {
+        (0, output.as_bytes(), &[][..])
+    };
+    record_tool_exec_telemetry(
+        tool_name,
+        lease_id,
+        exit_code,
+        duration,
+        trace_context,
+        stdout,
+        stderr,
+        extra,
+    );
+}
+
 // Each argument is a distinct telemetry field; a params struct would be a refactor.
 #[allow(clippy::too_many_arguments)]
 fn record_tool_exec_telemetry(

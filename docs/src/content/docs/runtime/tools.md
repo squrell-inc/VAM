@@ -77,7 +77,7 @@ An agent the owner has opted in (a permission rule naming `builtin:delegate_run`
 `delegate_run`, which hands a job to another agent the person may use. Its arguments are `agentUrn`, `title` (1 to 80
 characters, one line), `message` (1 to 32 KiB) and an optional `threadId` to continue an earlier child thread. The
 host takes the person, the Space and the asking task from the leased run, never from the arguments; the agent list in
-the schema is a hint only. A call is refused, with nothing recorded, for a bad shape, the assistant itself, an agent
+the schema is a hint only: `agentUrn` accepts any URN (the schema has no `enum`), the list names at most 5 recently used agents, and the description says to find others with `memory`. A call is refused, with nothing recorded, for a bad shape, the assistant itself, an agent
 the person may not use, a thread that is not theirs, or a fifth delegation in one task (the limit is
 `VAMD_MAX_DELEGATIONS_PER_TASK`, default 4). A delegated agent does not get the tool.
 
@@ -103,6 +103,41 @@ the child run. The receipts name each side: `delegations`, `requestDelegate` and
 Proved by `the-assistant-hands-work-to-another-agent-and-reports-back` (held at one `then` that waits on an owner
 decision) and the scenarios of the delegation lane; the scheduled hand-off by
 `a-scheduled-assistant-hands-work-off-and-reports-back` and `a-scheduled-hand-off-to-a-busy-space-waits-and-reports`.
+
+## Memory
+
+An agent whose policy allows `builtin:memory` gets a read-only tool, `memory`, that never asks. It is decided like
+any other built-in: a deny rule, or `default: deny` with no allow rule for it, leaves the tool out, and the
+system prompt then has no `## Memory` section. `vamd` advertises it as a host catalog entry whose `entrypoint` is
+`memory:run`; a guest that gets no such entry (an older `vamd`) offers nothing. The kinds a run gets come from the run input `memory_kinds`, which `vamd` writes: `run,agents` where the run may hand off, otherwise `run`; absent means `run`.
+
+The arguments are `kind` (required; `run`, or `agents` where offered), then either `query` (1 to 500 characters, with an
+optional `limit` of 1 to 10, default 5) or `open` (a call id, with an optional `offset` in bytes).
+`kind: run` reaches the tool results the runtime cleared from view in this task. When it clears one that was not
+written to a file, the placeholder reads `[Cleared <tool> result (<n> bytes, call <id>). Open it with memory {kind:
+run, open: <id>} if needed]`; a result written to a file keeps the placeholder that names the file, and a result
+with no copy (memory not offered, or a result from an earlier task) says to re-run the tool. The original
+text stays in the VM's memory for the task and is never written anywhere. `open` returns it in pages of 16 KB,
+with `[more: offset N]` when cut. The copies are gone after a compaction, a resume or a new task.
+
+`kind: agents` finds an agent of the organisation by what it does. It is offered only where `delegate_run` is offered
+and the run may hand off (a person's run or a schedule run, never a shared App run); `query` is required. The runtime
+checks the arguments, then forwards the call to `vamd`, which answers `{"agents": [...], "more": ...}` with each
+agent's `urn`, `name`, `role`, `description` and `access` (`usable`, `request` or `requested`). The answer reaches the
+model fenced as untrusted data, like an MCP result. If the host call fails or times out, the tool answers
+`memory_unavailable:` and `kind: run` keeps working. Pass a found URN to `delegate_run`.
+
+Errors start with a fixed prefix: `memory_not_found:` (the call was never cleared in this task, or compaction
+summarized it; run the tool again), `memory_bad_request:` (a bad combination or range, refused before any host
+call) and `memory_kind_unavailable:` (a kind the run is not offered, such as `agents` in a delegated or shared App run) and `memory_unavailable:` (the agent search could not be reached).
+
+A run that answered `memory` calls has an additive `memory` object in its receipt, `{"reads": {"run": 2}}`: the
+answered calls per kind, read from the thread log when the receipt is built. A refused call (a result starting
+with a `memory_...:` prefix) does not count, the object never holds a query or returned text, and a run with no
+answered call has none.
+
+`vamd` and the rebuilt guest image roll out together. A new `vamd` with an old image has no `memory` tool in the
+guest, and a new image with an old `vamd` is not offered it.
 
 ## Host tools
 
