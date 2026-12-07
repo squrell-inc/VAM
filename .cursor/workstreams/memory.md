@@ -783,6 +783,228 @@ says so; `bench.yml` is not extended. Breakdown defaults below: pending approval
    lane's M8 "Benchmark delta" reads "baseline pending paid run (MBM-R20)". The first paid run (LoCoMo only,
    cost shown first, spec OQ5) is a separate step on Roshan's word.
 
+### Phase M8 — Episodic ingest
+
+Spec `spec/features/memory/8-episodic-ingest.md` (MEI-R1..R20). Branch `claude/memory-specs-789` (M4-M7 built).
+Ships in the lane's one combined release (vamd + broker together; no guest change). **No paid run until Roshan
+says so:** M8 closes on code, units and scenarios; MEI-R20 (bench rerun) stays `pending`/Unproven and is
+reported at phase close. **Runs beside M9** (embeddings, other worktree), which edits broker `store.rs`,
+`recall.rs`, `manifest.rs`, `broker.rs` and vamd `memory_tool.rs`, `caller_context.rs`, `host_tools.rs`; M8 puts its
+logic in new modules and keeps edits to those files to the lines named below (see **Order**). Code map (current
+lines; the spec's build notes cite `6067130` and have moved): broker `brokers/vam-memory/src/broker.rs:53` `run`
+(one-call mutex `:61`, `match req.tool_name` `:62-83`, unknown tool `:82`; `RememberCall` passes `run_id` and
+`idempotency_key` `:69-70`); `manifest.rs:4` `MANIFEST_JSON` (label `"vam.host_only": "recall"` `:10`, tools
+`:12-19`), tests `:33` `equals_the_e2e_piece_manifest`, `:55` `list_tools_side_effects_equal_the_manifest`;
+`tools.rs:10-11` names, `:118` `tool_specs` (order `remember`, `recall`); `gate.rs:12` `Caller` (`thread`,
+`run_source`, `app_id` copied from `CallerContext` `:26`), `:74` `locked_gate`, `:93` `scope_for`, `:134`
+`refuse_secret` (whole text plus glued words, `:142`); `rules.rs:12` `MAX_TEXT_CHARS`, `:22` `Rules`, `:34`
+defaults, `:57`/`:70` `deny_unknown_fields` raw shapes, `:118` `parse`; `store.rs:22` `MIGRATIONS` (two entries;
+2 = `idempotency` `:74`), `:67` index `facts_scope (scope_key, retired_at)`, `:307` `save_fact_keyed` (detail
+`source: said` `:332`, `record_idem` `:401`), `:423` `import_turn` (`#[cfg(feature = "bench")]`; the exact row shape
+an episode needs, but `run_id`/`thread_id` null and no idempotency), `:607` `retire_unused`, `:636`
+`idempotent_result`, `:690` `live_pinned` (`pinned = 1`), `:702` `find_live_by_text`, `:723` `count_live`, `:737`
+`search` (quoted words OR-joined, `ORDER BY rank, valid_from DESC, rowid DESC`), `:811` `EventRow`, `:826`
+`insert_event`, `:846-851` `IMPORT_CATEGORY = "episode"`/`IMPORT_SOURCE = "import"` (bench-gated), `:856`
+`FactRows`, `:873` `insert_fact_rows`, `:908` `record_idem`, `:997` `replay` (already reads `detail.lobe` and
+`detail.source` `:1061-1063`); `recall.rs:73` `recall` (`locked_gate(.., false)` `:76`, `retire_unused` `:80`,
+`search` `:82`, entry JSON `:88-94`, `mark_used` for a person `:103`); `remember.rs:142` `check_pinned_cap`
+(`count_live` `:148`), `:159` `save` (`find_live_by_text` `:181`, `count_live` `:194`), `:244` `by_id`, `:300`
+pin/unpin; `brief.rs:59` `build`, `:73` `live_pinned`; `import.rs:145` 500-char turn check, `:165` cap =
+`rules.max_facts.personal`; `rebuild.rs:14`; `lib.rs:8-26` module list. vamd: `crates/vam-orchestrator/src/api/mod.rs:5214`
+`dispatch_on_complete_for_terminal` (terminal states `:5221-5227`, `dispatch_on_complete(..).await?` `:5245-5247`,
+abort to FAILED `:5248-5250`; callers `:3430`, `:4831`, `:4872`, `:5179`, `:5206`, `api/stop.rs:402`, some `let _ =`,
+some `?`, so it can run more than once per run), `:2923` `extract_prompt_from_inputs` and `:2942`
+`string_from_struct_field` (private; `prompt` then nested `fields.prompt`), `:4043` `run_spec_inputs_from_store`
+(private); `run_context.rs:528` `extract_prompt_from_inputs` (default text, never used here); `hsp_hooks.rs:206`
+`dispatch_on_complete` (stamp `?` `:212`), `:881` `emit_hook_event` (outbox payload pattern);
+`caller_context.rs:18` `stamp_caller_context` (`thread_id` from the spec `:74-77`; **`run_source` read with
+`.ok().flatten().unwrap_or_default()` `:79`, so a failed read stamps "person"**, OQ3); `grants.rs:196`
+`run_source` (`Err` on a missing run); `catalog.rs:2638` `run_shared_app_id`; `receipt.rs:145` `run_created_at`
+(unix seconds, `runs` then `run_requests`; `None` when neither); `hsp_registry.rs:44` `host_only_exports`,
+`:324` `invoke_admitted`, `:378` `require_enabled_approval` (already `pub(crate)`), `:615` `manifest_is_subset`;
+`memory_tool.rs:35` `MEMORY_BROKER`, `:700-753` `recheck` and `:847-890` `answer_recall` (the dial, `InvokeRequest`
+and timeout pattern to copy, not edit); `host_tools.rs:3734-3743` MB-R26 host-only refusal, test `:8741`
+`a_model_call_to_a_host_only_export_is_refused`; `workflow.rs:3085` `append_outbox_event`; `hsp_echo.rs:562`
+`spawn_hanging_echo_unix`, `:1000` `spawn_scripted_invoke_unix` (`memory_tool.rs:1698` test use);
+`hook_context.rs` not touched (M8 reads no hook context). `InvokeRequest` has no thread field
+(`proto/vam/v1/hosted_services.proto:218-230`): the episode's thread id is `CallerContext.thread_id`. Harness:
+`expect: { event, absent: true, of: N }` (`vam-e2e/src/scenario.rs:877-884`); event names checked against
+`vam-e2e/src/events.rs:7` `KNOWN_EVENTS` / `:54` `PLANNED_EVENTS` (empty), synced by `tests/event_names_sync.rs`;
+App Space threads are not readable by route, so an App-run tool result is proven by a matched `lastRole: tool` +
+`contains` mock rule (`engine.rs:2555`); `stop-broker`/`start-broker { broker }`; broker pieces take `{{fixture}}`;
+mock `offersTool`, `unoffered: true`. Docs `docs/src/content/docs/hosted/memory.md`.
+
+#### Scenario delta (all new, layer `process`, `needs: process`, ids verbatim from the spec)
+
+| # | Scenario | Proves | Given | Why |
+|---|---|---|---|---|
+| S19 | `the-assistant-recalls-what-the-person-said-in-an-earlier-thread` | MEI-R3, R4, R6, R11, R15 | org-admin, `memory-broker`, `agent-that-remembers` | run 1 prompt "My sister Mia paints watercolours" (mock text only, no `remember`); `expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }`; receipt of run 1 has no `memory.ingested` field; new thread: mock calls `memory {kind: personal, query: "Mia paints"}`; tool result holds `watercolours`, `"category":"episode"`, `f_` |
+| S20 | `ingest-is-never-offered-to-the-model` | MEI-R2 (R1 label) | org-admin, `agent-with-every-tool-and-memory`, `memory-broker` | as S8: control answers "ingest absent" only when `offersTool: remember` holds and `offersTool: ingest` does not; probe calls `ingest` (`unoffered: true`); tool result `Error` |
+| S21 | `a-shared-app-run-keeps-no-episode` | MEI-R3 (shared App), R7 | org-publisher, `memory-broker`, `agent-that-remembers`, `shared-app-that-remembers`, App Space via `POST /v1/apps/{app}/spaces` | App run prompt "Project codename Heron"; owner (outside the App, no earlier prompt with "Heron") calls `memory {kind: personal, query: Heron}` in a normal thread (readable); `expect: { thread: { role: tool, contains: "Heron", absent: true } }` and the tool result holds `"facts":[]`; App-run progress is proven only by matched mock rules (App threads are unreadable); last step `expect: { of: 0, event: memory.ingested, absent: true }` (OQ9) |
+| S22 | `a-message-with-a-secret-is-not-kept` | MEI-R9, R6 | org-admin, `memory-broker`, `agent-that-remembers` | run 1 prompt "Zanzibar deploy key sk-" + 24 chars (OQ11); event `memory.ingested` `outcome: refused`; new thread `memory {kind: personal, query: Zanzibar}`; tool result holds `"facts":[]` and, with `absent: true`, not `Zanzibar` |
+
+Unit-only per the spec: triggered, delegated and report runs (MEI-R3), the retry of one run (MEI-R12), forget of
+an episode (MEI-R14); the harness fires no trigger with a memory broker. Unit-proven per spec Proves lines:
+MEI-R1, R5, R7, R8, R10, R12, R13, R14, R16, R17, R18 (and the unit halves of R2, R3, R4, R6, R9, R11, R15).
+Docs: MEI-R19. Unproven: MEI-R20 (bench, paid run on Roshan's word).
+**Must stay green:** S7 `the-assistant-remembers-a-preference-and-forgets-it-on-request`, S8
+`recall-is-never-offered-to-the-model`, S9 `node-init-installs-and-registers-the-memory-broker` (binary manifest
+gains `ingest`), S10-S14, S15-S18 (every M5 and M6 scenario; from W2 on, every chat run in them also stores an
+episode, so a personal recall may return an extra entry: no current scenario asserts a personal result is
+empty), `receipt-lists-each-external-effect-once`, and M7's replay `cargo test -p vam-memory-bench` (pipeline
+test; selected as a dependent by any `vam-memory` change). W2 adds the run-end neighbours it touches:
+`stop-ends-a-running-task-cleanly`, `stop-denies-a-pending-approval`, `effect-is-not-repeated-after-the-guest-crashes`,
+`a-stopped-memory-broker-means-no-brief-and-the-run-goes-on`, `schedule-is-saved-only-after-the-user-approves`.
+**Benchmark delta:** baseline pending paid run (MBM-R20); MEI-R20's `vam-keyword` row waits for Roshan's word.
+
+#### Items
+
+- [ ] **MEI-8.0** (W0; no requirement flips): S19, S22 `status: pending` with `expectFail: { step: when.N|then.N,
+  class: product }`; S20, S21 `status: active` from W0 (guards, green today: `ingest` does not exist, so it is not
+  offered and nothing is ingested; their red proofs are the units `host_tools::a_model_call_to_ingest_is_refused`
+  and `memory_ingest::a_shared_app_run_is_not_ingested`, as M6's S16). `vam-e2e/src/events.rs` `PLANNED_EVENTS`
+  gains `memory.ingested` (W2 moves it to `KNOWN_EVENTS`). Scenario text: every query word appears in no other
+  prompt of the scenario (each episode holds its whole prompt, `e2e-step:<name>` prefix included), OQ10. No
+  product code, no piece manifest change (W1 owns both memory piece manifests). Red for the right reason: S19 and
+  S22 at their `memory.ingested` event expect (no ingest today). Wrong: any `given` failure, a run refused or
+  failed at intake because of the `sk-` text (OQ11), class `harness`/`scenario`, S20 or S21 red. Checks:
+  `scripts/e2e/run.sh --scenarios <S19..S22>,recall-is-never-offered-to-the-model,a-shared-app-run-cannot-reach-personal-memory`,
+  `cargo run -p vam-e2e -- check`, `cargo test -p vam-e2e --test event_names_sync`.
+- [ ] **MEI-8.1** (W1, `brokers/vam-memory/**` + both memory broker pieces; MEI-R1, R7, R8, R9, R10, R11, R12, R13,
+  R14, R15, R16, R17, R18 broker half): `MANIFEST_JSON` gains tool `ingest` (`SIDE_EFFECT_CLASS_MUTABLE_LOCAL`,
+  `EFFECT_CLASS_IDEMPOTENT`) after `recall` and label `"recall,ingest"`, mirrored in `e2e/world/memory-broker.yaml`
+  and `memory-broker-shared-app-memory.yaml`; `tools.rs` `INGEST` and its spec (description "Keep the person's
+  message. Only the host calls this."), `tool_specs` order `remember`, `recall`, `ingest`; `broker.rs` one match
+  arm `tools::INGEST => ingest::ingest(..)` under the same mutex; `lib.rs` `pub mod ingest`. `rules.rs`:
+  `episode_memory: bool` (default `true`), raw field `Option<bool>` with `#[serde(default)]`, a non-boolean stops
+  the broker with its line (MB-R19). New `ingest.rs`: `IngestCall { caller, args, run_id, idempotency_key }`;
+  locked gate first (`run_source`, `app_id`, empty tenant/user/agent: `memory_scope_refused: <reason>`; scope
+  always `Scope::Personal` from `Caller`; no scope argument), here and not in `gate.rs` (OQ13); then
+  `episode_memory`, args (`text` string, trimmed non-empty; `said_at` RFC 3339, not past clock + 5 min;
+  `memory_bad_request:`; unknown keys ignored), > 4000 trimmed chars, `gate::refuse_secret` on the trimmed text,
+  idempotency (stored answer, nothing stored), episode cap; every refusal before any write, no key recorded on a
+  refusal; answer `Ingested f_<ULID>`. No `retire_unused` call (episodes never retire as unused). New
+  `store/episode.rs` (child module of `store.rs`, so it reaches the private `insert_event`, `insert_fact_rows`,
+  `record_idem`; OQ1): `Store::insert_episode(tenant, scope, text, said_at, run_id, thread_id, idem_key)` (one
+  transaction: `added` event with `text_sha256`, detail `lobe/category: episode`, `source: said`, run and thread
+  ids, `valid_from = said_at`, `recorded = now`; `fact_texts`; facts row pinned false; FTS row; idempotency row
+  `Ingested f_<id>`), `count_live_episodes(tenant, scope)`, `episode_snippet(tenant, fact_id, query) -> String`
+  (FTS5 `snippet(facts_fts, 0, '', '', '…', 40)` over the same quoted words, cut to 300 chars). `store.rs` edits
+  only: `mod episode;`, `IMPORT_CATEGORY`/`IMPORT_SOURCE` un-gated (`EPISODE`, `said`/`import`), `lobe != 'episode'`
+  in `retire_unused`, `find_live_by_text` and `count_live`, migration 3 `CREATE INDEX facts_lobe ON facts
+  (scope_key, lobe, retired_at)` (OQ14); `search` unchanged. `recall.rs`: for a `space` scope skip episodes (filter
+  on `lobe`, keeping MB-R22 order); an entry with lobe `episode` gets `category: "episode"`, `pinned: false`, date
+  from `valid_from`, and text = whole if ≤ 300 chars else `episode_snippet` (OQ1). `remember.rs`: pin/unpin on an
+  episode answers `memory_refused: an episode cannot be pinned` before any write; forget unchanged. `import.rs`:
+  cap is the episode cap 20000 (count of live `episode` rows, MEI-R13 amends MBM-R4); M7's cap test moves to
+  `the_import_cap_is_the_episode_cap`. Logs: no text, no `said_at` value with text. Read as identity code (scope
+  ids only from `Caller`; a shared-App or triggered caller never writes). Tests: the spec's
+  `vam-memory::{manifest,ingest,rules,store,import,remember,brief,recall,rebuild}` names.
+- [ ] **MEI-8.2** (W2, `crates/vam-orchestrator/**` + `vam-e2e/src/events.rs`; MEI-R2 unit, R3, R4, R5, R6, R18
+  vamd half): new `memory_ingest.rs` (`lib.rs` `pub mod memory_ingest`), one entry `pub async fn
+  after_terminal(store, run_id, session_id)` returning `()`, called once at the end of
+  `dispatch_on_complete_for_terminal` after the abort handling, only on the `Ok` path of `dispatch_on_complete`
+  (OQ2). Checks, each failing to "call nothing" (no event, no log text): `require_enabled_approval(MEMORY_BROKER)`;
+  `store.run_source(run_id)` is `Ok(None)` or `Ok(Some(""))` (a read error is not a person, OQ3); spec from
+  `get_run_spec_context` parsed; `stamp_caller_context(.., Some(&spec))` is `Ok` with `app_id` empty and
+  `run_source` empty, and `run_shared_app_id` is `Ok(None)`; prompt via `api::run_spec_inputs_from_store` and
+  `api::extract_prompt_from_inputs` (both made `pub(crate)`, the only `api/mod.rs` edits besides the call; never
+  `run_context::extract_prompt_from_inputs`), non-empty after trim, sent untrimmed (OQ5); `run_created_at` is
+  `Some`, formatted `YYYY-MM-DDTHH:MM:SSZ` (OQ4). Call: endpoint from `get_hsp_broker_endpoint`, `InvokeRequest
+  { tool_name: "ingest", args: {text, said_at}, run_id, session_id, caller_context, idempotency_key:
+  "ingest:<run_id>", context.side_effect MutableLocal, timeout_ms 5000 }` through `invoke_admitted`, dial plus
+  call inside one `tokio::time::timeout(5 s)` (`INGEST_TIMEOUT_SECS`). Outcome: `ingested` when the result text
+  starts `Ingested f_`, `refused` for a tool error starting `memory_`, else `unavailable`; then
+  `append_outbox_event(run_id, "vam.v1.memory.ingested", {broker_id, outcome})`; an append error is logged and
+  dropped. Run state, result and receipt untouched; each repeated dispatch sends the same key (OQ7). Logs carry
+  run id and outcome only. `host_tools.rs`: test `a_model_call_to_ingest_is_refused` only (MB-R26 path, no product
+  change). `events.rs`: `memory.ingested` from `PLANNED_EVENTS` to `KNOWN_EVENTS`. Read as security code
+  (person-only, shared-App exclusion, ids only from the stamp, no tool/model/hook text read). Tests: the spec's
+  `vam-orchestrator::{memory_ingest,host_tools}` names on `spawn_scripted_invoke_unix` /
+  `spawn_hanging_echo_unix` brokers (paused tokio time for the 5 s cut).
+- [ ] **MEI-8.3** (W3, docs + flips; MEI-R19): `hosted/memory.md` episodes section with every point MEI-R19 lists
+  (kept: the starting message, verbatim, per person x agent; never: tool, web, model text, shared Apps, triggered
+  and delegated runs; 4000-char and secret refusals; `episode_memory`; `must_not` cannot apply to verbatim text;
+  forget by id; forgotten words stay in the tenant file until M10/M12). Flip S19, S22 to `active` (drop
+  `expectFail`); MEI-R1..R19 `Status: met`; MEI-R20 stays `pending` (Unproven). Release note in the PR: a node that
+  approved the M6 manifest re-approves and re-registers `vam.memory` (`manifest_is_subset`); vamd and broker ship
+  together (an older broker answers `ingest` as unknown, outcome `unavailable`).
+
+#### Waves
+
+| Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| M8 W0 | MEI-8.0 | S20, S21 (guards); S19, S22 red, right reason | Sonnet 5.5 low (four scenarios on existing patterns, one planned event name) | 45 min | approval | no | `CI: scenarios=the-assistant-recalls-what-the-person-said-in-an-earlier-thread,ingest-is-never-offered-to-the-model,a-shared-app-run-keeps-no-episode,a-message-with-a-secret-is-not-kept,recall-is-never-offered-to-the-model,a-shared-app-run-cannot-reach-personal-memory` | [ ] | |
+| M8 W1 | MEI-8.1 | none alone (S19, S22 need W2's call); S20 now a real guard (ingest listed, hidden by label) | Sonnet 5.5 medium (broker export on the remember/import pattern; read the ingest gate as identity code) | 150 min | W0 | no | `CI: scenarios=ingest-is-never-offered-to-the-model,a-shared-app-run-keeps-no-episode,node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,recall-is-never-offered-to-the-model,the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,a-pinned-fact-is-in-the-next-threads-prompt,a-shared-app-brief-holds-only-space-facts` | [ ] | |
+| M8 W2 | MEI-8.2 | S19, S22 (with W1 merged) | Sonnet 5.5 high (run-end path; identity from the stamp, person-only, shared-App exclusion, fail closed on every read) | 150 min | W0 | no | `CI: scenarios=the-assistant-recalls-what-the-person-said-in-an-earlier-thread,a-message-with-a-secret-is-not-kept,a-shared-app-run-keeps-no-episode,ingest-is-never-offered-to-the-model,the-assistant-recalls-a-personal-preference-in-a-new-thread,the-assistant-remembers-a-preference-and-forgets-it-on-request,a-stopped-memory-broker-means-no-brief-and-the-run-goes-on,receipt-lists-each-external-effect-once,stop-ends-a-running-task-cleanly,stop-denies-a-pending-approval,effect-is-not-repeated-after-the-guest-crashes,schedule-is-saved-only-after-the-user-approves` | [ ] | |
+| M8 W3 | MEI-8.3 | S19, S22 `active` | Sonnet 5.5 medium (docs and flips) | 45 min | W1, W2 | no | `CI: scenarios=the-assistant-recalls-what-the-person-said-in-an-earlier-thread,ingest-is-never-offered-to-the-model,a-shared-app-run-keeps-no-episode,a-message-with-a-secret-is-not-kept,the-assistant-recalls-a-personal-preference-in-a-new-thread,a-pinned-fact-is-in-the-next-threads-prompt` | [ ] | |
+
+**Order:** W0 first. **W1 and W2 run in parallel** in separate worktrees: W1 is `brokers/vam-memory/**` and
+`e2e/world/memory-broker*.yaml` only, W2 is `crates/vam-orchestrator/**` and `crates/vam-e2e/src/events.rs` only,
+no shared file; W2's units use scripted brokers. The second to merge rebases once and reruns its CI line. W3 after
+both. **Against M9:** M8 touches broker `manifest.rs` (one tool, one label value), `tools.rs`, `broker.rs` (one
+arm), `rules.rs`, `store.rs` (`mod` line, constants, three `lobe` filters, migration 3), `recall.rs` (entry mapping
+only, `search` untouched), `remember.rs`, `import.rs`, both memory piece manifests; new `ingest.rs`,
+`store/episode.rs`. vamd: new `memory_ingest.rs`, `api/mod.rs` (one call, two `pub(crate)`), `lib.rs`,
+`host_tools.rs` (one test), `vam-e2e/src/events.rs`; **not** `memory_tool.rs` or `caller_context.rs`. Hot spots:
+M9's `manifest_json(..)` builder vs M8's tool and label, M9's fusion in `recall.rs`, any M9 migration. Recommended:
+merge M8 W1 before M9's broker wave; M9 then adds `requiredSecrets` to `ingest` and calls MEB-R8 on
+`insert_episode` (M9 spec build notes). If M9 merges first, M8 W1 rebases onto `manifest_json` and fusion and
+does both (spec: "if M9 merges first, M8 does both"). M8 W2 and M9's vamd wave share only `lib.rs` and
+`host_tools.rs` tests.
+
+#### Decisions
+
+Spec open questions 1-9 are decided in the spec (host-only Invoke right after OnComplete, no hook or proto change;
+no receipt field, outbox event only; refuse whole over 4000 chars; optional `episode_memory`, default on;
+`must_not` accepted and documented; ingest even when the agent's policy denies `memory`; one bm25 list; cap 20000
+per person x agent; a crash between run end and `ingest` loses the episode). Coordinator rule: no paid run; MEI-R20
+Unproven until Roshan says so. Breakdown defaults below: pending approval.
+
+#### Open questions (each with a default)
+
+1. **Where episode SQL and the snippet live.** The spec's build notes put `snippet(..)` inside `search` and the gate in
+   `gate.rs`; M9 rewrites `search`/`recall` for fusion. **Default:** episode writes, count and snippet go in a new
+   child module `store/episode.rs`; `recall.rs` calls `episode_snippet` for episodes over 300 chars after the
+   ranked list is built; `search` is untouched. Same behaviour (MEI-R15, R16); build notes are not requirements.
+2. **When OnComplete fails.** `dispatch_on_complete(..).await?` (`api/mod.rs:5247`) returns early on any `Err`,
+   including the stamp's. **Default:** ingest only on its `Ok` path (a stamp failure therefore calls nothing, as
+   MEI-R3 says); an aborted OnComplete (run turned FAILED) still ingests, since the person's message is the same.
+3. **`run_source` read errors.** The stamp turns a failed `runs.source` read into "" (`caller_context.rs:79`),
+   which would read as a person. **Default:** `memory_ingest` reads `run_source` itself and ingests only on
+   `Ok(None)`/`Ok(Some(""))`; the stamp is not changed (M9 edits that file; other callers rely on it).
+4. **`said_at` source.** **Default:** `run_created_at` (`receipt.rs:145`, unix seconds, falls back to
+   `run_requests` for chat runs), sent as RFC 3339 UTC seconds with `Z`; `None` means no call.
+5. **Prompt access.** **Default:** make `api::extract_prompt_from_inputs` and `api::run_spec_inputs_from_store`
+   `pub(crate)` and call them by path (a second copy would drift); the text is sent exactly as stored, trimming
+   only for the empty check (the broker trims before storing, MEI-R11).
+6. **5 s on the stop path.** `api/stop.rs:402` awaits the same function, so a slow broker can add up to 5 s to a
+   stop. **Default:** inline await as the spec says; no spawned task (a spawn could outlive the store handle in
+   tests and loses ordering with the run's last events).
+7. **More than one dispatch per run.** Several callers can reach the function for one run. **Default:** each call
+   sends `ingest:<run_id>` (the broker answers the stored `Ingested f_..`, nothing stored) and appends its own
+   event; scenarios match the first event, units assert one stored episode.
+8. **S20 and S21 are green before any build.** **Default:** `active` guards from W0 (as M6's S16); their red proofs
+   are units, listed in MEI-8.0.
+9. **S21's `absent` event races the ingest.** Ingest runs after the run is terminal, so an early `absent` check
+   could pass before the event would land. **Default:** the `of: 0` absent check is the scenario's last step, after
+   the owner's run; the unit `a_shared_app_run_is_not_ingested` is the real proof.
+10. **Every prompt is now an episode.** From W2, each chat prompt in every memory scenario is stored, including the
+    `e2e-step:<name>` prefix. **Default:** S19-S22 query only words no other prompt of the scenario holds (`Mia`,
+    `Heron`, `Zanzibar`); must-stay-green scenarios assert presence, not absence, in personal recall, so they hold.
+11. **A chat prompt holding `sk-...`.** No intake redaction was found in `api/run_start.rs`. **Default:** W0
+    confirms run 1 succeeds with the key in its prompt; if an intake layer refuses or rewrites it, W0 switches to
+    another MB-R7 shape (`ghp_` + 36 chars) and notes it here.
+12. **M7's import cap.** MEI-R13 makes the importer's cap 20000 live episodes instead of `max_facts.personal`.
+    **Default:** W1 changes `import.rs:165` and replaces M7's cap test; the bench's `Rules` stay as they are; a
+    class A row on MBM-R4 is already in the spec's table via MEI-R13.
+13. **Ingest gate location.** **Default:** in `ingest.rs` (reusing `gate::Caller` and `gate::refuse_secret`), not a
+    new `gate.rs` function, so `gate.rs` stays out of the M8/M9 merge; the spec's test names are already
+    `vam-memory::ingest::*`.
+14. **Migration number.** M8 appends migration 3 (episode count index). **Default:** if M9 also appends one, the
+    second to merge renumbers to the next free slot (the list is append-only, `store.rs:20`); a fresh tenant and an
+    M6/M7 tenant both open in both orders (one unit test).
+
 ## Progress log
 
 | Date | Change |
