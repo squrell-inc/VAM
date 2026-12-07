@@ -697,10 +697,15 @@ pub async fn start_run(
             caller.source.record().as_deref(),
             !spec.app_id.is_empty(),
         );
-    spec.inputs = crate::memory_tool::insert_kinds(
-        spec.inputs.clone(),
+    // `personal` and `space` (MS-R1) follow the memory broker's approval, the shared-App rule and
+    // the Space the run was just placed in; triggered and delegated runs pass through here too.
+    let offer = crate::memory_tool::offer(
+        &state.store,
         crate::delegation::offers(agent.permissions.as_ref()) && may_hand_off,
+        !spec.app_id.is_empty(),
+        &spec.space_id,
     );
+    spec.inputs = crate::memory_tool::insert_kinds(spec.inputs.clone(), offer);
 
     let agent_urn = crate::run_context::agent_urn(&agent);
     let agent_digest = crate::run_context::agent_digest_hex(&agent, &spec);

@@ -886,8 +886,43 @@ impl SessionSecurityContext {
             || tool_name == crate::memory_tool::TOOL
             || adapter_id.starts_with("memory:")
         {
-            // The `run` kind never reaches the host; only `kind: agents` is answered here (MD-R2).
-            // Run, person and admin flag come from the leased run, never from the arguments.
+            // The `run` kind never reaches the host. `personal` and `space` go to the memory
+            // broker's `recall` (MS-R3, MS-R15); everything else is the agents kind (MD-R2). Run,
+            // person, Space and admin flag come from the leased run, never from the arguments.
+            if let Some(kind) = crate::memory_tool::recall_kind(&args) {
+                let outcome = crate::memory_tool::answer_recall(
+                    store,
+                    &self.session_id,
+                    &run_id,
+                    &self.agent_urn,
+                    &args,
+                )
+                .await;
+                crate::trajectory::emit_guest_tool_outcome(
+                    store,
+                    &run_id,
+                    &serde_json::json!({
+                        "tool_name": tool_name,
+                        "exit_code": i32::from(outcome.is_err()),
+                        "host": true,
+                    }),
+                    outcome.is_err(),
+                );
+                // A typed text goes back as is, never wrapped in `tool_error:`, so the guest shows
+                // it as the refusal it is and the receipt does not count it (MS-R12, MS-R16).
+                let text_result = match outcome {
+                    Ok(text) => text,
+                    Err(msg) if msg.starts_with("memory_") => msg,
+                    Err(_) => crate::memory_tool::unavailable_text(kind),
+                };
+                return ExecuteHostToolResponse {
+                    text_result,
+                    artifact_relpath: String::new(),
+                    artifact_bytes: Vec::new(),
+                    extra_artifacts: Vec::new(),
+                    error: None,
+                };
+            }
             let outcome = crate::memory_tool::answer_agents(
                 store,
                 &run_id,
@@ -924,7 +959,7 @@ impl SessionSecurityContext {
                     let text = if msg.starts_with("memory_") {
                         msg
                     } else {
-                        crate::memory_tool::unavailable_text()
+                        crate::memory_tool::unavailable_text("agents")
                     };
                     return ExecuteHostToolResponse {
                         text_result: text,

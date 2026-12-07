@@ -374,7 +374,8 @@ impl<'a> HspRegistry<'a> {
         Ok(())
     }
 
-    fn require_enabled_approval(
+    /// The enabled approval of `broker_id`; a missing, disabled or unreadable one is a denial.
+    pub(crate) fn require_enabled_approval(
         &self,
         broker_id: &str,
     ) -> Result<HspBrokerApproval, OrchestratorError> {
