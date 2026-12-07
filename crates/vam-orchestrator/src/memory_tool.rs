@@ -33,7 +33,9 @@ pub const MAX_ANSWER_BYTES: usize = 4 * 1024;
 /// Agents returned when the call gives no `limit` (MD-R7).
 pub const DEFAULT_LIMIT: usize = 5;
 /// Largest `limit` honoured.
-pub const MAX_LIMIT: usize = 20;
+pub const MAX_LIMIT: usize = 10;
+/// Longest query, in characters (design §4).
+pub const MAX_QUERY_CHARS: usize = 500;
 /// A returned description is cut to this many characters (MD-R7).
 pub const DESCRIPTION_CHARS: usize = 300;
 
@@ -284,17 +286,29 @@ fn parse_args(args: &Struct) -> Result<(String, usize), String> {
         _ => return Err(unavailable()),
     }
     let query = match args.fields.get("query").and_then(|v| v.kind.as_ref()) {
-        None | Some(Kind::NullValue(_)) => String::new(),
-        Some(Kind::StringValue(q)) => q.clone(),
-        Some(_) => return Err(refuse("invalid", "query must be a string")),
+        Some(Kind::StringValue(q))
+            if !q.trim().is_empty() && q.chars().count() <= MAX_QUERY_CHARS =>
+        {
+            q.clone()
+        }
+        _ => {
+            return Err(refuse(
+                "bad_request",
+                format!("query must be a string of 1 to {MAX_QUERY_CHARS} characters"),
+            ))
+        }
     };
     let limit = match args.fields.get("limit").and_then(|v| v.kind.as_ref()) {
         None | Some(Kind::NullValue(_)) => DEFAULT_LIMIT,
-        Some(Kind::NumberValue(n)) if n.is_finite() && *n >= 1.0 => (*n as usize).min(MAX_LIMIT),
+        Some(Kind::NumberValue(n))
+            if n.is_finite() && n.fract() == 0.0 && *n >= 1.0 && *n <= MAX_LIMIT as f64 =>
+        {
+            *n as usize
+        }
         Some(_) => {
             return Err(refuse(
-                "invalid",
-                format!("limit must be a number from 1 to {MAX_LIMIT}"),
+                "bad_request",
+                format!("limit must be a whole number from 1 to {MAX_LIMIT}"),
             ))
         }
     };
@@ -1013,16 +1027,28 @@ mod tests {
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(urns(&v).len(), 2);
         assert_eq!(v["more"], true);
-        let text = answer_agents(&store, "run-1", true, &with_limit(args("writer"), 99)).unwrap();
+        let text = answer_agents(&store, "run-1", true, &with_limit(args("writer"), 10)).unwrap();
         assert_eq!(
             urns(&serde_json::from_str::<Value>(&text).unwrap()).len(),
             8
         );
-        assert!(
-            answer_agents(&store, "run-1", true, &with_limit(args("writer"), 0.0))
+        for bad in [0.0, 11.0, 2.5, 99.0] {
+            assert!(
+                answer_agents(&store, "run-1", true, &with_limit(args("writer"), bad))
+                    .unwrap_err()
+                    .starts_with("memory_bad_request:"),
+                "{bad}"
+            );
+        }
+        for q in [
+            String::new(),
+            "   ".to_string(),
+            "x".repeat(MAX_QUERY_CHARS + 1),
+        ] {
+            assert!(answer_agents(&store, "run-1", true, &args(&q))
                 .unwrap_err()
-                .starts_with("memory_invalid:")
-        );
+                .starts_with("memory_bad_request:"));
+        }
     }
 
     #[test]
