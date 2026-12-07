@@ -537,12 +537,7 @@ async fn put_my_display_name_sets_trims_and_clears() {
     // Refused names store nothing.
     for bad in [r#"{"displayName":"Bob"}"#, r#"{"displayName":"a\tb"}"#] {
         let (status, body) = send(&app, "PUT", "/v1/me/display-name", &key, Some("k2"), bad).await;
-        let expect = if bad.contains("Bob") {
-            StatusCode::BAD_REQUEST
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        assert_eq!(status, expect, "{body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(body.to_string().contains("display_name_invalid:"), "{body}");
     }
     let (_, me) = send(&app, "GET", "/v1/me", &key, None, "").await;
