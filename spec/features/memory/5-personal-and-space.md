@@ -4,7 +4,8 @@ code: MS
 lane: memory
 phase: M5
 title: Personal and Space kinds
-status: approved
+status: verified
+verified_on: 2026-12-07 (VAM #332, 53fc2c8)
 approved_by: coordinator on Roshan's behalf (standing fast-track rules, 2026-12-07)
 approved_on: 2026-12-07
 design: design/memory-personal.md (sections 3, 6 to 9, 11) and design/memory-broker.md (Decisions, §6); the latter wins
