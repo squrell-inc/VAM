@@ -12,6 +12,7 @@ use rusqlite::params;
 use vam_spec::v1::{AgentSpec, RunSpec};
 
 use crate::error::OrchestratorError;
+use crate::model_records::ModelRow;
 use crate::run_context::extract_model;
 use crate::workflow::SqliteWorkflowStore;
 
@@ -484,6 +485,8 @@ pub struct NodeModels<'a> {
     pub default: Option<&'a str>,
     /// The catalog's default, the last resort.
     pub catalog_default: &'a str,
+    /// The effective model records (MR-R18 to R21). A model with no record is not gated.
+    pub records: &'a [ModelRow],
 }
 
 /// Why a run got the model it got.
@@ -537,12 +540,17 @@ pub fn resolve_run_model(
                 node.allowlist.join(", ")
             )));
         }
+        if let Some(why) = record_refusal(node.records, requested) {
+            return Err(OrchestratorError::InvalidContract(
+                why.message(requested, false),
+            ));
+        }
         ResolvedModel {
             model: requested.to_string(),
             source: ModelSource::Caller,
             note: None,
         }
-    } else if let Some(model) = first_allowed_preferred(agent, node.allowlist) {
+    } else if let Some(model) = first_allowed_preferred(agent, node.allowlist, node.records) {
         ResolvedModel {
             model,
             source: ModelSource::Preference,
@@ -559,6 +567,11 @@ pub fn resolve_run_model(
                 ModelSource::CatalogDefault,
             )
         };
+        if let Some(why) = record_refusal(node.records, &model) {
+            return Err(OrchestratorError::InvalidContract(
+                why.message(&model, true),
+            ));
+        }
         let named_any = agent
             .preferred_models
             .iter()
@@ -644,10 +657,56 @@ fn set_input_string(spec: &mut RunSpec, key: &str, value: &str) {
     spec.inputs = Some(inputs);
 }
 
-fn first_allowed_preferred(agent: &AgentSpec, allowlist: &[String]) -> Option<String> {
+/// Why a model's record bars it from a run (MR-R18 to R20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordRefusal {
+    Disabled,
+    NoText,
+}
+
+impl RecordRefusal {
+    fn message(self, model: &str, is_default: bool) -> String {
+        match (self, is_default) {
+            (RecordRefusal::Disabled, false) => format!("model '{model}' is disabled on this node"),
+            (RecordRefusal::Disabled, true) => {
+                format!("the node's default model '{model}' is disabled")
+            }
+            (RecordRefusal::NoText, _) => format!("model '{model}' can't be used for chat"),
+        }
+    }
+}
+
+/// The one rule every run's model passes: the records named `model` (by model name or id)
+/// are all disabled, or none of the enabled ones makes `text`. No record, no refusal.
+fn record_refusal(records: &[ModelRow], model: &str) -> Option<RecordRefusal> {
+    let mut matching = records
+        .iter()
+        .filter(|r| r.model_name == model || r.id == model)
+        .peekable();
+    matching.peek()?;
+    let enabled: Vec<&ModelRow> = matching.filter(|r| r.enabled).collect();
+    if enabled.is_empty() {
+        Some(RecordRefusal::Disabled)
+    } else if enabled.iter().all(|r| !r.makes("text")) {
+        Some(RecordRefusal::NoText)
+    } else {
+        None
+    }
+}
+
+fn first_allowed_preferred(
+    agent: &AgentSpec,
+    allowlist: &[String],
+    records: &[ModelRow],
+) -> Option<String> {
     agent.preferred_models.iter().find_map(|pref| {
         let name = pref.model_name.trim();
         if name.is_empty() {
+            return None;
+        }
+        // A preference the node would refuse (disabled, or it can't make text) is skipped,
+        // like an off-allowlist one.
+        if record_refusal(records, name).is_some() {
             return None;
         }
         if allowlist.is_empty() || allowlist.iter().any(|allowed| allowed == name) {
@@ -798,6 +857,7 @@ mod tests {
             allowlist: &two(),
             default: None,
             catalog_default: "a",
+            records: &[],
         };
         resolve_run_model(&mut spec, &AgentSpec::default(), &node).unwrap();
         assert_eq!(
@@ -849,7 +909,81 @@ mod tests {
             allowlist,
             default,
             catalog_default: "catalog/default",
+            records: &[],
         }
+    }
+
+    fn rec(id: &str, enabled: bool, out: &[&str]) -> ModelRow {
+        let mut row = ModelRow::from_builtin(&vam_inference::ModelCatalogEntry::default());
+        row.id = id.into();
+        row.model_name = id.into();
+        row.enabled = enabled;
+        row.output_modalities = out.iter().map(|s| s.to_string()).collect();
+        row
+    }
+
+    #[test]
+    fn records_gate_caller_default_and_preference() {
+        let records = vec![
+            rec("off", false, &["text"]),
+            rec("emb", true, &["embedding"]),
+            rec("ok", true, &["text"]),
+        ];
+        let with = |default| NodeModels {
+            allowlist: &[],
+            default,
+            catalog_default: "ok",
+            records: &records,
+        };
+        let run = |model: &str, agent: &AgentSpec, node: &NodeModels<'_>| {
+            let mut spec = RunSpec::default();
+            if !model.is_empty() {
+                set_input_model(&mut spec, model);
+            }
+            resolve_run_model(&mut spec, agent, node)
+        };
+        let msg = |r: Result<ResolvedModel, OrchestratorError>| match r.unwrap_err() {
+            OrchestratorError::InvalidContract(m) => m,
+            e => panic!("{e:?}"),
+        };
+        let node = with(None);
+        assert_eq!(
+            msg(run("off", &AgentSpec::default(), &node)),
+            "model 'off' is disabled on this node"
+        );
+        assert_eq!(
+            msg(run("emb", &AgentSpec::default(), &node)),
+            "model 'emb' can't be used for chat"
+        );
+        assert_eq!(run("ok", &AgentSpec::default(), &node).unwrap().model, "ok");
+        assert_eq!(
+            run("unrecorded", &AgentSpec::default(), &node)
+                .unwrap()
+                .model,
+            "unrecorded"
+        );
+        assert_eq!(
+            msg(run("", &AgentSpec::default(), &with(Some("off")))),
+            "the node's default model 'off' is disabled"
+        );
+        let agent = AgentSpec {
+            preferred_models: vec![
+                vam_spec::v1::ModelPreference {
+                    model_name: "off".into(),
+                    ..Default::default()
+                },
+                vam_spec::v1::ModelPreference {
+                    model_name: "emb".into(),
+                    ..Default::default()
+                },
+                vam_spec::v1::ModelPreference {
+                    model_name: "ok".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(run("", &agent, &node).unwrap().model, "ok");
     }
 
     fn list(models: &[&str]) -> Vec<String> {

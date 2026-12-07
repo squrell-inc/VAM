@@ -109,6 +109,11 @@ impl ModelCatalogEntry {
     }
 }
 
+/// The id of a built-in model's record: its model name with each `/` written as `--`.
+pub fn builtin_record_id(model_name: &str) -> String {
+    model_name.replace('/', "--")
+}
+
 /// Providers that carry requests for a maker rather than being one.
 fn is_transport(provider: &str) -> bool {
     matches!(provider, "vercel" | "openrouter" | "mock")
@@ -124,6 +129,9 @@ pub struct PriceProvenance {
 #[derive(Debug, Clone)]
 pub struct ModelCatalog {
     entries: HashMap<String, ModelCatalogEntry>,
+    /// Record id by model name, for a list built from stored records. A built-in list uses
+    /// `builtin_record_id`.
+    record_ids: HashMap<String, String>,
     default_model: String,
     catalog_version: String,
     effective_date: String,
@@ -375,10 +383,60 @@ impl ModelCatalog {
         );
 
         Self {
+            record_ids: HashMap::new(),
             entries,
             default_model: "claude-3-5-sonnet-latest".to_string(),
             catalog_version: "2026-v3".to_string(),
             effective_date: "2026-09-01".to_string(),
+        }
+    }
+
+    /// Every built-in entry, in no fixed order. The seed of the `models` table reads this.
+    pub fn entries(&self) -> impl Iterator<Item = &ModelCatalogEntry> {
+        self.entries.values()
+    }
+
+    /// Builds the list a node serves from its stored model records, as `(id, entry)` pairs.
+    /// The entry carries what the record stores (names, endpoint, secret name, prices, window,
+    /// support flags). Harness-only fields (adapter, profile, cache mode and retention, the
+    /// long-cache write price) come from the built-in entry with the same id; a record with no
+    /// built-in entry gets the provider defaults. The default model and the catalog version
+    /// stay those of the compiled list.
+    pub fn from_records(records: Vec<(String, ModelCatalogEntry)>) -> Self {
+        let base = Self::new();
+        let builtin: HashMap<String, &ModelCatalogEntry> = base
+            .entries
+            .values()
+            .map(|e| (builtin_record_id(&e.model_name), e))
+            .collect();
+        let mut entries = HashMap::new();
+        let mut record_ids = HashMap::new();
+        for (id, mut entry) in records {
+            match builtin.get(&id) {
+                Some(b) => {
+                    entry.price_cache_write_long_micro = b.price_cache_write_long_micro;
+                    entry.cache_mode = b.cache_mode;
+                    entry.cache_retention = b.cache_retention;
+                    entry.adapter = b.adapter.clone();
+                    entry.profile = b.profile.clone();
+                }
+                None => {
+                    entry.price_cache_write_long_micro = 0;
+                    entry.cache_mode = default_cache_mode(&entry.provider, &entry.model_name);
+                    entry.cache_retention = CacheRetention::default();
+                    entry.adapter = None;
+                    entry.profile = None;
+                }
+            }
+            record_ids.insert(entry.model_name.clone(), id);
+            entries.insert(entry.model_name.clone(), entry);
+        }
+        Self {
+            entries,
+            record_ids,
+            default_model: base.default_model,
+            catalog_version: base.catalog_version,
+            effective_date: base.effective_date,
         }
     }
 
@@ -423,6 +481,24 @@ impl ModelCatalog {
 
     pub fn get(&self, model_name: &str) -> Option<&ModelCatalogEntry> {
         self.entries.get(model_name)
+    }
+
+    /// The id of the record that prices `model` (MR-R24): its own record, or the maker's
+    /// record for a gateway id with no record of its own. `None` when no record prices it.
+    pub fn pricing_record_id(&self, model: &str) -> Option<String> {
+        let name = match self.get(model) {
+            Some(e) if e.provider != "vercel" => &e.model_name,
+            _ => match self.direct_entry_for_gateway(model) {
+                Some(d) => &d.model_name,
+                None => &self.get(model)?.model_name,
+            },
+        };
+        Some(
+            self.record_ids
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| builtin_record_id(name)),
+        )
     }
 
     /// The maker's own catalog entry behind a gateway model id: `anthropic/claude-haiku-5.5`
@@ -687,6 +763,114 @@ mod tests {
         assert_eq!(other.endpoint, GATEWAY_ENDPOINT);
         assert!(catalog.gateway_entry("qwen/qwen3-max").is_none());
         assert!(catalog.gateway_entry("claude-haiku-5-5").is_none());
+    }
+
+    /// The builtin list as `(id, entry)` records with the harness-only fields cleared, the way
+    /// a stored row carries it.
+    fn records_of_builtins() -> Vec<(String, ModelCatalogEntry)> {
+        ModelCatalog::new()
+            .entries()
+            .map(|e| {
+                (
+                    builtin_record_id(&e.model_name),
+                    ModelCatalogEntry {
+                        adapter: None,
+                        profile: None,
+                        cache_mode: CacheMode::default(),
+                        cache_retention: CacheRetention::default(),
+                        price_cache_write_long_micro: 0,
+                        ..e.clone()
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn operator_override_keeps_builtin_harness_fields() {
+        let builtin = ModelCatalog::new();
+        let mut records = records_of_builtins();
+        // The operator overrides the open-weight entry's price and adds a new Anthropic row.
+        let deepseek = records
+            .iter_mut()
+            .find(|(id, _)| id == "deepseek-v4-pro")
+            .unwrap();
+        deepseek.1.price_prompt_micro = 123_456;
+        records.push((
+            "team-haiku".to_string(),
+            ModelCatalogEntry {
+                provider: "anthropic".to_string(),
+                model_name: "team-haiku".to_string(),
+                endpoint: "https://api.anthropic.com/v1/messages".to_string(),
+                secret_ref: "anthropic/api-key".to_string(),
+                price_prompt_micro: 800_000,
+                ..Default::default()
+            },
+        ));
+        let catalog = ModelCatalog::from_records(records);
+
+        let overridden = catalog.get("deepseek-v4-pro").unwrap();
+        let original = builtin.get("deepseek-v4-pro").unwrap();
+        assert_eq!(overridden.price_prompt_micro, 123_456);
+        assert_eq!(overridden.adapter, original.adapter);
+        assert!(overridden.adapter.is_some());
+        assert_eq!(overridden.profile, original.profile);
+        let sonnet = catalog.get("claude-sonnet-5-5").unwrap();
+        let sonnet_builtin = builtin.get("claude-sonnet-5-5").unwrap();
+        assert_eq!(sonnet.cache_mode, sonnet_builtin.cache_mode);
+        assert_eq!(sonnet.cache_retention, sonnet_builtin.cache_retention);
+        assert_eq!(
+            sonnet.price_cache_write_long_micro,
+            sonnet_builtin.price_cache_write_long_micro
+        );
+        assert!(sonnet.price_cache_write_long_micro > 0);
+        // An operator-only row takes the provider defaults.
+        let added = catalog.get("team-haiku").unwrap();
+        assert_eq!(
+            added.cache_mode,
+            default_cache_mode("anthropic", "team-haiku")
+        );
+        assert_eq!(added.price_cache_write_long_micro, 0);
+        assert!(added.adapter.is_none() && added.profile.is_none());
+        assert_eq!(catalog.default_model(), builtin.default_model());
+    }
+
+    #[test]
+    fn the_pricing_record_is_the_makers_for_a_gateway_id() {
+        let catalog = ModelCatalog::from_records(records_of_builtins());
+        assert_eq!(
+            catalog.pricing_record_id("claude-sonnet-5-5").as_deref(),
+            Some("claude-sonnet-5-5")
+        );
+        assert_eq!(
+            catalog
+                .pricing_record_id("anthropic/claude-sonnet-5.5")
+                .as_deref(),
+            Some("claude-sonnet-5-5")
+        );
+        assert_eq!(
+            catalog.pricing_record_id("openai/gpt-4o-mini").as_deref(),
+            Some("openai--gpt-4o-mini")
+        );
+        assert_eq!(catalog.pricing_record_id("nope/unknown"), None);
+    }
+
+    #[test]
+    fn gateway_ids_price_from_the_effective_record() {
+        let mut records = records_of_builtins();
+        let haiku = records
+            .iter_mut()
+            .find(|(id, _)| id == "claude-haiku-5-5")
+            .unwrap();
+        haiku.1.price_prompt_micro = 777_000;
+        let catalog = ModelCatalog::from_records(records);
+        let gateway = catalog.gateway_entry("anthropic/claude-haiku-5.5").unwrap();
+        assert_eq!(gateway.price_prompt_micro, 777_000);
+        assert_eq!(gateway.provider, "vercel");
+        let resolved = catalog
+            .resolve(Some(&pref("vercel", "anthropic/claude-haiku-5.5")), None)
+            .unwrap();
+        assert_eq!(resolved.price_prompt_micro, 777_000);
     }
 
     #[test]
