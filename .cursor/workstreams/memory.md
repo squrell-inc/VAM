@@ -783,6 +783,217 @@ says so; `bench.yml` is not extended. Breakdown defaults below: pending approval
    lane's M8 "Benchmark delta" reads "baseline pending paid run (MBM-R20)". The first paid run (LoCoMo only,
    cost shown first, spec OQ5) is a separate step on Roshan's word.
 
+### Phase M9 — Embeddings and hybrid recall
+
+Spec `spec/features/memory/9-embeddings.md` (MEB-R1..R22). Worktree `/home/user/vam-m9`, branch `claude/m9` (M4-M7
+built + `feat/model-registry` merged, ba47b69). **Shown to Roshan before release** (coordinator): the manifest label
+`vam.embedding_model`, the broker `usage` output key that vamd strips, and the per-call provider key handed to the
+broker (spec OQ2-OQ4). Each is built in one small function or module so a "no" changes one place: label name and
+read in vamd `memory_embedding.rs` (new) + broker `manifest.rs`; the `usage` key name and its build in broker
+`usage.rs` (new) and its strip/record in vamd `memory_embedding.rs`; the provider table (URL, egress host, vault key)
+in broker `embed/providers.rs` (new) only. **No paid run:** MEB-R20 stays Unproven/`pending` until Roshan says so.
+Code map (current lines): broker `manifest.rs:4` `MANIFEST_JSON` (a `const`; becomes `manifest_json(Option<&
+EmbeddingConfig>)`), `:32` `equals_the_e2e_piece_manifest` (loops `memory-broker`, `memory-broker-shared-app-
+memory`); `cli.rs` `Args` with `args_conflicts_with_subcommands = true` and `Command::Manifest` with no flags (so
+the four flags must live on `Manifest` too, OQ6); `bin/vam-memory-broker.rs:24` prints the const; `serve.rs:29`
+`start` (rules then lock then socket: the MEB-R3 check goes first); `broker.rs:53` `run` on the `serial` mutex
+`:61`, `remember` answers `{"result": text}` `:74`, `recall` `:75`, `answer` `:138` (output Struct; `usage` goes in
+it); `remember.rs:159` `save`; `recall.rs:73` `recall` (`locked_gate`, `retire_unused`, `store.search` limit+1,
+4 KB cut, `mark_used`); `store.rs:22` `MIGRATIONS` (2 today), `:737` `search` (FTS5 bm25, scope key in WHERE),
+`:924` `retire_row` (the retire transaction; vector delete goes here), `:957` `open_tenant_db`, `:1000` replay's
+`DELETE FROM facts`/`facts_fts` (vectors are not derived: replay keeps the table, rebuild filters it);
+`rebuild.rs:14`. vamd `memory_tool.rs:777` `valid_recall_answer` (exactly two keys), `:847` `answer_recall`
+(no vault param today), `:880` `invoke_admitted` with `resolved_secrets` empty; `host_tools.rs:893` the recall
+call site, `:1258` `finish_hosted_call` (redact, fence, size: the remember `usage` strip goes before it), `:3713`
+`invoke_hosted_tool`, `:3802-3826` least-privilege bindings then `resolve_secrets_for_caller`; `caller_context.rs:
+234` `resolve_secrets_for_caller`, `:264` `PermissionDenied` fails the call even for an optional binding;
+`secrets.rs:586` `decrypt_secret_for_broker` (refuses a row pinned outside the broker's egress); `hsp_registry.rs:
+39` `HOST_ONLY_LABEL`, `:44` `host_only_exports` (label-read pattern), `:324` `invoke_admitted`; `model_records.rs:
+41` `ModelRow` (`provider`, `model_name`, `embedding_dimensions`, `enabled`, `price_input_micro`, `makes()`),
+`:318` `provider_defaults` (private; operator rows store empty endpoint/secret_ref), `:521` `effective_model`;
+`run_facts.rs:116` `ModelUsage`, `:489` `record_model_usage`; `api/models.rs:106` `list_models` (`?output=` filter;
+disabled rows are listed, `enabled` in the record). CLI `crates/vam-cli/src/cmd/node.rs:62-68` `--broker`,
+`node_broker.rs:117` `broker_args` (`:129` memory), `:460` `broker_manifest` runs `<bin> manifest` with no flags
+(must pass the env file's flags), `:678` register. Bench `bench/memory/src/vam.rs:20` `SYSTEM = "vam-keyword"`,
+`:65` `retrieve`. Catalog hosts/keys: `vam-inference/src/catalog.rs:7-8, 227, 266-267, 283-284`
+(`openai/api-key`, `openrouter/api-key`, `vercel/api-key`). Manifest `egressDomains` are hosts in every piece
+(`notify-broker.yaml:16`), not URLs (OQ3).
+
+**sqlite-vec finding.** Not in `Cargo.lock`, no `vendor/` dir, not in `~/.cargo/registry`: not available offline.
+crates.io (through the proxy) serves `sqlite-vec` (latest stable `0.1.9`, 2026-03-31; newer are alphas; build-dep
+`cc` only, already in the lock; licence string `MIT/Apache-2.0`, which `cargo deny` may need a `clarify` for). Not
+build-probed here. Release builds four targets incl. macOS (`scripts/release/build.sh:45`); a `vec0` table has fixed
+dimensions, so a model change with other dims needs a second table. OQ1 default: brute-force cosine first cut.
+
+#### Scenario delta (all new, layer `process`, `needs: process`, scripted mock node, ids verbatim from the spec)
+
+| # | Scenario | Proves | Given | Why |
+|---|---|---|---|---|
+| E1 | `recall-finds-a-fact-by-meaning-with-the-org-embedding-model` | MEB-R4, R8, R12, R17, R18 | org-admin, new piece `memory-broker-embedding` (args add `--embedding-model-id mock-embed --embedding-model mock-embed --embedding-provider mock --embedding-dims 64`; manifest = binary's with that config), new vault piece `mock-embedding-key` (OQ2), `agent-that-remembers` | `identity-request` PUT `/v1/node/models/mock-embed` `{provider: mock, modelName: mock-embed, outputModalities: [embedding], embeddingDimensions: 64, prices.inputMicro: 1000000}`; run 1 mock calls `remember {text: "I drive a red car to work", category: preference, scope: personal}`; run 2 mock calls `memory {kind: personal, query: "automobile colour"}`, tool result contains `I drive a red car`; `GET /v1/node/model-usage?by=model` contains `"modelId":"mock-embed"`, lacks `"costMicro":0,` and `"calls":1,`; a `lastRole: tool` rule with `contains: usage` answers "usage leaked" (fallback "ok"), expect `ok` |
+| E2 | `recall-falls-back-to-keywords-when-the-embedder-is-down` | MEB-R5, R14 | as E1 | E1's save and meaning recall, then PUT `mock-embed` `enabled: false`; `memory {query: "red car"}` returns the fact; `query: "automobile colour"` returns `"facts":[]`; usage by model unchanged (read before and after: same `"calls":N`) |
+| E3 | `node-init-installs-the-memory-broker-with-an-embedding-model` | MEB-R1, R2 (R18 scripted-only) | org-admin, PUT `mock-embed` as E1 | as `node-init-installs-and-registers-the-memory-broker` with `--embedding-model mock-embed`: `files: etc/vam/broker-memory.env` contains the four flags; registered manifest (`GET /v1/hosted/brokers`) contains `vam.embedding_model`; second step `--embedding-model mock-model` exits non-zero and the env file / registration are unchanged |
+
+Unit-only per the spec: MEB-R3, R6, R7, R9, R10, R11, R13, R15, R16, R19, R22 and the unit halves of the rest.
+Docs: MEB-R21 (docs build). **Unproven:** MEB-R20 (paid bench). **Must stay green:** S7 `the-assistant-remembers-
+a-preference-and-forgets-it-on-request`, S8 `recall-is-never-offered-to-the-model`, S9 `node-init-installs-and-
+registers-the-memory-broker` (no flag = M4 manifest byte-for-byte), S10, S11, S12, S14, S15-S18, `an-operator-sees-
+cost-by-model-after-a-run`, `models-can-be-listed-by-what-they-make`, `a-shared-app-reads-only-its-own-vault-
+secrets`, `broker-cannot-be-given-an-mcp-credential`, `missing-secret-refusal-names-the-secret-to-set`, plus M8's
+scenarios once M8 is in the lane. **Benchmark delta:** keyword-only vs hybrid (MEB-R20) — pending a paid run on
+Roshan's word; M9 closes on code + the mock pipeline (MEB-R22's `hybrid_*` tests).
+
+#### Items
+
+- [ ] **MEB-9.0** (W0; no requirement flips): E1, E2, E3 `status: pending` with `expectFail: { step, class:
+  product }`. World: `e2e/world/memory-broker-embedding.yaml` (copy of `memory-broker` with the four mock args; its
+  manifest written as the spec's MEB-R2 output for `mock` + OQ2 binding; not yet in the equality test, W1 adds it),
+  `e2e/world/mock-embedding-key.yaml` (org vault row `mock/api-key`, any value, no pinned destination; pattern
+  `owner-token.yaml`). No product or harness code (if a step shape is missing, W0 notes it here and stops). Red for
+  the right reason: E1 at the run-2 tool-result expect (no vectors: keyword finds nothing); E2 at the same
+  expect, because "as above" repeats E1's meaning recall before the disable (without that leg E2's fallback
+  legs are green today and prove nothing); E3 at the first `cli` step
+  (`--embedding-model` unknown flag). Wrong: any `given` failure, class `harness`/`scenario`, S7-S18 red. Checks:
+  `scripts/e2e/run.sh --scenarios <E1..E3>,node-init-installs-and-registers-the-memory-broker,the-assistant-
+  recalls-a-personal-preference-in-a-new-thread,an-operator-sees-cost-by-model-after-a-run`, `cargo run -p vam-e2e
+  -- check`.
+- [ ] **MEB-9.1** (W1, `brokers/vam-memory/**`, `Cargo.lock`, `e2e/world/memory-broker-embedding.yaml`; MEB-R2,
+  R3, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R18): `embed/providers.rs` — the one provider table
+  (`openai`, `openrouter`, `vercel`, `mock`: URL, egress host, vault key); `embed/mod.rs` — `EmbeddingConfig {
+  record_id, model, provider, dims }` parsed from the four flags (all or none; dims 1..=4096; unknown provider =
+  error naming the flag), `trait Embedder { fn embed(&self, key: Option<&str>, texts: &[String]) -> Result<Embedded,
+  EmbedFail> }` (blocking, called on the existing blocking thread under `serial`), `OpenAiEmbedder` (`reqwest`
+  blocking or a `Handle::block_on`, `json` feature as `vam-web`, workspace rustls roots, 2 s total timeout, one POST
+  `{model, input}`, `Authorization: Bearer`, one finite vector per input of exactly `dims`, L2-normalise, `usage.
+  prompt_tokens` or 0), `MockEmbedder` (fixed word-to-concept table in `embed/mock_concepts.rs`, e.g. car/automobile/
+  vehicle → one concept, colour/color/red → one; hashed into `dims` buckets; tokens = words; ignores the key value
+  but needs `Some`, OQ2); every error/log through one `redact(key, text)`; logs carry only reason words. `usage.rs`
+  — `const USAGE_KEY = "usage"`, `fn attach(output, &[u64])` adds the array only when ≥1 request was sent.
+  `manifest.rs` — `manifest_json(Option<&EmbeddingConfig>)`: `None` byte-identical to today's `MANIFEST_JSON`; `Some`
+  adds egress host, binding `{logicalName: embedding-api-key, vaultKey, required: false}`, `requiredSecrets:
+  [embedding-api-key]` on `remember` and `recall` (and `ingest` if M8 merged first), label `vam.embedding_model`
+  (const `EMBEDDING_MODEL_LABEL`); equality test gains `memory-broker-embedding` with the mock config. `cli.rs` +
+  bin: the four flags on the top-level args and on `Manifest` (OQ6); `serve.rs::start` checks them before the
+  lock/socket (R3). Store: migration 3 (OQ4) table `fact_vectors (fact_id, scope_key, record_id, dims, text_sha256,
+  at, vector BLOB, PRIMARY KEY (fact_id, record_id))` + index `(scope_key, record_id, dims)` behind `trait
+  VectorIndex` (`upsert`, `delete_fact`, `nearest(scope_key, record_id, dims, query, k=50, min=0.30)`; first impl
+  brute-force cosine in Rust over the scope key's rows only, OQ1; sqlite-vec is a later impl of the same trait);
+  `pending(scope_key, record_id, limit 32)` (live, no row for the record id with matching hash, oldest first);
+  `retire_row` deletes the fact's vectors in the same transaction; replay keeps `fact_vectors` and then deletes rows
+  whose fact is not live or whose hash differs, no embedder (R11). `remember::save`: commit as today, then one
+  request = [new text] + ≤32 pending of that scope key; store accepted vectors; failure changes nothing (R8, R9).
+  `recall`: no config / no key / no vectors → today's path exactly, fallback word logged (R14); else one request =
+  [query] + ≤32 pending, keyword top 50 (`search` with 50) and vector top 50 (scope filter before scoring, R13),
+  RRF `1/(60+rank)` summed, ties newest first, then today's limit/4 KB/`mark_used` code; constants in one place
+  (`RRF_K`, `TOP_N`, `MIN_COSINE`). `broker.rs::run` passes the key (`resolved_secrets["embedding-api-key"]`) and
+  `usage::attach`es to both answers; the key never leaves `run`'s stack frame. If M8 merged first: episodes in both
+  lists, vector-only long episode cut to 300 chars + `…`, ingest's save calls the R8 path. Read as security code
+  (key redaction, scope filter, tenant file). Tests: the spec's `vam-memory::{manifest,serve,embed,store,remember,
+  recall,rebuild,broker}` names with an `Embedder` fake (fail, stall >2 s, wrong count/dims) and a local TCP stub for
+  the request-shape test (no network).
+- [ ] **MEB-9.2** (W2, `crates/vam-orchestrator/**` only; MEB-R4, R5, R17): new `memory_embedding.rs` (the three
+  Roshan items in three functions): `embedding_record(store, &manifest) -> Option<ModelRow>` (label →
+  `effective_model`, enabled and `makes("embedding")`, else `None`); `embedding_bindings(store, &approval, export)
+  -> Vec<ManifestSecretBinding>` (the export's bindings, minus `embedding-api-key` when `embedding_record` is
+  `None`, R5); `take_usage(&mut Struct) -> Vec<i64>` (removes `usage` from a `vam.memory` output, keeps only
+  non-negative integer `input_tokens`, caps the list at 33, OQ5) and `record_usage(store, run_id, record, &[i64])`
+  (`ModelUsage { model_id, model: model_name, provider, endpoint_host: provider host, prompt_tokens: n,
+  completion_tokens: 0, cost_micro: n * price_input_micro / 1_000_000 }`; unpriced when the record is gone; nothing
+  with an empty run id). `caller_context.rs`: `resolve_secrets_for_caller` unchanged for every broker; a sibling
+  `resolve_optional_embedding_key` (or a `RefusedOptional::{Fail, Skip}` arg, used with `Skip` only by
+  `vam.memory`) so a refused/missing `embedding-api-key` is skipped (R4). `memory_tool::answer_recall` gains the
+  vault and the approval: resolves the bindings, sets `resolved_secrets`, `take_usage` + `record_usage` before
+  `valid_recall_answer`. `host_tools.rs`: in `invoke_hosted_tool`, `broker_id == vam.memory` uses `embedding_bindings`
+  + the skip resolver; in `finish_hosted_call`, a `vam.memory` success output goes through `take_usage` +
+  `record_usage` before redaction/fencing, so the model never sees it. If M8 merged first, `memory_ingest.rs` uses the
+  same two calls before its `Ingested f_` check. Read as security code (who gets which vault key; nothing from the
+  broker reaches the model or prices usage except via the approved label). Tests: the spec's `vam-orchestrator::
+  {memory_tool,caller_context}` names (scripted broker, test vault); `cargo test -p vam-orchestrator --test
+  hsp_hooks` unchanged.
+- [ ] **MEB-9.3** (W3, `crates/vam-cli/src/cmd/{node.rs,node_broker.rs}`, `brokers/vam-memory/src/{bench.rs,cli.rs,
+  bin/vam-memory-broker.rs}`, `bench/memory/src/{vam.rs,main.rs,run.rs}`, `docs/src/content/docs/hosted/memory.md`,
+  scenario `status` lines, spec `Status:` lines; MEB-R1, R19, R21, R22; flips): `vam node init --embedding-model <id>`
+  (only with `memory` in `--broker`): `GET /v1/models?output=embedding`, refuse missing / disabled / not embedding /
+  dims outside 1..=4096 / provider not in `openai|openrouter|vercel|mock` before any write; writes the four flags into
+  `broker-memory.env` (a re-run replaces them); `broker_manifest` passes the env file's embedding flags to `<bin>
+  manifest` so registration carries MEB-R2 (no flag: today's call, S9 unchanged). `bench.rs` behind `bench`:
+  `pub fn bench_embed(state_dir, tenant, &EmbeddingConfig, key, batch)` (refuses a tenant with any live row whose
+  source is not `import`, and a held state lock; prints requests and tokens; no usage); `Command::BenchEmbed` in
+  `cli.rs` under `#[cfg(feature = "bench")]` with `--key-env`. Bench: system `vam-hybrid` calls `bench_embed` then
+  `recall::recall` with the key from `--embedding-key-env`, same `retrieved.jsonl` shape; `vam-keyword` unchanged.
+  Docs per MEB-R21 (vectors are personal data in the tenant file; gradual re-embed until M12; usage view). Flip E1,
+  E2, E3 to `active`; MEB-R1..R19, R21, R22 `Status: met`; R20 stays `pending` (Unproven). Tests: the spec's
+  `vam-memory::bench` (`absent_from_normal_builds` is `#[cfg(not(feature = "bench"))]`, run alone like M7's `cli::`
+  step) and `vam-memory-bench::vam::{hybrid_uses_the_embedder_fake, hybrid_and_keyword_share_one_retrieved_shape}`
+  names; CLI unit tests for the refusal list and the env-file rewrite.
+
+#### Waves
+
+| Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| M9 W0 | MEB-9.0 | none (E1-E3 red, right reason) | Sonnet 5.5 low (two pieces, three scenarios on existing step shapes) | 45 min | approval | no | `CI: scenarios=recall-finds-a-fact-by-meaning-with-the-org-embedding-model,recall-falls-back-to-keywords-when-the-embedder-is-down,node-init-installs-the-memory-broker-with-an-embedding-model,node-init-installs-and-registers-the-memory-broker,an-operator-sees-cost-by-model-after-a-run` | [ ] | |
+| M9 W1 | MEB-9.1 | none alone (E1, E2 also need W2's key and usage path) | Sonnet 5.5 high (the key inside the broker: redaction, never stored; scope filter before vector search; new dependency) | 180 min | W0 | no | `CI: scenarios=node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,a-pinned-fact-is-in-the-next-threads-prompt,recall-is-never-offered-to-the-model` | [ ] | |
+| M9 W2 | MEB-9.2 | none alone | Sonnet 5.5 high (vault key passing and the least-privilege exception; vamd usage path and what reaches the model) | 150 min | W0 | no | `CI: scenarios=the-assistant-remembers-a-preference-and-forgets-it-on-request,the-assistant-recalls-a-personal-preference-in-a-new-thread,a-shared-app-run-cannot-reach-personal-memory,an-operator-sees-cost-by-model-after-a-run,a-shared-app-reads-only-its-own-vault-secrets,broker-cannot-be-given-an-mcp-credential,missing-secret-refusal-names-the-secret-to-set,remember-asks-after-the-run-reads-flagged-text` | [ ] | |
+| M9 W3 | MEB-9.3 | E1, E2, E3 | Sonnet 5.5 medium (CLI flag on the existing init path, bench glue, docs, flips) | 120 min | W1, W2 | no | `CI: scenarios=recall-finds-a-fact-by-meaning-with-the-org-embedding-model,recall-falls-back-to-keywords-when-the-embedder-is-down,node-init-installs-the-memory-broker-with-an-embedding-model,node-init-installs-and-registers-the-memory-broker,the-assistant-recalls-a-personal-preference-in-a-new-thread,an-operator-sees-cost-by-model-after-a-run,models-can-be-listed-by-what-they-make` | [ ] | |
+
+**Order:** W0 first. **W1 and W2 run in parallel** in separate worktrees: W1 is `brokers/vam-memory/**` +
+`Cargo.lock` + one piece file, W2 is `crates/vam-orchestrator/**` only; W2's tests use scripted brokers. The second
+to merge rebases once and reruns its CI line. W3 after both (its CLI calls the W1 manifest flags; its flips need W2).
+No guest change, so no microVM lane. Deploy: vamd + broker together; a node that approved the M6/M8 manifest
+re-approves only if it adds `--embedding-model` (no flag = unchanged manifest).
+
+**Files M9 touches (for sequencing with M8):** broker `Cargo.toml`, `Cargo.lock`, `src/{lib,cli,manifest,serve,
+broker,remember,recall,store,rebuild}.rs`, `src/bin/vam-memory-broker.rs`, new `src/{embed/mod,embed/providers,
+embed/mock_concepts,usage,vectors,bench}.rs`; `e2e/world/memory-broker-embedding.yaml`, `mock-embedding-key.yaml`;
+vamd `src/{memory_tool,host_tools,caller_context,lib}.rs`, new `src/memory_embedding.rs`; `crates/vam-cli/src/cmd/
+{node,node_broker}.rs`; `bench/memory/src/{vam,main,run}.rs`; `docs/.../hosted/memory.md`; three new scenarios.
+**Overlap with M8:** `broker.rs` (dispatch), `store.rs` (`search`, migrations: both add migration 3), `recall.rs`,
+`manifest.rs` + `memory-broker*.yaml` (M8 adds `ingest` and the label value), `lib.rs`, `Cargo.lock`, docs page;
+vamd `memory_tool.rs` (M8 may touch for the shared output check) and M8's new `memory_ingest.rs` (M9 must route
+ingest through the key/usage calls if M8 is in first). **Recommended:** merge M8 into the lane before M9 W1/W2
+merge (spec order M7, M8, M9); M9 then rebases once, renumbers its migration, adds `ingest` to `requiredSecrets`
+and wires `memory_ingest.rs`. M9 must not merge before M7's keyword baseline exists (MEB-R20; code-wise M7 is in).
+
+#### Decisions
+
+Spec open questions 1-10 are decided in the spec (install-config model; label; `usage` key; provider key per call;
+embed in the call, 2 s; backfill paid by the caller, 32, own scope key; never mix models; no receipt line; success
+threshold; constants in code). Items 2-4 are shown to Roshan before release (coordinator). Breakdown defaults
+below: pending approval.
+
+#### Open questions (each with a default)
+
+1. **sqlite-vec is not available offline (see finding).** **Default (simple first cut):** vectors as little-endian
+   f32 BLOBs in a plain `fact_vectors` table, brute-force cosine in Rust over the scope key's rows only (the
+   WHERE on scope key and record id runs before any scoring, so MEB-R13 holds by construction), behind a
+   `VectorIndex` trait so `sqlite-vec` is a later drop-in. Cost: O(rows × dims) per recall; personal is capped at
+   10 000 facts, so a 1536-dim scope is ≤ 61 MB scanned, fine for M9, revisited with M8 episode volume or M13. The
+   coordinator records a class A row on MEB-R10 and the build note ("sqlite-vec `vec0`") and tells Roshan, since
+   Q9 named sqlite-vec first. Alternative if the coordinator prefers: W1 adds `sqlite-vec = "=0.1.9"` with
+   `sqlite3_auto_extension`, one `vec0` table per dims (`scope_key` partition key, `record_id` metadata), and falls
+   back to the default only if a release target or `cargo deny` fails.
+2. **The `mock` provider has no binding (MEB-R2) yet E2 needs a disabled record to stop embedding (MEB-R5 withholds
+   only a key).** **Default:** `mock` gets the same binding shape with vault key `mock/api-key` and no egress;
+   the mock embedder needs a key present and ignores its value; E1/E2 seed it with the `mock-embedding-key` piece.
+   Class A row on MEB-R2 and MEB-R18 ("no key"). Rejected: vamd inventing a placeholder key for `mock`.
+3. **MEB-R2 lists provider URLs as egress; manifests carry hosts.** **Default:** egress domain = the URL's host
+   (`api.openai.com`, `openrouter.ai`, `ai-gateway.vercel.sh`); the full URL stays in the broker's provider table.
+   `provider_table_matches_the_catalog_provider_defaults` compares host and key name with `vam-inference`'s
+   catalog (dev-dependency only).
+4. **Vector table and M8's migration 3.** **Default:** a plain migration appended to `MIGRATIONS` (no dims in the
+   schema with OQ1); whichever of M8/M9 merges second renumbers. With the sqlite-vec alternative the `vec0` table is
+   created lazily at open (`IF NOT EXISTS`, dims in the name), outside the migration list.
+5. **How much of `usage` vamd trusts.** **Default:** at most 33 entries (one per request; a call sends one), each
+   `input_tokens` a non-negative integer ≤ 10 000 000; anything else is dropped from the record (still stripped).
+   Prices only from the label's record, never from the broker.
+6. **Where the four flags live on the CLI.** `args_conflicts_with_subcommands` forbids top-level flags with
+   `manifest`. **Default:** a shared `#[command(flatten)] EmbeddingArgs` on both the top-level args and
+   `Command::Manifest`; the env file's `BROKER_ARGS` then serves both `serve` and `node init`'s manifest call.
+7. **`endpoint_host` for `mock` usage rows.** **Default:** empty string (no egress); the row still groups by model.
+8. **Blocking HTTP inside the broker.** Invoke already runs on a blocking thread under `serial`. **Default:**
+   `reqwest::blocking` is not in the workspace features; use the async client via `tokio::runtime::Handle::current().
+   block_on` from the blocking thread, 2 s `tokio::time::timeout`. One in-flight embed at a time is accepted (the M4
+   one-call mutex); a hung provider holds the broker ≤ 2 s.
+
 ## Progress log
 
 | Date | Change |
