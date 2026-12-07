@@ -18,6 +18,7 @@ use vam_storage::thread_log::{
     Record, TreeThreadStore, MAIN_LANE,
 };
 
+use crate::error::OrchestratorError;
 use crate::session::ToolCatalogEntry;
 use crate::workflow::SqliteWorkflowStore;
 
@@ -71,7 +72,7 @@ pub fn catalog_entry() -> ToolCatalogEntry {
 }
 
 /// A refused or failed call answers `memory_<reason>:` and text. Such a result is not a read.
-fn is_refusal(result: &str) -> bool {
+pub(crate) fn is_refusal(result: &str) -> bool {
     let Some(rest) = result.trim_start().strip_prefix("memory_") else {
         return false;
     };
@@ -169,12 +170,10 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
                     else {
                         continue;
                     };
+                    // The agents kind is counted from what vamd itself answered
+                    // (`agents_facts`), never from text the guest wrote to the log.
                     if kind == "agents" {
-                        for urn in answered_urns(&text) {
-                            if !facts.agents.contains(&urn) {
-                                facts.agents.push(urn);
-                            }
-                        }
+                        continue;
                     }
                     *facts.reads.entry(kind).or_insert(0) += 1;
                 }
@@ -185,30 +184,79 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
     facts
 }
 
-/// The receipt's memory facts for a run. The session's own tree is gone once the run ends, so
-/// the thread is read from the workspace's committed head (the live tree first, for a run whose
-/// session is still up). A read that fails leaves them empty (a receipt is still issued).
-pub fn receipt_facts(store: &SqliteWorkflowStore, run_id: &str) -> crate::receipt::MemoryFacts {
-    let read = || -> Option<crate::receipt::MemoryFacts> {
-        let session = store.get_run_session_id(run_id).ok().flatten()?;
-        let (workspace_id, thread) =
-            crate::run_checkpoint::thread_scope_for_session(store, &session, run_id).ok()?;
-        let layout = crate::manager::drive9_layout();
-        let live = layout.session_dir(&session).join("materialized");
-        if live.is_dir() {
-            if let Ok((records, _)) = read_all_records(&TreeThreadStore::new(&live), &thread) {
-                if !records.is_empty() {
-                    return Some(memory_facts(&records, run_id));
-                }
+/// The run's outbox event vamd writes for each agents call it answered: the call id and the URNs
+/// it returned (MD-R11). Host-observed, so the receipt never signs URNs the guest wrote.
+pub const EVENT_AGENTS_ANSWERED: &str = "vam.v1.memory.agents_answered";
+
+/// The payload of [`EVENT_AGENTS_ANSWERED`] for an answer vamd built (`answer_agents`' `Ok`).
+pub fn agents_answered_payload(call_id: &str, answer: &str) -> Value {
+    serde_json::json!({ "call_id": call_id, "urns": answered_urns(answer) })
+}
+
+/// Adds the agents kind to `facts` from the run's [`EVENT_AGENTS_ANSWERED`] events: one read per
+/// answered call, and the URNs each once, in the order first returned.
+pub fn agents_facts(events: &[crate::error::OutboxEvent], facts: &mut crate::receipt::MemoryFacts) {
+    for event in events
+        .iter()
+        .filter(|e| e.event_type == EVENT_AGENTS_ANSWERED)
+    {
+        *facts.reads.entry("agents".to_string()).or_insert(0) += 1;
+        let urns = serde_json::from_str::<Value>(&event.payload)
+            .ok()
+            .and_then(|v| v.get("urns").cloned())
+            .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+            .unwrap_or_default();
+        for urn in urns {
+            if !facts.agents.contains(&urn) {
+                facts.agents.push(urn);
             }
         }
-        let chunks = vam_storage::ChunkStore::new(layout.clone());
-        let manifests = vam_storage::ManifestManager::new(layout, chunks.clone());
-        let reader = HeadThreadReader::new(&manifests, &chunks, workspace_id);
-        let (records, _) = read_all_records(&reader, &thread).ok()?;
-        Some(memory_facts(&records, run_id))
+    }
+}
+
+/// The receipt's memory facts for a run: the run kind from the thread log (it is answered only
+/// in the VM), the agents kind from vamd's own events. The session's own tree is gone once the
+/// run ends, so the thread is read from the workspace's committed head (the live tree first, for
+/// a run whose session is still up). A run with no session or thread has none; a read that fails
+/// is an error, so the receipt is not issued without them and issuance can try again.
+pub fn receipt_facts(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<crate::receipt::MemoryFacts, OrchestratorError> {
+    let unreadable = |e: &dyn std::fmt::Display| {
+        OrchestratorError::Core(format!("memory receipt facts unreadable: {e}"))
     };
-    read().unwrap_or_default()
+    let mut facts = crate::receipt::MemoryFacts::default();
+    // A run with no session (a NULL column reads as an error here) has no thread to read.
+    if let Some(session) = store.get_run_session_id(run_id).ok().flatten() {
+        if let Ok((workspace_id, thread)) =
+            crate::run_checkpoint::thread_scope_for_session(store, &session, run_id)
+        {
+            let layout = crate::manager::drive9_layout();
+            let live = layout.session_dir(&session).join("materialized");
+            let mut from_live = None;
+            if live.is_dir() {
+                if let Ok((records, _)) = read_all_records(&TreeThreadStore::new(&live), &thread) {
+                    if !records.is_empty() {
+                        from_live = Some(memory_facts(&records, run_id));
+                    }
+                }
+            }
+            facts = match from_live {
+                Some(f) => f,
+                None => {
+                    let chunks = vam_storage::ChunkStore::new(layout.clone());
+                    let manifests = vam_storage::ManifestManager::new(layout, chunks.clone());
+                    let reader = HeadThreadReader::new(&manifests, &chunks, workspace_id);
+                    let (records, _) =
+                        read_all_records(&reader, &thread).map_err(|e| unreadable(&e))?;
+                    memory_facts(&records, run_id)
+                }
+            };
+        }
+    }
+    agents_facts(&store.read_outbox_for_run(run_id, 0)?, &mut facts);
+    Ok(facts)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -226,6 +274,15 @@ pub fn unavailable_text() -> String {
         "unavailable",
         "agent search is not available right now; try again later",
     )
+}
+
+/// A failed read of the leased run: a run that is not there is not eligible; any other error is
+/// a failure to answer (MD-R10).
+fn read_failed(e: OrchestratorError) -> String {
+    match e {
+        OrchestratorError::NotFound(_) => unavailable(),
+        _ => unavailable_text(),
+    }
 }
 
 /// Every reason the agents kind is not offered here answers the same text, so a caller learns
@@ -247,14 +304,15 @@ struct Asker {
 
 /// MD-R1 and MD-R2, from the leased run alone: the run's agent opts in to `delegate_run`
 /// (`opted_in`, read from the session's pinned agent by the caller), the run may hand off (the
-/// one source rule), no App key or shared App, and a person who can still be found. Any failure
-/// to read leaves the kind unavailable (fail closed).
+/// one source rule), no App key or shared App, and a person who can still be found. A check that
+/// finds the run ineligible answers `memory_kind_unavailable:`; a storage error answers
+/// `memory_unavailable:` (MD-R10). Either way nothing is answered (fail closed).
 fn asker(store: &SqliteWorkflowStore, run_id: &str, opted_in: bool) -> Result<Asker, String> {
     if !opted_in || run_id.trim().is_empty() {
         return Err(unavailable());
     }
-    let source = store.run_source(run_id).map_err(|_| unavailable())?;
-    let shared_app = store.run_shared_app_id(run_id).map_err(|_| unavailable())?;
+    let source = store.run_source(run_id).map_err(read_failed)?;
+    let shared_app = store.run_shared_app_id(run_id).map_err(read_failed)?;
     if !crate::delegation::may_hand_off(source.as_deref(), shared_app.is_some()) {
         return Err(unavailable());
     }
@@ -279,7 +337,7 @@ fn asker(store: &SqliteWorkflowStore, run_id: &str, opted_in: bool) -> Result<As
     }
     let own_agent = store
         .get_run_spec_context(run_id)
-        .map_err(|_| unavailable())?
+        .map_err(read_failed)?
         .2
         .map(|a| a.trim().to_string())
         .filter(|a| !a.is_empty())
@@ -1143,10 +1201,31 @@ mod tests {
         )
         .unwrap();
         let (records, _) = read_all_records(&tree, "t1").unwrap();
-        let facts = memory_facts(&records, "r1");
+        // What the guest wrote to the log is never the authority for the agents kind.
+        let logged = memory_facts(&records, "r1");
+        assert!(logged.agents.is_empty() && logged.reads.is_empty());
+        // vamd's own events are: one per answered call, URNs once in first-returned order.
+        let event = |seq, call, answer: &str| crate::error::OutboxEvent {
+            sequence: seq,
+            run_id: "r1".to_string(),
+            event_type: EVENT_AGENTS_ANSWERED.to_string(),
+            payload: agents_answered_payload(call, answer).to_string(),
+        };
+        let events = vec![
+            event(1, "c1", &first),
+            crate::error::OutboxEvent {
+                sequence: 2,
+                run_id: "r1".to_string(),
+                event_type: "vam.v1.tool.completed".to_string(),
+                payload: format!("{{\"urns\":[\"{}\"]}}", urn("x")),
+            },
+            event(3, "c2", &second),
+        ];
+        let mut facts = crate::receipt::MemoryFacts::default();
+        agents_facts(&events, &mut facts);
         assert_eq!(facts.agents, vec![urn("b"), urn("a"), urn("c")]);
         assert_eq!(facts.reads, BTreeMap::from([("agents".to_string(), 2)]));
-        assert!(memory_facts(&records, "r2").agents.is_empty());
         assert!(!format!("{facts:?}").contains("secret"));
+        assert!(!events[0].payload.contains("secret"));
     }
 }
