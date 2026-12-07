@@ -106,6 +106,8 @@ ids, agent URNs, states and digests, never a message or a reply.
 |---|---|---|
 | The asking run | `delegations` | `[{childRunId, agentUrn, threadId, state, requestDigest}]`, oldest first; `requestDigest` is `sha256:` of the asked message |
 | The asking run (ask a colleague) | `requests` | `[{requestId, toUserId, messageDigest}]`, oldest first; `messageDigest` is `sha256:` of the message. Ids and digests only, never the message |
+| The replying run (answered a colleague's request) | `replies` | `[{requestId, fromUserId, decision, textDigest}]`, oldest first; `decision` is `replied` or `declined`; `textDigest` is `sha256:` of the reply, or of the reason for a decline, and is left out for a decline with no reason. Ids and digests only, never the text |
+| The report run (brings the answer back to the asker) | `requestReply` | `{requestId, outcome, repliedRunId}`; `outcome` is `replied`, `declined`, `expired` or `closed`; `repliedRunId` is left out for `expired` and `closed`. The two runs are linked by run id, not by digest |
 | The child run | `requestDelegate` | `{parentRunId, agentUrn}`: the run that asked and its agent (the asker) |
 | The report run | `requestReports` | `[{childRunId, receiptDigest}]`, one per child the run reports, in the order the children ended; `receiptDigest` is left out when the child had no receipt |
 

@@ -321,9 +321,33 @@ pub struct AskedRequest {
     pub message_digest: String,
 }
 
+/// An answer the run gave to a colleague's request (AC-R56): ids and a digest only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestAnswer {
+    pub request_id: String,
+    pub from_user_id: String,
+    /// `replied` or `declined`.
+    pub decision: String,
+    /// Digest of the reply, or of the reason; absent for a decline without a reason.
+    pub text_digest: Option<String>,
+}
+
+/// The reply report run's link to its request (AC-R56): ids only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestReplyFact {
+    pub request_id: String,
+    pub outcome: String,
+    /// Absent for `expired` and `closed`.
+    pub replied_run_id: Option<String>,
+}
+
 /// The delegation facts of one run (PA-R231); all empty for a run that took no part.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DelegationFacts {
+    /// The replying run: the requests it answered or declined, oldest first.
+    pub replies: Vec<RequestAnswer>,
+    /// The report run of a request's end.
+    pub request_reply: Option<RequestReplyFact>,
     /// The asking run's requests to colleagues, oldest first.
     pub requests: Vec<AskedRequest>,
     /// The asking run: its children, oldest first.
@@ -983,6 +1007,41 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
             .collect();
         r.insert("requests".into(), Value::Array(requests));
     }
+    // AC-R56: answers this run gave, and the request a reply report run reports.
+    if !d.replies.is_empty() {
+        let replies: Vec<Value> = d
+            .replies
+            .iter()
+            .map(|a| {
+                let mut e = Map::new();
+                e.insert("requestId".into(), Value::String(a.request_id.clone()));
+                e.insert("fromUserId".into(), Value::String(a.from_user_id.clone()));
+                e.insert("decision".into(), Value::String(a.decision.clone()));
+                put(
+                    &mut e,
+                    "textDigest",
+                    a.text_digest.clone().map(Value::String),
+                );
+                Value::Object(e)
+            })
+            .collect();
+        r.insert("replies".into(), Value::Array(replies));
+    }
+    put(
+        &mut r,
+        "requestReply",
+        d.request_reply.as_ref().map(|q| {
+            let mut e = Map::new();
+            e.insert("requestId".into(), Value::String(q.request_id.clone()));
+            e.insert("outcome".into(), Value::String(q.outcome.clone()));
+            put(
+                &mut e,
+                "repliedRunId",
+                q.replied_run_id.clone().map(Value::String),
+            );
+            Value::Object(e)
+        }),
+    );
     put(
         &mut r,
         "requestDelegate",
@@ -1477,6 +1536,60 @@ mod tests {
         assert_eq!(keys.len(), 3, "{keys:?}");
         let mut without = r.clone();
         without.as_object_mut().unwrap().remove("requests");
+        assert_eq!(without, plain);
+    }
+
+    #[test]
+    fn replies_and_request_reply_are_ids_and_digests_only() {
+        let (plain, _) = build(&input()).unwrap();
+        assert!(plain.get("replies").is_none() && plain.get("requestReply").is_none());
+        let mut i = input();
+        i.delegation.replies = vec![
+            RequestAnswer {
+                request_id: "rq_1".into(),
+                from_user_id: "usr_asker".into(),
+                decision: "replied".into(),
+                text_digest: Some("sha256:aa".into()),
+            },
+            RequestAnswer {
+                request_id: "rq_2".into(),
+                from_user_id: "usr_asker".into(),
+                decision: "declined".into(),
+                text_digest: None,
+            },
+        ];
+        i.delegation.request_reply = Some(RequestReplyFact {
+            request_id: "rq_3".into(),
+            outcome: "expired".into(),
+            replied_run_id: None,
+        });
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(
+            r["replies"],
+            json!([
+                {"requestId": "rq_1", "fromUserId": "usr_asker", "decision": "replied",
+                 "textDigest": "sha256:aa"},
+                {"requestId": "rq_2", "fromUserId": "usr_asker", "decision": "declined"}
+            ])
+        );
+        assert_eq!(
+            r["requestReply"],
+            json!({"requestId": "rq_3", "outcome": "expired"})
+        );
+        i.delegation.request_reply = Some(RequestReplyFact {
+            request_id: "rq_1".into(),
+            outcome: "replied".into(),
+            replied_run_id: Some("run-ada".into()),
+        });
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(r["requestReply"]["repliedRunId"], "run-ada");
+        // Ids and digests only: no text or names anywhere.
+        let text = r.to_string();
+        assert!(!text.contains("Here they are") && !text.contains("label"));
+        let mut without = r.clone();
+        let o = without.as_object_mut().unwrap();
+        o.remove("replies");
+        o.remove("requestReply");
         assert_eq!(without, plain);
     }
 
