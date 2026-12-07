@@ -5522,6 +5522,7 @@ mod permissions_mode_tests {
         catalog.push(tool(MCP_TOOL, "host", "", 3, false));
         catalog.push(crate::notifications_tool::catalog_entry());
         catalog.push(crate::delegation::catalog_entry());
+        catalog.push(crate::memory_tool::catalog_entry());
         catalog
     }
 
@@ -6161,6 +6162,50 @@ mod permissions_mode_tests {
         assert!(!crate::notifications_tool::session_opted_in(
             &store, SESSION
         ));
+    }
+
+    #[test]
+    fn memory_is_offered_like_a_read_only_builtin_and_never_asks() {
+        let name = "memory".to_string();
+        for default in [
+            ToolDefault::Allow,
+            ToolDefault::BySideEffect,
+            ToolDefault::Ask,
+        ] {
+            let store = setup(Some(with_default(default, &[])), draft_ver());
+            let ctx = context(&store);
+            assert!(
+                ctx.advertised_tool_names(&store).contains(&name),
+                "{default:?} did not offer memory"
+            );
+            // A deny rule leaves it out and the call is denied.
+            let store = setup(
+                Some(with_default(
+                    default,
+                    &[("builtin:memory", PermissionDecision::Deny)],
+                )),
+                draft_ver(),
+            );
+            let ctx = context(&store);
+            assert!(!ctx.advertised_tool_names(&store).contains(&name));
+            assert_eq!(
+                call(&ctx, &store, "memory").disposition,
+                Disposition::Denied as i32
+            );
+        }
+        // `default: deny` with no allow rule leaves it out; an allow rule brings it back.
+        let store = setup(Some(deny_default(&[])), draft_ver());
+        let ctx = context(&store);
+        assert!(!ctx.advertised_tool_names(&store).contains(&name));
+        let store = setup(
+            Some(deny_default(&[(
+                "builtin:memory",
+                PermissionDecision::Allow,
+            )])),
+            draft_ver(),
+        );
+        let ctx = context(&store);
+        assert!(ctx.advertised_tool_names(&store).contains(&name));
     }
 
     #[test]

@@ -138,7 +138,7 @@ Status: pending
 the new placeholder in `docs/src/content/docs/runtime/tools.md`, and note that vamd and the
 rebuilt guest image roll out together.
 Proves: Unproven (docs only; the docs build checks the page)
-Status: pending
+Status: met
 
 **MC-R15** WHEN the model calls `memory` with a kind the run is not offered (in M1, `agents`
 always) THE SYSTEM SHALL answer `memory_kind_unavailable:` and read nothing (M2's MD-R2 replaces "in M1, `agents` always").

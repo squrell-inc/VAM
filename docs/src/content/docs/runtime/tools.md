@@ -104,6 +104,33 @@ Proved by `the-assistant-hands-work-to-another-agent-and-reports-back` (held at 
 decision) and the scenarios of the delegation lane; the scheduled hand-off by
 `a-scheduled-assistant-hands-work-off-and-reports-back` and `a-scheduled-hand-off-to-a-busy-space-waits-and-reports`.
 
+## Memory
+
+An agent whose policy allows `builtin:memory` gets a read-only tool, `memory`, that never asks. It is decided like
+any other built-in: a deny rule, or `default: deny` with no allow rule for it, leaves the tool out, and the
+system prompt then has no `## Memory` section. `vamd` advertises it as a host catalog entry whose `entrypoint` is
+`memory:run`; a guest that gets no such entry (an older `vamd`) offers nothing.
+
+The arguments are `kind` (required; `run` in this release), then either `query` (1 to 500 characters, with an
+optional `limit` of 1 to 10, default 5) or `open` (a call id, with an optional `offset` in bytes).
+`kind: run` reaches the tool results the runtime cleared from view in this task. When it clears one that was not
+written to a file, the placeholder reads `[Cleared <tool> result (<n> bytes, call <id>). Open it with memory {kind:
+run, open: <id>} if needed]`; a result written to a file keeps the placeholder that names the file. The original
+text stays in the VM's memory for the task and is never written anywhere. `open` returns it in pages of 16 KB,
+with `[more: offset N]` when cut. The copies are gone after a compaction, a resume or a new task.
+
+Errors start with a fixed prefix: `memory_not_found:` (the call was never cleared in this task, or compaction
+summarized it; run the tool again), `memory_bad_request:` (a bad combination or range, refused before any host
+call) and `memory_kind_unavailable:` (a kind the run is not offered; `agents` in this release).
+
+A run that answered `memory` calls has an additive `memory` object in its receipt, `{"reads": {"run": 2}}`: the
+answered calls per kind, read from the thread log when the receipt is built. A refused call (a result starting
+with a `memory_...:` prefix) does not count, the object never holds a query or returned text, and a run with no
+answered call has none.
+
+`vamd` and the rebuilt guest image roll out together. A new `vamd` with an old image has no `memory` tool in the
+guest, and a new image with an old `vamd` is not offered it.
+
 ## Host tools
 
 Some tools run on the host and return their result over the port-52 channel. One reply must fit a vsock frame,
