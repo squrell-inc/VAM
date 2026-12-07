@@ -17,6 +17,8 @@ pub const DELEGATE_RUN_TOOL_NAME: &str = "delegate_run";
 /// Run input with the agents `delegate_run` offers (host-written JSON `[{urn, label}]`).
 pub const DELEGATE_AGENTS_INPUT: &str = "delegate_agents";
 pub const ASK_PERSON_TOOL_NAME: &str = "ask_person";
+pub const REQUEST_REPLY_TOOL_NAME: &str = "request_reply";
+pub const REQUEST_DECLINE_TOOL_NAME: &str = "request_decline";
 /// Run input with the people tagged in the task's first message (host-written JSON
 /// `[{userId, label, username}]`).
 pub const MENTIONED_PEOPLE_INPUT: &str = "mentioned_people";
@@ -772,6 +774,62 @@ pub fn ask_person_tool_spec(people: &[MentionedPerson]) -> ToolSpec {
     }
 }
 
+/// Host-exec tool that answers the request this thread was opened for (ask-colleague AC-R43). The
+/// host decides whether it is offered (a rule of exactly `ask` on `builtin:request_reply`), finds
+/// the request from this thread (there is no request id to give), and always shows the person the
+/// exact text on a card first. Nothing in the description comes from a person's own words.
+pub fn request_reply_tool_spec() -> ToolSpec {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "minLength": 1, "maxLength": 8192,
+                     "description": "The answer, in your user's words, as the colleague who asked will read it. Text only. Approved by the person on a card; no request id: the host reads it from this thread."}
+        },
+        "required": ["text"]
+    });
+    host_exec_spec(
+        REQUEST_REPLY_TOOL_NAME,
+        "Answer the colleague's request this thread was opened for. The user is shown the exact text and must approve it first; the colleague's assistant then tells her. It works once: the first answer or decline stands. After it answers, end your turn.",
+        schema,
+    )
+}
+
+/// Host-exec tool that declines the request this thread was opened for (AC-R43), on the same
+/// terms as [`request_reply_tool_spec`]: no request id, the person approves the reason first.
+pub fn request_decline_tool_spec() -> ToolSpec {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "reason": {"type": "string", "maxLength": 500,
+                       "description": "Optional: why, in your user's words, as the colleague who asked will read it. Approved by the person on a card; no request id: the host reads it from this thread."}
+        }
+    });
+    host_exec_spec(
+        REQUEST_DECLINE_TOOL_NAME,
+        "Decline the colleague's request this thread was opened for. The user is shown the exact reason (or that none was given) and must approve it first; the colleague's assistant then tells her. It works once: the first answer or decline stands. After it answers, end your turn.",
+        schema,
+    )
+}
+
+fn host_exec_spec(name: &str, description: &str, schema: serde_json::Value) -> ToolSpec {
+    ToolSpec {
+        name: name.to_string(),
+        description: description.to_string(),
+        input_schema_json: schema.to_string(),
+        execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+            HostExecSpec {
+                adapter_id: name.to_string(),
+                config: Default::default(),
+            },
+        )),
+        required_secrets: vec![],
+        side_effect: SideEffectClass::MutableExternal as i32,
+        output_schema_json: String::new(),
+        timeout: None,
+        ..Default::default()
+    }
+}
+
 /// Synthetic host-exec ToolSpec for playbook step completion.
 pub fn step_complete_tool_spec() -> ToolSpec {
     ToolSpec {
@@ -838,6 +896,10 @@ pub fn boot_candidate_tools(
     tools.push(delegate_run_tool_spec(&current_delegate_agents()));
     // Offered only when the host advertises it (a rule of exactly `ask` on `builtin:ask_person`).
     tools.push(ask_person_tool_spec(&current_mentioned_people()));
+    // Offered only when the host advertises them (a rule of exactly `ask` on
+    // `builtin:request_reply` / `builtin:request_decline`). Neither takes a request id.
+    tools.push(request_reply_tool_spec());
+    tools.push(request_decline_tool_spec());
     tools.extend(loaded_skill_tools.iter().cloned());
     if !playbook_procedure.trim().is_empty() {
         tools.push(step_complete_tool_spec());
@@ -1483,5 +1545,41 @@ mod tests {
             },
         );
         assert!(mentioned_people_from_inputs(Some(&inputs)).is_empty());
+    }
+
+    #[test]
+    fn reply_tool_schemas_take_no_request_id() {
+        let reply = request_reply_tool_spec();
+        let decline = request_decline_tool_spec();
+        assert_eq!(reply.name, "request_reply");
+        assert_eq!(decline.name, "request_decline");
+        for spec in [&reply, &decline] {
+            assert_eq!(spec.side_effect, SideEffectClass::MutableExternal as i32);
+            assert!(matches!(
+                spec.execution_provider,
+                Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(_))
+            ));
+            let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+            let props = schema["properties"].as_object().unwrap();
+            for key in props.keys() {
+                assert!(
+                    !key.to_lowercase().contains("request") && !key.to_lowercase().ends_with("id"),
+                    "{key} looks like a request id"
+                );
+            }
+            assert!(!spec.description.chars().any(|c| c.is_control()));
+        }
+        let schema: serde_json::Value = serde_json::from_str(&reply.input_schema_json).unwrap();
+        assert_eq!(schema["required"], serde_json::json!(["text"]));
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
+        assert_eq!(schema["properties"]["text"]["maxLength"], 8192);
+        let schema: serde_json::Value = serde_json::from_str(&decline.input_schema_json).unwrap();
+        assert!(schema.get("required").is_none());
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
+        assert_eq!(schema["properties"]["reason"]["maxLength"], 500);
+        // Both are advertised beside `delegate_run`; the host decides whether to offer them.
+        let boot = boot_candidate_tools(&[], "", false);
+        assert!(boot.iter().any(|t| t.name == REQUEST_REPLY_TOOL_NAME));
+        assert!(boot.iter().any(|t| t.name == REQUEST_DECLINE_TOOL_NAME));
     }
 }

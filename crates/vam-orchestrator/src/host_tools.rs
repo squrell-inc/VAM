@@ -945,6 +945,43 @@ impl SessionSecurityContext {
                 },
                 Err(msg) => return tool_error_response(msg),
             }
+        } else if let Some(reply_tool) = crate::request_reply::Tool::from_name(&adapter_id)
+            .or_else(|| crate::request_reply::Tool::from_name(&tool_name))
+        {
+            // Reached only after the recipient allowed the exact text on the card. The request
+            // comes from the leased run's thread, never from the arguments, and every check
+            // runs again here whatever the card showed. The tool answers after the commit.
+            let outcome =
+                if crate::request_reply::session_opted_in(store, &self.session_id, reply_tool) {
+                    crate::request_reply::run(store, &run_id, reply_tool, &args)
+                } else {
+                    Err(format!(
+                        "{} is refused: the agent has no rule that asks for {}",
+                        reply_tool.name(),
+                        reply_tool.target()
+                    ))
+                };
+            // The approval covers this one call: the grant is spent.
+            if let Ok(digest) = vam_spec::canonical_args_digest(Some(&args)) {
+                store.delete_hitl_grant(&self.session_id, reply_tool.name(), &digest);
+            }
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            match outcome {
+                Ok(text) => HostToolOutput {
+                    text,
+                    artifact: None,
+                },
+                Err(msg) => return tool_error_response(msg),
+            }
         } else if adapter_id == RUN_STEP_ADAPTER_ID || tool_name == RUN_STEP_ADAPTER_ID {
             match self
                 .execute_run_step(
