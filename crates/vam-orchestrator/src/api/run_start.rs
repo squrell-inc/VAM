@@ -35,6 +35,10 @@ pub enum RunSource {
     Report {
         child_run_id: String,
     },
+    /// A report run vamd starts on the asker's thread after a request ends (ask-colleague AC2).
+    Request {
+        request_id: String,
+    },
 }
 
 impl RunSource {
@@ -46,7 +50,7 @@ impl RunSource {
         match self {
             RunSource::Person { surface } | RunSource::Trigger { surface, .. } => surface,
             // vamd starts these itself; no client surface asked for them.
-            RunSource::Delegate { .. } | RunSource::Report { .. } => {
+            RunSource::Delegate { .. } | RunSource::Report { .. } | RunSource::Request { .. } => {
                 crate::run_facts::SURFACE_SYSTEM
             }
         }
@@ -65,6 +69,10 @@ impl RunSource {
             RunSource::Report { child_run_id } => Some(format!(
                 "{}{child_run_id}",
                 crate::delegation::REPORT_SOURCE_PREFIX
+            )),
+            RunSource::Request { request_id } => Some(format!(
+                "{}{request_id}",
+                crate::requests::REQUEST_SOURCE_PREFIX
             )),
         }
     }

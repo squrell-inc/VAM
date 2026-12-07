@@ -265,7 +265,7 @@ impl QueuedCaller {
         use crate::api::run_start::RunSource;
         if !matches!(
             self.source,
-            Some(RunSource::Delegate { .. } | RunSource::Report { .. })
+            Some(RunSource::Delegate { .. } | RunSource::Report { .. } | RunSource::Request { .. })
         ) || self.session_token
             || self.key_id.is_empty()
         {

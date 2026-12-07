@@ -893,6 +893,87 @@ mod origin_tests {
     }
 
     #[test]
+    fn a_request_thread_reads_its_end_state_and_ended_at() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let asker = store.create_user("ann", "ann").unwrap().user_id;
+        let ada = store.create_user("ada", "ada").unwrap().user_id;
+        let space = store
+            .create_space(&ada, Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        let thread = {
+            let c = store.connection.lock().unwrap();
+            let thread = crate::spaces::create_request_thread_in(
+                &c,
+                &ada,
+                &space.space_id,
+                "Request from ann",
+                "rq_e",
+            )
+            .unwrap();
+            crate::requests::insert_request_on(
+                &c,
+                &crate::requests::NewRequest {
+                    request_id: "rq_e".into(),
+                    from_user_id: asker,
+                    from_run_id: "run-a".into(),
+                    from_space_id: "sp_a".into(),
+                    from_thread_id: "th_a".into(),
+                    to_user_id: ada.clone(),
+                    to_space_id: space.space_id.clone(),
+                    to_thread_id: thread.thread_id.clone(),
+                    message: "hi".into(),
+                    message_digest: "sha256:00".into(),
+                    caller_json: None,
+                },
+            )
+            .unwrap();
+            thread
+        };
+        let read = || {
+            let row = store
+                .get_thread(&ada, &space.space_id, &thread.thread_id)
+                .unwrap();
+            crate::requests::thread_request_json(&store, &row).unwrap()
+        };
+        let open = read();
+        assert_eq!(open["state"], "open");
+        assert!(open.get("endedAt").is_none(), "{open}");
+        for (n, end) in [
+            crate::requests::End::Replied {
+                text: "t".into(),
+                run: "r".into(),
+            },
+            crate::requests::End::Declined {
+                reason: None,
+                run: "r".into(),
+            },
+            crate::requests::End::Expired,
+            crate::requests::End::Closed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Each state reads once; the table is reset between them.
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE requests SET state = 'open', ended_at = NULL WHERE request_id = 'rq_e'",
+                    [],
+                )
+                .unwrap();
+            {
+                let c = store.connection.lock().unwrap();
+                crate::requests::end_on(&c, "rq_e", &end, 1000 + n as i64).unwrap();
+            }
+            let ended = read();
+            assert_eq!(ended["state"], end.state());
+            assert_eq!(ended["endedAt"], 1000 + n as i64);
+        }
+    }
+
+    #[test]
     fn a_request_thread_reads_its_request_and_never_the_askers_ids() {
         let store = SqliteWorkflowStore::in_memory().unwrap();
         let asker = store.create_user("ann", "ann").unwrap().user_id;

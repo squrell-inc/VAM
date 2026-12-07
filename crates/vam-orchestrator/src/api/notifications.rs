@@ -25,10 +25,23 @@ const MAX_SIZE: usize = 100;
 const DEFAULT_SIZE: usize = 50;
 const AGENT_TEXT_CHARS: usize = 500;
 
-/// The asker's message on a `request.received` detail, as the fence labels it. Only the detail
-/// read carries it, and the 500-character cap of the decision kinds does not apply (a request
-/// may be 4 KiB).
+/// The asker's message on a `request.received` detail, as the fence labels it, or the reply or
+/// reason on a `request.replied` / `request.declined` detail. Only the detail read carries it,
+/// and the 500-character cap of the decision kinds does not apply (a request may be 4 KiB, a
+/// reply 8 KiB).
 fn attach_request_text(store: &SqliteWorkflowStore, who: &str, row: &Row, out: &mut Value) {
+    if row.kind == Kind::RequestReplied.as_str() || row.kind == Kind::RequestDeclined.as_str() {
+        // Her reply or reason, whole, labelled; a declined detail carries its end reason.
+        if let Some(view) = crate::requests::ended_view(store, who, &row.id) {
+            if let Some(text) = view.text {
+                out["agentText"] = json!({ "label": view.label, "text": text });
+            }
+            if view.declined {
+                out["endReason"] = json!(view.end_reason);
+            }
+        }
+        return;
+    }
     if row.kind != Kind::RequestReceived.as_str() {
         return;
     }
@@ -46,6 +59,11 @@ fn attach_request_text(store: &SqliteWorkflowStore, who: &str, row: &Row, out: &
 /// now, so a rename shows on the next read (AC-R37); every other kind is as stored.
 fn read_json(store: &SqliteWorkflowStore, who: &str, row: &Row) -> Value {
     let mut out = row.to_json();
+    if row.kind == Kind::RequestReplied.as_str() || row.kind == Kind::RequestDeclined.as_str() {
+        if let Some(view) = crate::requests::ended_view(store, who, &row.id) {
+            out["title"] = json!(view.title);
+        }
+    }
     if row.kind == Kind::RequestReceived.as_str() {
         if let Some(view) = crate::requests::received_view(
             store,
@@ -414,5 +432,110 @@ mod tests {
         let mut v = plain.to_json();
         attach_request_text(&store, &ada, &plain, &mut v);
         assert!(v.get("agentText").is_none());
+    }
+
+    #[test]
+    fn request_end_titles_render_from_ids_and_only_the_detail_attaches_the_whole_text() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let asker = store.create_user("ann", "ann").unwrap().user_id;
+        let ada = store.create_user("ada", "ada").unwrap().user_id;
+        let reply = "r".repeat(8 * 1024);
+        let ends = [
+            crate::requests::End::Replied {
+                text: reply.clone(),
+                run: "r".into(),
+            },
+            crate::requests::End::Declined {
+                reason: Some("no time".into()),
+                run: "r".into(),
+            },
+            crate::requests::End::Declined {
+                reason: None,
+                run: "r".into(),
+            },
+            crate::requests::End::Expired,
+            crate::requests::End::Closed,
+        ];
+        for end in ends {
+            let store = SqliteWorkflowStore::in_memory().unwrap();
+            store.create_user("ann", "ann").unwrap();
+            store.create_user("ada", "ada").unwrap();
+            {
+                let c = store.connection.lock().unwrap();
+                crate::requests::insert_request_on(
+                    &c,
+                    &crate::requests::NewRequest {
+                        request_id: "rq_x".into(),
+                        from_user_id: asker.clone(),
+                        from_run_id: "run-a".into(),
+                        from_space_id: "sp_a".into(),
+                        from_thread_id: "th_a".into(),
+                        to_user_id: ada.clone(),
+                        to_space_id: "sp_b".into(),
+                        to_thread_id: "th_b".into(),
+                        message: "hi".into(),
+                        message_digest: "sha256:00".into(),
+                        caller_json: None,
+                    },
+                )
+                .unwrap();
+                crate::requests::end_on(&c, "rq_x", &end, 10)
+                    .unwrap()
+                    .unwrap();
+            }
+            let row = store
+                .list_notifications(&asker, &ListFilter::default(), None, 10)
+                .unwrap()
+                .remove(0);
+            let title = |name: &str| match end.state() {
+                "replied" => format!("Reply from {name}"),
+                "declined" => format!("{name} declined your request"),
+                "expired" => format!("Your request to {name} expired"),
+                _ => format!("Your request to {name} could not be delivered"),
+            };
+            // The list renders the title from her id now and attaches nothing.
+            let listed = read_json(&store, &asker, &row);
+            assert_eq!(listed["title"], title("ada").as_str());
+            assert!(listed.get("agentText").is_none() && listed.get("endReason").is_none());
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE users SET display_name = 'Ada Rao' WHERE user_id = ?1",
+                    [&ada],
+                )
+                .unwrap();
+            let mut detail = read_json(&store, &asker, &row);
+            assert_eq!(detail["title"], title("Ada Rao").as_str());
+            attach_request_text(&store, &asker, &row, &mut detail);
+            match &end {
+                crate::requests::End::Replied { .. } => {
+                    assert_eq!(
+                        detail["agentText"]["label"],
+                        "Approved by Ada Rao, not checked by VAM"
+                    );
+                    // Whole: not cut at the 500 characters of an approval's text.
+                    assert_eq!(detail["agentText"]["text"], reply.as_str());
+                    assert!(detail.get("endReason").is_none());
+                }
+                crate::requests::End::Declined {
+                    reason: Some(r), ..
+                } => {
+                    assert_eq!(detail["agentText"]["text"], r.as_str());
+                    assert_eq!(detail["endReason"], "declined");
+                }
+                crate::requests::End::Declined { reason: None, .. } => {
+                    assert!(detail.get("agentText").is_none());
+                    assert_eq!(detail["endReason"], "declined");
+                }
+                crate::requests::End::Expired => assert_eq!(detail["endReason"], "expired"),
+                crate::requests::End::Closed => assert_eq!(detail["endReason"], "undeliverable"),
+            }
+            // Another user's read shows nothing of hers.
+            let mut other = row.to_json();
+            attach_request_text(&store, &ada, &row, &mut other);
+            assert!(other.get("agentText").is_none() && other.get("endReason").is_none());
+        }
     }
 }
