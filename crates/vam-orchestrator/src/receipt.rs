@@ -479,7 +479,7 @@ pub fn gather(
         harness: spec.as_ref().and_then(harness_fact),
         effects,
         delegation: crate::delegation::receipt_facts(store, run_id),
-        memory: crate::memory_tool::receipt_facts(store, run_id),
+        memory: crate::memory_tool::receipt_facts(store, run_id)?,
     })
 }
 

@@ -905,10 +905,19 @@ impl SessionSecurityContext {
                 outcome.is_err(),
             );
             match outcome {
-                Ok(text) => HostToolOutput {
-                    text,
-                    artifact: None,
-                },
+                Ok(text) => {
+                    // What vamd answered is the receipt's record of it (MD-R11).
+                    crate::trajectory::append_trajectory_event(
+                        store,
+                        &run_id,
+                        crate::memory_tool::EVENT_AGENTS_ANSWERED,
+                        &crate::memory_tool::agents_answered_payload(&request.call_id, &text),
+                    );
+                    HostToolOutput {
+                        text,
+                        artifact: None,
+                    }
+                }
                 // A typed refusal goes back as is, never wrapped in `tool_error:`, so the guest
                 // shows it as the refusal it is and the receipt does not count it (MD-R10).
                 Err(msg) => {
@@ -1519,7 +1528,17 @@ impl SessionSecurityContext {
         if let Some(err) = executed.error.as_ref() {
             return Err(err.message.clone());
         }
-        if let Some(message) = executed.text_result.strip_prefix("tool_error:") {
+        // A typed `memory_` refusal is not wrapped in `tool_error:` (MD-R10), but a step bound to
+        // `memory` that got one did not do its work.
+        let failed = executed
+            .text_result
+            .strip_prefix("tool_error:")
+            .or_else(|| {
+                (binding.tool_name == crate::memory_tool::TOOL
+                    && crate::memory_tool::is_refusal(&executed.text_result))
+                .then_some(executed.text_result.as_str())
+            });
+        if let Some(message) = failed {
             store
                 .complete_playbook_step(
                     run_id,

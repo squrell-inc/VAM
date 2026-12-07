@@ -103,7 +103,8 @@ Status: met
 
 **MD-R11** WHEN vamd issues a receipt for a run that called `kind: agents` THE SYSTEM SHALL add to
 the `memory` block an `agents` array of the URNs the agents kind returned, each once, in the order
-first returned, beside `reads` (MC-R13), and never the query.
+first returned, beside `reads` (MC-R13), and never the query; both are taken from what vamd itself
+answered, never from text the guest wrote.
 Proves: the-assistant-finds-a-new-agent-with-memory-and-hands-it-work; Unproven (unit test: vam-orchestrator::receipt::the_memory_block_lists_the_returned_agent_urns)
 Status: met
 
@@ -179,3 +180,4 @@ Status: met
 | 2026-12-07 | MD-R13 (PA-R201 count) | B | Roshan | D2 PR | D2 approved by Roshan 2026-12-07 16:39Z ("lets go with your recommendation before release"): `delegation::MAX_AGENTS` is 5, was 20. |
 | 2026-12-07 | MD-R4, MD-R11, MD-R14 | A | orchestrator (fast-track) | spec | Settled details the design left open: word split and weights, receipt field `memory.agents`, card name only for Usable agents. |
 | 2026-12-07 | MD-R1, MD-R15 | A | orchestrator (fast-track) | spec | Kinds reach the guest through the host-written run input `memory_kinds` (`run` or `run,agents`, written beside `delegate_agents`, a caller value dropped first); the catalog `entrypoint` value from M1 is not read by the guest. |
+| 2026-12-07 | MD-R10, MD-R11 | A | Roshan ("merge, fix receipt next") | memory follow-up PR | Release review (#320): the receipt's agents facts come from vamd's own `vam.v1.memory.agents_answered` event, never the guest-written log; a storage error in the eligibility reads answers `memory_unavailable:` (an ineligible run still answers `memory_kind_unavailable:`). |

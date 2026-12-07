@@ -133,7 +133,8 @@ Status: met
 **MC-R13** WHEN vamd issues a receipt for a run that called `memory` THE SYSTEM SHALL add an
 additive `memory` object whose `reads` gives the number of answered `memory` calls per kind (a
 refused call does not count), and never the query or the returned text; a run with no answered
-call has no `memory` object.
+call has no `memory` object. A thread log that cannot be read holds the receipt back rather than
+dropping the object.
 Proves: a-cleared-tool-result-is-opened-with-memory; Unproven (unit test: vam-orchestrator::receipt::the_memory_block_counts_reads_per_kind)
 Status: met
 
@@ -179,3 +180,4 @@ Status: met
 | 2026-12-07 | MC-R11 | A | orchestrator (fast-track) | spec | Simpler than design §6 "rebuilt from the thread log on resume": the thread log keeps originals only before a `rollback`, so rebuilding needs a host read. Copies now live only while the VM holds the task; design updated to match. |
 | 2026-12-07 | MC-R1, MC-R2 | A | orchestrator (fast-track) | spec | "Offered to every agent" reads as "decided by the tool policy like other built-ins": a `default: deny` policy needs an allow rule (M3 adds one to Squrell PA). |
 | 2026-12-07 | MC-R1, MC-R6 | A | orchestrator (fast-track) | release review (#320) | MC-R1: "never asks" read as "read-only, so allowed by default"; under `default: ask` it asks like every built-in. MC-R6: a result written to a file keeps its file placeholder (MC-R5) and no copy; a result restored from an earlier task gets none either (MC-R8). Wording to match the behaviour already approved. |
+| 2026-12-07 | MC-R13 | A | Roshan ("merge, fix receipt next") | memory follow-up PR | Release review (#320): a log read error fails receipt issuance (retried later) instead of signing a receipt without `memory`; refusals are the tool's four codes only. |
