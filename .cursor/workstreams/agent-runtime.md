@@ -147,6 +147,12 @@ owner on 2026-10-15 (design Part VIII and "Rules this would change").
     release). Supersedes Phase 2 owner decision 2 of 2026-10-18 (checkpoint
     chain in SQLite + CAS); decision 10's "flattened replay → turn
     checkpoints" reads "→ the thread log".
+24. **Self-knowledge is served live, never stored as memory (owner,
+    2026-12-07).** Facts about VAM itself (which agents exist, who may use
+    them, how skills and memory work) are read live from `vamd` when the
+    model asks. Memory holds only what was learned (preferences, routes) and
+    is dated and undoable. When they disagree, the host wins. Design:
+    `design/memory.md`.
 
 ## Placement
 
