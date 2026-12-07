@@ -15,11 +15,13 @@ when:
   - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:hidden}}/access-policy", status: 200, body: { visibility: restricted, mode: approval } }
   - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:askable}}/access-policy", status: 200, body: { visibility: org, mode: approval } }
   - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:waiting}}/access-policy", status: 200, body: { visibility: org, mode: approval } }
-  - identity-request: { as: member, credential: key, method: post, path: "/v1/agents/{{urn:waiting}}/access", status: 202, body: { message: "please" }, fields: { request.state: pending } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/agents/{{urn:waiting}}/access", status: 202, body: { message: "please" }, fields: { request.state: pending }, remember: { field: request.requestId, as: acr } }
   - chat: { text: "e2e-step:ask Who keeps the ledger?", agent: finder, as: member }
   - expect: { thread: { role: tool, contains: "{{urn:askable}}" } }
   - expect: { thread: { role: tool, contains: "\"access\":\"request\"" } }
   - expect: { thread: { role: tool, contains: "\"access\":\"requested\"" } }
+  # Close the request, so its open notification does not count in later scenarios' lists.
+  - identity-request: { as: admin, credential: key, method: post, path: "/v1/access-requests/{{acr}}/decide", status: 200, body: { decision: deny, reason: "e2e cleanup" } }
 then:
   - expect: { thread: { role: tool, contains: "{{urn:hidden}}", absent: true } }
   - expect: { thread: { role: tool, contains: "{\"agents\":[],\"more\":false}" } }
