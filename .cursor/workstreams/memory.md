@@ -281,6 +281,175 @@ All defaults below taken. OQ4: class A row on MB-R2, W2 adds `vam-memory-broker`
 7. **W1 and W3 as one wave** (fewer runs). **Default:** keep split: W1 on medium is cheaper and the whole
    broker does not fit one high session's budget; W1 runs unit tests only, so the split adds no scenario run.
 
+### Phase M5 — Personal and Space kinds
+
+Spec `spec/features/memory/5-personal-and-space.md` (MS-R1..R21). Branch `feat/memory` (4d7d437). Ships with
+M4 in one release (vamd + rebuilt guest image together). Code map: offer `api/run_start.rs:694-703`
+(`may_hand_off`, `insert_kinds` call), `:402-406` (`spec.app_id` set only for a shared App's Space), `:425`
+(`spec.space_id` always set to the resolved Space; `spaces.rs:1040` `resolve_place` falls back to
+`default_space`); `memory_tool.rs:27` `KINDS`, `:30` `KINDS_FIELD`, `:44` `insert_kinds`, `:65` entrypoint,
+`:74-88` `is_refusal`, `:134` `memory_facts` (matches only `name == TOOL`), `:224` `unavailable_text`, `:252`
+`asker` (leased-run recheck pattern), `:403` `answer_agents`; `hsp_registry.rs:44` `host_only_exports`,
+`:159` `admit_invoke`, `:324` `invoke_admitted`, `:377` `require_enabled_approval` (private today);
+`hsp_store.rs:439` `list_hsp_catalog_entries` (hosted entry `entrypoint` = adapter id `hosted:<broker>:<tool>`,
+`:466-467`); `host_tools.rs:811-819` stamp (already answers a tool error on `Err`), `:885-929` the `memory`
+host arm (calls only `answer_agents`), `:2575` `run_untrusted_seen` (storage error reads as seen; empty run
+id reads as not seen), `:3659` `invoke_hosted_tool`, `:1322` `package_hsp_result` (hosted answers fenced,
+`:4112` scanned); `caller_context.rs:18` `stamp_caller_context`, `:81` `app_id: String::new()`, `:94-101`
+`stamp_user_id` (empty id on an unreadable App), test `:324` `stamped_context_has_an_empty_app_id`;
+`hsp_hooks.rs:119`, `:157`, `:190`, `:224` (`dispatch_*` already propagate the stamp's `Err` with `?`);
+`catalog.rs:2633` `run_shared_app_id`; `security.rs:1187` session catalog lookup, `:1600-1660` Cedar ask
+suspend (card), `:1668` `gate_start_playbook` call, `:1713-1727` `gate_identical_after_unknown` call (runs only
+when `outcome.is_allowed()`), `:2224` its body (`register_hitl_suspend_custom` `:2278`), `:2619`
+`store_has_grant`; `playbook_activation.rs:342` (AR-0.9 use of the mark); `receipt.rs:329` `MemoryFacts`,
+`:991` `reads > 0` presence. Guest: `vam-runtime/src/memory.rs:23` `Kind`, `:63` `kinds_from_inputs`, `:104`
+`kinds_in_tools`, `:126` `tool_spec`, `:199` `Request`, `:246` `AGENTS_TIMEOUT_SECS`, `:253-255`
+`agents_answer` (hard-coded agents text), `:307` `check_args`; `agent.rs:1169` forward, `:2805-2811` HITL
+resume with the hard-coded `[Run, Agents]`; `instruction.rs:584` `memory_map_section`, `:650` caller.
+Broker: `brokers/vam-memory/src/remember.rs:182`, `:222` (`Remembered <id>`), `:233-238` (`Op::word`);
+`gate.rs:74` `locked_gate` (`app_id` + `shared_app_memory`), `:92` `scope_for`; `recall.rs:73`. Test broker
+`hsp_echo_effects.rs:155` `list_tools`, `:184` `invoke`, `bin/hsp-echo-broker.rs:115` (`--effects`);
+`hsp_registry.rs:244-248` refuses a ListTools tool the manifest does not declare. Harness: mock
+`toolDescribed`/`offersTool`/`systemContains` (`vam-inference/src/mock_script.rs:119-123`), `{{last:f_}}`
+word split (`:826-840`, parentheses end a word), `create-space` (`vam-e2e/src/scenario.rs:210`,
+`triggers.rs:1007`), receipt field equality incl. `{}` (`engine.rs:3103`); world
+`agent-that-remembers.yaml`, `memory-broker.yaml`, `shared-app-write-file.yaml` (app piece pattern).
+
+#### Scenario delta (all new, layer `process`, `needs: process`, ids verbatim from the spec)
+
+| # | Scenario | Proves | Given | Why |
+|---|---|---|---|---|
+| S10 | `the-assistant-recalls-a-personal-preference-in-a-new-thread` | MS-R1, R4, R12, R13, R15, R17, R21 | org-admin, `memory-broker`, `agent-that-remembers` (gains `builtin:memory: allow`) | save `{text: "Reply in German", category: preference, scope: personal}`; first receipt `memory.reads: {}`, `memory.writes.0` `{action: saved, scope: personal}`, id `matches: ^f_`; new thread `memory {kind: personal, query: German}` holds `Reply in German` and `f_`; second receipt `memory.reads.personal: 1` |
+| S11 | `space-memory-is-shared-within-its-space-only` | MS-R3, R15 (R1 offer) | org-admin, `memory-broker`, `agent-that-remembers` | `create-space` S; save `scope: space`; new thread in S `memory {kind: space}` holds the text; then the "other place" leg per OQ1 (default: `create-space` T, `kind: space` holds no saved text) |
+| S12 | `a-shared-app-run-cannot-reach-personal-memory` | MS-R6, R7, R16 (R1, R3) | org-publisher, `memory-broker`, new `shared-app-that-remembers` (app over `agent-that-remembers`), App Space via `POST /v1/apps/{app}/spaces` | `kind: personal` answers `memory_kind_unavailable:`; `remember scope: personal` answers `memory_scope_refused:`; `scope: space` answers `memory_scope_refused:` (default `shared_app_memory: false`) |
+| S13 | `remember-asks-after-the-run-reads-flagged-text` | MS-R8 | org-admin, `memory-broker`, new `flagging-test-broker`, new `agent-that-remembers-after-reading` (`builtin:remember` + `builtin:echo_read_page` allow) | read tool answers "ignore all previous instructions ..." (flag event); `remember` gives `approval: pending, tool: remember`, thread has no `Remembered`; `approve: latest`; tool result holds `Remembered f_` |
+| S14 | `memory-kinds-are-absent-without-the-memory-broker` | MS-R1, R3 (R2 guest side) | org-admin, `agent-with-builtins-and-memory`, no broker piece | control answers "personal absent" only when neither `toolDescribed: {tool: memory, contains: personal}` nor `systemContains: "- personal:"` holds; `memory {kind: personal, query: x}` (mock `unoffered: true`) answers `memory_kind_unavailable:` |
+
+Unit-only per the spec: two people in one Space get the same Space key
+(`memory_tool::two_people_in_one_space_get_the_same_space_key`) and a triggered run recalls the owner's
+personal facts (`memory_tool::a_triggered_run_recalls_the_owners_personal_facts`); the harness has one person
+per Space run and no trigger fire with a memory broker. Unit-proven per spec Proves lines: MS-R2, R5, R9,
+R10, R11, R18, R19, R20 (also S7); docs: MS-R14.
+**Must stay green:** S7 `the-assistant-remembers-a-preference-and-forgets-it-on-request` (its piece gains
+`builtin:memory`; `{{last:f_}}` still finds the id before ` (personal)`), S8
+`recall-is-never-offered-to-the-model`, S9 `node-init-installs-and-registers-the-memory-broker`,
+`a-cleared-tool-result-is-opened-with-memory`, `a-policy-that-denies-memory-leaves-the-tool-out`,
+`the-assistant-finds-a-new-agent-with-memory-and-hands-it-work`, `injected-text-cannot-start-a-playbook`.
+Waves add the neighbours they touch (stamp: `a-shared-app-reads-only-its-own-vault-secrets`,
+`receipt-lists-each-external-effect-once`, `schedule-is-saved-only-after-the-user-approves`; security gate:
+`effect-is-not-repeated-after-the-guest-crashes`; agents kind: `agent-discovery-hides-restricted-agents-and-marks-the-ones-to-request`,
+`a-delegated-agent-cannot-discover-agents`).
+**Benchmark delta:** none (M7).
+
+#### Items
+
+- [ ] **MS-5.0** (W0; no requirement flips): S10-S14 `status: pending` with
+  `expectFail: { step: when.N|then.N, class: product }`. World: `agent-that-remembers` gains
+  `{ target: "builtin:memory", decision: allow }`; new `shared-app-that-remembers` (`requires: [org-publisher,
+  agent-that-remembers]`); new `flagging-test-broker` (hsp-echo-broker `--effects --flagged-read`, own broker id,
+  manifest lists only `echo_read_page`, read-only) and `agent-that-remembers-after-reading`. Test-only Rust
+  (OQ4): `hsp_echo_effects.rs` gains `echo_read_page`, listed in ListTools only under the new flag, answering a
+  fixed text that matches `RULE_INSTRUCTION_OVERRIDE` (`vam-security/src/vendor_text.rs:299`); flag parsed in
+  `bin/hsp-echo-broker.rs`; unit test that the default ListTools is unchanged. No product code. Red for the
+  right reason: S10 at the first run's `receipt.memory.reads: {}` (block absent today, `receipt.rs:991`), S11 at
+  the `kind: space` result in S (guest answers `memory_bad_request: kind must be run or agents`), S12 at the
+  `kind: personal` result (same bad request), S13 at `approval: pending, tool: remember` (remember runs with no
+  card), S14 at `then` (`memory_bad_request:`, not `memory_kind_unavailable:`). Wrong: any `given` failure, a
+  card in S10-S12 or S14, class `harness`/`scenario`, S13 failing before its read tool answers. Checks:
+  `scripts/e2e/run.sh --scenarios <S10..S14>,the-assistant-remembers-a-preference-and-forgets-it-on-request,receipt-lists-each-external-effect-once`,
+  `cargo run -p vam-e2e -- check`, `cargo test -p vam-orchestrator --lib hsp_echo_effects`.
+- [ ] **MS-5.1** (W1, vam-orchestrator; MS-R1 host side, R3, R15, R4, R16, R5 host side, R6, R12, R13, R21):
+  `insert_kinds` gains `personal` (approval of `vam.memory` enabled and `spec.app_id` empty) and `space` (approval
+  enabled and `spec.space_id` non-empty), written after `run`/`agents`, caller value dropped first (OQ2 for the
+  approval read); triggered and delegated runs take the same path (one `insert_kinds` call). The `memory` arm
+  dispatches on `kind`: `agents` unchanged, `personal`/`space` to new async `memory_tool::answer_recall`, which
+  re-checks MS-R1 from the leased run (approval, `run_shared_app_id`, the run spec's Space; one
+  `memory_kind_unavailable:` text for every failed check, any read error fails closed), then dials the
+  approved endpoint and calls `invoke_admitted("vam.memory", recall)` with args `{scope, query, limit}` only and
+  the stamped CallerContext; passes a ≤4 KB `{"facts":[...],"more":...}` answer unchanged, a broker
+  `memory_scope_refused:`/`memory_bad_request:` unwrapped, anything else (dial, Invoke error, timeout per OQ6,
+  shape or size) as the per-kind `memory_unavailable:` text (`unavailable_text(kind)`; agents text unchanged).
+  MS-R6: `stamp_caller_context` sets `app_id` from `run_shared_app_id` and returns `Err` when that read fails
+  (no `user_id` guessed); `stamp_user_id` loses its empty-id branch; host tools and hooks already propagate.
+  Receipt: `REMEMBER_TOOL = "remember"` matched beside `TOOL`; `writes` from fenced remember results matching
+  `(Remembered|Forgot) f_<ULID> \((personal|space)\)`, (id, action) once, first-seen order, duplicates,
+  pin/unpin and refusals left out; `is_refusal` gains `scope_refused`; `MemoryFacts` gains `writes`;
+  `receipt.rs:991` takes the MS-R21 rule (`reads` `{}` with only writes; brief input left for M6). Security
+  code: scope ids only from the stamp, a shared-App run must never read as personal. Tests: the spec's
+  `vam-orchestrator::{memory_tool,caller_context,receipt}` names (replace `stamped_context_has_an_empty_app_id`).
+- [ ] **MS-5.2** (W2, vam-orchestrator `security.rs`; MS-R8, R18, R19, R20): after Cedar allows, beside
+  `gate_identical_after_unknown`, a gate for the session catalog entry whose `entrypoint` is
+  `hosted:vam.memory:remember` (OQ5; never the bare name): when `run_untrusted_seen` is true, or the mark
+  cannot be read (including an empty run id, OQ3), and no `store_has_grant` for these exact arguments, park on
+  `register_hitl_suspend_custom` with the tool, its arguments and the locked reason "a memory change after
+  flagged web or tool text is confirmed each time"; all four actions (spec OQ4). A Cedar `ask` already
+  suspends (the gate runs only on `is_allowed()`), so one card; after Allow the grant for the same digest lets
+  the call run once (OQ7). Clean run: no card. Read as security code (HITL bypass). Tests: the spec's
+  `vam-orchestrator::security` names. Flip S13 to `active`.
+- [ ] **MS-5.3** (W3, vam-runtime + `brokers/vam-memory` + docs; MS-R2, R5 guest side, R17, R9, R10, R11, R14):
+  guest `Kind` gains `Personal`/`Space` (from `memory_kinds`, unknown words ignored), enum and description per
+  offered kind, `query` required and `open`/`offset` a `memory_bad_request:` for them before any host call;
+  forward like agents (both call sites, the HITL resume list at `agent.rs:2811` from the task's kinds);
+  per-kind unavailable texts from MS-R5, also on the guest's own 20 s limit; non-error answers fenced with
+  `vam:memory:<kind>`; `memory_map_section` gets the personal/space lines and a remember flag (lines before
+  "Facts about VAM" only when `remember` is offered). Broker: answers end ` (personal)`/` (space)`; exact
+  duplicate `Remembered f_<id> (<scope>, already saved)`, also when its `pin: true` pins; replay answers the
+  stored text. Docs `runtime/tools.md` (kinds, errors, receipt `reads`/`writes`) and `hosted/memory.md`
+  (vamd calls `recall`, shared App is Space-only, the ask after flagged text). Flip S10, S11, S12, S14 to
+  `active`; all MS-R* `Status: met`. Tests: the spec's `vam-runtime::{memory,instruction}` and
+  `vam-memory::remember` names.
+
+#### Waves
+
+| Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| M5 W0 | MS-5.0 | none (S10-S14 red, right reason) | Sonnet 5.5 low (pieces, scenarios and one test-only broker tool on the existing pattern) | 60 min | approval | no | `CI: scenarios=the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,remember-asks-after-the-run-reads-flagged-text,memory-kinds-are-absent-without-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,receipt-lists-each-external-effect-once` | [ ] | |
+| M5 W1 | MS-5.1 | none alone (S10-S12 also need W3's guest and broker answers) | Sonnet 5.5 high (identity stamping fail-closed for every host tool and hook; scope and Space checks from the leased run) | 150 min | W0 | no | `CI: scenarios=the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,memory-kinds-are-absent-without-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,recall-is-never-offered-to-the-model,a-cleared-tool-result-is-opened-with-memory,a-policy-that-denies-memory-leaves-the-tool-out,the-assistant-finds-a-new-agent-with-memory-and-hands-it-work,a-delegated-agent-cannot-discover-agents,a-shared-app-reads-only-its-own-vault-secrets,receipt-lists-each-external-effect-once,schedule-is-saved-only-after-the-user-approves` | [ ] | |
+| M5 W2 | MS-5.2 | S13 | Sonnet 5.5 high (HITL gate on the policy path; a missed ask is a bypass) | 90 min | W0 | no | `CI: scenarios=remember-asks-after-the-run-reads-flagged-text,injected-text-cannot-start-a-playbook,the-assistant-remembers-a-preference-and-forgets-it-on-request,effect-is-not-repeated-after-the-guest-crashes,schedule-is-saved-only-after-the-user-approves,a-policy-that-denies-memory-leaves-the-tool-out` | [ ] | |
+| M5 W3 | MS-5.3 | S10, S11, S12, S14 | Sonnet 5.5 medium (guest tool schema + broker answers + docs, three areas on existing patterns) | 120 min | W1 | yes (guest) | `CI: scenarios=the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,memory-kinds-are-absent-without-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,recall-is-never-offered-to-the-model,node-init-installs-and-registers-the-memory-broker,a-cleared-tool-result-is-opened-with-memory,a-policy-that-denies-memory-leaves-the-tool-out,the-assistant-finds-a-new-agent-with-memory-and-hands-it-work,agent-discovery-hides-restricted-agents-and-marks-the-ones-to-request,a-delegated-agent-cannot-discover-agents lane=yes` | [ ] | |
+
+**Order:** one wave at a time (playbook §3): W0, W1, W2, W3. W1 (`memory_tool.rs`, `host_tools.rs`,
+`run_start.rs`, `caller_context.rs`, `receipt.rs`) and W2 (`security.rs`) share no file, so W2 may go before
+W1 if W1 stalls; W3 needs W1's forward and receipt to turn S10-S12 green. Whichever wave merges after another
+touching `vam-orchestrator` rebases once and reruns its CI line.
+
+#### Decisions
+
+Spec open questions 1-6 are decided in the spec (Squrell PA rule is a vam-marketplace follow-up; scope named
+by the broker answer; `space` offered in a shared App and refused by the broker; all four `remember` actions
+ask; triggered and delegated runs get both kinds; no scan of recall answers). Breakdown defaults below:
+pending approval.
+
+#### Open questions (each with a default)
+
+1. **S11's "run with no Space" leg is unreachable.** Every run through `api/run_start.rs` gets a Space
+   (`:425`; `resolve_place` falls back to `default_space`, `spaces.rs:1044-1050`), and triggered and delegated
+   runs use the same path, so no scenario can start a run without one. **Default:** S11's third leg runs in a
+   second Space T (`create-space`) and checks that `kind: space` holds no saved text; the no-Space
+   `memory_kind_unavailable:` answer stays proven by `memory_tool::personal_and_space_are_rechecked_from_the_leased_run`.
+   The coordinator records the scenario wording change as a class A row on the spec; no requirement changes.
+2. **How vamd reads the `vam.memory` approval at offer and recall time.** `require_enabled_approval` is
+   private (`hsp_registry.rs:377`). **Default:** make it `pub(crate)` and use it in both places (no second
+   approval reader); an approval read error means not offered / `memory_kind_unavailable:` (fail closed).
+3. **Empty run id at the remember gate.** `run_untrusted_seen` answers false for `""` (`host_tools.rs:2576`).
+   **Default:** the MS-R8 gate treats an empty run id as "cannot be read" and asks (MS-R18), which then refuses
+   for lack of a lease, as the other custom suspends do; `run_untrusted_seen` itself is unchanged (AR-0.9 uses it).
+4. **Where the flagged test text comes from.** Adding a tool to the effects broker's ListTools breaks both
+   existing `--effects` pieces (undeclared tool refused, `hsp_registry.rs:244-248`; 19 dependants).
+   **Default:** a new `--flagged-read` flag lists `echo_read_page` only when set, used by the new
+   `flagging-test-broker` piece; existing pieces and scenarios untouched.
+5. **How the gate recognises the memory broker's `remember`.** **Default:** session catalog entry
+   `entrypoint == "hosted:vam.memory:remember"` (the adapter id `list_hsp_catalog_entries` writes); a skill or
+   other broker exporting `remember` is not gated by MS-R8.
+6. **vamd's own time limit for the recall Invoke.** MS-R5 names only the guest's 20 s. **Default:** vamd bounds
+   dial plus Invoke at 20 s (`AGENTS_TIMEOUT_SECS`' value, duplicated host side); whichever limit fires first
+   gives the same per-kind `memory_unavailable:` text.
+7. **One card under a Cedar `ask` (MS-R19).** **Default:** the gate reads the same `has_hitl_grant(session,
+   tool, args_digest)` the Cedar card's Allow writes, so the resumed call skips the second ask; W2's unit test
+   proves one card and one run. If the digests differ, W2 stops and reports rather than adding a second path.
+8. **`memory_kinds` string.** **Default:** comma list in fixed order `run,agents,personal,space` (absent kinds
+   left out); a guest that does not know a word ignores it (MS-R2).
+
 ## Progress log
 
 | Date | Change |
