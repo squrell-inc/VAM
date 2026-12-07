@@ -7,9 +7,12 @@
 
 pub mod brief;
 pub mod broker;
+pub mod cli;
 pub mod clock;
 pub mod error;
 pub mod gate;
+#[cfg(feature = "bench")]
+pub mod import;
 pub mod manifest;
 pub mod rebuild;
 pub mod recall;

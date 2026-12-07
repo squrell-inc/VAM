@@ -156,4 +156,39 @@ mod tests {
         assert!(got.retired_at.is_none());
         assert_eq!(got.last_used.as_deref(), Some("2026-04-11T00:00:00.000Z"));
     }
+
+    #[test]
+    fn rebuild_keeps_m4_facts_said() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        // A fact saved now, and one logged by an M4 to M6 broker: its `added` detail has no `source`.
+        let new = s.save_fact("acme", &new_fact("saved now", false)).unwrap();
+        s.with_conn("acme", |c| {
+            c.execute(
+                "INSERT INTO events (id, tenant, scope_key, kind, fact_id, text_sha256, detail, \
+                 valid_from, recorded) VALUES ('e_old','acme',?1,'added','f_old','x', ?2, \
+                 '2025-01-01T00:00:00.000Z','2025-01-01T00:00:00.000Z')",
+                rusqlite::params![
+                    personal().key(),
+                    r#"{"scope":"personal","user_id":"u1","agent_urn":"vam:agent:a1","space_id":null,"category":"preference","lobe":"personal","run_id":null,"thread_id":null}"#
+                ],
+            )?;
+            c.execute(
+                "INSERT INTO fact_texts (fact_id, text) VALUES ('f_old', 'logged before M7')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        rebuild(d.path(), clock.now()).unwrap();
+        let (s, _) = store(d.path());
+        let sources = |id: &str| s.get("acme", id).unwrap().unwrap().source;
+        assert_eq!(sources(&new.id), "said");
+        assert_eq!(sources("f_old"), "said");
+        let events = s.events("acme").unwrap();
+        let detail: serde_json::Value =
+            serde_json::from_str(events[0].detail.as_deref().unwrap()).unwrap();
+        assert_eq!(detail["source"], "said");
+    }
 }

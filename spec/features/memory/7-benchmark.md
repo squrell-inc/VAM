@@ -52,7 +52,7 @@ tool and add their row, so each one shows before and after.
 build) THE SYSTEM SHALL have no `import` subcommand, so `vam-memory-broker import` exits non-zero
 as an unknown subcommand, and the manifest is unchanged.
 Proves: Unit (`cargo test -p vam-memory`, no features): vam-memory::cli::import_is_absent_without_the_bench_feature; `scripts/release/test/build.test.sh` asserts the release build line names no `bench` feature and no `vam-memory-bench` package
-Status: pending
+Status: met
 
 **MBM-R2** WHEN `vam-memory-broker import --state-dir <dir> --tenant <id> --file <turns.jsonl>
 [--rules <file>]` runs in a bench build THE SYSTEM SHALL, for each line `{user, agent, text,
@@ -62,12 +62,12 @@ storage shape as M8's episodes, MEI-R11, which differ only in source `said` and 
 `fact_texts` row (MB-R28) and its FTS row; events hold id and SHA-256 only. It prints counts,
 never text.
 Proves: Unit: vam-memory::import::{turns_become_facts_with_their_own_dates, the_event_holds_no_text, output_has_counts_only}
-Status: pending
+Status: met
 
 **MBM-R3** WHEN the tenant database already holds any event, or the state lock is held by a
 running broker THE SYSTEM SHALL refuse with exit non-zero and write nothing.
 Proves: Unit: vam-memory::import::{a_tenant_with_memory_is_refused, a_running_broker_blocks_import}
-Status: pending
+Status: met
 
 **MBM-R4** WHEN any line is bad (not JSON, a missing field, a bad time, empty text, text over 500
 chars, a user or agent the scope key cannot hold), the tenant id is invalid (`valid_tenant`), or a
@@ -75,13 +75,13 @@ scope would pass the cap (the rules file's `max_facts.personal` before M8; once 
 episode cap of MEI-R13, since imported rows are lobe `episode` and then count as episodes) THE SYSTEM SHALL check the whole file before
 writing, refuse naming the first bad line number, and write nothing.
 Proves: Unit: vam-memory::import::{a_bad_line_is_named_and_nothing_is_written, text_over_500_chars_is_refused, a_scope_over_the_cap_is_refused}; after M8 the same test runs against the episode cap (M8 owns that change)
-Status: pending
+Status: met
 
 **MBM-R5** WHEN `rebuild` runs on an imported tenant THE SYSTEM SHALL produce the same facts,
 with the same valid-from times, and today's `recall` finds them; facts recorded at import time are
 not retired as unused by MB-R16 within the retention days.
 Proves: Unit: vam-memory::import::{rebuild_keeps_imported_dates, imported_facts_are_not_retired_on_recall}
-Status: pending
+Status: met
 
 ### Bench tool (`bench/memory`, package `vam-memory-bench`)
 
@@ -203,7 +203,9 @@ pipeline test are its proof. Must stay green: the M4 to M6 memory scenarios (shi
 
 - Broker: new `import.rs` behind `#[cfg(feature = "bench")]` and a `Store::import_turns` entry
   that takes valid-from explicitly (today `save_fact_keyed` sets valid-from = recorded); the
-  subcommand and the bench tool call the same function. Rebuild copies `source`, so `import` survives.
+  subcommand and the bench tool call the same function. Rebuild copies `source` (built in W1: the
+  `added` event's `detail` now holds `source`, `said` for a save and `import` here; replay reads it and
+  treats an event without it, every M4 to M6 one, as `said`), so `import` survives.
 - `bench/memory` joins workspace `members` (CI tests it); release builds never select it. Uses the
   workspace `reqwest`, so `Cargo.lock` gains no new crate if possible.
 - Scale: LongMemEval-S is about 500 scopes x ~500 turns in one tenant; cap 10000 per scope holds.
@@ -225,6 +227,7 @@ pipeline test are its proof. Must stay green: the M4 to M6 memory scenarios (shi
 |---|---|---|---|---|---|
 | 2026-12-07 | `design/benchmark.md` decision 7 | B | pending owner (OQ1) | spec | A second harness for memory QA datasets, outside the scenario runner; results under `bench/results/memory/`, not the task-set JSON. |
 | 2026-12-07 | design `memory-broker.md` §5 "fresh thread" | A | pending owner (OQ2) | spec | M7 retrieves through the library `recall` directly, not through a vamd thread and the `memory` tool; end-to-end is Later 1. |
+| 2026-12-07 | MBM-R5 (build note "Rebuild copies `source`") | A | coordinator for Roshan (plan OQ1 default) | W1 | The note was not true of M4 to M6: neither the `added` event nor replay carried `source` (replay wrote `said`). W1 stores `source` in the event `detail` and replay reads it, defaulting to `said`; no migration, no proto change. |
 
 ## Open questions (each with a recommended answer)
 
