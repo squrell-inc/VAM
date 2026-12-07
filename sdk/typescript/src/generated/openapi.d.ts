@@ -857,6 +857,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/node/model-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read model usage and cost
+         * @description Calls, tokens and cost (micro-USD, the broker's per-call estimate) of the runs'
+         *     served model calls, summed by provider or by model. A row counts on the UTC day of
+         *     its run's first call to that model, `from` to `to` inclusive. Rows are sorted by
+         *     cost, highest first. Calls not bound to a run are left out. `unpricedCalls` counts
+         *     calls on rows with no cost and no record id (rows from before the upgrade, or a
+         *     model no record prices). Requires `brokers:admin` (operator only).
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description First UTC day. Default 29 days before `to`. */
+                    from?: string;
+                    /** @description Last UTC day. Default today. */
+                    to?: string;
+                    by?: "provider" | "model";
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The totals. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GetNodeModelUsageResponse"];
+                    };
+                };
+                /** @description A date that is not YYYY-MM-DD, `from` after `to`, a range over 366 days, or `by` not `provider` or `model`. The message names the field. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `brokers:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/node/primary-agent": {
         parameters: {
             query?: never;
@@ -10608,6 +10680,45 @@ export interface components {
         };
         ListModelsResponse: {
             models?: components["schemas"]["ModelRecord"][];
+        };
+        ModelUsageRow: {
+            provider?: string;
+            /** @description The record that priced the calls; empty by provider or when none did. */
+            modelId?: string;
+            model?: string;
+            /** Format: int64 */
+            calls?: number;
+            /** Format: int64 */
+            promptTokens?: number;
+            /** Format: int64 */
+            completionTokens?: number;
+            /**
+             * Format: int64
+             * @description Micro-USD.
+             */
+            costMicro?: number;
+        };
+        ModelUsageTotals: {
+            /** Format: int64 */
+            calls?: number;
+            /** Format: int64 */
+            promptTokens?: number;
+            /** Format: int64 */
+            completionTokens?: number;
+            /** Format: int64 */
+            costMicro?: number;
+        };
+        GetNodeModelUsageResponse: {
+            /** Format: date */
+            from?: string;
+            /** Format: date */
+            to?: string;
+            /** @enum {string} */
+            by?: "provider" | "model";
+            rows?: components["schemas"]["ModelUsageRow"][];
+            totals?: components["schemas"]["ModelUsageTotals"];
+            /** Format: int64 */
+            unpricedCalls?: number;
         };
         /** @description The whole record. `id` is the path; `source` and `allowed` are not sent. */
         PutNodeModelRequest: {

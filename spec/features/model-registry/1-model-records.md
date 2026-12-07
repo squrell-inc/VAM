@@ -3,7 +3,8 @@ feature: Model records
 code: MR
 lane: model-registry (branch feat/model-registry)
 phase: MR1
-status: approved
+status: verified
+verified_at: 2026-12-07  # waves #324, #327, #331; spec reviews 22/22 met
 approved_by: coordinator for Roshan (owner), 2026-12-07, fast-track; routes approved by Roshan 2026-12-07
 design: design/model-registry.md (§2 How it works, §3 Data, §4 Interfaces, §5 Safety, §6 Failure paths, §8 MR1, §9 answers 1, 2 and 4)
 tracker: .cursor/workstreams/model-registry.md (to be created at breakdown)
@@ -160,7 +161,7 @@ Status: met
 
 **MR-R22.** WHEN an operator runs `vam node models`, THE SYSTEM SHALL print one line per record with id, provider, model name, input and output price in dollars per million tokens, enabled, allowed and source; `add <id>` and `set <id>` (flags for each field; `set` reads the record and sends it whole), `disable <id>` and `enable <id>` (read, flip `enabled`, PUT) and `remove <id>` (DELETE) SHALL call the routes above and print the result or the route's error.
 Scenario: `an-operator-manages-models-from-the-cli` (new)
-Status: unmet
+Status: met
 
 ## Scenarios
 

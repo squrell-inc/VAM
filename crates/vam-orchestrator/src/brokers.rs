@@ -878,14 +878,19 @@ pub async fn spawn_session_brokers(
                         .get(model)
                         .map(|entry| crate::run_facts::endpoint_host(&entry.endpoint))
                         .unwrap_or_default();
-                    if let Err(error) = store_inf.record_model_call(
-                        bound,
-                        model,
-                        provider,
-                        &host,
-                        prompt_tokens,
-                        completion_tokens,
-                    ) {
+                    let model_id = catalog_inf.pricing_record_id(model).unwrap_or_default();
+                    if let Err(error) =
+                        store_inf.record_model_usage(&crate::run_facts::ModelUsage {
+                            run_id: bound,
+                            model_id: &model_id,
+                            model,
+                            provider,
+                            endpoint_host: &host,
+                            prompt_tokens,
+                            completion_tokens,
+                            cost_micro: spend_micro.unwrap_or(0),
+                        })
+                    {
                         tracing::warn!(run_id = bound, %error, "could not record the served model");
                     }
                 }
