@@ -112,9 +112,9 @@ Proves: the-assistant-finds-a-new-agent-with-memory-and-hands-it-work, a-delegat
 Status: met
 
 **MD-R13** WHEN `delegate_run` is offered THE SYSTEM SHALL list in its description the hint agents
-(recently used, at most `delegation::MAX_AGENTS`, whose value stays 20 until D2 is answered) and say
+(recently used, at most `delegation::MAX_AGENTS`, which is 5 (D2, Roshan 2026-12-07)) and say
 "find others with memory".
-Proves: Unproven (unit test: vam-runtime::skills::delegate_run_lists_hints_and_points_to_memory, vam-orchestrator::delegation::agent_list_leaves_out_the_caller_and_stops_at_20, existing, stays green)
+Proves: Unproven (unit test: vam-runtime::skills::delegate_run_lists_hints_and_points_to_memory, vam-orchestrator::delegation::agent_list_leaves_out_the_caller_and_stops_at_max_agents, existing, stays green)
 Status: met
 
 **MD-R14** WHEN the approval card for `delegate_run` names an agent that is not in the hint list
@@ -175,6 +175,6 @@ Status: met
 |---|---|---|---|---|---|
 | 2026-12-07 | PA-R201 | B | Roshan | design | Amended by memory M2 (MD-R12, MD-R13): `agentUrn` has no `enum`; any URN is accepted and PA-R205 to PA-R207 decide. The at most 20 agents become a hint list in the description, which also says "find others with memory" (scope Q3, Roshan 2026-12-07). To record in `spec/features/primary-agent/3-delegation.md` at build (MD-R16). |
 | 2026-12-07 | PA-R202 | B | Roshan | design | Extended by MD-R14: the card label also comes from an access-checked read, not only the hint list (design §7). |
-| pending | MD-R13 (PA-R201 count) | B | owner (pending) | n/a | D2: hint list 20 to 5 is Roshan's choice. The value is `delegation::MAX_AGENTS`, 20 until he answers; a yes changes only the constant and its test. |
+| 2026-12-07 | MD-R13 (PA-R201 count) | B | Roshan | D2 PR | D2 approved by Roshan 2026-12-07 16:39Z ("lets go with your recommendation before release"): `delegation::MAX_AGENTS` is 5, was 20. |
 | 2026-12-07 | MD-R4, MD-R11, MD-R14 | A | orchestrator (fast-track) | spec | Settled details the design left open: word split and weights, receipt field `memory.agents`, card name only for Usable agents. |
 | 2026-12-07 | MD-R1, MD-R15 | A | orchestrator (fast-track) | spec | Kinds reach the guest through the host-written run input `memory_kinds` (`run` or `run,agents`, written beside `delegate_agents`, a caller value dropped first); the catalog `entrypoint` value from M1 is not read by the guest. |
