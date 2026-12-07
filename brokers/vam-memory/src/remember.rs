@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::error::ToolError;
 use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
-use crate::store::{Fact, Idem, NewFact, PinOutcome, Scope, Store};
+use crate::store::{Fact, Idem, NewFact, PinOutcome, Scope, Store, EPISODE};
 
 /// One `remember` Invoke: the host-stamped caller, the model's arguments, the request's run id
 /// and idempotency key (empty when none).
@@ -286,6 +286,10 @@ fn by_id(
     let Some((fact, scope)) = found else {
         return Err(ToolError::not_found());
     };
+    // MEI-R14: an episode is forgotten like a fact but never pinned, so it never reaches the brief.
+    if fact.lobe == EPISODE && op != Op::Forget {
+        return Err(ToolError::refused("an episode cannot be pinned"));
+    }
     let answer = format!("{} {} ({})", op.word(), fact.id, scope.kind());
     let idem = key.map(|k| Idem {
         key: k,
@@ -540,6 +544,109 @@ mod tests {
         let c = e.run(&me(), args).unwrap();
         assert_eq!(e.events(), n + 2);
         assert!(e.store.get("acme", &id_of(&c)).unwrap().unwrap().pinned);
+    }
+
+    fn episode_of(e: &Env, text: &str) -> String {
+        let scope = Scope::Personal {
+            user_id: "u1".into(),
+            agent_urn: "a1".into(),
+        };
+        e.store
+            .insert_episode(
+                "acme",
+                &scope,
+                text,
+                "2025-12-31T00:00:00Z".parse().unwrap(),
+                Some("run0"),
+                Some("th1"),
+                None,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_save_with_an_episodes_words_is_a_new_fact() {
+        let e = env();
+        let ep = episode_of(&e, "Reply in German");
+        let a = e
+            .run(
+                &me(),
+                save_args("Reply in German", "preference", "personal"),
+            )
+            .unwrap();
+        // Not "already saved": the episode is not a duplicate, and the fact is its own row.
+        assert!(
+            a.starts_with("Remembered f_") && !a.contains("already saved"),
+            "{a}"
+        );
+        assert_ne!(id_of(&a), ep);
+        let again = e
+            .run(
+                &me(),
+                save_args("Reply in German", "preference", "personal"),
+            )
+            .unwrap();
+        assert_eq!(id_of(&again), id_of(&a));
+        assert!(again.contains("already saved"));
+    }
+
+    #[test]
+    fn an_episode_can_be_forgotten_by_id() {
+        let e = env();
+        let ep = episode_of(&e, "My sister Mia paints");
+        assert_eq!(
+            e.run(&me(), json!({"forget": ep})).unwrap(),
+            format!("Forgot {ep} (personal)")
+        );
+        let f = e.store.get("acme", &ep).unwrap().unwrap();
+        assert_eq!(f.retired_why.as_deref(), Some("forgotten"));
+        assert!(e
+            .store
+            .search(
+                "acme",
+                &Scope::Personal {
+                    user_id: "u1".into(),
+                    agent_urn: "a1".into()
+                },
+                "Mia",
+                5
+            )
+            .unwrap()
+            .is_empty());
+        // A second forget, and another person's forget, answer not found.
+        let err = e.run(&me(), json!({"forget": ep})).unwrap_err();
+        assert!(err.message.starts_with("memory_not_found:"));
+        let ep2 = episode_of(&e, "Another one");
+        let err = e
+            .run(&person("u2", "a1", "sp1"), json!({"forget": ep2}))
+            .unwrap_err();
+        assert!(err.message.starts_with("memory_not_found:"));
+        // It is a write: a run with no person cannot forget it.
+        let mut c = me();
+        c.run_source = "broker:x".into();
+        let err = e.run(&c, json!({"forget": ep2})).unwrap_err();
+        assert!(err.message.starts_with("memory_scope_refused:"));
+    }
+
+    #[test]
+    fn an_episode_cannot_be_pinned() {
+        let e = env();
+        let ep = episode_of(&e, "My sister Mia paints");
+        let before = e.events();
+        for args in [json!({"pin": ep}), json!({"unpin": ep})] {
+            let err = e.run_keyed(&me(), args, "k1").unwrap_err();
+            assert_eq!(err.message, "memory_refused: an episode cannot be pinned");
+        }
+        assert_eq!(e.events(), before);
+        assert!(!e.store.get("acme", &ep).unwrap().unwrap().pinned);
+        // No key was recorded by the refusals.
+        let n: i64 = e
+            .store
+            .with_conn("acme", |c| {
+                Ok(c.query_row("SELECT COUNT(*) FROM idempotency", [], |r| r.get(0))?)
+            })
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     fn small_caps() -> Rules {

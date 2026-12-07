@@ -28,6 +28,8 @@ pub struct Rules {
     pub shared_app_memory: bool,
     pub retention_days_unused: u32,
     pub max_facts: MaxFacts,
+    /// Keep the person's own messages as episodes (MEI-R8). The key is optional in a file.
+    pub episode_memory: bool,
 }
 
 impl Default for Rules {
@@ -47,6 +49,7 @@ impl Default for Rules {
                 space: 200,
                 pinned: 10,
             },
+            episode_memory: true,
         }
     }
 }
@@ -64,6 +67,9 @@ struct RawRules {
     shared_app_memory: bool,
     retention_days_unused: i64,
     max_facts: RawMax,
+    // The one optional key: a file written before M8 has none (MEI-R8).
+    #[serde(default)]
+    episode_memory: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -172,6 +178,7 @@ impl Rules {
                 space: range("space", raw.max_facts.space, 1, 10000)?,
                 pinned: range("pinned", raw.max_facts.pinned, 1, 10000)?,
             },
+            episode_memory: raw.episode_memory.unwrap_or(true),
         })
     }
 }
@@ -243,6 +250,38 @@ mod tests {
         assert!(rules
             .check_save("x", "preference", ScopeKind::Personal)
             .is_ok());
+    }
+
+    #[test]
+    fn episode_memory_defaults_to_on() {
+        assert!(Rules::default().episode_memory);
+        assert!(Rules::load(None).unwrap().episode_memory);
+        let r = Rules::parse(
+            Path::new("r.yaml"),
+            &format!("{FULL}episode_memory: false\n"),
+        )
+        .unwrap();
+        assert!(!r.episode_memory);
+    }
+
+    #[test]
+    fn an_older_file_without_the_key_still_loads() {
+        let r = Rules::parse(Path::new("r.yaml"), FULL).unwrap();
+        assert!(r.episode_memory);
+        let good = include_str!("../tests/good-rules.yaml");
+        assert!(
+            Rules::parse(Path::new("good.yaml"), good)
+                .unwrap()
+                .episode_memory
+        );
+    }
+
+    #[test]
+    fn episode_memory_must_be_a_boolean() {
+        for bad in ["\"yes please\"", "3", "[true]", "{a: 1}"] {
+            let text = format!("{FULL}episode_memory: {bad}\n");
+            assert_eq!(line_of(&text), 9, "{bad}");
+        }
     }
 
     fn line_of(text: &str) -> usize {

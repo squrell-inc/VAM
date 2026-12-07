@@ -1,4 +1,5 @@
-//! The `recall` tool (MB-R15, MB-R22 to MB-R25): keyword search over live facts, called by vamd
+//! The `recall` tool (MB-R15, MB-R22 to MB-R25, MEI-R15, MEI-R16): keyword search over live facts
+//! and personal episodes in one ranked list, called by vamd
 //! only (the manifest's `vam.host_only` label hides it from the model).
 
 use serde_json::{json, Value};
@@ -6,7 +7,7 @@ use serde_json::{json, Value};
 use crate::error::ToolError;
 use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
-use crate::store::Store;
+use crate::store::{Store, EPISODE, SNIPPET_CHARS};
 
 /// The answer is at most this many bytes of JSON (MB-R23).
 pub const MAX_ANSWER_BYTES: usize = 4096;
@@ -80,17 +81,30 @@ pub fn recall(store: &Store, rules: &Rules, call: &RecallCall<'_>) -> Result<Val
     store.retire_unused(tenant, &scope)?;
     // One more than the limit tells whether there is more to read.
     let mut found = store.search(tenant, &scope, &p.query, p.limit + 1)?;
+    // MEI-R15: Space memory is explicit facts only; an episode is personal (one ranked list, so the
+    // order of `search` is kept).
+    if p.scope == ScopeKind::Space {
+        found.retain(|f| f.lobe != EPISODE);
+    }
     let mut more = found.len() > p.limit;
     found.truncate(p.limit);
     let mut facts: Vec<Value> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
     for f in &found {
+        // MEI-R15, MEI-R16: an episode is marked by its category, is never pinned, and a long one
+        // comes back as the snippet of its matched words.
+        let is_episode = f.lobe == EPISODE;
+        let text = if is_episode && f.text.chars().count() > SNIPPET_CHARS {
+            store.episode_snippet(tenant, &f.id, &p.query)?
+        } else {
+            f.text.clone()
+        };
         facts.push(json!({
             "id": f.id,
-            "text": f.text,
-            "category": f.category,
+            "text": text,
+            "category": if is_episode { EPISODE } else { f.category.as_str() },
             "date": f.valid_from.get(..10).unwrap_or(&f.valid_from),
-            "pinned": f.pinned,
+            "pinned": f.pinned && !is_episode,
         }));
         if answer_bytes(&facts, true) > MAX_ANSWER_BYTES {
             // Whole facts only: drop this one and every later one.
@@ -239,6 +253,149 @@ mod tests {
         assert_eq!(ids(&e2.recall(&app, q("space")).unwrap()).len(), 1);
         let err = e2.recall(&app, q("personal")).unwrap_err();
         assert!(err.message.starts_with("memory_scope_refused:"), "{err:?}");
+    }
+
+    fn mine_scope() -> crate::store::Scope {
+        crate::store::Scope::Personal {
+            user_id: "u1".into(),
+            agent_urn: "a1".into(),
+        }
+    }
+
+    impl Env {
+        fn episode(&self, text: &str, said_at: &str) -> String {
+            self.store
+                .insert_episode(
+                    "acme",
+                    &mine_scope(),
+                    text,
+                    said_at.parse().unwrap(),
+                    Some("run0"),
+                    Some("th0"),
+                    None,
+                )
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn episodes_and_facts_share_one_ranked_list() {
+        let e = env();
+        // Same text, same score: newest valid-from first, whatever the lobe (MB-R22).
+        let old_ep = e.episode("Reply in German", "2025-06-01T00:00:00Z");
+        let fact = e.save(&me(), "Reply in German", "personal");
+        let new_ep = e.episode("Reply in German", "2025-12-30T00:00:00Z");
+        let r = e
+            .recall(&me(), json!({"scope": "personal", "query": "German"}))
+            .unwrap();
+        // The fact was saved at the clock's now (2026-01-01), the newest.
+        assert_eq!(ids(&r), vec![fact.clone(), new_ep.clone(), old_ep.clone()]);
+        // A better match outranks a newer one, episode or fact.
+        let best = e.episode("German German German", "2020-01-01T00:00:00Z");
+        let r = e
+            .recall(
+                &me(),
+                json!({"scope": "personal", "query": "German", "limit": 1}),
+            )
+            .unwrap();
+        assert_eq!(ids(&r), vec![best]);
+        assert_eq!(r["more"], true);
+        // Another person's episodes are theirs.
+        let other = person("u2", "a1", "sp1");
+        assert!(ids(&e
+            .recall(&other, json!({"scope": "personal", "query": "German"}))
+            .unwrap())
+        .is_empty());
+    }
+
+    #[test]
+    fn an_episode_is_marked_by_its_category() {
+        let e = env();
+        let ep = e.episode("My sister Mia paints watercolours", "2025-12-30T10:00:00Z");
+        e.save(&me(), "Mia likes tea", "personal");
+        let r = e
+            .recall(&me(), json!({"scope": "personal", "query": "Mia"}))
+            .unwrap();
+        let by = |id: &str| {
+            r["facts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        let got = by(&ep);
+        assert_eq!(got["category"], "episode");
+        assert_eq!(got["pinned"], false);
+        assert_eq!(got["date"], "2025-12-30");
+        assert_eq!(got["text"], "My sister Mia paints watercolours");
+        let fact = r["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["category"] == "preference")
+            .unwrap();
+        assert_eq!(fact["text"], "Mia likes tea");
+        // The answer text holds `"category":"episode"` as the scenario matches it.
+        assert!(r.to_string().contains("\"category\":\"episode\""));
+    }
+
+    #[test]
+    fn a_short_episode_returns_whole() {
+        let e = env();
+        let text = format!("zanzibar {}", "x".repeat(291)); // exactly 300 chars
+        assert_eq!(text.chars().count(), 300);
+        let ep = e.episode(&text, "2025-12-30T10:00:00Z");
+        let r = e
+            .recall(&me(), json!({"scope": "personal", "query": "zanzibar"}))
+            .unwrap();
+        assert_eq!(ids(&r), vec![ep]);
+        assert_eq!(r["facts"][0]["text"], text);
+    }
+
+    #[test]
+    fn a_long_episode_returns_a_snippet_of_at_most_300_chars() {
+        let e = env();
+        let long = format!("{} zanzibar {}", "alpha ".repeat(300), "omega ".repeat(300));
+        assert!(long.chars().count() > 300);
+        e.episode(&long, "2025-12-30T10:00:00Z");
+        let r = e
+            .recall(&me(), json!({"scope": "personal", "query": "Zanzibar"}))
+            .unwrap();
+        let text = r["facts"][0]["text"].as_str().unwrap();
+        assert!(text.contains("zanzibar"), "{text}");
+        assert!(text.chars().count() <= 300, "{}", text.chars().count());
+        assert!(text.contains('…'));
+        assert!(text.len() < long.len());
+        // Many long episodes still fit the 4 KB answer (MB-R23).
+        for i in 0..9 {
+            e.episode(&format!("{long} {i}"), "2025-12-30T10:00:00Z");
+        }
+        let r = e
+            .recall(
+                &me(),
+                json!({"scope": "personal", "query": "zanzibar", "limit": 10}),
+            )
+            .unwrap();
+        assert!(r.to_string().len() <= MAX_ANSWER_BYTES);
+    }
+
+    #[test]
+    fn space_recall_never_returns_episodes() {
+        let e = env();
+        e.episode("Team uses German", "2025-12-30T10:00:00Z");
+        let shared = e.save(&me(), "Team uses German", "space");
+        let r = e
+            .recall(&me(), json!({"scope": "space", "query": "German"}))
+            .unwrap();
+        assert_eq!(ids(&r), vec![shared]);
+        // A Space with no facts finds nothing, even with a matching episode in the person's scope.
+        let none = person("u1", "a1", "sp9");
+        assert!(ids(&e
+            .recall(&none, json!({"scope": "space", "query": "German"}))
+            .unwrap())
+        .is_empty());
     }
 
     #[test]

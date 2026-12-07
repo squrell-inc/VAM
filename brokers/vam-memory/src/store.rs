@@ -18,6 +18,9 @@ use sha2::{Digest, Sha256};
 use crate::clock::Clock;
 use crate::error::MemoryError;
 
+mod episode;
+pub use episode::{EPISODE_CAP, SNIPPET_CHARS};
+
 /// Schema versions, applied in order and tracked by `PRAGMA user_version`. Add, never edit.
 pub const MIGRATIONS: &[&str] = &[
     r#"
@@ -80,6 +83,8 @@ CREATE TABLE idempotency (
     PRIMARY KEY (scope_key, key)
 );
 "#,
+    // 3 (M8): episodes are counted and skipped by lobe (MEI-R13, MEI-R14), per scope key.
+    "CREATE INDEX facts_lobe ON facts (scope_key, lobe, retired_at);",
 ];
 
 /// The caller's memory scope: (user, agent) for personal, the Space for space. The tenant is
@@ -329,7 +334,7 @@ impl Store {
             "space_id": space_id,
             "category": new.category,
             "lobe": new.lobe,
-            "source": "said",
+            "source": SOURCE_SAID,
             "run_id": new.run_id,
             "thread_id": new.thread_id,
         })
@@ -373,7 +378,7 @@ impl Store {
                     category: &new.category,
                     lobe: &new.lobe,
                     pinned: new.pin,
-                    source: "said",
+                    source: SOURCE_SAID,
                     run_id: new.run_id.as_deref(),
                     thread_id: new.thread_id.as_deref(),
                     valid_from: &ts,
@@ -415,10 +420,10 @@ impl Store {
             .ok_or_else(|| MemoryError::Internal("saved fact is missing".into()))
     }
 
-    /// Bench builds only (MBM-R2): append one imported turn as an `added` event and a personal
-    /// fact of category and lobe `episode`, source `import`, in one transaction. Unlike a save,
-    /// the fact's valid-from is the turn's own date; recorded is now. No cap or rule is checked
-    /// here: [`crate::import::import_turns`] checks the whole file first.
+    /// Bench builds only (MBM-R2): append one imported turn as an episode (the same rows as
+    /// [`Store::insert_episode`]) with source `import`. Unlike a save, the fact's valid-from is the
+    /// turn's own date; recorded is now. No cap or rule is checked here:
+    /// [`crate::import::import_turns`] checks the whole file first.
     #[cfg(feature = "bench")]
     pub fn import_turn(
         &self,
@@ -428,70 +433,20 @@ impl Store {
         text: &str,
         valid_from: &str,
     ) -> Result<String, MemoryError> {
-        let now = self.clock.now();
-        let recorded = fmt_ts(now);
-        let fact_id = format!("f_{}", self.next_ulid(now)?);
-        let added_id = self.next_ulid(now)?;
         let scope = Scope::Personal {
             user_id: user_id.to_string(),
             agent_urn: agent_urn.to_string(),
         };
-        let scope_key = scope.key();
-        let detail = serde_json::json!({
-            "scope": scope.kind(),
-            "user_id": user_id,
-            "agent_urn": agent_urn,
-            "space_id": serde_json::Value::Null,
-            "category": IMPORT_CATEGORY,
-            "lobe": IMPORT_CATEGORY,
-            "source": IMPORT_SOURCE,
-            "run_id": serde_json::Value::Null,
-            "thread_id": serde_json::Value::Null,
+        self.write_episode(&episode::EpisodeIn {
+            tenant,
+            scope: &scope,
+            text,
+            source: SOURCE_IMPORT,
+            valid_from: valid_from.to_string(),
+            run_id: None,
+            thread_id: None,
+            idem_key: None,
         })
-        .to_string();
-        let sha = sha256_hex(text);
-        self.with_conn(tenant, |conn| {
-            let tx = conn.transaction()?;
-            insert_event(
-                &tx,
-                &EventRow {
-                    id: &added_id,
-                    tenant,
-                    scope_key: &scope_key,
-                    kind: "added",
-                    fact_id: &fact_id,
-                    text_sha256: Some(&sha),
-                    why: None,
-                    detail: Some(&detail),
-                    valid_from,
-                    recorded: &recorded,
-                },
-            )?;
-            insert_fact_rows(
-                &tx,
-                &FactRows {
-                    tenant,
-                    fact_id: &fact_id,
-                    scope_key: &scope_key,
-                    scope_kind: scope.kind(),
-                    user_id: Some(user_id),
-                    agent_urn: Some(agent_urn),
-                    space_id: None,
-                    text,
-                    category: IMPORT_CATEGORY,
-                    lobe: IMPORT_CATEGORY,
-                    pinned: false,
-                    source: IMPORT_SOURCE,
-                    run_id: None,
-                    thread_id: None,
-                    valid_from,
-                    recorded: &recorded,
-                },
-            )?;
-            tx.commit()?;
-            Ok(())
-        })?;
-        Ok(fact_id)
     }
 
     /// Retire a live fact (events `retired` with `why`). `false` when no live fact has the id.
@@ -614,7 +569,8 @@ impl Store {
             let ids: Vec<String> = {
                 let mut st = tx.prepare(
                     "SELECT id FROM facts WHERE scope_key = ?1 AND retired_at IS NULL \
-                     AND pinned = 0 AND COALESCE(last_used, recorded) < ?2 ORDER BY rowid",
+                     AND pinned = 0 AND lobe != 'episode' AND COALESCE(last_used, recorded) < ?2 \
+                     ORDER BY rowid",
                 )?;
                 let rows = st.query_map(params![key, cutoff], |r| r.get(0))?;
                 rows.collect::<Result<_, _>>()?
@@ -698,7 +654,8 @@ impl Store {
         })
     }
 
-    /// The scope's live fact with exactly this text, if any (MB-R9 duplicates).
+    /// The scope's live fact with exactly this text, if any (MB-R9 duplicates). An episode with the
+    /// same words is not a duplicate (MEI-R14).
     pub fn find_live_by_text(
         &self,
         tenant: &str,
@@ -710,7 +667,7 @@ impl Store {
                 .query_row(
                     &format!(
                         "SELECT {FACT_COLS} FROM facts WHERE scope_key = ?1 AND text = ?2 \
-                         AND retired_at IS NULL ORDER BY rowid LIMIT 1"
+                         AND lobe != 'episode' AND retired_at IS NULL ORDER BY rowid LIMIT 1"
                     ),
                     params![scope.key(), text],
                     fact_from_row,
@@ -719,12 +676,13 @@ impl Store {
         })
     }
 
-    /// Live facts in the scope, and how many of them are pinned (MB-R10 caps).
+    /// Live facts in the scope (episodes are not facts: MEI-R13), and how many of them are pinned
+    /// (MB-R10 caps).
     pub fn count_live(&self, tenant: &str, scope: &Scope) -> Result<(u32, u32), MemoryError> {
         self.with_conn(tenant, |conn| {
             Ok(conn.query_row(
                 "SELECT COUNT(*), COALESCE(SUM(pinned), 0) FROM facts \
-                 WHERE scope_key = ?1 AND retired_at IS NULL",
+                 WHERE scope_key = ?1 AND lobe != 'episode' AND retired_at IS NULL",
                 [scope.key()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?)
@@ -843,12 +801,14 @@ fn insert_event(tx: &rusqlite::Transaction<'_>, e: &EventRow<'_>) -> Result<(), 
     Ok(())
 }
 
-/// The category and lobe of an imported turn (M8's episodes use the same value).
-#[cfg(feature = "bench")]
-const IMPORT_CATEGORY: &str = "episode";
+/// The category and lobe of an episode: the person's own message, verbatim (MEI-R11). An imported
+/// turn (bench) has the same shape.
+pub(crate) const EPISODE: &str = "episode";
+/// The source of a live episode and of every `remember` fact.
+pub(crate) const SOURCE_SAID: &str = "said";
 /// The source of an imported turn: not `said`, so a bench tenant can be told apart.
 #[cfg(feature = "bench")]
-const IMPORT_SOURCE: &str = "import";
+pub(crate) const SOURCE_IMPORT: &str = "import";
 
 /// Everything one fact's three rows need: its text row, the derived fact and its FTS entry.
 struct FactRows<'a> {
@@ -1504,5 +1464,157 @@ mod tests {
         for word in ["quokka", "marmalade", "wombat", "jam"] {
             assert!(!log.contains(word), "{word} leaked into the log: {log}");
         }
+    }
+
+    fn episode(s: &Store, text: &str, said_at: &str) -> String {
+        s.insert_episode(
+            "acme",
+            &personal(),
+            text,
+            said_at.parse().unwrap(),
+            Some("run1"),
+            Some("th1"),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn episodes_never_retire_as_unused() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let e = episode(&s, "My sister Mia paints", "2025-12-31T00:00:00Z");
+        let f = s.save_fact("acme", &new_fact("likes tea", false)).unwrap();
+        clock.advance(Duration::days(400));
+        // The fact retires as unused; the episode, never read, stays.
+        assert_eq!(s.retire_unused("acme", &personal()).unwrap(), vec![f.id]);
+        assert!(s.live_in_scope("acme", &personal(), &e).unwrap().is_some());
+        assert_eq!(s.count_live_episodes("acme", &personal()).unwrap(), 1);
+    }
+
+    #[test]
+    fn episodes_stay_out_of_fact_lookups() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        episode(&s, "Reply in German", "2025-12-31T00:00:00Z");
+        // Not a duplicate of a fact, not counted as one.
+        assert!(s
+            .find_live_by_text("acme", &personal(), "Reply in German")
+            .unwrap()
+            .is_none());
+        assert_eq!(s.count_live("acme", &personal()).unwrap(), (0, 0));
+        assert_eq!(s.count_live_episodes("acme", &personal()).unwrap(), 1);
+        // Another scope key has its own count.
+        let other = Scope::Personal {
+            user_id: "u2".into(),
+            agent_urn: "vam:agent:a1".into(),
+        };
+        assert_eq!(s.count_live_episodes("acme", &other).unwrap(), 0);
+    }
+
+    #[test]
+    fn an_episode_snippet_is_cut_to_300_chars_around_the_match() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let long = format!("{} zanzibar {}", "alpha ".repeat(300), "omega ".repeat(300));
+        let id = episode(&s, &long, "2025-12-31T00:00:00Z");
+        let snip = s.episode_snippet("acme", &id, "Zanzibar").unwrap();
+        assert!(snip.contains("zanzibar"), "{snip}");
+        assert!(
+            snip.chars().count() <= SNIPPET_CHARS,
+            "{}",
+            snip.chars().count()
+        );
+        assert!(snip.contains('…'));
+        // A word of no match, or no word at all, falls back to the start of the text.
+        for q in ["nothing", "!!"] {
+            let snip = s.episode_snippet("acme", &id, q).unwrap();
+            assert!(snip.starts_with("alpha alpha"), "{snip}");
+            assert_eq!(snip.chars().count(), SNIPPET_CHARS);
+        }
+    }
+
+    #[test]
+    fn migration_3_adds_the_lobe_index() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let v: u32 = s
+            .with_conn("acme", |c| {
+                Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+            })
+            .unwrap();
+        assert_eq!(v as usize, MIGRATIONS.len());
+        assert_eq!(MIGRATIONS.len(), 3);
+        let n: i64 = s
+            .with_conn("acme", |c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'facts_lobe'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn a_failure_mid_episode_leaves_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        s.fail_after_event.store(true, Ordering::SeqCst);
+        let err = s.insert_episode(
+            "acme",
+            &personal(),
+            "hello",
+            t0(),
+            None,
+            None,
+            Some("ingest:r"),
+        );
+        assert!(err.is_err());
+        s.fail_after_event.store(false, Ordering::SeqCst);
+        for table in ["events", "facts", "fact_texts", "facts_fts", "idempotency"] {
+            assert_eq!(count(&s, "acme", table), 0, "{table}");
+        }
+    }
+
+    /// Bench builds: an imported turn has the episode shape and follows the episode rules.
+    #[cfg(feature = "bench")]
+    #[test]
+    fn imported_episodes_follow_the_episode_rules() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let id = s
+            .import_turn(
+                "acme",
+                "u1",
+                "vam:agent:a1",
+                "Caroline: I adopted a dog",
+                "2023-05-08T13:56:00.000Z",
+            )
+            .unwrap();
+        let live = episode(&s, "Caroline: I adopted a dog", "2025-12-31T00:00:00Z");
+        let f = s.get("acme", &id).unwrap().unwrap();
+        let g = s.get("acme", &live).unwrap().unwrap();
+        assert_eq!(
+            (f.category.as_str(), f.lobe.as_str(), f.source.as_str()),
+            ("episode", "episode", "import")
+        );
+        assert_eq!(f.valid_from, "2023-05-08T13:56:00.000Z");
+        // Same shape as a live episode except the source and the run.
+        assert_eq!(
+            (g.category, g.lobe, g.pinned),
+            (f.category, f.lobe, f.pinned)
+        );
+        assert_eq!(g.source, "said");
+        // Counted as episodes, never as facts, never retired as unused, never a duplicate.
+        assert_eq!(s.count_live_episodes("acme", &personal()).unwrap(), 2);
+        assert_eq!(s.count_live("acme", &personal()).unwrap(), (0, 0));
+        clock.advance(Duration::days(400));
+        assert!(s.retire_unused("acme", &personal()).unwrap().is_empty());
+        assert!(s
+            .find_live_by_text("acme", &personal(), "Caroline: I adopted a dog")
+            .unwrap()
+            .is_none());
     }
 }
