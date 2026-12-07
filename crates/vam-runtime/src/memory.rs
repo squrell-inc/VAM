@@ -55,14 +55,47 @@ pub fn kinds_from_entrypoint(entrypoint: &str) -> Vec<Kind> {
     kinds
 }
 
+/// Run input vamd writes: the kinds this run may use (`run` or `run,agents`).
+pub const KINDS_INPUT: &str = "memory_kinds";
+
+/// Kinds from the `memory_kinds` run input. `run` is always offered; `agents`
+/// only when the value names it. Absent or unreadable means `run` (MD-R1).
+pub fn kinds_from_inputs(inputs: Option<&prost_types::Struct>) -> Vec<Kind> {
+    let text = inputs
+        .and_then(|s| s.fields.get(KINDS_INPUT))
+        .and_then(|v| match &v.kind {
+            Some(prost_types::value::Kind::StringValue(s)) => Some(s.as_str()),
+            _ => None,
+        })
+        .unwrap_or("");
+    let mut kinds = vec![Kind::Run];
+    if text.split(',').any(|w| w.trim() == "agents") {
+        kinds.push(Kind::Agents);
+    }
+    kinds
+}
+
+/// The kinds the host offers the current task. Set at each task start (a warm VM can serve another run).
+static TASK_KINDS: std::sync::RwLock<Vec<Kind>> = std::sync::RwLock::new(Vec::new());
+
+/// Remember the task's offered kinds from its run inputs.
+pub fn set_task_kinds(kinds: Vec<Kind>) {
+    if let Ok(mut slot) = TASK_KINDS.write() {
+        *slot = kinds;
+    }
+}
+
 /// The kinds offered for an advertised list: none unless `memory` is in it.
-/// The list carries names only, so the kinds are `run` until the host's
-/// entrypoint reaches the guest.
+/// The list carries names only; the kinds come from the run input.
 pub fn offered_kinds(advertised: &[String]) -> Vec<Kind> {
-    if advertised.iter().any(|name| name == TOOL_NAME) {
+    if !advertised.iter().any(|name| name == TOOL_NAME) {
+        return Vec::new();
+    }
+    let kinds = TASK_KINDS.read().map(|k| k.clone()).unwrap_or_default();
+    if kinds.is_empty() {
         vec![Kind::Run]
     } else {
-        Vec::new()
+        kinds
     }
 }
 
@@ -108,12 +141,24 @@ pub fn tool_spec(kinds: &[Kind]) -> Option<ToolSpec> {
     });
     Some(ToolSpec {
         name: TOOL_NAME.to_string(),
-        description: "Look up what VAM knows beyond this view. kind run: tool results of this task that were cleared from view; pass query to search them or open (a call id) to read one. Read-only."
-            .to_string(),
+        description: description_for(kinds),
         input_schema_json: schema.to_string(),
         side_effect: SideEffectClass::ReadOnly as i32,
         ..Default::default()
     })
+}
+
+fn description_for(kinds: &[Kind]) -> String {
+    let mut text = String::from(
+        "Look up what VAM knows beyond this view. kind run: tool results of this task that were cleared from view; pass query to search them or open (a call id) to read one.",
+    );
+    if kinds.contains(&Kind::Agents) {
+        text.push_str(
+            " kind agents: find an agent of the organisation by what it does; pass query (required).",
+        );
+    }
+    text.push_str(" Read-only.");
+    text
 }
 
 struct Copy {
@@ -152,8 +197,91 @@ impl CopyStore {
 /// A checked call.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request {
-    Open { call_id: String, offset: usize },
-    Query { query: String, limit: usize },
+    Open {
+        call_id: String,
+        offset: usize,
+    },
+    Query {
+        query: String,
+        limit: usize,
+    },
+    /// `kind: agents`, forwarded to the host after the checks (MD-R9, MD-R10).
+    Agents {
+        query: String,
+        limit: usize,
+    },
+}
+
+/// The host tool call for an agents request: adapter `memory`, args as vamd reads them.
+pub fn agents_args(query: &str, limit: usize) -> Value {
+    serde_json::json!({"kind": "agents", "query": query, "limit": limit})
+}
+
+/// [`agents_args`] as the proto struct a host tool call carries.
+pub fn agents_struct(query: &str, limit: usize) -> prost_types::Struct {
+    use prost_types::{value::Kind as K, Value as V};
+    let mut fields = std::collections::BTreeMap::new();
+    fields.insert(
+        "kind".to_string(),
+        V {
+            kind: Some(K::StringValue("agents".into())),
+        },
+    );
+    fields.insert(
+        "query".to_string(),
+        V {
+            kind: Some(K::StringValue(query.into())),
+        },
+    );
+    fields.insert(
+        "limit".to_string(),
+        V {
+            kind: Some(K::NumberValue(limit as f64)),
+        },
+    );
+    prost_types::Struct { fields }
+}
+
+/// Seconds the host call for `kind: agents` may take before it counts as failed.
+pub const AGENTS_TIMEOUT_SECS: u64 = 20;
+
+/// The text the model sees for the host's outcome of an agents call.
+/// `Err` is any failure (transport, host error, timeout): the answer is
+/// `memory_unavailable:` and nothing else is said (MD-R10). A host answer with
+/// a `memory_` error prefix passes through; any other text is fenced as data,
+/// as MCP results are (AR-0.6, MD-R9).
+pub fn agents_answer(host: Result<String, String>) -> String {
+    match host {
+        Err(_) => "memory_unavailable: agent search is not available right now; try again later"
+            .to_string(),
+        Ok(text) if text.starts_with("memory_") => text,
+        Ok(text) => {
+            vam_security::vendor_text::fence(
+                "vam:memory:agents",
+                vam_security::vendor_text::VendorTextKind::ToolResult,
+                &fence_nonce(),
+                &text,
+            )
+            .text
+        }
+    }
+}
+
+fn fence_nonce() -> vam_security::vendor_text::FenceNonce {
+    // std's hasher keys are random per instance; two of them give 16 bytes.
+    use std::hash::{BuildHasher, Hasher};
+    let mut bytes = [0u8; 16];
+    for chunk in bytes.chunks_mut(8) {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+        );
+        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    vam_security::vendor_text::FenceNonce::from_bytes(bytes)
 }
 
 fn bad(why: &str) -> String {
@@ -223,6 +351,10 @@ pub fn check_args(args: &Value, offered: &[Kind]) -> Result<Request, String> {
             call_id,
             offset: offset.unwrap_or(0),
         },
+        (_, Some(query)) if kind == Kind::Agents => Request::Agents {
+            query,
+            limit: limit.unwrap_or(DEFAULT_LIMIT),
+        },
         (_, Some(query)) => Request::Query {
             query,
             limit: limit.unwrap_or(DEFAULT_LIMIT),
@@ -248,6 +380,8 @@ fn ceil_boundary(text: &str, mut i: usize) -> usize {
 /// Answers a checked `kind: run` call from the store.
 pub fn run(store: &CopyStore, request: &Request) -> String {
     match request {
+        // Never answered here: the caller forwards it to the host.
+        Request::Agents { .. } => agents_answer(Err("forwarded by the caller".into())),
         Request::Open { call_id, offset } => open(store, call_id, *offset),
         Request::Query { query, limit } => query_results(store, query, *limit),
     }
@@ -488,5 +622,81 @@ mod tests {
         let spec = tool_spec(&[Kind::Run]).unwrap();
         assert_eq!(kinds_in_tools(&[spec]), vec![Kind::Run]);
         assert!(tool_spec(&[]).is_none());
+    }
+
+    #[test]
+    fn host_failure_is_unavailable_and_run_kind_still_works() {
+        let out = agents_answer(Err("vsock closed".into()));
+        assert!(out.starts_with("memory_unavailable:"), "{out}");
+        assert!(!out.contains("vsock"), "no internals leak: {out}");
+        // A timeout reads the same, and the run kind is untouched.
+        let s = store_with(&[("c1", "grep", "alpha")]);
+        let run_out = run(&s, &check(json!({"kind":"run","query":"alpha"})).unwrap());
+        assert!(run_out.contains("\"call\":\"c1\""), "{run_out}");
+        // A host memory_ error passes through unfenced; success is fenced.
+        let pass = agents_answer(Ok("memory_kind_unavailable: no".into()));
+        assert_eq!(pass, "memory_kind_unavailable: no");
+        let ok = agents_answer(Ok(r#"{"agents":[],"more":false}"#.into()));
+        assert!(ok.starts_with("<<<VAM-UNTRUSTED-DATA v1 id="), "{ok}");
+    }
+
+    #[test]
+    fn agents_requests_are_checked_in_the_vm_and_forwarded_as_adapter_args() {
+        let both = [Kind::Run, Kind::Agents];
+        let req = check_args(&json!({"kind":"agents","query":"billing","limit":3}), &both).unwrap();
+        assert_eq!(
+            req,
+            Request::Agents {
+                query: "billing".into(),
+                limit: 3
+            }
+        );
+        let st = agents_struct("billing", 3);
+        assert_eq!(st.fields.len(), 3);
+        assert_eq!(
+            agents_args("billing", 3),
+            json!({"kind":"agents","query":"billing","limit":3})
+        );
+        // query is required for agents; bad shapes are refused before any host call.
+        for args in [
+            json!({"kind":"agents"}),
+            json!({"kind":"agents","query":""}),
+            json!({"kind":"agents","query":"x","offset":0}),
+            json!({"kind":"agents","query":"x","limit":11}),
+        ] {
+            let err = check_args(&args, &both).unwrap_err();
+            assert!(err.starts_with("memory_bad_request:"), "{args}: {err}");
+        }
+    }
+
+    #[test]
+    fn kinds_follow_the_memory_kinds_input() {
+        let with = |v: Option<&str>| {
+            let mut s = prost_types::Struct::default();
+            if let Some(v) = v {
+                s.fields.insert(
+                    KINDS_INPUT.into(),
+                    prost_types::Value {
+                        kind: Some(prost_types::value::Kind::StringValue(v.into())),
+                    },
+                );
+            }
+            kinds_from_inputs(Some(&s))
+        };
+        assert_eq!(with(None), vec![Kind::Run]);
+        assert_eq!(with(Some("run")), vec![Kind::Run]);
+        assert_eq!(with(Some("run,agents")), vec![Kind::Run, Kind::Agents]);
+        assert_eq!(with(Some("agentsx")), vec![Kind::Run]);
+        assert_eq!(kinds_from_inputs(None), vec![Kind::Run]);
+        let spec = tool_spec(&[Kind::Run, Kind::Agents]).unwrap();
+        assert_eq!(
+            kinds_in_tools(std::slice::from_ref(&spec)),
+            vec![Kind::Run, Kind::Agents]
+        );
+        assert!(spec.description.contains("kind agents"));
+        assert!(!tool_spec(&[Kind::Run])
+            .unwrap()
+            .description
+            .contains("agents"));
     }
 }
