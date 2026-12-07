@@ -130,6 +130,8 @@ pub const KINDS: &[&str] = &[
     "change.requested",
     "change.decided",
     "request.received",
+    "request.replied",
+    "request.declined",
 ];
 
 /// Problems with a notifications step or expect, for `vam-e2e check`. `orgs` are the aliases of
@@ -726,6 +728,13 @@ fn summarize(t: &Totals) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_kinds_are_known() {
+        for k in ["request.received", "request.replied", "request.declined"] {
+            assert!(KINDS.contains(&k), "{k}");
+        }
+    }
 
     #[test]
     fn steps_parse_in_their_documented_shapes() {
