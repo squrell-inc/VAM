@@ -297,6 +297,24 @@ fn rfc3339_unix(text: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3_600 + min * 60 + sec)
 }
 
+/// A broker argument with `{{socket}}`, `{{dir}}` and `{{fixture}}` filled in. `{{fixture}}`
+/// is the piece's `fixture` directory; an argument that uses it needs the piece to name one.
+fn subst_broker_arg(
+    arg: &str,
+    socket: &std::path::Path,
+    dir: &std::path::Path,
+    fixture: Option<&std::path::Path>,
+) -> Result<String, String> {
+    let mut out = arg
+        .replace("{{socket}}", &socket.to_string_lossy())
+        .replace("{{dir}}", &dir.to_string_lossy());
+    if out.contains("{{fixture}}") {
+        let f = fixture.ok_or("`{{fixture}}` is used but the piece names no `fixture`")?;
+        out = out.replace("{{fixture}}", &f.to_string_lossy());
+    }
+    Ok(out)
+}
+
 /// A string with every occurrence of `secret` hidden.
 fn hide(text: &str, secret: &str) -> String {
     if secret.is_empty() {
@@ -343,11 +361,9 @@ impl Engine {
                 .to_vec(),
         }
         .into_iter()
-        .map(|a| {
-            a.replace("{{socket}}", &socket.to_string_lossy())
-                .replace("{{dir}}", &dir.to_string_lossy())
-        })
-        .collect();
+        .map(|a| subst_broker_arg(&a, &socket, &dir, wp.fixture_dir.as_deref()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| Fail::new(Class::Scenario, &want, e))?;
         let child = spawn_broker(&bin, &args, None)
             .map_err(|e| Fail::new(Class::Env, &want, format!("{bin}: {e}")))?;
         let proc = BrokerProc {
@@ -1112,6 +1128,25 @@ impl Engine {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn broker_args_fill_socket_dir_and_fixture() {
+        let (s, d) = (Path::new("/t/b.sock"), Path::new("/t"));
+        let f = Some(Path::new("/w/fixtures/rules"));
+        assert_eq!(
+            subst_broker_arg("{{fixture}}/rules.yaml", s, d, f).unwrap(),
+            "/w/fixtures/rules/rules.yaml"
+        );
+        assert_eq!(
+            subst_broker_arg("{{dir}}/state", s, d, None).unwrap(),
+            "/t/state"
+        );
+        assert_eq!(
+            subst_broker_arg("{{socket}}", s, d, f).unwrap(),
+            "/t/b.sock"
+        );
+        assert!(subst_broker_arg("{{fixture}}/x", s, d, None).is_err());
+    }
 
     #[test]
     fn rfc3339_times_read_as_unix_seconds() {

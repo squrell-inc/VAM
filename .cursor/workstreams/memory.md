@@ -413,6 +413,10 @@ Waves add the neighbours they touch (stamp: `a-shared-app-reads-only-its-own-vau
 W1 if W1 stalls; W3 needs W1's forward and receipt to turn S10-S12 green. Whichever wave merges after another
 touching `vam-orchestrator` rebases once and reruns its CI line.
 
+#### W0 notes
+
+S18's `given` lists `agent-that-remembers` before `memory-broker-shared-app-memory` (the agent requires `memory-broker`; the later `vam.memory` registration wins). The receipt leg of S18 sits after its `expectFail` step, so OQ6 is checked in W3. `hsp.hook.degraded` and `memory.brief` are in `PLANNED_EVENTS`; W2 moves them to `KNOWN_EVENTS`.
+
 #### Decisions
 
 Spec open questions 1-6 are decided in the spec (Squrell PA rule is a vam-marketplace follow-up; scope named
@@ -516,7 +520,7 @@ Waves add the neighbours they touch (run start and resume: `schedule-is-saved-on
 
 #### Items
 
-- [ ] **MPB-6.0** (W0; no requirement flips): S15, S17, S18 `status: pending` with `expectFail: { step: when.N|then.N,
+- [x] **MPB-6.0** (W0; no requirement flips): S15, S17, S18 `status: pending` with `expectFail: { step: when.N|then.N,
   class: product }`; S16 `status: active` from W0 (a guard: with no hook there is no brief, so it is green now and
   must stay green; its red proof is the unit `no_pins_means_no_block`). World: new `memory-broker-shared-app-memory`
   (copy of `memory-broker` with today's manifest, `fixture: memory-rules-shared-app`, args add `--rules
@@ -582,7 +586,7 @@ Waves add the neighbours they touch (run start and resume: `schedule-is-saved-on
 
 | Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| M6 W0 | MPB-6.0 | S16 (guard); S15, S17, S18 red, right reason | Sonnet 5.5 low (pieces, a fixture, scenarios, two small harness options on existing patterns) | 60 min | approval | no | `CI: scenarios=a-pinned-fact-is-in-the-next-threads-prompt,an-unpinned-fact-stays-out-of-the-prompt,a-stopped-memory-broker-means-no-brief-and-the-run-goes-on,a-shared-app-brief-holds-only-space-facts,the-assistant-recalls-a-personal-preference-in-a-new-thread,a-shared-app-run-cannot-reach-personal-memory,schedule-is-saved-only-after-the-user-approves` | [ ] | |
+| M6 W0 | MPB-6.0 | S16 (guard); S15, S17, S18 red, right reason | Sonnet 5.5 low (pieces, a fixture, scenarios, two small harness options on existing patterns) | 60 min | approval | no | `CI: scenarios=a-pinned-fact-is-in-the-next-threads-prompt,an-unpinned-fact-stays-out-of-the-prompt,a-stopped-memory-broker-means-no-brief-and-the-run-goes-on,a-shared-app-brief-holds-only-space-facts,the-assistant-recalls-a-personal-preference-in-a-new-thread,a-shared-app-run-cannot-reach-personal-memory,schedule-is-saved-only-after-the-user-approves` | [x] | |
 | M6 W1 | MPB-6.1 | S17 (the hook is declared, so a stopped broker degrades) | Sonnet 5.5 high (scope keys from the stamp; a shared-App run must never read personal) | 90 min | W0 | no | `CI: scenarios=a-stopped-memory-broker-means-no-brief-and-the-run-goes-on,an-unpinned-fact-stays-out-of-the-prompt,node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,recall-is-never-offered-to-the-model` | [ ] | |
 | M6 W2 | MPB-6.2 | none alone (S15, S18 also need W1's block and W3's section) | Sonnet 5.5 high (hooks on the run-start path, fencing and tier gate, host-only input, row lifecycle with a concurrent sweeper) | 180 min | W0 | no | `CI: scenarios=a-stopped-memory-broker-means-no-brief-and-the-run-goes-on,an-unpinned-fact-stays-out-of-the-prompt,the-assistant-recalls-a-personal-preference-in-a-new-thread,the-assistant-remembers-a-preference-and-forgets-it-on-request,a-shared-app-run-cannot-reach-personal-memory,receipt-lists-each-external-effect-once,schedule-is-saved-only-after-the-user-approves,effect-is-not-repeated-after-the-guest-crashes,a-shared-app-reads-only-its-own-vault-secrets,remember-asks-after-the-run-reads-flagged-text` | [ ] | |
 | M6 W3 | MPB-6.3 | S15, S18 | Sonnet 5.5 medium (one prompt section on the existing pattern, docs, flips) | 60 min | W1, W2 | yes (guest) | `CI: scenarios=a-pinned-fact-is-in-the-next-threads-prompt,an-unpinned-fact-stays-out-of-the-prompt,a-stopped-memory-broker-means-no-brief-and-the-run-goes-on,a-shared-app-brief-holds-only-space-facts,a-policy-that-denies-memory-leaves-the-tool-out,memory-kinds-are-absent-without-the-memory-broker,the-assistant-recalls-a-personal-preference-in-a-new-thread,a-shared-app-run-cannot-reach-personal-memory lane=yes` | [ ] | |
