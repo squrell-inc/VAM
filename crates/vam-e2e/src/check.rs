@@ -520,6 +520,32 @@ fn check_scenario(
                     c.agent().filter(|a| !a.starts_with("urn:vam:agent:")),
                 );
                 refer_org(errors, p, &pos, &org_aliases, c.identity());
+                for text in std::iter::once(c.text()).chain(c.mentions().iter().map(String::as_str))
+                {
+                    refer_placeholders(errors, p, &pos, &org_aliases, text);
+                }
+                if let Some(crate::scenario::ThreadSel::ById(by)) = c.thread_sel() {
+                    if let crate::scenario::ThreadIdSel::Remembered(id) = &by.id {
+                        if !id.contains("{{")
+                            || by.space.as_deref().is_none_or(|s| !s.contains("{{"))
+                        {
+                            errors.push(CheckError::new(
+                                p,
+                                "chat",
+                                format!("{pos}: `thread.id` is `latest` or a remembered `{{{{var}}}}` with a `space` that is one too"),
+                            ));
+                        }
+                    }
+                }
+                for m in c.mentions() {
+                    if !m.starts_with('{') && !m.starts_with("usr_") {
+                        errors.push(CheckError::new(
+                            p,
+                            "chat",
+                            format!("{pos}: `mentions` entries are `{{<alias>.userId}}` or a user id, not `{m}`"),
+                        ));
+                    }
+                }
                 for (field, alias, want) in [
                     ("inline", c.inline(), PieceKind::Agent),
                     ("inlinePlaybook", c.inline_playbook(), PieceKind::Playbook),
@@ -577,6 +603,20 @@ fn check_scenario(
                 }
             }
             Step::Expect(e) => {
+                for f in [
+                    e.fields.as_ref(),
+                    e.thread_info.as_ref().map(|t| &t.fields),
+                    e.thread_records.as_ref().map(|t| &t.fields),
+                    e.receipt.as_ref().map(|t| &t.fields),
+                    e.notifications.as_ref().and_then(|n| n.fields.as_ref()),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    for text in crate::engine::identity::fields_texts(f) {
+                        refer_placeholders(errors, p, &pos, &org_aliases, &text);
+                    }
+                }
                 for m in crate::engine::notifications::check_expect(e, &org_aliases) {
                     errors.push(CheckError::new(p, "expect", format!("{pos}: {m}")));
                 }
@@ -859,6 +899,11 @@ fn check_scenario(
             Step::DecideGate(g) => refer_org(errors, p, &pos, &org_aliases, g.as_.as_deref()),
             Step::Send(m) => {
                 refer_org(errors, p, &pos, &org_aliases, m.as_.as_deref());
+                for text in
+                    std::iter::once(m.text.as_str()).chain(m.mentions.iter().map(String::as_str))
+                {
+                    refer_placeholders(errors, p, &pos, &org_aliases, text);
+                }
                 // A queued message is a run prompt: its label is one a mock rule may use.
                 chat_labels.extend(crate::scenario::label_of(&m.text));
             }

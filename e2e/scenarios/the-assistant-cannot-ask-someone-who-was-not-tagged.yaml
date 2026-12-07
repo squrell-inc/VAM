@@ -1,0 +1,49 @@
+id: the-assistant-cannot-ask-someone-who-was-not-tagged
+title: The assistant cannot ask someone who was not tagged in this task
+tags: [members, delegation, approval]
+needs: process
+description: >
+  A person named only in the text is refused with recipient_not_mentioned and no card. A colleague tagged in one task cannot be asked in the next task of the same thread.
+given:
+  - { piece: org-member, as: asker }
+  - { piece: org-member-email, as: ada }
+  - { piece: agent-that-asks-colleagues, as: boss }
+  - { piece: agent-plain, as: plain }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:plain}}" } }
+  - chat: { text: "e2e-step:ask Ask {ada.username} (user id {ada.userId}) for the report", agent: boss, as: asker }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: recipient_not_mentioned } }
+  - chat: { text: "e2e-step:ask Ask {ada.username}", agent: boss, as: asker, mentions: ["{ada.userId}"], thread: continue }
+  - expect: { approval: pending, tool: ask_person }
+  - deny: { as: asker }
+  - expect: { run: succeeded }
+then:
+  - chat: { text: "e2e-step:ask Ask {ada.username} (user id {ada.userId}) again", agent: boss, as: asker, thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: recipient_not_mentioned } }
+  - expect: { notifications: { kind: request.received, as: ada, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/people.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/inbox.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: ask, toolName: ask_person }
+    reply: { text: "Refused." }
+  - when: { step: ask, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not sent." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+status: pending
+expectFail: { step: when.2, class: product }

@@ -201,6 +201,8 @@ struct Ctx {
     /// A wait ended on the step or scenario budget (not on the product failing).
     budget_timeout: bool,
     threads: u32,
+    /// The id of the scenario being run: `{tag}` is unique to it and the run.
+    scenario_id: String,
     /// Keys of the identities that `org` pieces created, by piece alias.
     identities: HashMap<String, Secret>,
     /// Username, user id, passwords and sessions of those identities (`identity.rs`).
@@ -1516,9 +1518,17 @@ impl Engine {
         // sends only a label (names are labels, never lookups).
         let mut place: Option<(String, String)> = None;
         let thread = match mode {
-            ThreadSel::ById(_) => {
-                let id = self.latest_thread_id()?;
-                let space = self.ctx.runs[self.last_run()?].space_id.clone();
+            ThreadSel::ById(ref by) => {
+                let (space, id) = match &by.id {
+                    crate::scenario::ThreadIdSel::Latest(_) => (
+                        self.ctx.runs[self.last_run()?].space_id.clone(),
+                        self.latest_thread_id()?,
+                    ),
+                    crate::scenario::ThreadIdSel::Remembered(id) => (
+                        self.expand_draft_urns(by.space.as_deref().unwrap_or_default(), false)?,
+                        self.expand_draft_urns(id, false)?,
+                    ),
+                };
                 place = Some((space, id));
                 String::new()
             }
@@ -1547,8 +1557,9 @@ impl Engine {
                 }
             },
         };
-        let prompt = self.chat_prompt(c.text(), s);
+        let prompt = self.chat_prompt(c.text(), s)?;
         let mut body = self.run_body(&urn, &slug, &thread, &prompt, None, c.draft());
+        self.put_mentions(&mut body, c.mentions())?;
         if let Some((_, a)) = &inline_agent {
             body["spec"].as_object_mut().map(|o| o.remove("agentRef"));
             body["inlineAgent"] = a["spec"].clone();
@@ -1594,7 +1605,7 @@ impl Engine {
         self.key_of(Some(app))?;
         self.ctx.threads += 1;
         let thread = self.thread_name(self.ctx.threads);
-        let prompt = self.chat_prompt(c.text(), s);
+        let prompt = self.chat_prompt(c.text(), s)?;
         let mut body = self.run_body("", "", &thread, &prompt, None, None);
         if let Some(spec) = body["spec"].as_object_mut() {
             spec.remove("agentRef");
@@ -1609,13 +1620,39 @@ impl Engine {
 
     /// The user text of a chat step. The mock reads the `e2e-step:<label>` marker and the
     /// `mock-script:<id>` suffix; a real model gets the text without either.
-    fn chat_prompt(&self, text: &str, s: &Scenario) -> String {
-        let text = &self.expand_piece_words(&self.expand_schedule_id(text));
-        if self.model == MOCK_MODEL {
+    fn chat_prompt(&self, text: &str, s: &Scenario) -> Result<String, Fail> {
+        let text =
+            &self.expand_chat_text(&self.expand_piece_words(&self.expand_schedule_id(text)))?;
+        Ok(if self.model == MOCK_MODEL {
             format!("{} mock-script:{}", text, s.id)
         } else {
             strip_step_marker(text)
+        })
+    }
+
+    /// `{<alias>.userId|username|USERNAME}`, `{tag}` and remembered `{{var}}` words in a message.
+    pub(super) fn expand_chat_text(&self, text: &str) -> Result<String, Fail> {
+        if !text.contains('{') {
+            return Ok(text.to_string());
         }
+        let mut out = self.expand(text, false)?;
+        for (name, value) in &self.ctx.cli_vars {
+            out = out.replace(&format!("{{{{{name}}}}}"), value);
+        }
+        Ok(out)
+    }
+
+    /// `mentions: [{userId}]` on a run post, placeholders expanded; nothing when none.
+    pub(super) fn put_mentions(&self, body: &mut Value, mentions: &[String]) -> Result<(), Fail> {
+        if mentions.is_empty() {
+            return Ok(());
+        }
+        let list: Vec<Value> = mentions
+            .iter()
+            .map(|m| Ok(json!({ "userId": self.expand_chat_text(m)? })))
+            .collect::<Result<_, Fail>>()?;
+        body["mentions"] = Value::Array(list);
+        Ok(())
     }
 
     fn start_playbook(
@@ -2139,6 +2176,7 @@ impl Engine {
             for v in f.values_mut() {
                 delegation::expand_run_ids(v, &ids);
                 delegation::expand_piece_words_in(v, &words);
+                self.expand_chat_words_in(v)?;
             }
         }
         let borrowed: Vec<(&str, &str, &str)> = words
@@ -2154,9 +2192,18 @@ impl Engine {
         .flatten()
         {
             *c = delegation::expand_words(c, &borrowed);
+            *c = self.expand_chat_text(c)?;
         }
         if let Some(c) = e.thread_records.as_mut().and_then(|t| t.and.as_mut()) {
             *c = delegation::expand_words(c, &borrowed);
+            *c = self.expand_chat_text(c)?;
+        }
+        if let Some(n) = e.notifications.as_mut() {
+            if let Some(f) = n.fields.as_mut() {
+                for v in f.values_mut() {
+                    self.expand_chat_words_in(v)?;
+                }
+            }
         }
         let e = &e;
         let Some(k) = e.of else {
@@ -2177,6 +2224,25 @@ impl Engine {
             self.ctx.runs.insert(k, rec);
         }
         r
+    }
+
+    /// `expand_chat_text` over every string of a matcher value.
+    fn expand_chat_words_in(&self, v: &mut serde_yaml::Value) -> Result<(), Fail> {
+        match v {
+            serde_yaml::Value::String(s) => *s = self.expand_chat_text(s)?,
+            serde_yaml::Value::Mapping(m) => {
+                for x in m.values_mut() {
+                    self.expand_chat_words_in(x)?;
+                }
+            }
+            serde_yaml::Value::Sequence(q) => {
+                for x in q.iter_mut() {
+                    self.expand_chat_words_in(x)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn expect_latest(&mut self, e: &crate::scenario::Expect) -> Result<(), Fail> {
@@ -2727,6 +2793,9 @@ impl Engine {
     }
 
     fn step(&mut self, s: &Scenario, st: &Step) -> Result<(), Fail> {
+        if self.ctx.scenario_id != s.id {
+            self.ctx.scenario_id = s.id.clone();
+        }
         let r = self.step_dispatch(s, st);
         if r.is_ok() {
             self.notify_observe(st);
@@ -4365,13 +4434,69 @@ mod tests {
         }
     }
 
-    fn engine() -> Engine {
+    pub(in crate::engine) fn engine() -> Engine {
         Engine::new(
             Api::new("http://127.0.0.1:1", "k", "tag"),
             Box::new(NoVamd),
             Cfg::new(RunTag("abc123".into())),
             Vec::new(),
         )
+    }
+
+    /// An engine that knows two org identities, `ada` and `bob`.
+    pub(in crate::engine) fn engine_with_people() -> Engine {
+        let mut e = engine();
+        e.begin();
+        for (alias, id, name) in [
+            ("ada", "usr_aaa", "Ada.Lovelace@x.test"),
+            ("bob", "usr_bbb", "bob"),
+        ] {
+            e.ctx.accounts.insert(
+                alias.into(),
+                crate::engine::identity::Account {
+                    username: name.into(),
+                    user_id: id.into(),
+                    current: crate::engine::Secret(String::new()),
+                    previous: None,
+                    session: None,
+                    previous_session: None,
+                },
+            );
+        }
+        e
+    }
+
+    #[test]
+    fn chat_and_send_mentions_are_sent_as_user_ids() {
+        let e = engine_with_people();
+        let mut body = serde_json::json!({ "spec": {} });
+        e.put_mentions(&mut body, &["{ada.userId}".into(), "usr_literal".into()])
+            .unwrap();
+        assert_eq!(
+            body["mentions"],
+            serde_json::json!([{ "userId": "usr_aaa" }, { "userId": "usr_literal" }])
+        );
+        let mut none = serde_json::json!({ "spec": {} });
+        e.put_mentions(&mut none, &[]).unwrap();
+        assert!(none.get("mentions").is_none());
+        let err = e
+            .put_mentions(&mut none, &["{zed.userId}".into()])
+            .unwrap_err();
+        assert_eq!(err.class, Class::Scenario);
+        // The steps parse with and without the field.
+        let chat: Step =
+            serde_yaml::from_str("chat: { text: hi, mentions: ['{ada.userId}'] }").unwrap();
+        let Step::Chat(c) = chat else {
+            panic!("a chat")
+        };
+        assert_eq!(c.mentions(), ["{ada.userId}".to_string()]);
+        let send: Step =
+            serde_yaml::from_str("send: { text: hi, mentions: ['{bob.userId}'], mode: queue }")
+                .unwrap();
+        let Step::Send(m) = send else {
+            panic!("a send")
+        };
+        assert_eq!(m.mentions, ["{bob.userId}".to_string()]);
     }
 
     #[test]

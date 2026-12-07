@@ -129,6 +129,7 @@ pub const KINDS: &[&str] = &[
     "connection.needs_reauth",
     "change.requested",
     "change.decided",
+    "request.received",
 ];
 
 /// Problems with a notifications step or expect, for `vam-e2e check`. `orgs` are the aliases of

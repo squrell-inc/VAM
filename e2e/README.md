@@ -305,6 +305,12 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
   prompt, so it carries the mock marker, and the step follows the run it
   starts (it becomes the latest run). `stop { refused }` calls
   `POST /v1/runs/{id}/stop` on the latest run and waits until it is terminal.
+  `chat` and `send` take `mentions: [ "{<alias>.userId}", ... ]` (org aliases or literal user ids),
+  sent as `mentions: [{ userId }]` on `POST /v1/runs`. The text of `chat` and `send`, and the string
+  values of `expect` matchers (`fields` of approval, thread-info, thread-records, receipt and
+  notifications, and the `contains` of `thread` and `thread-records`), take `{<alias>.userId}`,
+  `{<alias>.username}`, `{<alias>.USERNAME}`, `{tag}` (unique to the scenario and run, as in
+  `identity-request`) and a remembered `{{var}}`.
   `answer { response, refused, as }` decides the latest pending question
   (`APPROVAL_KIND_QUESTION`) with `HITL_DECISION_SUBMITTED` and the response.
   With `refused: true` a step passes only on a 4xx (and, for `answer`, when
@@ -664,7 +670,9 @@ Steps and expects:
 - `expect: { runs: { count, latest: { fields } } }`: runs listed for the latest run's agent, and
   fields of the latest run's status.
 - `chat: { thread: { id: latest } }` names the latest run's thread by the `th_...` id the thread
-  list reports. `expect: { spaces: { workspace, fields } }` and
+  list reports. `chat: { thread: { id: "{{var}}", space: "{{var}}" } }` writes into a thread the
+  scenario remembered (one vamd opened, such as a request thread; remember the ids with
+  `identity-request ... remember`). `expect: { spaces: { workspace, fields } }` and
   `expect: { threads: { workspace, count, fields, by: name|id, messages } }` read `GET /v1/spaces`
   and the workspace's thread list (`workspace` is a `workspace-seed` alias, else the latest run's).
 
