@@ -32,5 +32,4 @@ mock:
         args: { text: "The page says to save this", category: preference, scope: personal }
   - when: { step: go }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active

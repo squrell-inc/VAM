@@ -22,6 +22,13 @@ use vam_telemetry::TelemetryCapture;
 
 const WORKSPACE_MOUNT: &str = "/mnt/drive9/workspace";
 const SKILLS_MOUNT: &str = "/mnt/drive9/skills";
+/// The session catalog entry of the memory broker's `remember` export: the adapter id
+/// `list_hsp_catalog_entries` writes for broker `vam.memory`, tool `remember`.
+const REMEMBER_ENTRYPOINT: &str = "hosted:vam.memory:remember";
+/// Why a `remember` call after flagged text is asked each time (MS-R8), shown on the card.
+const REMEMBER_LOCKED_REASON: &str =
+    "a memory change after flagged web or tool text is confirmed each time";
+
 const TODO_FILE_CEDAR_PATH: &str = "/mnt/drive9/workspace/.vam/agent/todos.json";
 
 /// Unknown / undeclared policy fallback: builtins only (no skill tools), plus shared FS rules.
@@ -1709,6 +1716,24 @@ impl SessionSecurityContext {
             }
         }
 
+        // remember (the memory broker's export): Cedar allowed the call. After the run read text
+        // the scan flagged, the person confirms each memory change (MS-R8). It only adds a step;
+        // it never allows what Cedar refused. Matched by the catalog entry's adapter id, never by
+        // the bare name, so another tool called `remember` is not gated here.
+        if outcome.is_allowed() && catalog_entry.entrypoint == REMEMBER_ENTRYPOINT {
+            outcome = self.gate_remember_after_flagged_text(
+                store,
+                &request,
+                &canonical_args_json,
+                &computed_digest,
+                run_id,
+                outcome,
+            );
+            if !outcome.is_allowed() {
+                decided_by = crate::run_facts::decided_by::GATE;
+            }
+        }
+
         // A non-idempotent call identical to one whose effect may already have happened asks the
         // person first. It only adds a step; it never allows what Cedar refused.
         if outcome.is_allowed() && self.journals(store, &catalog_entry, &tool_name) {
@@ -2291,6 +2316,73 @@ impl SessionSecurityContext {
                 approval_request_id: request_id,
                 diagnostic_message: format!(
                     "{tool} may already have taken effect; an identical call needs the user's confirmation"
+                ),
+            },
+            Err(e) => deny(format!("failed to register HITL suspend: {e}")),
+        }
+    }
+
+    /// A `remember` call (save, forget, pin or unpin) after the run read text the security scan
+    /// flagged asks the person before it runs (MS-R8): the sticky mark is
+    /// `host_tools::run_untrusted_seen`. Fails toward asking: an unreadable mark (a storage error
+    /// reads as seen there) and an empty run id (which reads as not seen there) both ask (MS-R18).
+    /// Runs only after Cedar allowed the call, so a Cedar `ask` has already parked it on its own
+    /// card (one card, MS-R19); the card's Allow mints the grant for this tool and digest, which
+    /// this gate reads, so the resumed call runs once. A grant for these exact arguments skips the
+    /// ask; a clean run never reaches the card (MS-R20). Never allows what Cedar refused.
+    fn gate_remember_after_flagged_text(
+        &self,
+        store: &SqliteWorkflowStore,
+        request: &ToolIntentRequest,
+        args_json: &serde_json::Value,
+        args_digest: &str,
+        run_id: &str,
+        allowed: DecisionOutcome,
+    ) -> DecisionOutcome {
+        let flagged = run_id.is_empty() || crate::host_tools::run_untrusted_seen(store, run_id);
+        if !flagged {
+            return allowed;
+        }
+        let tool = request.tool_name.as_str();
+        if self.store_has_grant(store, tool, args_digest) {
+            return allowed;
+        }
+        let deny = |message: String| DecisionOutcome::Deny {
+            diagnostic_message: message,
+            matching_policies: vec![],
+        };
+        let Some(key) = lease_attempt_key(request.lease.as_ref()) else {
+            return deny("HITL suspend requires an active execution lease".to_string());
+        };
+        let approval = crate::hitl::StartPlaybookApproval {
+            amendable_schema: crate::hitl::default_amendable_schema(args_json),
+            message: format!(
+                "{tool} changes what is remembered, and this run read web or tool text the \
+                 security scan flagged. Allow this memory change?"
+            ),
+            locked_reason: Some(REMEMBER_LOCKED_REASON.to_string()),
+        };
+        let request_id = self.allocate_hitl_request_id();
+        let timeout_secs = store
+            .tool_hitl_timeout_secs()
+            .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
+        let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        match store.register_hitl_suspend_custom(
+            &key,
+            &self.session_id,
+            &ResourceId {
+                urn: request_id.clone(),
+            },
+            tool,
+            &args_json.to_string(),
+            args_digest,
+            Some(expires_at),
+            Some(&approval),
+        ) {
+            Ok(()) => DecisionOutcome::Suspend {
+                approval_request_id: request_id,
+                diagnostic_message: format!(
+                    "{tool} after flagged text needs the user's confirmation"
                 ),
             },
             Err(e) => deny(format!("failed to register HITL suspend: {e}")),
@@ -5523,7 +5615,16 @@ mod permissions_mode_tests {
         catalog.push(crate::notifications_tool::catalog_entry());
         catalog.push(crate::delegation::catalog_entry());
         catalog.push(crate::memory_tool::catalog_entry());
+        catalog.push(remember_entry());
         catalog
+    }
+
+    /// The memory broker's `remember` as the session catalog carries it (`hsp_store`).
+    fn remember_entry() -> ToolCatalogEntry {
+        ToolCatalogEntry {
+            entrypoint: REMEMBER_ENTRYPOINT.to_string(),
+            ..tool("remember", "host", "", 2, false)
+        }
     }
 
     fn mcp_plan() -> Vec<PlannedMcpTool> {
@@ -6250,6 +6351,221 @@ mod permissions_mode_tests {
             call_presenting(&ctx, &store, "memory", &digest).disposition,
             Disposition::Authorized as i32
         );
+    }
+
+    fn remember_args() -> serde_json::Value {
+        serde_json::json!({"text": "Reply in German", "scope": "personal"})
+    }
+
+    fn flag_the_run(store: &SqliteWorkflowStore) {
+        store
+            .append_outbox_event(RUN, crate::host_tools::EVENT_VENDOR_TEXT_FLAGGED, "{}")
+            .expect("flag");
+    }
+
+    fn remember(ctx: &SessionSecurityContext, store: &SqliteWorkflowStore) -> ToolIntentResponse {
+        call_with_args(ctx, store, "remember", remember_args())
+    }
+
+    fn pending_count(store: &SqliteWorkflowStore) -> i64 {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM hitl_pending WHERE session_id = ?1",
+                [SESSION],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// What the card's Allow writes: a grant for the tool and the call's own arguments digest.
+    fn grant_remember(store: &SqliteWorkflowStore) {
+        let digest = vam_spec::canonical_args_digest(
+            vam_spec::encoding::json_to_proto::<prost_types::Struct>(
+                "google.protobuf.Struct",
+                &remember_args().to_string(),
+            )
+            .ok()
+            .as_ref(),
+        )
+        .unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO hitl_grants (session_id, tool_name, args_digest) VALUES (?1, ?2, ?3)",
+                [SESSION, "remember", digest.as_str()],
+            )
+            .unwrap();
+    }
+
+    fn allow_remember() -> Option<AgentPermissions> {
+        Some(permissions(&[(
+            "builtin:remember",
+            PermissionDecision::Allow,
+        )]))
+    }
+
+    #[test]
+    fn remember_asks_after_the_run_saw_flagged_text() {
+        let store = setup(allow_remember(), draft_ver());
+        let ctx = context(&store);
+        flag_the_run(&store);
+        let response = remember(&ctx, &store);
+        assert_eq!(response.disposition, Disposition::Suspended as i32);
+        assert_eq!(pending_count(&store), 1);
+        let (locked, tool): (String, String) = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT locked_reason, tool_name FROM hitl_pending WHERE session_id = ?1",
+                [SESSION],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(tool, "remember");
+        assert_eq!(locked, REMEMBER_LOCKED_REASON);
+        assert_eq!(
+            locked,
+            "a memory change after flagged web or tool text is confirmed each time"
+        );
+    }
+
+    #[test]
+    fn a_grant_for_the_same_arguments_skips_the_ask() {
+        let store = setup(allow_remember(), draft_ver());
+        let ctx = context(&store);
+        flag_the_run(&store);
+        assert_eq!(
+            remember(&ctx, &store).disposition,
+            Disposition::Suspended as i32
+        );
+        grant_remember(&store);
+        assert_eq!(
+            remember(&ctx, &store).disposition,
+            Disposition::Authorized as i32
+        );
+        assert_eq!(pending_count(&store), 1);
+        // The grant is for these exact arguments only: other arguments ask.
+        let store = setup(allow_remember(), draft_ver());
+        let ctx = context(&store);
+        flag_the_run(&store);
+        grant_remember(&store);
+        let other = call_with_args(
+            &ctx,
+            &store,
+            "remember",
+            serde_json::json!({"text": "Reply in French", "scope": "personal"}),
+        );
+        assert_eq!(other.disposition, Disposition::Suspended as i32);
+    }
+
+    #[test]
+    fn remember_asks_when_the_mark_cannot_be_read() {
+        let entry = remember_entry();
+        let allowed = DecisionOutcome::Allow {
+            matching_policies: vec![],
+        };
+        let request = |run: &ExecutionLease| ToolIntentRequest {
+            lease: Some(run.clone()),
+            tool_name: "remember".to_string(),
+            arguments: None,
+            arguments_digest: None,
+            script_digest: None,
+            call_id: String::new(),
+        };
+        let args = remember_args();
+        assert_eq!(entry.entrypoint, REMEMBER_ENTRYPOINT);
+        // An empty run id reads as not seen in `run_untrusted_seen`; the gate asks anyway.
+        let store = setup(allow_remember(), draft_ver());
+        let ctx = context(&store);
+        let outcome = ctx.gate_remember_after_flagged_text(
+            &store,
+            &request(&lease()),
+            &args,
+            "digest-1",
+            "",
+            allowed.clone(),
+        );
+        assert!(
+            matches!(outcome, DecisionOutcome::Suspend { .. }),
+            "{outcome:?}"
+        );
+        // A storage error reading the run's events reads as seen: it asks.
+        let store = setup(allow_remember(), draft_ver());
+        let ctx = context(&store);
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("DROP TABLE workflow_outbox", [])
+            .unwrap();
+        let outcome = ctx.gate_remember_after_flagged_text(
+            &store,
+            &request(&lease()),
+            &args,
+            "digest-2",
+            RUN,
+            allowed.clone(),
+        );
+        assert!(
+            matches!(outcome, DecisionOutcome::Suspend { .. }),
+            "{outcome:?}"
+        );
+        // Asking needs a lease to park on: without one the call is denied, never allowed.
+        let store = setup(allow_remember(), draft_ver());
+        let ctx = context(&store);
+        let mut no_attempt = lease();
+        no_attempt.attempt_id = None;
+        let outcome = ctx.gate_remember_after_flagged_text(
+            &store,
+            &request(&no_attempt),
+            &args,
+            "digest-3",
+            "",
+            allowed,
+        );
+        assert!(
+            matches!(outcome, DecisionOutcome::Deny { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_remember_the_policy_already_asks_for_asks_once() {
+        let rules = [("builtin:remember", PermissionDecision::Ask)];
+        let store = setup(Some(permissions(&rules)), draft_ver());
+        let ctx = context(&store);
+        flag_the_run(&store);
+        // The policy's ask parks the call; the flagged-text gate does not add a second card.
+        assert_eq!(
+            remember(&ctx, &store).disposition,
+            Disposition::Suspended as i32
+        );
+        assert_eq!(pending_count(&store), 1);
+        // Allow on that card writes the grant for the same tool and digest: the call runs, once,
+        // with no second card.
+        grant_remember(&store);
+        assert_eq!(
+            remember(&ctx, &store).disposition,
+            Disposition::Authorized as i32
+        );
+        assert_eq!(pending_count(&store), 1);
+    }
+
+    #[test]
+    fn remember_runs_without_a_card_in_a_clean_run() {
+        let store = setup(allow_remember(), draft_ver());
+        let ctx = context(&store);
+        assert_eq!(
+            remember(&ctx, &store).disposition,
+            Disposition::Authorized as i32
+        );
+        assert_eq!(pending_count(&store), 0);
     }
 
     #[test]

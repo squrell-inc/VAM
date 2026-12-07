@@ -125,23 +125,23 @@ call on the existing custom HITL suspend (no new card type), with the tool, its 
 locked reason "a memory change after flagged web or tool text is confirmed each time", unless a
 grant for these exact arguments exists.
 Proves: remember-asks-after-the-run-reads-flagged-text; Unit: vam-orchestrator::security::{remember_asks_after_the_run_saw_flagged_text, a_grant_for_the_same_arguments_skips_the_ask}
-Status: pending
+Status: met
 
 **MS-R18** WHEN MS-R8 applies and the run's flagged-text mark cannot be read THE SYSTEM SHALL ask,
 as if the mark were set (fail closed).
 Proves: Unit: vam-orchestrator::security::remember_asks_when_the_mark_cannot_be_read
-Status: pending
+Status: met
 
 **MS-R19** WHEN the policy already suspends a `remember` call (an `ask` rule) in a run that has seen
 flagged text THE SYSTEM SHALL show one ask card for it, not two, and the call runs once after
 Allow.
 Proves: Unit: vam-orchestrator::security::a_remember_the_policy_already_asks_for_asks_once
-Status: pending
+Status: met
 
 **MS-R20** WHEN a run has seen no flagged text THE SYSTEM SHALL run an allowed `remember` call with
 no card.
 Proves: the-assistant-remembers-a-preference-and-forgets-it-on-request (existing, stays green); Unit: vam-orchestrator::security::remember_runs_without_a_card_in_a_clean_run
-Status: pending
+Status: met
 
 **MS-R9** WHEN `personal` or `space` is offered THE SYSTEM SHALL add to the map section, after the
 run and agents lines, the lines for the offered kinds:
