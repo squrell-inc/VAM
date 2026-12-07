@@ -12,6 +12,7 @@ publish = false
 # depends on this one. It reads the broker through the library (feature `bench`) and uses no vamd crate.
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.5", features = ["derive"] }
 reqwest.workspace = true
 serde = { workspace = true, features = ["derive"] }

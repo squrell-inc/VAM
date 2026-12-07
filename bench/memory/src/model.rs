@@ -1,0 +1,160 @@
+//! The chat model behind one trait (MBM-R13, MBM-R19). `OpenAiChat` talks to an OpenAI-compatible
+//! `/chat/completions` at an explicit base URL, with the key read from an environment variable only;
+//! `ScriptedChat` answers from a closure in tests.
+
+use std::fmt;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// One completion and what it cost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chat {
+    pub text: String,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+}
+
+/// A model that answers one prompt. Temperature 0 and the token cap are the caller's fixed choice.
+pub trait ChatModel: Send + Sync {
+    fn complete(&self, model: &str, prompt: &str, max_tokens: u32) -> Result<Chat, String>;
+}
+
+/// The real endpoint. The key lives only in this struct; `Debug` hides it and nothing writes it.
+pub struct OpenAiChat {
+    base_url: String,
+    key: String,
+}
+
+impl fmt::Debug for OpenAiChat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenAiChat")
+            .field("base_url", &self.base_url)
+            .field("key", &"<hidden>")
+            .finish()
+    }
+}
+
+impl OpenAiChat {
+    /// Reads the key from `key_env`. The error names the variable, never a value.
+    pub fn from_env(base_url: &str, key_env: &str) -> Result<Self, String> {
+        let key = std::env::var(key_env)
+            .ok()
+            .filter(|k| !k.trim().is_empty())
+            .ok_or_else(|| format!("the API key is not set: export {key_env}"))?;
+        Ok(Self {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            key: key.trim().to_string(),
+        })
+    }
+
+    pub fn request_body(model: &str, prompt: &str, max_tokens: u32) -> String {
+        serde_json::json!({
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0,
+            "max_tokens": max_tokens,
+        })
+        .to_string()
+    }
+
+    /// Reads `choices[0].message.content` and `usage` from a response body.
+    pub fn parse_response(body: &str) -> Result<Chat, String> {
+        let v: serde_json::Value =
+            serde_json::from_str(body).map_err(|_| "the response is not JSON".to_string())?;
+        let text = v["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or("the response has no message content")?
+            .to_string();
+        Ok(Chat {
+            text,
+            prompt_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+            completion_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        })
+    }
+}
+
+impl ChatModel for OpenAiChat {
+    fn complete(&self, model: &str, prompt: &str, max_tokens: u32) -> Result<Chat, String> {
+        use vam_security::tls_roots::BundledRoots;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let url = format!("{}/chat/completions", self.base_url);
+        let body = Self::request_body(model, prompt, max_tokens);
+        rt.block_on(async {
+            let client = reqwest::Client::builder()
+                .bundled_roots()
+                .build()
+                .map_err(|e| e.to_string())?;
+            let resp = client
+                .post(&url)
+                .bearer_auth(&self.key)
+                .header("content-type", "application/json")
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| format!("POST {url}: {}", e.without_url()))?;
+            let status = resp.status();
+            let text = resp.text().await.map_err(|e| e.without_url().to_string())?;
+            if !status.is_success() {
+                return Err(format!("POST {url}: HTTP {status}"));
+            }
+            Self::parse_response(&text)
+        })
+    }
+}
+
+#[cfg(test)]
+type Script = dyn Fn(&str, &str) -> Result<Chat, String> + Send + Sync;
+
+/// A scripted model for tests: the closure sees `(model, prompt)`. Counts calls, keeps prompts.
+#[cfg(test)]
+pub struct ScriptedChat {
+    script: Box<Script>,
+    calls: AtomicUsize,
+}
+
+#[cfg(test)]
+impl ScriptedChat {
+    pub fn new(
+        script: impl Fn(&str, &str) -> Result<Chat, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            script: Box::new(script),
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl ChatModel for ScriptedChat {
+    fn complete(&self, model: &str, prompt: &str, _max_tokens: u32) -> Result<Chat, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        (self.script)(model, prompt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_response_and_usage_parse() {
+        let body = r#"{"choices":[{"message":{"content":"hi"}}],"usage":{"prompt_tokens":7,"completion_tokens":2}}"#;
+        let c = OpenAiChat::parse_response(body).unwrap();
+        assert_eq!(
+            (c.text.as_str(), c.prompt_tokens, c.completion_tokens),
+            ("hi", 7, 2)
+        );
+        assert!(OpenAiChat::parse_response("{}").is_err());
+        let b: serde_json::Value =
+            serde_json::from_str(&OpenAiChat::request_body("m", "p", 64)).unwrap();
+        assert_eq!(b["temperature"], 0);
+        assert_eq!(b["max_tokens"], 64);
+    }
+}

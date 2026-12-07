@@ -1,10 +1,19 @@
-//! Benchmark harness for the `vam.memory` broker. Commands: `fetch`, `adapt` (MBM-7.2); the
-//! retrieval, answer, judge and report commands arrive with MBM-7.3.
+//! Benchmark harness for the `vam.memory` broker. Commands: `fetch`, `adapt` (MBM-7.2);
+//! `retrieve`, `run` and `report` (MBM-7.3). `run` makes model calls and needs `--base-url` and `--yes`.
 
+mod answer;
 mod fetch;
+mod judge;
 mod locomo;
 mod longmemeval;
+mod model;
 mod normal;
+mod pipeline;
+mod report;
+mod retrieved;
+mod run;
+mod score;
+mod vam;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
@@ -48,6 +57,69 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Import the turns into a fresh state dir and recall per question (system `vam-keyword`).
+    /// No model call.
+    Retrieve {
+        #[arg(long)]
+        turns: PathBuf,
+        #[arg(long)]
+        questions: PathBuf,
+        /// A fresh directory for the bench tenant (must not hold a tenant database already).
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Answer, judge, score and report. Prints the planned call count and stops without `--yes`.
+    Run {
+        #[arg(long, value_enum)]
+        dataset: Which,
+        #[arg(long)]
+        questions: PathBuf,
+        /// One `retrieved.jsonl` per system (repeat the flag).
+        #[arg(long = "retrieved", required = true)]
+        retrieved: Vec<PathBuf>,
+        /// An OpenAI-compatible endpoint, e.g. `https://host/v1`. There is no default.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// The environment variable that holds the API key (never written anywhere).
+        #[arg(long, default_value = "VAM_BENCH_API_KEY")]
+        key_env: String,
+        #[arg(long)]
+        answer_model: String,
+        #[arg(long)]
+        judge_model: String,
+        #[arg(long, default_value_t = 3)]
+        runs: u32,
+        /// Answers and verdicts are cached here and reused on a re-run.
+        #[arg(long, default_value = "target/bench-cache")]
+        cache: PathBuf,
+        /// Result files and the table.
+        #[arg(long, default_value = "bench/results/memory")]
+        out: PathBuf,
+        #[arg(long, default_value = "bench/memory/datasets.toml")]
+        datasets: PathBuf,
+        /// Make the planned model calls.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Regenerate the table `README.md` from the result files in a directory.
+    Report {
+        #[arg(long, default_value = "bench/results/memory")]
+        dir: PathBuf,
+    },
+}
+
+fn git_commit() -> String {
+    std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map_or_else(
+            || "unknown".to_string(),
+            |o| String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        )
 }
 
 fn run(args: Args) -> Result<(), String> {
@@ -94,6 +166,69 @@ fn run(args: Args) -> Result<(), String> {
             );
             Ok(())
         }
+        Command::Retrieve {
+            turns,
+            questions,
+            state_dir,
+            out,
+        } => {
+            let qs = pipeline::read_questions(&questions)?;
+            let rows = vam::retrieve(&turns, &qs, &state_dir)?;
+            normal::write_jsonl(&out, &rows)?;
+            println!("retrieved for {} questions", rows.len());
+            Ok(())
+        }
+        Command::Run {
+            dataset,
+            questions,
+            retrieved,
+            base_url,
+            key_env,
+            answer_model,
+            judge_model,
+            runs,
+            cache,
+            out,
+            datasets,
+            yes,
+        } => {
+            let ds = match dataset {
+                Which::Locomo => judge::Dataset::Locomo,
+                Which::LongmemevalS => judge::Dataset::LongmemevalS,
+            };
+            let text = std::fs::read_to_string(&datasets)
+                .map_err(|e| format!("read {}: {e}", datasets.display()))?;
+            let dataset_sha256 = fetch::parse_datasets(&text)?
+                .into_iter()
+                .find(|d| d.name == ds.name())
+                .map(|d| d.sha256)
+                .ok_or_else(|| format!("no dataset `{}` in {}", ds.name(), datasets.display()))?;
+            let args = pipeline::Args {
+                dataset: ds,
+                dataset_sha256,
+                questions,
+                retrieved,
+                cfg: run::Cfg {
+                    runs,
+                    answer_model,
+                    judge_model,
+                    cache,
+                },
+                base_url: base_url.clone(),
+                yes,
+                out,
+                commit: git_commit(),
+                date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+            };
+            let make = move || -> Result<Box<dyn model::ChatModel>, String> {
+                let url = base_url.as_deref().unwrap_or_default();
+                Ok(Box::new(model::OpenAiChat::from_env(url, &key_env)?))
+            };
+            let path = pipeline::run_all(&args, &make)?;
+            println!("wrote {}", path.display());
+            Ok(())
+        }
+        Command::Report { dir } => report::regenerate_readme(&dir),
     }
 }
 

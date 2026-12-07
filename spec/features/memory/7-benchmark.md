@@ -126,7 +126,7 @@ caller stamped for that scope (tenant `bench`, empty `run_source`, empty `app_id
 `{scope: personal, query: <question, cut at a word boundary to 500 chars>, limit: 10}`, and write
 `retrieved.jsonl` `{question_id, system, items: [{date, text}], context_bytes, latency_ms}`.
 Proves: Unit: vam-memory-bench::vam::{retrieval_uses_todays_recall, the_query_is_the_question_text, retrieved_lines_have_the_shared_shape}
-Status: pending
+Status: met
 
 **MBM-R12** WHEN the mem0 runner (`bench/memory/mem0/run.py`, `mem0ai` pinned to one exact version
 in `requirements.txt`) runs THE SYSTEM SHALL add each scope's turns with `user_id` = the scope user
@@ -134,7 +134,7 @@ and text `[<said_at date>] <text>`, with mem0's LLM set to the run's answer mode
 named in its config file, then `search(question, user_id, limit=10)` per question, and write
 `retrieved.jsonl` in MBM-R11's shape with `system: mem0-oss@<version>`.
 Proves: Unit: vam-memory-bench::retrieved::a_mem0_fixture_file_parses (the runner itself needs network and is not run in CI)
-Status: pending
+Status: met
 
 **MBM-R13** WHEN the answer step runs THE SYSTEM SHALL build each prompt from the one template
 `bench/memory/prompts/answer.txt` (question, question date, items as `- (<date>) <text>`),
@@ -142,7 +142,7 @@ identical for every system, call an OpenAI-compatible `/chat/completions` at `--
 `--answer-model`, temperature 0 and a fixed output-token cap, and record prompt and completion
 tokens per answer. The key comes from an env var only and is never written to a file or log.
 Proves: Unit: vam-memory-bench::answer::{every_system_gets_the_same_prompt, usage_is_recorded, the_key_is_never_written}
-Status: pending
+Status: met
 
 **MBM-R14** WHEN the judge step runs THE SYSTEM SHALL score each answer with `--judge-model` using
 the dataset's standard judge prompt (`prompts/judge-locomo.txt`, the mem0 paper's J prompt;
@@ -150,19 +150,19 @@ the dataset's standard judge prompt (`prompts/judge-locomo.txt`, the mem0 paper'
 strictly (an unparsable verdict is wrong and counted `judge_unparsed`), and compute token F1
 locally.
 Proves: Unit: vam-memory-bench::judge::{verdicts_parse_strictly, unparsable_counts_wrong, f1_matches_reference_cases}
-Status: pending
+Status: met
 
 **MBM-R15** WHEN `vam-memory-bench run` is about to call any model THE SYSTEM SHALL print the
 planned call count (questions x systems x runs x 2) and stop unless `--yes` is given, and refuse to
 start without an explicit `--base-url` (no default endpoint).
 Proves: Unit: vam-memory-bench::run::{no_model_call_without_yes, no_default_endpoint}
-Status: pending
+Status: met
 
 **MBM-R16** WHEN a run is stopped and started again THE SYSTEM SHALL reuse answers and verdicts
 cached in the cache dir by (question, system, run index, model, prompt SHA-256) and call the model
 only for the missing ones.
 Proves: Unit: vam-memory-bench::run::a_resumed_run_calls_only_for_missing_items
-Status: pending
+Status: met
 
 **MBM-R17** WHEN scoring THE SYSTEM SHALL repeat answer and judge `--runs` times (default 3) over
 one retrieval per system, and report per dataset and system: J mean and spread over runs; LoCoMo
@@ -170,7 +170,7 @@ overall for categories 1 to 4 and category 5 separately, and per category; LongM
 per `question_type` and for abstention; F1; mean context bytes and answer tokens per question;
 `vam-keyword` recall latency p50 and p95; counts of questions, errors and `judge_unparsed`.
 Proves: Unit: vam-memory-bench::score::{locomo_category_5_is_separate, longmemeval_reports_each_type, spread_is_over_runs}
-Status: pending
+Status: met
 
 **MBM-R18** WHEN a run finishes THE SYSTEM SHALL write `bench/results/memory/<YYYY-MM-DD>-<dataset>.json`
 holding, per system row: system id and version (VAM git commit, mem0ai version), dataset name and
@@ -178,14 +178,14 @@ SHA-256, answer model, judge model, prompt SHA-256s, runs and the MBM-R17 number
 the table `bench/results/memory/README.md` from every result file. Committed files hold no dataset
 text, question, gold or model answer; per-question outputs stay in the cache dir.
 Proves: Unit: vam-memory-bench::report::{the_result_file_names_models_and_hashes, the_result_file_holds_no_dataset_text, the_table_is_regenerated_from_all_files}
-Status: pending
+Status: met
 
 **MBM-R19** WHEN CI runs THE SYSTEM SHALL test the whole pipeline (adapt, import, recall, answer,
 judge, score, report) on tiny fixtures (`bench/memory/tests/fixtures/locomo-mini.json`,
 `longmemeval-mini.json`, a few hand-written turns each) with a scripted mock model behind the same
 `ChatModel` trait, with no network and no key.
 Proves: Unit: vam-memory-bench::pipeline::the_mini_datasets_score_end_to_end_with_a_mock_model
-Status: pending
+Status: met
 
 **MBM-R20** WHEN M7 closes THE SYSTEM SHALL have one committed result file per dataset with rows
 `vam-keyword` and `mem0-oss`, same answer and judge model, 3 runs, as the lane's baseline (the
@@ -193,6 +193,7 @@ tracker's "Benchmark delta" for M8 onward names it). Paid runs need the owner's 
 (`design/benchmark.md` §4).
 Proves: Unproven (the result files themselves; reviewed at phase close)
 Status: pending
+Unproven: paid runs wait for Roshan's word
 
 ## Scenarios to add
 
