@@ -909,6 +909,42 @@ impl SessionSecurityContext {
                 },
                 Err(msg) => return tool_error_response(msg),
             }
+        } else if adapter_id == crate::ask_person::TOOL || tool_name == crate::ask_person::TOOL {
+            // Reached only after the asker allowed the exact text on the card. Run, asker and
+            // recipient checks come from the leased run and the host's rows, never from the
+            // arguments, and run again here whatever the card showed.
+            let outcome = if crate::ask_person::session_opted_in(store, &self.session_id) {
+                crate::ask_person::run(store, &run_id, &args)
+            } else {
+                Err(
+                    "ask_person is refused: the agent has no rule that asks for \
+                     builtin:ask_person"
+                        .to_string(),
+                )
+            };
+            // The approval covers this one call: the grant is spent, so the same text sent
+            // again is a new decision (a duplicate within 24 hours answers the first request
+            // without asking).
+            if let Ok(digest) = vam_spec::canonical_args_digest(Some(&args)) {
+                store.delete_hitl_grant(&self.session_id, crate::ask_person::TOOL, &digest);
+            }
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            match outcome {
+                Ok(text) => HostToolOutput {
+                    text,
+                    artifact: None,
+                },
+                Err(msg) => return tool_error_response(msg),
+            }
         } else if adapter_id == RUN_STEP_ADAPTER_ID || tool_name == RUN_STEP_ADAPTER_ID {
             match self
                 .execute_run_step(

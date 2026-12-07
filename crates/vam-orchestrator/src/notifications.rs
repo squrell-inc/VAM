@@ -737,7 +737,6 @@ fn record_access_requested_copy(
 /// request id, target the request thread. The stored title and body are host text; the asker's
 /// message is never copied (reads attach it, fenced). Not a decision kind here. Runs on the
 /// transaction that holds the request, so it records nothing twice.
-#[allow(dead_code)] // called by `ask_person` (AC1 W2)
 pub(crate) fn record_request_received(
     tx: &Connection,
     request_id: &str,

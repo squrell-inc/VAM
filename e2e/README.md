@@ -668,7 +668,9 @@ Steps and expects:
   grant read from `<broker dir>/grant-token` (never printed) as the bearer; the body is a real run
   start whose prompt carries the `bearer` label. Pair it with `expect: { runs: { count } }`.
 - `expect: { runs: { count, latest: { fields } } }`: runs listed for the latest run's agent, and
-  fields of the latest run's status.
+  fields of the latest run's status. When no run started in the scenario (every start was refused),
+  `count` alone counts the runs the scenario's members list (a deactivated member's revoked key is
+  skipped).
 - `chat: { thread: { id: latest } }` names the latest run's thread by the `th_...` id the thread
   list reports. `chat: { thread: { id: "{{var}}", space: "{{var}}" } }` writes into a thread the
   scenario remembered (one vamd opened, such as a request thread; remember the ids with

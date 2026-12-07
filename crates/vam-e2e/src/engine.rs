@@ -1758,26 +1758,32 @@ impl Engine {
         step: Option<&str>,
         opts: &DecideOpts,
     ) -> Result<(), Fail> {
-        let i = self.last_run()?;
-        let run_id = self.ctx.runs[i].run_id.clone();
+        let last = self.last_run()?;
         let budget = self.cfg.step_budget;
-        let key = match opts.as_.as_deref() {
-            Some(a) => self.key_of(Some(a))?,
-            None => self.run_key(i),
-        };
-        let mut found: Option<Value> = None;
-        self.wait_for(budget, Some(i), |e| {
-            let a = e
-                .pending_approvals(&run_id, gate, key.as_deref())?
-                .into_iter()
-                .rfind(|c| step.is_none_or(|st| c["stepId"].as_str() == Some(st)));
-            Ok(match a {
-                Some(c) => {
-                    found = Some(c);
-                    Probe::Met
+        // The latest run that has a pending approval now: with a message queued behind a paused
+        // task, the newest run is the queued one and the approval belongs to the task before it.
+        // With one run, or when the newest run is the one asking, this is the last run, as before.
+        let mut found: Option<(usize, Value)> = None;
+        self.wait_for(budget, Some(last), |e| {
+            for j in (0..e.ctx.runs.len()).rev() {
+                let run_id = e.ctx.runs[j].run_id.clone();
+                if run_id.is_empty() {
+                    continue;
                 }
-                None => Probe::Pending,
-            })
+                let key = match opts.as_.as_deref() {
+                    Some(a) => e.key_of(Some(a))?,
+                    None => e.run_key(j),
+                };
+                let a = e
+                    .pending_approvals(&run_id, gate, key.as_deref())?
+                    .into_iter()
+                    .rfind(|c| step.is_none_or(|st| c["stepId"].as_str() == Some(st)));
+                if let Some(c) = a {
+                    found = Some((j, c));
+                    return Ok(Probe::Met);
+                }
+            }
+            Ok(Probe::Pending)
         })
         .map_err(|e| {
             self.wait_fail(
@@ -1787,10 +1793,15 @@ impl Engine {
                 } else {
                     "a pending approval for the run"
                 },
-                Some(i),
+                Some(last),
             )
         })?;
-        let claims = found.expect("probe met");
+        let (i, claims) = found.expect("probe met");
+        let run_id = self.ctx.runs[i].run_id.clone();
+        let key = match opts.as_.as_deref() {
+            Some(a) => self.key_of(Some(a))?,
+            None => self.run_key(i),
+        };
         let decision = if opts.amend.is_some() {
             "HITL_DECISION_AMENDED"
         } else {
@@ -3070,6 +3081,10 @@ fn field_matches(got: Option<&Value>, want: &serde_yaml::Value) -> bool {
         let there = got.is_some_and(|g| !g.is_null());
         return there == ((kind == "present") == on);
     }
+    // The API's proto3 JSON leaves a `false` bool out, so a wanted `false` is met by no value.
+    if got.is_none() && want.as_bool() == Some(false) {
+        return true;
+    }
     got.is_some_and(|g| value_matches(g, want))
 }
 
@@ -4263,6 +4278,25 @@ fn first_str(values: &[&Value]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wanted_false_is_met_by_a_value_the_api_left_out() {
+        let body = json!({"alwaysOffered": true, "target": "x"});
+        let want = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
+        // proto3 JSON omits `false`, so an absent field reads as false...
+        assert!(field_matches(get_path(&body, "missing"), &want("false")));
+        // ...but never as true, and a present value is compared as before.
+        assert!(!field_matches(get_path(&body, "missing"), &want("true")));
+        assert!(!field_matches(
+            get_path(&body, "alwaysOffered"),
+            &want("false")
+        ));
+        assert!(field_matches(
+            get_path(&body, "alwaysOffered"),
+            &want("true")
+        ));
+        assert!(!field_matches(get_path(&body, "missing"), &want("x")));
+    }
+
     #[test]
     fn thread_records_verdict_selects_by_kind_and_role_and_counts() {
         use crate::scenario::ThreadRecordsExpect;

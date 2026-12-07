@@ -1735,6 +1735,16 @@ impl SqliteWorkflowStore {
         Ok(())
     }
 
+    /// Spends a grant (a one-time approval, `ask_person`). Nothing to spend is not an error.
+    pub fn delete_hitl_grant(&self, session_id: &str, tool_name: &str, args_digest: &str) {
+        if let Ok(connection) = self.connection.lock() {
+            let _ = connection.execute(
+                "DELETE FROM hitl_grants WHERE session_id = ?1 AND tool_name = ?2 AND args_digest = ?3",
+                params![session_id, tool_name, args_digest],
+            );
+        }
+    }
+
     pub fn has_hitl_grant(&self, session_id: &str, tool_name: &str, args_digest: &str) -> bool {
         let connection = match self.connection.lock() {
             Ok(c) => c,

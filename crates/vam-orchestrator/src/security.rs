@@ -1607,6 +1607,15 @@ impl SessionSecurityContext {
                         diagnostic_message: reason.clone(),
                         matching_policies: vec![],
                     };
+                } else if tool_name == crate::ask_person::TOOL {
+                    // Cedar's generic suspend would stamp an "always" choice on the card. The
+                    // `ask_person` gate below owns this call: it refuses with no card, or
+                    // registers its own card with no "always". Cedar did not deny it with the
+                    // person's approval assumed (this branch), so the gate never allows what
+                    // Cedar refused.
+                    outcome = DecisionOutcome::Allow {
+                        matching_policies: vec![],
+                    };
                 } else {
                     let request_id = self.allocate_hitl_request_id();
                     if let Some(key) = lease_attempt_key(request.lease.as_ref()) {
@@ -1693,6 +1702,16 @@ impl SessionSecurityContext {
         // allows what Cedar refused, and a proposal is decided each time.
         if tool_name == vam_spec::outbox::PROPOSE_CHANGE_TOOL && outcome.is_allowed() {
             outcome = self.gate_propose_change(store, &request, &computed_digest, outcome);
+            if !outcome.is_allowed() {
+                decided_by = crate::run_facts::decided_by::GATE;
+            }
+        }
+
+        // ask_person: Cedar allowed the call (or answered `ask`). The host refuses what it must
+        // with no card, and otherwise forces its own card whatever the policy says: an `allow`
+        // can never skip it. It never allows what Cedar refused.
+        if tool_name == crate::ask_person::TOOL && outcome.is_allowed() {
+            outcome = self.gate_ask_person(store, &request, &computed_digest, outcome);
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
             }
@@ -2441,6 +2460,86 @@ impl SessionSecurityContext {
             Ok(()) => DecisionOutcome::Suspend {
                 approval_request_id: request_id,
                 diagnostic_message: "The agent is waiting for the user's answer".to_string(),
+            },
+            Err(e) => deny(format!("failed to register HITL suspend: {e}")),
+        }
+    }
+
+    /// Decide an `ask_person` call after Cedar allowed it (or answered `ask`).
+    ///
+    /// 1. Every refusal (`ask_person::check`) denies with its typed text and shows no card.
+    /// 2. A duplicate of a request already sent passes with no card: the host tool answers the
+    ///    first request and stores nothing.
+    /// 3. A one-time grant for this exact args digest (the call resumed after Allow) allows. The
+    ///    host tool spends it, and runs the checks again.
+    /// 4. Otherwise the call parks on the host's own card: "To {label} (@{username})" and the
+    ///    exact text, no "always" choice, nothing to amend, whatever the policy says.
+    ///
+    /// Nothing is stored here. A gate never allows what Cedar refused: it runs only on an
+    /// allowed outcome.
+    fn gate_ask_person(
+        &self,
+        store: &SqliteWorkflowStore,
+        request: &ToolIntentRequest,
+        args_digest: &str,
+        allowed: DecisionOutcome,
+    ) -> DecisionOutcome {
+        let deny = |message: String| DecisionOutcome::Deny {
+            diagnostic_message: message,
+            matching_policies: vec![],
+        };
+        let run_id = request
+            .lease
+            .as_ref()
+            .and_then(|l| l.run_id.as_ref())
+            .map(|r| r.urn.as_str())
+            .unwrap_or("");
+        let args = request.arguments.clone().unwrap_or_default();
+        let checked = match crate::ask_person::check(store, run_id, &args) {
+            Ok(checked) => checked,
+            Err(message) => return deny(message),
+        };
+        if checked.duplicate.is_some()
+            || self.store_has_grant(store, crate::ask_person::TOOL, args_digest)
+        {
+            return allowed;
+        }
+        let Some(key) = lease_attempt_key(request.lease.as_ref()) else {
+            return deny("HITL suspend requires an active execution lease".to_string());
+        };
+        let approval = crate::hitl::StartPlaybookApproval {
+            // No field can be edited on this card: the person approves exactly this text.
+            amendable_schema: serde_json::json!({}),
+            message: crate::ask_person::approval_message(&checked.recipient, &checked.message),
+            locked_reason: Some(crate::ask_person::LOCKED_REASON.to_string()),
+        };
+        let requested = serde_json::json!({
+            "toUserId": checked.recipient.user_id,
+            "message": checked.message,
+        });
+        let request_id = self.allocate_hitl_request_id();
+        let timeout_secs = store
+            .tool_hitl_timeout_secs()
+            .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
+        let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        match store.register_hitl_suspend_custom(
+            &key,
+            &self.session_id,
+            &ResourceId {
+                urn: request_id.clone(),
+            },
+            crate::ask_person::TOOL,
+            &requested.to_string(),
+            args_digest,
+            Some(expires_at),
+            Some(&approval),
+        ) {
+            Ok(()) => DecisionOutcome::Suspend {
+                approval_request_id: request_id,
+                diagnostic_message: format!(
+                    "Asking {} needs the person's approval of the exact text",
+                    checked.recipient.label
+                ),
             },
             Err(e) => deny(format!("failed to register HITL suspend: {e}")),
         }
@@ -5417,7 +5516,7 @@ forbid (
 }
 
 #[cfg(test)]
-mod permissions_mode_tests {
+pub(crate) mod permissions_mode_tests {
     use super::*;
     use crate::session::{builtin_tool_catalog, ToolCatalogEntry};
     use crate::session_targets::{
@@ -5522,6 +5621,7 @@ mod permissions_mode_tests {
         catalog.push(tool(MCP_TOOL, "host", "", 3, false));
         catalog.push(crate::notifications_tool::catalog_entry());
         catalog.push(crate::delegation::catalog_entry());
+        catalog.push(crate::ask_person::catalog_entry());
         catalog
     }
 
@@ -5667,6 +5767,277 @@ mod permissions_mode_tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .expect("pending row")
+    }
+
+    // ---- ask_person (ask-colleague AC1) ----
+
+    fn ask_args(to: &str, message: &str) -> prost_types::Struct {
+        crate::ask_person::test_support::args(to, message)
+    }
+
+    fn ask_script_digest() -> vam_spec::v1::Digest {
+        vam_spec::v1::Digest {
+            algorithm: 1,
+            hex_hash: vam_spec::validation::host_tool_digest("ask_person"),
+        }
+    }
+
+    fn ask_call(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        to: &str,
+        message: &str,
+    ) -> ToolIntentResponse {
+        ctx.handle_tool_intent_request(
+            store,
+            ToolIntentRequest {
+                lease: Some(lease()),
+                tool_name: "ask_person".to_string(),
+                arguments: Some(ask_args(to, message)),
+                arguments_digest: None,
+                script_digest: Some(ask_script_digest()),
+                call_id: "call-ask".to_string(),
+            },
+        )
+    }
+
+    /// A draft run by its owner (so a generic card WOULD offer "always") whose agent has the
+    /// given rules, with `ada` tagged in its task.
+    fn ask_world(rules: &[(&str, PermissionDecision)]) -> SqliteWorkflowStore {
+        let store = setup(Some(permissions(rules)), draft_ver());
+        crate::ask_person::test_support::seed_people(&store);
+        crate::ask_person::test_support::seed_run_place(&store, RUN, LOCAL_USER_ID, &["ada"]);
+        store
+    }
+
+    fn pending_count(store: &SqliteWorkflowStore) -> i64 {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM hitl_pending", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn denial_text(response: &ToolIntentResponse) -> String {
+        response
+            .error
+            .as_ref()
+            .map(|e| e.message.clone())
+            .unwrap_or_default()
+    }
+
+    /// The card of an `ask_person` call is the host's own and is forced: whatever the policy
+    /// says, it names the person and the exact text, offers no "always", can be amended in
+    /// nothing, and an allow can never skip it (AC-R33).
+    pub(crate) fn ask_person_card_is_forced_whatever_the_policy() {
+        let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
+        let ctx = context(&store);
+        assert!(ctx
+            .advertised_tool_names(&store)
+            .contains(&"ask_person".to_string()));
+        let response = ask_call(&ctx, &store, "ada", "Please send the figures");
+        assert_eq!(response.disposition, Disposition::Suspended as i32);
+        let (target, always, reason) = pending_stamp(&store);
+        assert_eq!(target, "builtin:ask_person");
+        assert_eq!(
+            always, 0,
+            "an owner's draft run still gets no Always: {reason}"
+        );
+        assert_eq!(reason, crate::ask_person::LOCKED_REASON);
+        let (message, schema): (String, String) = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT approval_message, amendable_schema_json FROM hitl_pending",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(message, "To Ada Rao (@ada)\n\nPlease send the figures");
+        assert_eq!(schema.trim(), "{}", "nothing on the card can be amended");
+
+        // The gate on a Cedar-allowed call (a policy `allow`) still parks on the card.
+        let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
+        let ctx = context(&store);
+        let request = ToolIntentRequest {
+            lease: Some(lease()),
+            tool_name: "ask_person".to_string(),
+            arguments: Some(ask_args("ada", "Please send the figures")),
+            arguments_digest: None,
+            script_digest: Some(ask_script_digest()),
+            call_id: "call-ask".to_string(),
+        };
+        let digest = vam_spec::canonical_args_digest(request.arguments.as_ref()).unwrap();
+        let allowed = DecisionOutcome::Allow {
+            matching_policies: vec![],
+        };
+        let outcome = ctx.gate_ask_person(&store, &request, &digest, allowed.clone());
+        assert!(
+            matches!(outcome, DecisionOutcome::Suspend { .. }),
+            "{outcome:?}"
+        );
+        let (_, always, _) = pending_stamp(&store);
+        assert_eq!(always, 0);
+        // Only a one-time grant for this exact digest lets it through, and it is spendable.
+        let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
+        let ctx = context(&store);
+        let other = ctx.gate_ask_person(&store, &request, "not-this-digest", allowed.clone());
+        assert!(matches!(other, DecisionOutcome::Suspend { .. }));
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO hitl_grants (session_id, tool_name, args_digest) VALUES (?1, 'ask_person', ?2)",
+                rusqlite::params![SESSION, digest],
+            )
+            .unwrap();
+        assert!(ctx
+            .gate_ask_person(&store, &request, &digest, allowed.clone())
+            .is_allowed());
+        store.delete_hitl_grant(SESSION, "ask_person", &digest);
+        assert!(!store.has_hitl_grant(SESSION, "ask_person", &digest));
+
+        // An `allow` rule never offers the tool (and release refuses it): it is denied with no
+        // card, never allowed without one. So is a `deny` rule.
+        for decision in [PermissionDecision::Allow, PermissionDecision::Deny] {
+            let store = ask_world(&[("builtin:ask_person", decision)]);
+            let ctx = context(&store);
+            assert!(!ctx
+                .advertised_tool_names(&store)
+                .contains(&"ask_person".to_string()));
+            let response = ask_call(&ctx, &store, "ada", "Please send the figures");
+            assert_eq!(response.disposition, Disposition::Denied as i32);
+            assert_eq!(pending_count(&store), 0);
+        }
+    }
+
+    #[test]
+    fn an_ask_person_refusal_shows_no_card() {
+        let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
+        let ctx = context(&store);
+        // Bob exists and has an assistant but was not tagged in this task.
+        let response = ask_call(&ctx, &store, "bob", "Please send the figures");
+        assert_eq!(response.disposition, Disposition::Denied as i32);
+        assert!(
+            denial_text(&response).starts_with("recipient_not_mentioned:"),
+            "{}",
+            denial_text(&response)
+        );
+        assert_eq!(pending_count(&store), 0);
+        // Tagged but with no assistant, and an over-long message: refused, no card.
+        crate::ask_person::test_support::seed_run_place(
+            &store,
+            RUN,
+            LOCAL_USER_ID,
+            &["ada", "nora"],
+        );
+        let response = ask_call(&ctx, &store, "nora", "Please send the figures");
+        assert!(denial_text(&response).starts_with("recipient_no_assistant:"));
+        let response = ask_call(&ctx, &store, "ada", &"x".repeat(5000));
+        assert!(denial_text(&response).starts_with("request_invalid:"));
+        assert_eq!(pending_count(&store), 0);
+        // A run a person did not start is refused before anything else.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET source = 'delegate:urn:parent' WHERE run_id = ?1",
+                [RUN],
+            )
+            .unwrap();
+        let response = ask_call(&ctx, &store, "ada", "Please send the figures");
+        assert!(denial_text(&response).starts_with("request_not_from_person:"));
+        assert_eq!(pending_count(&store), 0);
+        // Nothing was stored by any of it.
+        let requests: i64 = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(requests, 0);
+    }
+
+    #[test]
+    fn an_ask_person_duplicate_shows_no_card() {
+        let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
+        let ctx = context(&store);
+        crate::ask_person::run(&store, RUN, &ask_args("ada", "Please send the figures")).unwrap();
+        let response = ask_call(&ctx, &store, "ada", "Please send the figures");
+        assert_eq!(response.disposition, Disposition::Authorized as i32);
+        assert_eq!(pending_count(&store), 0);
+        // Another text still asks.
+        let response = ask_call(&ctx, &store, "ada", "A different request");
+        assert_eq!(response.disposition, Disposition::Suspended as i32);
+    }
+
+    #[test]
+    fn an_always_decision_on_an_ask_person_card_is_not_kept() {
+        let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
+        let ctx = context(&store);
+        let response = ask_call(&ctx, &store, "ada", "Please send the figures");
+        assert_eq!(response.disposition, Disposition::Suspended as i32);
+        let request_id = response.approval_request_id.expect("approval id");
+        // The approval as the decide path reads it, from the pending row the gate wrote.
+        let (target, always, reason): (String, i64, String) = pending_stamp(&store);
+        assert_eq!(always, 0);
+        assert_eq!(reason, crate::ask_person::LOCKED_REASON);
+        let approval = crate::error::StoredApproval {
+            request_id: request_id.urn.clone(),
+            run_id: RUN.to_string(),
+            step_id: "step-1".to_string(),
+            attempt_id: "attempt-1".to_string(),
+            session_id: SESSION.to_string(),
+            tool_name: "ask_person".to_string(),
+            approval_message: String::new(),
+            requested_args_json: "{}".to_string(),
+            amendable_schema_json: "{}".to_string(),
+            args_digest: "d".to_string(),
+            required_roles_json: "[]".to_string(),
+            checkpoint_digest: "c".to_string(),
+            continuation_generation: 0,
+            created_at: 0,
+            expires_at: None,
+            decision: None,
+            decision_revision: 0,
+            reviewer_principal: None,
+            amended_args_json: None,
+            amended_args_digest: None,
+            rejection_reason: None,
+            published: true,
+            approver_user_id: LOCAL_USER_ID.to_string(),
+            kind: crate::hitl::APPROVAL_KIND_TOOL_CALL.to_string(),
+            target,
+            always_offered: always != 0,
+            locked_reason: reason,
+            card_json: None,
+        };
+        for rule in [
+            vam_security::ScopeRule::Allow,
+            vam_security::ScopeRule::Deny,
+        ] {
+            let err = store
+                .plan_remember(&approval, LOCAL_USER_ID, rule)
+                .expect_err("no rule can be saved from this card");
+            assert!(
+                matches!(&err, OrchestratorError::Conflict(m) if m.contains("cannot save a rule")),
+                "{err:?}"
+            );
+        }
+        // And nothing was written to the agent's draft.
+        let draft = crate::catalog_publish::load_agent_draft(&store, AGENT, LOCAL_USER_ID, false)
+            .expect("draft");
+        let rules = draft
+            .permissions
+            .and_then(|p| p.tools)
+            .map(|t| t.rules)
+            .unwrap_or_default();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].decision, PermissionDecision::Ask as i32);
     }
 
     #[test]
