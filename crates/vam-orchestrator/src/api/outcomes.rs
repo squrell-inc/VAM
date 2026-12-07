@@ -55,7 +55,7 @@ pub(crate) fn outcomes_response(
         .find(|r| r.channel == SkillChannel::Draft)
         .map(|r| r.digest.clone());
     let facts = state.store.receipt_facts_for_agent(&urn)?;
-    let catalog = vam_inference::ModelCatalog::new();
+    let catalog = state.store.model_catalog();
 
     if diff {
         let candidate = version.ok_or_else(|| {

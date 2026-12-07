@@ -27,7 +27,7 @@ async fn get_allowed_models(
         .pdp
         .authorize(&auth, "GetOperatorAllowedModels", "node:read")?;
     let (models, default) = state.store.node_model_settings()?;
-    let catalog = vam_inference::ModelCatalog::new();
+    let catalog = state.store.model_catalog();
     let effective = crate::allowed_models::effective_default_model(
         &models,
         default.as_deref(),

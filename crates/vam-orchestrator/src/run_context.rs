@@ -55,8 +55,7 @@ pub const CONTEXT_WINDOW_FIELD: &str = "context_window";
 const DEFAULT_GUEST_MODEL: &str = "mock-model";
 
 /// Context window of `model` in the node's catalog, if the catalog knows it.
-pub fn context_window_for(model: &str) -> Option<i32> {
-    let catalog = vam_inference::ModelCatalog::new();
+pub fn context_window_for(catalog: &vam_inference::ModelCatalog, model: &str) -> Option<i32> {
     // A gateway id (`anthropic/claude-haiku-5.5`) has the window of the maker's own entry.
     catalog
         .get(model)
@@ -314,7 +313,11 @@ pub fn merge_agent_into_inputs(
 /// `maxDuration` is kept; otherwise the run gets [`DEFAULT_MAX_DURATION_SECS`].
 /// `termination` is written as `explicit_claim` or `output_satisfied`, and
 /// removed when the policy is unset.
-pub fn resolve_run_budgets(spec: &mut RunSpec, agent: &AgentSpec) {
+pub fn resolve_run_budgets(
+    spec: &mut RunSpec,
+    agent: &AgentSpec,
+    catalog: &vam_inference::ModelCatalog,
+) {
     let from_policy = agent
         .reasoning_policy
         .as_ref()
@@ -366,7 +369,7 @@ pub fn resolve_run_budgets(spec: &mut RunSpec, agent: &AgentSpec) {
     // when to compact from it. Host-owned; a caller value is replaced.
     let model = string_from_struct_field(&inputs, "model")
         .unwrap_or_else(|| DEFAULT_GUEST_MODEL.to_string());
-    match context_window_for(&model) {
+    match context_window_for(catalog, &model) {
         Some(window) => insert_string_input(&mut inputs, CONTEXT_WINDOW_FIELD, &window.to_string()),
         None => {
             inputs.fields.remove(CONTEXT_WINDOW_FIELD);
@@ -389,8 +392,7 @@ pub fn resolve_run_budgets(spec: &mut RunSpec, agent: &AgentSpec) {
 /// The catalog profile of `model` that a run may take on its own: the entry's profile (a
 /// gateway id resolves through its maker's entry) unless that profile's evidence is
 /// `pending` (a pending profile is never selected implicitly). `None` means `base`.
-pub fn catalog_profile_for(model: &str) -> Option<String> {
-    let catalog = vam_inference::ModelCatalog::new();
+pub fn catalog_profile_for(catalog: &vam_inference::ModelCatalog, model: &str) -> Option<String> {
     let entry = catalog
         .get(model)
         .cloned()
@@ -1770,12 +1772,16 @@ mod json_parse_tests {
 
     #[test]
     fn gateway_ids_take_the_makers_context_window() {
+        let catalog = vam_inference::ModelCatalog::new();
         assert_eq!(
-            context_window_for("anthropic/claude-haiku-5.5"),
+            context_window_for(&catalog, "anthropic/claude-haiku-5.5"),
             Some(200_000)
         );
-        assert_eq!(context_window_for("claude-haiku-5-5"), Some(200_000));
-        assert_eq!(context_window_for("qwen/qwen3-max"), None);
+        assert_eq!(
+            context_window_for(&catalog, "claude-haiku-5-5"),
+            Some(200_000)
+        );
+        assert_eq!(context_window_for(&catalog, "qwen/qwen3-max"), None);
     }
 
     #[test]
@@ -2418,6 +2424,10 @@ mod resolve_run_budgets_tests {
     use super::*;
     use prost_types::value::Kind;
     use vam_spec::v1::ReasoningPolicy;
+
+    fn resolve_run_budgets(spec: &mut RunSpec, agent: &AgentSpec) {
+        super::resolve_run_budgets(spec, agent, &vam_inference::ModelCatalog::new());
+    }
 
     fn agent(policy: Option<ReasoningPolicy>) -> AgentSpec {
         AgentSpec {
