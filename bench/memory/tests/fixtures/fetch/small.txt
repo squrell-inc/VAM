@@ -1,0 +1,1 @@
+a small file for the file:// fetch test

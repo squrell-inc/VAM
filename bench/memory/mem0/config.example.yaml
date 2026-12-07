@@ -1,0 +1,10 @@
+# Example config for bench/memory/mem0/run.py (MBM-R12). Copy, edit, never commit keys.
+llm:
+  provider: openai
+  config:
+    model: ANSWER_MODEL        # the run's answer model
+    temperature: 0
+embedder:
+  provider: openai
+  config:
+    model: text-embedding-3-small   # name the embedder here; it is part of the result row

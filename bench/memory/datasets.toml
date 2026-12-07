@@ -1,0 +1,17 @@
+# Pinned benchmark datasets (MBM-R7). `vam-memory-bench fetch` downloads each `url` into the cache
+# ($VAM_BENCH_DATA, default target/bench-data) and refuses a file whose SHA-256 differs.
+#
+# The SHA-256 values are all zeros until the first operator fetch with network access: W0 builds
+# offline and must not invent a digest. Replace each with `sha256sum` of the upstream file at the
+# pinned revision in the same change that adds the first result file. While a value is all zeros,
+# `fetch` must refuse the dataset.
+
+[locomo]
+# LoCoMo (snap-research/locomo, MIT), the ten-conversation release.
+url = "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[longmemeval_s]
+# LongMemEval-S, cleaned release (xiaowu0162/longmemeval-cleaned, MIT).
+url = "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"

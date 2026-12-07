@@ -37,6 +37,10 @@ tracing-subscriber.workspace = true
 ulid.workspace = true
 vam-spec.workspace = true
 
+# Off in every shipped build; only vam-memory-bench turns it on (MBM-R6).
+[features]
+bench = []
+
 [dev-dependencies]
 tempfile = "3.8"
 

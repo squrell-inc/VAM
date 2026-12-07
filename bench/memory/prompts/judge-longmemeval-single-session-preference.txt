@@ -1,0 +1,11 @@
+# Source: LongMemEval (xiaowu0162/LongMemEval, src/evaluation/evaluate_qa.py, get_anscheck_prompt). Licence: MIT.
+# Question type: single-session-preference. Placeholders are {question}, {rubric}, {generated_answer}. Diff against upstream when the dataset pin changes.
+I will give you a question, a rubric for desired personalized response, and a response from a model. Please answer yes if the response satisfies the desired response. Otherwise, answer no. The model does not need to reflect all the points in the rubric. The response is correct as long as it recalls and utilizes the user's personal information correctly.
+
+Question: {question}
+
+Rubric: {rubric}
+
+Model Response: {generated_answer}
+
+Is the model response correct? Answer yes or no only.

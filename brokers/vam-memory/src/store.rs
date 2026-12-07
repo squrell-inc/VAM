@@ -329,6 +329,7 @@ impl Store {
             "space_id": space_id,
             "category": new.category,
             "lobe": new.lobe,
+            "source": "said",
             "run_id": new.run_id,
             "thread_id": new.thread_id,
         })
@@ -347,7 +348,8 @@ impl Store {
                     text_sha256: Some(&sha),
                     why: None,
                     detail: Some(&detail),
-                    at: &ts,
+                    valid_from: &ts,
+                    recorded: &ts,
                 },
             )?;
             #[cfg(test)]
@@ -357,34 +359,26 @@ impl Store {
             {
                 return Err(MemoryError::Internal("injected failure".into()));
             }
-            tx.execute(
-                "INSERT INTO fact_texts (fact_id, text) VALUES (?1, ?2)",
-                params![fact_id, new.text],
-            )?;
-            tx.execute(
-                "INSERT INTO facts (id, tenant, scope_key, scope, user_id, agent_urn, space_id, \
-                 text, category, lobe, pinned, source, run_id, thread_id, valid_from, recorded) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'said',?12,?13,?14,?14)",
-                params![
-                    fact_id,
+            insert_fact_rows(
+                &tx,
+                &FactRows {
                     tenant,
-                    scope_key,
-                    new.scope.kind(),
+                    fact_id: &fact_id,
+                    scope_key: &scope_key,
+                    scope_kind: new.scope.kind(),
                     user_id,
                     agent_urn,
                     space_id,
-                    new.text,
-                    new.category,
-                    new.lobe,
-                    i64::from(new.pin),
-                    new.run_id,
-                    new.thread_id,
-                    ts
-                ],
-            )?;
-            tx.execute(
-                "INSERT INTO facts_fts (text, fact_id) VALUES (?1, ?2)",
-                params![new.text, fact_id],
+                    text: &new.text,
+                    category: &new.category,
+                    lobe: &new.lobe,
+                    pinned: new.pin,
+                    source: "said",
+                    run_id: new.run_id.as_deref(),
+                    thread_id: new.thread_id.as_deref(),
+                    valid_from: &ts,
+                    recorded: &ts,
+                },
             )?;
             if new.pin {
                 insert_event(
@@ -398,7 +392,8 @@ impl Store {
                         text_sha256: None,
                         why: None,
                         detail: None,
-                        at: &ts,
+                        valid_from: &ts,
+                        recorded: &ts,
                     },
                 )?;
             }
@@ -418,6 +413,85 @@ impl Store {
         tracing::info!(tenant, fact_id = %fact_id, "memory event appended: added");
         self.get(tenant, &fact_id)?
             .ok_or_else(|| MemoryError::Internal("saved fact is missing".into()))
+    }
+
+    /// Bench builds only (MBM-R2): append one imported turn as an `added` event and a personal
+    /// fact of category and lobe `episode`, source `import`, in one transaction. Unlike a save,
+    /// the fact's valid-from is the turn's own date; recorded is now. No cap or rule is checked
+    /// here: [`crate::import::import_turns`] checks the whole file first.
+    #[cfg(feature = "bench")]
+    pub fn import_turn(
+        &self,
+        tenant: &str,
+        user_id: &str,
+        agent_urn: &str,
+        text: &str,
+        valid_from: &str,
+    ) -> Result<String, MemoryError> {
+        let now = self.clock.now();
+        let recorded = fmt_ts(now);
+        let fact_id = format!("f_{}", self.next_ulid(now)?);
+        let added_id = self.next_ulid(now)?;
+        let scope = Scope::Personal {
+            user_id: user_id.to_string(),
+            agent_urn: agent_urn.to_string(),
+        };
+        let scope_key = scope.key();
+        let detail = serde_json::json!({
+            "scope": scope.kind(),
+            "user_id": user_id,
+            "agent_urn": agent_urn,
+            "space_id": serde_json::Value::Null,
+            "category": IMPORT_CATEGORY,
+            "lobe": IMPORT_CATEGORY,
+            "source": IMPORT_SOURCE,
+            "run_id": serde_json::Value::Null,
+            "thread_id": serde_json::Value::Null,
+        })
+        .to_string();
+        let sha = sha256_hex(text);
+        self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            insert_event(
+                &tx,
+                &EventRow {
+                    id: &added_id,
+                    tenant,
+                    scope_key: &scope_key,
+                    kind: "added",
+                    fact_id: &fact_id,
+                    text_sha256: Some(&sha),
+                    why: None,
+                    detail: Some(&detail),
+                    valid_from,
+                    recorded: &recorded,
+                },
+            )?;
+            insert_fact_rows(
+                &tx,
+                &FactRows {
+                    tenant,
+                    fact_id: &fact_id,
+                    scope_key: &scope_key,
+                    scope_kind: scope.kind(),
+                    user_id: Some(user_id),
+                    agent_urn: Some(agent_urn),
+                    space_id: None,
+                    text,
+                    category: IMPORT_CATEGORY,
+                    lobe: IMPORT_CATEGORY,
+                    pinned: false,
+                    source: IMPORT_SOURCE,
+                    run_id: None,
+                    thread_id: None,
+                    valid_from,
+                    recorded: &recorded,
+                },
+            )?;
+            tx.commit()?;
+            Ok(())
+        })?;
+        Ok(fact_id)
     }
 
     /// Retire a live fact (events `retired` with `why`). `false` when no live fact has the id.
@@ -507,7 +581,8 @@ impl Store {
                     text_sha256: None,
                     why: None,
                     detail: None,
-                    at: &ts,
+                    valid_from: &ts,
+                    recorded: &ts,
                 },
             )?;
             tx.execute(
@@ -742,14 +817,16 @@ struct EventRow<'a> {
     text_sha256: Option<&'a str>,
     why: Option<&'a str>,
     detail: Option<&'a str>,
-    /// Valid-from and recorded are the same instant in M4.
-    at: &'a str,
+    /// When the fact became true (an import carries its own date).
+    valid_from: &'a str,
+    /// When the broker wrote the event.
+    recorded: &'a str,
 }
 
 fn insert_event(tx: &rusqlite::Transaction<'_>, e: &EventRow<'_>) -> Result<(), MemoryError> {
     tx.execute(
         "INSERT INTO events (id, tenant, scope_key, kind, fact_id, text_sha256, why, detail, \
-         valid_from, recorded) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
+         valid_from, recorded) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![
             e.id,
             e.tenant,
@@ -759,8 +836,71 @@ fn insert_event(tx: &rusqlite::Transaction<'_>, e: &EventRow<'_>) -> Result<(), 
             e.text_sha256,
             e.why,
             e.detail,
-            e.at
+            e.valid_from,
+            e.recorded
         ],
+    )?;
+    Ok(())
+}
+
+/// The category and lobe of an imported turn (M8's episodes use the same value).
+#[cfg(feature = "bench")]
+const IMPORT_CATEGORY: &str = "episode";
+/// The source of an imported turn: not `said`, so a bench tenant can be told apart.
+#[cfg(feature = "bench")]
+const IMPORT_SOURCE: &str = "import";
+
+/// Everything one fact's three rows need: its text row, the derived fact and its FTS entry.
+struct FactRows<'a> {
+    tenant: &'a str,
+    fact_id: &'a str,
+    scope_key: &'a str,
+    scope_kind: &'a str,
+    user_id: Option<&'a str>,
+    agent_urn: Option<&'a str>,
+    space_id: Option<&'a str>,
+    text: &'a str,
+    category: &'a str,
+    lobe: &'a str,
+    pinned: bool,
+    source: &'a str,
+    run_id: Option<&'a str>,
+    thread_id: Option<&'a str>,
+    valid_from: &'a str,
+    recorded: &'a str,
+}
+
+fn insert_fact_rows(tx: &rusqlite::Transaction<'_>, f: &FactRows<'_>) -> Result<(), MemoryError> {
+    tx.execute(
+        "INSERT INTO fact_texts (fact_id, text) VALUES (?1, ?2)",
+        params![f.fact_id, f.text],
+    )?;
+    tx.execute(
+        "INSERT INTO facts (id, tenant, scope_key, scope, user_id, agent_urn, space_id, \
+         text, category, lobe, pinned, source, run_id, thread_id, valid_from, recorded) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+        params![
+            f.fact_id,
+            f.tenant,
+            f.scope_key,
+            f.scope_kind,
+            f.user_id,
+            f.agent_urn,
+            f.space_id,
+            f.text,
+            f.category,
+            f.lobe,
+            i64::from(f.pinned),
+            f.source,
+            f.run_id,
+            f.thread_id,
+            f.valid_from,
+            f.recorded
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO facts_fts (text, fact_id) VALUES (?1, ?2)",
+        params![f.text, f.fact_id],
     )?;
     Ok(())
 }
@@ -801,7 +941,8 @@ fn retire_row(
             text_sha256: None,
             why: Some(why),
             detail: None,
-            at: ts,
+            valid_from: ts,
+            recorded: ts,
         },
     )?;
     tx.execute(
@@ -905,8 +1046,8 @@ pub(crate) fn replay(conn: &mut Connection, now: DateTime<Utc>) -> Result<(), Me
                 tx.execute(
                     "INSERT INTO facts (id, tenant, scope_key, scope, user_id, agent_urn, \
                      space_id, text, category, lobe, pinned, source, run_id, thread_id, \
-                     valid_from, recorded) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,'said',?11,\
-                     ?12,?13,?14)",
+                     valid_from, recorded) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,\
+                     ?13,?14,?15)",
                     params![
                         e.fact_id,
                         e.tenant,
@@ -918,6 +1059,8 @@ pub(crate) fn replay(conn: &mut Connection, now: DateTime<Utc>) -> Result<(), Me
                         text,
                         s("category").unwrap_or_default(),
                         s("lobe").unwrap_or_default(),
+                        // M4 to M6 events carry no source: they were all said.
+                        s("source").unwrap_or_else(|| "said".to_string()),
                         s("run_id"),
                         s("thread_id"),
                         e.valid_from,

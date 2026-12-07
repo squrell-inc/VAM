@@ -1,52 +1,14 @@
 //! `vam-memory-broker`: the standalone HSP memory broker process.
 
-use std::path::PathBuf;
-
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, Parser};
 use std::sync::Arc;
+use vam_memory::cli::{Args, Command};
 use vam_memory::manifest::MANIFEST_JSON;
 
 use vam_memory::clock::SystemClock;
 use vam_memory::serve::{serve_unix, start};
 use vam_memory::store::Store;
 use vam_memory::MemoryBroker;
-
-#[derive(Debug, Parser)]
-#[command(
-    name = "vam-memory-broker",
-    version = vam_spec::build_info!().leaked_version_line(),
-    about = "HSP memory broker: remember and recall.",
-    args_conflicts_with_subcommands = true
-)]
-struct Args {
-    #[command(subcommand)]
-    command: Option<Command>,
-
-    /// Unix domain socket vamd dials.
-    #[arg(long)]
-    socket: Option<PathBuf>,
-
-    /// Directory for the broker's databases and lock (0700).
-    #[arg(long)]
-    state_dir: Option<PathBuf>,
-
-    /// The node's rules file (absent means the compiled defaults; a bad file stops the broker).
-    #[arg(long)]
-    rules: Option<PathBuf>,
-}
-
-#[derive(Debug, Subcommand)]
-enum Command {
-    /// Print the manifest to register with `PUT /v1/hosted/brokers`.
-    Manifest,
-    /// Drop and replay each tenant's derived tables from the event log (refused while the broker
-    /// runs).
-    Rebuild {
-        /// The broker's state directory.
-        #[arg(long)]
-        state_dir: PathBuf,
-    },
-}
 
 #[tokio::main]
 async fn main() {
@@ -65,6 +27,25 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if let Some(Command::Rebuild { state_dir }) = args.command {
         let n = vam_memory::rebuild::rebuild(&state_dir, chrono::Utc::now())?;
         println!("rebuilt {n} tenant database(s)");
+        return Ok(());
+    }
+    #[cfg(feature = "bench")]
+    if let Some(Command::Import {
+        state_dir,
+        tenant,
+        file,
+        rules,
+    }) = args.command
+    {
+        let rules = vam_memory::rules::Rules::load(rules.as_deref())?;
+        let counts = vam_memory::import::import_turns(
+            &state_dir,
+            &tenant,
+            &file,
+            &rules,
+            chrono::Utc::now(),
+        )?;
+        println!("{counts}");
         return Ok(());
     }
     let (Some(socket), Some(state_dir)) = (args.socket.clone(), args.state_dir.clone()) else {

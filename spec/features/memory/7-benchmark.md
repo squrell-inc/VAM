@@ -52,7 +52,7 @@ tool and add their row, so each one shows before and after.
 build) THE SYSTEM SHALL have no `import` subcommand, so `vam-memory-broker import` exits non-zero
 as an unknown subcommand, and the manifest is unchanged.
 Proves: Unit (`cargo test -p vam-memory`, no features): vam-memory::cli::import_is_absent_without_the_bench_feature; `scripts/release/test/build.test.sh` asserts the release build line names no `bench` feature and no `vam-memory-bench` package
-Status: pending
+Status: met
 
 **MBM-R2** WHEN `vam-memory-broker import --state-dir <dir> --tenant <id> --file <turns.jsonl>
 [--rules <file>]` runs in a bench build THE SYSTEM SHALL, for each line `{user, agent, text,
@@ -62,12 +62,12 @@ storage shape as M8's episodes, MEI-R11, which differ only in source `said` and 
 `fact_texts` row (MB-R28) and its FTS row; events hold id and SHA-256 only. It prints counts,
 never text.
 Proves: Unit: vam-memory::import::{turns_become_facts_with_their_own_dates, the_event_holds_no_text, output_has_counts_only}
-Status: pending
+Status: met
 
 **MBM-R3** WHEN the tenant database already holds any event, or the state lock is held by a
 running broker THE SYSTEM SHALL refuse with exit non-zero and write nothing.
 Proves: Unit: vam-memory::import::{a_tenant_with_memory_is_refused, a_running_broker_blocks_import}
-Status: pending
+Status: met
 
 **MBM-R4** WHEN any line is bad (not JSON, a missing field, a bad time, empty text, text over 500
 chars, a user or agent the scope key cannot hold), the tenant id is invalid (`valid_tenant`), or a
@@ -75,13 +75,13 @@ scope would pass the cap (the rules file's `max_facts.personal` before M8; once 
 episode cap of MEI-R13, since imported rows are lobe `episode` and then count as episodes) THE SYSTEM SHALL check the whole file before
 writing, refuse naming the first bad line number, and write nothing.
 Proves: Unit: vam-memory::import::{a_bad_line_is_named_and_nothing_is_written, text_over_500_chars_is_refused, a_scope_over_the_cap_is_refused}; after M8 the same test runs against the episode cap (M8 owns that change)
-Status: pending
+Status: met
 
 **MBM-R5** WHEN `rebuild` runs on an imported tenant THE SYSTEM SHALL produce the same facts,
 with the same valid-from times, and today's `recall` finds them; facts recorded at import time are
 not retired as unused by MB-R16 within the retention days.
 Proves: Unit: vam-memory::import::{rebuild_keeps_imported_dates, imported_facts_are_not_retired_on_recall}
-Status: pending
+Status: met
 
 ### Bench tool (`bench/memory`, package `vam-memory-bench`)
 
@@ -89,14 +89,14 @@ Status: pending
 out of every shipped crate's dependencies and out of the release binary list; it depends on
 `vam-memory` with feature `bench` and on no vamd crate (`vam-orchestrator`, `vam-runtime`).
 Proves: Unit: vam-memory-bench::layout::{no_workspace_crate_depends_on_the_bench, the_bench_uses_no_vamd_crate}; `scripts/release/test/build.test.sh` (as MBM-R1)
-Status: pending
+Status: met
 
 **MBM-R7** WHEN `vam-memory-bench fetch` runs THE SYSTEM SHALL download each dataset from the URL
 pinned in `bench/memory/datasets.toml` into the cache dir (`$VAM_BENCH_DATA`, default
 `target/bench-data`), check its SHA-256 against the pinned one, and on mismatch delete the file and
 exit non-zero. No dataset file is committed; every other command reads only the cache.
 Proves: Unit: vam-memory-bench::fetch::{a_matching_hash_is_kept, a_hash_mismatch_is_refused_and_nothing_is_kept} (local `file://` fixtures, no network)
-Status: pending
+Status: met
 
 **MBM-R8** WHEN the LoCoMo adapter runs THE SYSTEM SHALL write one scope per conversation (user
 `locomo-<sample_id>`, agent `urn:vam:bench:memory`), one turn line per dialogue turn with text
@@ -104,20 +104,20 @@ Status: pending
 session's date plus one second per turn index, and one question line `{id, category, question,
 answer, question_date}` per QA item, `question_date` being the last session's date.
 Proves: Unit: vam-memory-bench::locomo::{turns_carry_speaker_and_session_date, questions_keep_their_category, fixture_parses}
-Status: pending
+Status: met
 
 **MBM-R9** WHEN the LongMemEval-S adapter runs THE SYSTEM SHALL write one scope per question (user
 `lme-<question_id>`), every haystack turn with text `user: <text>` or `assistant: <text>` and
 `said_at` from `haystack_dates` plus one second per turn index, and one question line with
 `question_type`, `question_date`, `answer` and `abstention: true` for ids ending `_abs`.
 Proves: Unit: vam-memory-bench::longmemeval::{each_question_has_its_own_scope, turns_carry_role_and_date, abstention_is_marked}
-Status: pending
+Status: met
 
 **MBM-R10** WHEN an adapter meets a turn over 500 chars THE SYSTEM SHALL split it at word
 boundaries into lines of at most 500 chars with the same speaker prefix and `said_at`; both
 systems get the same `turns.jsonl` and `questions.jsonl`, and `turns.jsonl` is MBM-R2's format.
 Proves: Unit: vam-memory-bench::normal::{a_long_turn_splits_on_words, the_turn_file_is_the_import_format}
-Status: pending
+Status: met
 
 **MBM-R11** WHEN the bench retrieves for system `vam-keyword` THE SYSTEM SHALL run the import
 (MBM-R2, same library function) into a fresh state dir with a bench rules file
@@ -126,7 +126,7 @@ caller stamped for that scope (tenant `bench`, empty `run_source`, empty `app_id
 `{scope: personal, query: <question, cut at a word boundary to 500 chars>, limit: 10}`, and write
 `retrieved.jsonl` `{question_id, system, items: [{date, text}], context_bytes, latency_ms}`.
 Proves: Unit: vam-memory-bench::vam::{retrieval_uses_todays_recall, the_query_is_the_question_text, retrieved_lines_have_the_shared_shape}
-Status: pending
+Status: met
 
 **MBM-R12** WHEN the mem0 runner (`bench/memory/mem0/run.py`, `mem0ai` pinned to one exact version
 in `requirements.txt`) runs THE SYSTEM SHALL add each scope's turns with `user_id` = the scope user
@@ -134,7 +134,7 @@ and text `[<said_at date>] <text>`, with mem0's LLM set to the run's answer mode
 named in its config file, then `search(question, user_id, limit=10)` per question, and write
 `retrieved.jsonl` in MBM-R11's shape with `system: mem0-oss@<version>`.
 Proves: Unit: vam-memory-bench::retrieved::a_mem0_fixture_file_parses (the runner itself needs network and is not run in CI)
-Status: pending
+Status: met
 
 **MBM-R13** WHEN the answer step runs THE SYSTEM SHALL build each prompt from the one template
 `bench/memory/prompts/answer.txt` (question, question date, items as `- (<date>) <text>`),
@@ -142,7 +142,7 @@ identical for every system, call an OpenAI-compatible `/chat/completions` at `--
 `--answer-model`, temperature 0 and a fixed output-token cap, and record prompt and completion
 tokens per answer. The key comes from an env var only and is never written to a file or log.
 Proves: Unit: vam-memory-bench::answer::{every_system_gets_the_same_prompt, usage_is_recorded, the_key_is_never_written}
-Status: pending
+Status: met
 
 **MBM-R14** WHEN the judge step runs THE SYSTEM SHALL score each answer with `--judge-model` using
 the dataset's standard judge prompt (`prompts/judge-locomo.txt`, the mem0 paper's J prompt;
@@ -150,19 +150,19 @@ the dataset's standard judge prompt (`prompts/judge-locomo.txt`, the mem0 paper'
 strictly (an unparsable verdict is wrong and counted `judge_unparsed`), and compute token F1
 locally.
 Proves: Unit: vam-memory-bench::judge::{verdicts_parse_strictly, unparsable_counts_wrong, f1_matches_reference_cases}
-Status: pending
+Status: met
 
 **MBM-R15** WHEN `vam-memory-bench run` is about to call any model THE SYSTEM SHALL print the
 planned call count (questions x systems x runs x 2) and stop unless `--yes` is given, and refuse to
 start without an explicit `--base-url` (no default endpoint).
 Proves: Unit: vam-memory-bench::run::{no_model_call_without_yes, no_default_endpoint}
-Status: pending
+Status: met
 
 **MBM-R16** WHEN a run is stopped and started again THE SYSTEM SHALL reuse answers and verdicts
 cached in the cache dir by (question, system, run index, model, prompt SHA-256) and call the model
 only for the missing ones.
 Proves: Unit: vam-memory-bench::run::a_resumed_run_calls_only_for_missing_items
-Status: pending
+Status: met
 
 **MBM-R17** WHEN scoring THE SYSTEM SHALL repeat answer and judge `--runs` times (default 3) over
 one retrieval per system, and report per dataset and system: J mean and spread over runs; LoCoMo
@@ -170,7 +170,7 @@ overall for categories 1 to 4 and category 5 separately, and per category; LongM
 per `question_type` and for abstention; F1; mean context bytes and answer tokens per question;
 `vam-keyword` recall latency p50 and p95; counts of questions, errors and `judge_unparsed`.
 Proves: Unit: vam-memory-bench::score::{locomo_category_5_is_separate, longmemeval_reports_each_type, spread_is_over_runs}
-Status: pending
+Status: met
 
 **MBM-R18** WHEN a run finishes THE SYSTEM SHALL write `bench/results/memory/<YYYY-MM-DD>-<dataset>.json`
 holding, per system row: system id and version (VAM git commit, mem0ai version), dataset name and
@@ -178,14 +178,14 @@ SHA-256, answer model, judge model, prompt SHA-256s, runs and the MBM-R17 number
 the table `bench/results/memory/README.md` from every result file. Committed files hold no dataset
 text, question, gold or model answer; per-question outputs stay in the cache dir.
 Proves: Unit: vam-memory-bench::report::{the_result_file_names_models_and_hashes, the_result_file_holds_no_dataset_text, the_table_is_regenerated_from_all_files}
-Status: pending
+Status: met
 
 **MBM-R19** WHEN CI runs THE SYSTEM SHALL test the whole pipeline (adapt, import, recall, answer,
 judge, score, report) on tiny fixtures (`bench/memory/tests/fixtures/locomo-mini.json`,
 `longmemeval-mini.json`, a few hand-written turns each) with a scripted mock model behind the same
 `ChatModel` trait, with no network and no key.
 Proves: Unit: vam-memory-bench::pipeline::the_mini_datasets_score_end_to_end_with_a_mock_model
-Status: pending
+Status: met
 
 **MBM-R20** WHEN M7 closes THE SYSTEM SHALL have one committed result file per dataset with rows
 `vam-keyword` and `mem0-oss`, same answer and judge model, 3 runs, as the lane's baseline (the
@@ -193,6 +193,7 @@ tracker's "Benchmark delta" for M8 onward names it). Paid runs need the owner's 
 (`design/benchmark.md` §4).
 Proves: Unproven (the result files themselves; reviewed at phase close)
 Status: pending
+Unproven: paid runs wait for Roshan's word
 
 ## Scenarios to add
 
@@ -203,7 +204,9 @@ pipeline test are its proof. Must stay green: the M4 to M6 memory scenarios (shi
 
 - Broker: new `import.rs` behind `#[cfg(feature = "bench")]` and a `Store::import_turns` entry
   that takes valid-from explicitly (today `save_fact_keyed` sets valid-from = recorded); the
-  subcommand and the bench tool call the same function. Rebuild copies `source`, so `import` survives.
+  subcommand and the bench tool call the same function. Rebuild copies `source` (built in W1: the
+  `added` event's `detail` now holds `source`, `said` for a save and `import` here; replay reads it and
+  treats an event without it, every M4 to M6 one, as `said`), so `import` survives.
 - `bench/memory` joins workspace `members` (CI tests it); release builds never select it. Uses the
   workspace `reqwest`, so `Cargo.lock` gains no new crate if possible.
 - Scale: LongMemEval-S is about 500 scopes x ~500 turns in one tenant; cap 10000 per scope holds.
@@ -225,6 +228,7 @@ pipeline test are its proof. Must stay green: the M4 to M6 memory scenarios (shi
 |---|---|---|---|---|---|
 | 2026-12-07 | `design/benchmark.md` decision 7 | B | pending owner (OQ1) | spec | A second harness for memory QA datasets, outside the scenario runner; results under `bench/results/memory/`, not the task-set JSON. |
 | 2026-12-07 | design `memory-broker.md` §5 "fresh thread" | A | pending owner (OQ2) | spec | M7 retrieves through the library `recall` directly, not through a vamd thread and the `memory` tool; end-to-end is Later 1. |
+| 2026-12-07 | MBM-R5 (build note "Rebuild copies `source`") | A | coordinator for Roshan (plan OQ1 default) | W1 | The note was not true of M4 to M6: neither the `added` event nor replay carried `source` (replay wrote `said`). W1 stores `source` in the event `detail` and replay reads it, defaulting to `said`; no migration, no proto change. |
 
 ## Open questions (each with a recommended answer)
 

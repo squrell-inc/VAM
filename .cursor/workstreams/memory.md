@@ -674,7 +674,7 @@ onward cite MBM-R20's files once they exist.
 
 #### Items
 
-- [ ] **MBM-7.0** (W0; no requirement flips except R6): crate skeleton `bench/memory` (package `vam-memory-bench`,
+- [x] **MBM-7.0** (W0; no requirement flips except R6): crate skeleton `bench/memory` (package `vam-memory-bench`,
   `publish = false`, `license.workspace`, bin `vam-memory-bench`, deps `vam-memory = { path, features =
   ["bench"] }`, workspace `reqwest`/`serde`/`serde_json`/`sha2`/`tokio`/`clap`, dev `tempfile`; nothing new in
   `Cargo.lock` if avoidable), added to workspace `members`; `vam-memory` gains `[features] bench = []` (empty).
@@ -690,7 +690,7 @@ onward cite MBM-R20's files once they exist.
   half). Red for the right reason: none needed (no product behaviour yet); wrong: any change to a shipped crate
   other than the empty feature. Checks: `cargo test -p vam-memory-bench`, `scripts/release/test/run.sh build`,
   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`.
-- [ ] **MBM-7.1** (W1, `brokers/vam-memory/**` only; MBM-R1, R2, R3, R4, R5): new `src/cli.rs` (lib) holding
+- [x] **MBM-7.1** (W1, `brokers/vam-memory/**` only; MBM-R1, R2, R3, R4, R5): new `src/cli.rs` (lib) holding
   the clap `Args`/`Command` the bin now parses through, `Import { state_dir, tenant, file, rules }` only under
   `#[cfg(feature = "bench")]`; test `cli::import_is_absent_without_the_bench_feature` is
   `#[cfg(not(feature = "bench"))]` (OQ2). New `src/import.rs` behind `bench`: `pub fn import_turns(state_dir,
@@ -706,14 +706,14 @@ onward cite MBM-R20's files once they exist.
   `check_save`'s `may`/`must_not` and `refuse_secret` (spec R4's list is the whole check, OQ3). Read as tenant
   isolation and refusal code: every refusal before the first write; a tenant with memory is never touched.
   Tests: the spec's `vam-memory::{cli,import}` names plus `rebuild` keeps M4 facts `said`.
-- [ ] **MBM-7.2** (W2, `bench/memory/src/{fetch,locomo,longmemeval,normal}.rs` only; MBM-R7, R8, R9, R10):
+- [x] **MBM-7.2** (W2, `bench/memory/src/{fetch,locomo,longmemeval,normal}.rs` only; MBM-R7, R8, R9, R10):
   `fetch` (cache `$VAM_BENCH_DATA`, default `target/bench-data`; `file://` read directly, `https://` through
   `reqwest` with the workspace rustls roots, OQ6; hash mismatch deletes and exits non-zero); LoCoMo and
   LongMemEval-S adapters writing `turns.jsonl` (MBM-R2's format, user `locomo-<sample_id>` / `lme-<question_id>`,
   agent `urn:vam:bench:memory`) and `questions.jsonl`; `normal` word-boundary split at 500 chars (a single word
   over 500 chars is hard-split, OQ7). Pure data code, no broker call. Tests: the spec's `vam-memory-bench::{fetch,
   locomo,longmemeval,normal}` names on the W0 fixtures.
-- [ ] **MBM-7.3** (W3, `bench/memory/src/{vam,retrieved,model,answer,judge,run,score,report,pipeline}.rs`,
+- [x] **MBM-7.3** (W3, `bench/memory/src/{vam,retrieved,model,answer,judge,run,score,report,pipeline}.rs`,
   `bench/memory/mem0/run.py`, `bench/results/memory/README.md` generator; MBM-R11..R19): `vam` retrieval calls
   `vam_memory::import::import_turns` into a fresh temp state dir with a bench `Rules` (`max_facts.personal:
   10000`), then `recall::recall` per question with `Caller { tenant: "bench", user, agent, run_source: "",
@@ -732,10 +732,10 @@ onward cite MBM-R20's files once they exist.
 
 | Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| M7 W0 | MBM-7.0 | MBM-R6 (layout + release line) | Sonnet 5.5 medium (new workspace member, fixtures, pinned hashes, release-test assertion) | 60 min | approval | no | `CI: scenarios=node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request tests=workspace` | [ ] | |
-| M7 W1 | MBM-7.1 | MBM-R1..R5 | Sonnet 5.5 high (tenant isolation and the import refusal rules; event shape change touches replay) | 120 min | W0 | no | `CI: scenarios=node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,a-pinned-fact-is-in-the-next-threads-prompt,recall-is-never-offered-to-the-model` | [ ] | |
-| M7 W2 | MBM-7.2 | MBM-R7..R10 | Sonnet 5.5 medium (data adapters on fixtures, no broker call) | 90 min | W0 | no | no `CI:` line (affected scope selects `vam-memory-bench`) | [ ] | |
-| M7 W3 | MBM-7.3 | MBM-R11..R19 | Sonnet 5.5 medium (pipeline glue, mock model, report; no security path — the bench caller is synthetic) | 180 min | W1, W2 | no | no `CI:` line (affected scope selects `vam-memory-bench`) | [ ] | |
+| M7 W0 | MBM-7.0 | MBM-R6 (layout + release line) | Sonnet 5.5 medium (new workspace member, fixtures, pinned hashes, release-test assertion) | 60 min | approval | no | `CI: scenarios=node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request tests=workspace` | [x] | |
+| M7 W1 | MBM-7.1 | MBM-R1..R5 | Sonnet 5.5 high (tenant isolation and the import refusal rules; event shape change touches replay) | 120 min | W0 | no | `CI: scenarios=node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,a-pinned-fact-is-in-the-next-threads-prompt,recall-is-never-offered-to-the-model` | [x] | |
+| M7 W2 | MBM-7.2 | MBM-R7..R10 | Sonnet 5.5 medium (data adapters on fixtures, no broker call) | 90 min | W0 | no | no `CI:` line (affected scope selects `vam-memory-bench`) | [x] | |
+| M7 W3 | MBM-7.3 | MBM-R11..R19 | Sonnet 5.5 medium (pipeline glue, mock model, report; no security path — the bench caller is synthetic) | 180 min | W1, W2 | no | no `CI:` line (affected scope selects `vam-memory-bench`) | [x] | |
 
 **Order:** W0 first (the member, the feature and the fixtures every later wave reads). W1
 (`brokers/vam-memory/**` only) and W2 (`bench/memory/**` only) share no file and run in parallel in separate

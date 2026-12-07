@@ -18,6 +18,7 @@ members = [
     "brokers/vam-schedule",
     "brokers/vam-notify",
     "brokers/vam-memory",
+    "bench/memory",
 ]
 # Vendored third-party crate with a local patch (see third_party/ext4-view/VAM-PATCH.txt).
 exclude = ["third_party/ext4-view"]

@@ -1,0 +1,117 @@
+[
+  {
+    "sample_id": "conv-1",
+    "conversation": {
+      "speaker_a": "Caroline",
+      "speaker_b": "Melanie",
+      "session_1_date_time": "1:56 pm on 8 May, 2023",
+      "session_1": [
+        {
+          "speaker": "Caroline",
+          "dia_id": "D1:1",
+          "text": "Hey Mel! I went to a support group yesterday."
+        },
+        {
+          "speaker": "Melanie",
+          "dia_id": "D1:2",
+          "text": "That sounds great. I painted a sunrise last week.",
+          "img_url": [
+            "https://example.invalid/sunrise.jpg"
+          ],
+          "blip_caption": "a painting of a sunrise over a lake"
+        },
+        {
+          "speaker": "Caroline",
+          "dia_id": "D1:3",
+          "text": "I have been thinking about the hiking trip we planned for the autumn and I keep going back and forth about which trail to pick, because the ridge walk has the best views but the valley loop is gentler on my knee, and my sister said the weather turns quickly up there so we should pack layers, a stove, a map, plenty of water, and maybe a spare pair of socks in case the stream crossing is deeper than last year, which honestly worries me more than the climb itself, so I would like to hear what you think before I book the hut for the weekend."
+        }
+      ],
+      "session_2_date_time": "3:10 pm on 15 May, 2023",
+      "session_2": [
+        {
+          "speaker": "Melanie",
+          "dia_id": "D2:1",
+          "text": "We are going camping in June."
+        },
+        {
+          "speaker": "Caroline",
+          "dia_id": "D2:2",
+          "text": "Nice, I will bring the tent."
+        }
+      ]
+    },
+    "qa": [
+      {
+        "question": "When did Caroline go to the support group?",
+        "answer": "7 May 2023",
+        "evidence": [
+          "D1:1"
+        ],
+        "category": 2
+      },
+      {
+        "question": "What did Melanie paint?",
+        "answer": "a sunrise",
+        "evidence": [
+          "D1:2"
+        ],
+        "category": 1
+      },
+      {
+        "question": "What is Caroline's job?",
+        "adversarial_answer": "nurse",
+        "evidence": [],
+        "category": 5
+      }
+    ]
+  },
+  {
+    "sample_id": "conv-2",
+    "conversation": {
+      "speaker_a": "Jon",
+      "speaker_b": "Gina",
+      "session_1_date_time": "1:56 pm on 8 May, 2023",
+      "session_1": [
+        {
+          "speaker": "Jon",
+          "dia_id": "D1:1",
+          "text": "I lost my job at the bank."
+        },
+        {
+          "speaker": "Gina",
+          "dia_id": "D1:2",
+          "text": "I am sorry. What will you do now?"
+        }
+      ],
+      "session_2_date_time": "3:10 pm on 15 May, 2023",
+      "session_2": [
+        {
+          "speaker": "Jon",
+          "dia_id": "D2:1",
+          "text": "I am opening a dance studio."
+        },
+        {
+          "speaker": "Gina",
+          "dia_id": "D2:2",
+          "text": "I will help with the website."
+        }
+      ]
+    },
+    "qa": [
+      {
+        "question": "What is Jon opening?",
+        "answer": "a dance studio",
+        "evidence": [
+          "D2:1"
+        ],
+        "category": 1
+      },
+      {
+        "question": "Which company did Gina work for?",
+        "adversarial_answer": "the bank",
+        "evidence": [],
+        "category": 5
+      }
+    ]
+  }
+]
