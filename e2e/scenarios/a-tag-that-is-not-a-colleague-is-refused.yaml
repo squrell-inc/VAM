@@ -1,0 +1,42 @@
+id: a-tag-that-is-not-a-colleague-is-refused
+title: A tag that is not a colleague is refused and nothing starts
+tags: [members, chat]
+needs: process
+description: >
+  A message that tags an unknown id, the sender, a deactivated member, or five members is refused with mention_invalid, and no run is recorded.
+given:
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: asker }
+  - { piece: org-member-email, as: ada }
+  - { piece: org-member-name-not-a-slug-other, as: bob }
+  - { piece: org-member-name-not-a-slug, as: cy }
+  - { piece: org-member-same-local-part-north, as: nora }
+  - { piece: org-member-same-local-part-south, as: sam }
+  - agent-that-asks-colleagues
+when:
+  - chat: { text: "e2e-step:ask Ask them", as: asker, mentions: ["usr_aaaaaaaaaaaaaaaaaaaaaaaaaa"], refused: true }
+  - expect: { refused: true, contains: "mention_invalid:" }
+  - chat: { text: "e2e-step:ask Ask me", as: asker, mentions: ["{asker.userId}"], refused: true }
+  - expect: { refused: true, contains: "mention_invalid:" }
+  - chat: { text: "e2e-step:ask Ask all", as: asker, mentions: ["{ada.userId}", "{bob.userId}", "{cy.userId}", "{nora.userId}", "{sam.userId}"], refused: true }
+  - expect: { refused: true, contains: "mention_invalid:" }
+  - identity-request: { as: admin, credential: key, method: post, path: "/v1/users/{cy.userId}/deactivate", status: 200 }
+  - chat: { text: "e2e-step:ask Ask cy", as: asker, mentions: ["{cy.userId}"], refused: true }
+  - expect: { refused: true, contains: "mention_invalid:" }
+then:
+  - expect: { runs: { count: 0 } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/people.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/inbox.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: ask, stepStart: true }
+    reply: { text: "Nothing to do." }
+status: pending
+expectFail: { step: when.1, class: product }

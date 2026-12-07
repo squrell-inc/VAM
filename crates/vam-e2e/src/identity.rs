@@ -622,6 +622,10 @@ impl Engine {
             };
             out = out.replace(&format!("{{{alias}.{word}}}"), &value);
         }
+        if out.contains("{tag}") {
+            let token = unique_token(&[&self.ctx.scenario_id, &self.eff_tag().0]);
+            out = out.replace("{tag}", &token);
+        }
         Ok(out)
     }
 
@@ -1275,6 +1279,34 @@ mod tests {
         assert_eq!(
             scrub("403 old=abc new=def", &["abc", "def", ""]),
             "403 old=<secret> new=<secret>"
+        );
+    }
+
+    #[test]
+    fn alias_and_tag_placeholders_expand_in_chat_and_expect() {
+        let mut e = crate::engine::tests::engine_with_people();
+        e.ctx.scenario_id = "some-scenario".into();
+        e.ctx.cli_vars.insert("rq_thread".into(), "thr_1".into());
+        let text = e
+            .expand_chat_text(
+                "Ask {ada.username} ({ada.USERNAME}) {ada.userId} {tag} {{rq_thread}}",
+            )
+            .unwrap();
+        let token = unique_token(&["some-scenario", &e.eff_tag().0]);
+        assert_eq!(
+            text,
+            format!("Ask Ada.Lovelace@x.test (ADA.LOVELACE@X.TEST) usr_aaa {token} thr_1")
+        );
+        // A matcher value is expanded through every nesting level.
+        let mut v: serde_yaml::Value =
+            serde_yaml::from_str("{ contains: ['To ', '@{ada.username}'], n: 1 }").unwrap();
+        e.expand_chat_words_in(&mut v).unwrap();
+        assert_eq!(v["contains"][1].as_str(), Some("@Ada.Lovelace@x.test"));
+        // Unknown alias is a scenario error, plain braces are left alone.
+        assert!(e.expand_chat_text("{zed.userId}").is_err());
+        assert_eq!(
+            e.expand_chat_text("{contains} {{x}}").unwrap(),
+            "{contains} {{x}}"
         );
     }
 }
