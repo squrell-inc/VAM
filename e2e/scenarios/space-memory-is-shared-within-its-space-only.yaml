@@ -43,5 +43,4 @@ mock:
     reply: { text: "Nothing saved here." }
   - when: { step: other, stepStart: true }
     reply: { toolCall: { name: memory, args: { kind: space, query: standup }, unoffered: true } }
-status: pending
-expectFail: { step: when.6, class: product }
+status: active

@@ -407,7 +407,7 @@ impl Store {
                     &tx,
                     &scope_key,
                     key,
-                    &format!("Remembered {fact_id}"),
+                    &format!("Remembered {fact_id} ({})", new.scope.kind()),
                     &added_id,
                     &ts,
                 )?;

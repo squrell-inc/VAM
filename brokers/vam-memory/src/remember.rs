@@ -179,7 +179,7 @@ fn save(
     }
     // MB-R9: an exact duplicate answers its own id; `pin: true` pins an unpinned one.
     if let Some(live) = store.find_live_by_text(tenant, &scope, text)? {
-        let answer = format!("Remembered {}", live.id);
+        let answer = format!("Remembered {} ({}, already saved)", live.id, scope.kind());
         if pin && !live.pinned {
             check_pinned_cap(store, rules, tenant, &scope)?;
             let idem = key.map(|k| Idem {
@@ -219,7 +219,7 @@ fn save(
         pin,
     };
     let fact = store.save_fact_keyed(tenant, &new, key)?;
-    Ok(format!("Remembered {}", fact.id))
+    Ok(format!("Remembered {} ({})", fact.id, fact.scope))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -286,7 +286,7 @@ fn by_id(
     let Some((fact, scope)) = found else {
         return Err(ToolError::not_found());
     };
-    let answer = format!("{} {}", op.word(), fact.id);
+    let answer = format!("{} {} ({})", op.word(), fact.id, scope.kind());
     let idem = key.map(|k| Idem {
         key: k,
         result: &answer,
@@ -423,6 +423,55 @@ mod tests {
     }
 
     #[test]
+    fn answers_name_the_scope() {
+        let e = env();
+        let p = e
+            .run(&me(), save_args("mine", "preference", "personal"))
+            .unwrap();
+        assert_eq!(p, format!("Remembered {} (personal)", id_of(&p)));
+        let sp = person("u1", "a1", "sp1");
+        let s = e
+            .run(&sp, save_args("ours", "preference", "space"))
+            .unwrap();
+        assert_eq!(s, format!("Remembered {} (space)", id_of(&s)));
+        assert_eq!(
+            e.run(&sp, json!({"forget": id_of(&s)})).unwrap(),
+            format!("Forgot {} (space)", id_of(&s))
+        );
+        assert_eq!(
+            e.run(&me(), json!({"pin": id_of(&p)})).unwrap(),
+            format!("Pinned {} (personal)", id_of(&p))
+        );
+    }
+
+    #[test]
+    fn an_exact_duplicate_names_its_scope_and_says_already_saved() {
+        let e = env();
+        let sp = person("u1", "a1", "sp1");
+        let a = e
+            .run(&sp, save_args("ours", "preference", "space"))
+            .unwrap();
+        let n = e.events();
+        let b = e
+            .run(&sp, save_args("ours", "preference", "space"))
+            .unwrap();
+        assert_eq!(
+            b,
+            format!("Remembered {} (space, already saved)", id_of(&a))
+        );
+        assert_eq!(e.events(), n);
+        // Pinning through the duplicate still says already saved.
+        let mut args = save_args("ours", "preference", "space");
+        args["pin"] = json!(true);
+        let c = e.run(&sp, args).unwrap();
+        assert_eq!(
+            c,
+            format!("Remembered {} (space, already saved)", id_of(&a))
+        );
+        assert!(e.store.get("acme", &id_of(&a)).unwrap().unwrap().pinned);
+    }
+
+    #[test]
     fn exact_duplicate_returns_the_live_id() {
         let e = env();
         let a = e
@@ -438,7 +487,10 @@ mod tests {
                 save_args("  Reply in German ", "preference", "personal"),
             )
             .unwrap();
-        assert_eq!(a, b);
+        assert_eq!(
+            b,
+            format!("Remembered {} (personal, already saved)", id_of(&a))
+        );
         assert_eq!(e.events(), n);
         // Another scope key saves its own copy.
         let c = e
@@ -447,7 +499,7 @@ mod tests {
                 save_args("Reply in German", "preference", "personal"),
             )
             .unwrap();
-        assert_ne!(a, c);
+        assert_ne!(id_of(&a), id_of(&c));
         // A retired fact is not live: the same text saves anew.
         e.run(&me(), json!({"forget": id_of(&a)})).unwrap();
         let d = e
@@ -456,7 +508,7 @@ mod tests {
                 save_args("Reply in German", "preference", "personal"),
             )
             .unwrap();
-        assert_ne!(a, d);
+        assert_ne!(id_of(&a), id_of(&d));
     }
 
     #[test]
@@ -472,7 +524,10 @@ mod tests {
         let mut args = save_args("Reply in German", "preference", "personal");
         args["pin"] = json!(true);
         let b = e.run(&me(), args.clone()).unwrap();
-        assert_eq!(a, b);
+        assert_eq!(
+            b,
+            format!("Remembered {} (personal, already saved)", id_of(&a))
+        );
         assert!(e.store.get("acme", &id_of(&a)).unwrap().unwrap().pinned);
         assert_eq!(e.events(), n + 1);
         // Already pinned: nothing more appended.
@@ -584,7 +639,7 @@ mod tests {
         assert_eq!(
             e.run(&me(), save_args("one", "preference", "personal"))
                 .unwrap(),
-            a
+            format!("Remembered {} (personal, already saved)", id_of(&a))
         );
         assert_eq!(e.events(), n);
         // Pinning a duplicate at the pinned cap is refused, as a pin would be.
@@ -611,26 +666,26 @@ mod tests {
         );
         assert_eq!(
             e.run(&me(), json!({"pin": a})).unwrap(),
-            format!("Pinned {a}")
+            format!("Pinned {a} (personal)")
         );
         let n = e.events();
         assert_eq!(
             e.run(&me(), json!({"pin": a})).unwrap(),
-            format!("Pinned {a}")
+            format!("Pinned {a} (personal)")
         );
         assert_eq!(e.events(), n, "already pinned appends nothing");
         assert_eq!(
             e.run(&me(), json!({"unpin": a})).unwrap(),
-            format!("Unpinned {a}")
+            format!("Unpinned {a} (personal)")
         );
         assert_eq!(
             e.run(&me(), json!({"unpin": a})).unwrap(),
-            format!("Unpinned {a}")
+            format!("Unpinned {a} (personal)")
         );
         assert_eq!(e.events(), n + 1);
         assert_eq!(
             e.run(&me(), json!({"forget": a})).unwrap(),
-            format!("Forgot {a}")
+            format!("Forgot {a} (personal)")
         );
         let f = e.store.get("acme", &a).unwrap().unwrap();
         assert_eq!(f.retired_why.as_deref(), Some("forgotten"));
@@ -694,15 +749,15 @@ mod tests {
         let other = person("u2", "a2", "sp1");
         assert_eq!(
             e.run(&other, json!({"pin": s})).unwrap(),
-            format!("Pinned {s}")
+            format!("Pinned {s} (space)")
         );
         assert_eq!(
             e.run(&other, json!({"unpin": s})).unwrap(),
-            format!("Unpinned {s}")
+            format!("Unpinned {s} (space)")
         );
         assert_eq!(
             e.run(&other, json!({"forget": s})).unwrap(),
-            format!("Forgot {s}")
+            format!("Forgot {s} (space)")
         );
         // A Space fact is not reachable by someone with no Space.
         let s2 = id_of(
@@ -788,7 +843,7 @@ mod tests {
                 .unwrap(),
         );
         let p = e.run_keyed(&me(), json!({"pin": b}), "k2").unwrap();
-        assert_eq!(p, format!("Pinned {b}"));
+        assert_eq!(p, format!("Pinned {b} (personal)"));
         let u = e.run_keyed(&me(), json!({"unpin": b}), "k3").unwrap();
         assert_eq!(e.run_keyed(&me(), json!({"pin": b}), "k2").unwrap(), p);
         assert_eq!(e.run_keyed(&me(), json!({"unpin": b}), "k3").unwrap(), u);
