@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use vam_storage::thread_log::{
-    kind as record_kind, read_all_records, records_without_rollbacks, Part, Record,
-    TreeThreadStore, MAIN_LANE,
+    kind as record_kind, read_all_records, records_without_rollbacks, HeadThreadReader, Part,
+    Record, TreeThreadStore, MAIN_LANE,
 };
 
 use crate::session::ToolCatalogEntry;
@@ -96,17 +96,27 @@ pub fn count_reads(records: &[Record], run_id: &str) -> BTreeMap<String, u64> {
     reads
 }
 
-/// The receipt's memory facts for a run. A read that fails leaves them empty (a receipt is
-/// still issued).
+/// The receipt's memory facts for a run. The session's own tree is gone once the run ends, so
+/// the thread is read from the workspace's committed head (the live tree first, for a run whose
+/// session is still up). A read that fails leaves them empty (a receipt is still issued).
 pub fn receipt_facts(store: &SqliteWorkflowStore, run_id: &str) -> crate::receipt::MemoryFacts {
     let read = || -> Option<BTreeMap<String, u64>> {
         let session = store.get_run_session_id(run_id).ok().flatten()?;
-        let (_, thread) =
+        let (workspace_id, thread) =
             crate::run_checkpoint::thread_scope_for_session(store, &session, run_id).ok()?;
-        let root = crate::manager::drive9_layout()
-            .session_dir(&session)
-            .join("materialized");
-        let (records, _) = read_all_records(&TreeThreadStore::new(&root), &thread).ok()?;
+        let layout = crate::manager::drive9_layout();
+        let live = layout.session_dir(&session).join("materialized");
+        if live.is_dir() {
+            if let Ok((records, _)) = read_all_records(&TreeThreadStore::new(&live), &thread) {
+                if !records.is_empty() {
+                    return Some(count_reads(&records, run_id));
+                }
+            }
+        }
+        let chunks = vam_storage::ChunkStore::new(layout.clone());
+        let manifests = vam_storage::ManifestManager::new(layout, chunks.clone());
+        let reader = HeadThreadReader::new(&manifests, &chunks, workspace_id);
+        let (records, _) = read_all_records(&reader, &thread).ok()?;
         Some(count_reads(&records, run_id))
     };
     crate::receipt::MemoryFacts {

@@ -5630,6 +5630,29 @@ mod permissions_mode_tests {
         )
     }
 
+    /// A call as the guest makes it, presenting `digest` as the script digest.
+    fn call_presenting(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        name: &str,
+        digest: &str,
+    ) -> ToolIntentResponse {
+        ctx.handle_tool_intent_request(
+            store,
+            ToolIntentRequest {
+                lease: Some(lease()),
+                tool_name: name.to_string(),
+                arguments: None,
+                arguments_digest: None,
+                script_digest: Some(vam_spec::v1::Digest {
+                    algorithm: 1,
+                    hex_hash: digest.to_string(),
+                }),
+                call_id: String::new(),
+            },
+        )
+    }
+
     fn read_file_call(
         ctx: &SessionSecurityContext,
         store: &SqliteWorkflowStore,
@@ -6206,6 +6229,27 @@ mod permissions_mode_tests {
         );
         let ctx = context(&store);
         assert!(ctx.advertised_tool_names(&store).contains(&name));
+        let digest = vam_spec::validation::host_tool_digest("memory");
+        assert_eq!(
+            call_presenting(&ctx, &store, "memory", &digest).disposition,
+            Disposition::Authorized as i32
+        );
+        // The tamper check stays strict: a wrong or missing digest is refused.
+        assert_eq!(
+            call_presenting(&ctx, &store, "memory", "deadbeef").disposition,
+            Disposition::Denied as i32
+        );
+        assert_eq!(
+            call(&ctx, &store, "memory").disposition,
+            Disposition::Denied as i32
+        );
+        // Offered by default: the call with the host digest is authorized.
+        let store = setup(Some(with_default(ToolDefault::Allow, &[])), draft_ver());
+        let ctx = context(&store);
+        assert_eq!(
+            call_presenting(&ctx, &store, "memory", &digest).disposition,
+            Disposition::Authorized as i32
+        );
     }
 
     #[test]

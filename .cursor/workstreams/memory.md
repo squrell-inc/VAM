@@ -63,21 +63,21 @@ lines: MC-R3, R5, R8, R10, R11, R12, R15; MD-R4, R8, R9, R10, R13, R15; docs: MC
 
 #### Items
 
-- [ ] **MC-1.0** (W0, both phases; no requirement flips): S1-S6 `status: pending` with
+- [x] **MC-1.0** (W0, both phases; no requirement flips): S1-S6 `status: pending` with
   `expectFail: { step: when.N|then.N, class: product }`; world pieces above; harness: mock-script
   conditions `offersTool` and `systemContains` (`vam-inference/src/mock_script.rs`, OQ1) and agent-piece
   `copies: n` in `vam-e2e` (OQ2). Red for the right reason: S1 at the `memory` tool result, S2 at the
   control's "memory offered", S3 at `memory_not_found:`, S4/S5 at the agents answer, S6 at the control's
   agents answer. Wrong: any `given` failure, class `harness`/`scenario`. Checks:
   `scripts/e2e/run.sh --scenarios <S1..S6>`, `cargo run -p vam-e2e -- check`, the two crates' unit tests.
-- [ ] **MC-1.1** (W1, vam-runtime; MC-R1 guest side, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R15):
+- [x] **MC-1.1** (W1, vam-runtime; MC-R1 guest side, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R15):
   `memory` tool spec (input as MC-R1, `kind` enum from the advertised kinds, OQ3); offered only when
   advertised, also in the `agent.rs:122` fallback; new placeholder (`None` arm, `:219`), file arm kept;
   per-task in-memory copy map keyed by call id, cleared on compaction, resume and new task; `open` 16 KB
   pages with `[more: offset N]`; `query` word match, newest first, 200-char snippets; argument checks
   before any host call; `agents` → `memory_kind_unavailable:`; map section after the playbook offer,
   only when offered. Unit tests: the spec's named `vam-runtime::{agent,context_window,memory,instruction}` tests.
-- [ ] **MC-1.2** (W2, vam-orchestrator + docs; MC-R1 host side, R2, R13, R14): `memory_tool.rs` catalog
+- [x] **MC-1.2** (W2, vam-orchestrator + docs; MC-R1 host side, R2, R13, R14): `memory_tool.rs` catalog
   entry (read-only, never asks, `notifications_tool.rs` shape but decided like any built-in, no
   explicit-allow rule), pushed where built-ins are; receipt `memory.reads` per kind from the thread log
   (OQ4), absent when zero answered calls; `runtime/tools.md` section + rollout note. Flip S1-S3 to
@@ -87,9 +87,9 @@ lines: MC-R3, R5, R8, R10, R11, R12, R15; MD-R4, R8, R9, R10, R13, R15; docs: MC
 
 | Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| M1 W0 | MC-1.0 | none (S1-S6 red, right reason) | Sonnet 5.5 medium (harness Rust in two crates + six scenarios) | 75 min | approval | yes (`e2e/`, `vam-e2e`) | `CI: scenarios=a-cleared-tool-result-is-opened-with-memory,a-policy-that-denies-memory-leaves-the-tool-out,a-result-summarized-by-compaction-is-not-found-in-memory,the-assistant-finds-a-new-agent-with-memory-and-hands-it-work,agent-discovery-hides-restricted-agents-and-marks-the-ones-to-request,a-delegated-agent-cannot-discover-agents` | [ ] | |
-| M1 W1 | MC-1.1 | none alone (unit tests) | Sonnet 5.5 medium (new tool and state in the guest loop) | 120 min | W0 | yes (guest) | `CI: scenarios=a-cleared-tool-result-is-opened-with-memory,a-policy-that-denies-memory-leaves-the-tool-out,a-result-summarized-by-compaction-is-not-found-in-memory,follow-up-after-compaction,compaction-keeps-an-early-correction lane=yes` | [ ] | |
-| M1 W2 | MC-1.2 | S1, S2, S3 | Sonnet 5.5 medium (catalog + receipt schema) | 75 min | W0; merges after W1 | no | `CI: scenarios=a-cleared-tool-result-is-opened-with-memory,a-policy-that-denies-memory-leaves-the-tool-out,a-result-summarized-by-compaction-is-not-found-in-memory,follow-up-after-compaction,compaction-keeps-an-early-correction,agent-reads-what-waits-without-acting` | [ ] | |
+| M1 W0 | MC-1.0 | none (S1-S6 red, right reason) | Sonnet 5.5 medium (harness Rust in two crates + six scenarios) | 75 min | approval | yes (`e2e/`, `vam-e2e`) | `CI: scenarios=a-cleared-tool-result-is-opened-with-memory,a-policy-that-denies-memory-leaves-the-tool-out,a-result-summarized-by-compaction-is-not-found-in-memory,the-assistant-finds-a-new-agent-with-memory-and-hands-it-work,agent-discovery-hides-restricted-agents-and-marks-the-ones-to-request,a-delegated-agent-cannot-discover-agents` | [x] | |
+| M1 W1 | MC-1.1 | none alone (unit tests) | Sonnet 5.5 medium (new tool and state in the guest loop) | 120 min | W0 | yes (guest) | `CI: scenarios=a-cleared-tool-result-is-opened-with-memory,a-policy-that-denies-memory-leaves-the-tool-out,a-result-summarized-by-compaction-is-not-found-in-memory,follow-up-after-compaction,compaction-keeps-an-early-correction lane=yes` | [x] | |
+| M1 W2 | MC-1.2 | S1, S2, S3 | Sonnet 5.5 medium (catalog + receipt schema) | 75 min | W0; merges after W1 | no | `CI: scenarios=a-cleared-tool-result-is-opened-with-memory,a-policy-that-denies-memory-leaves-the-tool-out,a-result-summarized-by-compaction-is-not-found-in-memory,follow-up-after-compaction,compaction-keeps-an-early-correction,agent-reads-what-waits-without-acting` | [x] | |
 
 **Parallel:** W1 (vam-runtime only) and W2 (vam-orchestrator + docs) share no file and may run at the
 same time after W0; W2 rebases on the lane after W1 merges, then flips S1-S3 and pushes once. The
@@ -162,3 +162,4 @@ M1 W2's `memory_tool.rs`/`receipt.rs`, M2 W2 edits M1 W1's `memory.rs`/`instruct
 |---|---|
 | 2026-12-07 | Design approved; lane cut from `main` 4c354c1. |
 | 2026-12-07 | Specs M1 (MC, 15), M2 (MD, 16), M3 (MP, 8) approved under the fast-track instruction; independent spec review passed with no blocking findings. |
+| 2026-12-07 | M1 integration fix: S1, S2, S3 green and `active` (no `then` edited); `follow-up-after-compaction`, `compaction-keeps-an-early-correction`, `agent-reads-what-waits-without-acting` green. 2 fix cycles on S1 (cycle 1: guest presented no script digest for `memory`, now `host_tool_digest`, and the guest records a `tool.exec` span so `tool.completed` is emitted; cycle 2: receipt read the session tree that is gone after the run, now reads the committed head). All MC-R1..R15 `Status: met`. |

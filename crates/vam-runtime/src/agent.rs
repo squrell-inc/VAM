@@ -1152,7 +1152,18 @@ async fn run_react_loop(
                         Err(e) => format!("tool_error: {}", e),
                     }
                 } else if let Some(request) = memory_request.as_ref() {
-                    crate::memory::run(&memory_copies, request)
+                    let started = std::time::Instant::now();
+                    let answer = crate::memory::run(&memory_copies, request);
+                    let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
+                    crate::exec::record_local_tool_exec(
+                        tool_name,
+                        lease_urn,
+                        answer.starts_with("memory_"),
+                        started.elapsed(),
+                        trace_context,
+                        &answer,
+                    );
+                    answer
                 } else if crate::outbox::is_tool(tool_name) {
                     crate::outbox::execute(
                         lease,
@@ -2832,6 +2843,13 @@ fn resolve_script_digest(
     if crate::outbox::is_tool(tool_name) {
         return Some(crate::outbox::tool_digest(tool_name));
     }
+    // `memory` is answered in the VM, but vamd's catalog lists it as a host tool of its own:
+    // present the digest of that entry, so the PEP's tamper check stays strict.
+    if tool_name == crate::memory::TOOL_NAME {
+        return Some(vam_spec::validation::host_tool_digest(
+            crate::memory::TOOL_NAME,
+        ));
+    }
     if let Some(spec) =
         skills::boot_candidate_tools(skills_runtime.loaded_tools(), playbook_procedure, true)
             .into_iter()
@@ -3785,6 +3803,15 @@ mod prompt_tests {
             Some(vam_spec::validation::host_tool_digest(
                 skills::RUN_STEP_TOOL_NAME
             ))
+        );
+    }
+
+    #[test]
+    fn memory_presents_the_host_catalog_digest() {
+        let runtime = SkillsRuntime::default();
+        assert_eq!(
+            resolve_script_digest("memory", &Struct::default(), &runtime, ""),
+            Some(vam_spec::validation::host_tool_digest("memory"))
         );
     }
 

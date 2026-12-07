@@ -48,13 +48,13 @@ model a read-only built-in tool `memory` that never asks, with input `kind` (req
 and `limit` (1 to 10, default 5, with `query`), to every agent whose tool policy allows it,
 decided like any other built-in (no opt-in rule is needed under a default that allows read-only tools).
 Proves: a-cleared-tool-result-is-opened-with-memory
-Status: pending
+Status: met
 
 **MC-R2** WHEN the agent's policy denies `builtin:memory`, by a deny rule or by `default: deny` with no
 allow rule for it, THE SYSTEM SHALL not offer
 the `memory` tool and SHALL leave the map section out of the system prompt.
 Proves: a-policy-that-denies-memory-leaves-the-tool-out
-Status: pending
+Status: met
 
 **MC-R3** WHEN the host does not advertise `memory` (an older vamd with a new guest image) THE
 SYSTEM SHALL not offer the tool or the map section, and every other tool works as today.
@@ -66,7 +66,7 @@ SYSTEM SHALL use the placeholder `[Cleared <tool> result (<n> bytes, call <id>).
 memory {kind: run, open: <id>} if needed]` in place of the thread-log text at
 `context_window.rs:220`.
 Proves: a-cleared-tool-result-is-opened-with-memory; Unproven (unit test: vam-runtime::context_window::the_placeholder_points_to_memory)
-Status: pending
+Status: met
 
 **MC-R5** WHEN a cleared result was written to a file THE SYSTEM SHALL keep today's placeholder
 that points to the file (`context_window.rs:217`).
@@ -76,13 +76,13 @@ Status: met
 **MC-R6** WHEN the runtime clears a tool result THE SYSTEM SHALL keep the original text in the
 VM's memory, keyed by call id, for the current task while the VM holds it, and never write it anywhere.
 Proves: a-cleared-tool-result-is-opened-with-memory
-Status: pending
+Status: met
 
 **MC-R7** WHEN the model calls `memory` with `kind: run` and `open` naming a call cleared in
 this task since the last compaction THE SYSTEM SHALL return the stored text from `offset`, at
 most 16 KB, followed by `[more: offset N]` when cut, as a new tool result.
 Proves: a-cleared-tool-result-is-opened-with-memory; Unproven (unit test: vam-runtime::memory::open_returns_16_kb_pages_with_a_more_line)
-Status: pending
+Status: met
 
 **MC-R8** WHEN the model calls `memory` with `kind: run` and `query` THE SYSTEM SHALL return
 `{"results": [{"call", "tool", "bytes", "snippet"}]}` over this task's cleared results since the
@@ -95,7 +95,7 @@ Status: met
 task or before a resume, or whose result was summarized by compaction, THE SYSTEM SHALL answer `memory_not_found:` with text that says to
 re-run the tool.
 Proves: a-result-summarized-by-compaction-is-not-found-in-memory; Unproven (unit test: vam-runtime::memory::unknown_call_is_not_found)
-Status: pending
+Status: met
 
 **MC-R10** WHEN `kind` is unknown, both or neither of `query` and `open` are given, `open` is
 used with `kind: agents`, `offset` is given without `open`, `limit` is given with `open`, `offset`
@@ -132,7 +132,7 @@ additive `memory` object whose `reads` gives the number of answered `memory` cal
 refused call does not count), and never the query or the returned text; a run with no answered
 call has no `memory` object.
 Proves: a-cleared-tool-result-is-opened-with-memory; Unproven (unit test: vam-orchestrator::receipt::the_memory_block_counts_reads_per_kind)
-Status: pending
+Status: met
 
 **MC-R14** WHEN M1 ships THE SYSTEM SHALL describe the `memory` tool, the run kind, its errors and
 the new placeholder in `docs/src/content/docs/runtime/tools.md`, and note that vamd and the
