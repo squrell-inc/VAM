@@ -1,0 +1,54 @@
+id: an-agent-writes-a-binary-file-and-reads-its-type
+title: An agent writes a binary file from base64, reads back its type, and cannot edit it as text
+description: >
+  The agent saves a one-pixel picture by giving its bytes as base64, and the file holds exactly
+  those bytes. Reading the file answers with its type and size instead of text. Editing it as text
+  is refused, and so is a write whose base64 is not valid.
+tags: [workspace]
+needs: process
+given:
+  - org-admin
+  - agent-with-file-tools
+when:
+  - chat: "e2e-step:write Save the picture"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read Read the picture", thread: continue }
+  - chat: { text: "e2e-step:edit Edit the picture", thread: continue }
+  - chat: { text: "e2e-step:bad Save a broken picture", thread: continue }
+then:
+  - expect: { thread: { role: tool, contains: "Wrote 70 bytes" } }
+  - expect: { thread: { role: tool, contains: "[binary file: pic.png, image/png, 70 bytes]" } }
+  - expect: { thread: { role: tool, contains: "edit_file only edits text" } }
+  - expect: { thread: { role: tool, contains: "base64" } }
+expectFail: { step: then.0, class: product }
+guards:
+  - vam:crates/vam-runtime/src/primitives.rs
+mock:
+  - when: { step: write, afterTool: write_file }
+    reply: { text: saved }
+  - when: { step: write }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: pic.png
+          content_base64: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==
+  - when: { step: read, afterTool: read_file }
+    reply: { text: read }
+  - when: { step: read }
+    reply: { toolCall: { name: read_file, args: { path: pic.png } } }
+  - when: { step: edit, afterTool: edit_file }
+    reply: { text: refused }
+  - when: { step: edit }
+    reply:
+      toolCall:
+        name: edit_file
+        args: { path: pic.png, old_string: PNG, new_string: JPG }
+  - when: { step: bad, afterTool: write_file }
+    reply: { text: refused }
+  - when: { step: bad }
+    reply:
+      toolCall:
+        name: write_file
+        args: { path: broken.png, content_base64: "not*base64" }
+status: pending
