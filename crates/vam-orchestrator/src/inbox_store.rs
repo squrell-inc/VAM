@@ -376,8 +376,8 @@ impl SqliteWorkflowStore {
     /// returns them, text included, for the stop answer. Their text is cleared (decision 23)
     /// and the PENDING run of a queued message is cancelled.
     ///
-    /// A delegated child (`runs.source` `delegate:`) or a report task (`report:`) queued behind
-    /// the run is not the person's message and is kept: PA-R215 queues a child to start "when
+    /// A delegated child (`runs.source` `delegate:`), a report task (`report:`) or a reply
+    /// report (`request:`) queued behind the run is not the person's message and is kept: PA-R215 queues a child to start "when
     /// the Space frees", PA-R229 keeps every queued report, and a stop or a cancel frees the
     /// Space, so the starter starts them next. A report's `reported_at` is already set, so a
     /// discarded one would never arrive.
@@ -393,7 +393,8 @@ impl SqliteWorkflowStore {
                  WHERE run_id = ?1 AND state IN ('pending','queued')
                    AND NOT (mode = 'QUEUE' AND started_run_id IN
                             (SELECT run_id FROM runs
-                             WHERE source LIKE 'delegate:%' OR source LIKE 'report:%'))
+                             WHERE source LIKE 'delegate:%' OR source LIKE 'report:%'
+                                OR source LIKE 'request:%'))
                  ORDER BY seq"
             ))?;
             let rows = statement

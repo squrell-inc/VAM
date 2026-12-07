@@ -49,6 +49,7 @@ pub async fn run_queue_pass(state: &AppState) -> usize {
     let mut started = super::delegate_start::start_children(state).await;
     // Report runs of ended children (PA-3.8) start in the same pass, before queued messages.
     started += super::delegate_start::start_reports(state).await;
+    started += super::delegate_start::start_reply_reports(state).await;
     crate::inbox::queue_ended_runs_steers(store);
     let queued = match store.list_queued() {
         Ok(rows) => rows,
@@ -267,6 +268,11 @@ pub(crate) fn prepare_queued(state: &AppState, row: &InboxRow) -> Next {
         fail(state, row, &queued_run, &why, reason);
         return Next::Nothing;
     }
+    // The same for a queued reply report (AC-R52).
+    if let Some((reason, why)) = crate::requests::recheck_queued_reply_report(store, &queued_run) {
+        fail(state, row, &queued_run, &why, reason);
+        return Next::Nothing;
+    }
     let mut spec: RunSpec =
         match vam_spec::encoding::json_to_proto("vam.v1.RunSpec", &start.request) {
             Ok(spec) => spec,
@@ -334,5 +340,6 @@ fn fail(state: &AppState, row: &InboxRow, queued_run: &str, message: &str, reaso
     crate::delegation::never_started(&state.store, queued_run, reason);
     if failed {
         crate::delegation::report_not_delivered(&state.store, queued_run, reason);
+        crate::requests::reply_report_not_delivered(&state.store, queued_run, reason);
     }
 }

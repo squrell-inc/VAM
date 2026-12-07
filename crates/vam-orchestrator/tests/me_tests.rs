@@ -635,3 +635,36 @@ async fn notification_prefs_accept_request_received() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn notification_prefs_accept_request_replied_and_declined() {
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    store
+        .create_managed_user("alice", "alice", "alice-secret", UserRole::Member)
+        .unwrap();
+    let key = mint_owned_key(&store, "alice", MEMBER_SCOPES);
+    let app = test_app(app_state_http_only(store));
+
+    let (status, body) = send(&app, "GET", "/v1/me/notification-prefs", &key, None, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for kind in ["request.replied", "request.declined"] {
+        assert_eq!(body["effective"][kind], "immediate", "{kind}: {body}");
+    }
+    let (status, body) = send(
+        &app,
+        "PUT",
+        "/v1/me/notification-prefs",
+        &key,
+        Some("p1"),
+        r#"{"kinds":{"request.replied":"off"},"always":["request.declined"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["effective"]["request.replied"], "off", "{body}");
+    assert_eq!(
+        body["always"],
+        serde_json::json!(["request.declined"]),
+        "{body}"
+    );
+    assert_eq!(body["effective"]["request.declined"], "immediate", "{body}");
+}

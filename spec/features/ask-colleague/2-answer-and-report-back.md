@@ -108,7 +108,7 @@ primary agent stays `open`.
 Proves: a-request-to-a-colleague-who-is-deactivated-is-closed-and-reported; Unproven for the
 other cases (unit tests: vam-orchestrator::requests::tests::an_open_request_expires_after_14_days_once,
 vam-orchestrator::requests::tests::closed_when_the_space_is_gone_or_the_assistant_unusable_not_when_the_primary_changes)
-Status: pending
+Status: met
 
 **AC-R49** WHEN a request ends THE SYSTEM SHALL record for the asker `request.replied` (end
 `replied`) or `request.declined` (the other three), both `info`, verb `open`, subject the request
@@ -124,7 +124,7 @@ cap (api/notifications.rs:26) SHALL NOT apply to `request.received`, `request.re
 Proves: a-colleague-answers-and-the-reply-comes-back-to-the-asker, a-colleague-declines-and-the-asker-is-told,
 a-request-to-a-colleague-who-is-deactivated-is-closed-and-reported
 Contract: GET /v1/notifications, GET /v1/notifications/{id}, GET and PUT /v1/me/notification-prefs
-Status: pending
+Status: met
 
 **AC-R50** WHEN a request ends THE SYSTEM SHALL queue exactly one report run (a conditional
 `reported_at` with the insert, as delegation/report.rs:394) on the asker's Space and thread from
@@ -138,13 +138,13 @@ order), SHALL queue behind a live task and never steer, SHALL survive a Stop (to
 (notifications.rs:1122).
 Proves: a-colleague-answers-and-the-reply-comes-back-to-the-asker, a-reply-to-a-busy-asker-waits-and-survives-a-stop;
 Unproven (unit test: vam-orchestrator::requests::tests::reply_reports_never_join_and_start_in_end_order)
-Status: pending
+Status: met
 
 **AC-R51** WHEN vamd starts and on each receipt sweep THE SYSTEM SHALL queue the report of every
 ended request with no `reported_at`, beside `queue_due_reports` (bin/vamd.rs:647, :1046), so a
 restart between the end and the report still reports once.
 Proves: Unproven (unit test: vam-orchestrator::requests::tests::the_sweep_reports_ended_requests_once_after_a_restart)
-Status: pending
+Status: met
 
 **AC-R52** WHEN the report cannot be delivered, at queue or at start (asker deactivated, the
 asker's Space or thread gone, or the asker may no longer use that Space's agent) THE SYSTEM
@@ -153,7 +153,7 @@ SHALL start no report, set `reported_at`, and append the outbox event
 prefix by the delegation precedent, report.rs:36) `{requestId, fromRunId, reason}` (host ids only) on the asking
 run; the asker's notification stays readable.
 Proves: Unproven (unit test: vam-orchestrator::requests::tests::an_undelivered_reply_is_an_outbox_event)
-Status: pending
+Status: met
 
 **AC-R53** WHEN the report task starts THE SYSTEM SHALL give it the user message
 `<vam:reply from="{label} (@{username})" request="{id}" outcome="{end state}">`, then for
@@ -164,7 +164,7 @@ answer in 14 days; the request expired."; for `closed` "The request could not be
 Proves: a-colleague-answers-and-the-reply-comes-back-to-the-asker, a-colleague-declines-and-the-asker-is-told,
 a-request-to-a-colleague-who-is-deactivated-is-closed-and-reported; Unproven (unit test:
 vam-orchestrator::requests::tests::the_reply_fence_is_neutralised_for_each_outcome)
-Status: pending
+Status: met
 
 **AC-R54** WHEN the asker reads their thread's messages THE SYSTEM SHALL give the report's user
 message `author {kind: person, userId, label, username}` naming the recipient (label read when
@@ -182,7 +182,7 @@ Status: pending
 delegation cards follow their child (delegation.rs:1772); the Jig's `state` holds `open`,
 `replied`, `declined`, `expired` and `closed`.
 Proves: a-colleague-answers-and-the-reply-comes-back-to-the-asker, a-request-to-a-colleague-who-is-deactivated-is-closed-and-reported
-Status: pending
+Status: met
 
 **AC-R56** WHEN receipts are issued THE SYSTEM SHALL add, as `delegations` and `requestReports`
 are (receipt.rs:944-979): on the replying run `replies [{requestId, fromUserId, decision,

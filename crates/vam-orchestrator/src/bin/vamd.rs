@@ -661,6 +661,16 @@ async fn main() {
     if reported > 0 {
         tracing::info!("[vamd] queued {reported} delegation report(s)");
     }
+    // Requests that ended (or are due to) while vamd was down: expire and close, then report
+    // each end once (AC-R48, AC-R51).
+    let ended = vam_orchestrator::requests::end_due_requests(&store);
+    if ended > 0 {
+        tracing::info!("[vamd] ended {ended} request(s)");
+    }
+    let replied = vam_orchestrator::requests::queue_due_reply_reports(&store);
+    if replied > 0 {
+        tracing::info!("[vamd] queued {replied} reply report(s)");
+    }
     if jailed_node {
         // Jails of Firecrackers that are gone (a crash, a kill -9): their directories
         // and `/tmp` links. Live ones stay for the reconciliation that adopted them.
@@ -1057,6 +1067,9 @@ async fn main() {
                 // Due delegation reports, including those that waited a minute for a receipt
                 // that cannot be signed (PA-R225).
                 vam_orchestrator::delegation::queue_due_reports(&store);
+                // Open requests that are due end, and every end is reported once (AC-R48, R51).
+                vam_orchestrator::requests::end_due_requests(&store);
+                vam_orchestrator::requests::queue_due_reply_reports(&store);
             })
             .await;
         }

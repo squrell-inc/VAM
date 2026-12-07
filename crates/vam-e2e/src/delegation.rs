@@ -308,8 +308,7 @@ mod tests {
         );
         assert_eq!(listing_identity(Some("ada"), None).as_deref(), Some("ada"));
         assert_eq!(listing_identity(None, None), None);
-        let w: WaitRun =
-            serde_yaml::from_str("{ agent: asks, as: asker, within: 20s }").unwrap();
+        let w: WaitRun = serde_yaml::from_str("{ agent: asks, as: asker, within: 20s }").unwrap();
         assert_eq!(w.as_.as_deref(), Some("asker"));
     }
 

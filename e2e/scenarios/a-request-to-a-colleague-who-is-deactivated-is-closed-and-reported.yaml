@@ -52,5 +52,4 @@ mock:
           message: "Please send me the Q3 figures by Friday."
   - when: { contains: "<vam:reply" }
     reply: { text: "Ada has answered." }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
