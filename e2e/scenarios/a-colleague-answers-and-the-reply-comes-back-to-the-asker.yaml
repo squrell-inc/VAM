@@ -79,4 +79,4 @@ mock:
         name: request_reply
         args: { text: "Q3 figures attached in the next message: revenue 4.2M." }
 status: pending
-expectFail: { step: then.7, class: product }
+expectFail: { step: then.9, class: product }

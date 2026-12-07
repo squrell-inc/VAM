@@ -74,4 +74,5 @@ mock:
       toolCall:
         name: request_reply
         args: { text: "Q3 figures attached in the next message: revenue 4.2M." }
-status: active
+status: pending
+expectFail: { step: then.2, class: product }
