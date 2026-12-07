@@ -72,7 +72,7 @@ Status: unmet
 ### One shared list
 
 **MR-R5.** WHEN run start, allowed models, outcomes, run context or a session broker need the model list, THE SYSTEM SHALL read vamd's one shared list instead of building its own copy, and rebuild that list after every successful PUT or DELETE.
-Unproven: structural; CI grep check that `ModelCatalog::new()` appears only in `vam-inference` and in tests, plus unit test `put_rebuilds_the_shared_list` (new).
+Unproven: structural; CI grep check that `ModelCatalog::new()` appears in no non-test code of `vam-orchestrator`, plus unit test `put_rebuilds_the_shared_list` (new).
 Status: unmet
 
 **MR-R6.** WHEN a session starts, THE SYSTEM SHALL give its broker a snapshot of the shared list, so a record changed while the session runs takes effect only for sessions that start later.

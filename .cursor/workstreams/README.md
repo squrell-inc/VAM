@@ -26,6 +26,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `self-aware` | Self-aware: typed denials with a suggested fix, one-click agent version upgrade, agent-proposed changes, App version follow (`design/self-aware.md`) | active | S1 and S2 (plans not drafted) |
 | `vam-image` | VAM image: curated bases, skill lockfiles, `imageRef`, Vamfile Lite via the marketplace, full Vamfile later (`design/vam-image.md`) | active | 1 (plan not drafted) |
 | `schedule-lifecycle` | Schedule lifecycle: revoke shows on the schedule, user-direct create in the chosen workspace, version per fire, one schedule per workspace (`design/schedule-lifecycle.md`); branch `feat/scheduler-lifecycle` | active | 0: W0 to W5 done on the lane; release PR to `main` on the owner's word |
+| `model-registry` | Model records: stored model records with prices and modalities, operator add/override/disable, usage cost per provider and model (`design/model-registry.md`, specs in `spec/features/model-registry/`); branch `feat/model-registry` | active | MR1 build |
 | `primary-agent` | Primary agent, Part 1 (My assistant): a per-user assistant and a node default on `/v1/me`, depth-one delegation with reports, the app opens on the assistant (`design/primary-agent.md`, specs in `spec/features/primary-agent/`); branch `feat/primary-agent` | active | PA1 verified 2026-12-02 (#267, #269, #273, #275; listing vam-marketplace #25 held); PA2 verified 2026-12-02 (#265, #266, #268, #270) |
 
 ## Backlog (no tracker)
