@@ -175,7 +175,7 @@ M1 W2's `memory_tool.rs`/`receipt.rs`, M2 W2 edits M1 W1's `memory.rs`/`instruct
 
 ### Phase M4 — Memory broker and rules
 
-Spec `spec/features/memory/4-memory-broker.md` (MB-R1..R27). Branch `feat/memory`. Ships only with M5 (one
+Spec `spec/features/memory/4-memory-broker.md` (MB-R1..R28). Branch `feat/memory`. Ships only with M5 (one
 combined release). Code map: pattern `brokers/vam-schedule` (`manifest.rs` const + e2e-piece test,
 `serve.rs`, `state.rs:9-36` lock and 0700/0600, `store.rs:19` `MIGRATIONS` / `:1102` `migrate` by
 `user_version`, `clock.rs:9` `Clock`, `bin/vam-schedule-broker.rs:44` subcommands, `tools.rs:107`
@@ -293,3 +293,4 @@ All defaults below taken. OQ4: class A row on MB-R2, W2 adds `vam-memory-broker`
 | 2026-12-07 | D2 = yes (Roshan 16:39Z): `MAX_AGENTS` 20 -> 5, PA-R201 and MD-R13 rows recorded. |
 | 2026-12-07 | Part 3 design (`design/memory-personal.md`) approved: coordinator for Roshan, P1 by Roshan. Broker internals (`design/memory-broker.md`) approved by Roshan, Q1-Q10 as recommended. Decision 25 added. Phases M4-M16 listed; release is one combined release planned by the coordinator. |
 | 2026-12-07 | M4 built on the phase branch: W0 stub + S7-S9; W1 store (event log, fact_texts, rules, rebuild); W3 remember/recall/docs; W2 host-only exports + node init memory + bundle. Mock gains `unoffered: true` so S8 can send a call the model was never offered (harness only, no `then` change). S7, S8, S9 and the must-stay-green set pass locally. PR into the lane waits for #320. |
+| 2026-12-07 | M4 phase review: all 28 requirements met, no blocking finding. Class A rows added (R7 stricter split, R12 unknown keys ignored, R13 idempotency table, one-call-at-a-time mutex, mock `unoffered` flag); docs say `recall` is called from M5. Tracked: tenant ids that differ only by case on case-insensitive filesystems (Linux production unaffected); idempotency table pruning with M10; S8 could assert the refusal text. |

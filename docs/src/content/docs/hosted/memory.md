@@ -25,7 +25,7 @@ proves:
 | Tool | Side effect | Who calls it |
 |---|---|---|
 | `remember` | Local write, idempotent | The model, when its agent's policy allows `builtin:remember`. |
-| `recall` | Read only | `vamd` alone. The manifest names it in the label `vam.host_only`, so `vamd` never offers it to a model and refuses a model call to it. |
+| `recall` | Read only | `vamd` alone, from M5 (the `memory` tool's personal and Space kinds). The manifest names it in the label `vam.host_only`, so `vamd` never offers it to a model and refuses a model call to it. |
 
 The manifest is first party tier, needs no secrets, names no egress domains and no hooks, and requires the tenant, user and agent identity. `vam-memory-broker manifest` prints it.
 
@@ -116,7 +116,7 @@ Order of checks for a save: the locked gate, the arguments, the secret check, th
 
 ## `recall`
 
-`vamd` calls `recall {scope, query, limit}`. The tenant file and every id of the scope come from the stamped context. The `scope` argument only chooses `personal` or `space`. The locked gate applies except the person rule.
+From M5, `vamd` calls `recall {scope, query, limit}`. The tenant file and every id of the scope come from the stamped context. The `scope` argument only chooses `personal` or `space`. The locked gate applies except the person rule.
 
 * The search matches live facts of the scope on any word of `query`. Each word is quoted, so no search syntax gets through. Results are ordered by match quality, then newest first.
 * The answer is `{"facts":[{"id","text","category","date","pinned"}],"more":bool}`, with `date` the day the fact was recorded. It holds at most `limit` facts (1 to 10, default 5) and fits in 4 KB: whole facts are dropped, never cut, and `more` is set.
@@ -132,6 +132,8 @@ A fact nobody reads goes away. Every `remember` and `recall` call first retires,
 The broker logs fact ids, tenant ids and outcomes. It never writes fact text or a recall query to its log.
 
 ## Not built yet
+
+- `vamd` forwarding the `memory` tool's personal and Space kinds to `recall` (M5).
 
 * Embedding search. Search is by keyword only; the broker makes no network calls and holds no secret.
 * Strength scoring, tiers and a daily sweep. Purge and erase of retired text.

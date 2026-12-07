@@ -285,6 +285,10 @@ Status: met
 | 2026-12-07 | all | A | coordinator 2026-12-07 | spec | M4 must not release without M5 (shared-App `app_id` stamping lands in M5); releases are one combined release anyway. |
 | 2026-12-07 | MB-R28 (new), MB-R4, MB-R20 | B | coordinator 2026-12-07 (relaying #320 review; Roshan's standing rules) | n/a | Fact text kept out of events in a `fact_texts` table so purge and erase can remove the words (CodeRabbit on #320). |
 | 2026-12-07 | MB-R2 | A | orchestrator 2026-12-07 | n/a | The node bundle (release build and package scripts and their tests) carries `vam-memory-broker`, so `vam node init --broker memory` works from a bundle. |
+| 2026-12-07 | MB-R7 | A | orchestrator 2026-12-07 | n/a | The secret check also tries each untrimmed word and pieces split on `= : , ; " ' ( ) [ ] { } < >`, so `key=sk-...` is caught. |
+| 2026-12-07 | MB-R12 | A | orchestrator 2026-12-07 | n/a | Unknown argument keys on `remember` are ignored (ids in arguments are never read); only wrong types of known keys are `memory_bad_request:`. |
+| 2026-12-07 | MB-R13, MB-R20 | A | orchestrator 2026-12-07 | n/a | Idempotency results live in an `idempotency(scope_key, key, result, event_id, recorded)` table written in the event's transaction; not derived, untouched by rebuild; pruned with M10. |
+| 2026-12-07 | build note | A | orchestrator 2026-12-07 | n/a | The broker runs one call at a time (one mutex) so a check and its write cannot interleave. The e2e mock gains `unoffered: true` (test only) so S8 can send a call the model was never offered. |
 
 ## Open questions (each with a recommended answer)
 
