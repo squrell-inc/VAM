@@ -1,6 +1,6 @@
 # Memory layer, Parts 1 and 2: memory map and agent discovery
 
-Status: **approved 2026-12-07** (Roshan approved the scope and scope questions 3 to 7 by name;
+Status: **shipped 2026-12-07** (approved 2026-12-07) (Roshan approved the scope and scope questions 3 to 7 by name;
 design approved on his behalf under his fast-track instruction, D1 and D3 to D7 as recommended,
 D2 pending with Roshan). Read against VAM `main` at `4c354c1` and vam-marketplace `main` at
 `247eb26`. Lane branch: `feat/memory`. Specs: `spec/features/memory/<n>-<slug>.md`.

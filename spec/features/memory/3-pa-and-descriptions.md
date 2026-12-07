@@ -4,7 +4,8 @@ code: MP
 lane: memory
 phase: M3
 title: Squrell PA and descriptions
-status: verified
+status: shipped
+shipped_on: 2026-12-07 (release PR to main)
 approved_by: orchestrator on Roshan's behalf (fast-track instruction, 2026-12-07)
 approved_on: 2026-12-07
 design: design/memory.md (sections 7, 8 row M3, 9 D6 and D7)

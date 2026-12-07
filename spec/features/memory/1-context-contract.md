@@ -4,7 +4,8 @@ code: MC
 lane: memory
 phase: M1
 title: Context contract
-status: verified
+status: shipped
+shipped_on: 2026-12-07 (release PR to main)
 approved_by: orchestrator on Roshan's behalf (fast-track instruction, 2026-12-07)
 approved_on: 2026-12-07
 design: design/memory.md (sections 2, 3, 4, 5, 6, 7, 8 row M1, 9 D5)
