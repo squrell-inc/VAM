@@ -1,0 +1,35 @@
+id: a-policy-that-denies-memory-leaves-the-tool-out
+title: An agent whose policy denies memory is not offered the tool or its section of the prompt
+tags: [chat, context, permissions]
+needs: process
+description: >
+  One agent may use memory and one has a deny rule on it. The first sees the tool and the memory section of the system prompt; the second sees neither, so the model has no way to ask for it.
+given:
+  - org-admin
+  - { piece: agent-with-builtins-and-memory, as: allowed }
+  - { piece: agent-that-may-not-use-memory, as: denied }
+when:
+  - chat: { text: "e2e-step:control Do you have memory?", agent: allowed }
+  - expect: { thread: { role: assistant, contains: "memory offered" } }
+  - chat: { text: "e2e-step:denied Do you have memory?", agent: denied }
+then:
+  - expect: { thread: { role: assistant, contains: "memory absent" } }
+  - expect: { thread: { role: assistant, contains: "memory still", absent: true } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+mock:
+  - when: { step: control, offersTool: memory, systemContains: "## Memory" }
+    reply: { text: "memory offered" }
+  - when: { step: control }
+    reply: { text: "memory absent" }
+  - when: { step: denied, offersTool: memory }
+    reply: { text: "memory still offered as a tool" }
+  - when: { step: denied, systemContains: "## Memory" }
+    reply: { text: "memory still described in the prompt" }
+  - when: { step: denied }
+    reply: { text: "memory absent" }
+status: pending
+expectFail: { step: when.1, class: product }

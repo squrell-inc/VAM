@@ -87,6 +87,10 @@ pub struct WorldPiece {
     /// `secret` only: the hosts an egress secret is pinned to.
     #[serde(default)]
     pub allowed_destinations: Vec<String>,
+    /// `agent` only: make `n` agents, `<name>-1` to `<name>-<n>`, each from this body (`{{name}}`
+    /// becomes the copy's name), released like the piece. `{{urn:<piece>}}` is the first copy's.
+    /// For worlds that need many usable agents beside the ones a scenario names.
+    pub copies: Option<u32>,
     /// `agent` only: the urn is fixed (no `{{name}}`), because a seeded workspace is named after
     /// the agent that wrote it. The urn must be unique in the world.
     #[serde(default)]
@@ -186,6 +190,15 @@ mod tests {
 
     fn piece(yaml: &str) -> WorldPiece {
         serde_yaml::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn copies_is_read_on_an_agent_piece() {
+        assert_eq!(
+            piece("{ piece: a, kind: agent, copies: 21 }").copies,
+            Some(21)
+        );
+        assert_eq!(piece("{ piece: a, kind: agent }").copies, None);
     }
 
     #[test]

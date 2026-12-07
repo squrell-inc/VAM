@@ -35,6 +35,9 @@
 //!   request). It tells two models of one script apart, for a failover journey.
 //! - `toolName`: the last message is a tool result whose `tool_call_id` is the id of an assistant
 //!   tool call with this name. Only messages after the labelled message are looked at.
+//! - `offersTool`: the request offers a tool with this name (the request's tool list, not a
+//!   description).
+//! - `systemContains`: a substring of the `content` of any `system` message in the request.
 //! - `afterTool` / `notAfterTool`: a tool result from this tool does (or does not) appear among the
 //!   messages after the labelled message and before the last one. Without a labelled message the
 //!   scope is the whole conversation.
@@ -114,6 +117,10 @@ pub struct MockCondition {
     pub resampled: Option<bool>,
     /// An offered tool's description contains a text.
     pub tool_described: Option<MockToolDescribed>,
+    /// The request offers a tool with this name.
+    pub offers_tool: Option<String>,
+    /// A substring of the `content` of any `system` message.
+    pub system_contains: Option<String>,
 }
 
 /// `toolDescribed`: the offered tool named `tool` has a description containing `contains`.
@@ -437,6 +444,14 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
             return Err("tool names in conditions must not be empty".to_string());
         }
     }
+    for (key, value) in [
+        ("offersTool", &when.offers_tool),
+        ("systemContains", &when.system_contains),
+    ] {
+        if value.as_deref() == Some("") {
+            return Err(format!("{key} must not be empty"));
+        }
+    }
     if let Some(d) = &when.tool_described {
         if d.tool.is_empty() || d.contains.is_empty() {
             return Err("toolDescribed needs a tool and a non-empty contains".to_string());
@@ -676,6 +691,15 @@ fn condition_holds(
         && when
             .resampled
             .is_none_or(|wanted| history.resampled == wanted)
+        && when
+            .offers_tool
+            .as_deref()
+            .is_none_or(|name| tools.iter().any(|t| t.name == name))
+        && when.system_contains.as_deref().is_none_or(|needle| {
+            messages
+                .iter()
+                .any(|m| m.role == "system" && m.content.contains(needle))
+        })
         && when.tool_described.as_ref().is_none_or(|want| {
             tools
                 .iter()
@@ -1486,6 +1510,40 @@ mod tests {
         assert_eq!(plan_reply(&s, &offered, &msgs).unwrap().text, "none");
         offered[0].description = "Reads a file. Example: {}".to_string();
         assert_eq!(plan_reply(&s, &offered, &msgs).unwrap().text, "has");
+    }
+
+    #[test]
+    fn offers_tool_and_system_contains_read_the_request() {
+        let s = script(
+            r###"{"id":"o","rules":[
+              {"when":{"offersTool":"memory","systemContains":"## Memory"},"reply":{"text":"both"}},
+              {"when":{"offersTool":"memory"},"reply":{"text":"tool only"}},
+              {"when":{"systemContains":"## Memory"},"reply":{"text":"section only"}},
+              {"reply":{"text":"neither"}}]}"###,
+        );
+        MockScripts::from_scripts(vec![s.clone()]).expect("valid");
+        let plain = [message("system", "You help."), message("user", "hi")];
+        let mapped = [
+            message("system", "You help.\n## Memory\nYou see only part."),
+            message("user", "hi"),
+        ];
+        let with = tools(&["read_file", "memory"]);
+        let without = tools(&["read_file"]);
+        let text =
+            |tools: &[ToolSpec], msgs: &[ChatMessage]| plan_reply(&s, tools, msgs).unwrap().text;
+        assert_eq!(text(&with, &mapped), "both");
+        assert_eq!(text(&with, &plain), "tool only");
+        assert_eq!(text(&without, &mapped), "section only");
+        assert_eq!(text(&without, &plain), "neither");
+        // A user message that quotes the text is not a system message.
+        let quoted = [message("user", "## Memory")];
+        assert_eq!(text(&without, &quoted), "neither");
+        for bad in [r#"{"offersTool":""}"#, r#"{"systemContains":""}"#] {
+            let s = script(&format!(
+                r#"{{"id":"b","rules":[{{"when":{bad},"reply":{{"text":"x"}}}}]}}"#
+            ));
+            assert!(MockScripts::from_scripts(vec![s]).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -1,0 +1,12 @@
+piece: agent-in-the-crowd
+kind: agent
+release: true
+copies: 21
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Crowd agent
+    description: One of many plain agents that fill the catalog
+    role: Crowd
+    systemInstructions: Answer briefly. Finish with task_complete.
+    allowAnyPlaybook: true
