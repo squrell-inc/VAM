@@ -4,7 +4,7 @@ code: MP
 lane: memory
 phase: M3
 title: Squrell PA and descriptions
-status: approved
+status: verified
 approved_by: orchestrator on Roshan's behalf (fast-track instruction, 2026-12-07)
 approved_on: 2026-12-07
 design: design/memory.md (sections 7, 8 row M3, 9 D6 and D7)
@@ -45,27 +45,27 @@ the PA's `systemInstructions` (`listings/squrell-pa/agents/pa/agent.json`) readi
 your own skills, find the agent with memory (kind agents), then hand it off with delegate_run. If
 more than one agent fits, ask the member which one."
 Proves: Unproven (marketplace bun test: tests/squrell-pa/listing.test.ts "the instructions find agents with memory before a hand-off")
-Status: pending
+Status: met (vam-marketplace PR 31)
 
 **MP-R2** WHEN that line is added THE SYSTEM SHALL keep every other instruction line, the existing tool
 rules and the skill reference as they are (MP-R7 adds one rule), so the DS1 and DS2 listing tests stay green.
 Proves: Unproven (marketplace bun test: tests/squrell-pa/listing.test.ts DS-R101, DS-R102, DS-R104, DS-R105, DS-R126, DS-R127, existing, stay green)
-Status: pending
+Status: met (vam-marketplace PR 31)
 
 **MP-R3** WHEN a routine fires THE SYSTEM SHALL keep handing off to the agents the
 `squrell-routines` skill pins by exact URN, unchanged (D6).
 Proves: Unproven (marketplace bun test: tests/squrell-pa/listing.test.ts DS-R110, existing, stays green)
-Status: pending
+Status: met (vam-marketplace PR 31)
 
 **MP-R4** WHEN marketplace CI (`.github/workflows/validate.yml`) runs on a listing whose agent has
 no `description`, or one under 12 words (words split on whitespace), THE SYSTEM SHALL emit a GitHub warning naming the listing
 and the agent, and not fail the job.
 Proves: Unproven (marketplace bun test: tests/description-check "warns on a missing or thin description and passes")
-Status: pending
+Status: met (vam-marketplace PR 31)
 
 **MP-R5** WHEN an agent's description has 12 words or more THE SYSTEM SHALL emit no warning for it.
 Proves: Unproven (marketplace bun test: tests/description-check "a description of 12 words or more is quiet")
-Status: pending
+Status: met (vam-marketplace PR 31)
 
 **MP-R6** WHEN M3 ships THE SYSTEM SHALL say in `docs/src/content/docs/authoring/agent-spec.md`
 that the description is what the assistant reads to find an agent, so it should say plainly what
@@ -76,13 +76,13 @@ Status: met
 **MP-R7** WHEN the Squrell PA listing is next released THE SYSTEM SHALL add the tool rule
 `{ "target": "builtin:memory", "decision": "allow" }`, because its tools default is `deny` (MC-R2).
 Proves: Unproven (marketplace bun test: tests/squrell-pa/listing.test.ts DS-R102, updated to eight rules); the amendment is recorded in vam-marketplace `spec/features/daily-start/2-routines.md` Spec changes
-Status: pending
+Status: met (vam-marketplace PR 31)
 
 **MP-R8** WHEN the Squrell PA listing is next released THE SYSTEM SHALL give the PA a description
 of at least 12 words that says plainly what it does, and a listing version with a higher minor than
 the latest released one, keeping the DS listing tests green apart from DS-R102 (MP-R7).
 Proves: Unproven (marketplace bun test: tests/description-check, the PA listing is quiet)
-Status: pending
+Status: met (vam-marketplace PR 31)
 
 ## Scenarios to add (pending)
 
