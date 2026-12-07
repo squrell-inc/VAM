@@ -52,6 +52,7 @@ pub mod golden_queue;
 pub mod grants;
 pub mod guest_stream;
 pub mod hitl;
+pub mod hook_context;
 pub mod host_tools;
 pub mod host_tools_fixtures;
 pub mod host_tools_http;
@@ -164,7 +165,7 @@ pub use guest_stream::GuestStreamReceiver;
 pub use hitl::{HitlApprover, REVIEWER_CEDAR_TYPE, REVIEWER_PRINCIPAL_PREFIX};
 pub use hsp::{HspClient, HspEndpoint};
 pub use hsp_hooks::{
-    HookTimeouts, HspHookDispatcher, OnCompleteDispatchResult, OnRequestDispatchResult,
+    HookBlock, HookTimeouts, HspHookDispatcher, OnCompleteDispatchResult, OnRequestDispatchResult,
     OnResponseDispatchResult, EVENT_HOOK_COMPLETED, EVENT_HOOK_DEGRADED, EVENT_HOOK_FAILED,
 };
 pub use hsp_registry::{assert_invoke_egress, assert_trust_transport, HspRegistry};

@@ -354,8 +354,7 @@ async fn run_on_new_session(
     let materialized = super::materialized_dir_for_session(session_id);
 
     // 3. What the guest starts from.
-    let mut inputs = super::run_spec_inputs_from_store(&store, run_id).unwrap_or_default();
-    inputs = super::remerge_catalog_agent_into_inputs(&store, run_id, inputs);
+    let mut inputs = super::stored_resume_inputs(&store, run_id);
     let mut task_prompt = prompt.clone();
     let mut dangling = false;
     let mut rounds_before = 0usize;
