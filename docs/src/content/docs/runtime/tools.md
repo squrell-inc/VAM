@@ -109,13 +109,14 @@ decision) and the scenarios of the delegation lane; the scheduled hand-off by
 An agent whose policy allows `builtin:memory` gets a read-only tool, `memory`, that never asks. It is decided like
 any other built-in: a deny rule, or `default: deny` with no allow rule for it, leaves the tool out, and the
 system prompt then has no `## Memory` section. `vamd` advertises it as a host catalog entry whose `entrypoint` is
-`memory:run`, or `memory:run,agents` where the run may hand off; a guest that gets no such entry (an older `vamd`) offers nothing. `vamd` writes the offered kinds into the run input `memory_kinds`; absent means `run`.
+`memory:run`; a guest that gets no such entry (an older `vamd`) offers nothing. The kinds a run gets come from the run input `memory_kinds`, which `vamd` writes: `run,agents` where the run may hand off, otherwise `run`; absent means `run`.
 
 The arguments are `kind` (required; `run`, or `agents` where offered), then either `query` (1 to 500 characters, with an
 optional `limit` of 1 to 10, default 5) or `open` (a call id, with an optional `offset` in bytes).
 `kind: run` reaches the tool results the runtime cleared from view in this task. When it clears one that was not
 written to a file, the placeholder reads `[Cleared <tool> result (<n> bytes, call <id>). Open it with memory {kind:
-run, open: <id>} if needed]`; a result written to a file keeps the placeholder that names the file. The original
+run, open: <id>} if needed]`; a result written to a file keeps the placeholder that names the file, and a result
+with no copy (memory not offered, or a result from an earlier task) says to re-run the tool. The original
 text stays in the VM's memory for the task and is never written anywhere. `open` returns it in pages of 16 KB,
 with `[more: offset N]` when cut. The copies are gone after a compaction, a resume or a new task.
 
