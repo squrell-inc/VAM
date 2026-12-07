@@ -1,0 +1,35 @@
+id: a-member-finds-colleagues-by-name-to-tag
+title: A member finds colleagues by name to tag, never themselves or a deactivated member
+tags: [members, permissions]
+needs: process
+description: >
+  Bob types the start of a display name word or a login name and gets Ada with her label, login name and whether she has an assistant. He never finds himself, a deactivated member never appears, and a one-letter or 65-character search is refused.
+given:
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member-email, as: ada }
+  - { piece: org-member-name-not-a-slug-other, as: bob }
+  - { piece: org-member-name-not-a-slug, as: cy }
+  - agent-plain
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "Ada Rao{tag}" } }
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-plain}}" } }
+  - identity-request: { as: cy, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "Rao{tag} Cy" } }
+  - identity-request: { as: admin, credential: key, method: post, path: "/v1/users/{cy.userId}/deactivate", status: 200 }
+  - identity-request: { as: bob, credential: key, path: "/v1/people?q=rao{tag}", status: 200, lacks: "{cy.userId}", fields: { people.0.userId: "{ada.userId}", people.0.label: "Ada Rao{tag}", people.0.username: "{ada.username}", people.0.hasAssistant: true, people.1: { absent: true } } }
+then:
+  - identity-request: { as: bob, credential: key, path: "/v1/people?q={ada.USERNAME}", status: 200, fields: { people.0.userId: "{ada.userId}" } }
+  - identity-request: { as: bob, credential: key, path: "/v1/people?q={bob.username}", status: 200, fields: { people: [] } }
+  - identity-request: { as: bob, credential: key, path: "/v1/people?q=n", status: 400 }
+  - identity-request: { as: bob, credential: key, path: "/v1/people?q=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", status: 400 }
+guards:
+  - vam:crates/vam-orchestrator/src/api/people.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/inbox.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+status: pending
+expectFail: { step: when.4, class: product }

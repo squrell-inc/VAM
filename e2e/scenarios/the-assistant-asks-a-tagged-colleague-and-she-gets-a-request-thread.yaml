@@ -1,0 +1,70 @@
+id: the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread
+title: The assistant asks a tagged colleague after the person approves the text, and she gets a request thread
+tags: [members, delegation, approval, chat]
+needs: process
+description: >
+  The asker tags Ada and their assistant calls ask_person. The card shows who and the exact text. After the member allows it the colleague gets a notification titled Request from the asker and a thread with a request origin, with no run started. The asking run has a vam.request card and a receipt with the request id and digest only. A second identical ask returns the first request. When Ada writes in the thread her first task starts with the fenced request, and a later task has no fence.
+given:
+  - { piece: org-member, as: asker }
+  - { piece: org-member-email, as: ada }
+  - { piece: agent-that-asks-colleagues, as: boss }
+  - { piece: agent-plain, as: plain }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:plain}}" } }
+  - chat: { text: "e2e-step:ask Ask {ada.username} to send me the Q3 figures", agent: boss, as: asker, mentions: ["{ada.userId}"] }
+  - expect: { approval: pending, tool: ask_person, fields: { alwaysOffered: false, approvalMessage: { contains: "To " } } }
+  - expect: { approval: pending, tool: ask_person, fields: { approvalMessage: { contains: "@{ada.username}" } } }
+  - expect: { approval: pending, tool: ask_person, fields: { approvalMessage: { contains: "Please send me the Q3 figures by Friday." } } }
+  - approve: { as: asker }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread: { role: tool, contains: open } }
+  - expect: { of: 0, event: outbox.card, fields: { data.jig: vam.request, data.data.state: open } }
+  - expect: { of: 0, receipt: { fields: { receipt.requests.0.toUserId: "{ada.userId}", receipt.requests.0.messageDigest: { present: true }, receipt.requests.0.message: { absent: true }, receipt.requests.1: { absent: true } } } }
+  - expect: { of: 0, thread-records: { kind: message, role: user, any: true, fields: { mentions.0.userId: "{ada.userId}", mentions.0.label: { present: true } } } }
+  - expect: { notifications: { kind: request.received, as: ada, count: 1, fields: { title: { contains: "Request from" } } } }
+  - identity-request: { as: asker, credential: key, path: "/v1/spaces?agentUrn={{urn:boss}}", status: 200, remember: { field: spaces.0.spaceId, as: asker_space } }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, lacks: "Q3 figures", remember: { field: records.0.id, as: rq_note } }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.threadId, as: rq_thread } }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.spaceId, as: rq_space } }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications/{{rq_note}}", status: 200, contains: "Please send me the Q3 figures by Friday." }
+  - identity-request: { as: ada, credential: key, path: "/v1/workspaces/{{rq_space}}/threads/{{rq_thread}}", status: 200, lacks: "{{asker_space}}", fields: { origin.kind: request, origin.fromUser.userId: { present: true }, request.requestId: { matches: "^rq_" }, request.state: open, request.from.userId: { present: true } } }
+  - chat: { text: "e2e-step:ada Hello, I read your request", agent: plain, as: ada, thread: { id: "{{rq_thread}}", space: "{{rq_space}}" } }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: user, contains: "<vam:request" } }
+  - chat: { text: "e2e-step:ada2 Thanks, more later", agent: plain, as: ada, thread: { id: "{{rq_thread}}", space: "{{rq_space}}" } }
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: user, contains: "<vam:request", min: 1, max: 1, fields: { message.role: user } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/people.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/inbox.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: ask, toolName: ask_person }
+    reply: { text: "Asked." }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { step: ada, stepStart: true }
+    reply: { text: "Noted." }
+  - when: { step: ada2, stepStart: true }
+    reply: { text: "Noted." }
+status: pending
+expectFail: { step: when.1, class: product }
