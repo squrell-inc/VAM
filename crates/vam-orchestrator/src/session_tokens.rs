@@ -35,6 +35,8 @@ const KIND_REFRESH: &str = "refresh";
 pub struct IssuedSession {
     pub user_id: String,
     pub username: String,
+    /// The user's display name at issue time; `None` when unset.
+    pub display_name: Option<String>,
     pub token: String,
     pub expires_at: i64,
     pub refresh_token: String,
@@ -161,6 +163,7 @@ impl SqliteWorkflowStore {
         Ok(IssuedSession {
             user_id: user.user_id.clone(),
             username: user.username.clone(),
+            display_name: user.display_name.clone(),
             token: access_secret,
             expires_at: access_expires,
             refresh_token: refresh_secret,

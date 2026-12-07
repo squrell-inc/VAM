@@ -799,6 +799,32 @@ mod tests {
             assert!(body.contains(APP_KEY_REFUSAL), "{body}");
         }
     }
+
+    #[tokio::test]
+    async fn an_app_key_cannot_set_a_display_name() {
+        use axum::routing::put;
+        let router = axum::Router::new()
+            .route("/v1/me/display-name", put(|| async { "named" }))
+            .route("/v1/users/{id}/display-name", put(|| async { "named" }))
+            .layer(axum::middleware::from_fn(app_key_narrowing_layer));
+        let app_router = {
+            let ctx = app_context(APP);
+            router.layer(axum::middleware::from_fn(
+                move |mut req: Request<Body>, next: Next| {
+                    let ctx = ctx.clone();
+                    async move {
+                        req.extensions_mut().insert(ctx);
+                        next.run(req).await
+                    }
+                },
+            ))
+        };
+        for uri in ["/v1/me/display-name", "/v1/users/usr_abc/display-name"] {
+            let (status, body) = status_of(&app_router, "PUT", uri).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+            assert!(body.contains(APP_KEY_REFUSAL), "{body}");
+        }
+    }
 }
 
 fn extract_bearer(headers: &HeaderMap) -> Option<String> {

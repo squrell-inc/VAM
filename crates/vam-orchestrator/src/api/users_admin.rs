@@ -3,7 +3,7 @@
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 
 use crate::api::auth::{require_idempotency_key, AuthContext};
 use crate::api::error::{json_response, parse_json_body, ApiError};
@@ -13,7 +13,8 @@ use crate::keys::USERS_ADMIN_SCOPE;
 use crate::users::{UserRecord, UserRole};
 use vam_spec::v1::{
     CreateUserRequest, CreateUserResponse, DeactivateUserResponse, ListUsersResponse,
-    ResetUserPasswordRequest, ResetUserPasswordResponse, UserAccount,
+    PutUserDisplayNameRequest, PutUserDisplayNameResponse, ResetUserPasswordRequest,
+    ResetUserPasswordResponse, UserAccount,
 };
 
 pub fn users_collection_route() -> axum::routing::MethodRouter<AppState> {
@@ -28,6 +29,10 @@ pub fn reset_user_password_route() -> axum::routing::MethodRouter<AppState> {
     post(reset_user_password)
 }
 
+pub fn user_display_name_route() -> axum::routing::MethodRouter<AppState> {
+    put(put_user_display_name)
+}
+
 pub(crate) fn user_account(user: UserRecord) -> UserAccount {
     let namespace = user.effective_namespace();
     UserAccount {
@@ -39,6 +44,7 @@ pub(crate) fn user_account(user: UserRecord) -> UserAccount {
         created_at: user.created_at,
         deactivated_at: user.deactivated_at.unwrap_or(0),
         deactivated: user.deactivated_at.is_some(),
+        display_name: user.display_name.unwrap_or_default(),
     }
 }
 
@@ -77,9 +83,12 @@ async fn create_user(
         return Err(OrchestratorError::InvalidContract("password is required".into()).into());
     }
     let role = parse_create_role(&req.role)?;
-    let user = state
-        .store
-        .create_managed_user_generated(&req.username, &req.password, role)?;
+    let user = state.store.create_managed_user_generated_named(
+        &req.username,
+        &req.password,
+        role,
+        Some(req.display_name.as_str()),
+    )?;
     let resp = CreateUserResponse {
         user: Some(user_account(user)),
     };
@@ -152,5 +161,38 @@ async fn reset_user_password(
         user: Some(user_account(user)),
     };
     let (code, json) = json_response("vam.v1.ResetUserPasswordResponse", &resp)?;
+    Ok(json_http_response(code, json))
+}
+
+/// `PUT /v1/users/{id}/display-name`: an org admin names (or clears the name of) another user.
+/// Order: scope 403, key 400, body, operator 403, `marketplace:` row 404, unknown id 404, then
+/// the name rules 400. A deactivated user may be named.
+async fn put_user_display_name(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state
+        .pdp
+        .authorize(&auth, "SetUserDisplayName", USERS_ADMIN_SCOPE)?;
+    let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    let req: PutUserDisplayNameRequest =
+        parse_json_body("vam.v1.PutUserDisplayNameRequest", &body)?;
+    crate::users::reject_operator_user_admin_target(&user_id)?;
+    if user_id.starts_with("marketplace:") {
+        return Err(OrchestratorError::NotFound(format!("user '{user_id}' not found")).into());
+    }
+    let user = state.store.get_user(&user_id)?;
+    let name = crate::users::validate_display_name(&req.display_name)?;
+    let user = state
+        .store
+        .set_display_name(&user.user_id, name.as_deref())?;
+    let resp = PutUserDisplayNameResponse {
+        user: Some(user_account(user)),
+    };
+    let (code, json) = json_response("vam.v1.PutUserDisplayNameResponse", &resp)?;
     Ok(json_http_response(code, json))
 }

@@ -432,6 +432,7 @@ fn agent_record_from_listing(listing: CatalogListingRow) -> Result<AgentRecord, 
         catalog_tier: listing.catalog_tier,
         version: Some(listing.version),
         origin: None,
+        owner: None,
     })
 }
 
@@ -1284,6 +1285,7 @@ impl SqliteWorkflowStore {
                 catalog_tier: listing.catalog_tier,
                 version: Some(listing.version),
                 origin: None,
+                owner: None,
             })
         })
         .collect()
@@ -1458,6 +1460,7 @@ impl SqliteWorkflowStore {
                     catalog_tier: listing.catalog_tier,
                     version: Some(listing.version),
                     origin: None,
+                    owner: None,
                     source: key.source_name().to_string(),
                 },
                 key,

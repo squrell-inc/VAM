@@ -256,3 +256,36 @@ async fn login_logout_revokes_token() {
     let (after, after_body) = get_node(app, &token).await;
     assert_eq!(after, StatusCode::UNAUTHORIZED, "{after_body}");
 }
+
+#[tokio::test]
+async fn login_and_refresh_answer_the_display_name() {
+    let store = store_with_password("named-secret");
+    let app = test_app(app_state_http_only(store.clone()));
+    let login = |app: axum::Router| async move {
+        let (status, body) = post_json(
+            app,
+            "/v1/login",
+            r#"{"username":"local","password":"named-secret"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()
+    };
+    let first = login(app.clone()).await;
+    assert!(first.get("displayName").is_none(), "{first}");
+    store
+        .set_display_name(LOCAL_USER_ID, Some("Local Person"))
+        .unwrap();
+    let second = login(app.clone()).await;
+    assert_eq!(second["displayName"], "Local Person");
+    let refresh = second["refreshToken"].as_str().unwrap();
+    let (status, body) = post_json(
+        app,
+        "/v1/login/refresh",
+        &format!(r#"{{"refreshToken":"{refresh}"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let refreshed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(refreshed["displayName"], "Local Person");
+}

@@ -13860,3 +13860,133 @@ async fn hidden_agent_answers_the_write_routes_like_a_missing_urn() {
         "{visible:?}"
     );
 }
+
+#[tokio::test]
+async fn admin_display_name_route_scopes_and_targets() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let admin = mint_user_key(&store, "admin", UserRole::OrgAdmin, ORG_ADMIN_SCOPES);
+    let member = mint_user_key(&store, "alice", UserRole::Member, MEMBER_SCOPES);
+    store
+        .create_user_with_role("bob", "bob", UserRole::Member)
+        .unwrap();
+    store.reset_user_password("bob", "bob-secret-pw").unwrap();
+    let app = test_app(app_state_http_only(store.clone()));
+
+    async fn put(
+        app: &axum::Router,
+        id: &str,
+        bearer: &str,
+        key: Option<&str>,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut b = Request::builder()
+            .method("PUT")
+            .uri(format!("/v1/users/{id}/display-name"))
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("content-type", "application/json");
+        if let Some(k) = key {
+            b = b.header("Idempotency-Key", k);
+        }
+        let r = app
+            .clone()
+            .oneshot(b.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let s = r.status();
+        let t = response_body(r).await;
+        (
+            s,
+            serde_json::from_str(&t).unwrap_or(serde_json::Value::String(t)),
+        )
+    }
+    let named = r#"{"displayName":"  Bob B  "}"#;
+    assert_eq!(
+        put(&app, "bob", &member, Some("k"), named).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        put(&app, "nobody", &admin, Some("k"), named).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        put(&app, "marketplace:x", &admin, Some("k"), named).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        put(&app, "operator", &admin, Some("k"), named).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        put(&app, "bob", &admin, None, named).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, body) = put(&app, "bob", &admin, Some("k"), r#"{"displayName":"ALICE"}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("display_name_invalid:"), "{body}");
+    assert_eq!(store.get_user("bob").unwrap().display_name, None);
+
+    let (status, body) = put(&app, "bob", &admin, Some("k"), named).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user"]["displayName"], "Bob B");
+    // Listed, and on the deactivate and both password answers.
+    let list = app
+        .clone()
+        .oneshot(bearer_get("/v1/users", &admin))
+        .await
+        .unwrap();
+    let list: serde_json::Value = serde_json::from_str(&response_body(list).await).unwrap();
+    let bob = list["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["userId"] == "bob")
+        .unwrap()
+        .clone();
+    assert_eq!(bob["displayName"], "Bob B");
+    let reset = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/users/bob/password")
+                .header("authorization", format!("Bearer {admin}"))
+                .header("Idempotency-Key", "r")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"password":"new-bob-secret-pw"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let reset: serde_json::Value = serde_json::from_str(&response_body(reset).await).unwrap();
+    assert_eq!(reset["user"]["displayName"], "Bob B");
+    let deact = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/users/bob/deactivate")
+                .header("authorization", format!("Bearer {admin}"))
+                .header("Idempotency-Key", "d")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let deact: serde_json::Value = serde_json::from_str(&response_body(deact).await).unwrap();
+    assert_eq!(deact["user"]["displayName"], "Bob B");
+    // A deactivated user may be named, and cleared.
+    let (status, body) = put(
+        &app,
+        "bob",
+        &admin,
+        Some("k"),
+        r#"{"displayName":"Bob Again"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = put(&app, "bob", &admin, Some("k"), r#"{}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["user"].get("displayName").is_none(), "{body}");
+}

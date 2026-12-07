@@ -81,7 +81,7 @@ every person field the API already returns, so the app never has to look a name 
 (users.rs:1384-1395), so every existing user reads as NULL.
 Proves: Unproven (start-up migration with no route of its own; unit test:
 vam-orchestrator::users::display_name_column_added_and_reads_null)
-Status: pending
+Status: met
 
 **AC-R2** WHEN a display name is written by any path (`PUT /v1/me/display-name`,
 `PUT /v1/users/{id}/display-name`, `POST /v1/users`) THE SYSTEM SHALL trim leading and trailing
@@ -93,7 +93,7 @@ U+2069, U+200E, U+200F, U+061C) or a zero-width character (U+200B, U+2060, U+FEF
 U+200C and U+200D are allowed (Q8, Roshan 2026-12-07).
 Proves: a-display-name-that-breaks-the-rules-is-refused
 Contract: PUT /v1/me/display-name, PUT /v1/users/{id}/display-name, POST /v1/users; 400 `display_name_invalid:`
-Status: pending
+Status: met
 
 **AC-R3** WHEN a trimmed display name equals the username of any other `users` row, ignoring
 ASCII letter case exactly as usernames are matched (`COLLATE NOCASE`, users.rs:416-424), and
@@ -103,7 +103,7 @@ and store nothing; a name equal to the user's own username, or to another user's
 is accepted.
 Proves: a-display-name-that-breaks-the-rules-is-refused
 Contract: PUT /v1/me/display-name, PUT /v1/users/{id}/display-name, POST /v1/users; 400 `display_name_invalid:`
-Status: pending
+Status: met
 
 **AC-R4** WHEN an authenticated caller whose principal has a user row sends
 `PUT /v1/me/display-name {displayName}` with an `Idempotency-Key` THE SYSTEM SHALL apply AC-R2
@@ -112,7 +112,7 @@ Q6). A session and a personal API key may both call it, with no extra scope, as 
 `PUT /v1/me/primary-agent` (api/me.rs:189-209).
 Proves: a-member-sets-their-display-name-and-sees-it-everywhere-they-appear
 Contract: PUT /v1/me/display-name, 200 response
-Status: pending
+Status: met
 
 **AC-R5** WHEN `PUT /v1/me/display-name` comes without an `Idempotency-Key`, or from a principal
 with no user row, or from an App key, THE SYSTEM SHALL answer 400, 403 or 403 respectively and
@@ -122,7 +122,7 @@ Unproven for the no-user-row and App key cases (the e2e world has no principal w
 row and no App key fixture; unit test:
 vam-orchestrator::api::auth::tests::an_app_key_cannot_set_a_display_name)
 Contract: PUT /v1/me/display-name, 400 and 403
-Status: pending
+Status: met
 
 **AC-R6** WHEN a caller with `users:admin` sends `PUT /v1/users/{id}/display-name {displayName}`
 with an `Idempotency-Key` THE SYSTEM SHALL find the user by immutable `user_id` only, as the
@@ -130,7 +130,7 @@ other `/v1/users/{id}/…` routes do (users.rs:1291-1300), apply AC-R2 and AC-R3
 user, store the result, and answer 200 with `{user}`; a deactivated user may be named (Q7).
 Proves: an-org-admin-names-a-user-and-creates-one-with-a-name
 Contract: PUT /v1/users/{id}/display-name, 200 response
-Status: pending
+Status: met
 
 **AC-R7** WHEN `PUT /v1/users/{id}/display-name` comes from a caller without `users:admin`
 THE SYSTEM SHALL answer 403; for an unknown id or a `marketplace:<id>` row, 404; for the
@@ -138,14 +138,14 @@ THE SYSTEM SHALL answer 403; for an unknown id or a `marketplace:<id>` row, 404;
 `Idempotency-Key`, 400; and change nothing in each case.
 Proves: an-org-admin-names-a-user-and-creates-one-with-a-name
 Contract: PUT /v1/users/{id}/display-name, 400, 403 and 404
-Status: pending
+Status: met
 
 **AC-R8** WHEN `POST /v1/users` carries a `displayName` THE SYSTEM SHALL apply AC-R2 and AC-R3
 (against every existing user) and store it on the new row in the same write; an invalid name is
 400 `display_name_invalid:` and creates no user; an absent or empty one leaves the column NULL.
 Proves: an-org-admin-names-a-user-and-creates-one-with-a-name
 Contract: POST /v1/users, `CreateUserRequest.displayName`
-Status: pending
+Status: met
 
 **AC-R9** WHEN a new username, from `POST /v1/users` or the offline `vamd --rename-user`, equals
 another user's display name ignoring ASCII letter case THE SYSTEM SHALL refuse it with 409
@@ -155,7 +155,7 @@ Proves: an-org-admin-names-a-user-and-creates-one-with-a-name (create); Unproven
 offline rename, which has no HTTP path (unit test:
 vam-orchestrator::users::rename_to_another_users_display_name_is_refused)
 Contract: POST /v1/users, 409
-Status: pending
+Status: met
 
 **AC-R10** WHEN any route returns a `UserAccount` (`GET /v1/users`, `POST /v1/users`,
 `POST /v1/users/{id}/deactivate`, `POST /v1/users/{id}/password`, `POST /v1/me/password`, the two
@@ -165,13 +165,13 @@ when NULL; a principal with no user row has none.
 Proves: a-member-sets-their-display-name-and-sees-it-everywhere-they-appear,
 an-org-admin-names-a-user-and-creates-one-with-a-name
 Contract: GET /v1/me (`GetMeResponse.displayName`); `UserAccount.displayName` on the listed routes
-Status: pending
+Status: met
 
 **AC-R11** WHEN `POST /v1/login` or `POST /v1/login/refresh` issues a session THE SYSTEM SHALL
 add `displayName` to the answer (api/login.rs:29-54), left out when NULL.
 Proves: a-member-sets-their-display-name-and-sees-it-everywhere-they-appear
 Contract: POST /v1/login, POST /v1/login/refresh, 200 response (`LoginResponse.displayName`)
-Status: pending
+Status: met
 
 **AC-R12** WHEN an access request is returned (`request_json`, api/agent_access.rs:796-823, used by
 the five access-request routes in `changed_routes`) or an agent admin list is returned
@@ -240,7 +240,7 @@ compatibility test still passes. The login answer is not a proto message (Q9).
 Proves: Unproven (unit test: vam-spec::conformance::test_protocol_compatibility, which fails if a
 baseline message or field is removed or changes kind)
 Contract: proto/vam/v1/orchestrator.proto; proto/vam/v1/baseline/vam_descriptor.bin
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
