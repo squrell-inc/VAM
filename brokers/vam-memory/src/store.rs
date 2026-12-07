@@ -19,7 +19,8 @@ use crate::clock::Clock;
 use crate::error::MemoryError;
 
 /// Schema versions, applied in order and tracked by `PRAGMA user_version`. Add, never edit.
-pub const MIGRATIONS: &[&str] = &[r#"
+pub const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE events (
     id          TEXT PRIMARY KEY,
     tenant      TEXT NOT NULL,
@@ -65,7 +66,21 @@ CREATE TABLE facts (
 );
 CREATE INDEX facts_scope ON facts (scope_key, retired_at);
 CREATE VIRTUAL TABLE facts_fts USING fts5(text, fact_id UNINDEXED);
-"#];
+"#,
+    // 2: the result string of each remember call that carried an idempotency key (MB-R13), written in
+    // the same transaction as the call's event. Not derived: a rebuild leaves it alone. It holds no
+    // fact text, only the answer (`Remembered f_...`).
+    r#"
+CREATE TABLE idempotency (
+    scope_key TEXT NOT NULL,
+    key       TEXT NOT NULL,
+    result    TEXT NOT NULL,
+    event_id  TEXT NOT NULL,
+    recorded  TEXT NOT NULL,
+    PRIMARY KEY (scope_key, key)
+);
+"#,
+];
 
 /// The caller's memory scope: (user, agent) for personal, the Space for space. The tenant is
 /// separate: it picks the database file.
@@ -140,6 +155,13 @@ pub enum PinOutcome {
     Unchanged,
     /// No live fact has that id.
     NotFound,
+}
+
+/// An idempotency key and the answer to store with the call's event (MB-R13).
+#[derive(Debug, Clone, Copy)]
+pub struct Idem<'a> {
+    pub key: &'a str,
+    pub result: &'a str,
 }
 
 /// A row of the event log (no fact text).
@@ -277,6 +299,17 @@ impl Store {
     /// Save an event `added` and the fact, its text row and its FTS entry in one transaction. A
     /// `pin` also appends `pinned`. Caps and duplicates are the caller's checks (MB-4.3).
     pub fn save_fact(&self, tenant: &str, new: &NewFact) -> Result<Fact, MemoryError> {
+        self.save_fact_keyed(tenant, new, None)
+    }
+
+    /// [`Store::save_fact`] that also records the idempotency key (MB-R13) with the answer
+    /// `Remembered f_<id>`, in the same transaction as the `added` event.
+    pub fn save_fact_keyed(
+        &self,
+        tenant: &str,
+        new: &NewFact,
+        idem_key: Option<&str>,
+    ) -> Result<Fact, MemoryError> {
         let now = self.clock.now();
         let ts = fmt_ts(now);
         let fact_id = format!("f_{}", self.next_ulid(now)?);
@@ -369,6 +402,16 @@ impl Store {
                     },
                 )?;
             }
+            if let Some(key) = idem_key {
+                record_idem(
+                    &tx,
+                    &scope_key,
+                    key,
+                    &format!("Remembered {fact_id}"),
+                    &added_id,
+                    &ts,
+                )?;
+            }
             tx.commit()?;
             Ok(())
         })?;
@@ -379,6 +422,17 @@ impl Store {
 
     /// Retire a live fact (events `retired` with `why`). `false` when no live fact has the id.
     pub fn retire(&self, tenant: &str, fact_id: &str, why: &str) -> Result<bool, MemoryError> {
+        self.retire_keyed(tenant, fact_id, why, None)
+    }
+
+    /// [`Store::retire`] that also records an idempotency key with its answer (MB-R13).
+    pub fn retire_keyed(
+        &self,
+        tenant: &str,
+        fact_id: &str,
+        why: &str,
+        idem: Option<Idem<'_>>,
+    ) -> Result<bool, MemoryError> {
         let now = self.clock.now();
         let ts = fmt_ts(now);
         let event_id = self.next_ulid(now)?;
@@ -393,6 +447,9 @@ impl Store {
                 .optional()?;
             let Some(key) = key else { return Ok(false) };
             retire_row(&tx, tenant, &key, fact_id, why, &event_id, &ts)?;
+            if let Some(i) = &idem {
+                record_idem(&tx, &key, i.key, i.result, &event_id, &ts)?;
+            }
             tx.commit()?;
             Ok(true)
         })?;
@@ -408,6 +465,18 @@ impl Store {
         tenant: &str,
         fact_id: &str,
         pinned: bool,
+    ) -> Result<PinOutcome, MemoryError> {
+        self.set_pinned_keyed(tenant, fact_id, pinned, None)
+    }
+
+    /// [`Store::set_pinned`] that also records an idempotency key with its answer (MB-R13) when an
+    /// event is appended.
+    pub fn set_pinned_keyed(
+        &self,
+        tenant: &str,
+        fact_id: &str,
+        pinned: bool,
+        idem: Option<Idem<'_>>,
     ) -> Result<PinOutcome, MemoryError> {
         let now = self.clock.now();
         let ts = fmt_ts(now);
@@ -445,6 +514,9 @@ impl Store {
                 "UPDATE facts SET pinned = ?1 WHERE id = ?2",
                 params![i64::from(pinned), fact_id],
             )?;
+            if let Some(i) = &idem {
+                record_idem(&tx, &key, i.key, i.result, &event_id, &ts)?;
+            }
             tx.commit()?;
             Ok(PinOutcome::Changed)
         })?;
@@ -483,6 +555,24 @@ impl Store {
             tracing::info!(tenant, fact_id = %id, why = "unused", "memory event appended: retired");
         }
         Ok(ids)
+    }
+
+    /// The answer stored for an idempotency key in a scope key, if the call succeeded before.
+    pub fn idempotent_result(
+        &self,
+        tenant: &str,
+        scope_key: &str,
+        key: &str,
+    ) -> Result<Option<String>, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT result FROM idempotency WHERE scope_key = ?1 AND key = ?2",
+                    params![scope_key, key],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        })
     }
 
     /// Any fact by id, live or retired.
@@ -580,7 +670,7 @@ impl Store {
             let mut st = conn.prepare(&format!(
                 "SELECT {cols} FROM facts_fts JOIN facts f ON f.id = facts_fts.fact_id \
                  WHERE facts_fts MATCH ?1 AND f.scope_key = ?2 AND f.retired_at IS NULL \
-                 ORDER BY facts_fts.rank, f.rowid LIMIT ?3"
+                 ORDER BY facts_fts.rank, f.valid_from DESC, f.rowid DESC LIMIT ?3"
             ))?;
             let rows = st.query_map(params![fts, scope.key(), limit as i64], fact_from_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
@@ -657,6 +747,22 @@ fn insert_event(tx: &rusqlite::Transaction<'_>, e: &EventRow<'_>) -> Result<(), 
             e.detail,
             e.at
         ],
+    )?;
+    Ok(())
+}
+
+fn record_idem(
+    tx: &rusqlite::Transaction<'_>,
+    scope_key: &str,
+    key: &str,
+    result: &str,
+    event_id: &str,
+    ts: &str,
+) -> Result<(), MemoryError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO idempotency (scope_key, key, result, event_id, recorded) \
+         VALUES (?1,?2,?3,?4,?5)",
+        params![scope_key, key, result, event_id, ts],
     )?;
     Ok(())
 }

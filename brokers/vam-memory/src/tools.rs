@@ -1,19 +1,22 @@
-//! The two tools, with the side effects the manifest declares. Descriptions and schemas are
-//! placeholders until the tools are built (MB-4.3 writes them from the rules).
+//! The two tools, with the side effects the manifest declares. The `remember` description and
+//! input schema are built from the rules in force (MB-R14); `recall` is fixed.
 
+use serde_json::json;
 use vam_spec::v1::tool_spec::ExecutionProvider;
 use vam_spec::v1::{HostExecSpec, SideEffectClass, ToolSpec};
+
+use crate::rules::{Rules, MAX_TEXT_CHARS};
 
 pub const REMEMBER: &str = "remember";
 pub const RECALL: &str = "recall";
 
 const ADAPTER_ID: &str = "broker-memory";
 
-fn spec(name: &str, description: &str, side_effect: SideEffectClass) -> ToolSpec {
+fn spec(name: &str, description: &str, schema: &str, side_effect: SideEffectClass) -> ToolSpec {
     ToolSpec {
         name: name.to_string(),
         description: description.to_string(),
-        input_schema_json: r#"{"type":"object","additionalProperties":true}"#.to_string(),
+        input_schema_json: schema.to_string(),
         execution_provider: Some(ExecutionProvider::HostExec(HostExecSpec {
             adapter_id: ADAPTER_ID.to_string(),
             config: Default::default(),
@@ -23,18 +26,183 @@ fn spec(name: &str, description: &str, side_effect: SideEffectClass) -> ToolSpec
     }
 }
 
+/// The `remember` description: the rules' `must` lines, the categories, the limit and the forms.
+pub fn remember_description(rules: &Rules) -> String {
+    let mut d = String::from(
+        "Keep a short fact the user told you, or forget, pin or unpin one you kept. \
+         Saved facts come back in later conversations.\n\nRules for this node:\n",
+    );
+    for line in &rules.must {
+        d.push_str(&format!("- {line}\n"));
+    }
+    if rules.may.is_empty() {
+        d.push_str("- No category may be saved, so every save is refused.\n");
+    } else {
+        d.push_str(&format!(
+            "- Allowed categories: {}.\n",
+            rules.may.join(", ")
+        ));
+    }
+    if !rules.must_not.is_empty() {
+        d.push_str(&format!(
+            "- Never save these categories: {}.\n",
+            rules.must_not.join(", ")
+        ));
+    }
+    d.push_str(&format!(
+        "- A fact is at most {MAX_TEXT_CHARS} characters.\n\
+         - Never save secrets such as keys, tokens, passwords or private keys: they are refused.\n"
+    ));
+    if rules.space_memory {
+        d.push_str(
+            "- scope `personal` is for this user and this agent only; scope `space` is shared \
+             by everyone in this Space.\n",
+        );
+    } else {
+        d.push_str("- scope is `personal` (this user and this agent only); Space memory is off.\n");
+    }
+    d.push_str(
+        "\nForms, exactly one per call:\n\
+         - Save: {text, category, scope, pin?: true}. Answers `Remembered f_<id>`.\n\
+         - Forget: {forget: id}. Answers `Forgot f_<id>`.\n\
+         - Pin: {pin: id}. Answers `Pinned f_<id>`.\n\
+         - Unpin: {unpin: id}. Answers `Unpinned f_<id>`.\n\
+         An id is the `f_` id an earlier answer gave. An id that is not yours or does not exist \
+         answers `memory_not_found:`.",
+    );
+    d
+}
+
+/// The `remember` input schema from the rules.
+pub fn remember_schema(rules: &Rules) -> serde_json::Value {
+    let mut category = json!({
+        "type": "string",
+        "description": "What kind of fact this is. Required with text.",
+    });
+    if !rules.may.is_empty() {
+        category["enum"] = json!(rules.may);
+    }
+    let scopes: Vec<&str> = if rules.space_memory {
+        vec!["personal", "space"]
+    } else {
+        vec!["personal"]
+    };
+    json!({
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "maxLength": MAX_TEXT_CHARS, "description": "The fact, in the user's words. Save form."},
+            "category": category,
+            "scope": {"type": "string", "enum": scopes, "description": "Who the fact is for. Required with text."},
+            "pin": {"type": ["boolean", "string"], "description": "With text: true keeps the new fact always in view. Alone: the id of a fact to pin."},
+            "forget": {"type": "string", "description": "The id of a fact to forget."},
+            "unpin": {"type": "string", "description": "The id of a fact to unpin."}
+        },
+        "additionalProperties": false
+    })
+}
+
+fn recall_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "scope": {"type": "string", "enum": ["personal", "space"]},
+            "query": {"type": "string", "maxLength": 500},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 10}
+        },
+        "required": ["scope", "query"],
+        "additionalProperties": false
+    })
+}
+
 /// The two tool specs, in manifest order.
-pub fn tool_specs() -> Vec<ToolSpec> {
+pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
     vec![
         spec(
             REMEMBER,
-            "Save, forget, pin or unpin a fact the user told you.",
+            &remember_description(rules),
+            &remember_schema(rules).to_string(),
             SideEffectClass::MutableLocal,
         ),
         spec(
             RECALL,
             "Search saved facts. Only the host calls this.",
+            &recall_schema().to_string(),
             SideEffectClass::ReadOnly,
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    const CUSTOM: &str = "version: 1\nmust: [\"Only what the user said.\", \"Never guess.\"]\nmay: [likes, dislikes]\nmust_not: [salary, gossip]\nspace_memory: false\nshared_app_memory: false\nretention_days_unused: 30\nmax_facts: { personal: 5, space: 6, pinned: 2 }\n";
+
+    fn remember_spec(rules: &Rules) -> ToolSpec {
+        tool_specs(rules)
+            .into_iter()
+            .find(|t| t.name == REMEMBER)
+            .unwrap()
+    }
+
+    #[test]
+    fn remember_description_follows_the_rules_file() {
+        // The defaults.
+        let d = Rules::default();
+        let spec = remember_spec(&d);
+        for line in &d.must {
+            assert!(spec.description.contains(line.as_str()));
+        }
+        for c in d.may.iter().chain(&d.must_not) {
+            assert!(spec.description.contains(c.as_str()), "{c}");
+        }
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert_eq!(schema["properties"]["category"]["enum"], json!(d.may));
+        assert_eq!(
+            schema["properties"]["scope"]["enum"],
+            json!(["personal", "space"])
+        );
+        assert_eq!(schema["properties"]["text"]["maxLength"], 300);
+        assert!(spec.description.contains("300 characters"));
+
+        // A rules file changes the description and the schema; space is left out when off.
+        let r = Rules::parse(Path::new("r.yaml"), CUSTOM).unwrap();
+        let spec = remember_spec(&r);
+        assert!(spec.description.contains("Only what the user said."));
+        assert!(spec.description.contains("Never guess."));
+        assert!(spec.description.contains("likes, dislikes"));
+        assert!(spec.description.contains("salary, gossip"));
+        assert!(!spec.description.contains("preference"));
+        assert!(spec.description.contains("Space memory is off"));
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert_eq!(
+            schema["properties"]["category"]["enum"],
+            json!(["likes", "dislikes"])
+        );
+        assert_eq!(schema["properties"]["scope"]["enum"], json!(["personal"]));
+        // The forget, pin and unpin forms are described and in the schema.
+        for form in ["{forget: id}", "{pin: id}", "{unpin: id}"] {
+            assert!(spec.description.contains(form), "{form}");
+        }
+        for key in ["forget", "pin", "unpin"] {
+            assert!(schema["properties"][key].is_object(), "{key}");
+        }
+        // No allowed category: no empty enum, and the description says so.
+        let none = Rules {
+            may: vec![],
+            ..Rules::default()
+        };
+        let spec = remember_spec(&none);
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert!(schema["properties"]["category"].get("enum").is_none());
+        assert!(spec.description.contains("No category may be saved"));
+        // `recall` is fixed and read only.
+        let recall = tool_specs(&r)
+            .into_iter()
+            .find(|t| t.name == RECALL)
+            .unwrap();
+        assert_eq!(recall.side_effect, SideEffectClass::ReadOnly as i32);
+        assert!(recall.input_schema_json.contains("\"query\""));
+    }
 }

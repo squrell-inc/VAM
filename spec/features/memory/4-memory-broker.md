@@ -52,7 +52,7 @@ vam.memory`, first-party, no secret bindings, no egress domains, no hooks, `iden
 `EFFECT_CLASS_IDEMPOTENT`) and `recall` (`SIDE_EFFECT_CLASS_READ_ONLY`), and label
 `"vam.host_only": "recall"`; the crate is `brokers/vam-memory` and serves HSP on a Unix socket.
 Proves: node-init-installs-and-registers-the-memory-broker; Unit: vam-memory::manifest::{equals_the_e2e_piece_manifest, list_tools_side_effects_equal_the_manifest}
-Status: pending
+Status: met
 
 **MB-R2** WHEN `vam node init --broker memory` runs THE SYSTEM SHALL install and register the broker
 as it does web, schedule and notify: argument file `/etc/vam/broker-memory.env` (paths and flags
@@ -115,19 +115,19 @@ personal fact, when `app_id` is not empty and `shared_app_memory` is false, or w
 user, agent (personal) or Space (space) the scope needs is empty. For forget, pin and unpin the scope
 is that of the found fact (MB-R11).
 Proves: Unit: vam-memory::gate::{no_save_with_no_person_present, personal_is_refused_in_a_shared_app, space_in_a_shared_app_follows_the_rules_file, missing_scope_ids_are_refused}
-Status: pending
+Status: met
 
 **MB-R7** WHEN `vam_spec::vamfile_lite::looks_like_secret` accepts the whole text to save (for PEM
 blocks) or any whitespace-split word of it with surrounding punctuation trimmed THE SYSTEM SHALL
 answer `memory_refused: no secrets (locked rule)` and store nothing.
 Proves: the-assistant-remembers-a-preference-and-forgets-it-on-request; Unit: vam-memory::gate::secret_shaped_text_is_refused
-Status: pending
+Status: met
 
 **MB-R8** WHEN a save passes the locked gate THE SYSTEM SHALL answer `memory_refused:` naming the rule
 when the trimmed text is over 300 chars (locked), the category is in `must_not` (named `must_not:
 <category>`) or not in `may` (named `may`), or `scope` is `space` and `space_memory` is false.
 Proves: Unit: vam-memory::rules::{text_over_300_chars_is_refused, categories_follow_may_and_must_not, space_scope_follows_space_memory}
-Status: pending
+Status: met
 
 **MB-R9** WHEN a save `{text, category, scope: personal | space, pin?}` passes both gates THE SYSTEM
 SHALL append `added` (and `pinned` when `pin` is true), set lobe `correction` or `current_work` when
@@ -136,13 +136,13 @@ scope ids from CallerContext only, and answer `Remembered f_<ULID>`; a live fact
 text in the same scope key answers its own id and appends nothing, except that `pin: true` on an
 unpinned one appends `pinned` (subject to MB-R10's pinned cap).
 Proves: the-assistant-remembers-a-preference-and-forgets-it-on-request; Unit: vam-memory::remember::{lobe_comes_from_the_category, exact_duplicate_returns_the_live_id, a_duplicate_with_pin_pins_the_live_fact}
-Status: pending
+Status: met
 
 **MB-R10** WHEN a save that is not an exact duplicate (MB-R9 runs first) would pass
 `max_facts.personal` or `max_facts.space` live facts in its scope key, or a pin would pass
 `max_facts.pinned`, THE SYSTEM SHALL answer `memory_full:` naming the cap and append nothing.
 Proves: Unit: vam-memory::remember::{caps_answer_memory_full, a_duplicate_at_the_cap_answers_its_id}
-Status: pending
+Status: met
 
 **MB-R11** WHEN `remember` is called with `{forget: id}`, `{pin: id}` or `{unpin: id}` THE SYSTEM SHALL
 act only on a live fact in the caller's scope key (personal: same tenant, user and agent; space: same
@@ -150,54 +150,54 @@ tenant and Space, whichever person's run it is), append `retired` (why `forgotte
 `unpinned` (none when already in that state) and answer `Forgot`, `Pinned` or `Unpinned f_<id>`; any
 other id (unknown, retired, another person's, agent's or Space's) answers the same `memory_not_found:`.
 Proves: the-assistant-remembers-a-preference-and-forgets-it-on-request; Unit: vam-memory::remember::{another_scopes_fact_answers_like_a_missing_one, anyone_in_the_space_may_forget_a_space_fact}
-Status: pending
+Status: met
 
 **MB-R12** WHEN `remember` has none or more than one of `text`, `forget`, `pin`, `unpin`, an empty
 trimmed `text`, a `text` without `category` or `scope`, an unknown `scope`, or a value of the wrong
 type THE SYSTEM SHALL answer `memory_bad_request:` and append nothing.
 Proves: Unit: vam-memory::remember::bad_arguments_are_refused
-Status: pending
+Status: met
 
 **MB-R13** WHEN a `remember` Invoke carries an `idempotency_key` already recorded for the same
 (tenant, scope key, key) THE SYSTEM SHALL answer the result string stored with that call's event and
 append nothing; the same key in another scope key is a new call, and a refused call records no key.
 Proves: Unit: vam-memory::remember::{a_retry_with_the_same_key_appends_nothing, the_same_key_in_another_scope_does_not_replay}
-Status: pending
+Status: met
 
 **MB-R14** WHEN the broker answers ListTools THE SYSTEM SHALL build the `remember` description and
 input schema from the rules in force: the `must` lines, `may` as the `category` enum, the `must_not`
 categories, the 300-char limit, `scope` `personal` (and `space` only when `space_memory` is true),
 and the forget, pin and unpin forms.
 Proves: Unit: vam-memory::tools::remember_description_follows_the_rules_file
-Status: pending
+Status: met
 
 **MB-R15** WHEN vamd invokes `recall {scope, query, limit}` THE SYSTEM SHALL take the tenant file and
 every id of the scope key from CallerContext only, the `scope` argument choosing only `personal` or
 `space`, and apply the locked gate of MB-R6 except the `run_source` rule (reading needs no person).
 Proves: Unit: vam-memory::recall::scope_comes_from_the_caller_only
-Status: pending
+Status: met
 
 **MB-R22** WHEN `recall` searches THE SYSTEM SHALL match live facts of the scope key with FTS5 on any
 query word, each word quoted so no FTS syntax passes, ordered by bm25 then newest; lobe, last_used
 and strength do not change the order.
 Proves: Unit: vam-memory::recall::{retired_facts_are_never_returned, query_words_cannot_inject_fts_syntax}
-Status: pending
+Status: met
 
 **MB-R23** WHEN `recall` answers THE SYSTEM SHALL return
 `{"facts":[{"id","text","category","date","pinned"}],"more"}`, `date` being the valid-from as an
 ISO 8601 date, at most `limit` facts and within 4 KB by dropping whole facts and setting `more`.
 Proves: Unit: vam-memory::recall::answers_fit_4_kb
-Status: pending
+Status: met
 
 **MB-R24** WHEN `recall` returns facts and the call's `run_source` is empty THE SYSTEM SHALL set
 `last_used` on those facts to now; a call with a `run_source` changes nothing.
 Proves: Unit: vam-memory::recall::only_a_person_run_refreshes_last_used
-Status: pending
+Status: met
 
 **MB-R25** WHEN `recall` has a missing or unknown `scope`, a `query` empty or over 500 chars, a `limit`
 outside 1 to 10 (default 5), or a value of the wrong type THE SYSTEM SHALL answer `memory_bad_request:`.
 Proves: Unit: vam-memory::recall::bad_arguments_are_refused
-Status: pending
+Status: met
 
 **MB-R16** WHEN a remember or recall call reaches a scope key THE SYSTEM SHALL first retire (why
 `unused`) that key's unpinned live facts whose `last_used`, or recorded time when never used, is older
@@ -227,7 +227,7 @@ Status: pending
 install, rules file and defaults, locked rules, `remember`, errors, `rebuild`, and that a forgotten
 fact's text stays in the tenant file until purge arrives (M10, M12).
 Proves: Unproven (docs only; the docs build checks the page)
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 

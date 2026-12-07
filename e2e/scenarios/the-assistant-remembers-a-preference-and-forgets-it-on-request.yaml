@@ -49,5 +49,4 @@ mock:
     reply: { toolCall: { name: remember, args: { forget: "{{last:f_}}" } } }
   - when: { step: again }
     reply: { text: Nothing to forget. }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active

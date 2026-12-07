@@ -39,3 +39,72 @@ impl MemoryError {
         }
     }
 }
+
+/// A refusal or failure the model or vamd sees: `message` begins `memory_<reason>:` and holds no
+/// fact text beyond what the caller sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolError {
+    pub code: vam_spec::v1::VamErrorCode,
+    pub message: String,
+}
+
+impl ToolError {
+    fn new(code: vam_spec::v1::VamErrorCode, message: String) -> Self {
+        Self { code, message }
+    }
+
+    /// The locked gate said no (MB-R6, MB-R15).
+    pub fn scope_refused(reason: &str) -> Self {
+        Self::new(
+            vam_spec::v1::VamErrorCode::PermissionDenied,
+            format!("memory_scope_refused: {reason}"),
+        )
+    }
+
+    /// A rule said no (MB-R7, MB-R8).
+    pub fn refused(rule: &str) -> Self {
+        Self::new(
+            vam_spec::v1::VamErrorCode::PermissionDenied,
+            format!("memory_refused: {rule}"),
+        )
+    }
+
+    /// A cap was reached (MB-R10).
+    pub fn full(cap: &str) -> Self {
+        Self::new(
+            vam_spec::v1::VamErrorCode::ResourceExhausted,
+            format!("memory_full: {cap}"),
+        )
+    }
+
+    /// Every unknown, retired or foreign id (MB-R11): one answer for all of them.
+    pub fn not_found() -> Self {
+        Self::new(
+            vam_spec::v1::VamErrorCode::NotFound,
+            "memory_not_found: no such fact".to_string(),
+        )
+    }
+
+    /// A malformed call (MB-R12, MB-R25).
+    pub fn bad_request(what: &str) -> Self {
+        Self::new(
+            vam_spec::v1::VamErrorCode::InvalidArgument,
+            format!("memory_bad_request: {what}"),
+        )
+    }
+
+    /// The store failed. The cause goes to the log (no fact text in it); the caller gets a fixed text.
+    pub fn unavailable(cause: &MemoryError) -> Self {
+        tracing::error!(error = %cause, "memory store error");
+        Self::new(
+            vam_spec::v1::VamErrorCode::Unavailable,
+            "memory_unavailable: the memory store failed".to_string(),
+        )
+    }
+}
+
+impl From<MemoryError> for ToolError {
+    fn from(e: MemoryError) -> Self {
+        Self::unavailable(&e)
+    }
+}

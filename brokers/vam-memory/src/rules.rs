@@ -5,7 +5,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::MemoryError;
+use crate::error::{MemoryError, ToolError};
+use crate::gate::ScopeKind;
+
+/// A saved fact is at most this many characters (MB-R8). Locked: no rules file changes it.
+pub const MAX_TEXT_CHARS: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MaxFacts {
@@ -71,6 +75,33 @@ struct RawMax {
 }
 
 impl Rules {
+    /// MB-R8: the rules gate of a save, after the locked gate and the secret check. `text` is the
+    /// trimmed text. Answers `memory_refused:` naming the rule.
+    pub fn check_save(
+        &self,
+        text: &str,
+        category: &str,
+        scope: ScopeKind,
+    ) -> Result<(), ToolError> {
+        if text.chars().count() > MAX_TEXT_CHARS {
+            return Err(ToolError::refused(&format!(
+                "text is over {MAX_TEXT_CHARS} characters (locked rule)"
+            )));
+        }
+        if self.must_not.iter().any(|c| c == category) {
+            return Err(ToolError::refused(&format!("must_not: {category}")));
+        }
+        if !self.may.iter().any(|c| c == category) {
+            return Err(ToolError::refused(&format!(
+                "may: category `{category}` is not one of the allowed categories"
+            )));
+        }
+        if scope == ScopeKind::Space && !self.space_memory {
+            return Err(ToolError::refused("space_memory is false: no Space facts"));
+        }
+        Ok(())
+    }
+
     /// Load the rules: `None` or a missing file gives the defaults; anything else is the file alone.
     pub fn load(path: Option<&Path>) -> Result<Self, MemoryError> {
         let Some(path) = path else {
@@ -150,6 +181,69 @@ mod tests {
     use super::*;
 
     const FULL: &str = "version: 1\nmust: [\"only what was said\"]\nmay: [preference]\nmust_not: [health]\nspace_memory: false\nshared_app_memory: true\nretention_days_unused: 30\nmax_facts: { personal: 5, space: 6, pinned: 2 }\n";
+
+    fn msg(r: Result<(), ToolError>) -> String {
+        r.unwrap_err().message
+    }
+
+    #[test]
+    fn text_over_300_chars_is_refused() {
+        let rules = Rules::default();
+        let ok = "é".repeat(300);
+        assert!(rules
+            .check_save(&ok, "preference", ScopeKind::Personal)
+            .is_ok());
+        // Chars, not bytes: 301 two-byte chars is over, 300 is not.
+        let over = "é".repeat(301);
+        let m = msg(rules.check_save(&over, "preference", ScopeKind::Personal));
+        assert!(m.starts_with("memory_refused: text is over 300"), "{m}");
+        // The limit is locked: a rules file has no key for it, and it still applies when the
+        // category would be refused too (the length is named first).
+        let m = msg(rules.check_save(&over, "health", ScopeKind::Personal));
+        assert!(m.contains("over 300"), "{m}");
+    }
+
+    #[test]
+    fn categories_follow_may_and_must_not() {
+        let rules = Rules::default();
+        for c in ["preference", "correction", "current_work", "contact_style"] {
+            assert!(rules.check_save("x", c, ScopeKind::Personal).is_ok(), "{c}");
+        }
+        assert_eq!(
+            msg(rules.check_save("x", "health", ScopeKind::Personal)),
+            "memory_refused: must_not: health"
+        );
+        let m = msg(rules.check_save("x", "fact", ScopeKind::Personal));
+        assert!(m.starts_with("memory_refused: may:"), "{m}");
+        // A category in both lists is named by must_not.
+        let both = Rules {
+            may: vec!["health".into()],
+            must_not: vec!["health".into()],
+            ..Rules::default()
+        };
+        assert_eq!(
+            msg(both.check_save("x", "health", ScopeKind::Personal)),
+            "memory_refused: must_not: health"
+        );
+        // Categories are exact: no case folding.
+        assert!(rules
+            .check_save("x", "Preference", ScopeKind::Personal)
+            .is_err());
+    }
+
+    #[test]
+    fn space_scope_follows_space_memory() {
+        let mut rules = Rules::default();
+        assert!(rules
+            .check_save("x", "preference", ScopeKind::Space)
+            .is_ok());
+        rules.space_memory = false;
+        let m = msg(rules.check_save("x", "preference", ScopeKind::Space));
+        assert!(m.starts_with("memory_refused: space_memory"), "{m}");
+        assert!(rules
+            .check_save("x", "preference", ScopeKind::Personal)
+            .is_ok());
+    }
 
     fn line_of(text: &str) -> usize {
         match Rules::parse(Path::new("r.yaml"), text) {

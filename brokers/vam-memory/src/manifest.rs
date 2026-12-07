@@ -56,7 +56,7 @@ mod tests {
                 (name, se)
             })
             .collect();
-        let got: Vec<(String, i32)> = tools::tool_specs()
+        let got: Vec<(String, i32)> = tools::tool_specs(&crate::rules::Rules::default())
             .into_iter()
             .map(|t| (t.name, t.side_effect))
             .collect();

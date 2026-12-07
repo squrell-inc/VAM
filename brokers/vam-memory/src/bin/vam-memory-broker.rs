@@ -3,8 +3,12 @@
 use std::path::PathBuf;
 
 use clap::{CommandFactory, Parser, Subcommand};
+use std::sync::Arc;
 use vam_memory::manifest::MANIFEST_JSON;
+
+use vam_memory::clock::SystemClock;
 use vam_memory::serve::{serve_unix, start};
+use vam_memory::store::Store;
 use vam_memory::MemoryBroker;
 
 #[derive(Debug, Parser)]
@@ -89,6 +93,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         retention_days_unused = started.rules.retention_days_unused,
         "vam-memory-broker listening"
     );
-    serve_unix(started.listener, MemoryBroker::new()).await?;
+    let store = Store::open(
+        started.lock.dir(),
+        Arc::new(SystemClock),
+        started.rules.retention_days_unused,
+    )?;
+    // `started.lock` stays alive to the end of `run`: the state lock is held while serving.
+    serve_unix(
+        started.listener,
+        MemoryBroker::new(store, started.rules.clone()),
+    )
+    .await?;
     Ok(())
 }

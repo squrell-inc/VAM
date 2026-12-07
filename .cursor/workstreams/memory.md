@@ -235,7 +235,7 @@ and invoke path), `agent-reads-what-waits-without-acting`, `a-policy-that-denies
   written; release bundle per OQ4. Security code: a model must never reach `recall`. Flip S8, S9 to
   `active`. Tests: the spec's `vam-orchestrator::{hsp_store,host_tools,hsp_registry}` names, plus
   `node_broker` args-file and parse tests for `memory`.
-- [ ] **MB-4.3** (W3, `brokers/vam-memory` + docs; MB-R1, R6..R15, R18, R22..R25): `remember`
+- [x] **MB-4.3** (W3, `brokers/vam-memory` + docs; MB-R1, R6..R15, R18, R22..R25): `remember`
   (locked gate first, secret check, rules gate, save with lobe and exact-duplicate rule, caps,
   forget/pin/unpin with one `memory_not_found:` for every foreign or missing id, argument checks,
   idempotency by (tenant, scope key, key)); ListTools description and schema from the rules; `recall`
