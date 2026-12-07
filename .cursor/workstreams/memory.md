@@ -637,6 +637,152 @@ per-run row accepted; one list sorted by date). Breakdown defaults below: pendin
    `systemContains` take a list, all entries must hold; a single string behaves as today. Rejected: matching only
    "Reply in German" (would not prove the section header the spec names).
 
+### Phase M7 — Benchmark harness
+
+Spec `spec/features/memory/7-benchmark.md` (MBM-R1..R20). Branch `claude/memory-specs-789` (M4-M6 built, M7-M9
+specs approved). **No paid run until Roshan says so:** M7 closes on code plus the mock pipeline (MBM-R19)
+green; MBM-R20 (committed result files) stays `pending`/Unproven and is reported at phase close, not built.
+Ships nothing: the broker's default build is unchanged and the bench crate is never in a release. Code map:
+broker `brokers/vam-memory/Cargo.toml` (no `[features]` table today; `[[bin]]` `vam-memory-broker`), `src/lib.rs`
+(module list; no `cli` module: the clap `Args`/`Command` live in `src/bin/vam-memory-broker.rs:21-50`, dispatch
+`:60-68` for `manifest`/`rebuild`); `store.rs:213` `valid_tenant`, `:233` `tenant_db_path`, `:88-103` `Scope::key`
+(length-prefixed, holds any string), `:307` `save_fact_keyed` (valid-from = recorded: one `ts`), `:325-335` the
+`added` event `detail` JSON (no `source` key), `:364-368` facts insert with literal `'said'`, `:532-542`
+`retire_unused` (`COALESCE(last_used, recorded) < cutoff`, so rows recorded at import time are safe), `:662`
+`search`, `:711` `events`, `:736-752` `EventRow`/`insert_event` (one `at` written as both `valid_from` and
+`recorded`, `?9,?9`), `:856` `replay`, `:905-909` replay inserts literal `'said'` and `pinned 0` — **the spec's
+build note "Rebuild copies `source`" is not true today**: neither the event nor replay carries it (MBM-R5 needs
+it, OQ1); `state.rs:21` `StateLock::open` (`MemoryError::Locked` `:28`), used by `rebuild.rs:14-15`; `rules.rs:15`
+`MaxFacts`, `:80` `check_save` (`may`/`must_not`, not used by import), `:171` personal range 1..10000;
+`recall.rs:18` `RecallCall`, `:73` `recall` (`locked_gate` with `needs_person = false`, `retire_unused`, then
+search); `gate.rs:12` `Caller`. Release: `scripts/release/build.sh:92-93` selects packages with `-p` (no
+features), `scripts/release/test/build.test.sh:68` asserts that exact build line. CI: `Cargo.toml:3` `members`
+(resolver 2, `:2`); `rust.yml:175` `cargo clippy --workspace --all-targets`, `:221-232` `cargo test` over the
+affected crates or `--workspace` — **both unify features, so once `vam-memory-bench` is a member every
+workspace or multi-crate build compiles `vam-memory` with `bench` on** (OQ2); `scripts/ci/affected-crates.sh:71-75`
+matches member dirs before the `bench/*` data rule at `:86`, so `bench/memory/**` selects `vam-memory-bench` and
+`bench/results/**` still selects `vam-e2e`. No Python is checked anywhere in CI (the mem0 runner is not run,
+per spec). Existing `bench/results/` holds the task-set reports; `bench.yml` is dispatch-only and untouched.
+Workspace `reqwest` (`Cargo.toml:49`) has no `json` feature and no `file://` scheme.
+
+#### Scenario delta
+
+None. M7 changes no vamd or runtime behaviour; unit tests and MBM-R19's mini-dataset pipeline test (mock model,
+no network, no key) are the proof. **Must stay green:** S7-S18 (shipped broker unchanged; CI lines below pick
+the broker ones). **Benchmark delta:** M7 *is* the baseline, but no number until a paid run is approved; M8
+onward cite MBM-R20's files once they exist.
+
+#### Items
+
+- [ ] **MBM-7.0** (W0; no requirement flips except R6): crate skeleton `bench/memory` (package `vam-memory-bench`,
+  `publish = false`, `license.workspace`, bin `vam-memory-bench`, deps `vam-memory = { path, features =
+  ["bench"] }`, workspace `reqwest`/`serde`/`serde_json`/`sha2`/`tokio`/`clap`, dev `tempfile`; nothing new in
+  `Cargo.lock` if avoidable), added to workspace `members`; `vam-memory` gains `[features] bench = []` (empty).
+  Fixtures in `bench/memory/tests/fixtures/`: `locomo-mini.json` (2 conversations, 2 sessions, one turn over 500
+  chars, one `blip_caption`, QA in categories 1, 2 and 5), `longmemeval-mini.json` (3 questions, one `_abs`, two
+  `question_type`s), `retrieved-mem0.jsonl` (MBM-R12 shape), `fetch/` (a small file and its hash for `file://`).
+  `bench/memory/datasets.toml` (both pinned URLs and SHA-256, from the upstream releases), `prompts/answer.txt`,
+  `prompts/judge-locomo.txt`, `prompts/judge-longmemeval-<type>.txt` (verbatim upstream text, source and licence
+  in a header comment, OQ5), `mem0/requirements.txt` (one pinned `mem0ai`), `mem0/config.example.yaml`,
+  `.gitignore` for nothing under `bench/results/memory/` except `*.json` and `README.md`. Tests: `layout::
+  {no_workspace_crate_depends_on_the_bench, the_bench_uses_no_vamd_crate}` (from `cargo metadata`, offline);
+  `build.test.sh` asserts the release build line names no `bench` and no `vam-memory-bench` (R1, R6 release
+  half). Red for the right reason: none needed (no product behaviour yet); wrong: any change to a shipped crate
+  other than the empty feature. Checks: `cargo test -p vam-memory-bench`, `scripts/release/test/run.sh build`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`.
+- [ ] **MBM-7.1** (W1, `brokers/vam-memory/**` only; MBM-R1, R2, R3, R4, R5): new `src/cli.rs` (lib) holding
+  the clap `Args`/`Command` the bin now parses through, `Import { state_dir, tenant, file, rules }` only under
+  `#[cfg(feature = "bench")]`; test `cli::import_is_absent_without_the_bench_feature` is
+  `#[cfg(not(feature = "bench"))]` (OQ2). New `src/import.rs` behind `bench`: `pub fn import_turns(state_dir,
+  tenant, turns_path, rules, now) -> Result<ImportCounts>` — the one function the subcommand and the bench tool
+  call. Order: `valid_tenant`; parse and check the whole file first (R4 list, OQ3 for "scope key cannot hold";
+  per-scope count against `rules.max_facts.personal`; first bad line number named, no text); `StateLock::open`
+  (Locked = R3); tenant db holds any event = refused; then one transaction per line through new
+  `Store::import_turn(tenant, scope, text, valid_from)` (or one transaction for the file, OQ4): `added` event with
+  its own `valid_from` and `recorded = now` (`EventRow` gains a separate `valid_from`; existing callers pass
+  `at` for both), `detail` gains `"source"` (`said` from `save_fact_keyed`, `import` here), category and lobe
+  `episode`, `fact_texts` row, facts row with `source = import`, FTS row. Replay reads `detail.source`, default
+  `said` for M4-M6 events (OQ1). Output: counts only (`imported <n> turns into <m> scopes`). Not applied:
+  `check_save`'s `may`/`must_not` and `refuse_secret` (spec R4's list is the whole check, OQ3). Read as tenant
+  isolation and refusal code: every refusal before the first write; a tenant with memory is never touched.
+  Tests: the spec's `vam-memory::{cli,import}` names plus `rebuild` keeps M4 facts `said`.
+- [ ] **MBM-7.2** (W2, `bench/memory/src/{fetch,locomo,longmemeval,normal}.rs` only; MBM-R7, R8, R9, R10):
+  `fetch` (cache `$VAM_BENCH_DATA`, default `target/bench-data`; `file://` read directly, `https://` through
+  `reqwest` with the workspace rustls roots, OQ6; hash mismatch deletes and exits non-zero); LoCoMo and
+  LongMemEval-S adapters writing `turns.jsonl` (MBM-R2's format, user `locomo-<sample_id>` / `lme-<question_id>`,
+  agent `urn:vam:bench:memory`) and `questions.jsonl`; `normal` word-boundary split at 500 chars (a single word
+  over 500 chars is hard-split, OQ7). Pure data code, no broker call. Tests: the spec's `vam-memory-bench::{fetch,
+  locomo,longmemeval,normal}` names on the W0 fixtures.
+- [ ] **MBM-7.3** (W3, `bench/memory/src/{vam,retrieved,model,answer,judge,run,score,report,pipeline}.rs`,
+  `bench/memory/mem0/run.py`, `bench/results/memory/README.md` generator; MBM-R11..R19): `vam` retrieval calls
+  `vam_memory::import::import_turns` into a fresh temp state dir with a bench `Rules` (`max_facts.personal:
+  10000`), then `recall::recall` per question with `Caller { tenant: "bench", user, agent, run_source: "",
+  app_id: "" }` and `{scope: personal, query: <cut to 500 at a word>, limit: 10}`; `retrieved.jsonl` shared shape
+  with latency. `ChatModel` trait; `OpenAiChat` (`--base-url` required, key from env only, temperature 0, fixed
+  token cap, usage recorded) and `ScriptedChat` (tests). Answer prompt from the one template; judge prompts per
+  dataset, strict verdict parse, `judge_unparsed`; local token F1. `run`: planned call count printed, stop without
+  `--yes`; resume cache keyed by (question, system, run, model, prompt SHA-256). `score` per MBM-R17; `report`
+  writes `<date>-<dataset>.json` (models, hashes, commit, no dataset text) and regenerates `README.md` from every
+  file. `mem0/run.py` per MBM-R12 (operator venv, not CI). Pipeline test: both mini datasets adapt, import,
+  recall, answer, judge, score and report into a temp dir with `ScriptedChat`. Tests: the spec's
+  `vam-memory-bench::{vam,retrieved,answer,judge,run,score,report,pipeline}` names. MBM-R1..R19 `Status: met`;
+  MBM-R20 stays `pending` (Unproven, awaits Roshan's word on paid runs).
+
+#### Waves
+
+| Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| M7 W0 | MBM-7.0 | MBM-R6 (layout + release line) | Sonnet 5.5 medium (new workspace member, fixtures, pinned hashes, release-test assertion) | 60 min | approval | no | `CI: scenarios=node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request tests=workspace` | [ ] | |
+| M7 W1 | MBM-7.1 | MBM-R1..R5 | Sonnet 5.5 high (tenant isolation and the import refusal rules; event shape change touches replay) | 120 min | W0 | no | `CI: scenarios=node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,a-pinned-fact-is-in-the-next-threads-prompt,recall-is-never-offered-to-the-model` | [ ] | |
+| M7 W2 | MBM-7.2 | MBM-R7..R10 | Sonnet 5.5 medium (data adapters on fixtures, no broker call) | 90 min | W0 | no | no `CI:` line (affected scope selects `vam-memory-bench`) | [ ] | |
+| M7 W3 | MBM-7.3 | MBM-R11..R19 | Sonnet 5.5 medium (pipeline glue, mock model, report; no security path — the bench caller is synthetic) | 180 min | W1, W2 | no | no `CI:` line (affected scope selects `vam-memory-bench`) | [ ] | |
+
+**Order:** W0 first (the member, the feature and the fixtures every later wave reads). W1
+(`brokers/vam-memory/**` only) and W2 (`bench/memory/**` only) share no file and run in parallel in separate
+worktrees; the second to merge rebases once and reruns its CI. W3 (`bench/memory/**`, `bench/results/memory/`)
+needs W1's `import_turns` and W2's adapters. W0 touches `Cargo.toml`, which forces the workspace test scope;
+W1's change to `vam-memory` selects `vam-memory-bench` as a dependent, so W1's PR also runs the bench tests.
+
+#### Decisions
+
+Spec open questions 1-7 are decided in the spec (scoped second harness; retrieval through the library `recall`;
+both speakers/roles imported; Sonnet 5.5 answer and judge; LoCoMo first, ask before LongMemEval-S; `episode` and
+`import` values before M8; Python for the mem0 runner only). Coordinator rule: no paid run in M7 until Roshan
+says so; `bench.yml` is not extended. Breakdown defaults below: pending approval.
+
+#### Open questions (each with a default)
+
+1. **`source` is lost on rebuild today.** The `added` event's `detail` has no `source` (`store.rs:325-335`) and
+   replay writes `'said'` (`:905-909`), so MBM-R5 (and M9's "every live row has source `import`", MEB-R19) would
+   fail after `rebuild`. **Default:** W1 adds `"source"` to the `added` detail for every new event and replay
+   reads it, defaulting to `said` when absent (all M4-M6 events); no migration, no proto change. The coordinator
+   records a class A row correcting the spec's build note.
+2. **Feature unification hides MBM-R1 in CI.** With `vam-memory-bench` a member, `cargo test --workspace`,
+   `cargo clippy --workspace` and an affected run selecting both crates compile `vam-memory` with `bench`.
+   **Default:** `cli::import_is_absent_without_the_bench_feature` is `#[cfg(not(feature = "bench"))]`; W0 adds one
+   `rust.yml` step after `cargo test`, `cargo test -p vam-memory --lib cli::` (alone, so no unification), and
+   `build.test.sh` keeps guarding the release line. The release build is safe already (`-p` without the bench
+   package).
+3. **"A user or agent the scope key cannot hold" and what import does not check.** `Scope::key` holds any string.
+   **Default:** refuse an empty user or agent, one over 256 bytes, or one with a control character; import does
+   not apply `may`/`must_not` or `refuse_secret` (the spec's R4 list is exhaustive; data lands only in a bench
+   tenant on a test node).
+4. **One transaction per line or per file (MBM-R2 says "for each line ... in one transaction").** **Default:**
+   one transaction per line (the spec's words), after the whole-file check; a crash mid-import leaves a tenant
+   with events, which the R3 rule then refuses, so the operator deletes the bench state dir and reruns. W3's
+   bench path always uses a fresh temp dir.
+5. **Judge prompt text in the repo.** **Default:** copy the mem0 paper's J prompt (Apache-2.0) and LongMemEval's
+   per-type prompts (MIT) verbatim with a source and licence header line; the SHA-256 in each result row covers
+   the file as committed.
+6. **TLS roots for `fetch`.** **Default:** `vam_security::tls_roots` like every other host client (vam-security is
+   not a vamd crate under MBM-R6's list); if that pulls more than the bench needs, use reqwest's bundled rustls
+   roots and note it. Tests use `file://` only.
+7. **A single word over 500 chars.** **Default:** hard-split at 500 chars (same prefix and `said_at`); counted
+   in the adapter's summary.
+8. **Closing M7 without MBM-R20.** **Default:** phase review marks R1-R19 met and R20 Unproven/pending; the
+   lane's M8 "Benchmark delta" reads "baseline pending paid run (MBM-R20)". The first paid run (LoCoMo only,
+   cost shown first, spec OQ5) is a separate step on Roshan's word.
+
 ## Progress log
 
 | Date | Change |
