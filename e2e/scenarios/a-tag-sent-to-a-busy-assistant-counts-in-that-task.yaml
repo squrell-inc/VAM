@@ -1,0 +1,63 @@
+id: a-tag-sent-to-a-busy-assistant-counts-in-that-task
+title: A tag sent to a busy assistant counts in the task that took it in
+tags: [members, delegation, approval, chat]
+needs: process
+description: >
+  While the assistant runs a slow command the member steers it with a message that tags Ada, and queues a second message that tags Bob. The running task may ask Ada and the queued task, which starts after it, may ask Bob. Each reaches the approval card.
+given:
+  - { piece: org-member, as: asker }
+  - { piece: org-member-email, as: ada }
+  - { piece: org-member-name-not-a-slug-other, as: bob }
+  - { piece: agent-that-asks-colleagues, as: boss }
+  - { piece: agent-plain, as: plain }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:plain}}" } }
+  - identity-request: { as: bob, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:plain}}" } }
+  - chat: { text: "e2e-step:first Check slowly, then wait for my message", agent: boss, as: asker, wait: false }
+  - expect: { event: tool.invoked, tool: run }
+  - send: { text: "Also ask {ada.username} for the report", as: asker, mentions: ["{ada.userId}"] }
+  - send: { text: "e2e-step:queued Then ask {bob.username} for the report", mode: queue, as: asker, mentions: ["{bob.userId}"] }
+  - expect: { of: 0, approval: pending, tool: ask_person, fields: { approvalMessage: { contains: "@{ada.username}" } } }
+  - deny: { as: asker }
+  - expect: { of: 0, run: succeeded }
+  - expect: { of: 1, approval: pending, tool: ask_person, fields: { approvalMessage: { contains: "@{bob.username}" } } }
+  - deny: { as: asker }
+then:
+  - expect: { of: 1, run: succeeded }
+  - expect: { notifications: { kind: request.received, as: ada, absent: true } }
+  - expect: { notifications: { kind: request.received, as: bob, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/people.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/inbox.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: first, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not sent." }
+  - when: { step: first, lastRole: user, contains: "[vam: mentioned" }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the report."
+  - when: { step: first, toolName: run }
+    reply: { text: "Checked." }
+  - when: { step: first, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 8; echo checked" } } }
+  - when: { step: queued, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not sent." }
+  - when: { step: queued, stepStart: true }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the report."
+status: pending
+expectFail: { step: when.4, class: product }

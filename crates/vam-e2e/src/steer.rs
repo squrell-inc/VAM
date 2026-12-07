@@ -23,6 +23,9 @@ pub struct Send {
     /// Alias of the `org` piece whose identity sends; the run's identity when omitted.
     #[serde(rename = "as")]
     pub as_: Option<String>,
+    /// People tagged in this message (see `chat.mentions`).
+    #[serde(default)]
+    pub mentions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -120,11 +123,13 @@ impl Engine {
         let slug = self.workspace_slug(&urn, identity.as_deref(), None);
         // A queued message becomes a run prompt, so it carries the mock marker; a steer is
         // plain text for the task that is running.
+        let text = self.expand_chat_text(&m.text)?;
         let (prompt, mode) = match m.mode {
-            SendMode::Steer => (m.text.clone(), "STEER"),
-            SendMode::Queue => (format!("{} mock-script:{scenario_id}", m.text), "QUEUE"),
+            SendMode::Steer => (text, "STEER"),
+            SendMode::Queue => (format!("{text} mock-script:{scenario_id}"), "QUEUE"),
         };
         let mut body = self.run_body(&urn, &slug, &thread, &prompt, None, None);
+        self.put_mentions(&mut body, &m.mentions)?;
         body["spec"]["inboxMode"] = json!(mode);
         // The message goes to the run's Space and thread by id.
         body["spec"]["spaceId"] = json!(space_id);
