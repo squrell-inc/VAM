@@ -8,15 +8,15 @@ given:
   - org-admin
   - org-member
   - { piece: assistant-that-finds-and-delegates, as: finder }
-  - { piece: agent-with-builtins-and-memory, as: kid }
+  - { piece: agent-with-builtins-and-memory, as: seekme }
 when:
   - chat: { text: "e2e-step:ask Find the tester agent and hand it a job", agent: finder, as: org-member }
   - expect: { thread: { role: tool, contains: "\"access\":\"usable\"" } }
-  - expect: { thread: { role: tool, contains: "{{urn:kid}}" } }
+  - expect: { thread: { role: tool, contains: "{{urn:seekme}}" } }
   - expect: { approval: pending, tool: delegate_run }
   - approve: { as: org-member }
   - expect: { run: succeeded }
-  - wait-run: { agent: kid, label: child }
+  - wait-run: { agent: seekme, label: child }
   - expect: { run: succeeded }
 then:
   - expect: { thread: { role: tool, contains: "memory_kind_unavailable:" } }
@@ -38,7 +38,7 @@ mock:
       toolCall:
         name: delegate_run
         args:
-          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:seekme-}}"
           title: "Look around"
           message: "e2e-step:child Look for other agents. mock-script:a-delegated-agent-cannot-discover-agents"
   - when: { step: ask, toolName: memory }
