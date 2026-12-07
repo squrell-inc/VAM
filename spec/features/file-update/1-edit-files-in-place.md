@@ -45,31 +45,31 @@ set owner 1000:100 with `lchown`, never following a link, on every entry under
 `/mnt/drive9/workspace`, `/mnt/drive9/tools` and `/mnt/drive9/checkpoints` that is not already
 1000:100, except a top-level `/mnt/drive9/workspace/.vam` and everything under it.
 Proves: a-script-updates-existing-workspace-files-in-place; Unproven (unit test: vam-runtime guest_init hand-over on a temp tree with a link to a root-owned file outside it, a dangling link, a nested `.vam`, and entries under tools and checkpoints: the outside file and the top-level `.vam` keep their owner, the link itself and the rest become 1000:100)
-Status: pending
+Status: met
 
 **FU-R2** WHEN the guest re-mounts the Drive9 data drive after a snapshot restore
 (`remount_drive9_after_snapshot`, `pid1.rs:444-466`) THE SYSTEM SHALL apply the same hand-over as
 FU-R1.
 Proves: a-script-updates-existing-workspace-files-in-place (firecracker scenarios run with snapshot restore on, `e2e/README.md:26`, so the session's VM takes the re-mount path)
-Status: pending
+Status: met
 
 **FU-R3** WHEN a script run as the agent user writes under the workspace's top-level `.vam/` or
 under `/mnt/drive9/skills` THE SYSTEM SHALL refuse it as today (permission denied), because those
 trees stay root-owned.
 Proves: a-script-updates-existing-workspace-files-in-place
-Status: pending
+Status: met
 
 **FU-R4** WHEN the hand-over cannot change one entry THE SYSTEM SHALL write one line naming it to
 the guest log and continue booting.
 Proves: Unproven (unit test: vam-runtime guest_init hand-over continues past an entry it cannot change and reports it)
-Status: pending
+Status: met
 
 **FU-R5** WHEN `write_file` is called with `content_base64` and no `content` on a path it may write
 today THE SYSTEM SHALL write
 exactly the decoded bytes to the path, creating parent folders as today, and answer
 "Wrote N bytes to <path>" with N the decoded length.
 Proves: an-agent-writes-a-binary-file-and-reads-its-type
-Status: pending
+Status: met
 
 **FU-R6** WHEN `write_file` is called with both `content` and `content_base64`, with neither, with
 `content_base64` that is not valid standard base64, or with `content_base64` that decodes to more
@@ -77,13 +77,13 @@ than 10 MiB (checked from the encoded length before decoding, so memory stays bo
 SYSTEM SHALL refuse it with a tool error naming the problem and leave the file unchanged. A
 protected or outside path is refused as today.
 Proves: an-agent-writes-a-binary-file-and-reads-its-type (invalid base64 case); Unproven (unit tests: vam-runtime::primitives write_file refuses both, neither, invalid and over-cap)
-Status: pending
+Status: met
 
 **FU-R7** WHEN `write_file` or `edit_file` writes a workspace file while the runtime is root (as it
 is in the guest) THE SYSTEM SHALL leave that file, and any parent folder it created, owned by
 1000:100. Runtime-internal writers under `.vam/` (such as `.vam/agent/todos.json`) keep root.
 Proves: a-script-updates-existing-workspace-files-in-place
-Status: pending
+Status: met
 
 **FU-R8** WHEN `read_file` is called on a workspace or skills file whose bytes are not valid UTF-8
 THE SYSTEM SHALL answer with the single line `[binary file: <path>, <mime type>, <N> bytes]`, the
@@ -91,24 +91,24 @@ type taken from a small built-in table, no new crate: magic bytes for PNG, JPEG,
 and ZIP, then the extension (docx, xlsx, pptx, zip, png, jpg, jpeg, gif, webp, pdf), else
 `application/octet-stream`; instead of an error.
 Proves: an-agent-writes-a-binary-file-and-reads-its-type
-Status: pending
+Status: met
 
 **FU-R9** WHEN `edit_file` is called on a file whose bytes are not valid UTF-8 THE SYSTEM SHALL
 refuse it with "edit_file only edits text; use write_file with content_base64 or a script" and
 leave the file unchanged.
 Proves: an-agent-writes-a-binary-file-and-reads-its-type
-Status: pending
+Status: met
 
 **FU-R10** WHEN the builtin tool list is built (`builtin_tool_specs`, `primitives.rs:633`) THE
 SYSTEM SHALL describe `write_file` with `path` required and `content` and `content_base64` as
 optional strings, and keep every builtin digest unchanged.
 Proves: Unproven (unit tests: vam-runtime::primitives write_file schema lists content_base64; test_builtin_digest_constant stays green)
-Status: pending
+Status: met
 
 **FU-R11** WHEN a session ends after the boot hand-over changed only owners, not bytes THE SYSTEM
 SHALL record no file as changed in the workspace commit.
 Proves: Unproven (integration test in vam-storage: an image whose owners alone differ commits with no changed paths. The commit is content-addressed (`vam-storage/src/cas.rs`, `workspace.rs:691`) and the safe image reader does not carry owners over (`image_read/tests.rs:172-176`), so a scenario cannot see the difference; design section 3 said "checked by a scenario", changed to a test here)
-Status: pending
+Status: met
 
 **FU-R12** WHEN a VM boots with a workspace of 10,000 files that are not yet 1000:100 THE SYSTEM
 SHALL finish the hand-over in under 2 seconds, and on a later boot or snapshot re-mount where all

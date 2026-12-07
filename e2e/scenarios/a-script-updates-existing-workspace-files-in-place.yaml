@@ -29,7 +29,6 @@ then:
   - expect: { thread: { role: tool, contains: "docs-list=logo.png,new.txt,report.docx" } }
   - expect: { thread: { role: tool, contains: vam-denied } }
   - expect: { thread: { role: tool, contains: skills-denied } }
-expectFail: { step: then.1, class: product }
 guards:
   - vam:crates/vam-runtime/src/bin/guest_init/pid1.rs
   - vam:crates/vam-runtime/src/primitives.rs
@@ -109,4 +108,4 @@ mock:
             probe('vam', '.vam/agent/probe.txt')
             probe('skills', '/mnt/drive9/skills/probe.txt')
             PY
-status: pending
+status: active

@@ -3118,6 +3118,77 @@ mod ext4_image_tests {
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
+    /// path -> (size, mode, chunks) of every file in a manifest.
+    fn file_shapes(
+        m: &WorkspaceManager,
+        ws: &str,
+        hash: &str,
+    ) -> std::collections::BTreeMap<String, (u64, u32, Vec<String>)> {
+        m.manifest_manager
+            .get_manifest(ws, hash)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| (f.path, (f.size_bytes, f.mode_permissions, f.chunks)))
+            .collect()
+    }
+
+    #[test]
+    fn an_image_whose_owners_alone_changed_commits_no_changed_paths() {
+        need_tools!();
+        let d = tempdir().unwrap();
+        let scratch = tempdir().unwrap();
+        let m = manager(d.path());
+        m.materialize("s0", "ws", &profile(), None, None, None)
+            .unwrap();
+        guest_write(&m, "s0", scratch.path(), "workspace/a.txt", b"alpha");
+        guest_write(
+            &m,
+            "s0",
+            scratch.path(),
+            "workspace/sub/b.bin",
+            &[0u8, 255, 7],
+        );
+        m.commit_and_release("s0", "ws").unwrap();
+        let head = m.head("ws").unwrap().unwrap();
+        let before = file_shapes(&m, "ws", &head);
+        assert!(before.contains_key("workspace/a.txt"), "{before:?}");
+
+        // The next session's image is built from HEAD; the guest hand-over then changes
+        // owners only (uid/gid 1000:100), never bytes.
+        m.materialize("s1", "ws", &profile(), None, None, None)
+            .unwrap();
+        let image = m.layout().session_image_path("s1");
+        for path in [
+            "workspace",
+            "workspace/a.txt",
+            "workspace/sub",
+            "workspace/sub/b.bin",
+        ] {
+            debugfs(&image, &format!("set_inode_field {path} uid 1000"));
+            debugfs(&image, &format!("set_inode_field {path} gid 100"));
+        }
+        let stat = Command::new("debugfs")
+            .args(["-R", "stat workspace/a.txt"])
+            .arg(&image)
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&stat.stdout).into_owned();
+        assert!(
+            stat.contains("User:  1000") && stat.contains("Group:   100"),
+            "owner was not changed: {stat}"
+        );
+
+        let prepared = m.prepare_end("s1", "ws", EndBase::Live).unwrap();
+        assert_eq!(
+            prepared.files_hash,
+            m.manifest_files_hash("ws", &head).unwrap()
+        );
+        let new_head = m.finish_end("s1", "ws", &prepared).unwrap();
+        m.release_lock("ws", "s1").unwrap();
+        assert_eq!(file_shapes(&m, "ws", &new_head), before);
+    }
+
     #[test]
     fn a_live_end_reads_the_image_and_lists_what_a_manifest_cannot_hold() {
         need_tools!();

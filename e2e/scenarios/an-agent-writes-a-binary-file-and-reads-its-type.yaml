@@ -20,7 +20,6 @@ then:
   - expect: { thread: { role: tool, contains: "[binary file: pic.png, image/png, 70 bytes]" } }
   - expect: { thread: { role: tool, contains: "edit_file only edits text" } }
   - expect: { thread: { role: tool, contains: "base64" } }
-expectFail: { step: then.0, class: product }
 guards:
   - vam:crates/vam-runtime/src/primitives.rs
 mock:
@@ -51,4 +50,4 @@ mock:
       toolCall:
         name: write_file
         args: { path: broken.png, content_base64: "not*base64" }
-status: pending
+status: active
