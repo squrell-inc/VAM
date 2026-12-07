@@ -25,6 +25,7 @@ pub mod inference;
 pub mod instruction;
 pub mod landlock;
 pub mod loop_detect;
+pub mod memory;
 pub mod outbox;
 pub mod pep;
 pub mod primitives;

@@ -472,6 +472,10 @@ async fn run_react_loop(
         0
     };
     let mut compaction_backoff = 0usize;
+    // Originals of cleared results, for `memory`. New per run, so a resume or a
+    // follow-up task starts empty (MC-R11).
+    let mut memory_copies = crate::memory::CopyStore::default();
+    let memory_kinds = crate::memory::kinds_in_tools(&tools_list);
     let mut forced_compaction: Option<&'static str> = None;
     let mut limit_retry_used = false;
 
@@ -559,6 +563,7 @@ async fn run_react_loop(
                             messages = new_messages;
                             usage_tracker.reset();
                             clear_floor = messages.len();
+                            memory_copies.clear();
                             rounds_since_clear = 0;
                             compacted_now = true;
                         }
@@ -576,10 +581,11 @@ async fn run_react_loop(
             rounds_since_clear += 1;
             if !compacted_now
                 && rounds_since_clear >= harness.context.clearing.every_rounds as usize
-                && crate::context_window::clear_old_results_from(
+                && crate::context_window::clear_old_results_keeping(
                     &mut messages,
                     clear_floor,
                     extract_reread_path,
+                    |id, tool, text| memory_copies.keep(id, tool, text),
                 ) > 0
             {
                 rounds_since_clear = 0;
@@ -890,6 +896,27 @@ async fn run_react_loop(
                     }
                 }
 
+                // `memory` is answered in the VM. Its arguments are checked here,
+                // before any host call; the host still decides whether it may run.
+                let mut memory_request: Option<crate::memory::Request> = None;
+                if tool_name == crate::memory::TOOL_NAME && !memory_kinds.is_empty() {
+                    let checked = serde_json::from_str::<serde_json::Value>(&args_canonical)
+                        .map_err(|e| format!("memory_bad_request: {e}"))
+                        .and_then(|v| crate::memory::check_args(&v, &memory_kinds));
+                    match checked {
+                        Ok(request) => memory_request = Some(request),
+                        Err(refusal) => {
+                            messages.push(ChatMessage {
+                                role: "tool".to_string(),
+                                content: refusal,
+                                tool_calls: vec![],
+                                tool_call_id: tc.id.clone(),
+                            });
+                            continue;
+                        }
+                    }
+                }
+
                 let script_digest_opt = resolve_script_digest(
                     tool_name,
                     &args_struct,
@@ -1124,6 +1151,8 @@ async fn run_react_loop(
                         }
                         Err(e) => format!("tool_error: {}", e),
                     }
+                } else if let Some(request) = memory_request.as_ref() {
+                    crate::memory::run(&memory_copies, request)
                 } else if crate::outbox::is_tool(tool_name) {
                     crate::outbox::execute(
                         lease,
@@ -3315,10 +3344,16 @@ pub(crate) fn filter_tools_by_advertised(
         return Vec::new();
     }
     let allowed_set: std::collections::HashSet<&str> = allowed.iter().map(|s| s.as_str()).collect();
-    candidates
+    let mut tools: Vec<vam_spec::v1::ToolSpec> = candidates
         .into_iter()
         .filter(|t| allowed_set.contains(t.name.as_str()))
-        .collect()
+        .collect();
+    // `memory` is answered in the VM, so it is not a candidate: it is offered
+    // when, and only when, the host advertises it (also in the builtin fallback).
+    if let Some(spec) = crate::memory::tool_spec(&crate::memory::offered_kinds(allowed)) {
+        tools.push(spec);
+    }
+    tools
 }
 
 #[cfg(test)]
@@ -3816,6 +3851,35 @@ mod prompt_tests {
         let candidates = crate::primitives::builtin_tool_specs();
         let filtered = filter_tools_by_advertised(candidates, &[]);
         assert!(filtered.is_empty());
+    }
+
+    #[test]
+    fn memory_is_not_offered_when_the_host_does_not_advertise_it() {
+        let names = |tools: &[vam_spec::v1::ToolSpec]| -> Vec<String> {
+            tools.iter().map(|t| t.name.clone()).collect()
+        };
+        // An older vamd: the list has no memory, so no tool and no map section.
+        let old = vec!["read_file".to_string(), "glob".to_string()];
+        let tools = filter_tools_by_advertised(crate::primitives::builtin_tool_specs(), &old);
+        assert!(!names(&tools).contains(&"memory".to_string()));
+        assert!(!crate::instruction::build_system_prompt(
+            std::path::Path::new("/nonexistent"),
+            None,
+            &tools,
+            "",
+            ""
+        )
+        .contains("## Memory"));
+        // Advertised: offered, also from the builtin fallback and with no other tool.
+        let new = vec!["read_file".to_string(), "memory".to_string()];
+        let tools = filter_tools_by_advertised(crate::primitives::builtin_tool_specs(), &new);
+        assert_eq!(names(&tools), vec!["read_file", "memory"]);
+        let only = filter_tools_by_advertised(vec![], &["memory".to_string()]);
+        assert_eq!(names(&only), vec!["memory"]);
+        // Nothing advertised stays empty (fail closed).
+        assert!(
+            filter_tools_by_advertised(crate::primitives::builtin_tool_specs(), &[]).is_empty()
+        );
     }
 
     #[test]
