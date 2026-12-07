@@ -596,6 +596,7 @@ pub async fn start_run(
     let (allowlist, node_default) = state.store.node_model_settings()?;
     let catalog = state.store.model_catalog();
     let catalog_default = catalog.default_model().to_string();
+    let records = state.store.effective_models()?;
     let resolved = crate::allowed_models::resolve_run_model(
         &mut spec,
         &agent,
@@ -603,6 +604,7 @@ pub async fn start_run(
             allowlist: &allowlist,
             default: node_default.as_deref(),
             catalog_default: &catalog_default,
+            records: &records,
         },
     )?;
     let model = resolved.model.clone();

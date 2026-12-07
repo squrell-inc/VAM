@@ -23,4 +23,4 @@ mock:
   - when: { step: hi }
     reply: { text: hi }
 status: pending
-expectFail: { step: when.0, class: product }
+expectFail: { step: then.2, class: product }

@@ -142,11 +142,11 @@ Status: met
 
 **MR-R18.** WHEN a caller names a model whose record is disabled, THE SYSTEM SHALL refuse the run with the existing allowlist refusal and a message `model '<name>' is disabled on this node`; WHEN an agent's preferred model is disabled, THE SYSTEM SHALL skip it as it skips an off-allowlist preference.
 Scenario: `a-disabled-model-is-refused-at-run-start` (new)
-Status: unmet
+Status: met
 
 **MR-R19.** WHEN the node default model's record is disabled and a run names no model and has no usable preference, THE SYSTEM SHALL refuse the run with the message `the node's default model '<name>' is disabled`.
 Scenario: `a-disabled-model-is-refused-at-run-start` (new)
-Status: unmet
+Status: met
 
 **MR-R20.** WHEN the resolved model's record does not list `text` in its output modalities, THE SYSTEM SHALL refuse the run with the message `model '<name>' can't be used for chat`.
 Scenario: `models-can-be-listed-by-what-they-make` (new; an embedding record is refused as a run model)
@@ -154,7 +154,7 @@ Status: unmet
 
 **MR-R21.** WHEN the resolved model has no record, THE SYSTEM SHALL behave as today (gateway ids priced from the maker's record, other ids unpriced).
 Scenario: `gateway-model-id-routes-to-the-gateway` (existing, unchanged)
-Status: unmet
+Status: met
 
 ### CLI
 
