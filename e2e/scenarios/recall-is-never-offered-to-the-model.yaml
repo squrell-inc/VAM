@@ -1,0 +1,34 @@
+id: recall-is-never-offered-to-the-model
+title: The model is offered remember but never recall, and a recall call it makes gets an error
+description: >
+  An agent that may use every tool is offered the memory broker's `remember` tool, but not `recall`: the broker's manifest marks `recall` as the host's own, so it is left out of the model's tool list. A control turn answers "recall absent" only when `remember` is offered and `recall` is not. A turn in which the model calls `recall` anyway gets an error back, not facts.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - agent-with-every-tool-and-memory
+  - memory-broker
+when:
+  - chat: "e2e-step:control Which memory tools do you have?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "recall absent" } }
+  - chat: { text: "e2e-step:probe Look up what you know about me", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Error" } }
+guards:
+  - vam:crates/vam-orchestrator/src/hsp_store.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/permissions_view.rs
+mock:
+  - when: { step: control, offersTool: recall }
+    reply: { text: recall offered }
+  - when: { step: control, offersTool: remember }
+    reply: { text: recall absent }
+  - when: { step: control }
+    reply: { text: remember missing }
+  - when: { step: probe, stepStart: true }
+    reply: { toolCall: { name: recall, args: { query: German }, unoffered: true } }
+  - when: { step: probe }
+    reply: { text: Done. }
+status: active

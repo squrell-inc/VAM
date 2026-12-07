@@ -173,6 +173,114 @@ M1 W2's `memory_tool.rs`/`receipt.rs`, M2 W2 edits M1 W1's `memory.rs`/`instruct
 3. **Admin flag use (MD-R3).** The spec takes it from the leased run but names no effect. **Default:** passed to `agent_access` as today (admins see what `agent_access` lets them); no new rule.
 4. **S4 delegates to a URN outside today's enum.** **Default:** W1's host checks already decide any URN; S4 stays red until W2 drops the enum.
 
+### Phase M4 — Memory broker and rules
+
+Spec `spec/features/memory/4-memory-broker.md` (MB-R1..R28). Branch `feat/memory`. Ships only with M5 (one
+combined release). Code map: pattern `brokers/vam-schedule` (`manifest.rs` const + e2e-piece test,
+`serve.rs`, `state.rs:9-36` lock and 0700/0600, `store.rs:19` `MIGRATIONS` / `:1102` `migrate` by
+`user_version`, `clock.rs:9` `Clock`, `bin/vam-schedule-broker.rs:44` subcommands, `tools.rs:107`
+`tool_specs`); `vam_spec::vamfile_lite::looks_like_secret` (`vamfile_lite.rs:666`); CallerContext
+`proto/vam/v1/hosted_services.proto:131-141` (tenant, user, agent, space, run_source, app_id). vamd:
+`hsp_registry.rs:29` (`manifest_is_web`, label pattern), `:96` `admit_register` (first step of
+`register_admitted` `:162`, reached by PUT at `api/mod.rs:2181`), `:280` `invoke_admitted`;
+`hsp_store.rs:426` `list_hsp_catalog_entries` (callers `manager.rs:1408`, `permissions_view.rs:377`,
+`:739`), `:481` `seed_hsp_skills` (callers `manager.rs:1211`, `:1375`); `host_tools.rs:3659`
+`invoke_hosted_tool` (approval lookup `:3668-3672`). CLI `node_broker.rs:36` `Broker`, `:70`
+`has_state`, `:108` `broker_args`, `:388` `needs_gateway`, `:591` state dir, `:669` gateway rewrite.
+Harness: `vam-e2e` `cli.rs:83` (copyBins env map), `:408` (placed binaries), `scenario.rs:404-430`
+(`CliBin`), `check.rs:1041` (copyBins allow list); `scripts/e2e/run.sh:64` (build), `:79` (exports);
+`scripts/ci/affected-crates.sh:85` (`e2e/*` selects crates whose tests read pieces).
+
+#### Scenario delta (all new, layer `process`, `needs: process`, ids verbatim from the spec)
+
+| # | Scenario | Proves | Given | Why |
+|---|---|---|---|---|
+| S7 | `the-assistant-remembers-a-preference-and-forgets-it-on-request` | MB-R7, R9, R11 | org-admin, new `memory-broker` piece, new `agent-that-remembers` (`builtin:remember: allow`) | save answers `Remembered f_`; `sk-` text answers `memory_refused: no secrets`; forget `{{last:f_}}` answers `Forgot f_`; second forget `memory_not_found:` |
+| S8 | `recall-is-never-offered-to-the-model` | MB-R17, R26 | org-admin, `memory-broker`, new `agent-with-every-tool-and-memory` (`default: allow`) | control answers "recall absent" only with `offersTool: remember` and not `offersTool: recall`; the mock's `recall` call gets an error, not facts |
+| S9 | `node-init-installs-and-registers-the-memory-broker` | MB-R1, R2 | org-admin, `node-init/ready` | as the web scenario with `--broker memory`, `copyBins: [vam-memory-broker]`, `cleanupBrokers: [vam.memory]`; `etc/vam/broker-memory.env`, `done broker vam.memory: registered`, re-run unchanged |
+
+Unit-proven per spec Proves lines: MB-R3..R6, R8, R10, R12..R16, R19..R25, R27; docs: MB-R18.
+**Must stay green:** `node-init-installs-and-registers-the-brokers-asked-for`,
+`node-init-check-names-a-missing-broker`, `node-init-run-twice-changes-nothing-and-shows-the-key-once`,
+`schedule-is-saved-only-after-the-user-approves`, `receipt-lists-each-external-effect-once` (hosted catalog
+and invoke path), `agent-reads-what-waits-without-acting`, `a-policy-that-denies-memory-leaves-the-tool-out`.
+**Benchmark delta:** none (M7).
+
+#### Items
+
+- [x] **MB-4.0** (W0; no requirement flips): stub `brokers/vam-memory` (package `vam-memory`, bin
+  `vam-memory-broker`): root member, workspace `ulid`, every dependency the phase needs declared now so
+  `Cargo.lock` changes once (OQ5); `manifest` prints the full MB-R1 manifest; serve on UDS with flags
+  `--socket --state-dir --rules` (rules unread), state lock; Register and ListTools answer from the
+  manifest (both tools); every Invoke answers `memory_unavailable: not built`. World: `memory-broker.yaml`
+  (`bin: VAM_E2E_MEMORY_BROKER`), the two agent pieces. Harness: `CliBin::MemoryBroker`, copyBins and
+  placed list accept `vam-memory-broker`, `run.sh` builds `-p vam-memory` and exports the var,
+  `affected-crates.sh:85` adds `vam-memory`. S7-S9 `status: pending`, `expectFail` class `product`. Red for
+  the right reason: S7 at the first `Remembered f_` (stub refuses), S8 at the control (vamd offers
+  `recall`), S9 at `when.0` (`--broker memory` unknown). Wrong: any `given` failure, a card, class
+  `harness`/`scenario`. Checks: `scripts/e2e/run.sh --scenarios <S7,S8,S9>`, `cargo run -p vam-e2e -- check`.
+- [x] **MB-4.1** (W1, `brokers/vam-memory` only; MB-R3, R4, R5, R16, R19, R20, R21, R28; R28 = `fact_texts` table, events hold id + SHA-256 only): `clock.rs` seam;
+  `rules.rs` (compiled defaults, whole-file replace, MB-R19 validation with file:line, refusal before
+  `listen`); `state.rs` lock, `tenants/<id>.db` 0700/0600 with the tenant rule (OQ5); `store.rs` event log
+  (ULID, valid-from = recorded), derived `facts` + FTS5 in one transaction, append-only;
+  `retire_unused(scope_key, now)` entry (pinned exempt) that MB-4.3 must call first on every call;
+  `rebuild` subcommand (refused under the lock, `last_used` rule); no fact text in logs. Tests: the
+  spec's `vam-memory::{rules,store,rebuild,serve}` names.
+- [x] **MB-4.2** (W2, vam-orchestrator + vam-cli; MB-R2, R17, R26, R27): one helper `host_only_exports`
+  beside `manifest_is_web` reading the approved label; filter in `list_hsp_catalog_entries` (covers all
+  three callers) and `seed_hsp_skills` (OQ2); `invoke_hosted_tool` refuses a host-only export as "not in
+  the catalog" right after the approval lookup, before any dial (`invoke_admitted` untouched); refusal in
+  `admit_register` when the label names an undeclared tool (OQ3); `Broker::Memory` with its own
+  `broker_args` arm (`--state-dir`, `--rules /etc/vam/memory-rules.yaml`, never a gateway), no rules file
+  written; release bundle per OQ4. Security code: a model must never reach `recall`. Flip S8, S9 to
+  `active`. Tests: the spec's `vam-orchestrator::{hsp_store,host_tools,hsp_registry}` names, plus
+  `node_broker` args-file and parse tests for `memory`.
+- [x] **MB-4.3** (W3, `brokers/vam-memory` + docs; MB-R1, R6..R15, R18, R22..R25): `remember`
+  (locked gate first, secret check, rules gate, save with lobe and exact-duplicate rule, caps,
+  forget/pin/unpin with one `memory_not_found:` for every foreign or missing id, argument checks,
+  idempotency by (tenant, scope key, key)); ListTools description and schema from the rules; `recall`
+  (scope from CallerContext only, gate minus `run_source`, quoted FTS5 words, bm25 then newest, 4 KB cut,
+  `last_used` only for a person run, argument checks); manifest unit tests; `retire_unused` called first.
+  Docs `hosted/memory.md` + sidebar. Flip S7 to `active`; all MB-R* `Status: met`. Tests: the spec's
+  `vam-memory::{manifest,gate,rules,remember,tools,recall}` names.
+
+#### Waves
+
+| Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| M4 W0 | MB-4.0 | none (S7-S9 red, right reason) | Sonnet 5.5 medium (new crate stub + harness in `vam-e2e` + run.sh) | 75 min | approval | no | `CI: scenarios=the-assistant-remembers-a-preference-and-forgets-it-on-request,recall-is-never-offered-to-the-model,node-init-installs-and-registers-the-memory-broker,node-init-installs-and-registers-the-brokers-asked-for` (root `Cargo.toml` forces workspace tests) | [ ] | |
+| M4 W1 | MB-4.1 | none (unit tests) | Sonnet 5.5 medium (schema, migrations, transactions, lock) | 120 min | W0 | no | no `CI:` line; fast tier runs `vam-memory` tests | [ ] | |
+| M4 W2 | MB-4.2 | S8, S9 | Sonnet 5.5 high (host-only refusal is the model/host boundary, MB-R26) | 120 min | W0 | no | `CI: scenarios=recall-is-never-offered-to-the-model,node-init-installs-and-registers-the-memory-broker,node-init-installs-and-registers-the-brokers-asked-for,node-init-check-names-a-missing-broker,node-init-run-twice-changes-nothing-and-shows-the-key-once,schedule-is-saved-only-after-the-user-approves,receipt-lists-each-external-effect-once,agent-reads-what-waits-without-acting,a-policy-that-denies-memory-leaves-the-tool-out` (+ `vam-orchestrator`, `vam-cli` tests) | [ ] | |
+| M4 W3 | MB-4.3 | S7 | Sonnet 5.5 high (locked gate, scope keys from CallerContext only, foreign ids look missing) | 150 min | W1 | no | `CI: scenarios=the-assistant-remembers-a-preference-and-forgets-it-on-request,recall-is-never-offered-to-the-model,node-init-installs-and-registers-the-memory-broker` (+ `vam-memory` tests) | [ ] | |
+
+**Parallel:** after W0, W1 (broker crate) and W2 (vamd + CLI) share no file and run together; W2 needs only
+the W0 stub. W3 follows W1 (same crate) and may overlap W2. Whichever of W2/W3 merges second rebases once
+and reruns its CI line; no other repeat runs. No release: M4 waits for M5.
+
+#### Decisions (orchestrator, 2026-12-07)
+
+All defaults below taken. OQ4: class A row on MB-R2, W2 adds `vam-memory-broker` to the node bundle scripts and their tests (no `release-build=yes`). MB-R28 added by the #320 review (spec change row) and lands in W1.
+
+#### Open questions (each with a default)
+
+1. **Scenarios need a running broker to be red for the right reason.** **Default:** W0 lands the stub
+   crate above (as the schedule broker's first wave did); without it S7/S8 fail at `given`.
+2. **Where MB-R17 filters.** **Default:** inside `list_hsp_catalog_entries` and `seed_hsp_skills` only,
+   so `manager.rs` and both `permissions_view.rs` callers inherit it; no per-caller filters.
+3. **Where MB-R27 refuses.** **Default:** `admit_register`, the first step of `register_admitted`, so the
+   PUT route and every re-register are covered; no other route change.
+4. **Release bundle has no `vam-memory-broker`** (`scripts/release/build.sh:92`, `package.sh:90`,
+   `release-build.yml:222` and their tests); no MB-R covers it, so `--broker memory` from a bundle would
+   say "missing broker". **Default:** coordinator records a class-A row on MB-R2 ("installed from the
+   node bundle like the others") before W2; W2 adds the binary to those scripts and tests (the `checks`
+   job runs them; `release-build.yml` runs on the release PR, no `release-build=yes` on W2).
+5. **Tenant id rule.** `vam-telemetry` pulls OpenTelemetry, reqwest and `vam-security`. **Default:**
+   a local copy of the `TenantId::new` rule with matching tests; W0 declares no `vam-telemetry` dependency.
+6. **A model `recall` call may be refused in the guest** (tool not offered) before vamd sees it.
+   **Default:** accept; S8 checks only that the result is an error, MB-R26 is proven by its unit test.
+7. **W1 and W3 as one wave** (fewer runs). **Default:** keep split: W1 on medium is cheaper and the whole
+   broker does not fit one high session's budget; W1 runs unit tests only, so the split adds no scenario run.
+
 ## Progress log
 
 | Date | Change |
@@ -184,3 +292,5 @@ M1 W2's `memory_tool.rs`/`receipt.rs`, M2 W2 edits M1 W1's `memory.rs`/`instruct
 | 2026-12-07 | Phases closed: M1 (VAM #310, #312), M2 (VAM #314), M3 (vam-marketplace #31, docs in #314). All 39 requirements met, S1-S6 active and green in CI. Specs verified. Review follow-ups done: vamd re-validates agents args; `memory` reserved for skill/MCP names; denied calls not counted. Lane ready for release on Roshan's word; D2 still open. Deploy: new vamd + rebuilt guest image together; marketplace release after nodes run it. |
 | 2026-12-07 | D2 = yes (Roshan 16:39Z): `MAX_AGENTS` 20 -> 5, PA-R201 and MD-R13 rows recorded. |
 | 2026-12-07 | Part 3 design (`design/memory-personal.md`) approved: coordinator for Roshan, P1 by Roshan. Broker internals (`design/memory-broker.md`) approved by Roshan, Q1-Q10 as recommended. Decision 25 added. Phases M4-M16 listed; release is one combined release planned by the coordinator. |
+| 2026-12-07 | M4 built on the phase branch: W0 stub + S7-S9; W1 store (event log, fact_texts, rules, rebuild); W3 remember/recall/docs; W2 host-only exports + node init memory + bundle. Mock gains `unoffered: true` so S8 can send a call the model was never offered (harness only, no `then` change). S7, S8, S9 and the must-stay-green set pass locally. PR into the lane waits for #320. |
+| 2026-12-07 | M4 phase review: all 28 requirements met, no blocking finding. Class A rows added (R7 stricter split, R12 unknown keys ignored, R13 idempotency table, one-call-at-a-time mutex, mock `unoffered` flag); docs say `recall` is called from M5. Tracked: tenant ids that differ only by case on case-insensitive filesystems (Linux production unaffected); idempotency table pruning with M10; S8 could assert the refusal text. |

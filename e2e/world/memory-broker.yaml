@@ -1,0 +1,22 @@
+piece: memory-broker
+kind: broker
+# The memory broker (`vam-memory-broker`, named by $VAM_E2E_MEMORY_BROKER) on a short socket path,
+# registered under its fixed id with the manifest the design gives. `recall` is named in the
+# `vam.host_only` label, so vamd never offers it to a model. Cleanup removes the registration, so
+# the tools do not reach later scenarios.
+bin: VAM_E2E_MEMORY_BROKER
+args: ["--socket", "{{socket}}", "--state-dir", "{{dir}}/state"]
+body:
+  manifest:
+    brokerId: vam.memory
+    trustTier: TRUST_TIER_FIRST_PARTY
+    secretBindings: []
+    egressDomains: []
+    identityRequirement: { tenantId: true, userId: true, agent: true }
+    labels: { vam.host_only: recall }
+    tools:
+      - toolName: remember
+        sideEffect: SIDE_EFFECT_CLASS_MUTABLE_LOCAL
+        effect: { class: EFFECT_CLASS_IDEMPOTENT }
+      - { toolName: recall, sideEffect: SIDE_EFFECT_CLASS_READ_ONLY }
+  unixPath: "{{socket}}"

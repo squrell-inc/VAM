@@ -1,0 +1,36 @@
+id: node-init-installs-and-registers-the-memory-broker
+title: node init installs the memory broker and registers it through the API
+description: >
+  `vam node init --broker memory` on a ready host, run as the org admin (the key a re-run is given), with `vam-memory-broker` beside the copied `vam`, writes the broker's argument file under `etc/vam/` (paths and flags only) and registers it through the API: `done broker vam.memory: registered`. A second run finds the whole manifest registered and reports `ok (unchanged) broker vam.memory: registered`, with no new registration. The runner deletes the `vam.memory` registration at cleanup, so it reaches no later scenario.
+tags: [release]
+needs: process
+given:
+  - org-admin
+when:
+  - cli:
+      args: [node, init, --root, "{{root}}", --no-systemd, --broker, memory, --vamd, "{{vamd}}"]
+      root: { from: node-init/ready }
+      cwd: root
+      copyCli: bin/vam
+      copyBins: [vam-memory-broker]
+      cleanupBrokers: [vam.memory]
+      as: org-admin
+      exit: ok
+      contains: ["done broker vam.memory: registered"]
+      files:
+        etc/vam/broker-memory.env: { exists: true }
+  - cli:
+      args: [node, init, --root, "{{root}}", --no-systemd, --broker, memory, --vamd, "{{vamd}}"]
+      root: { same: true }
+      exec: bin/vam
+      cwd: root
+      cleanupBrokers: [vam.memory]
+      as: org-admin
+      exit: ok
+      contains: ["ok (unchanged) broker vam.memory: registered"]
+      absent: ["done broker vam.memory"]
+guards:
+  - vam:crates/vam-cli/src/main.rs
+  - vam:crates/vam-cli/src/cmd/node_install.rs
+  - vam:crates/vam-cli/src/cmd/node_broker.rs
+status: active

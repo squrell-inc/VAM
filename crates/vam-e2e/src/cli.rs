@@ -82,6 +82,7 @@ impl Engine {
                 let var = match b.as_str() {
                     "vam-web-broker" => "VAM_E2E_WEB_BROKER",
                     "vam-schedule-broker" => "VAM_E2E_SCHEDULE_BROKER",
+                    "vam-memory-broker" => "VAM_E2E_MEMORY_BROKER",
                     _ => "VAM_E2E_NOTIFY_BROKER",
                 };
                 let src = std::env::var(var).unwrap_or_default();
@@ -409,6 +410,7 @@ impl Engine {
             "VAM_E2E_WEB_BROKER",
             "VAM_E2E_SCHEDULE_BROKER",
             "VAM_E2E_NOTIFY_BROKER",
+            "VAM_E2E_MEMORY_BROKER",
         ] {
             if let Some(b) = std::env::var(var)
                 .ok()

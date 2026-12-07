@@ -1,0 +1,25 @@
+//! First-party HSP memory broker (`vam.memory`).
+//!
+//! Runs as its own process and talks to `vamd` over HSP. It keeps what a person told an agent as an
+//! append-only event log per tenant (`store`), checked by locked rules in code (`gate`) and the
+//! node's rules file (`rules`). `remember` saves, forgets, pins and unpins; `recall` is a keyword
+//! search only vamd calls.
+
+pub mod broker;
+pub mod clock;
+pub mod error;
+pub mod gate;
+pub mod manifest;
+pub mod rebuild;
+pub mod recall;
+pub mod remember;
+pub mod rules;
+pub mod serve;
+pub mod state;
+pub mod store;
+#[cfg(test)]
+pub(crate) mod testkit;
+pub mod tools;
+
+pub use broker::MemoryBroker;
+pub use error::{MemoryError, ToolError};

@@ -170,6 +170,7 @@ export default defineConfig({
 									{ label: 'Broker-Triggered Runs', slug: 'hosted/triggered-runs' },
 									{ label: 'Schedule Broker', slug: 'hosted/schedule' },
 									{ label: 'Notify Broker', slug: 'hosted/notify' },
+									{ label: 'Memory Broker', slug: 'hosted/memory' },
 								],
 							},
 							{

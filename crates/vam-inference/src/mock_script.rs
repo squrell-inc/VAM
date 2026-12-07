@@ -155,7 +155,8 @@ pub struct MockFail {
 
 /// A tool call the reply makes. `args` must be a JSON object. `rawArgs` instead sends a string
 /// verbatim as the call's arguments (it need not be JSON), for scenarios about malformed calls;
-/// setting both is refused.
+/// setting both is refused. `unoffered: true` lets the reply call a tool the request did not
+/// offer, for scenarios that prove the host refuses a call the model was never given.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MockToolCall {
@@ -163,6 +164,8 @@ pub struct MockToolCall {
     #[serde(default = "empty_object")]
     pub args: serde_json::Value,
     pub raw_args: Option<String>,
+    #[serde(default)]
+    pub unoffered: bool,
 }
 
 fn empty_object() -> serde_json::Value {
@@ -733,7 +736,7 @@ fn build_plan(
     let tool_call = match &reply.tool_call {
         None => None,
         Some(call) => {
-            if !tools.iter().any(|tool| tool.name == call.name) {
+            if !call.unoffered && !tools.iter().any(|tool| tool.name == call.name) {
                 return Err(MockMatchError::ToolNotOffered {
                     id: id.to_string(),
                     name: call.name.clone(),
@@ -1336,6 +1339,16 @@ mod tests {
             none.to_string(),
             "mock script s: tool echo not offered (offered: none)"
         );
+    }
+
+    #[test]
+    fn an_unoffered_call_is_sent_when_the_reply_asks_for_it() {
+        let s = script(
+            r#"{"id": "s", "rules": [{"when": {}, "reply": {"toolCall": {"name": "echo", "unoffered": true}}}]}"#,
+        );
+        let plan = plan_reply(&s, &tools(&["search"]), &[message("user", "go")])
+            .expect("unoffered calls are allowed when asked for");
+        assert_eq!(plan.tool_call.expect("a call").name, "echo");
     }
 
     #[test]

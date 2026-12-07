@@ -55,7 +55,7 @@ pub enum NodeCmd {
         #[arg(long = "image", value_delimiter = ',', value_name = "NAME")]
         images: Vec<String>,
         /// First-party brokers to install and register with `vamd`: `web`, `schedule`,
-        /// `notify` (comma separated or repeated). Default: none. Each binary must sit beside
+        /// `notify`, `memory` (comma separated or repeated). Default: none. Each binary must sit beside
         /// `vam`. Registration needs an API key (the admin key a first run mints, `--token`,
         /// `VAM_API_KEY` or the signed-in config); without one the command that registers each
         /// broker is printed.
