@@ -61,14 +61,14 @@ Proves: a-colleague-answers-and-the-reply-comes-back-to-the-asker; Unproven (uni
 vam-orchestrator::request_reply::tests::offered_only_with_an_exact_ask_rule,
 vam-runtime::skills::tests::reply_tool_schemas_take_no_request_id)
 Contract: `request_reply` and `request_decline` input schemas
-Status: pending
+Status: met
 
 **AC-R44** WHEN `POST /v1/agents/{urn}/release` releases an agent whose tools rules give
 `builtin:request_reply` or `builtin:request_decline` the decision `allow` THE SYSTEM SHALL refuse
 with 400 and release nothing, as AC-R28 does for `ask_person`.
 Proves: Unproven (unit test: vam-orchestrator::api::catalog_release::tests::allow_on_the_reply_tools_is_refused)
 Contract: POST /v1/agents/{urn}/release, 400
-Status: pending
+Status: met
 
 **AC-R45** WHEN either tool runs THE SYSTEM SHALL find the request from the run's thread, never
 from the arguments, and refuse, in this order: `not_a_request_thread:` when the thread has no
@@ -79,7 +79,7 @@ end stands); a typed error when `text` is empty after trimming or over 8 KiB, or
 500 characters. A refusal shows no card.
 Proves: the-reply-tools-work-only-in-a-request-thread, a-colleague-declines-and-the-asker-is-told
 (`request_closed`); Unproven (unit test: vam-orchestrator::request_reply::tests::checks_refuse_in_order_with_no_card)
-Status: pending
+Status: met
 
 **AC-R46** WHEN a call passes AC-R45 THE SYSTEM SHALL show the recipient an approval card,
 whatever the policy says, with no "always" choice and no remembered allow (the AC-R33 gate):
@@ -87,7 +87,7 @@ whatever the policy says, with no "always" choice and no remembered allow (the A
 (@{username})" and the reason or "No reason given", names neutralised. On Deny it SHALL store
 nothing and the request stays `open`; on Allow it SHALL run AC-R45 again.
 Proves: a-colleague-answers-and-the-reply-comes-back-to-the-asker, a-denied-reply-leaves-the-request-open
-Status: pending
+Status: met
 
 **AC-R47** WHEN the recipient allows and the checks still pass THE SYSTEM SHALL, in one
 transaction: move the request from `open` to `replied` (with `reply`, `reply_digest` sha256 of
@@ -97,7 +97,7 @@ after the commit SHALL the tool answer `{requestId, state}`; a replay of the sam
 same; a request that ended meanwhile gets `request_closed:` and none of the writes.
 Proves: a-colleague-answers-and-the-reply-comes-back-to-the-asker, a-colleague-declines-and-the-asker-is-told;
 Unproven (unit test: vam-orchestrator::request_reply::tests::the_end_is_one_step_and_stored_before_the_answer)
-Status: pending
+Status: met
 
 **AC-R48** WHEN vamd starts and on each receipt sweep (bin/vamd.rs:647, :1046) THE SYSTEM SHALL
 end every `open` request that is due, in the same one-step write as AC-R47 without a run:

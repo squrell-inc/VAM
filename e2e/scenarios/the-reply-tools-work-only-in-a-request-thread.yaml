@@ -49,5 +49,4 @@ mock:
       toolCall:
         name: request_decline
         args: { reason: "No." }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active

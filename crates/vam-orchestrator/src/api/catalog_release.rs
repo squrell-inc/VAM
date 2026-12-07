@@ -108,6 +108,13 @@ pub(crate) fn refuse_allow_on_ask_person(
                 .into(),
         ));
     }
+    // The same for the two tools that answer a colleague's request (AC-R44).
+    if let Some(target) = crate::request_reply::allow_rule_target(spec.permissions.as_ref()) {
+        return Err(OrchestratorError::InvalidContract(format!(
+            "{target} cannot be allowed: every answer to a colleague asks the person first. \
+             Set the rule to ask and release again."
+        )));
+    }
     Ok(())
 }
 
@@ -295,6 +302,21 @@ mod tests {
         store.create_user("owner", "owner").unwrap();
         store.put_agent_with_owner(&agent(rule), "owner").unwrap();
         refuse_allow_on_ask_person(&store, URN)
+    }
+
+    #[test]
+    fn allow_on_the_reply_tools_is_refused() {
+        for target in ["builtin:request_reply", "builtin:request_decline"] {
+            let err = check(Some((target, PermissionDecision::Allow))).unwrap_err();
+            assert!(
+                matches!(&err, OrchestratorError::InvalidContract(m) if m.contains(target)),
+                "{err:?}"
+            );
+            check(Some((target, PermissionDecision::Ask))).unwrap();
+            check(Some((target, PermissionDecision::Deny))).unwrap();
+        }
+        check(Some(("tools:*", PermissionDecision::Allow))).unwrap();
+        check(None).unwrap();
     }
 
     #[test]

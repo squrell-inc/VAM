@@ -1607,7 +1607,9 @@ impl SessionSecurityContext {
                         diagnostic_message: reason.clone(),
                         matching_policies: vec![],
                     };
-                } else if tool_name == crate::ask_person::TOOL {
+                } else if tool_name == crate::ask_person::TOOL
+                    || crate::request_reply::is_reply_tool(&tool_name)
+                {
                     // Cedar's generic suspend would stamp an "always" choice on the card. The
                     // `ask_person` gate below owns this call: it refuses with no card, or
                     // registers its own card with no "always". Cedar did not deny it with the
@@ -1714,6 +1716,19 @@ impl SessionSecurityContext {
             outcome = self.gate_ask_person(store, &request, &computed_digest, outcome);
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
+            }
+        }
+
+        // request_reply / request_decline: Cedar allowed the call (or answered `ask`). The host
+        // refuses what it must with no card, and otherwise forces its own card whatever the
+        // policy says. A Cedar deny stays a deny: the gate runs only on an allowed outcome.
+        if let Some(reply_tool) = crate::request_reply::Tool::from_name(&tool_name) {
+            if outcome.is_allowed() {
+                outcome =
+                    self.gate_reply_tools(store, &request, reply_tool, &computed_digest, outcome);
+                if !outcome.is_allowed() {
+                    decided_by = crate::run_facts::decided_by::GATE;
+                }
             }
         }
 
@@ -2545,6 +2560,98 @@ impl SessionSecurityContext {
                 diagnostic_message: format!(
                     "Asking {} needs the person's approval of the exact text",
                     checked.recipient.label
+                ),
+            },
+            Err(e) => deny(format!("failed to register HITL suspend: {e}")),
+        }
+    }
+
+    /// Decide a `request_reply` or `request_decline` call after Cedar allowed it (or answered
+    /// `ask`), on the model of [`Self::gate_ask_person`].
+    ///
+    /// 1. Every refusal (`request_reply::check`) denies with its typed text and shows no card.
+    ///    The checks run before the grant lookup, so a per-digest grant never lets a closed
+    ///    request through.
+    /// 2. A replay (this run already ended this request with this exact text or reason) passes
+    ///    with no card: the host tool answers what it answered and stores nothing.
+    /// 3. A one-time grant for this exact args digest (the call resumed after Allow) allows. The
+    ///    gate spends it on sight (allow or deny), and the host tool runs the checks again.
+    /// 4. Otherwise the call parks on the host's own card: "Reply to {label} (@{username})" and
+    ///    the exact text, or "Decline the request from {label} (@{username})" and the reason,
+    ///    with no "always" choice and nothing to amend, whatever the policy says.
+    ///
+    /// Nothing is stored here. Deny stores nothing and the request stays `open`.
+    fn gate_reply_tools(
+        &self,
+        store: &SqliteWorkflowStore,
+        request: &ToolIntentRequest,
+        tool: crate::request_reply::Tool,
+        args_digest: &str,
+        allowed: DecisionOutcome,
+    ) -> DecisionOutcome {
+        let deny = |message: String| DecisionOutcome::Deny {
+            diagnostic_message: message,
+            matching_policies: vec![],
+        };
+        let run_id = request
+            .lease
+            .as_ref()
+            .and_then(|l| l.run_id.as_ref())
+            .map(|r| r.urn.as_str())
+            .unwrap_or("");
+        let args = request.arguments.clone().unwrap_or_default();
+        // Spent the moment the gate looks at it, whatever it then decides: an allow uses it up,
+        // and a denial leaves nothing behind for a later identical call to ride on.
+        let granted = self.store_has_grant(store, tool.name(), args_digest);
+        if granted {
+            store.delete_hitl_grant(&self.session_id, tool.name(), args_digest);
+        }
+        let checked = match crate::request_reply::check(store, run_id, tool, &args) {
+            Ok(checked) => checked,
+            Err(message) => return deny(message),
+        };
+        if checked.replay || granted {
+            return allowed;
+        }
+        let Some(key) = lease_attempt_key(request.lease.as_ref()) else {
+            return deny("HITL suspend requires an active execution lease".to_string());
+        };
+        let approval = crate::hitl::StartPlaybookApproval {
+            // No field can be edited on this card: the person approves exactly this text.
+            amendable_schema: serde_json::json!({}),
+            message: crate::request_reply::approval_message(
+                tool,
+                &checked.asker,
+                checked.body.as_deref(),
+            ),
+            locked_reason: Some(crate::request_reply::LOCKED_REASON.to_string()),
+        };
+        let requested = match tool {
+            crate::request_reply::Tool::Reply => serde_json::json!({ "text": checked.body }),
+            crate::request_reply::Tool::Decline => serde_json::json!({ "reason": checked.body }),
+        };
+        let request_id = self.allocate_hitl_request_id();
+        let timeout_secs = store
+            .tool_hitl_timeout_secs()
+            .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
+        let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        match store.register_hitl_suspend_custom(
+            &key,
+            &self.session_id,
+            &ResourceId {
+                urn: request_id.clone(),
+            },
+            tool.name(),
+            &requested.to_string(),
+            args_digest,
+            Some(expires_at),
+            Some(&approval),
+        ) {
+            Ok(()) => DecisionOutcome::Suspend {
+                approval_request_id: request_id,
+                diagnostic_message: format!(
+                    "Answering {} needs the person's approval of the exact text",
+                    checked.asker.label
                 ),
             },
             Err(e) => deny(format!("failed to register HITL suspend: {e}")),
@@ -5628,6 +5735,12 @@ pub(crate) mod permissions_mode_tests {
         catalog.push(crate::notifications_tool::catalog_entry());
         catalog.push(crate::delegation::catalog_entry());
         catalog.push(crate::ask_person::catalog_entry());
+        catalog.push(crate::request_reply::catalog_entry(
+            crate::request_reply::Tool::Reply,
+        ));
+        catalog.push(crate::request_reply::catalog_entry(
+            crate::request_reply::Tool::Decline,
+        ));
         catalog
     }
 
@@ -6072,6 +6185,372 @@ pub(crate) mod permissions_mode_tests {
             .copy_session_hitl_grants("sess-resumed", "sess-third")
             .unwrap();
         assert!(!store.has_hitl_grant("sess-third", "ask_person", &digest));
+    }
+
+    // ---- request_reply and request_decline (ask-colleague AC2) ----
+
+    use crate::request_reply::{self, Tool};
+
+    static REPLY_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+    fn reply_args(tool: Tool, body: &str) -> prost_types::Struct {
+        request_reply::test_support::args(tool, body)
+    }
+
+    fn reply_request(tool: Tool, body: &str) -> (ToolIntentRequest, String) {
+        let request = ToolIntentRequest {
+            lease: Some(lease()),
+            tool_name: tool.name().to_string(),
+            arguments: Some(reply_args(tool, body)),
+            arguments_digest: None,
+            script_digest: Some(vam_spec::v1::Digest {
+                algorithm: 1,
+                hex_hash: vam_spec::validation::host_tool_digest(tool.name()),
+            }),
+            call_id: format!(
+                "call-reply-{}",
+                REPLY_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            ),
+        };
+        let digest = vam_spec::canonical_args_digest(request.arguments.as_ref()).unwrap();
+        (request, digest)
+    }
+
+    fn reply_call(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        tool: Tool,
+        body: &str,
+    ) -> ToolIntentResponse {
+        ctx.handle_tool_intent_request(store, reply_request(tool, body).0)
+    }
+
+    /// A draft run of its owner (so a generic card WOULD offer "always"), who is the recipient
+    /// of an open request whose thread the run is in, whose agent has the given rules.
+    fn reply_world(rules: &[(&str, PermissionDecision)]) -> (SqliteWorkflowStore, String) {
+        let store = setup(Some(permissions(rules)), draft_ver());
+        crate::ask_person::test_support::seed_people(&store);
+        let (id, space, thread) =
+            request_reply::test_support::seed_request_to(&store, LOCAL_USER_ID, AGENT);
+        request_reply::test_support::place_run(&store, RUN, LOCAL_USER_ID, &space, &thread);
+        (store, id)
+    }
+
+    const BOTH_ASK: [(&str, PermissionDecision); 2] = [
+        ("builtin:request_reply", PermissionDecision::Ask),
+        ("builtin:request_decline", PermissionDecision::Ask),
+    ];
+
+    /// The card of either tool is the host's own and is forced: whatever the policy says, it
+    /// names the asker and the exact text, offers no "always", can be amended in nothing, and
+    /// an allow can never skip it (AC-R46).
+    pub(crate) fn reply_cards_are_forced_whatever_the_policy() {
+        for (tool, want_prefix, body, want_tail) in [
+            (
+                Tool::Reply,
+                "Reply to asker (@asker)",
+                "Done, see the folder",
+                "Done, see the folder",
+            ),
+            (
+                Tool::Decline,
+                "Decline the request from asker (@asker)",
+                "Not this week",
+                "Not this week",
+            ),
+        ] {
+            let (store, _) = reply_world(&BOTH_ASK);
+            let ctx = context(&store);
+            assert!(ctx
+                .advertised_tool_names(&store)
+                .contains(&tool.name().to_string()));
+            let response = reply_call(&ctx, &store, tool, body);
+            assert_eq!(response.disposition, Disposition::Suspended as i32);
+            let (target, always, reason) = pending_stamp(&store);
+            assert_eq!(target, tool.target());
+            assert_eq!(
+                always, 0,
+                "an owner's draft run still gets no Always: {reason}"
+            );
+            assert_eq!(reason, request_reply::LOCKED_REASON);
+            let (message, schema): (String, String) = store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT approval_message, amendable_schema_json FROM hitl_pending",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(message, format!("{want_prefix}\n\n{want_tail}"));
+            assert_eq!(schema.trim(), "{}", "nothing on the card can be amended");
+
+            // The gate on a Cedar-allowed call still parks on the card; only a one-time grant
+            // for this exact digest lets it through.
+            let (store, _) = reply_world(&BOTH_ASK);
+            let ctx = context(&store);
+            let (request, digest) = reply_request(tool, body);
+            let outcome = ctx.gate_reply_tools(&store, &request, tool, &digest, allow_outcome());
+            assert!(
+                matches!(outcome, DecisionOutcome::Suspend { .. }),
+                "{outcome:?}"
+            );
+            let (_, always, _) = pending_stamp(&store);
+            assert_eq!(always, 0);
+            let (store, _) = reply_world(&BOTH_ASK);
+            let ctx = context(&store);
+            let other =
+                ctx.gate_reply_tools(&store, &request, tool, "not-this-digest", allow_outcome());
+            assert!(
+                matches!(other, DecisionOutcome::Suspend { .. }),
+                "{other:?}"
+            );
+
+            // An `allow` or a `deny` rule never offers the tool: denied with no card.
+            for decision in [PermissionDecision::Allow, PermissionDecision::Deny] {
+                let (store, _) = reply_world(&[(tool.target(), decision)]);
+                let ctx = context(&store);
+                assert!(!ctx
+                    .advertised_tool_names(&store)
+                    .contains(&tool.name().to_string()));
+                let response = reply_call(&ctx, &store, tool, body);
+                assert_eq!(response.disposition, Disposition::Denied as i32);
+                assert_eq!(pending_count(&store), 0);
+            }
+        }
+        // A decline with no reason says so on the card.
+        let (store, _) = reply_world(&BOTH_ASK);
+        let ctx = context(&store);
+        let response = ctx.handle_tool_intent_request(
+            &store,
+            ToolIntentRequest {
+                lease: Some(lease()),
+                tool_name: "request_decline".to_string(),
+                arguments: Some(prost_types::Struct::default()),
+                arguments_digest: None,
+                script_digest: Some(vam_spec::v1::Digest {
+                    algorithm: 1,
+                    hex_hash: vam_spec::validation::host_tool_digest("request_decline"),
+                }),
+                call_id: "call-decline-none".to_string(),
+            },
+        );
+        assert_eq!(response.disposition, Disposition::Suspended as i32);
+        let message: String = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT approval_message FROM hitl_pending", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(message.ends_with("\n\nNo reason given"), "{message}");
+    }
+
+    #[test]
+    fn a_reply_tool_refusal_shows_no_card() {
+        let (store, id) = reply_world(&BOTH_ASK);
+        let ctx = context(&store);
+        // An empty text and an over-long one: refused, no card.
+        for bad in ["", "   ", &"x".repeat(9000)] {
+            let response = reply_call(&ctx, &store, Tool::Reply, bad);
+            assert_eq!(response.disposition, Disposition::Denied as i32);
+            assert!(denial_text(&response).starts_with("request_invalid:"));
+        }
+        let response = reply_call(&ctx, &store, Tool::Decline, &"x".repeat(501));
+        assert!(denial_text(&response).starts_with("request_invalid:"));
+        assert_eq!(pending_count(&store), 0);
+        // A run a person did not start is refused before the request is even looked at.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET source = 'report:urn:x' WHERE run_id = ?1",
+                [RUN],
+            )
+            .unwrap();
+        let response = reply_call(&ctx, &store, Tool::Reply, "Done");
+        assert!(denial_text(&response).starts_with("request_not_from_person:"));
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("UPDATE runs SET source = NULL WHERE run_id = ?1", [RUN])
+            .unwrap();
+        // A closed request: refused, no card (even with the grant of an earlier Allow).
+        crate::requests::end_request(&store, &id, crate::requests::End::Closed).unwrap();
+        let (request, digest) = reply_request(Tool::Reply, "Done");
+        give_ask_grant(&store, SESSION, "request_reply", &digest);
+        let denied = ctx.gate_reply_tools(&store, &request, Tool::Reply, &digest, allow_outcome());
+        assert!(matches!(denied, DecisionOutcome::Deny { .. }), "{denied:?}");
+        let response = reply_call(&ctx, &store, Tool::Reply, "Done");
+        assert!(denial_text(&response).starts_with("request_closed:"));
+        assert_eq!(pending_count(&store), 0);
+        // An ordinary thread of the same owner has no request.
+        let ordinary = store
+            .default_space(
+                LOCAL_USER_ID,
+                Some(crate::ask_person::test_support::PLAIN),
+                crate::spaces::DefaultKind::Released,
+                "Plain",
+            )
+            .unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at) \
+                 VALUES (?1, 'th_plain', 't', 'live', 'api', 1)",
+                [&ordinary.space_id],
+            )
+            .unwrap();
+        request_reply::test_support::place_run(
+            &store,
+            RUN,
+            LOCAL_USER_ID,
+            &ordinary.space_id,
+            "th_plain",
+        );
+        let response = reply_call(&ctx, &store, Tool::Decline, "no");
+        assert!(denial_text(&response).starts_with("not_a_request_thread:"));
+        assert_eq!(pending_count(&store), 0);
+        // Nothing was ended by any of it.
+        let ended: i64 = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM requests WHERE state IN ('replied','declined')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ended, 0);
+    }
+
+    /// The one-time approval is spent at the gate when it lets the call through, for each tool:
+    /// the same text sent again parks on a new card.
+    #[test]
+    fn reply_tool_grant_is_spent_at_the_gate() {
+        for (tool, body) in [(Tool::Reply, "Done"), (Tool::Decline, "Not now")] {
+            let (store, _) = reply_world(&BOTH_ASK);
+            let ctx = context(&store);
+            let (request, digest) = reply_request(tool, body);
+            give_ask_grant(&store, SESSION, tool.name(), &digest);
+            assert!(ctx
+                .gate_reply_tools(&store, &request, tool, &digest, allow_outcome())
+                .is_allowed());
+            assert!(!store.has_hitl_grant(SESSION, tool.name(), &digest));
+            let again = ctx.gate_reply_tools(&store, &request, tool, &digest, allow_outcome());
+            assert!(
+                matches!(again, DecisionOutcome::Suspend { .. }),
+                "{again:?}"
+            );
+            assert_eq!(pending_count(&store), 1);
+        }
+    }
+
+    /// A check that fails when the call resumes after Allow denies, and leaves no grant for a
+    /// later identical call to skip the card with.
+    #[test]
+    fn a_denied_reply_tool_after_allow_leaves_no_grant() {
+        for (tool, body) in [(Tool::Reply, "Done"), (Tool::Decline, "Not now")] {
+            let (store, id) = reply_world(&BOTH_ASK);
+            let ctx = context(&store);
+            let (request, digest) = reply_request(tool, body);
+            give_ask_grant(&store, SESSION, tool.name(), &digest);
+            // The request ended while the card waited.
+            crate::requests::end_request(&store, &id, crate::requests::End::Expired).unwrap();
+            let denied = ctx.gate_reply_tools(&store, &request, tool, &digest, allow_outcome());
+            assert!(matches!(denied, DecisionOutcome::Deny { .. }), "{denied:?}");
+            assert!(!store.has_hitl_grant(SESSION, tool.name(), &digest));
+            // A fresh open request in the thread asks anew: no card is skipped.
+            let (store, _) = reply_world(&BOTH_ASK);
+            let ctx = context(&store);
+            let response = reply_call(&ctx, &store, tool, body);
+            assert_eq!(response.disposition, Disposition::Suspended as i32);
+        }
+    }
+
+    /// A resume moves a reply tool's approval to the new session and no further.
+    #[test]
+    fn a_resumed_session_does_not_inherit_a_reply_tool_grant() {
+        for (tool, body) in [(Tool::Reply, "Done"), (Tool::Decline, "Not now")] {
+            let (store, _) = reply_world(&BOTH_ASK);
+            let (request, digest) = reply_request(tool, body);
+            give_ask_grant(&store, SESSION, tool.name(), &digest);
+            store
+                .copy_session_hitl_grants(SESSION, "sess-resumed")
+                .unwrap();
+            assert!(store.has_hitl_grant("sess-resumed", tool.name(), &digest));
+            assert!(!store.has_hitl_grant(SESSION, tool.name(), &digest));
+            store
+                .copy_session_hitl_grants(SESSION, "sess-second")
+                .unwrap();
+            assert!(!store.has_hitl_grant("sess-second", tool.name(), &digest));
+            let mut ctx = context(&store);
+            ctx.session_id = "sess-resumed".to_string();
+            assert!(ctx
+                .gate_reply_tools(&store, &request, tool, &digest, allow_outcome())
+                .is_allowed());
+            store
+                .copy_session_hitl_grants("sess-resumed", "sess-third")
+                .unwrap();
+            assert!(!store.has_hitl_grant("sess-third", tool.name(), &digest));
+        }
+    }
+
+    /// The same call again, after this run already ended the request, passes with no card and
+    /// no grant; another run or another text is refused.
+    #[test]
+    fn a_reply_replay_shows_no_card() {
+        let (store, _) = reply_world(&BOTH_ASK);
+        let ctx = context(&store);
+        request_reply::run(&store, RUN, Tool::Reply, &reply_args(Tool::Reply, "Done")).unwrap();
+        let response = reply_call(&ctx, &store, Tool::Reply, "Done");
+        assert_eq!(response.disposition, Disposition::Authorized as i32);
+        assert_eq!(pending_count(&store), 0);
+        let response = reply_call(&ctx, &store, Tool::Reply, "Something else");
+        assert!(denial_text(&response).starts_with("request_closed:"));
+        let response = reply_call(&ctx, &store, Tool::Decline, "no");
+        assert!(
+            denial_text(&response).starts_with("request_closed:"),
+            "{response:?}"
+        );
+        assert_eq!(pending_count(&store), 0);
+    }
+
+    /// A Cedar deny stays a deny: the gate never allows what the policy refused, and "always"
+    /// is neither offered nor kept on a reply card.
+    #[test]
+    fn an_always_decision_on_a_reply_card_is_not_kept() {
+        let (store, _) = reply_world(&BOTH_ASK);
+        let ctx = context(&store);
+        let response = reply_call(&ctx, &store, Tool::Reply, "Done");
+        assert_eq!(response.disposition, Disposition::Suspended as i32);
+        let (_, always, reason) = pending_stamp(&store);
+        assert_eq!(always, 0);
+        assert_eq!(reason, request_reply::LOCKED_REASON);
+        let stored: i64 = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM hitl_grants WHERE tool_name = 'request_reply'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, 0, "nothing is remembered before or by the card");
+        // A tools default of deny with no rule: not offered, and a call is denied with no card.
+        let (store, _) = reply_world(&[]);
+        let ctx = context(&store);
+        let response = reply_call(&ctx, &store, Tool::Reply, "Done");
+        assert_eq!(response.disposition, Disposition::Denied as i32);
+        assert_eq!(pending_count(&store), 0);
     }
 
     #[test]

@@ -41,6 +41,10 @@ const PLAYBOOK_CONTROL_TOOLS: &[&str] = &[
     crate::delegation::TOOL,
     // A host tool with no skill, classified as `builtin:ask_person` (offered on an exact `ask`).
     crate::ask_person::TOOL,
+    // Host tools with no skill, classified as `builtin:request_reply` and
+    // `builtin:request_decline` (each offered on its own exact `ask` rule).
+    crate::request_reply::REPLY_TOOL,
+    crate::request_reply::DECLINE_TOOL,
 ];
 
 /// Where a session tool comes from.
@@ -325,6 +329,19 @@ pub fn targets_for_agent(
                         ASK_PERSON_OPT_IN_RULE,
                         provenance.agent_origin.clone(),
                     );
+                }
+                // Opt-in only, each on its own rule: `request_reply` and `request_decline` are
+                // offered only when a rule names that exact tool with `ask`.
+                if classified.kind == SourceKind::Builtin {
+                    if let Some(tool) = crate::request_reply::Tool::from_name(&entry.tool_name) {
+                        if !crate::request_reply::offers(tool, Some(permissions)) {
+                            scoped.agent = ScopeLabel::new(
+                                ScopeRule::Deny,
+                                ASK_PERSON_OPT_IN_RULE,
+                                provenance.agent_origin.clone(),
+                            );
+                        }
+                    }
                 }
                 scoped
             }
