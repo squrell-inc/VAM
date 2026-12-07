@@ -1,0 +1,49 @@
+id: a-shared-app-run-cannot-reach-personal-memory
+title: A shared App's run is refused personal memory and any remember scope
+description: >
+  A shared App is built on an agent that may remember. In the App's Space a run asks for personal memory: the answer is `memory_kind_unavailable:`. It then saves with the personal scope and with the space scope: both answer `memory_scope_refused:`, because a shared App's memory is off by default.
+tags: [apps, chat]
+needs: process
+given:
+  - org-publisher
+  - memory-broker
+  - agent-that-remembers
+  - shared-app-that-remembers
+when:
+  - identity-request: { as: shared-app-that-remembers, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-remembers}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:kind Look up what you know about me", app: shared-app-that-remembers, space: "{{sp}}", wait: true }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "memory_kind_unavailable:" } }
+  - chat: { text: "e2e-step:personal Remember I like German", app: shared-app-that-remembers, space: "{{sp}}", thread: continue, wait: true }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "memory_scope_refused:" } }
+  - chat: { text: "e2e-step:space Remember the standup time", app: shared-app-that-remembers, space: "{{sp}}", thread: continue, wait: true }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "memory_scope_refused:" } }
+guards:
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/caller_context.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-runtime/src/memory.rs
+mock:
+  - when: { step: kind, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: German }, unoffered: true } }
+  - when: { step: kind }
+    reply: { text: Done. }
+  - when: { step: personal, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply in German", category: preference, scope: personal }
+  - when: { step: personal }
+    reply: { text: Done. }
+  - when: { step: space, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "The standup is at nine", category: preference, scope: space }
+  - when: { step: space }
+    reply: { text: Done. }
+status: pending
+expectFail: { step: when.3, class: product }

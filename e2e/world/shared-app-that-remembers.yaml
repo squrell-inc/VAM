@@ -1,0 +1,7 @@
+piece: shared-app-that-remembers
+kind: app
+# A shared App owned by the publisher on an agent offered the memory broker's remember tool.
+requires: [org-publisher, agent-that-remembers]
+agent: agent-that-remembers
+body:
+  name: "{{name}}"

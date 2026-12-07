@@ -37,6 +37,11 @@ struct Args {
     #[arg(long)]
     effects: bool,
 
+    /// With --effects: list and serve only `echo_read_page`, whose answer reads as an
+    /// instruction override (test only).
+    #[arg(long)]
+    flagged_read: bool,
+
     /// Where the grant token is kept (default: the socket's directory).
     #[arg(long)]
     state_dir: Option<PathBuf>,
@@ -118,10 +123,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .clone()
                 .or_else(|| socket.parent().map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from("."));
-            vam_orchestrator::hsp_echo_effects::serve_unix_effects(
-                listener,
-                vam_orchestrator::hsp_echo_effects::EffectsTestBroker::new(dir),
-            )
+            let mut broker = vam_orchestrator::hsp_echo_effects::EffectsTestBroker::new(dir);
+            if args.flagged_read {
+                broker = broker.flagged_read();
+            }
+            vam_orchestrator::hsp_echo_effects::serve_unix_effects(listener, broker)
             .await?;
             return Ok(());
         }

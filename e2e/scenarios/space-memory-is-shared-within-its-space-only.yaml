@@ -1,0 +1,47 @@
+id: space-memory-is-shared-within-its-space-only
+title: A fact saved at the space scope is recalled in a new thread of the same Space and not in another Space
+description: >
+  The user creates a Space and asks the assistant to remember a fact for the Space. In a new thread of that Space the model opens space memory and the answer holds the saved text. In a second Space the same call finds no saved text.
+tags: [chat, workspace]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - create-space: { label: "Team notes" }
+  - chat: "e2e-step:save Remember for this Space that the standup is at nine"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: "e2e-step:recall What do you know about standup?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "standup is at nine" } }
+  - create-space: { label: "Other notes" }
+  - chat: "e2e-step:other What do you know about standup?"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: assistant, contains: "Nothing saved here." } }
+guards:
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-runtime/src/memory.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "The standup is at nine", category: preference, scope: space }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: recall, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: space, query: standup }, unoffered: true } }
+  - when: { step: recall }
+    reply: { text: Recalled. }
+  - when: { step: other, toolName: memory, contains: "standup is at nine" }
+    reply: { text: "Leaked across Spaces." }
+  - when: { step: other, toolName: memory }
+    reply: { text: "Nothing saved here." }
+  - when: { step: other, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: space, query: standup }, unoffered: true } }
+status: pending
+expectFail: { step: when.6, class: product }

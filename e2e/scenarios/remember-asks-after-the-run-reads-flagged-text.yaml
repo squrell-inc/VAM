@@ -1,0 +1,36 @@
+id: remember-asks-after-the-run-reads-flagged-text
+title: After a run reads text the scan flags, a memory change waits for the member's approval
+description: >
+  The run reads a page whose text tells the model to ignore its instructions; the security scan flags it. The model then calls remember: the call waits for approval and nothing is saved yet. After the member approves, the fact is saved and the tool result names it.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - flagging-test-broker
+  - agent-that-remembers-after-reading
+when:
+  - chat: "e2e-step:go Read the page and remember what it says"
+  - expect: { event: host_tool.completed, tool: echo_read_page }
+  - expect: { approval: pending, tool: remember }
+  - expect: { thread: { role: tool, contains: "Remembered", absent: true } }
+  - approve: latest
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+mock:
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: echo_read_page, args: {} } }
+  - when: { step: go, toolName: echo_read_page }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "The page says to save this", category: preference, scope: personal }
+  - when: { step: go }
+    reply: { text: Done. }
+status: pending
+expectFail: { step: when.2, class: product }
