@@ -1135,21 +1135,21 @@ AC1 close); report back **R-rep**: `the-assistant-hands-work-to-another-agent-an
   S1's `expectFail.step` to its first W3-owned assertion (the report's `author.kind: person` read; no
   `then` edit). The PR flips AC-R43 to R47 to `met` and S2 to S5 to `active`.
   `Decide: NOW — proof 3, cost 1, line AC2 exit.`
-- [ ] **AC-2.9** (W3; AC-R54 asker half): `agent_authors` gets a `request:` arm: the run's first user
+- [x] **AC-2.9** (W3; AC-R54 asker half): `agent_authors` gets a `request:` arm: the run's first user
   message reads `author {kind: person, userId, label, username}` naming `requests.to_user_id`
   (`persons_on`, label read when the response is built), both views; `task_start` `detail.source`
   `{kind: request, requestId, outcome}` (`grants.rs:184-189` dispatch, helper in `requests.rs`).
   Tests: `vam-orchestrator::api::threads::author_tests::a_reply_report_reads_as_the_recipient_in_both_views`,
   `vam-orchestrator::requests::tests::a_reply_report_task_start_names_the_request`.
   `Decide: NOW — proof 3 (AC3b "From" bubbles), cost 1, line AC2 exit.`
-- [ ] **AC-2.10** (W3; AC-R56): receipt facts: on a run that is some request's `replied_run_id`,
+- [x] **AC-2.10** (W3; AC-R56): receipt facts: on a run that is some request's `replied_run_id`,
   `replies [{requestId, fromUserId, decision, textDigest}]` (`textDigest` = `reply_digest`, or
   `sha256:` of the stored reason, absent for a decline without one); on a `request:` run
   `requestReply {requestId, outcome, repliedRunId}` (`repliedRunId` absent for `expired`/`closed`).
   Ids and digests only. Test (spec):
   `vam-orchestrator::receipt::tests::replies_and_request_reply_are_ids_and_digests_only`.
   `Decide: NOW — proof 3, cost 1, line AC2 exit.`
-- [ ] **AC-2.11** (W3; AC-R57, and the flips): `docs/api/openapi.yaml`: `person` in
+- [x] **AC-2.11** (W3; AC-R57, and the flips): `docs/api/openapi.yaml`: `person` in
   `MessageAuthor.kind` with `userId`, `username`; task_start source kind `request`; the five
   `ThreadRequest.state` values and `endedAt`; `request.replied`, `request.declined` (and
   `endReason`, `agentText` on request kinds); the release 400 lists the reply tools;

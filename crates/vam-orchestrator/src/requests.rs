@@ -1151,6 +1151,56 @@ pub fn queue_reply_report_after_busy_start(
 // Reads: task_start source, message author, notification detail
 // ---------------------------------------------------------------------------------------------
 
+/// The reply facts of a run's receipt (AC-R56): the requests it answered, and, for a reply
+/// report run, the request it reports. Ids and digests only. A failed read leaves them out.
+pub fn receipt_facts_into(
+    store: &crate::workflow::SqliteWorkflowStore,
+    run_id: &str,
+    facts: &mut crate::receipt::DelegationFacts,
+) {
+    use crate::receipt::{RequestAnswer, RequestReplyFact};
+    let Ok(c) = store.connection.lock() else {
+        return;
+    };
+    let sql = format!(
+        "SELECT {COLUMNS} FROM requests WHERE replied_run_id = ?1 ORDER BY ended_at, rowid"
+    );
+    if let Ok(mut stmt) = c.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map([run_id], read_row) {
+            for row in rows.filter_map(Result::ok) {
+                let text_digest = match row.state.as_str() {
+                    STATE_REPLIED => row.reply_digest.clone(),
+                    _ => row.reason.as_deref().map(crate::delegation::request_digest),
+                };
+                facts.replies.push(RequestAnswer {
+                    request_id: row.request_id,
+                    from_user_id: row.from_user_id,
+                    decision: row.state,
+                    text_digest,
+                });
+            }
+        }
+    }
+    let source: Option<String> = c
+        .query_row("SELECT source FROM runs WHERE run_id = ?1", [run_id], |r| {
+            r.get(0)
+        })
+        .ok()
+        .flatten();
+    if let Some(id) = source
+        .as_deref()
+        .and_then(|s| s.strip_prefix(REQUEST_SOURCE_PREFIX))
+    {
+        if let Ok(Some(row)) = get_request_on(&c, id) {
+            facts.request_reply = Some(RequestReplyFact {
+                request_id: row.request_id,
+                outcome: row.state,
+                replied_run_id: row.replied_run_id,
+            });
+        }
+    }
+}
+
 /// `task_start.source` of a reply report run: `{kind: request, requestId, outcome}`.
 pub fn request_task_source(
     store: &crate::workflow::SqliteWorkflowStore,
@@ -1754,6 +1804,126 @@ mod tests {
             },
         );
         assert!(!declined.contains("Reason given"), "{declined}");
+    }
+
+    fn report_source_of(store: &SqliteWorkflowStore) -> String {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT source FROM runs WHERE source LIKE 'request:%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_reply_report_task_start_names_the_request() {
+        for (end, outcome) in [
+            (replied(), "replied"),
+            (End::Expired, "expired"),
+            (End::Closed, "closed"),
+        ] {
+            let store = world();
+            let id = ask(&store, "run-1", "ada");
+            end_request(&store, &id, end).unwrap();
+            let source = report_source_of(&store);
+            assert_eq!(source, format!("request:{id}"));
+            let got = request_task_source(&store, &source).unwrap();
+            assert_eq!(
+                got,
+                serde_json::json!({"kind": "request", "requestId": id, "outcome": outcome})
+            );
+            let run: String = store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT run_id FROM runs WHERE source = ?1",
+                    [&source],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(store.run_task_source(&run), Some(got));
+        }
+    }
+
+    #[test]
+    fn a_reply_report_reads_as_the_recipient_in_the_author_map() {
+        let store = world();
+        let id = ask(&store, "run-1", "ada");
+        end_request(&store, &id, replied()).unwrap();
+        let report_run: String = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT run_id FROM runs WHERE source LIKE 'request:%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let authors = crate::delegation::agent_authors(
+            &store,
+            ASKER,
+            false,
+            [
+                (1u64, "run-1"),
+                (2, report_run.as_str()),
+                (3, report_run.as_str()),
+            ],
+            |_| true,
+        );
+        assert!(!authors.contains_key(&1));
+        assert!(
+            !authors.contains_key(&3),
+            "only the first message is the report"
+        );
+        let a = &authors[&2];
+        assert_eq!(a["kind"], "person");
+        assert_eq!(a["userId"], "ada");
+        assert!(a["label"].is_string() && a["username"].is_string());
+    }
+
+    #[test]
+    fn a_receipt_names_the_answer_and_its_report_by_id_and_digest() {
+        let store = world();
+        let id = ask(&store, "run-1", "ada");
+        end_request(&store, &id, replied()).unwrap();
+        let report_run: String = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT run_id FROM runs WHERE source LIKE 'request:%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut facts = crate::receipt::DelegationFacts::default();
+        receipt_facts_into(&store, "run-ada", &mut facts);
+        assert_eq!(facts.replies.len(), 1);
+        assert_eq!(facts.replies[0].request_id, id);
+        assert_eq!(facts.replies[0].decision, "replied");
+        assert_eq!(
+            facts.replies[0].text_digest,
+            row_of(&store, &id).reply_digest
+        );
+        assert!(facts.request_reply.is_none());
+        let mut facts = crate::receipt::DelegationFacts::default();
+        receipt_facts_into(&store, &report_run, &mut facts);
+        assert!(facts.replies.is_empty());
+        let q = facts.request_reply.unwrap();
+        assert_eq!(
+            (
+                q.request_id.as_str(),
+                q.outcome.as_str(),
+                q.replied_run_id.as_deref()
+            ),
+            (id.as_str(), "replied", Some("run-ada"))
+        );
     }
 
     #[test]

@@ -1693,6 +1693,7 @@ pub fn receipt_facts(store: &SqliteWorkflowStore, run_id: &str) -> crate::receip
         }
     }
     facts.requests = crate::ask_person::receipt_requests(store, run_id);
+    crate::requests::receipt_facts_into(store, run_id, &mut facts);
     facts.reports = store
         .connection
         .lock()

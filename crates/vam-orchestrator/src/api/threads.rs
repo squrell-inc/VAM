@@ -1162,6 +1162,35 @@ mod author_tests {
     }
 
     #[test]
+    fn a_reply_report_reads_as_the_recipient_in_both_views() {
+        // AC-R54: the report's user message reads as the colleague who answered, in both views.
+        let mut report = msg(
+            2,
+            MAIN_LANE,
+            "user",
+            "<vam:reply from=\"Ada\">x</vam:reply>",
+        );
+        report.run = "run-report".into();
+        let records = vec![msg(1, MAIN_LANE, "user", "hi"), report];
+        let ada = json!({"kind": "person", "userId": "usr_ada", "label": "Ada", "username": "ada"});
+        let authors: HashMap<u64, Value> = [(2, ada.clone())].into();
+        let mut all: Vec<(u64, Value)> = records.iter().map(|r| (r.seq, record_json(r))).collect();
+        apply_authors(&mut all, &authors);
+        assert_eq!(all[0].1["author"]["kind"], "you");
+        assert_eq!(all[1].1["author"], ada);
+        let ctx = assemble_context(&records, MAIN_LANE).unwrap();
+        let mut context: Vec<(u64, Value)> = ctx
+            .seqs
+            .iter()
+            .zip(ctx.messages.iter())
+            .map(|(s, m)| (*s, context_record_json(*s, m)))
+            .collect();
+        apply_authors(&mut context, &authors);
+        assert_eq!(context[0].1["author"]["kind"], "you");
+        assert_eq!(context[1].1["author"], ada);
+    }
+
+    #[test]
     fn mentions_read_as_people_on_the_persons_messages() {
         use crate::workflow::SqliteWorkflowStore;
         let store = SqliteWorkflowStore::in_memory().unwrap();

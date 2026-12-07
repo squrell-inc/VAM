@@ -448,3 +448,39 @@ fn openapi_has_people_mentions_and_request_threads() {
     assert!(thread["request"].is_mapping());
     assert!(paths["/v1/agents/{urn}/release"]["post"]["responses"]["400"].is_mapping());
 }
+
+#[test]
+fn openapi_has_person_authors_and_request_ends() {
+    let doc = load();
+    let schemas = &doc["components"]["schemas"];
+    let kinds: Vec<&str> = schemas["MessageAuthor"]["properties"]["kind"]["enum"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"person"), "{kinds:?}");
+    for key in ["userId", "username"] {
+        assert!(schemas["MessageAuthor"]["properties"][key].is_mapping());
+    }
+    let req = &schemas["ThreadRequest"]["properties"];
+    let states: Vec<&str> = req["state"]["enum"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["open", "replied", "declined", "expired", "closed"]);
+    assert!(req["endedAt"].is_mapping());
+    let messages = doc["paths"]["/v1/workspaces/{id}/threads/{thread}/messages"]["get"]
+        ["description"]
+        .as_str()
+        .unwrap();
+    assert!(messages.contains("kind: request, requestId, outcome"));
+    let release = doc["paths"]["/v1/agents/{urn}/release"]["post"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(
+        release.contains("builtin:request_reply") && release.contains("builtin:request_decline")
+    );
+}

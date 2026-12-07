@@ -175,7 +175,7 @@ state and `request.endedAt`.
 Proves: a-colleague-answers-and-the-reply-comes-back-to-the-asker
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages (`MessageAuthor`, task_start source);
 GET /v1/workspaces/{id}/threads/{thread} (`ThreadRequest`)
-Status: pending
+Status: met
 
 **AC-R55** WHEN a request ends THE SYSTEM SHALL update the asker's `vam.request` card in place
 (`card_id` the request id) on the asking run to the end state, even when that run has ended, as
@@ -192,7 +192,7 @@ repliedRunId}` (`repliedRunId` absent for `expired` and `closed`), linked by run
 (design section 6). Ids and digests only, never text.
 Proves: a-colleague-answers-and-the-reply-comes-back-to-the-asker; Unproven (unit test:
 vam-orchestrator::receipt::tests::replies_and_request_reply_are_ids_and_digests_only)
-Status: pending
+Status: met
 
 **AC-R57** WHEN the AC2 release PR is opened THE SYSTEM SHALL document in `docs/api/openapi.yaml`
 `person` in `MessageAuthor.kind` (today `[you, your_agent]`, :5720) with `userId` and `username`,
@@ -201,7 +201,7 @@ kinds; regenerate the TypeScript SDK types; and add the two kinds to the notific
 `replies` and `requestReply` to `docs/src/content/docs/security/run-receipt.md`.
 Proves: Unproven (no CI check compares responses with openapi.yaml; `npm run check:gen` keeps the SDK in step)
 Contract: docs/api/openapi.yaml
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
@@ -285,3 +285,4 @@ Each carries a recommended answer; requirements that depend on one say so.
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-07 | AC-R37 (AC1) | A | orchestrator | this spec | The 500-character `agentText` cap does not apply to `request.received` either (its message may be 4 KiB); AC1 W3 lifts it with AC-R37. `requests.caller_json` is one more column in the table AC1 creates. |
+| 2026-12-07 | AC-R54, R56, R57 (AC2 W3) | A | orchestrator | this wave | `MessageAuthor` is at `openapi.yaml:5813` and `you_author` at `api/threads.rs:188` (line drift only). `endReason` is carried by the `request.declined` notification detail (approved default), not by `ThreadRequest`: the thread read shows `state` and `endedAt`. The OpenAPI has no notification paths, so the two kinds are documented on the notifications page. Reply facts are `replies` on the replying run and `requestReply` on the report run, as AC-R56 words them. |
