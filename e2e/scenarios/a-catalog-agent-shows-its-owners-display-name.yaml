@@ -1,0 +1,31 @@
+id: a-catalog-agent-shows-its-owners-display-name
+title: A catalog agent shows its owner's display name
+description: >
+  A publisher with a display name releases an agent. A member lists the agents and reads this one, and both show the owner with the publisher's user id, label and username. An agent installed from a marketplace is owned by a marketplace row and shows no owner.
+tags: [members, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-publisher, as: pub }
+  - { piece: org-member, as: member }
+  - agent-inline-probe
+  - marketplace-access
+when:
+  - identity-request: { as: pub, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "Pub Lisher e2e" }, fields: { user.displayName: "Pub Lisher e2e" } }
+  - put-draft: { piece: agent-inline-probe, as: pub, status: 200 }
+  # No access policy row means everyone, so the member lists it.
+  - identity-request: { as: pub, credential: key, method: post, path: "/v1/agents/{{urn:agent-inline-probe:pub}}/release", status: 200, body: { version: { major: 1, minor: 0, patch: 0 } } }
+  - identity-request: { as: member, credential: key, path: "/v1/agents?pageSize=1000", status: 200, fields: { "records.ownerUserId={pub.userId}.owner.userId": "{pub.userId}", "records.ownerUserId={pub.userId}.owner.label": "Pub Lisher e2e", "records.ownerUserId={pub.userId}.owner.username": "{pub.username}" } }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/{{urn:agent-inline-probe:pub}}", status: 200, fields: { owner.userId: "{pub.userId}", owner.label: "Pub Lisher e2e", owner.username: "{pub.username}" } }
+then:
+  - marketplace-add: { piece: marketplace-access, as: admin }
+  - marketplace-refresh: { marketplace: marketplace-access, as: admin }
+  - marketplace-install: { marketplace: marketplace-access, listing: open-notes, as: admin }
+  - identity-request: { as: member, credential: key, path: "/v1/agents/urn%3Avam%3Aagent%3Aaccess.community.example%2Fcommunity%2Fopen-helper", status: 200, fields: { ownerUserId: { matches: "^marketplace:" }, owner: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/users.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+  - vam:crates/vam-orchestrator/src/marketplace/installs.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+status: pending
+expectFail: { step: when.0, class: product }

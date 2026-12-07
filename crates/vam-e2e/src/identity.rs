@@ -58,6 +58,10 @@ pub struct Login {
     /// `true`: the login must be refused (401) and nothing is stored.
     #[serde(default)]
     pub refused: bool,
+    /// Dotted paths into the login answer, matched as in other `fields` (exact, `contains`,
+    /// `matches`, `present`, `absent`). The token and refresh token never show in a failure.
+    #[serde(default)]
+    pub fields: Option<std::collections::BTreeMap<String, serde_yaml::Value>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -295,6 +299,40 @@ pub fn field_placeholders(
     out
 }
 
+/// Every text of a `fields` map that may hold placeholders: the keys and the string values.
+pub fn fields_texts(fields: &std::collections::BTreeMap<String, serde_yaml::Value>) -> Vec<String> {
+    fn walk(v: &serde_yaml::Value, out: &mut Vec<String>) {
+        match v {
+            serde_yaml::Value::String(s) => out.push(s.clone()),
+            serde_yaml::Value::Mapping(m) => m.values().for_each(|v| walk(v, out)),
+            serde_yaml::Value::Sequence(q) => q.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out: Vec<String> = fields.keys().cloned().collect();
+    fields.values().for_each(|v| walk(v, &mut out));
+    out
+}
+
+/// One line per field of `fields` the login `answer` does not satisfy, with the session token
+/// and refresh token (and any `hidden` text) scrubbed.
+pub(super) fn login_field_problems(
+    answer: &serde_json::Value,
+    fields: &std::collections::BTreeMap<String, serde_yaml::Value>,
+    hidden: &[&str],
+) -> Vec<String> {
+    let mut secrets: Vec<&str> = hidden.to_vec();
+    for k in ["token", "refreshToken"] {
+        if let Some(t) = answer[k].as_str() {
+            secrets.push(t);
+        }
+    }
+    super::field_problems(answer, fields)
+        .iter()
+        .map(|l| scrub(l, &secrets))
+        .collect()
+}
+
 /// The piece aliases of every `{{urn:<piece>}}` (no identity) in `text`.
 pub fn bare_urn_pieces(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -458,6 +496,16 @@ impl Engine {
                 "a login answered for another user id",
             ));
         }
+        if let Some(f) = &l.fields {
+            let f = self.expand_fields(f)?;
+            let bad = login_field_problems(&r.json(), &f, &[&password.0]);
+            if !bad.is_empty() {
+                return Err(product(
+                    format!("{want} with the expected fields"),
+                    bad.join("; "),
+                ));
+            }
+        }
         let acc = self.account_mut(&l.as_)?;
         if let Some(old) = acc.session.take() {
             acc.previous_session = Some(old);
@@ -575,6 +623,19 @@ impl Engine {
             out = out.replace(&format!("{{{alias}.{word}}}"), &value);
         }
         Ok(out)
+    }
+
+    /// `fields` with placeholders expanded in the keys as well as in the string values.
+    fn expand_fields(
+        &self,
+        f: &std::collections::BTreeMap<String, serde_yaml::Value>,
+    ) -> Result<std::collections::BTreeMap<String, serde_yaml::Value>, Fail> {
+        f.iter()
+            .map(|(k, v)| {
+                let k = self.expand_draft_urns(&self.expand(k, false)?, false)?;
+                Ok((k, self.expand_value(v)?))
+            })
+            .collect()
     }
 
     fn expand_value(&self, v: &serde_yaml::Value) -> Result<serde_yaml::Value, Fail> {
@@ -778,11 +839,7 @@ impl Engine {
             }
         };
         let fields = match &x.fields {
-            Some(f) => Some(
-                f.iter()
-                    .map(|(k, v)| Ok((k.clone(), self.expand_value(v)?)))
-                    .collect::<Result<std::collections::BTreeMap<_, _>, Fail>>()?,
-            ),
+            Some(f) => Some(self.expand_fields(f)?),
             None => None,
         };
         let write = method != reqwest::Method::GET;
@@ -1176,6 +1233,41 @@ mod tests {
         assert_eq!(unique_token(&["a", "b"]), unique_token(&["a", "b"]));
         assert_ne!(unique_token(&["a", "b"]), unique_token(&["a", "c"]));
         assert_eq!(unique_token(&["a"]).len(), 8);
+    }
+
+    #[test]
+    fn login_fields_are_matched_on_the_answer() {
+        let l: Login = serde_yaml::from_str(
+            "{ as: m, fields: { displayName: Ada, extra: { absent: true } } }",
+        )
+        .unwrap();
+        let fields = l.fields.unwrap();
+        let answer = json!({ "token": "tok-123", "refreshToken": "ref-456", "displayName": "Ada" });
+        assert!(login_field_problems(&answer, &fields, &[]).is_empty());
+        let wrong = json!({ "token": "tok-123", "refreshToken": "ref-456" });
+        let bad = login_field_problems(&wrong, &fields, &[]);
+        assert_eq!(bad.len(), 1);
+        assert!(bad[0].starts_with("displayName: absent"));
+        // A token matched as a value never shows in the failure.
+        let fields = serde_yaml::from_str("{ token: other }").unwrap();
+        let bad = login_field_problems(&wrong, &fields, &[]);
+        assert!(!bad.join(" ").contains("tok-123"), "{bad:?}");
+        assert!(bad[0].contains("<secret>"), "{bad:?}");
+        let m: Login = serde_yaml::from_str("{ as: m }").unwrap();
+        assert!(m.fields.is_none());
+    }
+
+    #[test]
+    fn fields_keys_expand_placeholders() {
+        let fields: std::collections::BTreeMap<String, serde_yaml::Value> = serde_yaml::from_str(
+            "{ 'users.userId={member.userId}.displayName': Ada, 'a.{{made}}.b': { absent: true } }",
+        )
+        .unwrap();
+        let texts = fields_texts(&fields);
+        assert!(texts.contains(&"users.userId={member.userId}.displayName".to_string()));
+        assert!(texts.contains(&"Ada".to_string()));
+        let found: Vec<_> = texts.iter().flat_map(|t| placeholders(t)).collect();
+        assert_eq!(found, vec![("member", "userId")]);
     }
 
     #[test]
