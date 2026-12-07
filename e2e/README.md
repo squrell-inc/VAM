@@ -723,8 +723,10 @@ PT10S}}`), never cron, so no clock seam is needed; cron, DST and catch-up arithm
 For work vamd starts on its own after a person's run (a child that `delegate_run` started, and the
 report run that brings its result back).
 
-- `wait-run: { agent, within, label }` waits (default 30s) for a run of the agent piece `agent`
-  that the scenario has not seen, listed as the identity of the run before it. It becomes the latest
+- `wait-run: { agent, within, label, as }` waits (default 30s) for a run of the agent piece `agent`
+  that the scenario has not seen, listed as the identity of the run before it, or as the `org` piece
+  `as` when given (a report run on the asker's thread after the colleague's run; `check` refuses an
+  alias that is not an org piece). It becomes the latest
   run. `label` is the `e2e-step` label of the child's message (a report run has none: its mock rule
   matches `contains: "<vam:report"`). None in time is `product`.
 - `of: <index>` on an `expect` reads the run at that index (from 0, in the order the scenario saw its

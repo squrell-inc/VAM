@@ -1453,6 +1453,7 @@ fn check_scenario(
             }
             Step::WaitRun(w) => {
                 refer(errors, p, &pos, &aliases, Some(&w.agent));
+                refer_org(errors, p, &pos, &org_aliases, w.as_.as_deref());
                 if let Some(l) = &w.label {
                     lint(errors, p, "label", l);
                     chat_labels.insert(l.clone());

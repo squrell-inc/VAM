@@ -1,0 +1,56 @@
+id: a-request-to-a-colleague-who-is-deactivated-is-closed-and-reported
+title: A request to a colleague who is deactivated is closed and reported to the asker
+tags: [members, delegation, notifications]
+needs: process
+description: >
+  An admin deactivates the colleague before she answers. Within the sweep the asker gets request.declined titled as not delivered, the request card reads closed, and one report task with outcome closed runs on their thread.
+given:
+  - { piece: org-member, as: asker }
+  - { piece: org-member-email, as: ada }
+  - { piece: org-administrator, as: admin }
+  - { piece: agent-that-asks-colleagues, as: asks }
+  - { piece: agent-that-answers-colleagues, as: answers }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:answers}}" } }
+  - chat: { text: "e2e-step:ask Ask {ada.username} to send me the Q3 figures", agent: asks, as: asker, mentions: ["{ada.userId}"] }
+  - expect: { approval: pending, tool: ask_person }
+  - approve: { as: asker }
+  - expect: { run: succeeded }
+  - identity-request: { as: admin, credential: key, method: post, path: "/v1/users/{ada.userId}/deactivate", status: 200 }
+then:
+  - expect: { notifications: { kind: request.declined, as: asker, within: 30s, fields: { title: { contains: "could not be delivered" } } } }
+  - expect: { of: 0, event: outbox.card, fields: { data.jig: vam.request, data.data.state: closed } }
+  - wait-run: { agent: asks, as: asker }
+  - expect: { run: succeeded }
+  - expect: { of: 1, thread-records: { kind: message, role: user, contains: "outcome=\"closed\"", min: 1, max: 1, fields: { message.role: user } } }
+guards:
+  - vam:crates/vam-orchestrator/src/requests.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/inbox_store.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/notifications.rs
+  - vam:crates/vam-orchestrator/src/delegation/report.rs
+mock:
+  - when: { step: ask, toolName: ask_person }
+    reply: { text: "Asked." }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { contains: "<vam:reply" }
+    reply: { text: "Ada has answered." }
+status: pending
+expectFail: { step: then.0, class: product }
