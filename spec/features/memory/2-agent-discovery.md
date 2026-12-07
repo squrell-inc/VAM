@@ -93,12 +93,12 @@ Status: pending
 **MD-R9** WHEN the agents answer reaches the model THE SYSTEM SHALL fence it as data, as MCP results
 are fenced (AR-0.6).
 Proves: Unproven (unit test: vam-runtime::agent::memory_agents_result_is_fenced)
-Status: pending
+Status: met
 
 **MD-R10** WHEN the host tool call for `kind: agents` fails for any reason, a timeout included, THE SYSTEM SHALL answer
 `memory_unavailable:` and the run kind keeps working.
 Proves: Unproven (unit test: vam-runtime::memory::host_failure_is_unavailable_and_run_kind_still_works)
-Status: pending
+Status: met
 
 **MD-R11** WHEN vamd issues a receipt for a run that called `kind: agents` THE SYSTEM SHALL add to
 the `memory` block an `agents` array of the URNs the agents kind returned, each once, in the order
@@ -115,7 +115,7 @@ Status: pending
 (recently used, at most `delegation::MAX_AGENTS`, whose value stays 20 until D2 is answered) and say
 "find others with memory".
 Proves: Unproven (unit test: vam-runtime::skills::delegate_run_lists_hints_and_points_to_memory, vam-orchestrator::delegation::agent_list_leaves_out_the_caller_and_stops_at_20, existing, stays green)
-Status: pending
+Status: met
 
 **MD-R14** WHEN the approval card for `delegate_run` names an agent that is not in the hint list
 THE SYSTEM SHALL show the display name from an access-checked read when the agent is Usable for
@@ -135,14 +135,14 @@ lines, the agents lines of design §2:
 ```
 
 Proves: Unproven (unit test: vam-runtime::instruction::memory_map_section_follows_the_offered_kinds)
-Status: pending
+Status: met
 
 **MD-R16** WHEN M2 ships THE SYSTEM SHALL describe the agents kind in
 `docs/src/content/docs/runtime/tools.md` and that `delegate_run` takes any URN (Delegating to
 another agent), and record the PA-R201 amendment in the spec changes table of
 `spec/features/primary-agent/3-delegation.md`.
 Proves: Unproven (docs only; the docs build checks the page)
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
