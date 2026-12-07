@@ -52,6 +52,7 @@ every FU-R `Status: met`.
 
 #### Code map (VAM `main` 4c354c1)
 
+- Lane finding (PR 322, 2026-12-07): script-made files keep uid 1000 across runs; uploaded (host-written) and builtin-written files are root, so those are what S1 proves.
 - Boot mount + top-only chown: `crates/vam-runtime/src/bin/guest_init/pid1.rs:161-192` (inside
   `!golden_bake`); snapshot re-mount `remount_drive9_after_snapshot` `pid1.rs:444-466`.
 - Reference recursive walk (process backend): `crates/vam-core/src/process_vmm.rs:40` `chown_tree`
@@ -71,7 +72,7 @@ every FU-R `Status: met`.
 
 | # | Scenario | Change | Layer | Proves | Why |
 |---|---|---|---|---|---|
-| S1 | `a-script-updates-existing-workspace-files-in-place` | new | firecracker | FU-R1, R2, R3, R7 | Run 1 (script) makes `notes.txt`, `docs/report.docx` (a zip), `docs/logo.png`, and `write_file` makes `docs/new.txt`. A follow-up run on the same workspace (disk rebuilt on the host, so files are root) runs one script that appends to the text file, rewrites a part inside the docx zip, rewrites the png, and appends to `docs/new.txt`, printing a token per success; lists `docs/` to show no copies; tries to write into `.vam/` and `/mnt/drive9/skills` and prints a denied token for each. Today fails at the follow-up's tool `then` (permission denied). |
+| S1 | `a-script-updates-existing-workspace-files-in-place` | new | firecracker | FU-R1, R2, R3, R7 | Run 1 (chat) has `write_file` make `docs/new.txt` (no script). Host uploads follow with `vam workspace put` (`cli` steps, `as: org-admin`, `--space` from `identity-request` `remember` of `GET /v1/spaces`): `notes.txt`, `docs/report.docx` (a zip), `docs/logo.png` from `e2e/world/fixtures/file-update/`, so they arrive root-owned. A follow-up run on the same workspace (disk rebuilt on the host) runs one script that appends to the text files, rewrites a part inside the docx zip, rewrites the png, and appends to `docs/new.txt`, printing a token per success; lists `docs/` to show no copies; tries to write into `.vam/` and `/mnt/drive9/skills` and prints a denied token for each. Today fails at the follow-up's tool `then` (permission denied). |
 | S2 | `an-agent-writes-a-binary-file-and-reads-its-type` | new | process | FU-R5, R6 (invalid base64), R8, R9 | `write_file` with `content_base64` (a 1x1 PNG) answers `Wrote 70 bytes`; `read_file` answers `[binary file: pic.png, image/png, 70 bytes]`; `edit_file` on it is refused with the text-only error; `write_file` with invalid base64 is refused. Today fails at the first `then` (content_base64 ignored, writes 0 bytes). |
 
 Unit and integration tests the spec names: hand-over helper (links, dangling link, nested and

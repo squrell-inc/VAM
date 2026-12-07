@@ -1,11 +1,12 @@
 id: a-script-updates-existing-workspace-files-in-place
 title: A script in a later run updates the files an earlier run left in the workspace, in place
 description: >
-  One run makes a text file, a Word document (a zip), a picture and, through the file tool, a
-  second text file. A follow-up run on the same workspace, where the disk is rebuilt on the host,
-  has one script append to the text files, rewrite a part inside the document, and rewrite the
-  picture, with no copies left beside them. The same script is still refused when it writes into
-  the platform's own folders.
+  One run makes a text file through the file tool. A Word document (a zip), a picture and a second
+  text file are then uploaded from the host into the same Space, so they arrive root-owned like
+  the file tool's file (a file a script made keeps the script's owner and cannot show the bug). A
+  follow-up run on the same workspace, where the disk is rebuilt on the host, has one script append
+  to the text files, rewrite a part inside the document, and rewrite the picture, with no copies
+  left beside them. The same script is still refused when it writes into the platform's own folders.
 tags: [workspace]
 needs: firecracker
 given:
@@ -14,6 +15,10 @@ given:
 when:
   - chat: "e2e-step:make Make the workspace files"
   - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: /v1/spaces, status: 200, remember: { field: "spaces.name={{name:agent-with-shell}}.spaceId", as: sp } }
+  - cli: { as: org-admin, args: [workspace, put, notes.txt, "{{root}}/notes.txt", --space, "{{sp}}"], root: { from: file-update }, exit: ok, contains: ["notes.txt"] }
+  - cli: { as: org-admin, args: [workspace, put, docs/report.docx, "{{root}}/docs/report.docx", --space, "{{sp}}"], root: { same: true }, exit: ok, contains: ["docs/report.docx"] }
+  - cli: { as: org-admin, args: [workspace, put, docs/logo.png, "{{root}}/docs/logo.png", --space, "{{sp}}"], root: { same: true }, exit: ok, contains: ["docs/logo.png"] }
   - chat: { text: "e2e-step:update Update the workspace files", thread: continue }
 then:
   - expect: { run: succeeded }
@@ -32,28 +37,11 @@ guards:
 mock:
   - when: { step: make, afterTool: write_file }
     reply: { text: Made. }
-  - when: { step: make, afterTool: run }
+  - when: { step: make }
     reply:
       toolCall:
         name: write_file
         args: { path: docs/new.txt, content: "first line\n" }
-  - when: { step: make }
-    reply:
-      toolCall:
-        name: run
-        args:
-          command: |
-            mkdir -p docs
-            printf 'hello\n' > notes.txt
-            python3 - <<'PY'
-            import zipfile
-            with zipfile.ZipFile('docs/report.docx', 'w') as z:
-                z.writestr('[Content_Types].xml', '<Types/>')
-                z.writestr('word/document.xml', '<w:document>v1</w:document>')
-            with open('docs/logo.png', 'wb') as f:
-                f.write(bytes([137, 80, 78, 71, 13, 10, 26, 10]) + bytes(range(32)))
-            PY
-            ls -R .
   - when: { step: update, afterTool: run }
     reply: { text: Updated. }
   - when: { step: update }
