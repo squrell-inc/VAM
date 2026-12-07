@@ -83,5 +83,4 @@ mock:
       toolCall:
         name: request_reply
         args: { text: "Too late." }
-status: pending
-expectFail: { step: when.8, class: product }
+status: active

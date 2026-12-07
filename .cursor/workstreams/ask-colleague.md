@@ -842,7 +842,7 @@ Explicitly later: none new. Progress log: "AC1 breakdown drafted (7 scenarios, W
 
 **AC2 hand-offs into AC1 (orchestrator, 2026-12-07):** AC1 W1 already adds `requests.caller_json`
 (the AC2 spec-changes row). AC1 W2 declares all five `vam.request` card states
-(`asked`, `replied`, `declined`, `expired`, `closed`) in the card schema, used by AC2 AC-R55. AC1 W3
+(`open`, `replied`, `declined`, `expired`, `closed`, as AC2 AC-R55; no `asked` state, which AC1 W3 removes from request.json) in the card schema, used by AC2 AC-R55. AC1 W3
 lifts the 500-character `agentText` cap for `request.received` with AC-R37 (AC2 spec-changes row).
 AC1 W0 added `request.received` to the runner's notification kinds.
 
@@ -1604,6 +1604,382 @@ approval, that agent's admin, and a publisher.
 
 Report: "AC3a pass", or the step number with a screenshot.
 
+
+### Phase AC3b — App requests
+
+**Goal:** a person types @ in the chat composer, picks a colleague by name and sends the message with
+that tag; the asker's thread shows a `vam.request` card that follows the request to its end, and the
+reply arrives as a "From …" bubble. The colleague gets a "Request from …" notification that opens a
+request thread with the card, the whole message and a badge. The app reads only the JSON AC1 and AC2
+froze; no vamd change, no Rust change.  
+**Depends on:** AC1 and AC2 JSON as frozen in `spec/features/ask-colleague/1-tag-and-send.md` and
+`2-answer-and-report-back.md`, not their builds, except: the card wave vendors
+`spec/jig/builtins/request.json` once AC1 W2 merges on the VAM lane, and the close wave captures real
+JSON from AC1 W1 to W3 and AC2 W1 and W3. AC3a merged in Squrell-App (`personLabel`, `Person`,
+`PersonName`). Runs beside AC1 W3 and AC2's build.  
+**Spec:** `spec/features/ask-colleague/3b-app-requests.md` (approved 2026-12-07, coordinator for
+Roshan, fast-track; AC-R200 to AC-R213; Decisions 1 to 9).  
+**Plan:** not approved (breakdown below).  
+**Exit:** the eight scenarios in `e2e/ask-colleague.spec.ts` green in the Desktop Web project, strict,
+with no `pending()` left and no unmocked call; the spec-named unit tests green in CI (vitest); one pass
+on JSON captured from the VAM lane (W4); every AC-R2xx `Status: met`; `yarn test` and the five mocked
+specs in `E2E_SPECS` green.
+
+**Repos and lane.** All code and tests are in Squrell-App. Wave PRs target Squrell-App
+`feat/ask-colleague`; the orchestrator reviews and merges them. VAM changes only this tracker section
+and the spec's `Status:` lines: the section lands in the orchestrator's plan-approval commit on the VAM
+lane, and **one** docs-only VAM PR into `feat/ask-colleague` at phase close flips AC-R200 to R213 to
+`met` and the spec to `verified`, with the tracker ticks and progress row. No `src-tauri` change, so
+no local `cargo test` this phase (the people list goes through `vamd_get`, `lib.rs:389`; Tauri
+`create_run`, `lib.rs:1467`, posts the body as given, `vamd.rs:1669`).
+
+#### Code map (verified on Squrell-App `origin/feat/ask-colleague` at b732360)
+
+Every spec file:line holds (within two lines) except where marked **drift**. Paths: the context is
+`src/context/WorkspaceChatContext.tsx` (not `contexts/`); `PersonName` is
+`src/components/ui/PersonName.tsx` (`personLabel` and `Person` in `src/types/person.ts`; `Person.username`
+is optional there).
+
+- **Composer**: `<textarea>` `DashboardChatView.tsx:1803`, `handleKeyDown` `:833` (Enter sends unless
+  Shift), `handleSend` `:791`; `buildPromptText` `:726`. **Trap (AC-R201, R204):** `handleSend`
+  clears `messageInput` and attachments *before* `onSendMessage` resolves (`:817-819`, and in
+  `submitWhileRunning` `:780-781`), so a refused send cannot put the draft back today; the composer
+  must keep a snapshot (text and chips) until the send is accepted. Props carry text only:
+  `onSendMessage(text, model)`, `onQueuePrompt(text)` returns `void`, `onSteerRun(text)`
+  (`:112-118`; wired in `ChatPage.tsx:491-505`). Steer is hidden today: with a live task the composer
+  queues (`:799-810`, "Steer is hidden for now").
+- **New-task send**: `createRun` `src/services/workspaces.ts:1677`, body `{ spec }` `:1734`,
+  `buildRunSpec` `src/services/spaces.ts:262` (no `inboxMode` yet; `RunSpec` type `:246`).
+  `parseCreateRunResponse` `:1645` already reads the `inbox` receipt through `parseReceipt`
+  (`src/utils/chatInbox.ts:105`), so AC-R203 needs no new receipt parser. **Traps (AC-R203):**
+  two auto-steer recoveries on a 409 "agent is running …" call `POST /v1/runs/{urn}/messages`, which
+  carries no `mentions` and would drop the tags: in `createRun` (`workspaces.ts:1762-1789`) and in
+  `sendMessage`'s catch (`WorkspaceChatContext.tsx:2012-2056`, via `steerActiveRun`). A tagged send
+  must skip both. `sendMessage` (`:1792`) pushes the user bubble before `createRun` (`:1824-1855`);
+  the 403 access path already removes it again (`:2003-2008`): the model for AC-R204's "no user
+  bubble". Generic error bubble `:2058-2076` ("Could not start agent run: …"); there is no
+  `inbox_full`-specific copy anywhere today, so "existing error mapping" means this path.
+- **Live-task sends**: steer `steerActiveRun` `:828`, `sendRunMessage(…, "steer")` `:997`, legacy
+  `steerRun` fallback `:1042-1044`; queue `queuePrompt` `:1159` stores a local `ScopedQueuedPrompt`
+  (`:328`, no `mentions` field) then fire-and-forgets `sendRunMessage(…, "queue")` `:1209` (errors only
+  logged `:1222`); a held item with no `seq` is drained later through `sendMessage` (`:2120-2160`).
+  A tagged queue therefore needs: `createRun` with `inboxMode: "QUEUE"`, `mentions` and the thread ids
+  instead of `/messages`; `seq` and `runUrn` from the receipt onto the item (so the drain skips it);
+  `mentions` on the held item for the drain; a result back to the composer for AC-R204. Wire form:
+  `spec.inboxMode` `"QUEUE"`/`"STEER"` (proto `RunSpec.InboxMode`, VAM `proto/vam/v1/workflow.proto:230-241`);
+  vamd refuses any `inputs` key other than `prompt` and `model` on this door (VAM
+  `api/inbox.rs` `foreign_input`), which `buildRunSpec` already meets.
+- **Thread messages read**: records to messages `workspaces.ts:1068-1140`; user author
+  `readMessageAuthor` `:2227` (only `your_agent`); `MessageAuthor` `src/types/vam.ts:1648`
+  (`kind: "your_agent"` only); `ThreadRecord` `vam.ts:1462` (`detail`, `author` unknown; no
+  `mentions`). Records of `kind: "task_start"` are dropped today (`noteOfRecord`,
+  `src/utils/threadLog.ts:51`, handles `compaction` and `gap` only). "From" bubble
+  `DashboardChatView.tsx:1048-1076` (`fromAgent = author.kind === "your_agent"`).
+- **Cards**: `cardFrom` `src/utils/outbox.ts:64` (host-only `vam.delegation`, `vam.progress`; the
+  `OutboxItem`/`JigCardView` unions `:25-40` name only those two, so a `vam.request` member must be
+  added and `DashboardChatView.tsx:1029` (progress fallthrough destructures progress data) needs a
+  branch before it). `hostCardEvents` `chatInbox.ts:215`; finished runs read once
+  `WorkspaceChatContext.tsx:730-745`. **Trap (AC-R206):** `withLiveOutbox`
+  (`src/context/mergeThreadMessages.ts:46,64`) drops a run's outbox cards when the log already has its
+  lines, exempting only `vam.delegation`; `vam.request` needs the same exemption. Card message ids are
+  run-scoped (`${run}-${key}`, `workspaces.ts:1104`), so AC-R208's end state is applied as delegation
+  child states are (`childStates` override, `DashboardChatView.tsx:1004-1007`): a `requestId → outcome`
+  map built from the thread's `task_start` records. Jig: builtins list `src/jig/registry.ts:93`;
+  `SPEC_FILES` and `PINNED_SPEC_DIGEST` `src/jig/specDigest.ts:12-28`; checker model
+  `src/jig/cards/delegationJig.ts` (`checkData`). Vendoring adds `builtins/request.json` to
+  `SPEC_FILES` between `question.json` and `catalog.json` (VAM `crates/vam-spec/src/jig.rs` `FILES`
+  order). Verified: every other vendored `spec/jig` file equals VAM `origin/claude/ac1-w2`, so only
+  `request.json` and the pin change.
+- **`request.json` (VAM `origin/claude/ac1-w2` at 65a91fa, not on the lane yet)**: data keys exactly
+  Q6's (`label`, `username`, `excerpt` ≤400, `state`, `direction`, `requestId`, `card_id`), all
+  required, `additionalProperties: false`, empty result. **Mismatch:** its `state` enum is `open`,
+  `asked`, `replied`, `declined`, `expired`, `closed` (six; AC-R55 and AC-R207 say five; nothing in
+  `ask_person.rs` emits `asked`): question 1. Event shape (`ask_person.rs` `emit_card`):
+  `outbox.card` payload `{jig: "vam.request", data, card_id, source: "host"}`.
+- **Thread read and badge**: `ThreadOrigin` `workspaces.ts:1156` (no `fromUser`, `request`),
+  `parseThreadRead` `:1180`; `ThreadOriginBadge` `src/components/chat/ThreadOrigin.tsx:26` returns
+  null unless `kind === "sub_agent"`; shown at `ChatPage.tsx:459-463` only for `sub_agent` or
+  children (the condition widens for `request`); `useThreadRead` `ChatPage.tsx:168`.
+- **Notifications**: `NotificationRecord` `src/types/vamNotifications.ts:16-36` (`spaceId`,
+  `threadId` `:23-24`; `agentLabel` read, `agentUrn` not); `DECISION_KINDS` `:62`; `cardKindFor`
+  `:138` (request kinds fall to `none`); `cardPlan` `:230`; `agentBlock` `:259` (**drift**: in
+  `vamNotifications.ts`, the spec's sentence reads as if `notificationView.ts`); `shouldMarkActed`
+  `:272`. `kindMeta` `src/components/notifications/notificationView.ts:35` (unknown kinds: "Needs
+  action"/"Update"). Panel: every row click goes to `handleOpenRelated`
+  (`NotificationsPanel.tsx:241`, row `:678`), which marks acted when allowed then navigates through
+  `onNavigateRelated`; the detail drawer opens only when no navigate handler is given (`:290`). The
+  drawer's thread button reads "Show in App" (`:464-485`); `agentText` block `:499-511`.
+  Navigation: `AppLayout.tsx:1242-1322` picks the agent from `target.agentId` or `agentLabel`, else
+  the agent on screen, and always builds `/agents/{slug}/workspaces/…`. **Mismatch (real JSON):** the
+  server's `request.received` record carries `agentLabel` (the recipient's agent name) and `agentUrn`
+  (VAM `notifications.rs` `record_request_received`; JSON keys `notifications.rs:1528-1529`), so "with
+  no agent named on the record" never holds for real rows: question 2. Agent-less route
+  `src/routes/AppRoutes.tsx:164-166`.
+- **Tests and CI**: `.github/workflows/pr-tests.yml` runs `yarn tsc --noEmit`, `yarn test`, then
+  Playwright Desktop Web over `E2E_SPECS` (`:26-30`: agent-access, apps, my-assistant, display-names);
+  cancel-in-progress on a new push; `retries: 2` on CI. Pending convention (`e2e/my-assistant.spec.ts:20-29`,
+  `e2e/display-names.spec.ts`): `const pending = () => test.fail(!strict, "not built yet")`, 5 s
+  action and `expect` timeouts. Mock model `e2e/fixtures/myAssistantMock.ts` (already serves `/v1/runs`,
+  `/v1/runs/{urn}/events`, thread messages and thread read, `:289-338`; 404 and record off the
+  allowlist; `expectNoUnmockedCalls`). Spec-named test files that exist: `workspaces.test.ts`,
+  `outbox.test.ts`, `vamNotifications.test.ts`, `NotificationsPanel.test.tsx`; new: `people.test.ts`,
+  `mentions.test.ts`, `MentionPicker.test.tsx`, `MentionChips.test.tsx`, `requestCard.test.ts`,
+  `requestFence.test.ts`.
+
+#### Scenario delta
+
+All new: Playwright titles in a new `e2e/ask-colleague.spec.ts`, Desktop Web project, vamd mocked by a
+new stateful `e2e/fixtures/askColleagueMock.ts`. Ids verbatim from the spec. Requirement ids and plan
+numbers never appear in test or fixture files.
+
+| # | Scenario | Proves | Given (mock) | Red for the right reason (W0, first failing step) |
+|---|---|---|---|---|
+| K1 | `a-member-tags-a-colleague-from-the-composer` | AC-R200, R201, R202, R205 | people `navya` ("Navya Rao", `hasAssistant: true`), `nadia` (`false`); `POST /v1/runs` 200; messages read echoes the sent record with `mentions [person]` | typing "@na" shows no list ("Navya Rao" option absent) |
+| K2 | `the-picker-explains-itself` | AC-R200, R201 | people answers queued: 429, `{people: []}`, 500, six people | no list: "Too many searches. Wait a moment." absent |
+| K3 | `the-notification-opens-on-no-agent-route` | AC-R212 | another agent's thread on screen; `request.received` row with `spaceId`, `threadId`, no agent fields | the URL is `/agents/{on-screen}/workspaces/…`, not `/workspaces/{sp}/threads/{th}` |
+| K4 | `a-tag-sent-to-a-busy-task-rides-on-the-message` | AC-R203 | a `RUNNING` run in the thread; `POST /v1/runs` 202 `{status, inbox {seq, mode: QUEUE, runId}}` | the picker step (no list), as K1 |
+| K5 | `a-refused-tag-keeps-the-draft` | AC-R204 | `POST /v1/runs` 400 `{message: "mention_invalid: that person is deactivated"}` | the picker step (no list), as K1 |
+| K6 | `the-asker-sees-the-request-card-follow-the-reply` | AC-R206, R207, R208, R209 | finished asking run whose events hold a host `vam.request` card `open` and a `show` call naming `vam.request`; then a report run whose `task_start` `detail.source` is `{kind: request, requestId, outcome: replied}` and whose user message has `author {kind: person, …}` and a `<vam:reply …>` body | no card: "You asked Navya Rao" absent |
+| K7 | `a-colleague-opens-a-request-from-her-notifications` | AC-R210, R211, R212 (R206, R207 for `received`) | recipient; `request.received` "Request from Roshan" (`severity: action`, `agentLabel` as the server sends it, question 2); run-less request thread with `origin {kind: request, fromUser}` and `request {…}`; then her first task, read back with the `<vam:request …>` block | the row's kind label reads "Needs action", not "Request" |
+| K8 | `replies-and-declines-show-in-notifications` | AC-R212 | asker; `request.replied` whose detail attaches a 6 KiB `agentText`; `request.declined` "Your request to Navya Rao expired" | the row's kind label reads "Update", not "Reply" |
+
+AC-R213 is proven by every scenario: the mock answers 404 to any vamd path off its allowlist and
+`afterEach` fails a green test that made one (K4 also asserts no `/v1/runs/{urn}/messages` call); the
+`E2E_SPECS` line is checked by grep at W4. K4 and K5 are red at the picker until W1, which is the
+right reason (the tag cannot be made). Wrong reasons (any fails W0's review): a failure in arrange
+(seeding, `page.goto`), a test timeout, an unmocked-call failure, a locator matching the old UI by
+accident, or a pass without the strict switch.
+
+Unit-test proven, no scenario: none (every requirement has a scenario; AC-R213's `E2E_SPECS` check is
+a grep). Spec-named unit tests per requirement are listed in the items.
+
+**Must stay green** (spec list; all exist): `e2e/my-assistant.spec.ts`, `e2e/agent-access.spec.ts`,
+`e2e/apps.spec.ts`, `e2e/display-names.spec.ts`, `src/utils/threadLog.test.ts`,
+`src/components/notifications/NotificationsPanel.test.tsx`,
+`src/components/notifications/notificationView.test.ts`, `src/jig/check.test.ts`,
+`src/jig/specDigest.test.ts` (re-pinned in W2), all of `yarn test`. Call this set **R-3b**.
+
+#### Items
+
+- [ ] **AC-3b.0** (W0, scenarios; no requirement flips): `e2e/ask-colleague.spec.ts` with K1 to K8,
+  each starting with `pending()` = `test.fail(!strict, "not built yet")`, strict switch
+  `ASK_COLLEAGUE_STRICT=1`; 5 s `actionTimeout` and `expect` timeout; `beforeEach` skips projects other
+  than Desktop Web; `afterEach` asserts `expectNoUnmockedCalls(mock)` is empty on green runs.
+  `e2e/fixtures/askColleagueMock.ts` (`installAskColleagueMock(page, opts)`) in the style of
+  `myAssistantMock.ts`: seeds the signed-in user (asker `roshan` or recipient `navya`); answer queue
+  for `GET /v1/people?q=` (status and body per call; records each `q`); answer queue for `POST /v1/runs`
+  (200 new run, 202 with `inbox`, 400 `mention_invalid:`), recording bodies; runs list with optional
+  live run; `/v1/runs/{urn}/events` per run (host `outbox.card` events with
+  `{jig, data, card_id, source}`, a `show` tool call); thread messages per thread (user records with
+  `mentions [person]`, `author {kind: person, userId, label, username}`, `task_start` with
+  `detail.source`, fenced bodies per AC-R36 and AC-R53); thread read (`origin`, `request`);
+  `GET /v1/notifications`, `/summary`, `/{id}` (with `agentText`), `/{id}/read`, `/{id}/acted`
+  (recorded; 409 `decide_required` for `request.received`, as AC2 makes it); everything else the
+  screens already call answered from a minimal state (allowlist taken from one non-strict run);
+  anything else 404 and recorded. Card data uses `request.json`'s keys (Q6, verified on
+  `claude/ac1-w2`); every other shape copied from the AC1 and AC2 specs. Add
+  `e2e/ask-colleague.spec.ts` to `E2E_SPECS` (part of AC-R213). Unit tests are **not** written in W0
+  (question 5).
+- [ ] **AC-3b.1** (W1; AC-R200): `src/services/people.ts` `searchPeople(q)` (web `apiGet`, desktop
+  `vamd_get` with the encoded path) and `parsePeople` (keeps `userId`, `label`, `username`,
+  `hasAssistant`; drops rows missing any); `src/utils/mentions.ts` `mentionQuery(text, caret)` (text
+  after the last `@` before the caret, 2 to 64 code points, no line break; question 6);
+  `src/components/dashboard/MentionPicker.tsx` above the textarea: 250 ms debounce, latest answer wins,
+  at most 5 rows of `PersonName` with the username line, `hasAssistant: false` greyed with "can't
+  receive requests yet" and not pickable (Q2), "No one found", 429 "Too many searches. Wait a moment.",
+  else "Could not search people."; arrows move, Enter or click picks, Escape closes, Enter with the
+  list open never sends (`handleKeyDown` checks the list first). Tests:
+  `src/services/people.test.ts::parsePeople keeps label, username and hasAssistant and drops malformed rows`,
+  `src/utils/mentions.test.ts::the query is the text after the last @ before the caret, 2 to 64 characters`,
+  `src/components/dashboard/MentionPicker.test.tsx::429 reads "Too many searches. Wait a moment."`,
+  `::an empty answer reads "No one found"`, `::any other error reads "Could not search people."`,
+  `::Escape closes the list and Enter picks without sending`, `::six answers draw five rows`.
+- [ ] **AC-3b.2** (W1; AC-R201): a pick replaces the typed `@query` with `@{label} ` and adds a chip
+  (name, remove control) above the textarea; chips are the tags (Q8); one chip per person; a fifth pick
+  refused with "Up to 4 people per message". Chip state is a small pure reducer in `mentions.ts`
+  (`add`, `remove`, `accepted` clears, `rejected` keeps), and the composer keeps a draft snapshot (text,
+  attachments, chips) until the send answers. Tests: `src/utils/mentions.test.ts::a fifth pick is
+  refused with "Up to 4 people per message"`, `::chips clear when the message is accepted`,
+  `::chips stay with the draft when it is rejected`.
+- [ ] **AC-3b.3** (W1; AC-R202): `CreateRunOptions.mentions?: {userId}[]`; `createRun` sends
+  `{spec, mentions}` in chip order only when non-empty (no key otherwise); `onSendMessage` and
+  `sendMessage` gain a `mentions` argument (ChatPage passes it through). A tagged send skips both
+  auto-steer recoveries (code map). Test: `src/services/workspaces.test.ts::createRun sends mentions
+  beside spec only when there are tags`.
+- [ ] **AC-3b.4** (W1; AC-R203): `buildRunSpec` takes an optional `inboxMode` (`"QUEUE"` | `"STEER"`);
+  a tagged message to a live task goes as `createRun` with the thread's `spaceId`/`threadId`,
+  `inboxMode` as chosen and `mentions`, never `/v1/runs/{urn}/messages`; the receipt (`inbox`) gives the
+  queued item its `seq` and `runUrn`; a held tagged item keeps `mentions` for the drain. Untagged
+  messages keep today's path. 202/409/429 go through the existing error handling, no new copy. Test
+  (added by this breakdown, not spec-named): `src/services/spaces.test.ts::buildRunSpec carries
+  inboxMode only when given`.
+- [ ] **AC-3b.5** (W1; AC-R204): a 400 whose message starts `mention_invalid:` (web `ApiError`, desktop
+  the Tauri error text) shows the text after the prefix by the composer, removes the optimistic user
+  bubble (as the 403 access path does), adds no error bubble, and puts the draft text and chips back;
+  on the queue path `onQueuePrompt` returns the outcome so the composer can do the same.
+- [ ] **AC-3b.6** (W1; AC-R205): `ThreadRecord.mentions?` and `ThreadChatMessage.mentions?: Person[]`
+  read from `records[].mentions` (rows missing `userId` or `label` dropped);
+  `src/components/dashboard/MentionChips.tsx` under the user bubble: name, username in `title`.
+  Test: `src/components/dashboard/MentionChips.test.tsx::the chip shows the name and the username in
+  its tooltip`. With 3b.1 to 3b.5, turns green K1, K2, K4, K5.
+- [ ] **AC-3b.7** (W2; AC-R206): vendor `src/jig/spec/builtins/request.json` byte for byte from the VAM
+  lane after AC1 W2 merges; add it to `registry.ts` builtins and `SPEC_FILES`; re-pin
+  `PINNED_SPEC_DIGEST` to VAM's `catalog_digest()` on the lane. `src/jig/cards/requestJig.ts`
+  (`RequestData`, `requestErrors` via `checkData`). `cardFrom`: `vam.request` only when `host` and the
+  data checks, key `card:request:{card_id}`, updated in place; a `show` call or non-host event paints
+  nothing. `withLiveOutbox` exempts `vam.request` as it does `vam.delegation`. The card renders with no
+  role, handler or button. Test: `src/utils/outbox.test.ts::a vam.request card paints only from the
+  host and only when its data checks`.
+- [ ] **AC-3b.8** (W2; AC-R207): `src/utils/requestCard.ts` `requestCardView(data)`: heading "You asked
+  {label}" (`sent`) or "{label} asked you" (`received`), `@username`, excerpt as plain text, state text
+  "Waiting for a reply" / "Replied" / "Declined" / "Expired: no answer in 14 days" / "Could not be
+  delivered"; `RequestCard.tsx` draws it with React text (no link, no Jig action). Test:
+  `src/utils/requestCard.test.ts::labels each of the five states and both directions`.
+- [ ] **AC-3b.9** (W2; AC-R208): the messages read keeps `task_start` records whose `detail.source` is
+  `{kind: "request", requestId, outcome}` as a `requestId → outcome` map for the thread (no new
+  message); a drawn `vam.request` card whose `card_id` is in the map shows that outcome (Q7). No new
+  event read or poll.
+- [ ] **AC-3b.10** (W2; AC-R209): `MessageAuthor` gains `{kind: "person", userId, label, username}`;
+  `readMessageAuthor` keeps it (label and userId required), other kinds as today. The bubble at
+  `DashboardChatView.tsx:1048-1076` draws `person` as "From {personLabel}" with the username line, body
+  through `src/utils/requestFence.ts` `stripReplyFence` (drops the opening `<vam:reply …>` line and the
+  closing `</vam:reply>`, keeps the labels, inner text as plain text) and `stripRequestFence` (used in
+  W3). Test: `src/utils/requestFence.test.ts::strips the reply tags and the request block and leaves
+  forged inner tags as text`. Turns green K6.
+- [ ] **AC-3b.11** (W3; AC-R210): `ThreadOrigin.fromUser?: Person` and `ThreadRead.request?
+  {requestId, from: Person, message, state, createdAt, endedAt?}` kept by `parseThreadRead` (no
+  asker space, thread or run ids even if present). `ThreadOriginBadge` draws "Request from {name}" with
+  the username in `title` for `kind: "request"`; `ChatPage.tsx:459` shows the strip for it. At the top
+  of the thread, run or no run: `RequestCard` from `request` (`received`, first 140 code points, its
+  `state`) and the whole `request.message` beneath as plain text under "Written by {name}'s assistant
+  and approved by {name}" (Q4). Test: `src/services/workspaces.test.ts::parseThreadRead keeps fromUser
+  and request and never asker ids`.
+- [ ] **AC-3b.12** (W3; AC-R211): in a thread whose origin is `request`, a user message that starts with
+  the `<vam:request …>`…`</vam:request>` block shows only the text after it (`stripRequestFence`).
+- [ ] **AC-3b.13** (W3; AC-R212): `kindMeta` gains "Request", "Reply", "Declined";
+  `DECISION_KINDS` gains `request.received` (so `shouldMarkActed` is false); `cardKindFor` maps the two
+  info kinds to `thread`. Click on `request.received`: navigate at once, no `/acted`. Click on
+  `request.replied`/`request.declined`: fetch the detail and open it in the drawer (Q5) with
+  `agentText` whole under its label and the thread button reading "Open the thread" (question 3).
+  A pure `requestThreadPath(record)` helper (beside `cardPlan`) gives `/workspaces/{spaceId}/threads/{threadId}`
+  for the three request kinds; `AppLayout.tsx:1242` uses it before its agent lookup (question 2).
+  Tests: `src/types/vamNotifications.test.ts::request.received is never marked acted`,
+  `::request.replied and request.declined are not decision kinds`,
+  `src/components/notifications/NotificationsPanel.test.tsx::a request.received thread opens at the
+  agent-less route even when another agent is on screen` (question 4). With 3b.11 and 3b.12, turns
+  green K3, K7, K8.
+- [ ] **AC-3b.14** (W4, phase close; AC-R213 and the spec's "one pass on JSON captured from the VAM
+  lane"): capture into `e2e/fixtures/ac3b/` the JSON the VAM lane's serializers produce (from the
+  waves' unit tests or scenario runs): `GET /v1/people` 200 (AC1 W1), `POST /v1/runs` 400
+  `mention_invalid:` and 202 with `inbox` (AC1 W1), messages read with `mentions [person]` (AC1 W1), the
+  host `vam.request` card event (AC1 W2) and its end update (AC2 W1), thread read with `origin` and
+  `request` (AC1 W3; `endedAt` AC2 W3), the first-task request fence (AC1 W3), `request.received` list
+  and detail (AC1 W3), `request.replied`/`request.declined` list and detail with `agentText` (AC2 W1),
+  messages read with `author.kind: person`, the reply fence and `task_start` `detail.source` (AC2 W1
+  and W3); re-run K1, K5, K6, K7, K8 with the mock serving those bodies; a differing key is a class A
+  row. All eight strict-green, no `pending()` left, `grep e2e/ask-colleague.spec.ts` in the
+  `E2E_SPECS` block: AC-R213 met.
+
+Each wave PR removes the `pending()` line of what it turns green and never edits a scenario's `then`;
+a needed change is a spec change.
+
+#### Waves
+
+Squrell-App has no CI-tier parser: the `CI:` line names what the wave turns green (`e2e=` titles,
+`unit=` vitest tests); the workflow always runs tsc, all of vitest and the five mocked specs. Every
+PR is pushed once when ready, fixes batched into one push (a new push cancels the running workflow),
+at most one re-run for an infrastructure failure.
+
+| Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | Local check (once before the push) | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | AC-3b.0 | none (K1 to K8 red, right reason) | none | Squrell-App | Sonnet 5.5 low (tests and a mock in an existing style) | ~150K tokens, 75 min | approval | `yarn tsc --noEmit`; `ASK_COLLEAGUE_STRICT=1 npx playwright test --project='Desktop Web' e2e/ask-colleague.spec.ts` (all eight fail at the step in the table); then without the switch over the five `E2E_SPECS` files (all pass) | `CI: e2e=a-member-tags-a-colleague-from-the-composer,the-picker-explains-itself,the-notification-opens-on-no-agent-route,a-tag-sent-to-a-busy-task-rides-on-the-message,a-refused-tag-keeps-the-draft,the-asker-sees-the-request-card-follow-the-reply,a-colleague-opens-a-request-from-her-notifications,replies-and-declines-show-in-notifications (all pending)` | [ ] | |
+| 1 | AC-3b.1 to 3b.6 | K1, K2, K4, K5 | AC-R200 to R205 | Squrell-App | Sonnet 5.5 medium (a keyboard-driven picker in the main composer, a draft that must survive a refusal, and the send, queue and auto-steer paths of the chat context where a wrong branch silently drops tags) | ~350K tokens, 150 min | 0 | `yarn tsc --noEmit`; `yarn test`; `ASK_COLLEAGUE_STRICT=1 npx playwright test --project='Desktop Web' e2e/ask-colleague.spec.ts -g "tags-a-colleague\|picker-explains\|busy-task\|refused-tag"`; non-strict five `E2E_SPECS` | `CI: e2e=a-member-tags-a-colleague-from-the-composer,the-picker-explains-itself,a-tag-sent-to-a-busy-task-rides-on-the-message,a-refused-tag-keeps-the-draft unit=src/services/people.test.ts::parsePeople keeps label, username and hasAssistant and drops malformed rows,src/utils/mentions.test.ts::the query is the text after the last @ before the caret, 2 to 64 characters,src/utils/mentions.test.ts::a fifth pick is refused with "Up to 4 people per message",src/utils/mentions.test.ts::chips clear when the message is accepted,src/utils/mentions.test.ts::chips stay with the draft when it is rejected,src/components/dashboard/MentionPicker.test.tsx::(all five),src/services/workspaces.test.ts::createRun sends mentions beside spec only when there are tags,src/services/spaces.test.ts::buildRunSpec carries inboxMode only when given,src/components/dashboard/MentionChips.test.tsx::the chip shows the name and the username in its tooltip` | [ ] | |
+| 2 | AC-3b.7 to 3b.10 | K6 | AC-R206 to R209 | Squrell-App | Sonnet 5.5 medium (vendored Jig and digest pin, a third card kind through the outbox, merge and render paths, the person author, and fence stripping that must not render forged tags) | ~250K tokens, 120 min | 0; **AC1 W2 merged on the VAM lane** (`request.json`; may be built before on `claude/ac1-w2`'s file, pushed after the merge with the file re-copied) | `yarn tsc --noEmit`; `yarn test` (includes `specDigest.test.ts` re-pinned); strict `-g "request-card-follow"`; non-strict five `E2E_SPECS` | `CI: e2e=the-asker-sees-the-request-card-follow-the-reply unit=src/utils/outbox.test.ts::a vam.request card paints only from the host and only when its data checks,src/utils/requestCard.test.ts::labels each of the five states and both directions,src/utils/requestFence.test.ts::strips the reply tags and the request block and leaves forged inner tags as text` | [ ] | |
+| 3 | AC-3b.11 to 3b.13 | K3, K7, K8 | AC-R210 to R212 | Squrell-App | Sonnet 5.5 medium (thread read and badge, the drawer's open rules for three kinds, and a route choice in `AppLayout` that every notification click goes through) | ~250K tokens, 120 min | 2 (uses `RequestCard` and `requestFence`; may be built on W2's branch, rebased after W2 merges) | `yarn tsc --noEmit`; `yarn test`; strict `-g "no-agent-route\|from-her-notifications\|replies-and-declines"`; non-strict five `E2E_SPECS` | `CI: e2e=the-notification-opens-on-no-agent-route,a-colleague-opens-a-request-from-her-notifications,replies-and-declines-show-in-notifications unit=src/services/workspaces.test.ts::parseThreadRead keeps fromUser and request and never asker ids,src/types/vamNotifications.test.ts::request.received is never marked acted,src/types/vamNotifications.test.ts::request.replied and request.declined are not decision kinds,src/components/notifications/NotificationsPanel.test.tsx::a request.received thread opens at the agent-less route even when another agent is on screen` | [ ] | |
+| 4 | AC-3b.14 | K1, K5, K6, K7, K8 again on captured JSON; all eight strict | AC-R213 | Squrell-App | Sonnet 5.5 low (fixture JSON and a mock switch) | ~100K tokens, 45 min | 1, 2, 3; **AC1 W3 and AC2 W1 and W3 merged on the VAM lane** | `ASK_COLLEAGUE_STRICT=1 npx playwright test --project='Desktop Web' e2e/ask-colleague.spec.ts` (all eight pass); `yarn test`; the `E2E_SPECS` grep | `CI: e2e=(every title in e2e/ask-colleague.spec.ts)` | [ ] | |
+
+**Order and parallelism.** W0 → (W1 ∥ W2) → W3 → W4. W1 (composer, send paths, chips under the user
+bubble) and W2 (cards, person author, fences) both touch `DashboardChatView.tsx` (different branches of
+the message map), `workspaces.ts` (W1 `createRun` and `mentions` on records; W2 `readMessageAuthor`
+and `task_start`) and the `ThreadChatMessage` type: the second to merge rebases once (one extra CI run
+at most). W3 starts from W2's branch as soon as `RequestCard` and `requestFence` exist and pushes after
+W2 merges; it shares no file with W1 except `workspaces.ts` (`parseThreadRead`, a separate function).
+**Real VAM JSON:** W0, W1 and W3 need none (mocked, shapes from the frozen specs); W2 needs the merged
+`request.json` (AC1 W2); only W4 captures real JSON, and it waits for AC1 W3 and AC2 W3 (AC2 W1 is
+before W3). If those have merged by the time W3 starts, fold W4 into W3 and save one run and one
+session. Cost: five Squrell-App PRs (four if W4 folds), one CI run each, plus one docs-only VAM PR at
+close.
+
+#### Open questions (each with a default)
+
+1. **`request.json` has a sixth state, `asked`.** VAM `claude/ac1-w2` declares `open`, `asked`,
+   `replied`, `declined`, `expired`, `closed`; AC-R55 says the Jig holds five and AC-R207 labels five;
+   nothing emits `asked`. **Default:** the orchestrator asks the AC1 W2 PR to drop `asked` before merge
+   (VAM class A against AC-R38/R55); W2 vendors whatever merges, and if `asked` stays the app shows it
+   as "Waiting for a reply" (AC3b class A row).
+2. **Owner decision needed (small): the notification route when the record names an agent.** AC-R212
+   routes agent-less "with no agent named on the record", but every real `request.received` row carries
+   `agentLabel` and `agentUrn` (the recipient's assistant), and `AppLayout` would route by that label,
+   or under the agent on screen. K7's `then` wants `/workspaces/{sp}/threads/{th}`. **Default:** the
+   three request kinds always open on the agent-less route (`requestThreadPath`), K3's mock names no
+   agent and K7's carries `agentLabel` as the server does; R212's sentence becomes "For the request
+   kinds …" as a class A row. Applied unless the owner objects.
+3. **"Open the thread" vs "Show in App".** The drawer's thread button reads "Show in App" for every
+   kind; AC-R212 and K8 say "Open the thread". **Default:** the request kinds read "Open the thread";
+   other kinds unchanged (no existing test touched). App-only.
+4. **Where the agent-less route test lives.** The route is chosen in `AppLayout`, not the panel.
+   **Default:** keep the spec-named test in `NotificationsPanel.test.tsx`: it clicks a `request.received`
+   row with another agent active and asserts the panel hands up the target and no `/acted` call, and
+   that `requestThreadPath` (which `AppLayout` uses first) gives `/workspaces/{sp}/threads/{th}`.
+5. **Unit tests in W0.** **Default:** written test-first in their build wave, not in W0 (`tsc --noEmit`
+   checks test files and most import modules that do not exist yet), as AC3a question 3.
+6. **When `@` starts a query.** AC-R200 says any `@` before the caret; an email address in a message
+   would open the picker. **Default:** the `@` must start the text or follow white space; the 2 to 64
+   count is in code points (AC3a question 4). App-only detail within AC-R200.
+7. **STEER is unreachable from today's composer** (Steer is hidden, so a live task always queues).
+   **Default:** build both modes in `createRun`/`buildRunSpec`; K4 proves QUEUE; STEER rests on the
+   `buildRunSpec` unit test. No UI change.
+8. **Release order.** Decided by spec Q9: the Squrell-App release PR opens after VAM's ask-colleague
+   release reaches `main`. Recorded here, not open.
+
+No route or contract change is proposed; question 2 is the only owner decision.
+
+**Phase close:** K1 to K8 green in strict mode in CI with no `pending()` left; W4 pass on captured AC1
+and AC2 JSON; the VAM close PR flips AC-R200 to R213 to `met` and the spec to `verified`; team checklist
+below finalised; release on the owner's word, after VAM's release (Q9).
+
+#### Team checklist (AC3b, draft)
+
+About 15 minutes. Setup: deploy vamd from VAM `feat/ask-colleague` with AC1 and AC2 merged, and the new
+runtime image; build the app from Squrell-App `feat/ask-colleague`. You need two members with display
+names, "Roshan" and "Navya Rao" (`navya`), each with a primary assistant whose agent has tools rules of
+exactly `ask` on `builtin:ask_person`, `builtin:request_reply` and `builtin:request_decline` (a test
+agent until AC4 ships Squrell PA 1.2.0), a third member with no assistant, and an org admin.
+
+1. Roshan: in the chat, type `@na`. **See:** "Navya Rao" with `navya` under it; the member with no
+   assistant greyed, "can't receive requests yet", not pickable.
+2. Pick Navya, type "can you send me the Q3 numbers?", send. **See:** the text reads "@Navya Rao …",
+   the chip clears, the bubble shows a "Navya Rao" chip; the assistant's approval card reads "To Navya
+   Rao (@navya)" with no "always" choice. Allow. **See:** a card "You asked Navya Rao", `@navya`,
+   "Waiting for a reply".
+3. Roshan: while a task runs, tag Navya in a queued message. **See:** it is accepted and queued, no
+   error.
+4. Roshan: pick a colleague, then have the admin deactivate that user, then send. **See:** the server's
+   reason by the composer; the text and chip are back; no new bubble.
+5. Navya: open the bell. **See:** "Request from Roshan" labelled "Request". Click it. **See:** the thread
+   opens at once with the "Request from Roshan" badge, the card "Roshan asked you" and the whole message
+   under "Written by Roshan's assistant and approved by Roshan".
+6. Navya: ask her assistant to reply; Allow the "Reply to Roshan" card. **See:** her bubble shows only
+   her own words (no `<vam:` text).
+7. Roshan: open the bell. **See:** "Reply from Navya Rao" labelled "Reply"; clicking opens the reply
+   whole under "Approved by Navya Rao, not checked by VAM"; "Open the thread" shows a "From Navya Rao"
+   bubble with no `<vam:` text, and the card reads "Replied".
+8. Send a second request; Navya declines through her assistant. **See:** Roshan gets "Navya Rao declined
+   your request", labelled "Declined", and the card reads "Declined".
+9. Desktop app: repeat steps 1 and 2 once. **See:** the same.
+
+Report: "AC3b pass", or the step number with a screenshot.
+
 ## Explicitly later
 
 - AC1, AC2, AC3a, AC3b, AC4 breakdowns (each after its spec is approved).
@@ -1621,3 +1997,6 @@ Report: "AC3a pass", or the step number with a screenshot.
 | 2026-12-07 | AC0 | CLOSED: W2 #313 merged. 18/18 requirements met, 6 new scenarios active and green in CI, 5 regression green. Fix cycles: W1 1 (clippy), W2 1 (scenario read as admin, approved; OpenAPI ApiError bodies). Spec verified. |
 | 2026-12-07 | AC2 | Spec approved (coordinator for Roshan, fast-track), AC-R43..R57 |
 | 2026-12-07 | AC1, AC3a, AC2 | AC1 W0 #315 open, W1 built; AC3a W0 #62 merged, W1 #63 open; AC2 breakdown drafted (W0-W3), awaiting approval |
+| 2026-12-07 | AC1 | W0 #315 merged; W1+W2 as one PR #316 (security review: leftover approval grant fixed, tests added) |
+| 2026-12-07 | AC3a | W0-W3 merged (Squrell-App #62-#65); W4 close #66 (combined check clean, AC0-shaped fixtures) |
+| 2026-12-07 | AC3b | Spec approved (coordinator for Roshan); breakdown drafted (W0-W4), awaiting approval |

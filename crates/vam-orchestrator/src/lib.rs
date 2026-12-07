@@ -101,6 +101,7 @@ pub mod primary_agent;
 pub mod receipt;
 pub mod reconcile;
 pub mod registry;
+pub mod request_reply;
 pub mod requests;
 pub mod resume;
 pub mod resume_decisions;
