@@ -77,7 +77,7 @@ An agent the owner has opted in (a permission rule naming `builtin:delegate_run`
 `delegate_run`, which hands a job to another agent the person may use. Its arguments are `agentUrn`, `title` (1 to 80
 characters, one line), `message` (1 to 32 KiB) and an optional `threadId` to continue an earlier child thread. The
 host takes the person, the Space and the asking task from the leased run, never from the arguments; the agent list in
-the schema is a hint only: `agentUrn` accepts any URN (the schema has no `enum`), the list names at most 20 recently used agents, and the description says to find others with `memory`. A call is refused, with nothing recorded, for a bad shape, the assistant itself, an agent
+the schema is a hint only: `agentUrn` accepts any URN (the schema has no `enum`), the list names at most 5 recently used agents, and the description says to find others with `memory`. A call is refused, with nothing recorded, for a bad shape, the assistant itself, an agent
 the person may not use, a thread that is not theirs, or a fifth delegation in one task (the limit is
 `VAMD_MAX_DELEGATIONS_PER_TASK`, default 4). A delegated agent does not get the tool.
 

@@ -118,7 +118,7 @@ The `agents` lines appear only where the agents kind is offered.
 |---|---|---|---|
 | New tables | None | n/a | The agents kind reads the catalog live (D1). No search index table in the first cut. |
 | Cleared-result copies | In-VM map, call id to text, per task | Runtime, when it clears | New, in memory only, rebuilt from the thread log |
-| Run input `delegate_agents` | JSON `[{urn,label}]` | vamd | Same shape. Count is one constant: 20 today, 5 if Roshan answers D2 yes |
+| Run input `delegate_agents` | JSON `[{urn,label}]` | vamd | Same shape. Count is one constant, `MAX_AGENTS` = 5 (D2, Roshan 2026-12-07) |
 | Receipt `memory` block | JSON object, additive | vamd, when issuing the receipt | New: `reads` per kind, and the agent URNs the agents kind returned |
 | Agent fields | `display_name`, `role`, `description`, skill names | Developer, at publish | Used as is; no new field |
 
@@ -206,7 +206,7 @@ A cleared result says: `[Cleared <tool> result (<n> bytes, call <id>). Open it w
 
 | Existing piece | Effect | Note |
 |---|---|---|
-| PA-R201 `delegate_run` schema | Deviates, approved | Any usable agent (scope Q3, Roshan 2026-12-07). Hint 20 to 5 is D2, Roshan's choice. |
+| PA-R201 `delegate_run` schema | Deviates, approved | Any usable agent (scope Q3, Roshan 2026-12-07). Hint 20 to 5 is D2, approved by Roshan 2026-12-07. |
 | Agent access rule (`agent_access.rs`) | Builds on | Hidden, Visible, Usable read per agent at answer time |
 | Approval card (PA-R202) | Extends | Label also from an access-checked read |
 | Clearing of old results (`context_window.rs:214`) | Extends | Placeholder points to `memory`; originals kept per task |
@@ -236,8 +236,7 @@ extra agent fields; a harness lever to switch the map off for benchmarks.
 ## 9. Decisions
 
 - D1 Read the catalog live, no search table: yes.
-- D2 Hint list 20 to 5: **pending, Roshan's choice** (changes the number in PA-R201). Built so
-  either value is one constant.
+- D2 Hint list 20 to 5: **yes, Roshan 2026-12-07** (PA-R201 amended).
 - D3 Visible-not-usable: tell the person to request access in the app, no new tool: yes.
 - D4 Several fit: the map tells the model to ask, no host logic: yes.
 - D5 Run kind opens only results cleared since the last compaction: yes.

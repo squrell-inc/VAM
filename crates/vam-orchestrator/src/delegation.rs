@@ -37,8 +37,8 @@ pub const SCHEDULE_RUN_SOURCE: &str = "broker:vam.schedule";
 /// Run-input field carrying the agents the tool offers (a JSON array of [`OfferedAgent`], as a
 /// string). Host-written; a caller cannot set it.
 pub const AGENTS_FIELD: &str = "delegate_agents";
-/// At most this many agents are offered (PA-R201).
-pub const MAX_AGENTS: usize = 20;
+/// At most this many agents are offered as a hint (PA-R201, D2: 5, Roshan 2026-12-07).
+pub const MAX_AGENTS: usize = 5;
 /// `title` is 1 to 80 characters (PA-R201).
 pub const MAX_TITLE_CHARS: usize = 80;
 /// `message` is at most 32 KiB (PA-R201).
@@ -2007,7 +2007,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_list_leaves_out_the_caller_and_stops_at_20() {
+    fn agent_list_leaves_out_the_caller_and_stops_at_max_agents() {
         let store = SqliteWorkflowStore::in_memory().unwrap();
         store.initialize_catalog_schema().unwrap();
         for user in ["u1", "owner"] {
@@ -2056,7 +2056,7 @@ mod tests {
         assert_eq!(list[0].label, "Agent 3");
         assert_eq!(list[1].urn, urn(7));
 
-        // The caller's own slot is not counted against the 20.
+        // The caller's own slot is not counted against MAX_AGENTS.
         let all = agent_list(&store, "owner", false, caller).unwrap();
         assert_eq!(all.len(), MAX_AGENTS);
         assert!(all.iter().all(|a| a.urn != caller));

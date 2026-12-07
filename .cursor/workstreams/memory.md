@@ -24,8 +24,8 @@ search indexes, embeddings. No change to Ask a colleague.
 1. Agent-runtime locked decisions apply, including 24 (self-knowledge served live).
 2. No new API route, proto change or card type in M1 to M3 (scope, 2026-12-07).
 3. Hidden agents look exactly like agents that do not exist.
-4. `delegate_run` accepts any usable agent (scope Q3, Roshan 2026-12-07). Hint count (D2)
-   pending with Roshan: one constant, 20 until he answers.
+4. `delegate_run` accepts any usable agent (scope Q3, Roshan 2026-12-07). Hint count (D2):
+   5, approved by Roshan 2026-12-07.
 
 ## Phases
 
@@ -165,3 +165,4 @@ M1 W2's `memory_tool.rs`/`receipt.rs`, M2 W2 edits M1 W1's `memory.rs`/`instruct
 | 2026-12-07 | M1 integration fix: S1, S2, S3 green and `active` (no `then` edited); `follow-up-after-compaction`, `compaction-keeps-an-early-correction`, `agent-reads-what-waits-without-acting` green. 2 fix cycles on S1 (cycle 1: guest presented no script digest for `memory`, now `host_tool_digest`, and the guest records a `tool.exec` span so `tool.completed` is emitted; cycle 2: receipt read the session tree that is gone after the run, now reads the committed head). All MC-R1..R15 `Status: met`. |
 | 2026-12-07 | M2 integration: S4, S5, S6 green and `active` (no `then` edited); the delegation set and M1 must-stay-green scenarios pass. All MD-R1..R16 `Status: met`. 1 fix cycle: the guest rebuilt the `ExecuteHostTool` arguments, so the capability token's argument digest did not verify (every `kind: agents` call answered `memory_unavailable:`); it now sends the exact arguments the PEP authorized. Review follow-ups: a skill or MCP tool named `memory` is refused (guest-handled name list); the receipt read count skips a policy or security denial text (`Error: Tool 'memory' was denied ...`), with a unit test. |
 | 2026-12-07 | Phases closed: M1 (VAM #310, #312), M2 (VAM #314), M3 (vam-marketplace #31, docs in #314). All 39 requirements met, S1-S6 active and green in CI. Specs verified. Review follow-ups done: vamd re-validates agents args; `memory` reserved for skill/MCP names; denied calls not counted. Lane ready for release on Roshan's word; D2 still open. Deploy: new vamd + rebuilt guest image together; marketplace release after nodes run it. |
+| 2026-12-07 | D2 = yes (Roshan 16:39Z): `MAX_AGENTS` 20 -> 5, PA-R201 and MD-R13 rows recorded. |
