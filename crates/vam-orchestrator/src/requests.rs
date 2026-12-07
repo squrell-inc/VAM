@@ -159,6 +159,151 @@ pub fn get_request_on(
         .optional()?)
 }
 
+/// A person as the API shows one: `{userId, label, username}`.
+fn person_value(p: &vam_spec::v1::Person) -> serde_json::Value {
+    serde_json::json!({ "userId": p.user_id, "label": p.label, "username": p.username })
+}
+
+/// The request a thread of the recipient's holds, when the thread row names one that really
+/// sits in this Space and thread (a row cannot point at somebody else's request).
+fn request_of_thread(
+    store: &crate::workflow::SqliteWorkflowStore,
+    row: &crate::spaces::ThreadRow,
+) -> Option<(RequestRow, Option<vam_spec::v1::Person>)> {
+    let id = row.origin_request_id.as_deref()?;
+    let c = store.connection.lock().ok()?;
+    let request = get_request_on(&c, id).ok().flatten()?;
+    if request.to_space_id != row.space_id || request.to_thread_id != row.thread_id {
+        return None;
+    }
+    let from = crate::users::person_on(&c, &request.from_user_id);
+    Some((request, from))
+}
+
+/// `fromUser` of a request thread's `origin`: the asker as a person, read now. Never the
+/// asker's Space, thread or run ids (AC-R35).
+pub(crate) fn origin_from_user(
+    store: &crate::workflow::SqliteWorkflowStore,
+    row: &crate::spaces::ThreadRow,
+) -> Option<serde_json::Value> {
+    let (_, from) = request_of_thread(store, row)?;
+    from.as_ref().map(person_value)
+}
+
+/// `request` on a request thread's read: `{requestId, from, message, state, createdAt}`
+/// (`endedAt` arrives with AC2). `None` for any other thread.
+pub(crate) fn thread_request_json(
+    store: &crate::workflow::SqliteWorkflowStore,
+    row: &crate::spaces::ThreadRow,
+) -> Option<serde_json::Value> {
+    let (request, from) = request_of_thread(store, row)?;
+    Some(serde_json::json!({
+        "requestId": request.request_id,
+        "from": from.as_ref().map(person_value),
+        "message": request.message,
+        "state": request.state,
+        "createdAt": request.created_at,
+    }))
+}
+
+/// The line that says whose words the request is, without the colon the fence adds.
+pub(crate) fn written_by(asker_label: &str) -> String {
+    let asker = crate::delegation::neutralise(asker_label);
+    format!("Written by {asker}'s assistant and approved by {asker}, not checked by VAM")
+}
+
+/// The fence the first task in a request thread starts with (AC-R36): names and text pass
+/// through `neutralise`, so neither can close the fence or forge another.
+pub(crate) fn fence(from: &vam_spec::v1::Person, request: &RequestRow) -> String {
+    use crate::delegation::neutralise;
+    let sent = chrono::DateTime::from_timestamp(request.created_at, 0)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default();
+    format!(
+        "<vam:request from=\"{} (@{})\" request=\"{}\" sent=\"{}\">\n{}:\n{}\n</vam:request>",
+        neutralise(&from.label),
+        neutralise(&from.username),
+        request.request_id,
+        sent,
+        written_by(&from.label),
+        neutralise(&request.message),
+    )
+}
+
+/// The fence text for the first task of a request thread, or `None` when the thread is no
+/// request thread, the request or its asker no longer reads, or an earlier run (other than
+/// `this_run`) already used the thread.
+pub(crate) fn first_task_fence(
+    store: &crate::workflow::SqliteWorkflowStore,
+    thread: &crate::spaces::ThreadRow,
+    this_run: &str,
+) -> Option<String> {
+    if thread.origin_kind() != crate::spaces::OriginKind::Request {
+        return None;
+    }
+    let (request, from) = request_of_thread(store, thread)?;
+    let from = from?;
+    {
+        let c = store.connection.lock().ok()?;
+        // Run specs name the thread by id; thread ids are random and unique.
+        let used: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM runs WHERE run_id != ?1 AND owner_user_id = ?2 \
+                 AND spec_json LIKE '%' || ?3 || '%')",
+                params![this_run, request.to_user_id, thread.thread_id],
+                |r| r.get(0),
+            )
+            .ok()?;
+        if used {
+            return None;
+        }
+    }
+    Some(fence(&from, &request))
+}
+
+/// What a read of a `request.received` notification shows, taken from the stored request and
+/// the asker's row now: the title ("Request from {label}", a rename shows on the next read),
+/// the label of the asker's words and the message. `None` when the notification names no
+/// request of this recipient.
+pub(crate) struct ReceivedView {
+    pub title: String,
+    pub label: String,
+    pub message: String,
+}
+
+pub(crate) fn received_view(
+    store: &crate::workflow::SqliteWorkflowStore,
+    recipient: &str,
+    space_id: Option<&str>,
+    thread_id: Option<&str>,
+) -> Option<ReceivedView> {
+    let (space_id, thread_id) = (space_id?, thread_id?);
+    let c = store.connection.lock().ok()?;
+    let request: RequestRow = c
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM requests WHERE to_space_id = ?1 AND to_thread_id = ?2 \
+                 AND to_user_id = ?3"
+            ),
+            params![space_id, thread_id, recipient],
+            read_row,
+        )
+        .optional()
+        .ok()??;
+    let asker = crate::users::person_on(&c, &request.from_user_id)?;
+    let (title, _) = crate::notifications::render(
+        crate::notifications::Kind::RequestReceived,
+        "",
+        &asker.label,
+        None,
+    );
+    Some(ReceivedView {
+        title,
+        label: written_by(&asker.label),
+        message: request.message,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

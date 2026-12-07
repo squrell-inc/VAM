@@ -98,13 +98,14 @@ effect and the scope sentence, or the old statement for an old receipt.
 
 ## Delegation fields
 
-Three optional host-tier keys sit beside `requestTrigger`, so the signature covers them. Each is absent for a run
+Optional host-tier keys sit beside `requestTrigger`, so the signature covers them. Each is absent for a run
 that took no part in a delegation, which is why a receipt issued before they existed still verifies. They carry run
 ids, agent URNs, states and digests, never a message or a reply.
 
 | Run | Key | Value |
 |---|---|---|
 | The asking run | `delegations` | `[{childRunId, agentUrn, threadId, state, requestDigest}]`, oldest first; `requestDigest` is `sha256:` of the asked message |
+| The asking run (ask a colleague) | `requests` | `[{requestId, toUserId, messageDigest}]`, oldest first; `messageDigest` is `sha256:` of the message. Ids and digests only, never the message |
 | The child run | `requestDelegate` | `{parentRunId, agentUrn}`: the run that asked and its agent (the asker) |
 | The report run | `requestReports` | `[{childRunId, receiptDigest}]`, one per child the run reports, in the order the children ended; `receiptDigest` is left out when the child had no receipt |
 

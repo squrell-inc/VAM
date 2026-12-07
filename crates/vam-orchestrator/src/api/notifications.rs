@@ -25,6 +25,40 @@ const MAX_SIZE: usize = 100;
 const DEFAULT_SIZE: usize = 50;
 const AGENT_TEXT_CHARS: usize = 500;
 
+/// The asker's message on a `request.received` detail, as the fence labels it. Only the detail
+/// read carries it, and the 500-character cap of the decision kinds does not apply (a request
+/// may be 4 KiB).
+fn attach_request_text(store: &SqliteWorkflowStore, who: &str, row: &Row, out: &mut Value) {
+    if row.kind != Kind::RequestReceived.as_str() {
+        return;
+    }
+    if let Some(view) = crate::requests::received_view(
+        store,
+        who,
+        row.space_id.as_deref(),
+        row.thread_id.as_deref(),
+    ) {
+        out["agentText"] = json!({ "label": view.label, "text": view.message });
+    }
+}
+
+/// A record as a read shows it: `request.received` gets its title rendered from the asker's id
+/// now, so a rename shows on the next read (AC-R37); every other kind is as stored.
+fn read_json(store: &SqliteWorkflowStore, who: &str, row: &Row) -> Value {
+    let mut out = row.to_json();
+    if row.kind == Kind::RequestReceived.as_str() {
+        if let Some(view) = crate::requests::received_view(
+            store,
+            who,
+            row.space_id.as_deref(),
+            row.thread_id.as_deref(),
+        ) {
+            out["title"] = json!(view.title);
+        }
+    }
+    out
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/notifications", get(list))
@@ -94,7 +128,10 @@ async fn list(
         _ => String::new(),
     };
     Ok(ok(json!({
-        "records": rows.iter().map(Row::to_json).collect::<Vec<_>>(),
+        "records": rows
+            .iter()
+            .map(|r| read_json(&state.store, &user(&auth), r))
+            .collect::<Vec<_>>(),
         "pagination": { "nextPageToken": next },
     })))
 }
@@ -142,7 +179,8 @@ async fn get_one(
         .authorize(&auth, "ReadNotifications", READ_SCOPE)?;
     let who = user(&auth);
     let row = state.store.get_notification(&who, &id)?;
-    let mut out = row.to_json();
+    let mut out = read_json(&state.store, &who, &row);
+    attach_request_text(&state.store, &who, &row, &mut out);
     if row.is_decision() {
         if let Some(approval_id) = row.approval_id.as_deref() {
             if let Ok(stored) = state.store.get_approval_for_owner(approval_id, &who) {
@@ -285,4 +323,96 @@ async fn acted(
         .store
         .mark_notification_acted(&user(&auth), &id, surface)?;
     Ok(ok(row.to_json()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_received_title_is_rendered_and_only_the_detail_attaches_the_text() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let asker = store.create_user("ann", "ann").unwrap().user_id;
+        let ada = store.create_user("ada", "ada").unwrap().user_id;
+        let message = "x".repeat(2000);
+        let space = store
+            .create_space(&ada, Some("urn:agent:a"), "x", "run", None)
+            .unwrap();
+        {
+            let c = store.connection.lock().unwrap();
+            let thread = crate::spaces::create_request_thread_in(
+                &c,
+                &ada,
+                &space.space_id,
+                "Request from ann",
+                "rq_n",
+            )
+            .unwrap();
+            crate::requests::insert_request_on(
+                &c,
+                &crate::requests::NewRequest {
+                    request_id: "rq_n".into(),
+                    from_user_id: asker.clone(),
+                    from_run_id: "run-a".into(),
+                    from_space_id: "sp_a".into(),
+                    from_thread_id: "th_a".into(),
+                    to_user_id: ada.clone(),
+                    to_space_id: space.space_id.clone(),
+                    to_thread_id: thread.thread_id.clone(),
+                    message: message.clone(),
+                    message_digest: "sha256:00".into(),
+                    caller_json: None,
+                },
+            )
+            .unwrap();
+            crate::notifications::record_request_received(
+                &c,
+                "rq_n",
+                &asker,
+                &ada,
+                &space.space_id,
+                &thread.thread_id,
+                "urn:agent:a",
+            )
+            .unwrap();
+        }
+        let row = store
+            .list_notifications(&ada, &ListFilter::default(), None, 10)
+            .unwrap()
+            .remove(0);
+        // The list shows the title and never the message.
+        let listed = read_json(&store, &ada, &row);
+        assert_eq!(listed["title"], "Request from ann");
+        assert!(listed.get("agentText").is_none());
+        assert!(!listed.to_string().contains("xxxx"));
+        // A rename shows on the next read.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE users SET display_name = 'Ann Lee' WHERE user_id = ?1",
+                [&asker],
+            )
+            .unwrap();
+        let mut detail = read_json(&store, &ada, &row);
+        assert_eq!(detail["title"], "Request from Ann Lee");
+        attach_request_text(&store, &ada, &row, &mut detail);
+        assert_eq!(
+            detail["agentText"]["label"],
+            "Written by Ann Lee's assistant and approved by Ann Lee, not checked by VAM"
+        );
+        // Not capped at 500 characters.
+        assert_eq!(detail["agentText"]["text"], message.as_str());
+        // Another user's read of the same record shows no text.
+        let mut other = row.to_json();
+        attach_request_text(&store, "someone-else", &row, &mut other);
+        assert!(other.get("agentText").is_none());
+        // Another kind never gets it.
+        let mut plain = row.clone();
+        plain.kind = "run.finished".into();
+        let mut v = plain.to_json();
+        attach_request_text(&store, &ada, &plain, &mut v);
+        assert!(v.get("agentText").is_none());
+    }
 }

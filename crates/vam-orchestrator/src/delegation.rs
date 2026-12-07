@@ -1897,6 +1897,15 @@ pub fn origin_json(
 ) -> serde_json::Value {
     let kind = row.origin_kind();
     let mut out = serde_json::json!({ "kind": kind.as_str() });
+    if kind == crate::spaces::OriginKind::Request {
+        if let (Some(from), Some(o)) = (
+            crate::requests::origin_from_user(store, row),
+            out.as_object_mut(),
+        ) {
+            o.insert("fromUser".into(), from);
+        }
+        return out;
+    }
     if kind != crate::spaces::OriginKind::SubAgent {
         return out;
     }

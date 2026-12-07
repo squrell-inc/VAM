@@ -2011,6 +2011,47 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
 
+  /v1/agents/{urn}/release:
+    post:
+      summary: Release an agent version
+      description: |
+        Promotes the caller's draft to an immutable released version; the caller must own the
+        agent and hold `publish:grant`. A release whose `tools` rules give `builtin:ask_person`
+        the decision `allow` is 400 and releases nothing: asking a colleague needs a person's
+        approval every time, so only `ask` is accepted for that tool.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: urn
+          in: path
+          required: true
+          description: Percent-encoded agent URN.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: { type: string, example: 1.0.0 }
+                note: { type: string }
+      responses:
+        "200":
+          description: The released agent.
+        "400":
+          description: A malformed body, or `allow` on `builtin:ask_person`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: Not the owner, or no `publish:grant`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
   /v1/agents/{urn}/access-policy:
     put:
       summary: Set who may see and use an agent
@@ -4076,6 +4117,10 @@ paths:
                   logBytes: { type: integer }
                   integrity: { type: string, example: ok }
                   origin: { $ref: "#/components/schemas/ThreadOrigin" }
+                  request:
+                    description: Present on a request thread only.
+                    allOf:
+                      - $ref: "#/components/schemas/ThreadRequest"
                   children:
                     type: array
                     description: Delegations this thread made (sub-agents), oldest first. `label` is the child thread's label; `state` `waiting` means the child is paused on a person.
@@ -4220,6 +4265,11 @@ paths:
                         detail: {}
                         author:
                           $ref: "#/components/schemas/MessageAuthor"
+                        mentions:
+                          type: array
+                          description: The people the person tagged in this message, labels read now. Only on a person's message that carried tags.
+                          items:
+                            $ref: "#/components/schemas/Person"
                 example:
                   workspaceId: assistant
                   threadId: main
@@ -4468,6 +4518,57 @@ paths:
               schema:
                 $ref: "#/components/schemas/RestoreSessionResponse"
 
+  /v1/people:
+    get:
+      summary: Find colleagues by name to tag
+      description: |
+        Needs `runs:write`; an App key is refused 403. `q` is trimmed and must be 2 to 64
+        characters (400 otherwise). Answers at most 5 active users whose display name (any
+        word) or username starts with `q`, ignoring letter case, ordered by label then
+        username. Never the caller, a deactivated user, the seeded `operator` and `local`
+        rows or a `marketplace:` row. `hasAssistant` is true when the person has a primary
+        agent they may use (the same rule as `GET /v1/me/primary-agent`). Each person is read
+        from the user row now. More than 60 calls a minute from one user is 429
+        (`VAMD_PEOPLE_PER_MINUTE`).
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 2, maxLength: 64 }
+      responses:
+        "200":
+          description: Up to five matching people.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [people]
+                properties:
+                  people:
+                    type: array
+                    maxItems: 5
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/Person"
+                        - type: object
+                          required: [hasAssistant]
+                          properties:
+                            hasAssistant: { type: boolean }
+        "400":
+          description: "`q` is shorter than 2 or longer than 64 characters."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: The key lacks `runs:write`, or it is an App key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /v1/runs:
     post:
       summary: Trigger an Agent Run
@@ -4491,6 +4592,13 @@ paths:
         Another thread on a busy workspace, and a run that is finalizing, still answer `409`
         (retryable). Over 20 undelivered messages: `429` `inbox_full`. This door is charged to the
         run-creation rate limit; `POST /v1/runs/{urn}/messages` is not.
+
+        `mentions` (`[{userId}]`) tags colleagues in the message, on a new task or on a message to
+        a live task. Any entry that is unknown, deactivated, the caller, a seeded or `marketplace:`
+        row, or more than 4 (`VAMD_MAX_MENTIONS_PER_MESSAGE`) is one 400 `mention_invalid:`, and
+        nothing is started, queued or steered. An App key that sends any `mentions` is 403. The
+        ids are stored de-duplicated, and the assistant is told whom the message tagged after the
+        person's text. A tag counts only in the task that carried it.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
       requestBody:
@@ -4532,6 +4640,20 @@ paths:
                 workspaceId: "assistant"
                 threadRef: "session-thread-alpha"
                 sessionId: "sess-run-948fbc10"
+        "400":
+          description: |
+            A refused request. With `mentions`: `mention_invalid:` names why (an unknown,
+            deactivated, own, seeded or `marketplace:` id, or more than 4 entries).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: An App key sent `mentions`, or the key may not start runs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
     get:
       summary: List all Runs
       description: |
@@ -5790,7 +5912,11 @@ components:
       type: object
       required: [kind]
       properties:
-        kind: { type: string, enum: [person, sub_agent, schedule] }
+        kind: { type: string, enum: [person, sub_agent, schedule, request] }
+        fromUser:
+          description: "A colleague's request (`kind: request`): who asked, read now. Never the asker's Space, thread or run ids."
+          allOf:
+            - $ref: "#/components/schemas/Person"
         fromSpaceId: { type: string }
         fromThreadId: { type: string }
         fromRunId: { type: string }
@@ -5800,6 +5926,19 @@ components:
           properties:
             agentUrn: { type: string }
             label: { type: string }
+    ThreadRequest:
+      type: object
+      description: |
+        The request a request thread was opened for, on the recipient's thread read. The message
+        is the asker's words, approved by them and not checked by VAM.
+      required: [requestId, from, message, state, createdAt]
+      properties:
+        requestId: { type: string, example: rq_k3q7xw2m5b4n6a7c3d2e3f4g5h }
+        from:
+          $ref: "#/components/schemas/Person"
+        message: { type: string }
+        state: { type: string, enum: [open], description: "Only `open` is stored for now; the end states arrive later." }
+        createdAt: { type: integer, description: Unix seconds. }
     ThreadChild:
       type: object
       required: [spaceId, threadId, label, agentUrn, agentLabel, state]
@@ -7851,6 +7990,19 @@ components:
             - $ref: "#/components/schemas/PlaybookSpec"
         idempotencyKey:
           type: string
+        mentions:
+          type: array
+          description: People tagged in this message (at most 4, de-duplicated). See `POST /v1/runs`.
+          items:
+            $ref: "#/components/schemas/Mention"
+
+    Mention:
+      type: object
+      required: [userId]
+      properties:
+        userId:
+          type: string
+          example: usr_k3q7xw2m5b4n6a7c3d2e3f4g5h
 
     RunStatus:
       type: object
