@@ -153,6 +153,14 @@ owner on 2026-10-15 (design Part VIII and "Rules this would change").
     model asks. Memory holds only what was learned (preferences, routes) and
     is dated and undoable. When they disagree, the host wins. Design:
     `design/memory.md`.
+25. **The memory broker owns embeddings; the org owns the model (owner,
+    2026-12-07).** `vam.memory` stores, embeds and searches memory. The
+    embedding model is the org's choice, picked from model records, its key
+    in the vault and its domain on the broker's egress list. An org's Qdrant
+    or Pinecone is only storage for the broker's vectors (ids, vectors and
+    filter keys, never text). vamd runs no memory models, and no broker calls
+    a chat model: text-generating memory work runs as an ordinary VAM run.
+    Design: `design/memory-personal.md`, `design/memory-broker.md`.
 
 ## Placement
 

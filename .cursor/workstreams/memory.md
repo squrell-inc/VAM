@@ -1,11 +1,13 @@
-# Workstream: Memory layer (Parts 1 and 2)
+# Workstream: Memory layer (Parts 1 to 3 and the broker)
 
 ```yaml
 status: active
 slug: memory
-current_phase: M1
+current_phase: M4
 design_docs:
   - design/memory.md
+  - design/memory-personal.md
+  - design/memory-broker.md
 ```
 
 ## Goal
@@ -26,6 +28,9 @@ search indexes, embeddings. No change to Ask a colleague.
 3. Hidden agents look exactly like agents that do not exist.
 4. `delegate_run` accepts any usable agent (scope Q3, Roshan 2026-12-07). Hint count (D2):
    5, approved by Roshan 2026-12-07.
+5. Agent-runtime decision 6 gains Space scope (scope Q5); decision 25 (broker owns embeddings,
+   org picks the model) applies from M4 to M16. No proto change in M4 to M16: new calls are
+   host-only broker exports (`recall`, `ingest`, `erase`).
 
 ## Phases
 
@@ -34,6 +39,18 @@ search indexes, embeddings. No change to Ask a colleague.
 | M1 | Context contract | none | `spec/features/memory/1-context-contract.md` | [x] |
 | M2 | Agent discovery | M1 | `spec/features/memory/2-agent-discovery.md` | [x] |
 | M3 | Squrell PA and descriptions | M2 | `spec/features/memory/3-pa-and-descriptions.md` | [x] |
+| M4 | Memory broker and rules (event log) | M1 | `spec/features/memory/4-memory-broker.md` | [ ] |
+| M5 | Personal and Space kinds | M4 | `spec/features/memory/5-personal-and-space.md` | [ ] |
+| M6 | Pinned brief | M4 | `spec/features/memory/6-pinned-brief.md` | [ ] |
+| M7 | Benchmark harness (LoCoMo, LongMemEval, mem0 OSS baseline) | M5 | tbd | [ ] |
+| M8 | Episodic ingest | M7 | tbd | [ ] |
+| M9 | Embeddings from model records + sqlite-vec, hybrid search | M8, model records | tbd | [ ] |
+| M10 | Strength score, tiers, daily sweep | M9 | tbd | [ ] |
+| M11 | Similar-fact check, `replaces` | M9 | tbd | [ ] |
+| M12 | Erase hook, re-embed, rebuild | M9 | tbd | [ ] |
+| M13 | Qdrant, then Pinecone, as vector storage | M12 | tbd | [ ] |
+| M14 | Nightly review run | M10 | tbd | [ ] |
+| M15, M16 | Reranker and entity links if needed; crypto-shredding, multi-node | later | tbd | [ ] |
 
 ### Phase M1 — Context contract
 
@@ -166,3 +183,4 @@ M1 W2's `memory_tool.rs`/`receipt.rs`, M2 W2 edits M1 W1's `memory.rs`/`instruct
 | 2026-12-07 | M2 integration: S4, S5, S6 green and `active` (no `then` edited); the delegation set and M1 must-stay-green scenarios pass. All MD-R1..R16 `Status: met`. 1 fix cycle: the guest rebuilt the `ExecuteHostTool` arguments, so the capability token's argument digest did not verify (every `kind: agents` call answered `memory_unavailable:`); it now sends the exact arguments the PEP authorized. Review follow-ups: a skill or MCP tool named `memory` is refused (guest-handled name list); the receipt read count skips a policy or security denial text (`Error: Tool 'memory' was denied ...`), with a unit test. |
 | 2026-12-07 | Phases closed: M1 (VAM #310, #312), M2 (VAM #314), M3 (vam-marketplace #31, docs in #314). All 39 requirements met, S1-S6 active and green in CI. Specs verified. Review follow-ups done: vamd re-validates agents args; `memory` reserved for skill/MCP names; denied calls not counted. Lane ready for release on Roshan's word; D2 still open. Deploy: new vamd + rebuilt guest image together; marketplace release after nodes run it. |
 | 2026-12-07 | D2 = yes (Roshan 16:39Z): `MAX_AGENTS` 20 -> 5, PA-R201 and MD-R13 rows recorded. |
+| 2026-12-07 | Part 3 design (`design/memory-personal.md`) approved: coordinator for Roshan, P1 by Roshan. Broker internals (`design/memory-broker.md`) approved by Roshan, Q1-Q10 as recommended. Decision 25 added. Phases M4-M16 listed; release is one combined release planned by the coordinator. |
