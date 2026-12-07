@@ -5522,6 +5522,7 @@ mod permissions_mode_tests {
         catalog.push(tool(MCP_TOOL, "host", "", 3, false));
         catalog.push(crate::notifications_tool::catalog_entry());
         catalog.push(crate::delegation::catalog_entry());
+        catalog.push(crate::memory_tool::catalog_entry());
         catalog
     }
 
@@ -5624,6 +5625,29 @@ mod permissions_mode_tests {
                 arguments: None,
                 arguments_digest: None,
                 script_digest: None,
+                call_id: String::new(),
+            },
+        )
+    }
+
+    /// A call as the guest makes it, presenting `digest` as the script digest.
+    fn call_presenting(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        name: &str,
+        digest: &str,
+    ) -> ToolIntentResponse {
+        ctx.handle_tool_intent_request(
+            store,
+            ToolIntentRequest {
+                lease: Some(lease()),
+                tool_name: name.to_string(),
+                arguments: None,
+                arguments_digest: None,
+                script_digest: Some(vam_spec::v1::Digest {
+                    algorithm: 1,
+                    hex_hash: digest.to_string(),
+                }),
                 call_id: String::new(),
             },
         )
@@ -6161,6 +6185,71 @@ mod permissions_mode_tests {
         assert!(!crate::notifications_tool::session_opted_in(
             &store, SESSION
         ));
+    }
+
+    #[test]
+    fn memory_is_offered_like_a_read_only_builtin_and_never_asks() {
+        let name = "memory".to_string();
+        for default in [
+            ToolDefault::Allow,
+            ToolDefault::BySideEffect,
+            ToolDefault::Ask,
+        ] {
+            let store = setup(Some(with_default(default, &[])), draft_ver());
+            let ctx = context(&store);
+            assert!(
+                ctx.advertised_tool_names(&store).contains(&name),
+                "{default:?} did not offer memory"
+            );
+            // A deny rule leaves it out and the call is denied.
+            let store = setup(
+                Some(with_default(
+                    default,
+                    &[("builtin:memory", PermissionDecision::Deny)],
+                )),
+                draft_ver(),
+            );
+            let ctx = context(&store);
+            assert!(!ctx.advertised_tool_names(&store).contains(&name));
+            assert_eq!(
+                call(&ctx, &store, "memory").disposition,
+                Disposition::Denied as i32
+            );
+        }
+        // `default: deny` with no allow rule leaves it out; an allow rule brings it back.
+        let store = setup(Some(deny_default(&[])), draft_ver());
+        let ctx = context(&store);
+        assert!(!ctx.advertised_tool_names(&store).contains(&name));
+        let store = setup(
+            Some(deny_default(&[(
+                "builtin:memory",
+                PermissionDecision::Allow,
+            )])),
+            draft_ver(),
+        );
+        let ctx = context(&store);
+        assert!(ctx.advertised_tool_names(&store).contains(&name));
+        let digest = vam_spec::validation::host_tool_digest("memory");
+        assert_eq!(
+            call_presenting(&ctx, &store, "memory", &digest).disposition,
+            Disposition::Authorized as i32
+        );
+        // The tamper check stays strict: a wrong or missing digest is refused.
+        assert_eq!(
+            call_presenting(&ctx, &store, "memory", "deadbeef").disposition,
+            Disposition::Denied as i32
+        );
+        assert_eq!(
+            call(&ctx, &store, "memory").disposition,
+            Disposition::Denied as i32
+        );
+        // Offered by default: the call with the host digest is authorized.
+        let store = setup(Some(with_default(ToolDefault::Allow, &[])), draft_ver());
+        let ctx = context(&store);
+        assert_eq!(
+            call_presenting(&ctx, &store, "memory", &digest).disposition,
+            Disposition::Authorized as i32
+        );
     }
 
     #[test]

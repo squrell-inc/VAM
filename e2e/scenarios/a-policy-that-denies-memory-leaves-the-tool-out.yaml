@@ -31,5 +31,4 @@ mock:
     reply: { text: "memory still described in the prompt" }
   - when: { step: denied }
     reply: { text: "memory absent" }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active
