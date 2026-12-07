@@ -189,10 +189,22 @@ paths:
                 $ref: "#/components/schemas/PutMyDisplayNameResponse"
         "400":
           description: Missing Idempotency-Key, or `display_name_invalid:` (too long, a forbidden character, or another user's username).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
         "401":
           description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
         "403":
           description: The key has no user account, or it is an App key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
 
   /v1/me/password:
     post:
