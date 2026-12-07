@@ -609,6 +609,20 @@ impl Store {
         })
     }
 
+    /// The scope's live pinned facts, newest `valid_from` first, ties by id (MPB-R3). Read only: no
+    /// `last_used` change, no event and no retire pass (MPB-R4). Pins are capped by the rules, so the
+    /// list is short.
+    pub fn live_pinned(&self, tenant: &str, scope: &Scope) -> Result<Vec<Fact>, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            let mut st = conn.prepare(&format!(
+                "SELECT {FACT_COLS} FROM facts WHERE scope_key = ?1 AND retired_at IS NULL \
+                 AND pinned = 1 ORDER BY valid_from DESC, id ASC"
+            ))?;
+            let rows = st.query_map([scope.key()], fact_from_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
     /// The scope's live fact with exactly this text, if any (MB-R9 duplicates).
     pub fn find_live_by_text(
         &self,

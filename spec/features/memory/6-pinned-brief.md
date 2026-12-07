@@ -49,7 +49,7 @@ fact ids. If the broker is slow or down, the run gets no brief and goes on.
 HOOK_PHASE_ON_REQUEST, required: false}`, and nothing else new (amends MB-R1); the e2e piece
 manifest equals it.
 Proves: Unit: vam-memory::manifest::{equals_the_e2e_piece_manifest, declares_one_optional_on_request_hook}
-Status: pending
+Status: met
 
 **MPB-R2** WHEN the broker answers `OnRequest` THE SYSTEM SHALL read the tenant and every scope id from
 `CallerContext` only and gather the live pinned facts of: the personal key (tenant, user, agent) when
@@ -69,7 +69,7 @@ Status: pending
 facts, newest first, within 1024 bytes; when any are left out, a last line `+<n> older pinned facts
 not shown.` is added and also fits inside the 1024.
 Proves: Unit: vam-memory::brief::{newest_first_whole_facts_fit_1_kb, the_more_line_counts_the_dropped_facts}
-Status: pending
+Status: met
 
 **MPB-R15** WHEN the broker answers a block THE SYSTEM SHALL give it one `Citation` per fact shown,
 `label` = the fact id, in line order.
@@ -80,19 +80,19 @@ Status: pending
 a shared-App run with no Space, or with `space_memory` or `shared_app_memory` off) THE SYSTEM SHALL
 answer disposition `OK` with no block, never `DEGRADED`.
 Proves: an-unpinned-fact-stays-out-of-the-prompt; Unit: vam-memory::brief::{no_pins_means_no_block, a_shared_app_with_no_space_answers_ok_without_a_block}
-Status: pending
+Status: met
 
 **MPB-R4** WHEN the broker builds a brief THE SYSTEM SHALL write nothing: no event, no `last_used`
 change and no MB-R16 retire pass. A non-empty `run_source` does not stop the brief (Open question 1).
 Proves: Unit: vam-memory::brief::{a_brief_writes_nothing, a_triggered_run_gets_the_owners_pins}
-Status: pending
+Status: met
 
 **MPB-R5** WHEN the broker cannot build a brief (bad tenant id, a scope key the caller may read
 whose ids are missing, such as an empty user or agent with `app_id` empty, store error) THE SYSTEM
 SHALL answer disposition `DEGRADED` with no block, never `FAIL` and never `error`, and log no fact
 text.
 Proves: Unit: vam-memory::brief::{a_store_error_answers_degraded_without_text, missing_ids_answer_degraded}
-Status: pending
+Status: met
 
 **MPB-R6** WHEN `dispatch_on_request` collects blocks THE SYSTEM SHALL keep each block tagged with the
 broker it came from and that broker's approved `trust_tier`. It drops every block from an

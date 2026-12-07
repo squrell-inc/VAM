@@ -18,6 +18,8 @@ body:
     egressDomains: []
     identityRequirement: { tenantId: true, userId: true, agent: true }
     labels: { vam.host_only: recall }
+    hooks:
+      - { phase: HOOK_PHASE_ON_REQUEST, required: false }
     tools:
       - toolName: remember
         sideEffect: SIDE_EFFECT_CLASS_MUTABLE_LOCAL
