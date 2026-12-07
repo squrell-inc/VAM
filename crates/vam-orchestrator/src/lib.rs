@@ -14,6 +14,7 @@ pub mod app_quota;
 pub mod app_retention;
 pub mod app_spaces;
 pub mod apps;
+pub mod ask_person;
 pub mod brokers;
 pub mod caller_context;
 pub mod catalog;

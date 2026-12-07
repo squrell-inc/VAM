@@ -1692,6 +1692,7 @@ pub fn receipt_facts(store: &SqliteWorkflowStore, run_id: &str) -> crate::receip
             facts.requested_by = Some((row.parent_run_id, asker));
         }
     }
+    facts.requests = crate::ask_person::receipt_requests(store, run_id);
     facts.reports = store
         .connection
         .lock()

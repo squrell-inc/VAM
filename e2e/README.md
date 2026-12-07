@@ -490,7 +490,9 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   items by index, e.g. `receipt.toolCalls.lines.0.tool`). A non-2xx answer is `product`, even when
   every field is `absent`.
 - Any `fields` family (event, approval, gate, node, receipt) also takes `{ present: true }` and
-  `{ absent: true }` (a missing path or `null` is absent; `false` flips the meaning).
+  `{ absent: true }` (a missing path or `null` is absent; `false` flips the meaning). A wanted `false`
+  is also met by a field the API left out (proto3 JSON omits `false`), but only when the field's
+  parent object exists in the answer, so a typo in a parent path still fails.
 - `verify-receipt: {}` writes the latest run's receipt under a scratch directory and runs the
   built `vam receipt verify <file>` (path in `VAM_E2E_CLI`, exported by `run.sh`) with no host and
   no key; it passes on exit 0. `verify-receipt: { tamper: true }` changes one byte inside the
@@ -668,7 +670,9 @@ Steps and expects:
   grant read from `<broker dir>/grant-token` (never printed) as the bearer; the body is a real run
   start whose prompt carries the `bearer` label. Pair it with `expect: { runs: { count } }`.
 - `expect: { runs: { count, latest: { fields } } }`: runs listed for the latest run's agent, and
-  fields of the latest run's status.
+  fields of the latest run's status. When no run started in the scenario (every start was refused),
+  `count` alone counts the runs the scenario's members list (a deactivated member's revoked key is
+  skipped).
 - `chat: { thread: { id: latest } }` names the latest run's thread by the `th_...` id the thread
   list reports. `chat: { thread: { id: "{{var}}", space: "{{var}}" } }` writes into a thread the
   scenario remembered (one vamd opened, such as a request thread; remember the ids with

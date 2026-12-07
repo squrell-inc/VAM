@@ -839,6 +839,447 @@ Report: "AC1 pass", or the step number with the CLI output, the curl answer or a
 <!-- Also for the tracker on merge: Phase list row AC1 → "breakdown below, awaiting approval";
 Explicitly later: none new. Progress log: "AC1 breakdown drafted (7 scenarios, W0 + 3 build waves, W2 ‖ W3)". -->
 
+
+**AC2 hand-offs into AC1 (orchestrator, 2026-12-07):** AC1 W1 already adds `requests.caller_json`
+(the AC2 spec-changes row). AC1 W2 declares all five `vam.request` card states
+(`asked`, `replied`, `declined`, `expired`, `closed`) in the card schema, used by AC2 AC-R55. AC1 W3
+lifts the 500-character `agentText` cap for `request.received` with AC-R37 (AC2 spec-changes row).
+AC1 W0 added `request.received` to the runner's notification kinds.
+
+### Phase AC2 — Answer and report back
+
+**Goal:** the recipient's assistant answers a request (`request_reply`) or declines it
+(`request_decline`) once she approves the exact text on a card that always shows; an unanswered
+request expires after 14 days and one she can no longer receive is closed. Each end is stored once,
+clears her `request.received`, tells the asker (`request.replied` / `request.declined`), updates the
+asker's `vam.request` card, and queues one report task in the asker's thread, shown as written by
+her. Receipts link the asking, replying and report runs.  
+**Depends on:** AC1 built into `feat/ask-colleague` (W1 to W3; see "AC1 dependencies" below); lane
+at 24ac984.  
+**Spec:** `spec/features/ask-colleague/2-answer-and-report-back.md` (approved 2026-12-07, coordinator
+for Roshan, fast-track; AC-R43 to AC-R57; Q1 to Q8 recommended).  
+**Plan:** not approved (breakdown below).  
+**Exit:** S1 to S6 `active` and green in CI; the unit tests named below green; every AC-R
+`Status: met`; the must-stay-green set green.
+
+#### AC1 dependencies (which AC2 wave waits for which AC1 wave)
+
+| AC2 wave | Needs from AC1 | Why | May be built before that? |
+|---|---|---|---|
+| W0 scenarios | **AC1 W2 merged** (not W3) | Every AC2 scenario first makes a request through `ask_person` (AC1 W1 `mentions`, AC1 W2 tool, gate, `requests` row, request thread, `request.received` row with its `threadId`/`spaceId`). Before AC1 W2 the scenarios fail at the AC1 steps: red for the wrong reason, which fails the run. They avoid every AC1 W3 behaviour (no `request.received` title, no fence assertion), so AC1 W3 is not needed. | Yes: write YAML and the runner change now, in a worktree; push once AC1 W2 is on the lane. Do **not** land it earlier with `expectFail` on an AC1 step: every AC1 merge would then move AC2's red step and AC1's waves would have to edit AC2 files. |
+| W1 end and report | **AC1 W2 merged** to build; **AC1 W3 merged** before its push | Uses the `requests` table, `threads.origin_request_id`, `Kind::RequestReceived` (AC1 W1), the `requests.caller_json` copy and the `vam.request` card emitter (AC1 W2). Extends AC1 W3's read-time title render and detail attach (`api/notifications.rs`, AC-1.12) and `ThreadRequest` (`api/threads.rs`, AC-1.10). | Yes, from AC1 W2; merge the lane (with AC1 W3) before the one push. |
+| W2 reply tools | **AC1 W2 merged** + AC2 W1's end write | Copies `gate_ask_person` and the `ask_person` wiring (AC1 W2); calls `requests::end_request` (AC2 W1, AC-2.1). | Yes: branch from `claude/ac2-w1` once AC-2.1 is committed there; push after AC2 W1 merges. |
+| W3 reads, receipts, docs | **AC1 W3 merged** + AC2 W1 merged | Extends AC1 W3's OpenAPI entries (`ThreadRequest`, `request.received`, `mentions`) and the messages read; reads report runs AC2 W1 makes. | Built beside W2; merges after W2 (S1 needs both). |
+
+Three AC1 gaps AC2 relies on, to hand to the AC1 orchestrator now (cheaper inside AC1's open waves
+than as an AC2 fix): (a) **`requests.caller_json`** (the AC2 spec-changes row puts it in AC1's table;
+AC-1.1 and AC-1.9 do not list it): AC1 W1 adds the column, AC1 W2's `ask_person::run` writes
+`QueuedCaller::from_caller` of the asking run in the same transaction; (b) **`vam.request` Jig `state`**
+(AC-1.9 names no values): declare all five (`open`, `replied`, `declined`, `expired`, `closed`) in
+AC1 W2, so AC2 never edits `spec/jig/`; (c) **`request.received` in `vam-e2e` `KINDS`**
+(`crates/vam-e2e/src/notifications.rs:117-132`; AC1 S3 and S4 need it, `vam-e2e check` refuses an
+unknown kind) and **the 500-character cap lifted for `request.received`** (AC2 spec-changes row
+for AC-R37; AC-1.12 does not say it). Fallbacks if AC1 has merged without them: O4, O5, O6.
+
+#### Code map (verified on `origin/feat/ask-colleague` at 24ac984)
+
+Every spec line ref holds (within three lines) unless noted. AC1 code is not on the lane yet; it is
+named by AC1 item.
+
+- **Report back to copy (PA3).** `delegation/report.rs`: event name `REPORT_UNDELIVERED_EVENT`
+  `:36`; `neutralise` `:168`, `attr` `:112`, `one_line` `:120` (private: AC2 makes the three
+  `pub(crate)`); `Target` / `Delivery` `:259-273`; `delivery` `:285-357` (caller copy from
+  `delegations.caller_json`, `source` set to `Report`, `not_after = None`, live `to_caller`, Space by
+  `get_space`, `agent_usable`); `report_spec` `:364-389` (idempotency `report-start:<child>`);
+  `MARK_REPORTED` conditional `:394-396`; `queue_report_if_due` `:405-545` (conditional mark +
+  PENDING insert + `vam.v1.run.created` + busy → `enqueue_report_on`, all in one transaction; then
+  `emit_received`, `queue_wake.notify_one`); **join** `waiting_report_run` `:550-582` selects only
+  `source LIKE 'report:%'` with a `delegations` row, so a `request:` run is never joined and never
+  joins (AC-R50's "never join" holds by construction; the unit test pins it); `enqueue_report_on`
+  `:765-795`; `mark_undelivered` `:810-850`; `queue_due_reports` `:862-910`; `reports_to_start`
+  `:959-978` (joins `delegations`, so a `request:` run is invisible to it); `prepare_report_start`
+  `:981-1018`; `recheck_queued_report` `:1022-1046`; `report_not_started` `:1049-1062`,
+  `report_not_delivered` `:1066-1080`; `queue_report_after_busy_start` `:1101-1138`;
+  `report_task_source` `:1142-1164`; `agent_authors` `:1235-1293` (dispatch on `runs.source` prefix).
+- **Call sites a new source kind must reach.** Start pass `api/delegate_start.rs:84-133`
+  (`start_reports`, called from `api/queue.rs:50-51` before queued messages); queued start
+  `api/queue.rs:114` (`refresh_report_prompt`, `report:%` only, fine), recheck `:258-262`, `fail`
+  `:321-331` (`report_not_delivered`); `task_start` source `grants.rs:184-189`; messages authors
+  `api/threads.rs:752-759` (both views: `apply_authors` on `view=all` and `view=context`,
+  `:204`, tests `:895-930`); `you_author` `:188` (spec says `:189`); Stop keeps queued
+  `delegate:`/`report:` rows `inbox_store.rs:363-366`; `run.finished` excluded for both prefixes
+  `notifications.rs:1121-1124`; `RunSource` `api/run_start.rs:18-71` (`record`, `surface`);
+  `QueuedCaller` `inbox.rs:108-150`, `to_caller` `:159-250` (refuses a deactivated user, a revoked
+  key), `grant_broker` `:262-285` (matches `Delegate | Report`).
+- **Sweeps.** `bin/vamd.rs:647` (start, after `issue_missing_receipts`) and `:1046` (receipt sweeper,
+  every 5 s, inside `spawn_blocking`). AC2 adds `requests::end_due_requests` then
+  `requests::queue_due_reply_reports` beside `queue_due_reports` at both.
+- **Notifications.** `Kind` / `Kind::ALL` `notifications.rs:46-87` (17 today; AC1 makes 18, AC2 20);
+  `is_decision` `:140-149` (`request.received` joins it, spec Q2); `action_verb` `:151-163`; `render`
+  `:176-218`; `MAX_BODY_CHARS` `:15`; resolve-by-subject pattern `resolve_access_requested`
+  `:810-847` (closes each row and calls `notify_delivery::on_resolved(.., Resolved::Notification(id))`,
+  `notify_delivery.rs:339-347`); `/acted` refuses decision kinds with `decide_required: <hint>`
+  `:1801-1823` (hint branch needs a `request.received` arm); `to_json` `:1512-1556`. Detail read
+  `api/notifications.rs:132-176` (`agentText` only for decision kinds with an approval; cap
+  `AGENT_TEXT_CHARS = 500` `:26`); AC1 W3 adds the `request.received` arm (AC-1.12).
+- **Card.** `delegation::emit_card` `delegation.rs:1772-1800` (`outbox.card`, `source: host`,
+  `card_id`, written on the asking run even after it ended, `jig::check_data` first). AC1 W2 writes
+  the `vam.request` twin (AC-1.9); AC2 calls it with the end state.
+- **Access checks.** `agent_usable(store, urn, owner, org_admin)` `delegation.rs:1466`;
+  `get_space` `spaces.rs:422`, `get_thread` `:437`; `UserRecord.deactivated_at` `users.rs:148`,
+  `reject_deactivated_user` `:323`; `persons_on` / `person_on` `users.rs:1681-1721`.
+- **Opt-in and guest (pattern).** `delegation::offers` `:306-320` (allow **or** ask; the reply tools,
+  like `ask_person`, take exactly `ask`); `session_opted_in` `:323`; `catalog_entry` `:332`.
+  `vam-runtime/src/skills.rs`: `delegate_run_tool_spec` `:597`, `boot_candidate_tools` `:700-720`
+  (push at `:712`); AC1 W2 adds `ask_person_tool_spec` beside it. Forced card and wiring: AC1's
+  `gate_ask_person` in `security.rs` (AC-1.8, before the generic Cedar suspend `:1590-1660`),
+  `host_tools.rs`, `manager.rs`, `session_targets.rs`, `security.rs:5524` catalog.
+- **Release.** `release_agent_wildcard` `api/catalog_release.rs:35-86`; AC1 W2 adds the
+  `ask_person` allow check (AC-1.7); AC2 adds two targets to the same check.
+- **Receipt.** `delegations` / `requestDelegate` / `requestReports` `receipt.rs:942-979`;
+  `DelegationFacts` `:317`, filled `:472` from `delegation::receipt_facts` `delegation.rs:1648`;
+  approvals `:332`, `:460`. AC1 W2 adds `requests[]` beside them.
+- **OpenAPI and docs.** `MessageAuthor` `openapi.yaml:5813-5817` (spec says `:5720`; drift from AC0);
+  `ThreadRequest` arrives with AC1 W3; `docs/src/content/docs/orchestrator/notifications.md`,
+  `docs/src/content/docs/security/run-receipt.md`. SDK `npm run gen` / `check:gen` (`rust.yml:258`).
+- **e2e runner.** `wait-run` (`crates/vam-e2e/src/delegation.rs:17-26`, list at `:133-142`) lists runs
+  **as the identity of the latest run**: after the colleague's run, it cannot see the asker's report
+  run. W0 adds `wait-run.as`. `KINDS` `notifications.rs:117-132` (W0 adds the two kinds). Notification
+  rows match only when their `runId` is one of the scenario's runs (`:306-320`), so the asker's two
+  kinds carry `run_id` = the asking run (O2). `expect: { of: 0, event: outbox.card, fields: {
+  data.card_id, data.data.state } }` already proves a card that follows its child
+  (`the-assistant-hands-work-to-another-agent-and-reports-back.yaml:27`). `stop: { of }`,
+  `thread-records { contains, max }`, `notification-mark { action: get, contains }`,
+  `identity-request` (deactivate) exist.
+- **CI.** `crates/vam-runtime` is a VM path (W2 `lane=yes`); `vam-spec` files (incl. `vam-spec/tests/`)
+  force workspace tests; `e2e/*` selects vam-e2e, vam-spec, vam-orchestrator, vam-cli, vam-schedule;
+  `docs/api/*` selects vam-spec and vam-orchestrator; `docs/*` vam-e2e. A `CI:` line holds at most 20
+  scenario ids.
+
+#### Scenario delta (design/scenarios.md §9)
+
+All six new, layer `process`, `needs: process`, ids verbatim from the spec. One new world piece:
+**`agent-that-answers-colleagues`** (released; rules `builtin:run: allow`, `builtin:ask_person: ask`,
+`builtin:request_reply: ask`, `builtin:request_decline: ask`), picked by the colleague with
+`PUT /v1/me/primary-agent`. The asker uses AC1's `agent-that-asks-colleagues`. People: `org-member`
+(asker), `org-member-email` (ada, the colleague), `org-administrator` (deactivates). Shared opening
+(AC1 S3's first steps, no AC1 W3 assertion): ada picks `agent-that-answers-colleagues`; asker chats
+with `mentions: ["{ada.userId}"]`; mock `ask_person`; approve; ada's `request.received` row read with
+`identity-request` → remember `threadId`, `spaceId`; ada chats into that thread (`chat.thread: { id,
+space }`, AC1 runner). The asker's `ask_person` message carries **no** `e2e-step:` marker, so after
+AC1 W3 prepends the fence, ada's own marker stays the last one. Mock for the asker's report:
+`when: { contains: "<vam:reply" } reply: { text: "…" }`.
+
+| # | Scenario | Change | Proves | Given | Why / authoring notes for W0 |
+|---|---|---|---|---|---|
+| S1 | `a-colleague-answers-and-the-reply-comes-back-to-the-asker` | new | AC-R43, R46, R47, R49, R50, R53, R54, R55, R56 | asker, ada, both agents | opening; ada's mock calls `request_reply {text: <literal>}`; `expect: { approval: pending, tool: request_reply, fields: { approvalMessage: { contains: ["Reply to ", "@{asker.username}", <literal>] }, alwaysOffered: false } }`; approve as ada; tool answer `contains: replied`; ada `notifications: { kind: request.received, state: open, absent: true }`; `thread-info` (as ada) `request.state: replied`, `request.endedAt: present`; asker `notifications: { kind: request.replied, count: 1, fields: { title: { contains: "Reply from" } } }`; `notification-mark: { action: get, kind: request.replied, as: asker, of: asker, contains: <literal> }`; `wait-run: { agent: asks, as: asker }`; `thread-records: { contains: "<vam:reply", max: 1, fields: { message.parts.0.text: { contains: 'outcome="replied"' }, author.kind: person, author.userId: "{ada.userId}" } }`; `thread-records: { kind: task_start, fields: { detail.source.kind: request } }`; `of: 0, event: outbox.card, fields: { data.jig: vam.request, data.data.state: replied }`; ada's run receipt `replies.0.requestId|fromUserId|decision|textDigest` present, text absent (`lacks`); report receipt `requestReply.repliedRunId` present; asker `notifications: { kind: run.finished, run: latest, absent: true }` |
+| S2 | `a-colleague-declines-and-the-asker-is-told` | new | AC-R45 (`request_closed`), R46, R47, R49, R53 | asker, ada, both agents | opening; ada's mock `request_decline {reason: <literal>}`; card `contains: ["Decline the request from", "@{asker.username}", <literal>]`; approve; asker `request.declined` count 1; `notification-mark get … contains: <literal>`; `wait-run as asker` → `thread-records contains: 'outcome="declined"', max: 1`; ada chats again in the request thread, mock `request_reply` → tool answer `contains: request_closed`, `expect: { approval: pending, absent: true }` (or the step's no-approval form AC1 S5 uses) |
+| S3 | `a-denied-reply-leaves-the-request-open` | new | AC-R46 (Deny) | asker, ada, both agents | opening; `request_reply`; card; **deny** as ada; `thread-info` (ada) `request.state: open`; ada `notifications: { kind: request.received, state: open, count: 1 }`; asker `notifications: { kind: request.replied, absent: true }` and `{ kind: request.declined, absent: true }`; asker's agent has no new run (`runs: { count }` on `of: 0`'s agent, as the stop scenario) |
+| S4 | `the-reply-tools-work-only-in-a-request-thread` | new | AC-R45 (`not_a_request_thread`) | ada, `agent-that-answers-colleagues` | ada picks the agent and chats in an ordinary thread (no request needed); mock `request_reply` → tool answer `contains: not_a_request_thread`, no approval; same for `request_decline`. Shortest scenario; no asker |
+| S5 | `a-reply-to-a-busy-asker-waits-and-survives-a-stop` | new | AC-R50 (queued, not steered, kept by Stop) | asker, ada, both agents | opening; asker chats again in **the same Space** `wait: false`, mock `run {command: "sleep 40"}` (`expect: { event: tool.invoked, tool: run }`); ada replies and approves; `stop: { of: <asker's busy run> }`; `wait-run: { agent: asks, as: asker }` → succeeded; `thread-records: { contains: "<vam:reply", min: 1, max: 1 }`; the busy run's thread has no steered `<vam:reply` (`of: <busy>, thread-records … contains: "<vam:reply", absent`/`max: 0` on that run) |
+| S6 | `a-request-to-a-colleague-who-is-deactivated-is-closed-and-reported` | new | AC-R48 (closed), R49, R53, R55 | asker, ada, `org-administrator` as `admin`, both agents | opening up to the request (ada never writes); admin `identity-request post /v1/users/{ada.userId}/deactivate` 200; asker `notifications: { kind: request.declined, within: 30s, fields: { title: { contains: "could not be delivered" } } }`; `of: 0, event: outbox.card, fields: { data.data.state: closed }`; `wait-run: { agent: asks, as: asker }`; `thread-records contains: 'outcome="closed"', max: 1` |
+
+Unit-test proven, no scenario (spec Proves lines): AC-R43 schema half, R44 (release), R45 order and
+App refusals, R47 one-step/replay, R48 expiry and the Space/assistant close cases, R50 never-join
+and end order, R51 (restart sweep), R52 (undelivered), R53 per-outcome neutralising, R56 shape.
+AC-R57 is docs, read in review plus the OpenAPI shape test.
+
+**Must stay green** (all exist and are `active` unless AC1's): AC1's seven (**R-ac1**, active by
+AC1 close); report back **R-rep**: `the-assistant-hands-work-to-another-agent-and-reports-back`,
+`waiting-reports-survive-a-stop-and-arrive-as-one-task`,
+`a-queued-delegation-whose-access-is-removed-reports-not-started`,
+`a-delegation-to-a-busy-space-waits-its-turn`, `a-delegated-agent-cannot-delegate-again`,
+`a-scheduled-assistant-hands-work-off-and-reports-back`,
+`a-scheduled-hand-off-to-a-busy-space-waits-and-reports`; **R-nq**:
+`background-run-end-notifies-and-chat-turn-does-not`, `notifications-are-never-shown-to-another-user`,
+`queued-message-runs-after-the-task`; AC0's six (**R-ac0**). That is 23 ids plus S1 to S6: each wave's
+`CI:` line names the slice its files can break; the rest runs in W3's local check (O14).
+
+**Benchmark delta:** none. AC2 adds a person-to-person reply path and a report source; no line in
+`design/benchmark.md` §1 moves and no baseline run is spent.
+
+#### Items
+
+- [ ] **AC-2.0** (W0, scenarios and runner; sets up the proof of AC-R43 to R56; no requirement
+  flips): S1 to S6 as `status: pending` with `expectFail: { step: when.N, class: product }`, tags
+  from the existing list (`members`, `delegation`, `approval`, `notifications`), `guards` on the files
+  the items below change; world piece `agent-that-answers-colleagues`. Runner (`vam-e2e`,
+  `e2e/README.md`): (a) `wait-run.as: <alias>` lists runs as that identity instead of the latest
+  run's (`check` refuses an unknown alias); (b) `request.replied`, `request.declined` (and
+  `request.received` if AC1 W0 did not) in `KINDS`. Unit tests:
+  `vam-e2e::delegation::tests::wait_run_lists_as_the_named_identity`,
+  `vam-e2e::notifications::tests::request_kinds_are_known` (or the existing kinds test extended).
+  **Red for the right reason** (all class `product`): S1, S2, S3, S5 at ada's chat in the request
+  thread (the mock calls `request_reply` / `request_decline`, not offered: `tool_not_offered`); S4 at
+  ada's chat in her ordinary thread (same); S6 at the asker's `request.declined` expect (none within
+  30 s: no close sweep). **Wrong reasons:** any failure at `given`, at the primary-agent PUT, at the
+  asker's chat with `mentions` or the `ask_person` card/approve (AC1 W1/W2 missing), at reading
+  `request.received` for its `threadId`, at the deactivate call, class `scenario` (no mock rule) or
+  `harness` (a `check` refusal of `wait-run.as` or a kind means the runner part is missing).
+  Checks: `scripts/ci/local.sh --fast --base origin/feat/ask-colleague --scenarios <W0 list>`,
+  `cargo run -p vam-e2e -- check`.
+  `Decide: NOW — proof 3 (AC2 exit), cost 1 (six YAML scenarios, one piece, one runner field), line AC2 exit.`
+- [ ] **AC-2.1** (W1; AC-R47 store side, AC-R48): new `crates/vam-orchestrator/src/requests.rs`
+  (spec names `requests::tests`; if AC1 put the table in `ask_person.rs`, the schema stays there,
+  O1). `enum End { Replied { text, run }, Declined { reason: Option<String>, run }, Expired, Closed }`;
+  `end_on(tx, request_id, end, at) -> Result<bool>`: one conditional
+  `UPDATE requests SET state, reply, reply_digest ('sha256:' of text), reason, replied_run_id, ended_at
+  WHERE request_id = ? AND state = 'open'`; 0 rows → `false` (the first end stands); on the same `tx`
+  resolve her open `request.received` (AC-2.2) and record the asker's notification (AC-2.2).
+  `end_request(store, id, end) -> Result<Ended | AlreadyEnded>` opens the transaction, commits, then
+  emits the card (AC-2.3) and calls `queue_reply_report` (AC-2.4); a crash between commit and queue is
+  covered by AC-R51. `end_due_requests_at(store, now)`: `state = 'open' AND created_at <= now - 14 d`
+  (constant, no env, spec Q4) → `Expired`, in `created_at` order; then each open request: recipient
+  deactivated, `get_space(to_user, to_space)` NotFound, or `agent_usable(space.agent_urn, to_user,
+  <her users_admin>)` false → `Closed`; a changed primary is never read (stays open). A store error
+  decides nothing (later sweep). `end_due_requests(store)` = `_at(now)`; wired in `bin/vamd.rs` at
+  `:647` and `:1046`, before `queue_due_reports`. Tests (spec):
+  `vam-orchestrator::requests::tests::an_open_request_expires_after_14_days_once`,
+  `vam-orchestrator::requests::tests::closed_when_the_space_is_gone_or_the_assistant_unusable_not_when_the_primary_changes`;
+  plus `vam-orchestrator::requests::tests::a_reply_and_the_sweep_racing_end_the_request_once` (two
+  ends on one row: one `true`, one `false`, one notification, `request.received` resolved once).
+  Read the conditional write as reconciliation code.
+  `Decide: NOW — proof 3 (AC2 exit; W2 calls it), cost 2 (new store logic on AC1's table), line AC2 exit.`
+- [ ] **AC-2.2** (W1; AC-R49): `Kind::RequestReplied` (`request.replied`), `Kind::RequestDeclined`
+  (`request.declined`), both `info`, verb `open`, in `Kind::ALL` and the preferences.
+  `record_request_ended(tx, …)`: user `from_user_id`, subject the request id, `run_id` the asking run
+  (O2), Space/thread the asker's, action target the asker's thread; stored title host text with the
+  label at write (O3), body host text, never her words. `request.received` becomes a decision kind;
+  `/acted` answers `decide_required: answer or decline it in the request thread`;
+  `resolve_request_received(tx, request_id, end_state)` closes it with `resolvedReason` the end state
+  and calls `on_resolved(.., Resolved::Notification(id))`. Reads (extending AC-1.12's renderer): list
+  and detail titles from the recipient's id — "Reply from {label}", "{label} declined your request",
+  "Your request to {label} expired", "Your request to {label} could not be delivered"; only
+  `GET /v1/notifications/{id}` attaches her reply or reason whole in `agentText {label: "Approved by
+  {label}, not checked by VAM", text}`, with the 500-character cap not applied to the three request
+  kinds (and still applied to every other kind); a `request.declined` detail carries `endReason`
+  (O7). Tests: `vam-orchestrator::notifications::tests::request_replied_and_declined_are_recorded_without_her_words`,
+  `vam-orchestrator::notifications::tests::request_received_is_a_decision_kind_cleared_only_by_the_end`,
+  `vam-orchestrator::api::notifications::tests::request_end_titles_render_from_ids_and_only_the_detail_attaches_the_whole_text`
+  (8 KiB reply whole; an approval's text still cut at 500; rename shows on the next read),
+  `tests/me_tests.rs::notification_prefs_accept_request_replied_and_declined`.
+  `Decide: NOW — proof 3, cost 1, line AC2 exit.`
+- [ ] **AC-2.3** (W1; AC-R55, AC-R54 recipient half): after each end, AC1's `vam.request` card
+  emitter on the asking run with `card_id` the request id and the end state (works after that run
+  ended, as `emit_card`). Thread detail `request.state` reads the five states and adds `endedAt`
+  (AC-1.10's `ThreadRequest`). Tests: `vam-orchestrator::requests::tests::the_card_follows_the_end_on_an_ended_asking_run`,
+  `vam-orchestrator::api::threads::origin_tests::a_request_thread_reads_its_end_state_and_ended_at`.
+  `Decide: NOW — proof 3, cost 0, line AC2 exit.`
+- [ ] **AC-2.4** (W1; AC-R50, R51, R52, R53): the request report source, beside the delegation one
+  (O1). `RunSource::Request { request_id }` (`request:<id>`, surface system, in `grant_broker`'s
+  match). `reply_message(facts)`: the AC-R53 fence for each outcome through `neutralise` / `attr`
+  (made `pub(crate)`). `queue_reply_report(store, request_id) -> bool`: ended row, `reported_at` NULL;
+  `reply_delivery`: caller from `requests.caller_json` (NULL or unreadable → undelivered
+  `start_failed`), `source = Request`, `not_after = None`, live `to_caller` (deactivated asker or
+  revoked key → `no_access`), asker's Space (`space_gone`), asker's thread (`thread_gone`, O9),
+  `agent_usable` on the Space's agent (`no_access`); then one transaction: `UPDATE requests SET
+  reported_at = ? WHERE request_id = ? AND reported_at IS NULL AND state <> 'open'`, PENDING run
+  insert (`source request:<id>`, owner the asker, idempotency `request-report:<id>`, Space and thread
+  from the row), `vam.v1.run.created`, and when `holding_run_on` the Space a QUEUE row
+  (`request-queue:<id>`, whole run, never a steer); no join lookup at all. Undelivered: same
+  conditional mark with no run, outbox `vam.v1.request.reply_undelivered` `{requestId, fromRunId,
+  reason}` on the asking run. Start: `start_reports` also starts PENDING `request:` runs with no
+  session and no queue row, ordered by `requests.ended_at` (`reply_reports_to_start`,
+  `prepare_reply_report_start`); a busy start queues it (`queue_reply_report_after_busy_start`);
+  `api/queue.rs` rechecks a queued `request:` run and on `fail` writes the undelivered event.
+  `discard_run_inbox` keeps `request:%` QUEUE rows; `run_finished_wanted` false for `request:`.
+  `queue_due_reply_reports(store)` (ended, unreported, `ended_at` order) at both sweeps after
+  `end_due_requests`. Tests (spec): `vam-orchestrator::requests::tests::reply_reports_never_join_and_start_in_end_order`
+  (with a waiting delegation report on the same thread: neither joins),
+  `vam-orchestrator::requests::tests::the_sweep_reports_ended_requests_once_after_a_restart`,
+  `vam-orchestrator::requests::tests::an_undelivered_reply_is_an_outbox_event` (deactivated asker,
+  Space gone, thread gone, assistant unusable; the notification stays readable),
+  `vam-orchestrator::requests::tests::the_reply_fence_is_neutralised_for_each_outcome`; plus
+  `vam-orchestrator::inbox_store::a_stop_keeps_a_queued_reply_report`,
+  `vam-orchestrator::notifications::tests::run_finished_follows_section_2_3` (existing, a `request:`
+  row added). The W1 PR flips AC-R48 to R53 and R55 to `met`, S6 to `active`.
+  `Decide: NOW — proof 3, cost 2 (second report source on the start, queue and stop paths), line AC2 exit.`
+- [ ] **AC-2.5** (W2; AC-R43): guest `request_reply_tool_spec()` (`text`, at most 8 KiB, "approved
+  by the person on a card; no request id: the host reads it from this thread") and
+  `request_decline_tool_spec()` (`reason?`, at most 500 characters) in `vam-runtime/src/skills.rs`
+  beside `delegate_run_tool_spec`, pushed in `boot_candidate_tools` (host advertises; no run input).
+  vamd `request_reply.rs`: `offers_reply` / `offers_decline` = a rule naming exactly
+  `builtin:request_reply` / `builtin:request_decline` with decision **ask** (each tool on its own
+  rule); wired as AC1's `ask_person` in `session_targets.rs`, `manager.rs`, `security.rs` catalog,
+  `host_tools.rs`, approval text branch in `workflow.rs`. Tests (spec):
+  `vam-orchestrator::request_reply::tests::offered_only_with_an_exact_ask_rule`,
+  `vam-runtime::skills::tests::reply_tool_schemas_take_no_request_id`.
+  `Decide: NOW — proof 3, cost 3 (guest path) → kept whole: the tool cannot exist without its schema.`
+- [ ] **AC-2.6** (W2; AC-R44): the AC-1.7 check in `release_agent_wildcard` also refuses `allow` on
+  `builtin:request_reply` and `builtin:request_decline` (400, nothing released). Test (spec):
+  `vam-orchestrator::api::catalog_release::tests::allow_on_the_reply_tools_is_refused`.
+  `Decide: NOW — proof 3, cost 0, line AC2 exit.`
+- [ ] **AC-2.7** (W2; AC-R45, R46): `request_reply::check(store, run_id, tool, args)` in the spec's
+  order: the run's thread (from the run, never the args) has no `origin_request_id`, or the run's
+  owner is not that request's `to_user_id` → `not_a_request_thread:`; shared App run or stored caller
+  with an App key → `request_from_app:`; `runs.source` not NULL → `request_not_from_person:`; request
+  not `open` → `request_closed:`; `text` empty after trim or over 8 KiB, `reason` over 500 characters
+  → typed error; advice text in the `<code>: <advice>` form. `gate_reply_tools` in `security.rs`
+  before the generic Cedar suspend, on AC1's `gate_ask_person` model (O8): a refusal denies with the
+  typed text and no card; otherwise a one-time grant for this exact digest allows (the resumed call),
+  else a custom suspend with "Reply to {label} (@{username})" and the exact text, or "Decline the
+  request from {label} (@{username})" and the reason or "No reason given", names neutralised, a
+  `locked_reason` (no "always", no remembered allow). Checks run before the grant lookup, so a
+  per-digest grant never lets a closed request through. Deny stores nothing. Tests (spec):
+  `vam-orchestrator::request_reply::tests::checks_refuse_in_order_with_no_card`; plus
+  `vam-orchestrator::security::tests::a_reply_tool_refusal_shows_no_card`,
+  `vam-orchestrator::security::tests::an_always_decision_on_a_reply_card_is_not_kept`,
+  `vam-orchestrator::request_reply::tests::the_card_names_the_asker_and_the_exact_text_whatever_the_policy`.
+  Read the whole gate and the thread/owner check as auth code.
+  `Decide: NOW — proof 3, cost 2 (trust decision on the PEP), line AC2 exit.`
+- [ ] **AC-2.8** (W2; AC-R47): `request_reply::run` from the `host_tools.rs` branch: re-run `check`
+  (the Allow re-check); a replay (this run is `replied_run_id`, same end kind, same digest) answers
+  the stored `{requestId, state}`; else `requests::end_request` (AC-2.1) with `Replied` / `Declined`;
+  `AlreadyEnded` → `request_closed:`; answer `{requestId, state}` only after the commit. Test (spec):
+  `vam-orchestrator::request_reply::tests::the_end_is_one_step_and_stored_before_the_answer`. W2 moves
+  S1's `expectFail.step` to its first W3-owned assertion (the report's `author.kind: person` read; no
+  `then` edit). The PR flips AC-R43 to R47 to `met` and S2 to S5 to `active`.
+  `Decide: NOW — proof 3, cost 1, line AC2 exit.`
+- [ ] **AC-2.9** (W3; AC-R54 asker half): `agent_authors` gets a `request:` arm: the run's first user
+  message reads `author {kind: person, userId, label, username}` naming `requests.to_user_id`
+  (`persons_on`, label read when the response is built), both views; `task_start` `detail.source`
+  `{kind: request, requestId, outcome}` (`grants.rs:184-189` dispatch, helper in `requests.rs`).
+  Tests: `vam-orchestrator::api::threads::author_tests::a_reply_report_reads_as_the_recipient_in_both_views`,
+  `vam-orchestrator::requests::tests::a_reply_report_task_start_names_the_request`.
+  `Decide: NOW — proof 3 (AC3b "From" bubbles), cost 1, line AC2 exit.`
+- [ ] **AC-2.10** (W3; AC-R56): receipt facts: on a run that is some request's `replied_run_id`,
+  `replies [{requestId, fromUserId, decision, textDigest}]` (`textDigest` = `reply_digest`, or
+  `sha256:` of the stored reason, absent for a decline without one); on a `request:` run
+  `requestReply {requestId, outcome, repliedRunId}` (`repliedRunId` absent for `expired`/`closed`).
+  Ids and digests only. Test (spec):
+  `vam-orchestrator::receipt::tests::replies_and_request_reply_are_ids_and_digests_only`.
+  `Decide: NOW — proof 3, cost 1, line AC2 exit.`
+- [ ] **AC-2.11** (W3; AC-R57, and the flips): `docs/api/openapi.yaml`: `person` in
+  `MessageAuthor.kind` with `userId`, `username`; task_start source kind `request`; the five
+  `ThreadRequest.state` values and `endedAt`; `request.replied`, `request.declined` (and
+  `endReason`, `agentText` on request kinds); the release 400 lists the reply tools;
+  `npm run gen` in `sdk/typescript`; the two kinds on `orchestrator/notifications.md`; `replies` and
+  `requestReply` on `security/run-receipt.md`; `e2e/docs-features.yaml` / page `proves` only with
+  active scenarios. Test: `vam-spec/tests/openapi_yaml.rs::openapi_has_person_authors_and_request_ends`.
+  The PR flips AC-R54, R56, R57 to `met`, S1 to `active`, and adds the class A rows (O1, O7, O9,
+  line drift) to the spec's changes table; spec `status: verified` at phase close.
+  `Decide: NOW — proof 2, cost 0, line AC2 exit.`
+
+#### Waves
+
+| Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | Lane | Local check | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | AC-2.0 | none (S1 to S6 red, right reason) | none | vam | Sonnet 5.5 low | 75 min | approval; **lands after AC1 W2 merged** (may be written before) | no | `scripts/ci/local.sh --fast --base origin/feat/ask-colleague --scenarios <S-all>,<W0 others>` and `cargo run -p vam-e2e -- check` | `CI: scenarios=a-colleague-answers-and-the-reply-comes-back-to-the-asker,a-colleague-declines-and-the-asker-is-told,a-denied-reply-leaves-the-request-open,the-reply-tools-work-only-in-a-request-thread,a-reply-to-a-busy-asker-waits-and-survives-a-stop,a-request-to-a-colleague-who-is-deactivated-is-closed-and-reported,the-assistant-hands-work-to-another-agent-and-reports-back,waiting-reports-survive-a-stop-and-arrive-as-one-task,a-delegation-to-a-busy-space-waits-its-turn,a-scheduled-assistant-hands-work-off-and-reports-back,the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread` | [ ] | |
+| 1 | AC-2.1 to 2.4 | S6 | AC-R48 to R53, R55 (and the store side of R47, the recipient half of R54) | vam | Sonnet 5.5 medium (second report source across the start, queue, stop and sweep paths, copied line for line from `delegation/report.rs`'s exactly-once pattern; the only new race is one conditional `UPDATE … WHERE state = 'open'`, read by the orchestrator as reconciliation code; one step up to high if a cycle fails) | 180 min | AC1 W2 to build; AC1 W3 merged before the push; W0 merged | no | after merging the lane in, once before the push `scripts/ci/local.sh --fast --base origin/feat/ask-colleague --scenarios <W1 list>` | `CI: scenarios=a-colleague-answers-and-the-reply-comes-back-to-the-asker,a-colleague-declines-and-the-asker-is-told,a-denied-reply-leaves-the-request-open,the-reply-tools-work-only-in-a-request-thread,a-reply-to-a-busy-asker-waits-and-survives-a-stop,a-request-to-a-colleague-who-is-deactivated-is-closed-and-reported,the-assistant-hands-work-to-another-agent-and-reports-back,waiting-reports-survive-a-stop-and-arrive-as-one-task,a-queued-delegation-whose-access-is-removed-reports-not-started,a-delegation-to-a-busy-space-waits-its-turn,a-delegated-agent-cannot-delegate-again,a-scheduled-assistant-hands-work-off-and-reports-back,a-scheduled-hand-off-to-a-busy-space-waits-and-reports,background-run-end-notifies-and-chat-turn-does-not,notifications-are-never-shown-to-another-user,queued-message-runs-after-the-task,decision-anywhere-clears-the-notification,the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread,a-denied-request-sends-nothing,a-tag-sent-to-a-busy-assistant-counts-in-that-task` | [ ] | |
+| 2 | AC-2.5 to 2.8 | S2, S3, S4, S5 | AC-R43 to R47 | vam | **Sonnet 5.5 high**: authorization. It decides who may answer (thread from the run, owner = recipient, person-started, no App), forces a card the policy cannot skip on the PEP path, and writes the other person's end and notification in one step; plus a guest change | 150 min | AC1 W2; built from `claude/ac2-w1` after AC-2.1; pushed after W1 merges | **yes** (`vam-runtime` tool list) | once before the push `scripts/ci/local.sh --fast --base origin/feat/ask-colleague --scenarios <W2 list>` | `CI: scenarios=a-colleague-answers-and-the-reply-comes-back-to-the-asker,a-colleague-declines-and-the-asker-is-told,a-denied-reply-leaves-the-request-open,the-reply-tools-work-only-in-a-request-thread,a-reply-to-a-busy-asker-waits-and-survives-a-stop,a-request-to-a-colleague-who-is-deactivated-is-closed-and-reported,the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread,a-denied-request-sends-nothing,the-assistant-cannot-ask-someone-who-was-not-tagged,a-tag-sent-to-a-busy-assistant-counts-in-that-task,a-colleague-with-no-assistant-cannot-be-asked,approval-suspends-and-resumes,always-allow-and-always-deny-are-remembered,released-agent-approvals-are-once-only,decision-anywhere-clears-the-notification,the-assistant-hands-work-to-another-agent-and-reports-back,a-delegated-agent-cannot-delegate-again,waiting-reports-survive-a-stop-and-arrive-as-one-task,queued-message-runs-after-the-task,notifications-are-never-shown-to-another-user lane=yes` | [ ] | |
+| 3 | AC-2.9 to 2.11 | S1 | AC-R54, R56, R57 | vam | Sonnet 5.5 medium (thread reads, receipt, OpenAPI, SDK, docs; crosses vam-orchestrator, vam-spec tests, sdk) | 120 min | W1 and AC1 W3 to build; merges after W2 | no | after merging W2 in, once before the push `scripts/ci/local.sh --fast --base origin/feat/ask-colleague --scenarios <S-all>,<R-ac1>,<R-rep>,<R-nq>,<R-ac0>` (the whole must-stay-green set, 29 ids, locally), `cargo run -p vam-e2e -- check`, `npm run check:gen` in `sdk/typescript` | `CI: scenarios=a-colleague-answers-and-the-reply-comes-back-to-the-asker,a-colleague-declines-and-the-asker-is-told,a-denied-reply-leaves-the-request-open,the-reply-tools-work-only-in-a-request-thread,a-reply-to-a-busy-asker-waits-and-survives-a-stop,a-request-to-a-colleague-who-is-deactivated-is-closed-and-reported,a-member-finds-colleagues-by-name-to-tag,a-tag-that-is-not-a-colleague-is-refused,the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread,a-denied-request-sends-nothing,the-assistant-cannot-ask-someone-who-was-not-tagged,a-tag-sent-to-a-busy-assistant-counts-in-that-task,a-colleague-with-no-assistant-cannot-be-asked,the-assistant-hands-work-to-another-agent-and-reports-back,waiting-reports-survive-a-stop-and-arrive-as-one-task,a-scheduled-assistant-hands-work-off-and-reports-back,a-persons-message-reads-as-theirs,a-person-thread-reads-as-person-origin,a-member-sets-their-display-name-and-sees-it-everywhere-they-appear,notifications-are-never-shown-to-another-user tests=workspace` | [ ] | |
+
+S-all = S1 to S6; R-ac1, R-rep, R-nq, R-ac0 as above. **Parallel worktrees:** W0 and W1 are written
+at the same time once AC1 W2 merges (W0 is YAML and `vam-e2e`; W1 is `requests.rs` and the report
+paths); W0 pushes first, W1 merges W0 in before its push. W2 branches from `claude/ac2-w1` as soon as
+AC-2.1's `end_request` is committed and is built beside the rest of W1; it rebases on the lane after
+W1 merges. W2 and W3 are built at the same time once W1 merges: they share no source file (W2:
+`request_reply.rs`, `security.rs`, `host_tools.rs`, `manager.rs`, `session_targets.rs`, `workflow.rs`,
+`api/catalog_release.rs`, `vam-runtime`; W3: `delegation/report.rs` `agent_authors`, `api/threads.rs`,
+`grants.rs`, `receipt.rs`, `requests.rs` read helpers, OpenAPI, SDK, docs), only different `Status:`
+lines in the spec. W3 merges after W2 (S1 needs both). Only W3 regenerates the SDK. W3 touches
+`vam-spec/tests/`, so it runs the workspace tests (written as `tests=workspace`); W0, W1, W2 run the
+affected crates. **Cost:** four PRs, each pushed once when ready, fixes batched into one push, at most
+one re-run for an infrastructure failure; only W2 runs the microVM lane (about 10 more minutes). No
+`CI: full`. Folding W3 into W1 would save one CI run but make W1 (already the largest) carry reads,
+receipts and docs and push S1's green to W2 anyway (O13).
+**Deploy note:** W2 changes the guest runtime (`vam-runtime`: the `request_reply` and
+`request_decline` schemas). Every node needs the new runtime image with the new vamd; with an older
+image the two tools are never offered (design §7), so requests stay open until they expire or close,
+and nothing else breaks.
+
+#### Open questions (each with a default)
+
+1. **Where the request report path lives.** The design says the report queue is "generalised to two
+   sources". **Default:** a sibling in `requests.rs` with its own queue, start, recheck and
+   undelivered functions, dispatched at the six call sites in the code map, sharing `neutralise` /
+   `attr` / `one_line` (made `pub(crate)`); no trait over the two. Same behaviour; class A row saying
+   "generalised" is met by the dispatch. A `requests` table created by AC1 in `ask_person.rs` stays
+   there; AC2's end, sweep and report logic go in `requests.rs` (the module the spec's tests name).
+2. **`run_id` on `request.replied` / `request.declined`.** The spec gives none. **Default:** the asking
+   run (`from_run_id`): it is the asker's, it links the notification to the run whose card moves, and
+   the e2e runner matches notification rows only by a scenario run id. Not the replying run (the
+   recipient's; absent for `expired`/`closed`).
+3. **Stored title of the two kinds.** **Default:** host text with the recipient's label at write time
+   ("Your request to Navya could not be delivered"), re-rendered from her id on every read; her words
+   are never stored in the title or body. If the orchestrator reads "host text without the
+   recipient's words" as "no name either", store the label-free form ("Reply received") instead.
+4. **`requests.caller_json` if AC1 merged without it.** **Default:** ask AC1 to add it now (AC1 W1
+   column, AC1 W2 write). Fallback: AC2 W1 adds it with `add_column_if_missing` and writes it in
+   `ask_person::run`; requests made before that read NULL and report as undelivered (`start_failed`),
+   the asker's notification still readable.
+5. **`vam.request` Jig states if AC1 merged with only `open`.** **Default:** AC1 W2 declares all five.
+   Fallback: AC2 W1 widens `spec/jig/builtins/request.json` (selects vam-spec tests; the
+   `jig::check_data` call refuses an end-state card otherwise).
+6. **`request.received` in `vam-e2e` `KINDS` and its cap.** **Default:** AC1 W0 adds the kind and AC1
+   W3 lifts the 500-character cap for it (the AC2 spec-changes row). Fallback: AC2 W0 adds the kind;
+   AC2 W1 lifts the cap.
+7. **Field for the decline reason on the detail, and its values.** AC-R49 says the detail "carries its
+   reason, one of `declined`, `expired`, `closed` or `undeliverable`" but names no field, and design §2
+   maps `closed` → reason `undeliverable` (no end gives `closed` as a reason). **Default:** field
+   `endReason` on `request.declined` details: `declined`, `expired` or `undeliverable` (for `closed`);
+   class A row aligning AC-R49 with design §2. Contract name, orchestrator's call; AC3b reads it.
+8. **Where the reply card is forced, and a Cedar deny.** **Default:** as AC1 O1 (`gate_reply_tools`
+   before the generic Cedar suspend; refusals deny with no card; one-time grant for this exact digest
+   is the only allow; a Cedar deny stays a deny). If "whatever the policy says" is meant to override a
+   deny too: **owner decision needed** (same question as AC1 O1; AC2 follows whatever AC1 settles).
+9. **Asker's thread gone.** Delegation reports check only the Space (`delivery`); AC-R52 also names
+   "the asker's thread gone". **Default:** `get_thread` NotFound → undelivered with a new short reason
+   `thread_gone` (beside `no_access`, `space_gone`, `start_failed`); class A row adding the value.
+10. **Order between delegation and reply reports on one free Space.** The spec orders reply reports by
+    `ended_at` among themselves only. **Default:** the start pass starts delegation reports first (as
+    today), then reply reports by `ended_at`; each is its own run either way.
+11. **Replay vs. second call.** **Default:** a replay is the same run (`replied_run_id`), same end kind
+    and same digest → same answer; anything else on an ended request is `request_closed:`. No call-id
+    column.
+12. **Which runs may answer (spec Q1).** **Default:** the spec's recommendation, approved with the
+    spec: only a run she started herself in the request thread (`runs.source` NULL). Allowing her
+    report runs to answer is wider than the design: **owner decision needed** only if wanted.
+13. **Wave count.** **Default:** W0 + three build waves (W2 ‖ W3). Folding W3 into W1 saves one CI run
+    but delays nothing less and enlarges the medium session's context; folding W3 into W2 makes the
+    high session carry docs and drops the parallelism.
+14. **The 20-id cap.** **Default:** each wave's line holds S-all and the slice its files can break
+    (W1: report paths and notifications; W2: AC1 tool and approval paths; W3: reads and AC1/AC0
+    readers); the whole must-stay-green set (29 ids) runs in W3's local check. A `CI: full` run costs a
+    full suite and is not used.
+15. **Spec line drift.** `MessageAuthor` is at `openapi.yaml:5813` (spec `:5720`), `you_author` at
+    `api/threads.rs:188` (spec `:189`). **Default:** class A wording row in W3.
+
+**Phase close:** S1 to S6 `active` and green in CI; spec `status: verified`; team checklist below
+finalised from S1 to S6; release to `main` on the owner's word together with AC1 and the new runtime
+image (AC3b may start once W1's notification JSON and W3's `author.kind: person` land; AC4 waits for
+the release).
+
+#### Team checklist (AC2, draft)
+
+Setup: deploy vamd, the `vam` CLI **and the new runtime image** from `feat/ask-colleague` (AC1 and
+AC2). AC2 adds no table, column or env var (the `requests` columns came with AC1; expiry is fixed at
+14 days). You need two members, A and B (B with a display name), A's assistant with
+`builtin:ask_person: ask`, B's assistant with `builtin:request_reply: ask` and
+`builtin:request_decline: ask`, and an org admin. Make a request from A to B as in the AC1 checklist
+(steps 2 and 3).
+
+1. B: open the request thread and write "Tell A the contract is in the shared folder". **See:** a card "Reply to A (@a)" with the exact text and no "always" choice.
+2. B: allow it. **See:** the assistant says it replied; B's `request.received` is resolved; `GET` on the request thread shows `request.state: replied` and `endedAt`.
+3. A: `GET /v1/notifications`. **See:** `request.replied` "Reply from B"; `GET /v1/notifications/<id>` shows the whole text, labelled "Approved by B, not checked by VAM". No `run.finished` for the report.
+4. A: open the thread the ask came from. **See:** a new task ran by itself and explains the reply; its first message has `author.kind: person` naming B; the `vam.request` card reads `replied`.
+5. `GET /v1/runs/<B's run>/receipt` and the report run's receipt. **See:** `replies` (ids, a digest, no text) and `requestReply` with B's run id.
+6. Make a second request; B asks her assistant to decline with a reason, then allows. **See:** card "Decline the request from A (@a)"; A gets `request.declined` with the reason in its detail and a report. B then asks it to reply in the same thread. **See:** refused (`request_closed`), no card.
+7. Make a third request; B denies the reply card. **See:** the request stays open; A gets nothing.
+8. B: in an ordinary thread, ask the assistant to reply to A. **See:** refused (`not_a_request_thread`), no card.
+9. A starts a long task in the same Space; B replies to an open request; A presses Stop. **See:** the report task runs once after the stop, not inside the stopped task.
+10. Make a request to B; the org admin deactivates B. **See:** within a few seconds A has "Your request to B could not be delivered", the card reads `closed`, and a report explains it.
+11. Try to release an agent with `builtin:request_reply: allow`. **See:** refused (400).
+
+Expiry (14 days) is not checked by hand; it is proven by a unit test with an injected clock.
+
+Report: "AC2 pass", or the step number with the CLI output, the curl answer or a screenshot.
+
+<!-- Also for the tracker on merge: Phase list row AC2 → "breakdown below, awaiting approval";
+Explicitly later: none new. Progress log: "AC2 breakdown drafted (6 scenarios, W0 + 3 build waves,
+W2 ‖ W3; AC2 W0 lands after AC1 W2)". Hand the three AC1 gaps (caller_json, Jig states, KINDS and
+cap) to the AC1 orchestrator before AC1 W1/W2 push. -->
+
 ### Phase AC3a — App names
 
 **Goal:** everywhere the Squrell App shows a person (header, Profile, org users, access requests,
@@ -1179,3 +1620,4 @@ Report: "AC3a pass", or the step number with a screenshot.
 | 2026-12-07 | AC1, AC3a | Specs approved (coordinator for Roshan, fast-track); breakdowns drafted (AC1 W0-W3, AC3a W0-W4), awaiting approval |
 | 2026-12-07 | AC0 | CLOSED: W2 #313 merged. 18/18 requirements met, 6 new scenarios active and green in CI, 5 regression green. Fix cycles: W1 1 (clippy), W2 1 (scenario read as admin, approved; OpenAPI ApiError bodies). Spec verified. |
 | 2026-12-07 | AC2 | Spec approved (coordinator for Roshan, fast-track), AC-R43..R57 |
+| 2026-12-07 | AC1, AC3a, AC2 | AC1 W0 #315 open, W1 built; AC3a W0 #62 merged, W1 #63 open; AC2 breakdown drafted (W0-W3), awaiting approval |

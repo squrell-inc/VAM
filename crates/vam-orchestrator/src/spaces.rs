@@ -972,7 +972,6 @@ pub(crate) fn create_sub_agent_thread_in(
 /// A new thread for a request on the recipient's Space (owner checked), on a connection the
 /// caller holds: `created_via = 'run'` (today's set), `origin_kind = request` and the request id.
 /// The label is a snapshot ("Request from {asker}").
-#[allow(dead_code)] // called by `ask_person` (AC1 W2)
 pub(crate) fn create_request_thread_in(
     conn: &Connection,
     owner: &str,
