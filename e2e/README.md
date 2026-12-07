@@ -490,7 +490,9 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   items by index, e.g. `receipt.toolCalls.lines.0.tool`). A non-2xx answer is `product`, even when
   every field is `absent`.
 - Any `fields` family (event, approval, gate, node, receipt) also takes `{ present: true }` and
-  `{ absent: true }` (a missing path or `null` is absent; `false` flips the meaning).
+  `{ absent: true }` (a missing path or `null` is absent; `false` flips the meaning). A wanted `false`
+  is also met by a field the API left out (proto3 JSON omits `false`), but only when the field's
+  parent object exists in the answer, so a typo in a parent path still fails.
 - `verify-receipt: {}` writes the latest run's receipt under a scratch directory and runs the
   built `vam receipt verify <file>` (path in `VAM_E2E_CLI`, exported by `run.sh`) with no host and
   no key; it passes on exit 0. `verify-receipt: { tamper: true }` changes one byte inside the

@@ -3074,16 +3074,21 @@ fn presence_want(want: &serde_yaml::Value) -> Option<(&'static str, bool)> {
     Some((name, v.as_bool()?))
 }
 
-/// Does `got` (the value at the path, if any) satisfy `want`? `{ absent: true }` wants no
-/// value (or `null`), `{ present: true }` wants one; `false` flips each.
-fn field_matches(got: Option<&Value>, want: &serde_yaml::Value) -> bool {
+/// Does the value at `path` in `root` satisfy `want`? `{ absent: true }` wants no value (or
+/// `null`), `{ present: true }` wants one; `false` flips each. The API's proto3 JSON leaves a
+/// `false` bool out, so a wanted `false` is also met by an omitted field, but only when the
+/// field's parent object exists in the answer: a typo in a parent path still fails.
+fn field_matches(root: &Value, path: &str, want: &serde_yaml::Value) -> bool {
+    let got = get_path(root, path);
     if let Some((kind, on)) = presence_want(want) {
         let there = got.is_some_and(|g| !g.is_null());
         return there == ((kind == "present") == on);
     }
-    // The API's proto3 JSON leaves a `false` bool out, so a wanted `false` is met by no value.
     if got.is_none() && want.as_bool() == Some(false) {
-        return true;
+        return match path.rsplit_once('.') {
+            Some((parent, _)) => get_path(root, parent).is_some_and(Value::is_object),
+            None => root.is_object(),
+        };
     }
     got.is_some_and(|g| value_matches(g, want))
 }
@@ -3096,7 +3101,7 @@ fn field_problems(
     let mut bad = Vec::new();
     for (path, want) in fields {
         let got = get_path(body, path);
-        if field_matches(got, want) {
+        if field_matches(body, path, want) {
             continue;
         }
         match got {
@@ -3210,7 +3215,7 @@ pub fn claims_match(
         && step.is_none_or(|st| claims["stepId"].as_str() == Some(st))
         && fields
             .iter()
-            .all(|(path, want)| field_matches(get_path(claims, path), want))
+            .all(|(path, want)| field_matches(claims, path, want))
 }
 
 /// Does run event `ev` (`{eventType, payload}`) match an `expect: {event, tool, fields}`?
@@ -3274,7 +3279,7 @@ pub fn event_matches(
     }
     fields
         .iter()
-        .all(|(path, want)| field_matches(get_path(&payload, path), want))
+        .all(|(path, want)| field_matches(&payload, path, want))
 }
 
 /// The body of a decision. vamd takes `remember` only with the decision it implies (Always
@@ -4279,22 +4284,22 @@ fn first_str(values: &[&Value]) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_wanted_false_is_met_by_a_value_the_api_left_out() {
-        let body = json!({"alwaysOffered": true, "target": "x"});
+    fn a_wanted_false_is_met_by_a_field_the_api_left_out_under_an_existing_parent() {
+        let body = json!({"alwaysOffered": true, "target": "x", "card": {"title": "t"}});
         let want = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
-        // proto3 JSON omits `false`, so an absent field reads as false...
-        assert!(field_matches(get_path(&body, "missing"), &want("false")));
-        // ...but never as true, and a present value is compared as before.
-        assert!(!field_matches(get_path(&body, "missing"), &want("true")));
-        assert!(!field_matches(
-            get_path(&body, "alwaysOffered"),
-            &want("false")
-        ));
-        assert!(field_matches(
-            get_path(&body, "alwaysOffered"),
-            &want("true")
-        ));
-        assert!(!field_matches(get_path(&body, "missing"), &want("x")));
+        // proto3 JSON omits `false`, so an omitted field reads as false when its parent exists
+        // (the answer itself, or an object inside it)...
+        assert!(field_matches(&body, "missing", &want("false")));
+        assert!(field_matches(&body, "card.locked", &want("false")));
+        // ...but a typo in the parent path still fails, and so does a parent that is no object.
+        assert!(!field_matches(&body, "crad.locked", &want("false")));
+        assert!(!field_matches(&body, "card.deeper.locked", &want("false")));
+        assert!(!field_matches(&body, "target.locked", &want("false")));
+        // It never reads as true, and a present value is compared as before.
+        assert!(!field_matches(&body, "missing", &want("true")));
+        assert!(!field_matches(&body, "alwaysOffered", &want("false")));
+        assert!(field_matches(&body, "alwaysOffered", &want("true")));
+        assert!(!field_matches(&body, "missing", &want("x")));
     }
 
     #[test]

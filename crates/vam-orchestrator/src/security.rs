@@ -2471,7 +2471,7 @@ impl SessionSecurityContext {
     /// 2. A duplicate of a request already sent passes with no card: the host tool answers the
     ///    first request and stores nothing.
     /// 3. A one-time grant for this exact args digest (the call resumed after Allow) allows. The
-    ///    host tool spends it, and runs the checks again.
+    ///    gate spends it on sight (allow or deny), and the host tool runs the checks again.
     /// 4. Otherwise the call parks on the host's own card: "To {label} (@{username})" and the
     ///    exact text, no "always" choice, nothing to amend, whatever the policy says.
     ///
@@ -2495,13 +2495,19 @@ impl SessionSecurityContext {
             .map(|r| r.urn.as_str())
             .unwrap_or("");
         let args = request.arguments.clone().unwrap_or_default();
+        // The one-time approval is spent the moment the gate looks at it, whatever the gate
+        // then decides: an allow uses it up, and a denial (a check that fails on resume, a
+        // guest that dies before executing) leaves nothing behind for a later identical call
+        // to ride on.
+        let granted = self.store_has_grant(store, crate::ask_person::TOOL, args_digest);
+        if granted {
+            store.delete_hitl_grant(&self.session_id, crate::ask_person::TOOL, args_digest);
+        }
         let checked = match crate::ask_person::check(store, run_id, &args) {
             Ok(checked) => checked,
             Err(message) => return deny(message),
         };
-        if checked.duplicate.is_some()
-            || self.store_has_grant(store, crate::ask_person::TOOL, args_digest)
-        {
+        if checked.duplicate.is_some() || granted {
             return allowed;
         }
         let Some(key) = lease_attempt_key(request.lease.as_ref()) else {
@@ -5960,6 +5966,112 @@ pub(crate) mod permissions_mode_tests {
             .query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0))
             .unwrap();
         assert_eq!(requests, 0);
+    }
+
+    fn ask_grant_request(message: &str) -> (ToolIntentRequest, String) {
+        let request = ToolIntentRequest {
+            lease: Some(lease()),
+            tool_name: "ask_person".to_string(),
+            arguments: Some(ask_args("ada", message)),
+            arguments_digest: None,
+            script_digest: Some(ask_script_digest()),
+            call_id: "call-ask".to_string(),
+        };
+        let digest = vam_spec::canonical_args_digest(request.arguments.as_ref()).unwrap();
+        (request, digest)
+    }
+
+    fn give_ask_grant(store: &SqliteWorkflowStore, session: &str, tool: &str, digest: &str) {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO hitl_grants (session_id, tool_name, args_digest) VALUES (?1, ?2, ?3)",
+                rusqlite::params![session, tool, digest],
+            )
+            .unwrap();
+    }
+
+    fn allow_outcome() -> DecisionOutcome {
+        DecisionOutcome::Allow {
+            matching_policies: vec![],
+        }
+    }
+
+    /// The one-time approval is spent at the gate when it lets the call through: the same text
+    /// sent again parks on a new card.
+    #[test]
+    fn ask_person_grant_is_spent_at_the_gate() {
+        let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
+        let ctx = context(&store);
+        let (request, digest) = ask_grant_request("Please send the figures");
+        give_ask_grant(&store, SESSION, "ask_person", &digest);
+        assert!(ctx
+            .gate_ask_person(&store, &request, &digest, allow_outcome())
+            .is_allowed());
+        assert!(!store.has_hitl_grant(SESSION, "ask_person", &digest));
+        let again = ctx.gate_ask_person(&store, &request, &digest, allow_outcome());
+        assert!(
+            matches!(again, DecisionOutcome::Suspend { .. }),
+            "{again:?}"
+        );
+        assert_eq!(pending_count(&store), 1);
+    }
+
+    /// A check that fails when the call resumes after Allow denies, and leaves no grant for a
+    /// later identical call to skip the card with.
+    #[test]
+    fn a_denied_ask_person_after_allow_leaves_no_grant() {
+        let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
+        let ctx = context(&store);
+        let (request, digest) = ask_grant_request("Please send the figures");
+        give_ask_grant(&store, SESSION, "ask_person", &digest);
+        // Ada is no longer tagged when the call resumes.
+        crate::ask_person::test_support::seed_run_place(&store, RUN, LOCAL_USER_ID, &["bob"]);
+        let denied = ctx.gate_ask_person(&store, &request, &digest, allow_outcome());
+        assert!(matches!(denied, DecisionOutcome::Deny { .. }), "{denied:?}");
+        assert!(!store.has_hitl_grant(SESSION, "ask_person", &digest));
+        // Tagged again, the identical call asks anew: no card is skipped.
+        crate::ask_person::test_support::seed_run_place(&store, RUN, LOCAL_USER_ID, &["ada"]);
+        let response = ask_call(&ctx, &store, "ada", "Please send the figures");
+        assert_eq!(response.disposition, Disposition::Suspended as i32);
+        assert_eq!(pending_count(&store), 1);
+    }
+
+    /// A resume moves an `ask_person` approval to the new session and no further: the parked
+    /// session no longer holds it, and once the gate has spent it nothing is left to carry into
+    /// the next resume. Other tools' grants are still copied.
+    #[test]
+    fn a_resumed_session_does_not_inherit_an_ask_person_grant() {
+        let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
+        let (request, digest) = ask_grant_request("Please send the figures");
+        give_ask_grant(&store, SESSION, "ask_person", &digest);
+        give_ask_grant(&store, SESSION, "write_file", "other-digest");
+        store
+            .copy_session_hitl_grants(SESSION, "sess-resumed")
+            .unwrap();
+        assert!(store.has_hitl_grant("sess-resumed", "write_file", "other-digest"));
+        assert!(store.has_hitl_grant("sess-resumed", "ask_person", &digest));
+        assert!(
+            !store.has_hitl_grant(SESSION, "ask_person", &digest),
+            "the approval lives in one session only"
+        );
+        // A second resume of the parked session carries no ask_person grant forward.
+        store
+            .copy_session_hitl_grants(SESSION, "sess-second")
+            .unwrap();
+        assert!(!store.has_hitl_grant("sess-second", "ask_person", &digest));
+        // The resumed session's gate spends it; a later resume carries nothing.
+        let mut ctx = context(&store);
+        ctx.session_id = "sess-resumed".to_string();
+        assert!(ctx
+            .gate_ask_person(&store, &request, &digest, allow_outcome())
+            .is_allowed());
+        store
+            .copy_session_hitl_grants("sess-resumed", "sess-third")
+            .unwrap();
+        assert!(!store.has_hitl_grant("sess-third", "ask_person", &digest));
     }
 
     #[test]

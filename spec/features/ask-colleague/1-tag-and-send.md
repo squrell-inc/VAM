@@ -321,3 +321,6 @@ Pending coordinator approval (to be recorded as: approved by the coordinator for
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-07 | AC-R26 | A | orchestrator | #316 | Mentions on messages are derived at read time from the stored ids (plan default, approved by the coordinator), not recorded on the log entry. |
+| 2026-12-07 | AC-R32 | A | orchestrator | #316 | The duplicate case is proven by unit test (an_ask_person_duplicate_shows_no_card); the scenario has no duplicate step. |
+| 2026-12-07 | runner | A | orchestrator | #316 | vam-e2e changes: `approve` picks the latest run with a pending approval; the runs count includes refused starts; a wanted `false` matches an omitted field under an existing parent. |

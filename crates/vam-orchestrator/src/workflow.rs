@@ -1732,6 +1732,13 @@ impl SqliteWorkflowStore {
              SELECT ?1, tool_name, args_digest FROM hitl_grants WHERE session_id = ?2",
             params![to_session, from_session],
         )?;
+        // An `ask_person` grant is a one-time approval of one send: it moves to the resumed
+        // session and never lives in two, so a second resume of the same parked session cannot
+        // hand the same approval out again.
+        connection.execute(
+            "DELETE FROM hitl_grants WHERE session_id = ?1 AND tool_name = ?2",
+            params![from_session, crate::ask_person::TOOL],
+        )?;
         Ok(())
     }
 
