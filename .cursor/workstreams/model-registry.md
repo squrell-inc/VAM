@@ -3,14 +3,14 @@
 ```yaml
 status: active
 slug: model-registry
-current_phase: MR2, MR3
+current_phase: release (all phases verified)
 branch: feat/model-registry
 design_docs:
   - design/model-registry.md            # approved 2026-12-07
 specs:
   - spec/features/model-registry/1-model-records.md   # MR1, verified 2026-12-07 (MR-R1 to MR-R22)
-  - spec/features/model-registry/2-usage-and-cost.md  # MR2, approved 2026-12-07 (MR-R23 to MR-R31)
-  - spec/features/model-registry/3-app-picker.md      # MR3, approved 2026-12-07 (MR-R32 to MR-R36, Squrell-App)
+  - spec/features/model-registry/2-usage-and-cost.md  # MR2, verified 2026-12-07 (MR-R23 to MR-R31)
+  - spec/features/model-registry/3-app-picker.md      # MR3, verified 2026-12-07 (MR-R32 to MR-R36, Squrell-App)
 ```
 
 ## Goal
@@ -118,3 +118,4 @@ Cost: three fast-tier PRs (affected crates + named process scenarios), no microV
 | 2026-12-07 | MR1 | W1 merged (#327, spec review 17/17 met, CI green). W2 built: S6, S7, S9 green, 0 fix cycles; S7 W0 setup step corrected (allowlist route is name-based); e2e runner removes operator model rows at teardown |
 | 2026-12-07 | MR1 | W2 merged (#331; review: preference path now skips text-less records too). MR1 VERIFIED: 9/9 scenarios active and green, 22/22 met, 0 fix cycles |
 | 2026-12-07 | MR2 | Built in one wave: 2 scenarios red-right-reason then green; 9/9 met. Catalog keeps record ids (`pricing_record_id`) |
+| 2026-12-07 | MR2, MR3 | MR2 merged (#333, CI green) and VERIFIED; MR3 merged (Squrell-App #72, mocks answer GET /v1/models) and VERIFIED. Lane ready for the combined release |
