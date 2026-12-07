@@ -334,12 +334,13 @@ Existing scenarios that must stay green: `new-user-gets-a-generated-id-it-cannot
 
 ## Owner decisions (Roshan, 2026-12-05)
 
-Roshan approved the spec on 2026-12-05. Q1 and Q3 to Q12 take the recommended answers. Q2
-(the `owner` person on catalog records, which needs proto messages beyond design section 8) is
-waiting for his explicit yes or no. Until he answers, AC-R13 and
-`a-catalog-agent-shows-its-owners-display-name` stay conditional and are not built.
+Roshan approved the spec on 2026-12-05. Q1 and Q3 to Q12 take the recommended answers. On
+2026-12-07 he answered Q2 yes: catalog records gain `owner` as a proto `Person` (AC-R13 and
+`a-catalog-agent-shows-its-owners-display-name` are in AC0). Marketplace installs, owned by
+`marketplace:<id>`, carry no `owner`; the app names them from the existing `origin`.
 
 ## Spec changes
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-07 | AC-R13, AC-R18 | B | Roshan | direct commit | Q2 yes: `Person` proto message and `owner` on AgentRecord, GetAgentResponse, PlaybookRecord, SkillRecord, SkillPackageRecord (beyond design section 8). |
