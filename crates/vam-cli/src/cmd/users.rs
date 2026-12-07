@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
-use vam_spec::v1::CreateUserRequest;
+use vam_spec::v1::{CreateUserRequest, PutUserDisplayNameRequest};
 
 use crate::client::{self, Client};
 use crate::config;
@@ -20,6 +20,16 @@ pub enum UsersCmd {
         /// password is never taken from argv.
         #[arg(long)]
         password_from_env: String,
+        /// How the user is shown to other people (1 to 64 characters).
+        #[arg(long)]
+        display_name: Option<String>,
+    },
+    /// Set or clear a user's display name (an empty name clears it). Requires `users:admin`.
+    SetName {
+        /// The user's id (see `vam users ls`).
+        user_id: String,
+        /// The new display name; `""` clears it.
+        name: String,
     },
 }
 
@@ -39,16 +49,29 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: UsersCmd) -> 
             username,
             role,
             password_from_env,
+            display_name,
         } => {
             let password = read_password_env(&password_from_env)?;
             let req = CreateUserRequest {
                 username,
                 password,
                 role,
+                display_name: display_name.unwrap_or_default(),
                 ..Default::default()
             };
             let body = c
                 .post_json("/v1/users", "vam.v1.CreateUserRequest", &req, None)
+                .await?;
+            client::print_json(&body);
+        }
+        UsersCmd::SetName { user_id, name } => {
+            let body = c
+                .put_json(
+                    &format!("/v1/users/{}/display-name", user_id),
+                    "vam.v1.PutUserDisplayNameRequest",
+                    &set_name_request(&name),
+                    None,
+                )
                 .await?;
             client::print_json(&body);
         }
@@ -66,7 +89,14 @@ fn read_password_env(var: &str) -> Result<String> {
     Ok(password)
 }
 
-/// `USER ID  USERNAME  ROLE  STATE`.
+/// The request for `set-name`: an empty name is sent as empty and clears the name.
+fn set_name_request(name: &str) -> PutUserDisplayNameRequest {
+    PutUserDisplayNameRequest {
+        display_name: name.to_string(),
+    }
+}
+
+/// `USER ID  USERNAME  NAME  ROLE  STATE`.
 pub fn format_users(body: &str) -> String {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
         return body.to_string();
@@ -87,12 +117,13 @@ pub fn format_users(body: &str) -> String {
             vec![
                 text(u, "userId"),
                 text(u, "username"),
+                text(u, "displayName"),
                 text(u, "role"),
                 state.to_string(),
             ]
         })
         .collect();
-    super::access::table(&["USER ID", "USERNAME", "ROLE", "STATE"], &rows)
+    super::access::table(&["USER ID", "USERNAME", "NAME", "ROLE", "STATE"], &rows)
 }
 
 #[cfg(test)]
@@ -106,5 +137,25 @@ mod tests {
         assert!(out.starts_with("USER ID"), "{out}");
         assert!(out.contains("usr_1") && out.contains("active"), "{out}");
         assert!(out.contains("deactivated"), "{out}");
+    }
+
+    #[test]
+    fn users_table_shows_a_name_column() {
+        let body = r#"{"users":[{"userId":"usr_1","username":"ada","displayName":"Ada Lovelace","role":"member"},{"userId":"usr_2","username":"bob","role":"member"}]}"#;
+        let out = format_users(body);
+        let header = out.lines().next().unwrap();
+        assert!(
+            header.contains("USERNAME") && header.contains("NAME"),
+            "{out}"
+        );
+        assert!(out.contains("Ada Lovelace"), "{out}");
+        let bob = out.lines().find(|l| l.contains("usr_2")).unwrap();
+        assert!(!bob.contains("Ada"), "{out}");
+    }
+
+    #[test]
+    fn set_name_takes_an_empty_name() {
+        assert_eq!(set_name_request("").display_name, "");
+        assert_eq!(set_name_request("Ada L").display_name, "Ada L");
     }
 }

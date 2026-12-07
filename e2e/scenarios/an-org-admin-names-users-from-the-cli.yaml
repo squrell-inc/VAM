@@ -18,5 +18,4 @@ guards:
   - vam:crates/vam-cli/src/main.rs
   - vam:crates/vam-cli/src/cmd/users.rs
   - vam:crates/vam-orchestrator/src/api/users_admin.rs
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

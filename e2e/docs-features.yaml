@@ -143,19 +143,25 @@ features:
       - crates/vam-orchestrator/tests/login_tests.rs
   - id: login-refresh-logout-who-am-i
     area: "Auth and users"
-    surface: "CLI vam login, vam logout; API /v1/login, /v1/login/refresh, /v1/logout, /v1/me"
+    surface: "CLI vam login, vam logout; API /v1/login, /v1/login/refresh, /v1/logout, /v1/me (displayName), PUT /v1/me/display-name"
     dev: [getting-started/cli]
     arch: [orchestrator/user-isolation]
     proves:
       - crates/vam-orchestrator/tests/login_tests.rs
       - crates/vam-orchestrator/tests/me_tests.rs
+      - a-member-sets-their-display-name-and-sees-it-everywhere-they-appear
+      - a-display-name-that-breaks-the-rules-is-refused
   - id: users-and-roles-deactivate-password-reset-publish
     area: "Auth and users"
-    surface: "CLI vam users create; API /v1/users…, /v1/catalog/reassign-owner"
+    surface: "CLI vam users create (--display-name), vam users ls (NAME), vam users set-name; API /v1/users…, PUT /v1/users/{id}/display-name, /v1/catalog/reassign-owner"
     dev: [getting-started/users-and-roles]
     arch: [orchestrator/user-isolation]
     proves:
       - member-chats-with-a-released-agent
+      - an-org-admin-names-a-user-and-creates-one-with-a-name
+      - an-org-admin-names-users-from-the-cli
+      - an-access-request-shows-the-requesters-display-name
+      - a-catalog-agent-shows-its-owners-display-name
   - id: generated-user-ids-and-case-insensitive-login-names
     area: "Auth and users"
     surface: "API POST /v1/users, /v1/login, /v1/users/:id/keys; CLI vam keys create --user-id; vamd --rename-user"

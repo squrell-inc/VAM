@@ -797,6 +797,8 @@ pub struct AccessView {
     pub row: AccessRow,
     pub agent_display_name: Option<String>,
     pub username: Option<String>,
+    /// Display name, else username; `None` exactly when `username` is.
+    pub label: Option<String>,
 }
 
 /// `show_agent` is false when the rule gives Hidden for the reader: the agent's name is left out.
@@ -806,13 +808,16 @@ pub(crate) fn access_view_on(c: &Connection, row: AccessRow, show_agent: bool) -
     } else {
         None
     };
-    let username = crate::users::get_user_on(c, &row.user_id)
-        .ok()
-        .map(|user| user.username);
+    let user = crate::users::get_user_on(c, &row.user_id).ok();
+    let label = user
+        .as_ref()
+        .map(|u| u.display_name.clone().unwrap_or_else(|| u.username.clone()));
+    let username = user.map(|u| u.username);
     AccessView {
         row,
         agent_display_name,
         username,
+        label,
     }
 }
 
@@ -1065,6 +1070,8 @@ fn list_access_on(
 pub struct AdminEntry {
     pub user_id: String,
     pub username: Option<String>,
+    /// Display name, else username; `None` exactly when `username` is.
+    pub label: Option<String>,
     pub added_by: String,
     pub added_at: i64,
     pub deactivated: bool,
@@ -1076,7 +1083,7 @@ pub(crate) fn list_admins_on(
     urn: &str,
 ) -> Result<Vec<AdminEntry>, OrchestratorError> {
     let mut stmt = c.prepare(
-        "SELECT ad.user_id, u.username, ad.added_by, ad.added_at, u.deactivated_at IS NOT NULL
+        "SELECT ad.user_id, u.username, COALESCE(NULLIF(u.display_name, ''), u.username), ad.added_by, ad.added_at, u.deactivated_at IS NOT NULL
          FROM agent_admins ad LEFT JOIN users u ON u.user_id = ad.user_id
          WHERE ad.urn = ?1 ORDER BY ad.added_at, ad.rowid",
     )?;
@@ -1085,9 +1092,10 @@ pub(crate) fn list_admins_on(
             Ok(AdminEntry {
                 user_id: r.get(0)?,
                 username: r.get(1)?,
-                added_by: r.get(2)?,
-                added_at: r.get(3)?,
-                deactivated: r.get(4)?,
+                label: r.get(2)?,
+                added_by: r.get(3)?,
+                added_at: r.get(4)?,
+                deactivated: r.get(5)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

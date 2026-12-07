@@ -183,7 +183,7 @@ Proves: an-access-request-shows-the-requesters-display-name
 Contract: GET /v1/access-requests, GET /v1/me/access, POST /v1/agents/{urn}/access,
 POST /v1/access-requests/{id}/decide, POST /v1/agents/{urn}/access/{userId}/revoke (`AccessRequest.label`);
 GET and PUT /v1/agents/{urn}/admins (`AgentAdmin.label`)
-Status: pending
+Status: met
 
 **AC-R13** WHEN a catalog record that carries `ownerUserId` today is returned (`AgentRecord`,
 `GetAgentResponse`, `PlaybookRecord`, `SkillRecord`, `SkillPackageRecord`) and the owner is a
@@ -192,7 +192,7 @@ user row that is not a `marketplace:<id>` row THE SYSTEM SHALL add `owner` as a 
 answered as recommended).
 Proves: a-catalog-agent-shows-its-owners-display-name
 Contract: GET /v1/agents, GET /v1/agents/{urn}, GET /v1/playbooks, GET /v1/skills, skill package reads (`owner`, Person)
-Status: pending
+Status: met
 
 **AC-R14** WHEN a display name is set, changed or cleared THE SYSTEM SHALL return the new value
 (or the username after a clear) on the next read of every field in AC-R10 to AC-R13, reading
@@ -200,20 +200,20 @@ names from `users` when each response is built and never copying them into anoth
 Proves: an-access-request-shows-the-requesters-display-name,
 a-member-sets-their-display-name-and-sees-it-everywhere-they-appear
 Contract: the fields of AC-R10 to AC-R13
-Status: pending
+Status: met
 
 **AC-R15** WHEN an org admin runs `vam users create … --display-name <name>` THE SYSTEM SHALL send
 it as `displayName` on `POST /v1/users`, and WHEN they run `vam users ls` THE SYSTEM SHALL print a
 NAME column holding each user's display name, blank when none (crates/vam-cli/src/cmd/users.rs:9-23,
 :69-95; the design's `vam users list` is the existing `ls`).
 Proves: an-org-admin-names-users-from-the-cli
-Status: pending
+Status: met
 
 **AC-R16** WHEN an org admin runs `vam users set-name <user-id> <name>` THE SYSTEM SHALL call
 `PUT /v1/users/{id}/display-name` with a fresh `Idempotency-Key` and print the user, an empty
 `<name>` clearing the name, and print the server's `display_name_invalid:` message on a 400.
 Proves: an-org-admin-names-users-from-the-cli
-Status: pending
+Status: met
 
 **AC-R17** WHEN the AC0 release PR is opened THE SYSTEM SHALL document in `docs/api/openapi.yaml` the two new
 routes (scopes, `Idempotency-Key`, 400 `display_name_invalid:`, 403, 404), `displayName` on
@@ -227,7 +227,7 @@ Proves: Unproven (a docs and contract check, read in review: no CI check compare
 .github/workflows/rust.yml:258, only keeps sdk/typescript/src/generated/openapi.d.ts in step
 with the file)
 Contract: docs/api/openapi.yaml
-Status: pending
+Status: met
 
 **AC-R18** WHEN the AC0 release PR is opened THE SYSTEM SHALL add, with new field numbers only,
 `display_name` to `UserAccount`, `CreateUserRequest` and `GetMeResponse`

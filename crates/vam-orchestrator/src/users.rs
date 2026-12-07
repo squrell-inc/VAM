@@ -1676,6 +1676,51 @@ pub fn validate_display_name(raw: &str) -> Result<Option<String>, OrchestratorEr
     Ok(Some(trimmed.to_string()))
 }
 
+/// The person a user id names: display name else username as `label`. `None` for an unknown id
+/// and for a `marketplace:<id>` owner row (not a person). An empty id reads as the seeded `local`.
+pub(crate) fn person_on(
+    connection: &rusqlite::Connection,
+    user_id: &str,
+) -> Option<vam_spec::v1::Person> {
+    let id = if user_id.is_empty() { "local" } else { user_id };
+    if id.starts_with("marketplace:") {
+        return None;
+    }
+    connection
+        .query_row(
+            "SELECT user_id, username, display_name FROM users WHERE user_id = ?1",
+            [id],
+            |r| {
+                let username: String = r.get(1)?;
+                let name: Option<String> = r.get(2)?;
+                Ok(vam_spec::v1::Person {
+                    user_id: r.get(0)?,
+                    label: name
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| username.clone()),
+                    username,
+                })
+            },
+        )
+        .ok()
+}
+
+/// [`person_on`] for many ids: one lookup per distinct id, read at call time.
+pub(crate) fn persons_on<'a>(
+    connection: &rusqlite::Connection,
+    user_ids: impl Iterator<Item = &'a str>,
+) -> std::collections::HashMap<String, vam_spec::v1::Person> {
+    let mut out = std::collections::HashMap::new();
+    for id in user_ids {
+        if !out.contains_key(id) {
+            if let Some(p) = person_on(connection, id) {
+                out.insert(id.to_string(), p);
+            }
+        }
+    }
+    out
+}
+
 /// [`SqliteWorkflowStore::get_user`] on a connection the caller already holds.
 pub(crate) fn get_user_on(
     connection: &rusqlite::Connection,

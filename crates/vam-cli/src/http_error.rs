@@ -754,6 +754,18 @@ mod tests {
     }
 
     #[test]
+    fn display_name_invalid_is_printed_as_sent() {
+        let msg = "display_name_invalid: a display name may not equal another user's username";
+        let raw = body("InvalidContract", msg, false);
+        let text = failure("PUT", "/v1/users/usr_1/display-name", 400, &raw).to_string();
+        assert!(text.contains("display_name_invalid:"), "{text}");
+        assert!(
+            text.contains("may not equal another user's username"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_space_bound_to_another_agent_says_how_to_pick() {
         let raw = body(
             "Conflict",
