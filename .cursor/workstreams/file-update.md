@@ -95,6 +95,12 @@ Cost: two wave PRs, each the fast tier plus 2 scenarios and one microVM lane run
    `process_vmm.rs`. Default: yes, leave the process backend as is.
 2. A failing `lchown` inside a skipped `.vam` is never attempted. Default: yes.
 
+## Release notes
+
+- Commits 9f1d38a and f955eea on `fix/file-update` carry Co-Authored-By / Claude-Session trailers
+  (AGENTS.md §7). No force-push (coordinator, 2026-12-07). At release, keep them out of `main`:
+  squash the lane or rewrite the release commit message, and say so in the release PR.
+
 ## Progress log
 
 | Date | Phase | Note |
