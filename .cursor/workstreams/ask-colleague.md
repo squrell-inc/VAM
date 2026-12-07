@@ -1948,7 +1948,7 @@ No route or contract change is proposed; question 2 is the only owner decision.
 and AC2 JSON; the VAM close PR flips AC-R200 to R213 to `met` and the spec to `verified`; team checklist
 below finalised; release on the owner's word, after VAM's release (Q9).
 
-#### Team checklist (AC3b, draft)
+#### Team checklist (AC3b)
 
 About 15 minutes. Setup: deploy vamd from VAM `feat/ask-colleague` with AC1 and AC2 merged, and the new
 runtime image; build the app from Squrell-App `feat/ask-colleague`. You need two members with display
@@ -2003,3 +2003,4 @@ Report: "AC3b pass", or the step number with a screenshot.
 | 2026-12-07 | AC3b | W0 #67, W1 #68, W2 #69, W3 #70 merged (Squrell-App); W4 #71 open (real-JSON pass, 8/8 strict) |
 | 2026-12-07 | AC2 | W0 #319, W1 #323, W2 #325, W3 #329 merged; every AC2 scenario active and green; spec review and security review passed; spec verified. Scenario then edit (any/max on one task_start check in two scenarios) approved by Roshan's standing rule |
 | 2026-12-07 | AC3a | Phase closed: AC-R100..R117 met (Squrell-App #62-#66), spec verified |
+| 2026-12-07 | AC3b | W4 #71 merged (real-JSON pass, 8/8 strict, two class A rows); AC-R200..R213 met, spec verified. AC0-AC3b all verified; next: release prep (coordinator plans one combined release), then AC4 |

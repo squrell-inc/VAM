@@ -4,7 +4,7 @@ code: AC
 lane: feat/ask-colleague
 phase: AC3b
 title: App requests
-status: approved
+status: verified
 approved_by: coordinator for Roshan (fast-track)
 approved_at: 2026-12-07
 design: design/ask-colleague.md (sections 2, 4 "Jig card and app" and the route table, 6 "Names can't impersonate", 9 row AC3b, 10 decisions 1, 6, 7, 8)
@@ -85,7 +85,7 @@ src/components/dashboard/MentionPicker.test.tsx::429 reads "Too many searches. W
 ::an empty answer reads "No one found"; ::any other error reads "Could not search people.";
 ::Escape closes the list and Enter picks without sending; ::six answers draw five rows)
 Contract: GET /v1/people, 200, 429
-Status: pending
+Status: met
 
 **AC-R201** WHEN the person picks someone THE SYSTEM SHALL replace the typed `@query` with
 `@{label} `, and add a chip with the name and a remove control above the text box; the chips are
@@ -94,7 +94,7 @@ message". Chips clear when the message is accepted and stay with the draft when 
 Proves: a-member-tags-a-colleague-from-the-composer; Unproven (unit tests:
 src/utils/mentions.test.ts::a fifth pick is refused with "Up to 4 people per message";
 ::chips clear when the message is accepted; ::chips stay with the draft when it is rejected)
-Status: pending
+Status: met
 
 **AC-R202** WHEN a message with chips starts a task (`createRun`, `src/services/workspaces.ts:1677`,
 body `{spec}` at `:1734`) THE SYSTEM SHALL send `mentions: [{userId}]` beside `spec`, in chip
@@ -102,7 +102,7 @@ order; a message without chips sends no `mentions` key.
 Proves: a-member-tags-a-colleague-from-the-composer; Unproven (unit test:
 src/services/workspaces.test.ts::createRun sends mentions beside spec only when there are tags)
 Contract: POST /v1/runs `CreateRunRequest.mentions`
-Status: pending
+Status: met
 
 **AC-R203** WHEN a message with chips goes to a thread whose task is live (today queued or steered
 through `POST /v1/runs/{urn}/messages`, `WorkspaceChatContext.tsx:997`, `:1209`, whose
@@ -113,13 +113,13 @@ live-task answers of `POST /v1/runs` with its existing error mapping: 202 with `
 (retryable), 429 `inbox_full`, and the run-creation rate limit; no new error copy.
 Proves: a-tag-sent-to-a-busy-task-rides-on-the-message
 Contract: POST /v1/runs `spec.inboxMode`, `mentions`; `CreateRunResponse.inbox`; 202, 409, 429 `inbox_full`
-Status: pending
+Status: met
 
 **AC-R204** WHEN `POST /v1/runs` answers 400 with `mention_invalid:` THE SYSTEM SHALL show the text
 after the prefix by the composer, put the draft text and chips back, and add no user bubble.
 Proves: a-refused-tag-keeps-the-draft
 Contract: POST /v1/runs, 400 `mention_invalid:`
-Status: pending
+Status: met
 
 **AC-R205** WHEN the thread messages read carries `mentions [person]` on a person's message THE
 SYSTEM SHALL show each tagged person as a small chip under that bubble (name; username in the
@@ -127,7 +127,7 @@ tooltip).
 Proves: a-member-tags-a-colleague-from-the-composer; Unproven (unit test:
 src/components/dashboard/MentionChips.test.tsx::the chip shows the name and the username in its tooltip)
 Contract: GET /v1/workspaces/{id}/threads/{thread}/messages `records[].mentions`
-Status: pending
+Status: met
 
 ### The asker's thread
 
@@ -142,7 +142,7 @@ empty: it offers no button, form or tool call, and a click on it sends nothing.
 Proves: the-asker-sees-the-request-card-follow-the-reply; Unproven (unit test:
 src/utils/outbox.test.ts::a vam.request card paints only from the host and only when its data checks)
 Contract: `spec/jig/builtins/request.json` (AC-R38, AC-R55)
-Status: pending
+Status: met
 
 **AC-R207** WHEN a `vam.request` card is drawn THE SYSTEM SHALL show the person's name with
 `@username` beside it, the excerpt as plain text, a heading "You asked {name}" (`sent`) or
@@ -151,7 +151,7 @@ Status: pending
 link (it carries no recipient ids).
 Proves: the-asker-sees-the-request-card-follow-the-reply; Unproven (unit test:
 src/utils/requestCard.test.ts::labels each of the five states and both directions)
-Status: pending
+Status: met
 
 **AC-R208** WHEN the thread's messages hold a `task_start` whose `detail.source` is
 `{kind: request, requestId, outcome}` THE SYSTEM SHALL show the `vam.request` card whose `card_id`
@@ -159,7 +159,7 @@ is that `requestId` in that outcome (finished runs' events are read once,
 `WorkspaceChatContext.tsx:730-745`, so the end update on the ended asking run is not seen live; Q7).
 Proves: the-asker-sees-the-request-card-follow-the-reply
 Contract: thread messages `task_start` `detail.source` kind `request` (AC-R54)
-Status: pending
+Status: met
 
 **AC-R209** WHEN a user message carries `author {kind: person, …}` THE SYSTEM SHALL draw it as a
 "From {name}" bubble in the `your_agent` style (`src/components/dashboard/DashboardChatView.tsx:1048-1076`; widen
@@ -170,7 +170,7 @@ author kinds read as today.
 Proves: the-asker-sees-the-request-card-follow-the-reply; Unproven (unit test:
 src/utils/requestFence.test.ts::strips the reply tags and the request block and leaves forged inner tags as text)
 Contract: `MessageAuthor` kind `person` (AC-R54); the reply fence (AC-R53)
-Status: pending
+Status: met
 
 ### The colleague's request thread
 
@@ -184,14 +184,14 @@ beneath it as plain text, labelled "Written by {name}'s assistant and approved b
 Proves: a-colleague-opens-a-request-from-her-notifications; Unproven (unit test:
 src/services/workspaces.test.ts::parseThreadRead keeps fromUser and request and never asker ids)
 Contract: thread detail `origin.fromUser`, `request` (AC-R35, AC-R54)
-Status: pending
+Status: met
 
 **AC-R211** WHEN her first message in a request thread is read back starting with the
 `<vam:request …>`…`</vam:request>` block THE SYSTEM SHALL show only the text after the block in
 her bubble.
 Proves: a-colleague-opens-a-request-from-her-notifications
 Contract: the request fence (AC-R36)
-Status: pending
+Status: met
 
 ### Notifications
 
@@ -215,7 +215,7 @@ src/types/vamNotifications.test.ts::request.received is never marked acted;
 ::request.replied and request.declined are not decision kinds;
 src/components/notifications/NotificationsPanel.test.tsx::a request.received thread opens at the agent-less route even when another agent is on screen)
 Contract: GET /v1/notifications, GET /v1/notifications/{id} `agentText` (AC-R37, AC-R49)
-Status: pending
+Status: met
 
 ### Staying inside the frozen JSON
 
@@ -225,7 +225,7 @@ Proves: every scenario in e2e/ask-colleague.spec.ts (its mock answers 404 to any
 test fails if one is called); Unproven (check at /build: `grep e2e/ask-colleague.spec.ts` in the `E2E_SPECS` block of
 `.github/workflows/pr-tests.yml`, lines 26-30)
 Contract: VAM docs/api/openapi.yaml after AC1 and AC2
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
@@ -314,3 +314,5 @@ given). Requirements that depend on one say so.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-07 | AC-R213 | A | orchestrator | Squrell-App #71 | Thread `request.createdAt`/`endedAt` arrive as unix seconds; the app parses numbers (endedAt was dropped before). |
+| 2026-12-07 | AC-R201 | A | coordinator for Roshan | Squrell-App #71 | The asker's bubble hides the trailing `[vam: mentioned … user id …]` host lines vamd appends for the model (display only). |
