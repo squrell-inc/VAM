@@ -446,6 +446,54 @@ paths:
         "409":
           description: The id is built in only; disable it instead.
 
+  /v1/node/model-usage:
+    get:
+      summary: Read model usage and cost
+      description: |
+        Calls, tokens and cost (micro-USD, the broker's per-call estimate) of the runs'
+        served model calls, summed by provider or by model. A row counts on the UTC day of
+        its run's first call to that model, `from` to `to` inclusive. Rows are sorted by
+        cost, highest first. Calls not bound to a run are left out. `unpricedCalls` counts
+        calls on rows with no cost and no record id (rows from before the upgrade, or a
+        model no record prices). Requires `brokers:admin` (operator only).
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: First UTC day. Default 29 days before `to`.
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: Last UTC day. Default today.
+        - name: by
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [provider, model]
+            default: provider
+      responses:
+        "200":
+          description: The totals.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNodeModelUsageResponse"
+        "400":
+          description: >-
+            A date that is not YYYY-MM-DD, `from` after `to`, a range over 366 days, or
+            `by` not `provider` or `model`. The message names the field.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `brokers:admin`.
+
   /v1/node/primary-agent:
     get:
       summary: Read the node default primary agent
@@ -6287,6 +6335,68 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ModelRecord"
+
+    ModelUsageRow:
+      type: object
+      properties:
+        provider:
+          type: string
+        modelId:
+          type: string
+          description: The record that priced the calls; empty by provider or when none did.
+        model:
+          type: string
+        calls:
+          type: integer
+          format: int64
+        promptTokens:
+          type: integer
+          format: int64
+        completionTokens:
+          type: integer
+          format: int64
+        costMicro:
+          type: integer
+          format: int64
+          description: Micro-USD.
+
+    ModelUsageTotals:
+      type: object
+      properties:
+        calls:
+          type: integer
+          format: int64
+        promptTokens:
+          type: integer
+          format: int64
+        completionTokens:
+          type: integer
+          format: int64
+        costMicro:
+          type: integer
+          format: int64
+
+    GetNodeModelUsageResponse:
+      type: object
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        by:
+          type: string
+          enum: [provider, model]
+        rows:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelUsageRow"
+        totals:
+          $ref: "#/components/schemas/ModelUsageTotals"
+        unpricedCalls:
+          type: integer
+          format: int64
 
     PutNodeModelRequest:
       type: object

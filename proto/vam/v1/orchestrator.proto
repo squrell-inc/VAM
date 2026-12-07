@@ -259,6 +259,39 @@ message ListModelsResponse {
   repeated ModelRecord models = 1;
 }
 
+// One line of `GET /v1/node/model-usage`. By provider, `model_id` and `model` are empty.
+message ModelUsageRow {
+  string provider = 1;
+  // The id of the record that priced the calls; empty when no record did.
+  string model_id = 2;
+  string model = 3;
+  int64 calls = 4;
+  int64 prompt_tokens = 5;
+  int64 completion_tokens = 6;
+  // Micro-USD: the broker's per-call estimate.
+  int64 cost_micro = 7;
+}
+
+message ModelUsageTotals {
+  int64 calls = 1;
+  int64 prompt_tokens = 2;
+  int64 completion_tokens = 3;
+  int64 cost_micro = 4;
+}
+
+// Usage by the UTC day each run first called the model, `from` to `to` inclusive.
+message GetNodeModelUsageResponse {
+  string from = 1;
+  string to = 2;
+  // `provider` or `model`.
+  string by = 3;
+  // Highest cost first.
+  repeated ModelUsageRow rows = 4;
+  ModelUsageTotals totals = 5;
+  // Calls on rows with no cost and no record id.
+  int64 unpriced_calls = 6;
+}
+
 // The whole record: PUT replaces it. The id is the path; `source` and `allowed` are not sent.
 message PutNodeModelRequest {
   string provider = 1;

@@ -14,7 +14,11 @@ use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::error::OrchestratorError;
 use crate::keys::BROKERS_ADMIN_SCOPE;
 use crate::model_records::{DeleteOutcome, ModelRow, OUTPUT_MODALITIES, SOURCE_OPERATOR};
-use vam_spec::v1::{ListModelsResponse, ModelPrices, ModelRecord, PutNodeModelRequest};
+use crate::model_usage::{parse_query, utc_today, UsageRow};
+use vam_spec::v1::{
+    GetNodeModelUsageResponse, ListModelsResponse, ModelPrices, ModelRecord, ModelUsageRow,
+    ModelUsageTotals, PutNodeModelRequest,
+};
 
 pub fn node_model_route() -> axum::routing::MethodRouter<AppState> {
     put(put_model).delete(delete_model)
@@ -50,6 +54,52 @@ fn to_record(row: &ModelRow, allowlist: &[String]) -> ModelRecord {
 fn answer_record(state: &AppState, row: &ModelRow) -> Result<Response, ApiError> {
     let (allowlist, _) = state.store.node_model_settings()?;
     let (code, json) = json_response("vam.v1.ModelRecord", &to_record(row, &allowlist))?;
+    Ok(json_http_response(code, json))
+}
+
+fn usage_row(row: &UsageRow) -> ModelUsageRow {
+    ModelUsageRow {
+        provider: row.provider.clone(),
+        model_id: row.model_id.clone(),
+        model: row.model.clone(),
+        calls: row.calls,
+        prompt_tokens: row.prompt_tokens,
+        completion_tokens: row.completion_tokens,
+        cost_micro: row.cost_micro,
+    }
+}
+
+/// `GET /v1/node/model-usage` (`brokers:admin`): calls, tokens and cost by provider or model
+/// over a UTC date range (MR-R26 to MR-R30).
+pub async fn get_model_usage(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    state
+        .pdp
+        .authorize(&auth, "GetNodeModelUsage", BROKERS_ADMIN_SCOPE)?;
+    let (from, to, by) = parse_query(
+        query.get("from").map(String::as_str),
+        query.get("to").map(String::as_str),
+        query.get("by").map(String::as_str),
+        utc_today(),
+    )?;
+    let report = state.store.model_usage(from, to, by)?;
+    let response = GetNodeModelUsageResponse {
+        from: report.from.to_string(),
+        to: report.to.to_string(),
+        by: report.by.as_str().to_string(),
+        rows: report.rows.iter().map(usage_row).collect(),
+        totals: Some(ModelUsageTotals {
+            calls: report.totals.calls,
+            prompt_tokens: report.totals.prompt_tokens,
+            completion_tokens: report.totals.completion_tokens,
+            cost_micro: report.totals.cost_micro,
+        }),
+        unpriced_calls: report.unpriced_calls,
+    };
+    let (code, json) = json_response("vam.v1.GetNodeModelUsageResponse", &response)?;
     Ok(json_http_response(code, json))
 }
 

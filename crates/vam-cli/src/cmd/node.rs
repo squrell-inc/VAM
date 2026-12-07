@@ -78,6 +78,18 @@ pub enum NodeCmd {
         #[command(subcommand)]
         command: Option<ModelsCmd>,
     },
+    /// Calls, tokens and cost by provider or model over a UTC date range (operator).
+    Usage {
+        /// Group by `provider` (default) or `model`.
+        #[arg(long, value_parser = ["provider", "model"])]
+        by: Option<String>,
+        /// First UTC day, YYYY-MM-DD (default: 29 days before `--to`).
+        #[arg(long)]
+        from: Option<String>,
+        /// Last UTC day, YYYY-MM-DD (default: today).
+        #[arg(long)]
+        to: Option<String>,
+    },
     /// The node default assistant (operator): show it, set it, or clear it.
     Pa {
         #[command(subcommand)]
@@ -239,6 +251,27 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
         }
         NodeCmd::Init { .. } => anyhow::bail!("node init is handled before the config is resolved"),
         NodeCmd::Pa { command } => super::pa::run_node(&c, command).await?,
+        NodeCmd::Usage { by, from, to } => {
+            let mut query = Vec::new();
+            for (key, value) in [("by", &by), ("from", &from), ("to", &to)] {
+                if let Some(value) = value {
+                    query.push(format!("{key}={}", client::encode_path_segment(value)));
+                }
+            }
+            let path = if query.is_empty() {
+                "/v1/node/model-usage".to_string()
+            } else {
+                format!("/v1/node/model-usage?{}", query.join("&"))
+            };
+            let body = c.get(&path).await?;
+            if !crate::output::is_json() {
+                for line in usage_lines(&body) {
+                    println!("{line}");
+                }
+                return Ok(());
+            }
+            client::print_json(&body);
+        }
         NodeCmd::Models { command } => run_models(&c, command.unwrap_or(ModelsCmd::List)).await?,
         NodeCmd::Notify { command } => match command.unwrap_or(NotifyCmd::Show) {
             NotifyCmd::Show => {
@@ -392,6 +425,63 @@ pub fn model_lines(body: &str) -> Vec<String> {
         .as_array()
         .map(|m| m.iter().map(model_line).collect())
         .unwrap_or_default()
+}
+
+/// An int64 that may arrive as a number or a string; a field left out reads as 0.
+fn count(v: &serde_json::Value) -> i64 {
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or(0)
+}
+
+/// Whole dollars and cents with up to six places, from micro-USD: `$0.0015`, `$12.5`.
+fn cost_dollars(micro: i64) -> String {
+    let s = format!("{:.6}", micro as f64 / 1_000_000.0);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format!("${s}")
+}
+
+/// The lines of a `GET /v1/node/model-usage` body: one per row, then a total line (MR-R31).
+pub fn usage_lines(body: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let by_model = v["by"].as_str() == Some("model");
+    let mut lines: Vec<String> = v["rows"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|r| {
+                    let name = if by_model {
+                        format!(
+                            "{} model={}",
+                            r["provider"].as_str().unwrap_or("?"),
+                            r["model"].as_str().unwrap_or("?")
+                        )
+                    } else {
+                        r["provider"].as_str().unwrap_or("?").to_string()
+                    };
+                    format!(
+                        "{name} calls={} tokens={} cost={}",
+                        count(&r["calls"]),
+                        count(&r["promptTokens"]) + count(&r["completionTokens"]),
+                        cost_dollars(count(&r["costMicro"]))
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let t = &v["totals"];
+    let mut total = format!(
+        "total calls={} tokens={} cost={}",
+        count(&t["calls"]),
+        count(&t["promptTokens"]) + count(&t["completionTokens"]),
+        cost_dollars(count(&t["costMicro"]))
+    );
+    let unpriced = count(&v["unpricedCalls"]);
+    if unpriced > 0 {
+        total.push_str(&format!(" unpriced-calls={unpriced}"));
+    }
+    lines.push(total);
+    lines
 }
 
 fn micro(dollars: f64) -> i64 {
@@ -724,6 +814,27 @@ mod tests {
     use super::{find_model, merge_model, model_lines, ModelFlags};
 
     const MODELS: &str = r#"{"models":[{"id":"team-haiku","provider":"anthropic","modelName":"team-haiku","inputModalities":["text"],"outputModalities":["text"],"contextWindow":8000,"prices":{"inputMicro":"1500000","outputMicro":5000000},"enabled":true,"allowed":false,"source":"operator"}]}"#;
+
+    #[test]
+    fn usage_lines_print_a_line_per_row_and_a_total() {
+        let body = r#"{"from":"2026-11-08","to":"2026-12-07","by":"model","rows":[{"provider":"mock","modelId":"mock-model","model":"mock-model","calls":"2","promptTokens":"10","completionTokens":5,"costMicro":"1500"}],"totals":{"calls":2,"promptTokens":10,"completionTokens":5,"costMicro":1500},"unpricedCalls":1}"#;
+        assert_eq!(
+            super::usage_lines(body),
+            vec![
+                "mock model=mock-model calls=2 tokens=15 cost=$0.0015",
+                "total calls=2 tokens=15 cost=$0.0015 unpriced-calls=1"
+            ]
+        );
+        let by_provider =
+            r#"{"by":"provider","rows":[{"provider":"mock","calls":1}],"totals":{"calls":1}}"#;
+        assert_eq!(
+            super::usage_lines(by_provider),
+            vec![
+                "mock calls=1 tokens=0 cost=$0",
+                "total calls=1 tokens=0 cost=$0"
+            ]
+        );
+    }
 
     #[test]
     fn model_lines_show_prices_in_dollars_per_million() {

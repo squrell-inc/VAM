@@ -129,6 +129,9 @@ pub struct PriceProvenance {
 #[derive(Debug, Clone)]
 pub struct ModelCatalog {
     entries: HashMap<String, ModelCatalogEntry>,
+    /// Record id by model name, for a list built from stored records. A built-in list uses
+    /// `builtin_record_id`.
+    record_ids: HashMap<String, String>,
     default_model: String,
     catalog_version: String,
     effective_date: String,
@@ -380,6 +383,7 @@ impl ModelCatalog {
         );
 
         Self {
+            record_ids: HashMap::new(),
             entries,
             default_model: "claude-3-5-sonnet-latest".to_string(),
             catalog_version: "2026-v3".to_string(),
@@ -406,6 +410,7 @@ impl ModelCatalog {
             .map(|e| (builtin_record_id(&e.model_name), e))
             .collect();
         let mut entries = HashMap::new();
+        let mut record_ids = HashMap::new();
         for (id, mut entry) in records {
             match builtin.get(&id) {
                 Some(b) => {
@@ -423,10 +428,12 @@ impl ModelCatalog {
                     entry.profile = None;
                 }
             }
+            record_ids.insert(entry.model_name.clone(), id);
             entries.insert(entry.model_name.clone(), entry);
         }
         Self {
             entries,
+            record_ids,
             default_model: base.default_model,
             catalog_version: base.catalog_version,
             effective_date: base.effective_date,
@@ -474,6 +481,24 @@ impl ModelCatalog {
 
     pub fn get(&self, model_name: &str) -> Option<&ModelCatalogEntry> {
         self.entries.get(model_name)
+    }
+
+    /// The id of the record that prices `model` (MR-R24): its own record, or the maker's
+    /// record for a gateway id with no record of its own. `None` when no record prices it.
+    pub fn pricing_record_id(&self, model: &str) -> Option<String> {
+        let name = match self.get(model) {
+            Some(e) if e.provider != "vercel" => &e.model_name,
+            _ => match self.direct_entry_for_gateway(model) {
+                Some(d) => &d.model_name,
+                None => &self.get(model)?.model_name,
+            },
+        };
+        Some(
+            self.record_ids
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| builtin_record_id(name)),
+        )
     }
 
     /// The maker's own catalog entry behind a gateway model id: `anthropic/claude-haiku-5.5`
@@ -808,6 +833,26 @@ mod tests {
         assert_eq!(added.price_cache_write_long_micro, 0);
         assert!(added.adapter.is_none() && added.profile.is_none());
         assert_eq!(catalog.default_model(), builtin.default_model());
+    }
+
+    #[test]
+    fn the_pricing_record_is_the_makers_for_a_gateway_id() {
+        let catalog = ModelCatalog::from_records(records_of_builtins());
+        assert_eq!(
+            catalog.pricing_record_id("claude-sonnet-5-5").as_deref(),
+            Some("claude-sonnet-5-5")
+        );
+        assert_eq!(
+            catalog
+                .pricing_record_id("anthropic/claude-sonnet-5.5")
+                .as_deref(),
+            Some("claude-sonnet-5-5")
+        );
+        assert_eq!(
+            catalog.pricing_record_id("openai/gpt-4o-mini").as_deref(),
+            Some("openai--gpt-4o-mini")
+        );
+        assert_eq!(catalog.pricing_record_id("nope/unknown"), None);
     }
 
     #[test]

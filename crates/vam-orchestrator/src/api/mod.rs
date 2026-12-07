@@ -180,6 +180,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/models", get(models::list_models))
         .route("/v1/node/models/{id}", models::node_model_route())
+        .route("/v1/node/model-usage", get(models::get_model_usage))
         .route(
             "/v1/node/primary-agent",
             node_primary_agent::node_primary_agent_route(),

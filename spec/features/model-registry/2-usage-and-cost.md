@@ -44,42 +44,42 @@ usage rows through the same store call.
 
 **MR-R23.** WHEN vamd starts on an existing database, THE SYSTEM SHALL add `run_models.cost_micro INTEGER NOT NULL DEFAULT 0` and `run_models.model_id TEXT NOT NULL DEFAULT ''`, so earlier rows read as unpriced.
 Unproven: schema detail; unit test `run_models_gains_cost_and_model_id` (new).
-Status: unmet
+Status: met
 
 **MR-R24.** WHEN a served call bound to a run completes, THE SYSTEM SHALL add the call's cost (`spend_micro`, not negative) to the row's `cost_micro` and set `model_id` to the id of the record that priced it (the maker's record for a gateway id; empty when no record priced it).
 Scenario: `an-operator-sees-cost-by-model-after-a-run` (new)
-Status: unmet
+Status: met
 
 **MR-R25.** THE SYSTEM SHALL expose one store call that records usage (run id, model id, model, provider, endpoint host, prompt tokens, completion tokens, cost), used by the broker callback and open to other host-side writers.
 Unproven: structural; unit test `any_host_writer_records_usage_through_one_call` (new).
-Status: unmet
+Status: met
 
 **MR-R26.** WHEN a `brokers:admin` caller reads `GET /v1/node/model-usage?from=&to=&by=`, THE SYSTEM SHALL return `{from, to, by, rows:[{provider, modelId, model, calls, promptTokens, completionTokens, costMicro}], totals:{calls, promptTokens, completionTokens, costMicro}, unpricedCalls}` summing rows whose `first_at` falls on the UTC days from `from` to `to` inclusive; `by=provider` groups by provider (model fields empty), `by=model` by provider, model id and model; rows sorted by cost, highest first.
 Scenario: `an-operator-sees-cost-by-model-after-a-run` (new)
 Contract: openapi `GET /v1/node/model-usage` (`GetNodeModelUsageResponse`)
-Status: unmet
+Status: met
 
 **MR-R27.** WHEN `from`, `to` or `by` are left out, THE SYSTEM SHALL use the last 30 UTC days ending today and `by=provider`.
 Scenario: `an-operator-sees-cost-by-provider-for-a-date-range` (new)
-Status: unmet
+Status: met
 
 **MR-R28.** WHEN a date is not `YYYY-MM-DD`, `from` is after `to`, the range is over 366 days, or `by` is not `provider` or `model`, THE SYSTEM SHALL answer 400 naming the field.
 Scenario: `an-operator-sees-cost-by-provider-for-a-date-range` (new)
 Contract: openapi `GET /v1/node/model-usage` (400)
-Status: unmet
+Status: met
 
 **MR-R29.** WHEN a summed row has calls but its cost is 0 and it has no model id, THE SYSTEM SHALL count those calls in `unpricedCalls`.
 Unproven: unit test `unpriced_rows_are_counted` (new).
-Status: unmet
+Status: met
 
 **MR-R30.** WHEN the caller lacks `brokers:admin`, THE SYSTEM SHALL answer 403 and reveal no usage.
 Scenario: `an-operator-sees-cost-by-provider-for-a-date-range` (new)
 Contract: openapi `GET /v1/node/model-usage` (403)
-Status: unmet
+Status: met
 
 **MR-R31.** WHEN an operator runs `vam node usage [--by provider|model] [--from YYYY-MM-DD] [--to YYYY-MM-DD]`, THE SYSTEM SHALL print one line per row (provider, and model when by model, calls, tokens, cost in dollars) and a total line, or the route's error with a nonzero exit.
 Scenario: `an-operator-sees-cost-by-model-after-a-run` (new)
-Status: unmet
+Status: met
 
 ## Scenarios
 
