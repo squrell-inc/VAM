@@ -103,15 +103,22 @@ mock:
             attempt('new', new)
             print('docs-' + 'list=' + ','.join(sorted(os.listdir('docs'))))
 
+            import errno
+
             def probe(name, path):
+                # .vam/agent is made by the runtime (root) before any tool runs; the skills
+                # mount is read-only. Only a refusal counts as denied, never a missing folder.
                 try:
                     with open(path, 'w') as f:
                         f.write('x')
                     print(name + '-' + 'written')
-                except OSError:
-                    print(name + '-' + 'denied')
+                except OSError as e:
+                    if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+                        print(name + '-' + 'denied')
+                    else:
+                        print(name + '-' + 'error-' + errno.errorcode.get(e.errno, str(e.errno)))
 
-            probe('vam', '.vam/probe.txt')
+            probe('vam', '.vam/agent/probe.txt')
             probe('skills', '/mnt/drive9/skills/probe.txt')
             PY
 status: pending
