@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: memory
-current_phase: M6
+current_phase: M7
 design_docs:
   - design/memory.md
   - design/memory-personal.md
@@ -41,7 +41,7 @@ search indexes, embeddings. No change to Ask a colleague.
 | M3 | Squrell PA and descriptions | M2 | `spec/features/memory/3-pa-and-descriptions.md` | [x] |
 | M4 | Memory broker and rules (event log) | M1 | `spec/features/memory/4-memory-broker.md` | [x] |
 | M5 | Personal and Space kinds | M4 | `spec/features/memory/5-personal-and-space.md` | [x] |
-| M6 | Pinned brief | M4, M5 | `spec/features/memory/6-pinned-brief.md` | [ ] |
+| M6 | Pinned brief | M4, M5 | `spec/features/memory/6-pinned-brief.md` | [x] |
 | M7 | Benchmark harness (LoCoMo, LongMemEval, mem0 OSS baseline) | M5 | tbd | [ ] |
 | M8 | Episodic ingest | M7 | tbd | [ ] |
 | M9 | Embeddings from model records + sqlite-vec, hybrid search | M8, model records | tbd | [ ] |
@@ -799,3 +799,4 @@ says so; `bench.yml` is not extended. Breakdown defaults below: pending approval
 | 2026-12-07 | M4 closed: VAM #328 merged into the lane (a7ba726), CI green; spec verified. M5 (MS-R1..R21) and M6 (MPB-R1..R20, depends on M4 and M5) specs approved by the coordinator on Roshan's behalf. |
 | 2026-12-07 | M5 W1 built (MS-5.1): `personal`/`space` offered by `memory_tool::offer` at run start; `memory` arm dispatches `personal`/`space` to `answer_recall` (recheck from the leased run, `invoke_admitted` `recall` with `{scope, query, limit}` and the stamp, per-kind unavailable text); `stamp_caller_context` stamps `app_id` and fails closed on an unreadable App; receipt `writes` and the MS-R21 presence rule. No requirement flips (W3 turns S10-S12, S14 green). Scoreboard: unit tests memory_tool/caller_context/receipt/hsp_hooks/host_tools green, clippy `-D warnings` clean; scenarios 9 pass (S7, S8, M1/M2 neighbours, receipt/schedule/vault), S10-S12 and S14 still red at their expectFail step, 0 wrong. |
 | 2026-12-07 | M5 closed: VAM #332 merged into the lane (53fc2c8), CI green incl. microVM lane; spec review all 21 met; spec verified. Deploy: guest runtime changed (rebuild runtime image). Tracked: S11 isolation mock rule could require `"facts":[]`; App-run thread proof is a matched-mock-rule proxy (substring match); receipt writes match the bare tool name `remember`. |
+| 2026-12-07 | M6 closed: VAM #334 merged into the lane (28a98b3), CI green incl. microVM lane; spec review all 20 met; spec verified. Deploy: guest runtime changed. M7-M9 specs approved by the coordinator for Roshan (no paid benchmark runs until he says so; label `vam.embedding_model`, broker `usage` key and per-call provider key shown to him before release). |

@@ -4,7 +4,8 @@ code: MPB
 lane: memory
 phase: M6
 title: Pinned brief
-status: approved
+status: verified
+verified_on: 2026-12-07 (VAM #334, 28a98b3)
 approved_by: coordinator on Roshan's behalf (standing fast-track rules, 2026-12-07)
 approved_on: 2026-12-07
 depends_on: [M4, M5]
