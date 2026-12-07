@@ -304,10 +304,18 @@ a shadow index in the background (rate-limited, cost shown to the operator), kee
 FTS plus the old index, switch atomically when done, then drop the old one. Mixed models never
 share one index.
 
+**Text is kept apart from the log (settled 2026-12-07, review of #320).** Events never carry fact
+text. Each event holds the memory id and a SHA-256 of the text; the text itself sits in one
+`fact_texts` row per memory, written in the same transaction as the `added` event. So the log
+stays append-only and replayable while purge and erase can still remove every copy of the words:
+they hard-delete the `fact_texts` row (and FTS row, vectors), and a rebuild treats a memory whose
+text row is gone as purged. M4 builds this shape (MB-R28); purge arrives with M10, erase with M12.
+
 **Erase.** Person deleted, Space deleted, or "forget everything": vamd calls host-only `erase` with
 the stamped scope (new host behaviour, no proto change). Broker writes an `erased` tombstone,
-hard-deletes rows, FTS and local vectors, deletes external vectors by filter, and reports counts
-on the receipt. Backups age out within retention (or key is shredded).
+hard-deletes the `fact_texts` rows, facts rows, FTS and local vectors, deletes external vectors by
+filter, and reports counts on the receipt. The event log keeps ids, hashes and times only, never
+words. Backups age out within retention (or key is shredded).
 
 **What goes to an external vector DB.** Vectors, memory id, tenant id, a hashed scope key, kind,
 tier. Never text. Trade-off: every search needs a local lookup for text (cheap, same process) and
@@ -337,6 +345,12 @@ external DB is still personal data and still gets erased.
 - **Target.** Beat mem0 OSS by at least 3 points J on LoCoMo (cats 1 to 4) and 3 points on
   LongMemEval-S with the same answer model, at no more than mem0's tokens per answer, with zero
   poisoning writes. Stretch: within 5 points of the vendor-reported mem0 platform scores.
+- **Replay path (settled 2026-12-07, review of #320).** M7 needs backdated history before live
+  ingest (M8) exists. M7 adds an offline, operator-only `vam-memory-broker import` command that
+  reads a benchmark file and appends events with the file's own valid-from times into a separate
+  bench tenant on a test node. It never runs through vamd or the model, refuses a tenant that
+  already holds memory, and ships off by default (bench builds only). M8's host-only `ingest`
+  replaces it for live use; the importer stays as the bench tool.
 - Decay is switched off (or h set very long) for benchmark replays only if it measurably hurts;
   report both. The benchmark is a harness lever (`design/harness.md`), memory on and off.
 
@@ -355,6 +369,16 @@ external DB is still personal data and still gets erased.
 | M12 | Erase hook (person, Space), re-embed migration, rebuild command | S |
 | M13 | External vector stores as storage: Qdrant, then Pinecone | S each |
 | M14 | Sleep-time review run: distil profile facts from episodes, merge, recipes for owner approval | L |
+
+**Review-run writes (settled 2026-12-07, review of #320).** A review run is triggered, so the
+locked "no person present" rule would refuse its `remember`. It does not get a general exception.
+vamd marks a run as a memory review only when it was started by the first-party review playbook's
+own grant, owned by that person, in that person's assistant Space; vamd stamps that mark, never the
+model. In such a run `remember` may only add `profile` or `current_work` facts with
+`source: review` for that same person and agent (no pins, no corrections, no forget, no Space
+scope), strength capped at 0.6, at most 20 adds per run, each shown with Undo in the person's next
+thread. Recipes stay proposals the connection owner approves (decision 6). Everything else in a
+triggered run stays refused.
 | M15 | Entity fusion list and optional org reranker, only if multi-hop lags | M |
 | M16 | Crypto-shredding, multi-node log replication when vamd goes multi-node | L |
 

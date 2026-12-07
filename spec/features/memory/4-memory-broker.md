@@ -82,6 +82,13 @@ recorded time, and never update or delete an event.
 Proves: Unit: vam-memory::store::{events_are_never_updated_or_deleted, tenants_get_separate_files}
 Status: pending
 
+**MB-R28** WHEN the broker saves a fact THE SYSTEM SHALL keep its text out of every event (events
+carry the fact id and a SHA-256 of the text) and store the text in one `fact_texts` row per fact in
+the same transaction, so a later purge or erase can delete every copy of the words while the event
+log stays append-only; a rebuild treats a fact whose `fact_texts` row is gone as purged.
+Proves: Unit: vam-memory::store::{events_never_hold_fact_text, rebuild_skips_a_fact_whose_text_row_is_gone}
+Status: pending
+
 **MB-R20** WHEN the broker appends events THE SYSTEM SHALL update, in the same transaction, the
 derived `facts` table (id `f_<ULID>`, scope, user id, agent URN for personal, Space id for space,
 text, category, lobe, pinned, source `said`, run id, thread id, valid-from, recorded, last_used,
@@ -276,6 +283,8 @@ Status: pending
 | 2026-12-07 | MB-R19 | A | coordinator 2026-12-07 | spec | Validation ranges chosen by spec author, approved by coordinator 2026-12-07: `version` 1, `max_facts` values 1 to 10000, `retention_days_unused` 1 to 3650; caps default to the design's rules file (200, 200, 10, 90 days). |
 | 2026-12-07 | MB-R1, MB-R24 | A | coordinator 2026-12-07 | spec | `recall` is declared `READ_ONLY` though it updates `last_used` bookkeeping (no fact or event changes). |
 | 2026-12-07 | all | A | coordinator 2026-12-07 | spec | M4 must not release without M5 (shared-App `app_id` stamping lands in M5); releases are one combined release anyway. |
+| 2026-12-07 | MB-R28 (new), MB-R4, MB-R20 | B | coordinator 2026-12-07 (relaying #320 review; Roshan's standing rules) | n/a | Fact text kept out of events in a `fact_texts` table so purge and erase can remove the words (CodeRabbit on #320). |
+| 2026-12-07 | MB-R2 | A | orchestrator 2026-12-07 | n/a | The node bundle (release build and package scripts and their tests) carries `vam-memory-broker`, so `vam node init --broker memory` works from a bundle. |
 
 ## Open questions (each with a recommended answer)
 
