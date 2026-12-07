@@ -35,6 +35,127 @@ search indexes, embeddings. No change to Ask a colleague.
 | M2 | Agent discovery | M1 | `spec/features/memory/2-agent-discovery.md` | [ ] |
 | M3 | Squrell PA and descriptions | M2 | `spec/features/memory/3-pa-and-descriptions.md` | [ ] |
 
+### Phase M1 — Context contract
+
+Spec `spec/features/memory/1-context-contract.md` (MC-R1..R15). Branch `feat/memory`. Code map: runtime
+`context_window.rs:214-223` (placeholder), `agent.rs:115-128` (advertise filter, empty-list fallback),
+`instruction.rs:561`/`:599` (prompt), `primitives.rs:633` (built-ins); vamd `notifications_tool.rs:44`
+(host catalog entry shape), `manager.rs:1389` and `security.rs:5523` (catalog push), `receipt.rs:907`
+(build), `run_facts.rs:69-83` (decision rows hold no kind).
+
+#### Scenario delta (both phases; all new, layer `process`, `needs: process`, ids verbatim from the specs)
+
+| # | Scenario | Phase | Proves | Given | Why |
+|---|---|---|---|---|---|
+| S1 | `a-cleared-tool-result-is-opened-with-memory` | M1 | MC-R1, R4, R6, R7, R13 | org-admin, new piece `agent-with-builtins-and-memory` (read/write_file + `builtin:memory` allow) | big tool results clear; mock (`anyContains: "Open it with memory"`) opens the call; tool result holds the original; receipt `memory.reads.run: 1` |
+| S2 | `a-policy-that-denies-memory-leaves-the-tool-out` | M1 | MC-R2 (MC-R1, R12 as control) | org-admin, S1 piece, new `agent-that-may-not-use-memory` (`default: allow`, deny `builtin:memory`) | control agent first answers "memory offered" (tool + `## Memory`), denied agent answers "memory absent" |
+| S3 | `a-result-summarized-by-compaction-is-not-found-in-memory` | M1 | MC-R9 | org-admin, S1 piece | one task clears, compacts mid-task (`agent.rs:7772` pattern), `open` on the pre-compaction call answers `memory_not_found:` |
+| S4 | `the-assistant-finds-a-new-agent-with-memory-and-hands-it-work` | M2 | MD-R1, R3, R7, R11, R12, R14 | org-admin, org-member, new `assistant-that-finds-and-delegates` (`delegate_run: ask`, `memory` allow), 21 usable agents, target released last | spec text; card names target by display name; child starts; receipt `memory.agents` = [target] |
+| S5 | `agent-discovery-hides-restricted-agents-and-marks-the-ones-to-request` | M2 | MD-R5, R6 | as S4 plus restricted, `(org, approval)` and pending-request agents | `request`/`requested` rows, no hidden row; hidden-only query = `{"agents":[],"more":false}` |
+| S6 | `a-delegated-agent-cannot-discover-agents` | M2 | MD-R1, R2 | as S4 | control: the parent's `kind: agents` call lists the child; the child's call answers `memory_kind_unavailable:` |
+
+Controls in S2 and S6 keep them red until their phase (without them S2 passes today and S6 passes after
+M1, because M1 answers `agents` with `memory_kind_unavailable:` everywhere). Unit-proven per spec Proves
+lines: MC-R3, R5, R8, R10, R11, R12, R15; MD-R4, R8, R9, R10, R13, R15; docs: MC-R14, MD-R16, MP-R6.
+**Must stay green:** `follow-up-after-compaction`, `compaction-keeps-an-early-correction`,
+`agent-reads-what-waits-without-acting` (host catalog); M2 adds the delegation set in its CI line.
+**Benchmark delta:** none.
+
+#### Items
+
+- [ ] **MC-1.0** (W0, both phases; no requirement flips): S1-S6 `status: pending` with
+  `expectFail: { step: when.N|then.N, class: product }`; world pieces above; harness: mock-script
+  conditions `offersTool` and `systemContains` (`vam-inference/src/mock_script.rs`, OQ1) and agent-piece
+  `copies: n` in `vam-e2e` (OQ2). Red for the right reason: S1 at the `memory` tool result, S2 at the
+  control's "memory offered", S3 at `memory_not_found:`, S4/S5 at the agents answer, S6 at the control's
+  agents answer. Wrong: any `given` failure, class `harness`/`scenario`. Checks:
+  `scripts/e2e/run.sh --scenarios <S1..S6>`, `cargo run -p vam-e2e -- check`, the two crates' unit tests.
+- [ ] **MC-1.1** (W1, vam-runtime; MC-R1 guest side, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R15):
+  `memory` tool spec (input as MC-R1, `kind` enum from the advertised kinds, OQ3); offered only when
+  advertised, also in the `agent.rs:122` fallback; new placeholder (`None` arm, `:219`), file arm kept;
+  per-task in-memory copy map keyed by call id, cleared on compaction, resume and new task; `open` 16 KB
+  pages with `[more: offset N]`; `query` word match, newest first, 200-char snippets; argument checks
+  before any host call; `agents` → `memory_kind_unavailable:`; map section after the playbook offer,
+  only when offered. Unit tests: the spec's named `vam-runtime::{agent,context_window,memory,instruction}` tests.
+- [ ] **MC-1.2** (W2, vam-orchestrator + docs; MC-R1 host side, R2, R13, R14): `memory_tool.rs` catalog
+  entry (read-only, never asks, `notifications_tool.rs` shape but decided like any built-in, no
+  explicit-allow rule), pushed where built-ins are; receipt `memory.reads` per kind from the thread log
+  (OQ4), absent when zero answered calls; `runtime/tools.md` section + rollout note. Flip S1-S3 to
+  `active`, MC-R* `Status: met`. Test: `vam-orchestrator::receipt::the_memory_block_counts_reads_per_kind`.
+
+#### Waves
+
+| Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| M1 W0 | MC-1.0 | none (S1-S6 red, right reason) | Sonnet 5.5 medium (harness Rust in two crates + six scenarios) | 75 min | approval | yes (`e2e/`, `vam-e2e`) | `CI: scenarios=a-cleared-tool-result-is-opened-with-memory,a-policy-that-denies-memory-leaves-the-tool-out,a-result-summarized-by-compaction-is-not-found-in-memory,the-assistant-finds-a-new-agent-with-memory-and-hands-it-work,agent-discovery-hides-restricted-agents-and-marks-the-ones-to-request,a-delegated-agent-cannot-discover-agents` | [ ] | |
+| M1 W1 | MC-1.1 | none alone (unit tests) | Sonnet 5.5 medium (new tool and state in the guest loop) | 120 min | W0 | yes (guest) | `CI: scenarios=a-cleared-tool-result-is-opened-with-memory,a-policy-that-denies-memory-leaves-the-tool-out,a-result-summarized-by-compaction-is-not-found-in-memory,follow-up-after-compaction,compaction-keeps-an-early-correction lane=yes` | [ ] | |
+| M1 W2 | MC-1.2 | S1, S2, S3 | Sonnet 5.5 medium (catalog + receipt schema) | 75 min | W0; merges after W1 | no | `CI: scenarios=a-cleared-tool-result-is-opened-with-memory,a-policy-that-denies-memory-leaves-the-tool-out,a-result-summarized-by-compaction-is-not-found-in-memory,follow-up-after-compaction,compaction-keeps-an-early-correction,agent-reads-what-waits-without-acting` | [ ] | |
+
+**Parallel:** W1 (vam-runtime only) and W2 (vam-orchestrator + docs) share no file and may run at the
+same time after W0; W2 rebases on the lane after W1 merges, then flips S1-S3 and pushes once. The
+tool-name string is duplicated per crate (as `notifications_list`), so no shared constant file.
+
+#### Open questions (each with a default)
+
+1. **How S2 sees "no tool and no section".** The mock cannot match offered tools or the system prompt.
+   **Default:** W0 adds mock conditions `offersTool: <name>` and `systemContains: <text>` (mock only).
+2. **S4 needs 21 usable agents.** **Default:** W0 adds `copies: n` to agent pieces in the e2e runner
+   (names `{{name}}-1..n`); fallback: 21 aliased `given` lines if the runner already allows reuse.
+3. **How the guest learns the offered kinds** (no proto change; `ToolCatalogEntry` has no schema).
+   **Default:** vamd sets the catalog entry's `entrypoint` to `memory:run` (M1) or `memory:run,agents`
+   (M2); the guest builds the `kind` enum and map from it; an empty or unknown value means `run`.
+4. **Receipt per-kind source (MC-R13 build note).** **Default:** at receipt build, read the run's
+   `memory` tool calls and results from the thread log; a result with a `memory_*:` error prefix is
+   refused and not counted. No new column.
+5. **`limit` on `kind: agents`.** MC-R1 caps it at 10; MD-R7 says default 5. **Default:** 1-10, default 5, both kinds.
+
+### Phase M2 — Agent discovery
+
+Spec `spec/features/memory/2-agent-discovery.md` (MD-R1..R16) plus M3's MP-R6. Scenarios S4-S6 and
+their W0 are in Phase M1 above. Code map: `delegation.rs:41` (`MAX_AGENTS`), `:355-386` (`agent_list`),
+`:446` (`approval_message`), `:568` (source check, PA-R204/DS-R1); `catalog.rs:979-1000`
+(`get_agent_record_visible`, Usable only); `agent_access.rs:125` (`LiveState::Pending`); runtime
+`skills.rs:600-615` (`delegate_run` enum and hint text), `agent.rs:2827` (MCP fence, AR-0.6),
+`agent.rs:1138` (`execute_host_tool_call`).
+
+#### Items
+
+- [ ] **MD-2.1** (W1, vam-orchestrator; MD-R1 host side, R2, R3, R4, R5, R6, R7, R8, R11, R14):
+  advertise `memory:run,agents` only where `delegate_run` is offered and the run may hand off (reuse the
+  `:568` source rule, one function); host-tool handler for `kind: agents`: person and admin flag from the
+  leased run, refuse with `memory_kind_unavailable:` otherwise; live catalog read (released + own, caller
+  left out); `agent_access` per agent, Hidden dropped before ranking/counting/`more`; word scoring 2/1,
+  tie by `agent_list` order; 300-char descriptions, `limit`, 4 KB whole-agent cut; receipt
+  `memory.agents` (URNs once, first-returned order); card label from an access-checked read, display name
+  only when Usable. Read as security code (hidden agents must equal missing ones). Tests: the spec's
+  `vam-orchestrator::{memory_tool,receipt,delegation}` names.
+- [ ] **MD-2.2** (W2, vam-runtime + docs; MD-R1 guest side, R9, R10, R12, R13, R15, R16; MP-R6):
+  `agents` kind forwarded to the host tool, answer fenced as data, any host failure or timeout →
+  `memory_unavailable:` with the run kind unaffected; map gets the agents lines when offered; drop the
+  `agentUrn` enum, keep the hint list (`MAX_AGENTS`, 20) and add "find others with memory". Docs:
+  `runtime/tools.md` agents kind and "Delegating to another agent" (any URN); PA-R201 row in
+  `spec/features/primary-agent/3-delegation.md`; MP-R6 in `authoring/agent-spec.md` (description is
+  what the assistant reads; plain, at least 12 words; marketplace CI warns below). Flip S4-S6 to
+  `active`, MD-R* and MP-R6 `Status: met`. Tests: the spec's `vam-runtime::{agent,memory,skills,instruction}` names.
+
+#### Waves
+
+| Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| M2 W1 | MD-2.1 | none alone (unit tests) | Sonnet 5.5 high (access filtering and run identity: hidden agents must not leak) | 120 min | M1 closed | no | `CI: scenarios=the-assistant-finds-a-new-agent-with-memory-and-hands-it-work,agent-discovery-hides-restricted-agents-and-marks-the-ones-to-request,a-delegated-agent-cannot-discover-agents,a-cleared-tool-result-is-opened-with-memory,a-delegation-to-an-agent-the-member-may-not-use-is-refused,the-assistant-hands-work-to-another-agent-and-reports-back,an-assistant-cannot-delegate-to-itself,a-delegated-agent-cannot-delegate-again,a-denied-delegation-starts-nothing,a-scheduled-assistant-hands-work-off-and-reports-back` | [ ] | |
+| M2 W2 | MD-2.2 | S4, S5, S6 | Sonnet 5.5 medium (guest tool + schema change) | 90 min | M1 closed; merges after W1 | yes (guest) | same scenarios as M2 W1, plus `lane=yes` | [ ] | |
+
+**Parallel:** W1 (vam-orchestrator) and W2 (vam-runtime, docs, specs) share no file; run both after M1
+closes, W2 rebases after W1 merges, flips S4-S6 and pushes once. Not in parallel with M1: M2 W1 edits
+M1 W2's `memory_tool.rs`/`receipt.rs`, M2 W2 edits M1 W1's `memory.rs`/`instruction.rs`.
+
+#### Open questions (each with a default)
+
+1. **Hint count (D2, tracker locked 4).** **Default:** `MAX_AGENTS` stays 20; a yes from Roshan changes the constant and its test only.
+2. **"Pending live request" for S5.** **Default:** created through the existing access-request route as the member; no new route.
+3. **Admin flag use (MD-R3).** The spec takes it from the leased run but names no effect. **Default:** passed to `agent_access` as today (admins see what `agent_access` lets them); no new rule.
+4. **S4 delegates to a URN outside today's enum.** **Default:** W1's host checks already decide any URN; S4 stays red until W2 drops the enum.
+
 ## Progress log
 
 | Date | Change |
