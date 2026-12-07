@@ -4,7 +4,8 @@ code: AC
 lane: feat/ask-colleague
 phase: AC0
 title: Display names
-status: approved
+status: verified
+verified_at: 2026-12-07
 approved_by: Roshan
 approved_at: 2026-12-05
 design: design/ask-colleague.md (sections 3 users row, 4 "person", 5, 6 "Names can't impersonate", 8 proto row, 9 row AC0, 10 decisions 2 and 4)
