@@ -704,7 +704,9 @@ fn first_allowed_preferred(
         if name.is_empty() {
             return None;
         }
-        if record_refusal(records, name) == Some(RecordRefusal::Disabled) {
+        // A preference the node would refuse (disabled, or it can't make text) is skipped,
+        // like an off-allowlist one.
+        if record_refusal(records, name).is_some() {
             return None;
         }
         if allowlist.is_empty() || allowlist.iter().any(|allowed| allowed == name) {
@@ -968,6 +970,10 @@ mod tests {
             preferred_models: vec![
                 vam_spec::v1::ModelPreference {
                     model_name: "off".into(),
+                    ..Default::default()
+                },
+                vam_spec::v1::ModelPreference {
+                    model_name: "emb".into(),
                     ..Default::default()
                 },
                 vam_spec::v1::ModelPreference {
