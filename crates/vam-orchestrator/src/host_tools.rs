@@ -892,6 +892,7 @@ impl SessionSecurityContext {
             if let Some(kind) = crate::memory_tool::recall_kind(&args) {
                 let outcome = crate::memory_tool::answer_recall(
                     store,
+                    vault,
                     &self.session_id,
                     &run_id,
                     &self.agent_urn,
@@ -3800,26 +3801,39 @@ async fn invoke_hosted_tool(
         })?;
 
     // Least privilege: only the bindings this tool's export lists.
-    let exported: Vec<&str> = approval
-        .manifest
-        .tools
-        .iter()
-        .filter(|tool| tool.tool_name == call.export_tool_name)
-        .flat_map(|tool| tool.required_secrets.iter().map(String::as_str))
-        .collect();
-    let bindings: Vec<_> = approval
-        .manifest
-        .secret_bindings
-        .iter()
-        .filter(|binding| exported.contains(&binding.logical_name.as_str()))
-        .cloned()
-        .collect();
-    let resolved_secrets = crate::caller_context::resolve_secrets_for_caller(
-        vault,
-        &call.caller.user_id,
-        &bindings,
-        &approval.manifest.egress_domains,
-    )
+    let resolved_secrets = if broker_id == crate::memory_tool::MEMORY_BROKER {
+        // MEB-R4, MEB-R5: the memory broker's optional embedding key is withheld when its
+        // model record is unusable and skipped when the vault refuses it; nothing else changes.
+        let bindings =
+            crate::memory_embedding::embedding_bindings(store, &approval, call.export_tool_name);
+        crate::memory_embedding::resolve_embedding_secrets(
+            vault,
+            &call.caller.user_id,
+            &bindings,
+            &approval.manifest.egress_domains,
+        )
+    } else {
+        let exported: Vec<&str> = approval
+            .manifest
+            .tools
+            .iter()
+            .filter(|tool| tool.tool_name == call.export_tool_name)
+            .flat_map(|tool| tool.required_secrets.iter().map(String::as_str))
+            .collect();
+        let bindings: Vec<_> = approval
+            .manifest
+            .secret_bindings
+            .iter()
+            .filter(|binding| exported.contains(&binding.logical_name.as_str()))
+            .cloned()
+            .collect();
+        crate::caller_context::resolve_secrets_for_caller(
+            vault,
+            &call.caller.user_id,
+            &bindings,
+            &approval.manifest.egress_domains,
+        )
+    }
     .map_err(host_err)?;
     trace.dispatched = true;
     trace.secrets = resolved_secrets.values().cloned().collect();
@@ -3951,8 +3965,14 @@ async fn invoke_hosted_tool(
     if let Some(guard) = grant_guard {
         guard.disarm();
     }
+    let mut output = response.result.and_then(|r| r.output);
+    if broker_id == crate::memory_tool::MEMORY_BROKER {
+        // MEB-R17: the broker's `usage` never reaches the model; it is recorded against the
+        // run, priced from the record the approved label names.
+        crate::memory_embedding::absorb_usage(store, &approval.manifest, call.run_id, &mut output);
+    }
     Ok(HspSuccess {
-        output: response.result.and_then(|r| r.output),
+        output,
         artifact: response.artifact.map(|a| HostArtifact {
             suggested_relpath: a.suggested_relpath,
             bytes: a.bytes.to_vec(),

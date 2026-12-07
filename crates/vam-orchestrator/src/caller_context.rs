@@ -237,6 +237,37 @@ pub fn resolve_secrets_for_caller(
     bindings: &[ManifestSecretBinding],
     egress_domains: &[String],
 ) -> Result<HashMap<String, String>, String> {
+    resolve_bindings(vault, caller_user_id, bindings, egress_domains, None)
+}
+
+/// MEB-R4: [`resolve_secrets_for_caller`], except that an OPTIONAL binding named
+/// `skip_refused` which the vault refuses to give this broker is left out instead of failing
+/// the call (the call then goes on without that key). A required binding, any other optional
+/// binding and every other failure keep the rule above. Only the memory broker's embedding
+/// key is resolved this way (`memory_embedding::resolve_embedding_secrets`).
+pub fn resolve_secrets_skipping_refused(
+    vault: Option<&SecretsVault>,
+    caller_user_id: &str,
+    bindings: &[ManifestSecretBinding],
+    egress_domains: &[String],
+    skip_refused: &str,
+) -> Result<HashMap<String, String>, String> {
+    resolve_bindings(
+        vault,
+        caller_user_id,
+        bindings,
+        egress_domains,
+        Some(skip_refused),
+    )
+}
+
+fn resolve_bindings(
+    vault: Option<&SecretsVault>,
+    caller_user_id: &str,
+    bindings: &[ManifestSecretBinding],
+    egress_domains: &[String],
+    skip_refused: Option<&str>,
+) -> Result<HashMap<String, String>, String> {
     let mut resolved = HashMap::new();
     for binding in bindings {
         if binding.required && binding.vault_key.trim().is_empty() {
@@ -256,6 +287,18 @@ pub fn resolve_secrets_for_caller(
                         resolved.insert(
                             binding.logical_name.clone(),
                             value.expose_secret().to_string(),
+                        );
+                    }
+                    // The one named optional binding (the memory broker's embedding key)
+                    // is skipped: the broker then answers without it (MEB-R4). Names only
+                    // are logged, never a value.
+                    Err(OrchestratorError::PermissionDenied(_))
+                        if !binding.required
+                            && skip_refused == Some(binding.logical_name.as_str()) =>
+                    {
+                        tracing::debug!(
+                            secret = %binding.logical_name,
+                            "optional secret refused for this broker; the call goes on without it"
                         );
                     }
                     // The vault holds the row but this broker may not have it.
@@ -593,5 +636,53 @@ mod tests {
         assert_eq!(alice.get("auth").map(String::as_str), Some("alice-secret"));
         assert_eq!(bob.get("auth").map(String::as_str), Some("bob-secret"));
         assert_ne!(alice.get("auth"), bob.get("auth"));
+    }
+
+    #[test]
+    fn other_brokers_still_fail_on_a_refused_optional_secret() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let vault = SecretsVault::for_tests(store);
+        vault
+            .put_secret_at(
+                "openai/api-key",
+                "sk-live",
+                SecretKind::Egress,
+                &["evil.example.com".to_string()],
+                None,
+                SecretScope::Org,
+                "",
+            )
+            .unwrap();
+        let optional = |name: &str| ManifestSecretBinding {
+            logical_name: name.into(),
+            vault_key: "openai/api-key".into(),
+            required: false,
+        };
+        let hosts = vec!["api.openai.com".to_string()];
+        // The general resolver fails the call, whatever the binding is called.
+        for name in ["embedding-api-key", "other"] {
+            let err =
+                resolve_secrets_for_caller(Some(vault.as_ref()), "u", &[optional(name)], &hosts)
+                    .unwrap_err();
+            assert!(err.contains("not permitted for this broker"), "{err}");
+        }
+        // The skipping resolver skips only the one name it is given, only when optional.
+        let got = resolve_secrets_skipping_refused(
+            Some(vault.as_ref()),
+            "u",
+            &[optional("embedding-api-key")],
+            &hosts,
+            "embedding-api-key",
+        )
+        .unwrap();
+        assert!(got.is_empty());
+        assert!(resolve_secrets_skipping_refused(
+            Some(vault.as_ref()),
+            "u",
+            &[optional("other")],
+            &hosts,
+            "embedding-api-key",
+        )
+        .is_err());
     }
 }
