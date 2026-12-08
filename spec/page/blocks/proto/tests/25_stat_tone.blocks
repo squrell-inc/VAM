@@ -1,0 +1,3 @@
+# expect: ok
+# args: --kind card --schema tests/fixes.schema.json
+root = Page("S", [Stat("Late", data.done, tone: "danger", when: data.done > 0), Stat("Fine", data.done, tone: "success", when: data.done == 0)])

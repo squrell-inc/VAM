@@ -1,0 +1,6 @@
+# expect: unknown_component, unknown_prop, bad_token, missing_prop
+# args: --schema tests/petty.schema.json
+root = Page("Typos", [s, t, u])
+s = Metric("Balance", data.totals.balance)
+t = Text("Hello", colour: "#ff0000")
+u = Section([Stat("Spent", data.totals.month, tone: "red")])

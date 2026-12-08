@@ -1,0 +1,45 @@
+{
+ "v": 1,
+ "format": "blocks/1",
+ "page": "page.blocks",
+ "handler": {
+  "command": [
+   "python3",
+   "handler.py"
+  ],
+  "timeoutSecs": 10
+ },
+ "actions": {
+  "log_time": {
+   "input": {
+    "project": {
+     "type": "string",
+     "required": true
+    },
+    "date": {
+     "type": "date",
+     "required": true
+    },
+    "hours": {
+     "type": "number",
+     "required": true,
+     "min": 0.25,
+     "max": 24
+    },
+    "note": {
+     "type": "string",
+     "maxLength": 500
+    }
+   }
+  },
+  "delete_entry": {
+   "input": {
+    "id": {
+     "type": "integer",
+     "required": true
+    }
+   }
+  }
+ },
+ "snapshot": "snapshot.json"
+}

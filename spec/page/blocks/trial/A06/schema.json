@@ -1,0 +1,52 @@
+{
+ "type": "object",
+ "properties": {
+  "projects": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "week_hours": {
+   "type": "number"
+  },
+  "entries": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "date": {
+      "type": "string",
+      "format": "date"
+     },
+     "project": {
+      "type": "string"
+     },
+     "hours": {
+      "type": "number"
+     },
+     "note": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "by_project": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string"
+     },
+     "hours": {
+      "type": "number"
+     }
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,35 @@
+{
+ "v": 1,
+ "format": "blocks/1",
+ "page": "page.blocks",
+ "handler": {
+  "command": [
+   "python3",
+   "handler.py"
+  ],
+  "timeoutSecs": 10
+ },
+ "actions": {
+  "approve_request": {
+   "input": {
+    "id": {
+     "type": "integer",
+     "required": true
+    }
+   }
+  },
+  "reject_request": {
+   "input": {
+    "id": {
+     "type": "integer",
+     "required": true
+    },
+    "reason": {
+     "type": "string",
+     "maxLength": 300
+    }
+   }
+  }
+ },
+ "snapshot": "snapshot.json"
+}

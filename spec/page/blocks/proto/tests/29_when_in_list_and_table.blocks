@@ -1,0 +1,5 @@
+# expect: ok
+# args: --kind card --schema tests/fixes.schema.json
+root = Page("W", [l, t])
+l = List(data.sales, Badge(item.status, tone: "danger", when: item.late), limit: 5)
+t = Table(data.sales, [Col("Month", item.month), Col("Late", Badge("late", tone: "danger", when: item.late)), Col("Spend", Text(item.spend, when: item.spend > 100))])
