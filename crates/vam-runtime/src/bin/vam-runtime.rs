@@ -188,6 +188,53 @@ impl TaskHandler for LocalExecTaskHandler {
                 }
             }
             Some(vam_spec::v1::execute_task_request::TaskAction::PromptAction(ref pa)) => {
+                // SPIKE ONLY (AD-5b.2): a data checkpoint writer task, not a model loop.
+                if let Some(task) =
+                    vam_runtime::ad_spike::parse_writer_task(&pa.instruction_template)
+                {
+                    let result = tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current()
+                            .block_on(vam_runtime::ad_spike::run_writer(lease, &task))
+                    });
+                    let mut out = prost_types::Struct::default();
+                    let (state, error) = match result {
+                        Ok((last, micros)) => {
+                            out.fields.insert(
+                                "last_acked".to_string(),
+                                prost_types::Value {
+                                    kind: Some(prost_types::value::Kind::NumberValue(last as f64)),
+                                },
+                            );
+                            out.fields.insert(
+                                "checkpoint_micros".to_string(),
+                                prost_types::Value {
+                                    kind: Some(prost_types::value::Kind::StringValue(format!(
+                                        "{micros:?}"
+                                    ))),
+                                },
+                            );
+                            (TaskOutcomeState::Succeeded, None)
+                        }
+                        Err(e) => (
+                            TaskOutcomeState::Failed,
+                            Some(ErrorStatus {
+                                code: 13,
+                                message: e,
+                                ..Default::default()
+                            }),
+                        ),
+                    };
+                    return Ok(TaskOutcome {
+                        lease: request.lease.clone(),
+                        state: state as i32,
+                        output: Some(out),
+                        output_artifacts: Vec::new(),
+                        continuation: None,
+                        evidence: None,
+                        observed_usage: None,
+                        error,
+                    });
+                }
                 let result = tokio::task::block_in_place(|| {
                     let runtime = tokio::runtime::Handle::current();
                     runtime.block_on(async {

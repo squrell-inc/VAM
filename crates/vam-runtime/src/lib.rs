@@ -11,6 +11,7 @@ compile_error!(
     "the process-guest feature is test-only and must not be built for musl (the rootfs target)"
 );
 
+pub mod ad_spike;
 pub mod agent;
 pub mod compaction;
 pub mod context_window;

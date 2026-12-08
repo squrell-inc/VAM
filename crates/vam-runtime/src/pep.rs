@@ -212,6 +212,7 @@ where
         }),
         round,
         wrote_files,
+        app_data: false,
     };
     let mut payload = Vec::new();
     request
@@ -234,6 +235,50 @@ where
         Some(err) => CommitTurnOutcome::Refused(err.message),
         None => CommitTurnOutcome::Refused("the host did not accept the turn commit".into()),
     })
+}
+
+/// SPIKE ONLY (AD-5b.2): ask the host for a data checkpoint (`app_data` set).
+/// `ack_id` rides in `round`: the host records it with the checkpoint it
+/// acknowledges, so the acknowledgement survives a kill of this guest. Returns
+/// the checkpoint's manifest hash.
+#[doc(hidden)]
+pub async fn request_data_checkpoint(
+    lease: &ExecutionLease,
+    ack_id: u32,
+) -> Result<String, RuntimeError> {
+    use vam_spec::v1::{CommitTurnRequest, CommitTurnResponse};
+    let mut stream = guest_dial(2, 52).await.map_err(|e| {
+        RuntimeError::Handler(format!("Failed to connect to host PEP on Port 52: {}", e))
+    })?;
+    let request = CommitTurnRequest {
+        lease: Some(lease.clone()),
+        checkpoint_digest: None,
+        round: ack_id,
+        wrote_files: false,
+        app_data: true,
+    };
+    let mut payload = Vec::new();
+    request
+        .encode(&mut payload)
+        .map_err(|e| RuntimeError::Serialization(e.to_string()))?;
+    let envelope = round_trip(&mut stream, "CommitTurn", 105, payload, COMMIT_TURN_TIMEOUT).await?;
+    if let Some(err) = envelope.error {
+        return Err(RuntimeError::Handler(format!(
+            "host CommitTurn failed: {}",
+            err.message
+        )));
+    }
+    let response = CommitTurnResponse::decode(&*envelope.payload)
+        .map_err(|e| RuntimeError::Serialization(e.to_string()))?;
+    if response.accepted {
+        return Ok(response.manifest_hash);
+    }
+    Err(RuntimeError::Handler(
+        response
+            .error
+            .map(|e| e.message)
+            .unwrap_or_else(|| "the host did not accept the data checkpoint".into()),
+    ))
 }
 
 /// What the host answered to `PullInbox`.

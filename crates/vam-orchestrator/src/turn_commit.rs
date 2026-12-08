@@ -119,6 +119,16 @@ pub trait TurnCommitter: Send + Sync {
     /// Background extraction of a snapshot to a manifest hash. Completes the commit.
     fn extract(&self, handle: SnapshotHandle) -> ExtractFuture;
 
+    /// SPIKE ONLY (AD-5b.2): the manifest hash of a checkpoint of the data
+    /// folders HEAD names, taken while the guest waits with its filesystem
+    /// frozen. Writes no turn commit. The default is unavailable.
+    #[doc(hidden)]
+    fn checkpoint_data(&self, _request: &TurnCommitRequest) -> Result<String, TurnCommitError> {
+        Err(TurnCommitError::Unavailable(
+            "data checkpoints not enabled".into(),
+        ))
+    }
+
     /// State of a recorded turn commit, if any.
     fn status(&self, run_id: &str, round: u32) -> Result<Option<TurnCommitState>, TurnCommitError>;
 }
@@ -178,6 +188,11 @@ impl TurnCommitter for DirectoryTurnCommitter {
         Box::pin(async move { Ok(handle.0) })
     }
 
+    #[doc(hidden)]
+    fn checkpoint_data(&self, request: &TurnCommitRequest) -> Result<String, TurnCommitError> {
+        checkpoint_data_with(&self.workspaces, request)
+    }
+
     fn status(
         &self,
         _run_id: &str,
@@ -185,6 +200,32 @@ impl TurnCommitter for DirectoryTurnCommitter {
     ) -> Result<Option<TurnCommitState>, TurnCommitError> {
         Ok(None)
     }
+}
+
+/// SPIKE ONLY (AD-5b.2): the data folders are read from HEAD (never from the
+/// session tree, which the guest can edit), then copied from the frozen image
+/// or the session tree.
+fn checkpoint_data_with(
+    workspaces: &vam_storage::WorkspaceManager,
+    request: &TurnCommitRequest,
+) -> Result<String, TurnCommitError> {
+    let dirs = workspaces
+        .head_data_dirs(&request.workspace_id)
+        .map_err(|e| TurnCommitError::Snapshot(e.to_string()))?;
+    if dirs.is_empty() {
+        return Err(TurnCommitError::Unavailable(
+            "HEAD names no data folder".into(),
+        ));
+    }
+    workspaces
+        .checkpoint_data(
+            &request.session_id,
+            &request.workspace_id,
+            &dirs,
+            u64::from(request.round),
+            std::env::var("VAM_AD_SPIKE_FALLBACK").is_ok_and(|v| v == "1"),
+        )
+        .map_err(|e| TurnCommitError::Snapshot(e.to_string()))
 }
 
 /// The committer of a node's guests, by backend: process guests share their
@@ -331,6 +372,11 @@ impl TurnCommitter for ImageTurnCommitter {
     fn extract(&self, handle: SnapshotHandle) -> ExtractFuture {
         // Lazy: the token stands for the copy until a stop reads it.
         Box::pin(async move { Ok(handle.0) })
+    }
+
+    #[doc(hidden)]
+    fn checkpoint_data(&self, request: &TurnCommitRequest) -> Result<String, TurnCommitError> {
+        checkpoint_data_with(&self.workspaces, request)
     }
 
     fn status(
@@ -898,6 +944,39 @@ pub async fn handle_commit_turn(
         Ok(bound) => bound,
         Err((code, message)) => return refusal(code, message),
     };
+    if request.app_data {
+        // SPIKE ONLY (AD-5b.2): a data checkpoint, not a turn commit. No row is
+        // written and the conversation is untouched.
+        if store.session_ends.stop_requested(session_id) {
+            return refusal(9, "the task is being stopped");
+        }
+        let workspace_id =
+            match crate::run_checkpoint::thread_scope_for_session(store, session_id, &bound.run_id)
+            {
+                Ok((workspace_id, _)) => workspace_id,
+                Err(err) => return refusal(13, err.to_string()),
+            };
+        let commit = TurnCommitRequest {
+            workspace_id,
+            session_id: session_id.to_string(),
+            run_id: bound.run_id.clone(),
+            round: request.round,
+            messages_digest: String::new(),
+            wrote_files: false,
+        };
+        let committer = committer.clone();
+        return match tokio::task::spawn_blocking(move || committer.checkpoint_data(&commit)).await {
+            Ok(Ok(hash)) => CommitTurnResponse {
+                accepted: true,
+                error: None,
+                state: TurnCommitState::Complete.wire() as i32,
+                manifest_hash: hash,
+            },
+            Ok(Err(TurnCommitError::Unavailable(m))) => refusal(12, m),
+            Ok(Err(e)) => refusal(13, e.to_string()),
+            Err(join) => refusal(13, format!("checkpoint task: {join}")),
+        };
+    }
     let digest = match request.checkpoint_digest.as_ref() {
         Some(d) if d.algorithm == 1 && !d.hex_hash.is_empty() => d.hex_hash.clone(),
         _ => return refusal(3, "checkpoint digest (SHA-256) is required"),

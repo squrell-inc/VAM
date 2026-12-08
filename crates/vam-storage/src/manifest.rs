@@ -265,6 +265,157 @@ impl ManifestManager {
         Ok(manifest)
     }
 
+    /// SPIKE ONLY (AD-5b.1, AD-R1/R7): `base`'s files outside `dirs`, plus the
+    /// files of `overlay` that sit under one of `dirs`. A folder that is not in
+    /// `dirs` keeps `base`'s version even when `overlay` has files under it, so
+    /// a folder a guest named later is rolled back.
+    #[doc(hidden)]
+    pub fn compose_with_subtrees(
+        &self,
+        workspace_id: &str,
+        base: Option<&MerkleManifest>,
+        overlay: &MerkleManifest,
+        dirs: &[String],
+        parent_hash: Option<String>,
+    ) -> Result<MerkleManifest, Drive9Error> {
+        let dirs = checked_subtrees(dirs)?;
+        let mut files: Vec<ManifestFile> = base
+            .map(|b| {
+                b.files
+                    .iter()
+                    .filter(|f| !under_any(&f.path, &dirs))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.extend(
+            overlay
+                .files
+                .iter()
+                .filter(|f| under_any(&f.path, &dirs))
+                .cloned(),
+        );
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut manifest = MerkleManifest::new(workspace_id.to_string(), parent_hash);
+        manifest.files = files;
+        Ok(manifest)
+    }
+
+    /// SPIKE ONLY (AD-5b.1): a manifest of the regular files under `dirs` in an
+    /// ext4 image, read through the safe reader. Only those files' content is
+    /// read; the rest of the image costs a metadata walk.
+    #[doc(hidden)]
+    pub fn build_subtrees_from_image(
+        &self,
+        workspace_id: &str,
+        image_io: &dyn Drive9ImageIo,
+        image: &Path,
+        dirs: &[String],
+        limits: &ImageLimits,
+    ) -> Result<MerkleManifest, Drive9Error> {
+        let dirs = checked_subtrees(dirs)?;
+        struct Only<'a> {
+            inner: &'a mut dyn ImageVisitor,
+            dirs: Vec<String>,
+        }
+        impl ImageVisitor for Only<'_> {
+            fn wants_content(&mut self, entry: &ImageEntry) -> bool {
+                under_any(&entry.path, &self.dirs) && self.inner.wants_content(entry)
+            }
+            fn visit(
+                &mut self,
+                entry: &ImageEntry,
+                content: Option<&mut dyn Read>,
+            ) -> Result<(), Drive9Error> {
+                if under_any(&entry.path, &self.dirs) {
+                    self.inner.visit(entry, content)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let mut files = Vec::new();
+        {
+            let store = &self.chunk_store;
+            struct Collect<'a> {
+                store: &'a ChunkStore,
+                files: &'a mut Vec<ManifestFile>,
+            }
+            impl ImageVisitor for Collect<'_> {
+                fn wants_content(&mut self, entry: &ImageEntry) -> bool {
+                    entry.kind == ImageEntryKind::File
+                }
+                fn visit(
+                    &mut self,
+                    entry: &ImageEntry,
+                    content: Option<&mut dyn Read>,
+                ) -> Result<(), Drive9Error> {
+                    let (ImageEntryKind::File, Some(content)) = (entry.kind, content) else {
+                        return Ok(());
+                    };
+                    validate_manifest_path(&entry.path)?;
+                    let mut bytes = Vec::with_capacity(entry.size.min(64 * 1024 * 1024) as usize);
+                    content.read_to_end(&mut bytes).map_err(content_io_error)?;
+                    if bytes.len() as u64 != entry.size {
+                        return Err(Drive9Error::ImageCorrupt(
+                            "a file in the image is shorter than its size".to_string(),
+                        ));
+                    }
+                    let mut chunks = Vec::new();
+                    for payload in chunk_bytes(&bytes) {
+                        chunks.push(self.store.put_chunk(&payload)?);
+                    }
+                    self.files.push(ManifestFile {
+                        path: entry.path.clone(),
+                        size_bytes: entry.size,
+                        mode_permissions: 0o100000 | entry.mode,
+                        chunks,
+                    });
+                    Ok(())
+                }
+            }
+            let mut collect = Collect {
+                store,
+                files: &mut files,
+            };
+            let mut only = Only {
+                inner: &mut collect,
+                dirs,
+            };
+            image_io.walk_image(image, limits, &mut only)?;
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut manifest = MerkleManifest::new(workspace_id.to_string(), None);
+        manifest.files = files;
+        Ok(manifest)
+    }
+
+    /// SPIKE ONLY (AD-5b.1, AD-R8): a manifest of the plain files under `dirs`
+    /// in a session tree (the directory backend: the host copies them itself).
+    #[doc(hidden)]
+    pub fn build_subtrees_from_tree(
+        &self,
+        workspace_id: &str,
+        tree: &Path,
+        dirs: &[String],
+    ) -> Result<MerkleManifest, Drive9Error> {
+        let dirs = checked_subtrees(dirs)?;
+        let mut files = Vec::new();
+        for dir in &dirs {
+            let path = tree.join(dir);
+            let plain = fs::symlink_metadata(&path)
+                .map(|m| m.file_type().is_dir())
+                .unwrap_or(false);
+            if plain {
+                self.collect_files_recursive(tree, &path, &[], &mut files)?;
+            }
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut manifest = MerkleManifest::new(workspace_id.to_string(), None);
+        manifest.files = files;
+        Ok(manifest)
+    }
+
     fn collect_files_recursive(
         &self,
         root: &Path,
@@ -389,11 +540,131 @@ impl ManifestManager {
     }
 }
 
+/// SPIKE ONLY: the folders a checkpoint names, each a plain relative path
+/// (no `..`, no leading `/`, no empty part), without a trailing slash.
+fn checked_subtrees(dirs: &[String]) -> Result<Vec<String>, Drive9Error> {
+    let mut out = Vec::new();
+    for d in dirs {
+        let d = d.trim_end_matches('/');
+        let bad = d.is_empty()
+            || d.starts_with('/')
+            || d.split('/').any(|c| c.is_empty() || c == "." || c == "..");
+        if bad {
+            return Err(Drive9Error::Layout(format!("not a folder path: {d:?}")));
+        }
+        out.push(d.to_string());
+    }
+    Ok(out)
+}
+
+fn under_any(path: &str, dirs: &[String]) -> bool {
+    dirs.iter().any(|d| {
+        path.strip_prefix(d.as_str())
+            .is_some_and(|r| r.starts_with('/'))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Drive9Config;
     use tempfile::tempdir;
+
+    fn mf(files: &[(&str, &str)]) -> MerkleManifest {
+        let mut m = MerkleManifest::new("w".into(), None);
+        m.files = files
+            .iter()
+            .map(|(p, h)| ManifestFile {
+                path: p.to_string(),
+                size_bytes: 1,
+                mode_permissions: 0o100644,
+                chunks: vec![h.to_string()],
+            })
+            .collect();
+        m
+    }
+
+    fn manager(dir: &Path) -> ManifestManager {
+        let layout = Drive9Config::new(dir).layout();
+        ManifestManager::new(layout.clone(), ChunkStore::new(layout))
+    }
+
+    fn pairs(m: &MerkleManifest) -> Vec<(String, String)> {
+        m.files
+            .iter()
+            .map(|f| (f.path.clone(), f.chunks[0].clone()))
+            .collect()
+    }
+
+    #[test]
+    fn subtree_swap_keeps_outside_paths_and_rolls_back_unnamed_folders() {
+        let d = tempdir().unwrap();
+        let m = manager(d.path());
+        let base = mf(&[
+            ("a.txt", "base"),
+            ("data/old.db", "base"),
+            ("other/x", "base"),
+        ]);
+        // The checkpoint holds the named folder and, as a guest edit could cause,
+        // a second folder that was not named at session start.
+        let overlay = mf(&[
+            ("data/new.db", "ck"),
+            ("data/old.db", "ck"),
+            ("other/x", "ck"),
+            ("a.txt", "ck"),
+        ]);
+        let out = m
+            .compose_with_subtrees("w", Some(&base), &overlay, &["data".to_string()], None)
+            .unwrap();
+        assert_eq!(
+            pairs(&out),
+            vec![
+                ("a.txt".into(), "base".into()),
+                ("data/new.db".into(), "ck".into()),
+                ("data/old.db".into(), "ck".into()),
+                ("other/x".into(), "base".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn subtree_swap_drops_base_files_the_checkpoint_deleted() {
+        let d = tempdir().unwrap();
+        let m = manager(d.path());
+        let base = mf(&[("data/gone", "base"), ("data2/k", "base")]);
+        let out = m
+            .compose_with_subtrees("w", Some(&base), &mf(&[]), &["data".to_string()], None)
+            .unwrap();
+        assert_eq!(pairs(&out), vec![("data2/k".into(), "base".into())]);
+    }
+
+    #[test]
+    fn subtree_names_must_be_plain_relative_paths() {
+        let d = tempdir().unwrap();
+        let m = manager(d.path());
+        for bad in ["", "/abs", "../x", "a//b", "a/./b"] {
+            assert!(m
+                .compose_with_subtrees("w", None, &mf(&[]), &[bad.to_string()], None)
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn tree_subtrees_copy_only_the_named_folder() {
+        let d = tempdir().unwrap();
+        let m = manager(d.path());
+        let ws = d.path().join("ws");
+        for (rel, body) in [("data/app.db", "db"), ("data/sub/f", "f"), ("other/x", "x")] {
+            let p = ws.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        let out = m
+            .build_subtrees_from_tree("w", &ws, &["data".to_string(), "missing".to_string()])
+            .unwrap();
+        let paths: Vec<&str> = out.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["data/app.db", "data/sub/f"]);
+    }
 
     #[test]
     fn derived_package_paths_are_recognised() {

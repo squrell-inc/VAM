@@ -1,0 +1,200 @@
+# SPIKE ONLY (phase 5b, AD-5b.6). Never merged: this file lives on the spike PR head only.
+#
+# Label-gated: it starts when the label `run-ad-spike` is added to the PR, and on nothing
+# else (no `synchronize`, so a push never starts it). To run again after a push, remove the
+# label and add it back. Budget: at most 3 labelled runs (smoke, full, one spare).
+# Kill count: spike/app-data/run.env (KILLS=10 smoke, then 200); each of the 2 shards per
+# mode runs KILLS/2. Needs no secrets and no model. Results: step summary and the
+# `ad-spike-*` artifacts (7 days); the PR body carries the tables.
+name: Spike app-data
+
+on:
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: spike-app-data
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  VAM_SNAPSHOT_RESTORE: "0"
+
+jobs:
+  kills:
+    name: kills (${{ matrix.mode }}, shard ${{ matrix.shard }})
+    if: ${{ github.event.label.name == 'run-ad-spike' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [journal, wal]
+        shard: [0, 1]
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    steps:
+      - name: Free runner disk
+        run: |
+          for d in /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL; do sudo rm -rf "$d"; done
+          df -h / | tail -n 1
+      - name: KVM access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || { echo "No /dev/kvm on this runner" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Install musl-tools and e2fsprogs
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools e2fsprogs
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spike-app-data
+      - name: Restore lane assets
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vam-assets
+          key: fc-assets-standard-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
+          restore-keys: fc-assets-standard-
+      - name: Check assets (cheap, first)
+        env:
+          VAM_ASSETS_DIR: ${{ runner.temp }}/vam-assets
+        run: scripts/e2e/firecracker-assets.sh --check
+      - name: Prepare assets
+        env:
+          VAM_ASSETS_DIR: ${{ runner.temp }}/vam-assets
+        run: |
+          pull() { for i in 1 2 3; do docker pull "$1" && return 0; echo "docker pull $1 failed (try $i)"; sleep $((i * 10)); done; return 1; }
+          if grep -q '^[A-Z_]*=UNRESOLVED' scripts/base/pins; then
+            scripts/base/resolve-pins.sh --write
+          fi
+          scripts/base/resolve-pins.sh --check
+          . scripts/base/pins
+          pull "debian:${DEBIAN_TAG}@${DEBIAN_DIGEST}"
+          scripts/e2e/firecracker-assets.sh --env-file "$GITHUB_ENV"
+          docker images -q 'vam-base-build' 2>/dev/null | xargs -r docker rmi -f 2>/dev/null || true
+          docker image prune -af >/dev/null 2>&1 || true
+          sudo rm -rf target/rootfs-staging
+          df -h / | tail -n 1
+      - name: Kill harness (AD-R1, R2, R6)
+        env:
+          MODE: ${{ matrix.mode }}
+          SHARD: ${{ matrix.shard }}
+          BACKEND: ext4
+          AD_OUT_DIR: ${{ runner.temp }}/ad-out
+          VAM_DRIVE9_ROOT: ${{ runner.temp }}/drive9
+        run: |
+          . spike/app-data/run.env
+          export KILLS=$((KILLS / 2))
+          export SEED="${SEED:-$GITHUB_RUN_ID}"
+          echo "KILLS=$KILLS SEED=$SEED MODE=$MODE SHARD=$SHARD" | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo test -p vam-orchestrator --test data_checkpoint_spike ad_kill_harness -- --ignored --test-threads=1 --nocapture 2>&1 | tee "$RUNNER_TEMP/kills.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
+          grep -q 'test result: ok' "$RUNNER_TEMP/kills.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ad-spike-kills-${{ matrix.mode }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/ad-out/
+          if-no-files-found: warn
+          retention-days: 7
+
+  timing:
+    name: timing and manifest edit (AD-R3, R4, R7, R8)
+    if: ${{ github.event.label.name == 'run-ad-spike' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    steps:
+      - name: Free runner disk
+        run: |
+          for d in /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL; do sudo rm -rf "$d"; done
+          df -h / | tail -n 1
+      - name: KVM access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || { echo "No /dev/kvm on this runner" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Install musl-tools and e2fsprogs
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools e2fsprogs
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spike-app-data
+      - name: Restore lane assets
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vam-assets
+          key: fc-assets-standard-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
+          restore-keys: fc-assets-standard-
+      - name: Check assets (cheap, first)
+        env:
+          VAM_ASSETS_DIR: ${{ runner.temp }}/vam-assets
+        run: scripts/e2e/firecracker-assets.sh --check
+      - name: Prepare assets
+        env:
+          VAM_ASSETS_DIR: ${{ runner.temp }}/vam-assets
+        run: |
+          pull() { for i in 1 2 3; do docker pull "$1" && return 0; echo "docker pull $1 failed (try $i)"; sleep $((i * 10)); done; return 1; }
+          if grep -q '^[A-Z_]*=UNRESOLVED' scripts/base/pins; then
+            scripts/base/resolve-pins.sh --write
+          fi
+          scripts/base/resolve-pins.sh --check
+          . scripts/base/pins
+          pull "debian:${DEBIAN_TAG}@${DEBIAN_DIGEST}"
+          scripts/e2e/firecracker-assets.sh --env-file "$GITHUB_ENV"
+          docker images -q 'vam-base-build' 2>/dev/null | xargs -r docker rmi -f 2>/dev/null || true
+          docker image prune -af >/dev/null 2>&1 || true
+          sudo rm -rf target/rootfs-staging
+          df -h / | tail -n 1
+      - name: AD-R7 manifest edit (microVM)
+        env:
+          BACKEND: ext4
+          AD_OUT_DIR: ${{ runner.temp }}/ad-out
+          VAM_DRIVE9_ROOT: ${{ runner.temp }}/drive9
+        run: |
+          for MODE in journal wal; do
+            MODE=$MODE cargo test -p vam-orchestrator --test data_checkpoint_spike ad_manifest_edit -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$RUNNER_TEMP/r7.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
+          done
+          test "$(grep -c 'test result: ok' "$RUNNER_TEMP/r7.log")" = 2
+      - name: Timing (AD-R3, R4), twice, same labelled run
+        env:
+          BACKEND: ext4
+          RUNS: "20"
+          VAM_DRIVE9_ROOT: ${{ runner.temp }}/drive9
+        run: |
+          for n in 1 2; do
+            AD_OUT_DIR="$RUNNER_TEMP/ad-out/timing-$n" cargo test -p vam-orchestrator --test data_checkpoint_spike ad_timing -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$RUNNER_TEMP/timing.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
+          done
+          test "$(grep -c 'test result: ok' "$RUNNER_TEMP/timing.log")" = 2
+      - name: Directory backend (AD-R8, no KVM needed)
+        env:
+          BACKEND: directory
+          KILLS: "10"
+          AD_OUT_DIR: ${{ runner.temp }}/ad-out/directory
+          VAM_DRIVE9_ROOT: ${{ runner.temp }}/drive9-dir
+        run: |
+          cargo build -p vam-runtime --features process-guest --bin vam-runtime
+          export VAMD_PROCESS_GUEST_BIN="$PWD/target/debug/vam-runtime"
+          for MODE in journal wal; do
+            MODE=$MODE cargo test -p vam-orchestrator --features process-guest --test data_checkpoint_spike ad_kill_harness ad_manifest_edit -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$RUNNER_TEMP/dir.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
+          done
+          test "$(grep -c 'test result: ok' "$RUNNER_TEMP/dir.log")" = 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ad-spike-timing
+          path: ${{ runner.temp }}/ad-out/
+          if-no-files-found: warn
+          retention-days: 7

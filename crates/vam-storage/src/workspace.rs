@@ -1084,6 +1084,263 @@ impl WorkspaceManager {
         })
     }
 
+    /// SPIKE ONLY (AD-5b.1): reads the named data folders into a manifest of
+    /// just those files and stores it. On the image backend the folders come
+    /// from the session image, which the guest holds frozen for the call (a
+    /// copy of a filesystem nobody froze is not a checkpoint). On the
+    /// directory backend they are copied from the session tree. Returns the
+    /// manifest hash; HEAD does not move. `ack_id` (the guest's row id) and the
+    /// hash are appended to `sessions/<id>/data-checkpoint.log` so a later
+    /// compose can find the newest and a harness can read every acknowledgement.
+    #[doc(hidden)]
+    pub fn checkpoint_data(
+        &self,
+        session_id: &str,
+        workspace_id: &str,
+        dirs: &[String],
+        ack_id: u64,
+        fallback: bool,
+    ) -> Result<String, Drive9Error> {
+        if fallback {
+            return self.checkpoint_data_fallback(session_id, ack_id);
+        }
+        self.with_session_lock(session_id, || {
+            let manifest = if self.backend == Drive9Backend::Ext4Image {
+                let image = self.layout.session_image_path(session_id);
+                self.manifest_manager.build_subtrees_from_image(
+                    workspace_id,
+                    self.image_io.as_ref(),
+                    &image,
+                    dirs,
+                    &ImageLimits::from_env(),
+                )?
+            } else {
+                let tree = self.layout.session_dir(session_id).join("materialized");
+                self.manifest_manager
+                    .build_subtrees_from_tree(workspace_id, &tree, dirs)?
+            };
+            let hash = self.manifest_manager.commit_manifest(&manifest)?;
+            self.log_data_checkpoint(session_id, ack_id, &hash)?;
+            Ok(hash)
+        })
+    }
+
+    /// The acknowledgement is recorded on the host, so it survives a kill of the
+    /// guest: one line `<ack_id> <hash>` per checkpoint.
+    fn log_data_checkpoint(
+        &self,
+        session_id: &str,
+        ack_id: u64,
+        hash: &str,
+    ) -> Result<(), Drive9Error> {
+        let log = self
+            .layout
+            .session_dir(session_id)
+            .join("data-checkpoint.log");
+        let mut file = io_at(
+            fs::OpenOptions::new().create(true).append(true).open(&log),
+            "checkpoint_data.log",
+            &log,
+        )?;
+        io_at(
+            std::io::Write::write_all(&mut file, format!("{ack_id} {hash}\n").as_bytes()),
+            "checkpoint_data.log_write",
+            &log,
+        )?;
+        io_at(file.sync_all(), "checkpoint_data.log_sync", &log)
+    }
+
+    /// SPIKE ONLY (AD-5b.4, AD-R5): the design's fallback. A reflink (else
+    /// sparse) copy of the whole image per call, as turn copy `ack_id`, read
+    /// lazily when HEAD is composed. The token `image:<ack_id>` stands for it.
+    fn checkpoint_data_fallback(
+        &self,
+        session_id: &str,
+        ack_id: u64,
+    ) -> Result<String, Drive9Error> {
+        let round =
+            u32::try_from(ack_id).map_err(|_| Drive9Error::Layout("ack id out of range".into()))?;
+        self.snapshot_turn_image(session_id, round, &Default::default())?;
+        self.prune_turn_copies(session_id, &[round])?;
+        let token = format!("image:{round}");
+        self.with_session_lock(session_id, || {
+            self.log_data_checkpoint(session_id, ack_id, &token)
+        })?;
+        Ok(token)
+    }
+
+    /// SPIKE ONLY (AD-R6): the data folders as they are in the session's live,
+    /// unfrozen image (or tree). Not a checkpoint: nothing is logged.
+    #[doc(hidden)]
+    pub fn read_live_data_dirs(
+        &self,
+        session_id: &str,
+        workspace_id: &str,
+        dirs: &[String],
+    ) -> Result<MerkleManifest, Drive9Error> {
+        if self.backend == Drive9Backend::Ext4Image {
+            self.manifest_manager.build_subtrees_from_image(
+                workspace_id,
+                self.image_io.as_ref(),
+                &self.layout.session_image_path(session_id),
+                dirs,
+                &ImageLimits::from_env(),
+            )
+        } else {
+            let tree = self.layout.session_dir(session_id).join("materialized");
+            self.manifest_manager
+                .build_subtrees_from_tree(workspace_id, &tree, dirs)
+        }
+    }
+
+    /// SPIKE ONLY: the bytes of one file of a manifest, from the chunk store.
+    #[doc(hidden)]
+    pub fn read_manifest_file(&self, file: &crate::ManifestFile) -> Result<Vec<u8>, Drive9Error> {
+        let mut data = Vec::with_capacity(file.size_bytes as usize);
+        for chunk in &file.chunks {
+            data.extend_from_slice(&self.chunk_store.get_chunk(chunk)?);
+        }
+        Ok(data)
+    }
+
+    /// SPIKE ONLY (AD-5b.3): seeds HEAD with `path` := `bytes`, bypassing the
+    /// `workspace/` jail of the upload path, so a harness can place
+    /// `apps/<name>/app.json` and the data folder where the design puts them.
+    #[doc(hidden)]
+    pub fn spike_put_head_file(
+        &self,
+        workspace_id: &str,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<String, Drive9Error> {
+        crate::path::validate_manifest_path(path)?;
+        let mut chunks = Vec::new();
+        for chunk in crate::cas::chunk_bytes(bytes) {
+            chunks.push(self.chunk_store.put_chunk(&chunk)?);
+        }
+        let head = self.manifest_manager.read_head(workspace_id)?;
+        let mut manifest = match &head {
+            Some(h) => self.manifest_manager.get_manifest(workspace_id, h)?,
+            None => MerkleManifest::new(workspace_id.to_string(), None),
+        };
+        manifest.parent_manifest_hash = head;
+        manifest.files.retain(|f| f.path != path);
+        manifest.files.push(crate::ManifestFile {
+            path: path.to_string(),
+            size_bytes: bytes.len() as u64,
+            mode_permissions: 0o100644,
+            chunks,
+        });
+        manifest.files.sort_by(|a, b| a.path.cmp(&b.path));
+        let hash = self.manifest_manager.commit_manifest(&manifest)?;
+        self.manifest_manager.write_head(workspace_id, &hash)?;
+        Ok(hash)
+    }
+
+    /// SPIKE ONLY (AD-5b.1): every acknowledged checkpoint of a session, oldest
+    /// first, as `(ack_id, manifest hash)`.
+    #[doc(hidden)]
+    pub fn data_checkpoint_acks(&self, session_id: &str) -> Vec<(u64, String)> {
+        fs::read_to_string(
+            self.layout
+                .session_dir(session_id)
+                .join("data-checkpoint.log"),
+        )
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (id, hash) = l.split_once(' ')?;
+            Some((id.parse().ok()?, hash.to_string()))
+        })
+        .collect()
+    }
+
+    /// SPIKE ONLY (AD-5b.1): the newest checkpoint hash of a session, if any.
+    #[doc(hidden)]
+    pub fn newest_data_checkpoint(&self, session_id: &str) -> Option<String> {
+        self.data_checkpoint_acks(session_id).pop().map(|(_, h)| h)
+    }
+
+    /// SPIKE ONLY (AD-5b.1, AD-R7): HEAD of `workspace_id` composed with the
+    /// newest checkpoint of the session: `base_hash`'s files (or HEAD's) outside
+    /// `dirs`, the checkpoint's files inside them. `dirs` is what the caller read
+    /// from HEAD at session start, never from the session tree.
+    #[doc(hidden)]
+    pub fn compose_with_data_checkpoint(
+        &self,
+        session_id: &str,
+        workspace_id: &str,
+        base_hash: Option<&str>,
+        dirs: &[String],
+    ) -> Result<MerkleManifest, Drive9Error> {
+        let head = self.manifest_manager.read_head(workspace_id)?;
+        let base = match base_hash.map(str::to_string).or_else(|| head.clone()) {
+            Some(h) => Some(self.manifest_manager.get_manifest(workspace_id, &h)?),
+            None => None,
+        };
+        let overlay = match self.newest_data_checkpoint(session_id) {
+            // The fallback's copy is read now, at the end of the session.
+            Some(h) if h.starts_with("image:") => {
+                let round: u32 = h["image:".len()..]
+                    .parse()
+                    .map_err(|_| Drive9Error::Layout("bad checkpoint token".into()))?;
+                self.manifest_manager.build_subtrees_from_image(
+                    workspace_id,
+                    self.image_io.as_ref(),
+                    &self.layout.session_turn_image_path(session_id, round),
+                    dirs,
+                    &ImageLimits::from_env(),
+                )?
+            }
+            Some(h) => self.manifest_manager.get_manifest(workspace_id, &h)?,
+            None => MerkleManifest::new(workspace_id.to_string(), None),
+        };
+        self.manifest_manager.compose_with_subtrees(
+            workspace_id,
+            base.as_ref(),
+            &overlay,
+            dirs,
+            head,
+        )
+    }
+
+    /// SPIKE ONLY (AD-5b.1, AD-R7): the data folders HEAD's app manifests name,
+    /// read from HEAD (never the session tree): each `apps/<name>/app.json`
+    /// with a string `data.dir`.
+    #[doc(hidden)]
+    pub fn head_data_dirs(&self, workspace_id: &str) -> Result<Vec<String>, Drive9Error> {
+        let Some(head) = self.manifest_manager.read_head(workspace_id)? else {
+            return Ok(Vec::new());
+        };
+        let manifest = self.manifest_manager.get_manifest(workspace_id, &head)?;
+        let mut dirs = Vec::new();
+        for file in &manifest.files {
+            let is_app_json = file
+                .path
+                .strip_prefix("apps/")
+                .and_then(|r| r.strip_suffix("/app.json"))
+                .is_some_and(|name| !name.is_empty() && !name.contains('/'));
+            if !is_app_json || file.size_bytes > 1 << 20 {
+                continue;
+            }
+            let mut data = Vec::new();
+            for chunk in &file.chunks {
+                data.extend_from_slice(&self.chunk_store.get_chunk(chunk)?);
+            }
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&data) else {
+                continue;
+            };
+            if let Some(d) = v.pointer("/data/dir").and_then(|d| d.as_str()) {
+                let d = d.trim_end_matches('/').to_string();
+                if !d.is_empty() && !dirs.contains(&d) {
+                    dirs.push(d);
+                }
+            }
+        }
+        dirs.sort();
+        Ok(dirs)
+    }
+
     /// Removes every turn copy of the session except the rounds in `keep`
     /// (older copies, failed commits' copies, leftovers of an earlier run).
     /// Returns how many files went.

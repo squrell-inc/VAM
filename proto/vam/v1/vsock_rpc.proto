@@ -319,6 +319,9 @@ message CommitTurnRequest {
   Digest checkpoint_digest = 2;
   uint32 round = 3;                       // Agent-loop round, 1-based
   bool wrote_files = 4;                   // A tool that may write files ran this round
+  // SPIKE ONLY (AD-5b.2, design 4.2): checkpoint the app data folder(s) instead of a
+  // turn commit. The host answers the checkpoint's manifest hash and writes no commit row.
+  bool app_data = 5;
 }
 
 message CommitTurnResponse {

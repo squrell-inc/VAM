@@ -287,6 +287,9 @@ impl TurnCommitter for FakeCommitter {
     fn extract(&self, handle: SnapshotHandle) -> ExtractFuture {
         Box::pin(async move { Ok(handle.0) })
     }
+    fn checkpoint_data(&self, request: &TurnCommitRequest) -> Result<String, TurnCommitError> {
+        Ok(format!("data-{}", request.round))
+    }
     fn status(&self, _: &str, _: u32) -> Result<Option<TurnCommitState>, TurnCommitError> {
         Ok(Some(TurnCommitState::Pending))
     }
@@ -311,6 +314,7 @@ fn request(run_id: &str, tail: &str, round: u32) -> CommitTurnRequest {
         }),
         round,
         wrote_files: true,
+        app_data: false,
     }
 }
 
@@ -334,6 +338,24 @@ async fn commit(
     request: &CommitTurnRequest,
 ) -> CommitTurnResponse {
     handle_commit_turn(store, committer, heads, session, request).await
+}
+
+/// AD-5b.2 (spike): `app_data` answers the checkpoint's hash and writes no turn
+/// commit row; the noop committer refuses it with code 12.
+#[tokio::test]
+async fn an_app_data_request_checkpoints_and_writes_no_turn_commit() {
+    let store = store_with_session();
+    let committer = FakeCommitter::ok();
+    let mut req = request(RUN, "", 7);
+    req.app_data = true;
+    req.checkpoint_digest = None;
+    let reply = commit(&store, &committer, &heads(None), SESSION, &req).await;
+    assert!(reply.accepted, "{:?}", reply.error);
+    assert_eq!(reply.manifest_hash, "data-7");
+    assert!(store.turn_commit_row(RUN, 7).unwrap().is_none());
+    let noop: Arc<dyn TurnCommitter> = Arc::new(NoopTurnCommitter);
+    let refused = commit(&store, &noop, &heads(None), SESSION, &req).await;
+    assert_eq!(refused.error.expect("refused").code, 12);
 }
 
 #[tokio::test]
