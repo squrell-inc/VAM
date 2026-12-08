@@ -127,12 +127,12 @@ Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back; unit tes
 Status: pending
 
 **DF-R16** WHEN vamd restarts and finds a dead tree with no running run THE SYSTEM SHALL commit it live as today but replace each data folder by its checkpoint from `app-data.json` when one exists.
-Proves: session_end::app_data_end_tests::a_restart_commits_a_dead_tree_live_with_each_data_folder_from_its_checkpoint; session_end::app_data_end_tests::a_restart_with_no_checkpoint_commits_the_dead_tree_unchanged; workspace::directory_backend_tests::a_live_end_with_a_data_overlay_commits_the_live_tree_with_the_folder_replaced (vam-orchestrator, vam-storage; they drive `settle_dead_trees`, the function a restart calls, with a real `app-data.json`; the scenario a-vamd-restart-keeps-app-data-from-its-last-checkpoint adds the real call in wave 6)
-Status: met
+Proves: session_end::app_data_end_tests::a_restart_commits_a_dead_tree_live_with_each_data_folder_from_its_checkpoint; session_end::app_data_end_tests::a_restart_with_no_checkpoint_commits_the_dead_tree_unchanged; workspace::directory_backend_tests::a_live_end_with_a_data_overlay_commits_the_live_tree_with_the_folder_replaced (vam-orchestrator, vam-storage; they drive `settle_dead_trees`, the function a restart calls, with a real `app-data.json`; the scenario a-vamd-restart-keeps-app-data-from-its-last-checkpoint adds the real call in wave 6) (unit-tested; the named scenario needs an app call, wave 6)
+Status: pending
 
 **DF-R17** WHEN a session ends cleanly (run done, idle, park, app idle end) THE SYSTEM SHALL commit the live tree, data folders included, as today.
-Proves: session_end::app_data_end_tests::a_live_end_with_a_pointer_commits_the_live_data; session_end::app_data_end_tests::a_restart_with_no_checkpoint_commits_the_dead_tree_unchanged (vam-orchestrator; every clean end is `Disposition::Live`, which takes no data overlay; the scenario an-app-call-reply-says-durable-after-the-checkpoint adds the app idle end in wave 6)
-Status: met
+Proves: session_end::app_data_end_tests::a_live_end_with_a_pointer_commits_the_live_data; session_end::app_data_end_tests::a_restart_with_no_checkpoint_commits_the_dead_tree_unchanged (vam-orchestrator; every clean end is `Disposition::Live`, which takes no data overlay; the scenario an-app-call-reply-says-durable-after-the-checkpoint adds the app idle end in wave 6) (unit-tested; the named scenario needs an app call, wave 6)
+Status: pending
 
 **DF-R18** WHEN a session ends `Stopped` THE SYSTEM SHALL roll back files written outside the data folders, by the handler or by tools, to the last turn commit.
 Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back; unit tests (host side; the scenario needs lane 4's call): session_end::app_data_end_tests::a_stop_keeps_the_checkpointed_folder_and_rolls_back_the_rest; session_end::ext4_stop_tests::an_ext4_stop_keeps_the_checkpointed_data_folder_and_rolls_back_the_rest (vam-orchestrator)
