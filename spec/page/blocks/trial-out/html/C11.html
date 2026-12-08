@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Spending vs budget</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px}
+.card{max-width:400px;border:1px solid #ddd;border-radius:8px;padding:16px}
+h2{margin:0 0 8px;font-size:16px}
+.bar{height:10px;background:#e5e7eb;border-radius:5px;overflow:hidden}
+.bar i{display:block;height:100%;width:100%;background:#dc2626}
+.note{color:#b91c1c;background:#fee2e2;padding:6px 8px;border-radius:4px}
+</style></head><body>
+<div class="card">
+<h2>Spending vs budget</h2>
+<svg viewBox="0 0 360 120" width="100%" role="img" aria-label="Spend, last 12 months" font-size="10">
+<polyline fill="none" stroke="#2563eb" stroke-width="2" points="10,80 40,75 70,70 100,72 130,60 160,65 190,55 220,58 250,45 280,50 310,35 340,25"/>
+<g text-anchor="middle" fill="#444"><text x="10" y="115">Jan</text><text x="100" y="115">Apr</text><text x="190" y="115">Jul</text><text x="280" y="115">Oct</text><text x="340" y="115">Dec</text></g>
+</svg>
+<p>$31,200 of $28,000 budget</p>
+<div class="bar"><i></i></div>
+<p class="note">Over budget by $3,200 this month.</p>
+</div>
+</body></html>

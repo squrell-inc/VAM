@@ -1,0 +1,19 @@
+root = Page("Mini CRM", [stats, add, table])
+stats = Row([
+  Stat("Contacts", data.contact_count),
+  Stat("Won this month", data.won_this_month),
+])
+add = Form("add_contact", [
+  Input("name", "Name", required: true),
+  Input("email", "Email", required: true),
+  Input("company", "Company"),
+  Select("stage", "Stage", ["Lead", "Qualified", "Won", "Lost"], required: true),
+], submit: "Add contact")
+table = Table(data.contacts, [
+  Col("Name", item.name),
+  Col("Email", item.email),
+  Col("Company", item.company),
+  Col("Stage", Badge(item.stage, tone: {Won: "success", Lost: "danger", _: "neutral"})),
+], actions: [
+  Button("Mark won", "mark_won", values: {id: item.id}, when: item.stage != "Won"),
+], empty: "No contacts yet")

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Low stock</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px}
+.card{max-width:520px;border:1px solid #ddd;border-radius:8px;padding:16px}
+h2{margin:0 0 8px;font-size:16px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:6px;border-top:1px solid #eee}
+.badge{font-size:12px;padding:1px 6px;border-radius:4px}
+.low{background:#fef3c7;color:#b45309}.out{background:#fee2e2;color:#b91c1c}
+form{margin:0}
+</style></head><body>
+<div class="card">
+<h2>Low stock</h2>
+<table>
+<tr><th>Name</th><th>SKU</th><th>Stock</th><th>State</th><th></th></tr>
+<tr><td>USB-C cable</td><td>CAB-102</td><td>4</td><td><span class="badge low">low</span></td>
+<td><form data-vam-action="reorder"><input type="hidden" name="sku" value="CAB-102"><input type="hidden" name="qty" value="50"><button>Reorder 50</button></form></td></tr>
+<tr><td>Desk lamp</td><td>LMP-220</td><td>0</td><td><span class="badge out">out</span></td>
+<td><form data-vam-action="reorder"><input type="hidden" name="sku" value="LMP-220"><input type="hidden" name="qty" value="20"><button>Reorder 20</button></form></td></tr>
+<tr><td>Notebook A5</td><td>NTB-005</td><td>8</td><td><span class="badge low">low</span></td>
+<td><form data-vam-action="reorder"><input type="hidden" name="sku" value="NTB-005"><input type="hidden" name="qty" value="100"><button>Reorder 100</button></form></td></tr>
+</table>
+</div>
+</body></html>
