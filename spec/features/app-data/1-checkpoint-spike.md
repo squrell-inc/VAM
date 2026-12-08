@@ -100,4 +100,4 @@ Status: met
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-08 | AD-R3, AD-R4 | A (method) | pending coordinator acknowledgement | 343 | Timing judged on a release build of the host, as vamd ships; the debug build missed AD-R3 (slowest 218 ms). Requirement text unchanged. |
+| 2026-12-08 | AD-R3, AD-R4 | A (method) | coordinator, under Roshan's standing approval (2026-12-08 10:30Z) | 343 | Timing judged on a release build of the host, as vamd ships; the debug build missed AD-R3 (slowest 218 ms). Requirement text unchanged. |
