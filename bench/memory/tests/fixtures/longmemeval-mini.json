@@ -1,0 +1,109 @@
+[
+  {
+    "question_id": "q-001",
+    "question_type": "single-session-user",
+    "question": "What breed is my dog?",
+    "answer": "A beagle.",
+    "question_date": "2023/06/01 (Thu) 10:00",
+    "haystack_session_ids": [
+      "s1",
+      "s2"
+    ],
+    "haystack_dates": [
+      "2023/05/20 (Sat) 09:00",
+      "2023/05/25 (Thu) 18:30"
+    ],
+    "haystack_sessions": [
+      [
+        {
+          "role": "user",
+          "content": "My beagle needs a walk."
+        },
+        {
+          "role": "assistant",
+          "content": "Enjoy the walk!"
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "What is a good pasta recipe?"
+        },
+        {
+          "role": "assistant",
+          "content": "Try aglio e olio."
+        }
+      ]
+    ],
+    "answer_session_ids": [
+      "s1"
+    ]
+  },
+  {
+    "question_id": "q-002",
+    "question_type": "temporal-reasoning",
+    "question": "Which did I do first, buy the bike or book the flight?",
+    "answer": "Buy the bike.",
+    "question_date": "2023/07/01 (Sat) 10:00",
+    "haystack_session_ids": [
+      "s3",
+      "s4"
+    ],
+    "haystack_dates": [
+      "2023/06/02 (Fri) 09:00",
+      "2023/06/20 (Tue) 18:30"
+    ],
+    "haystack_sessions": [
+      [
+        {
+          "role": "user",
+          "content": "I bought a new bike today."
+        },
+        {
+          "role": "assistant",
+          "content": "Congratulations!"
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "I booked my flight to Lisbon."
+        },
+        {
+          "role": "assistant",
+          "content": "Have a great trip!"
+        }
+      ]
+    ],
+    "answer_session_ids": [
+      "s3",
+      "s4"
+    ]
+  },
+  {
+    "question_id": "q-003_abs",
+    "question_type": "single-session-user",
+    "question": "What is the name of my cat?",
+    "answer": "You did not mention a cat.",
+    "question_date": "2023/06/01 (Thu) 10:00",
+    "haystack_session_ids": [
+      "s5"
+    ],
+    "haystack_dates": [
+      "2023/05/22 (Mon) 08:00"
+    ],
+    "haystack_sessions": [
+      [
+        {
+          "role": "user",
+          "content": "I like tea in the morning."
+        },
+        {
+          "role": "assistant",
+          "content": "Noted."
+        }
+      ]
+    ],
+    "answer_session_ids": []
+  }
+]

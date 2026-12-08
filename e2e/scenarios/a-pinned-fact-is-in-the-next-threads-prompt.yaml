@@ -1,0 +1,42 @@
+id: a-pinned-fact-is-in-the-next-threads-prompt
+title: A pinned fact is in the system prompt of the person's next thread, and the receipt lists it
+description: >
+  The user asks the assistant to remember a preference and pin it. In a new thread the system prompt holds a pinned context section with the saved text, so the model answers from it without opening memory. The run records one brief event naming the broker, and its receipt lists one fact id in the brief and counts no reads.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:save Please remember that I like replies in German, and keep it pinned"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: "e2e-step:brief What do you know about me?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "brief present" } }
+  - expect: { event: memory.brief, fields: { broker_id: vam.memory } }
+then:
+  - expect:
+      receipt:
+        fields:
+          receipt.memory.brief.0: { matches: "^f_" }
+          receipt.memory.reads: {}
+guards:
+  - vam:crates/vam-orchestrator/src/hsp_hooks.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:brokers/vam-memory/src/broker.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply in German", category: preference, scope: personal, pin: true }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: brief, systemContains: ["## Pinned context", "Reply in German"] }
+    reply: { text: brief present }
+  - when: { step: brief }
+    reply: { text: no brief }
+status: active

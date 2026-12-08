@@ -77,6 +77,10 @@ pub struct WorldPiece {
     /// (the HTTP host adapter reads names ending in `auth-header` or `base-url`). `{{name:<piece>}}`
     /// in a skill is still the name without it.
     pub binding_suffix: Option<String>,
+    /// `secret` only: a fixed vault binding id, used as written, for an inference secret (the
+    /// `egress` spelling has a fixed id too, but pins the row to hosts). A broker's manifest names
+    /// such a key, and a row pinned to a host the broker has no egress for is refused to it.
+    pub binding_id: Option<String>,
     /// `secret` only: `egress` stores the value as an egress secret (default: inference).
     pub secret_kind: Option<String>,
     /// `secret` only: `user` stores it in the vault scope of the `owner` identity (default: `org`).

@@ -114,6 +114,7 @@ needed it is an ordinary VAM run with its own budget and receipt.
 | Memory rules file | YAML at `/etc/vam/memory-rules.yaml`, replaces the defaults whole | Node operator for the org; defaults compiled into the broker |
 | Receipt `memory` block | Additive: `reads.personal`, `reads.space`, `writes` (fact ids saved or forgotten, with scope), `brief` (fact ids) | vamd, from the thread log |
 | Run input `memory_kinds` | Adds `personal`, `space` when the broker is registered | vamd |
+| Per-run hook context row (`run_hook_context`, M6) | Run id, the fenced hook-context text of that run (at most 1 KB per broker), created at; host-only, never in an API or the stored run spec | vamd at run start when a brief exists; read on approval and crash resume; deleted at every terminal state, on run delete and Space erase, and by a sweep for abandoned runs |
 
 ```yaml
 # VAM defaults (the org file replaces this whole)
@@ -167,6 +168,7 @@ shared App), `memory_full:`, `memory_not_found:`, `memory_unavailable:`.
 | Space deleted | Never stamped again; facts age out (delete hook on the later list) |
 | Bad rules file | Broker refuses to start and logs the line; no silent fallback |
 | Version skew | Kinds advertised only when both sides know them; deploy together |
+| Run with a brief parks or crashes | The resumed task gets the same hook context from the per-run row, with no new `OnRequest` call; the row goes when the run ends, is deleted or is abandoned (sweep) |
 
 ## 9. Issues found
 
@@ -197,7 +199,7 @@ shared App), `memory_full:`, `memory_not_found:`, `memory_unavailable:`.
 |---|---|---|---|
 | M4 Memory broker and rules | `brokers/vam-memory`: fact list, rules file with defaults and locked rules, `remember`, host-only `recall`, `vam node init --broker memory` | M | Parts 1 and 2 |
 | M5 Personal and Space kinds | vamd forwards the kinds with stamped scope, `app_id` stamped, ask card after flagged text, map and receipt lines | S | M4 |
-| M6 Pinned brief | Hook context reaches the prompt; broker answers `OnRequest` with pinned facts | S | M4, parallel with M5 |
+| M6 Pinned brief | Hook context reaches the prompt; broker answers `OnRequest` with pinned facts | S | M4, M5 (needs M5's `app_id` stamping) |
 
 Later phases M7 to M16: `design/memory-broker.md` §6. Later, tracked: app Undo button and routing preferences (Part 4); app pages for memory and rules;
 per-org rules files on a shared node; a Space delete hook; embeddings (P1); a memory-source kind

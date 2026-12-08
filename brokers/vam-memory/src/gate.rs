@@ -1,0 +1,326 @@
+//! The locked gate (MB-R6, MB-R7, MB-R15): checks no rules file can loosen. Every scope key comes
+//! from the host-stamped `CallerContext`, never from a call's arguments.
+
+use vam_spec::v1::CallerContext;
+
+use crate::error::ToolError;
+use crate::rules::Rules;
+use crate::store::{valid_tenant, Scope};
+
+/// The host-stamped caller, copied out of the `CallerContext`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Caller {
+    pub tenant: String,
+    pub user: String,
+    pub agent: String,
+    pub space: String,
+    pub thread: String,
+    /// Empty for a person; `broker:<id>` for a triggered run.
+    pub run_source: String,
+    /// Empty for a personal run; the shared App's id otherwise.
+    pub app_id: String,
+}
+
+impl Caller {
+    /// A missing context is a caller with nothing stamped: every gate refuses it.
+    pub fn from_context(ctx: Option<&CallerContext>) -> Self {
+        let Some(c) = ctx else {
+            return Self::default();
+        };
+        Self {
+            tenant: c.tenant_id.clone(),
+            user: c.user_id.clone(),
+            agent: c.agent_urn.clone(),
+            space: c.space_id.clone(),
+            thread: c.thread_id.clone(),
+            run_source: c.run_source.clone(),
+            app_id: c.app_id.clone(),
+        }
+    }
+
+    fn personal_scope(&self) -> Option<Scope> {
+        (!self.user.is_empty() && !self.agent.is_empty()).then(|| Scope::Personal {
+            user_id: self.user.clone(),
+            agent_urn: self.agent.clone(),
+        })
+    }
+
+    fn space_scope(&self) -> Option<Scope> {
+        (!self.space.is_empty()).then(|| Scope::Space {
+            space_id: self.space.clone(),
+        })
+    }
+}
+
+/// The scope an action names: only `personal` or `space`, never an id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeKind {
+    Personal,
+    Space,
+}
+
+impl ScopeKind {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "personal" => Some(Self::Personal),
+            "space" => Some(Self::Space),
+            _ => None,
+        }
+    }
+}
+
+/// The checks that need no arguments. `needs_person` is true for `remember`: a run with a
+/// `run_source` has no person present and may not write. Reading (`recall`) needs no person.
+pub fn locked_gate(caller: &Caller, rules: &Rules, needs_person: bool) -> Result<(), ToolError> {
+    if needs_person && !caller.run_source.is_empty() {
+        return Err(ToolError::scope_refused(
+            "no person is present in this run (locked rule)",
+        ));
+    }
+    if caller.tenant.is_empty() || !valid_tenant(&caller.tenant) {
+        return Err(ToolError::scope_refused("the caller has no valid tenant"));
+    }
+    if !caller.app_id.is_empty() && !rules.shared_app_memory {
+        return Err(ToolError::scope_refused(
+            "memory is off in a shared app (shared_app_memory is false)",
+        ));
+    }
+    Ok(())
+}
+
+/// The scope key an action reaches, or the refusal: personal memory is never reachable from a
+/// shared app, and a scope whose ids are not stamped is refused.
+pub fn scope_for(caller: &Caller, kind: ScopeKind) -> Result<Scope, ToolError> {
+    match kind {
+        ScopeKind::Personal => {
+            if !caller.app_id.is_empty() {
+                return Err(ToolError::scope_refused(
+                    "personal memory is not available in a shared app (locked rule)",
+                ));
+            }
+            caller.personal_scope().ok_or_else(|| {
+                ToolError::scope_refused("personal memory needs the user and the agent")
+            })
+        }
+        ScopeKind::Space => caller
+            .space_scope()
+            .ok_or_else(|| ToolError::scope_refused("space memory needs a Space")),
+    }
+}
+
+/// The scopes an id-based action (forget, pin, unpin) may find its fact in: the caller's own
+/// personal scope (when it has the ids) and the caller's Space. The first is `lookup only` in a
+/// shared app, where it can only turn an answer into a refusal.
+pub struct Candidates {
+    pub personal: Option<Scope>,
+    pub space: Option<Scope>,
+}
+
+pub fn candidates(caller: &Caller) -> Result<Candidates, ToolError> {
+    let c = Candidates {
+        personal: caller.personal_scope(),
+        space: caller.space_scope(),
+    };
+    if c.personal.is_none() && c.space.is_none() {
+        return Err(ToolError::scope_refused(
+            "the caller has neither a user and agent nor a Space",
+        ));
+    }
+    Ok(c)
+}
+
+/// MB-R7: secret-shaped text is never saved. The whole text (PEM blocks) and every
+/// whitespace-split word with surrounding punctuation trimmed are checked.
+pub fn refuse_secret(text: &str) -> Result<(), ToolError> {
+    if secret_shaped(text) {
+        Err(ToolError::refused("no secrets (locked rule)"))
+    } else {
+        Ok(())
+    }
+}
+
+fn secret_shaped(text: &str) -> bool {
+    use vam_spec::vamfile_lite::looks_like_secret;
+    let trimmed = text.trim();
+    if looks_like_secret(trimmed) {
+        return true;
+    }
+    // A word glued to a label (`key=sk-...`, `token:ghp_...`) is checked on its own too: the
+    // locked rule would otherwise be dodged by leaving out the space.
+    let is_edge = |c: char| !c.is_alphanumeric();
+    let is_glue = |c: char| {
+        matches!(
+            c,
+            '=' | ':' | ',' | ';' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>'
+        )
+    };
+    trimmed.split_whitespace().any(|word| {
+        let hit = |w: &str| looks_like_secret(w) || looks_like_secret(w.trim_matches(is_edge));
+        hit(word) || word.split(is_glue).any(hit)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::*;
+    use serde_json::json;
+
+    fn save(args: serde_json::Value, caller: &Caller, rules: &Rules) -> Result<String, ToolError> {
+        let t = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::tests_support::store(t.path());
+        crate::remember::remember(&store, rules, &call(caller, &args, "run1", ""))
+    }
+
+    fn pref(scope: &str) -> serde_json::Value {
+        json!({"text": "Reply in German", "category": "preference", "scope": scope})
+    }
+
+    #[test]
+    fn no_save_with_no_person_present() {
+        let mut c = person("u1", "a1", "sp1");
+        c.run_source = "broker:vam.schedule".into();
+        for scope in ["personal", "space"] {
+            let e = save(pref(scope), &c, &Rules::default()).unwrap_err();
+            assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        }
+        // Forget, pin and unpin are writes too.
+        for args in [
+            json!({"forget": "f_1"}),
+            json!({"pin": "f_1"}),
+            json!({"unpin": "f_1"}),
+        ] {
+            let e = save(args, &c, &Rules::default()).unwrap_err();
+            assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        }
+        // The same call with a person present saves.
+        let ok = save(
+            pref("personal"),
+            &person("u1", "a1", "sp1"),
+            &Rules::default(),
+        )
+        .unwrap();
+        assert!(ok.starts_with("Remembered f_"), "{ok}");
+    }
+
+    #[test]
+    fn personal_is_refused_in_a_shared_app() {
+        let t = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::tests_support::store(t.path());
+        let rules = Rules {
+            shared_app_memory: true,
+            ..Rules::default()
+        };
+        // A personal fact saved from a personal run.
+        let own = person("u1", "a1", "sp1");
+        let saved =
+            crate::remember::remember(&store, &rules, &call(&own, &pref("personal"), "r", ""))
+                .unwrap();
+        let id = saved.split_whitespace().nth(1).unwrap().to_string();
+        // The same person in a shared app: personal save and every action on the personal fact
+        // are refused, whatever the rules file says.
+        let mut app = own.clone();
+        app.app_id = "app_1".into();
+        let e = crate::remember::remember(&store, &rules, &call(&app, &pref("personal"), "r", ""))
+            .unwrap_err();
+        assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        for args in [
+            json!({"forget": id}),
+            json!({"pin": id}),
+            json!({"unpin": id}),
+        ] {
+            let e =
+                crate::remember::remember(&store, &rules, &call(&app, &args, "r", "")).unwrap_err();
+            assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        }
+        // Nothing changed.
+        let f = store.get("acme", &id).unwrap().unwrap();
+        assert!(f.retired_at.is_none() && !f.pinned);
+    }
+
+    #[test]
+    fn space_in_a_shared_app_follows_the_rules_file() {
+        let mut app = person("u1", "a1", "sp1");
+        app.app_id = "app_1".into();
+        // shared_app_memory false (the default): refused.
+        let e = save(pref("space"), &app, &Rules::default()).unwrap_err();
+        assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        // true: a Space fact saves.
+        let rules = Rules {
+            shared_app_memory: true,
+            ..Rules::default()
+        };
+        let ok = save(pref("space"), &app, &rules).unwrap();
+        assert!(ok.starts_with("Remembered f_"), "{ok}");
+    }
+
+    #[test]
+    fn missing_scope_ids_are_refused() {
+        let rules = Rules::default();
+        // No tenant.
+        let mut c = person("u1", "a1", "sp1");
+        c.tenant.clear();
+        for scope in ["personal", "space"] {
+            let e = save(pref(scope), &c, &rules).unwrap_err();
+            assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        }
+        // No user, no agent: personal refused, space fine.
+        for (user, agent) in [("", "a1"), ("u1", "")] {
+            let c = person(user, agent, "sp1");
+            let e = save(pref("personal"), &c, &rules).unwrap_err();
+            assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+            assert!(save(pref("space"), &c, &rules).is_ok());
+        }
+        // No Space: space refused, personal fine.
+        let c = person("u1", "a1", "");
+        let e = save(pref("space"), &c, &rules).unwrap_err();
+        assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        assert!(save(pref("personal"), &c, &rules).is_ok());
+        // No context at all: refused, and id actions with no scope ids are refused too.
+        let none = Caller::from_context(None);
+        let e = save(pref("personal"), &none, &rules).unwrap_err();
+        assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        let bare = person("", "", "");
+        let e = save(json!({"forget": "f_1"}), &bare, &rules).unwrap_err();
+        assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        // A tenant that is not a safe file name is refused.
+        let mut c = person("u1", "a1", "sp1");
+        c.tenant = "../x".into();
+        let e = save(pref("personal"), &c, &rules).unwrap_err();
+        assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+    }
+
+    #[test]
+    fn secret_shaped_text_is_refused() {
+        let rules = Rules::default();
+        let c = person("u1", "a1", "sp1");
+        let key = "sk-live1234567890abcdefghij";
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----";
+        for text in [
+            format!("My key is {key}"),
+            format!("My key is \"{key}\"."),
+            format!("({key}),"),
+            format!("key={key}"),
+            "token ghp_abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
+            "aws AKIAABCDEFGHIJKLMNOP!".to_string(),
+            "slack xoxb-123-456".to_string(),
+            pem.to_string(),
+        ] {
+            let args = json!({"text": text, "category": "fact", "scope": "personal"});
+            let e = save(args, &c, &rules).unwrap_err();
+            assert_eq!(
+                e.message, "memory_refused: no secrets (locked rule)",
+                "{text}"
+            );
+        }
+        // Nothing was stored, and ordinary text with a short `sk-` word still saves.
+        let t = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::tests_support::store(t.path());
+        let args = json!({"text": format!("My key is {key}"), "category": "preference", "scope": "personal"});
+        assert!(crate::remember::remember(&store, &rules, &call(&c, &args, "r", "")).is_err());
+        assert!(store.events("acme").unwrap().is_empty());
+        let args =
+            json!({"text": "I like the sk-8 shoes", "category": "preference", "scope": "personal"});
+        assert!(crate::remember::remember(&store, &rules, &call(&c, &args, "r", "")).is_ok());
+    }
+}

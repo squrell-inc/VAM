@@ -49,6 +49,7 @@ const HOST_INPUT_FIELDS: &[&str] = &[
     crate::delegation::AGENTS_FIELD,
     crate::mentions::MENTIONED_PEOPLE_FIELD,
     crate::memory_tool::KINDS_FIELD,
+    crate::hook_context::FIELD,
 ];
 
 /// Run-input string with the task model's context window in tokens (host-owned).

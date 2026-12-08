@@ -1,0 +1,10 @@
+# The VAM default memory rules, with a shared App's Space memory on.
+version: 1
+must:
+  - Save only what the person said or corrected in this conversation.
+may: [preference, correction, current_work, contact_style]
+must_not: [health, money, other_people_private, government_id]
+space_memory: true
+shared_app_memory: true
+retention_days_unused: 90
+max_facts: { personal: 200, space: 200, pinned: 10 }

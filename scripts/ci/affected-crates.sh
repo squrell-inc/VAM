@@ -82,7 +82,7 @@ while IFS= read -r f; do
   case "$f" in
     examples/*)                 for p in vam-spec vam-security vam-orchestrator vam-cli; do direct[$p]=1; done ;;
     spec/*)                     direct[vam-spec]=1 ;;
-    e2e/*)                      for p in vam-e2e vam-spec vam-orchestrator vam-cli vam-schedule; do direct[$p]=1; done ;;
+    e2e/*)                      for p in vam-e2e vam-spec vam-orchestrator vam-cli vam-schedule vam-memory; do direct[$p]=1; done ;;
     bench/*)                    direct[vam-e2e]=1 ;;
     docs/api/*)                 direct[vam-spec]=1; direct[vam-orchestrator]=1 ;;
     docs/*)                     direct[vam-e2e]=1 ;;

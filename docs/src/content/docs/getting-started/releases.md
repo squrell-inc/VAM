@@ -155,7 +155,7 @@ sudo ./vam node init --check
 sudo ./vam node init
 ```
 
-The bundle holds `vamd`, `vam`, `vam-web-broker`, `vam-schedule-broker`, `vam-notify-broker`, `vam-runtime`, the licences, `NOTICE`, and `share/vam/base/` (the recipe for the standard base image). `vam node init` finds `vamd` and the base recipe beside `vam`. It builds the base from the bundle's recipe and puts the bundle's `vam-runtime` in as the guest init. It never looks for a checkout.
+The bundle holds `vamd`, `vam`, `vam-web-broker`, `vam-schedule-broker`, `vam-notify-broker`, `vam-memory-broker`, `vam-runtime`, the licences, `NOTICE`, and `share/vam/base/` (the recipe for the standard base image). `vam node init` finds `vamd` and the base recipe beside `vam`. It builds the base from the bundle's recipe and puts the bundle's `vam-runtime` in as the guest init. It never looks for a checkout.
 
 The host still needs what [Installation & Setup](/getting-started/installation/#requirements) lists: KVM, cgroup v2, root and Docker.
 

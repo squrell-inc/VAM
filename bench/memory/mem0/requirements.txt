@@ -1,0 +1,2 @@
+# Operator venv only; never run in CI (MBM-R12).
+mem0ai==0.1.118

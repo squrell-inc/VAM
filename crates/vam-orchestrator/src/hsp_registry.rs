@@ -34,6 +34,47 @@ pub fn manifest_is_web(manifest: &CapabilityManifest) -> bool {
         == Some(WEB_CAPABILITY_VALUE)
 }
 
+/// Manifest label naming the exports only vamd itself may call (comma-separated export names),
+/// part of the operator's approval like `vam.capability` (MB-R17).
+pub const HOST_ONLY_LABEL: &str = "vam.host_only";
+
+/// The exports the manifest's `vam.host_only` label names: left out of every model-facing tool
+/// list and refused when a model calls them (MB-R17, MB-R26). vamd's own call through
+/// `invoke_admitted` is unaffected. Names are trimmed; empty entries are dropped.
+pub fn host_only_exports(manifest: &CapabilityManifest) -> BTreeSet<String> {
+    manifest
+        .labels
+        .get(HOST_ONLY_LABEL)
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A `vam.host_only` label must name only tools the manifest exports (MB-R27): a typo would
+/// otherwise leave a tool offered to the model that its operator meant to keep host-only.
+fn assert_host_only_names_declared(manifest: &CapabilityManifest) -> Result<(), OrchestratorError> {
+    let declared: HashSet<&str> = manifest
+        .tools
+        .iter()
+        .map(|tool| tool.tool_name.as_str())
+        .collect();
+    match host_only_exports(manifest)
+        .into_iter()
+        .find(|name| !declared.contains(name.as_str()))
+    {
+        Some(name) => Err(OrchestratorError::Hsp(format!(
+            "hsp denied: {HOST_ONLY_LABEL} names '{name}', which the manifest does not export"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Logical names of bindings that no tool export lists in `required_secrets`.
 /// Such a binding is never sent to any tool (least privilege), which is
 /// almost always a manifest written before exports declared their secrets.
@@ -108,6 +149,9 @@ impl<'a> HspRegistry<'a> {
         }
 
         assert_unbound_secrets(presented)?;
+        // MB-R27: both the label vamd enforces (the approved one) and the one presented.
+        assert_host_only_names_declared(&approval.manifest)?;
+        assert_host_only_names_declared(presented)?;
         manifest_is_subset(presented, &approval.manifest)
     }
 
@@ -330,7 +374,8 @@ impl<'a> HspRegistry<'a> {
         Ok(())
     }
 
-    fn require_enabled_approval(
+    /// The enabled approval of `broker_id`; a missing, disabled or unreadable one is a denial.
+    pub(crate) fn require_enabled_approval(
         &self,
         broker_id: &str,
     ) -> Result<HspBrokerApproval, OrchestratorError> {
@@ -953,6 +998,74 @@ mod tests {
         };
         let err = registry.admit_invoke("echo", &request).unwrap_err();
         assert!(matches!(err, OrchestratorError::Hsp(ref msg) if msg.contains("extra secret")));
+    }
+
+    #[test]
+    fn host_only_exports_read_a_trimmed_comma_list() {
+        let mut manifest = approved_manifest();
+        assert!(host_only_exports(&manifest).is_empty());
+        manifest.labels.insert(
+            HOST_ONLY_LABEL.to_string(),
+            " echo.ping , ,echo.status".into(),
+        );
+        let names: Vec<_> = host_only_exports(&manifest).into_iter().collect();
+        assert_eq!(names, vec!["echo.ping", "echo.status"]);
+    }
+
+    #[test]
+    fn host_only_label_must_name_declared_tools() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let registry = HspRegistry::new(&store);
+
+        // An approval whose label names a declared tool admits.
+        let mut approved = approved_manifest();
+        approved
+            .labels
+            .insert(HOST_ONLY_LABEL.to_string(), "echo.status".into());
+        store.upsert_hsp_broker_approval(&approved).unwrap();
+        registry
+            .admit_register(&register_with(approved.clone()))
+            .unwrap();
+
+        // A presented label that names a tool the manifest does not export is refused,
+        // whether the approval carries a label or not.
+        let mut typo = approved.clone();
+        typo.labels.insert(
+            HOST_ONLY_LABEL.to_string(),
+            "echo.status, echo.stauts".into(),
+        );
+        let err = registry.admit_register(&register_with(typo)).unwrap_err();
+        assert!(
+            matches!(err, OrchestratorError::Hsp(ref msg)
+                if msg.contains("vam.host_only") && msg.contains("echo.stauts")),
+            "{err:?}"
+        );
+
+        // The presented manifest narrows the tools: the label may not name one it dropped.
+        let mut narrowed = approved.clone();
+        narrowed.tools.retain(|tool| tool.tool_name == "echo.ping");
+        let err = registry
+            .admit_register(&register_with(narrowed))
+            .unwrap_err();
+        assert!(
+            matches!(err, OrchestratorError::Hsp(ref msg) if msg.contains("echo.status")),
+            "{err:?}"
+        );
+
+        // An approval whose own label is wrong refuses every registration (fail closed), even
+        // one that presents no label.
+        let mut bad_approval = approved_manifest();
+        bad_approval
+            .labels
+            .insert(HOST_ONLY_LABEL.to_string(), "recall".into());
+        store.upsert_hsp_broker_approval(&bad_approval).unwrap();
+        let err = registry
+            .admit_register(&register_with(approved_manifest()))
+            .unwrap_err();
+        assert!(
+            matches!(err, OrchestratorError::Hsp(ref msg) if msg.contains("recall")),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

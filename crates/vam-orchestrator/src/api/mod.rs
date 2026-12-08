@@ -2951,7 +2951,7 @@ fn unix_seconds_to_timestamp(seconds: i64) -> Timestamp {
     Timestamp { seconds, nanos: 0 }
 }
 
-fn extract_prompt_from_inputs(inputs: Option<&prost_types::Struct>) -> String {
+pub(crate) fn extract_prompt_from_inputs(inputs: Option<&prost_types::Struct>) -> String {
     let Some(inputs) = inputs else {
         return String::new();
     };
@@ -4057,7 +4057,21 @@ fn approved_tool_args_json(stored: &crate::error::StoredApproval) -> &str {
         .unwrap_or(stored.requested_args_json.as_str())
 }
 
-fn run_spec_inputs_from_store(
+/// What a resumed task starts from: the stored run inputs, the catalog agent fields that were
+/// merged at dispatch time, and the run's hook context from its row (MPB-R11). `OnRequest` is
+/// not called again; with no row the task has no `hook_context`. Every resume path reads
+/// its inputs here: an approval, a gate, a denial and crash resume.
+pub(crate) fn stored_resume_inputs(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> prost_types::Struct {
+    let mut inputs = run_spec_inputs_from_store(store, run_id).unwrap_or_default();
+    inputs = remerge_catalog_agent_into_inputs(store, run_id, inputs);
+    crate::hook_context::restore(store, run_id, &mut inputs);
+    inputs
+}
+
+pub(crate) fn run_spec_inputs_from_store(
     store: &SqliteWorkflowStore,
     run_id: &str,
 ) -> Option<prost_types::Struct> {
@@ -4139,8 +4153,7 @@ fn build_hitl_rejection_resume_inputs(
         OrchestratorError::InvalidContract("requested tool args must be a JSON object".into())
     })?;
 
-    let mut inputs = run_spec_inputs_from_store(store, run_id).unwrap_or_default();
-    inputs = remerge_catalog_agent_into_inputs(store, run_id, inputs);
+    let mut inputs = stored_resume_inputs(store, run_id);
     inputs.fields.insert(
         "hitl_denied".to_string(),
         prost_types::Value {
@@ -4211,8 +4224,7 @@ fn build_gate_resume_inputs(
     let response_value: serde_json::Value = serde_json::from_str(response_json)
         .unwrap_or_else(|_| serde_json::json!({ "outcome": outcome }));
     let response = struct_from_json_value(&response_value).unwrap_or_default();
-    let mut inputs = run_spec_inputs_from_store(store, run_id).unwrap_or_default();
-    inputs = remerge_catalog_agent_into_inputs(store, run_id, inputs);
+    let mut inputs = stored_resume_inputs(store, run_id);
     inputs.fields.insert(
         "hitl_resume".to_string(),
         prost_types::Value {
@@ -4260,7 +4272,7 @@ fn build_gate_resume_inputs(
     Ok(inputs)
 }
 
-fn build_hitl_resume_inputs(
+pub(crate) fn build_hitl_resume_inputs(
     store: &SqliteWorkflowStore,
     run_id: &str,
     tool_name: &str,
@@ -4273,8 +4285,7 @@ fn build_hitl_resume_inputs(
         OrchestratorError::InvalidContract("approved tool args must be a JSON object".into())
     })?;
 
-    let mut inputs = run_spec_inputs_from_store(store, run_id).unwrap_or_default();
-    inputs = remerge_catalog_agent_into_inputs(store, run_id, inputs);
+    let mut inputs = stored_resume_inputs(store, run_id);
     inputs.fields.insert(
         "hitl_resume".to_string(),
         prost_types::Value {
@@ -5268,6 +5279,9 @@ async fn dispatch_on_complete_for_terminal(
     if result.aborted && upper == "SUCCEEDED" {
         let _ = store.update_run_state(run_id, "FAILED");
     }
+    // MEI-R3: only after OnComplete dispatched (an `Err` above returned already). Never fails and
+    // changes nothing in the run (MEI-R5).
+    crate::memory_ingest::after_terminal(store, run_id, session_id).await;
     Ok(())
 }
 

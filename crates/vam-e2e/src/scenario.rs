@@ -218,7 +218,7 @@ pub enum Step {
     /// `wait-run: { agent, within, label }`: follows the first run of an agent piece that vamd
     /// started on its own (a delegated child, or a report on the asking agent).
     WaitRun(crate::engine::delegation::WaitRun),
-    /// `stop-broker: {}`: stops the schedule broker process.
+    /// `stop-broker: { broker }`: stops a broker process (default the schedule broker).
     StopBroker(crate::engine::schedule::BrokerStep),
     /// `start-broker: {}`: starts it again with the same dir and sockets.
     StartBroker(crate::engine::schedule::BrokerStep),
@@ -320,8 +320,8 @@ pub struct CliStep {
     /// The output holds a line `<prefix><secret>`; the secret is kept (never printed) for
     /// `{{secret}}` in later `contains`, `absent` and `absentInFiles` of this and later steps.
     pub capture: Option<String>,
-    /// The program: `vam` (default), `vamd`, `vam-web-broker`, `vam-schedule-broker` or
-    /// `vam-notify-broker`, from the paths `scripts/e2e/run.sh` exports.
+    /// The program: `vam` (default), `vamd`, `vam-web-broker`, `vam-schedule-broker`,
+    /// `vam-notify-broker` or `vam-memory-broker`, from the paths `scripts/e2e/run.sh` exports.
     #[serde(default)]
     pub bin: CliBin,
     /// `root`: run in the scratch tree instead of the harness directory.
@@ -351,7 +351,7 @@ pub struct CliStep {
     pub exec: Option<String>,
     /// After the step, a `release-server` piece has answered exactly this many requests.
     pub requests: Option<CliRequests>,
-    /// Built programs (`vam-web-broker`, `vam-schedule-broker`, `vam-notify-broker`) copied into
+    /// Built programs (`vam-web-broker`, `vam-schedule-broker`, `vam-notify-broker`, `vam-memory-broker`) copied into
     /// the directory of `copyCli`, beside the copied `vam`.
     #[serde(default)]
     pub copy_bins: Vec<String>,
@@ -407,6 +407,8 @@ pub enum CliBin {
     ScheduleBroker,
     #[serde(rename = "vam-notify-broker")]
     NotifyBroker,
+    #[serde(rename = "vam-memory-broker")]
+    MemoryBroker,
 }
 
 impl CliBin {
@@ -417,6 +419,7 @@ impl CliBin {
             CliBin::WebBroker => "vam-web-broker",
             CliBin::ScheduleBroker => "vam-schedule-broker",
             CliBin::NotifyBroker => "vam-notify-broker",
+            CliBin::MemoryBroker => "vam-memory-broker",
         }
     }
 
@@ -428,6 +431,7 @@ impl CliBin {
             CliBin::WebBroker => "VAM_E2E_WEB_BROKER",
             CliBin::ScheduleBroker => "VAM_E2E_SCHEDULE_BROKER",
             CliBin::NotifyBroker => "VAM_E2E_NOTIFY_BROKER",
+            CliBin::MemoryBroker => "VAM_E2E_MEMORY_BROKER",
         }
     }
 }

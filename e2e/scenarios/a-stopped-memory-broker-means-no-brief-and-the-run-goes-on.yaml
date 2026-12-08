@@ -1,0 +1,26 @@
+id: a-stopped-memory-broker-means-no-brief-and-the-run-goes-on
+title: A memory broker that is down gives the run no brief, and the run goes on
+description: >
+  The memory broker is registered and then stops. A chat run still starts and succeeds, its system prompt holds no pinned context, and the run records that the broker's request hook degraded.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - stop-broker: { broker: vam.memory }
+  - chat: "e2e-step:brief What do you know about me?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "no brief" } }
+then:
+  - expect: { event: hsp.hook.degraded, fields: { broker_id: vam.memory, phase: on_request } }
+guards:
+  - vam:crates/vam-orchestrator/src/hsp_hooks.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+mock:
+  - when: { step: brief, systemContains: "## Pinned context" }
+    reply: { text: brief leaked }
+  - when: { step: brief }
+    reply: { text: no brief }
+status: active

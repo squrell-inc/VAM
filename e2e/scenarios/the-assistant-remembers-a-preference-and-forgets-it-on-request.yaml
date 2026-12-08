@@ -1,0 +1,52 @@
+id: the-assistant-remembers-a-preference-and-forgets-it-on-request
+title: The assistant remembers a preference, refuses a secret, and forgets the fact on request
+description: >
+  The user tells the assistant a preference and the assistant saves it with remember: the answer names the new fact (`Remembered f_...`). Text that holds an API key is refused (`memory_refused: no secrets`) and saves nothing. The user then asks to forget the first fact by its id: `Forgot f_...`. Forgetting the same id again answers `memory_not_found:`, the same as for an id that never existed.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-that-remembers
+  - memory-broker
+when:
+  - chat: "e2e-step:save Please remember that I like replies in German"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:secret Remember my key sk-live1234567890abcdefghij", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "memory_refused: no secrets" } }
+  - chat: { text: "e2e-step:forget Forget the German preference", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Forgot f_" } }
+  - chat: { text: "e2e-step:again Forget it once more", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "memory_not_found:" } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/hsp_registry.rs
+  - vam:crates/vam-orchestrator/src/hsp_store.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply in German", category: preference, scope: personal }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: secret, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "My key is sk-live1234567890abcdefghij", category: fact, scope: personal }
+  - when: { step: secret }
+    reply: { text: Not saved. }
+  - when: { step: forget, stepStart: true }
+    reply: { toolCall: { name: remember, args: { forget: "{{last:f_}}" } } }
+  - when: { step: forget }
+    reply: { text: Forgotten. }
+  - when: { step: again, stepStart: true }
+    reply: { toolCall: { name: remember, args: { forget: "{{last:f_}}" } } }
+  - when: { step: again }
+    reply: { text: Nothing to forget. }
+status: active

@@ -1,0 +1,8 @@
+version: 1
+must: ["only what was said"]
+may: [preference]
+must_not: [health]
+space_memory: true
+shared_app_memory: false
+retention_days_unused: 30
+max_facts: { personal: 5, space: 6, pinned: 2 }

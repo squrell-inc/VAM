@@ -1,0 +1,44 @@
+id: the-assistant-recalls-a-personal-preference-in-a-new-thread
+title: A preference saved as personal is recalled in a new thread, and the receipts count the write and the read
+description: >
+  The user asks the assistant to remember a preference as personal. The first run's receipt counts no reads and one saved write at the personal scope, with the new fact's id. In a new thread the model opens personal memory with a query: the answer holds the saved text and its id. That run's receipt counts one personal read.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:save Please remember that I like replies in German"
+  - expect: { run: succeeded }
+  - expect:
+      receipt:
+        fields:
+          receipt.memory.reads: {}
+          receipt.memory.writes.0.action: saved
+          receipt.memory.writes.0.scope: personal
+          receipt.memory.writes.0.id: { matches: "^f_" }
+  - chat: "e2e-step:recall What do you know about my language?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Reply in German" } }
+  - expect: { thread: { role: tool, contains: "f_" } }
+then:
+  - expect: { receipt: { fields: { receipt.memory.reads.personal: 1 } } }
+guards:
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-runtime/src/memory.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply in German", category: preference, scope: personal }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: recall, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: German }, unoffered: true } }
+  - when: { step: recall }
+    reply: { text: Recalled. }
+status: active

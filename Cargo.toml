@@ -17,6 +17,8 @@ members = [
     "brokers/vam-web",
     "brokers/vam-schedule",
     "brokers/vam-notify",
+    "brokers/vam-memory",
+    "bench/memory",
 ]
 # Vendored third-party crate with a local patch (see third_party/ext4-view/VAM-PATCH.txt).
 exclude = ["third_party/ext4-view"]
@@ -30,7 +32,7 @@ panic = "unwind"
 strip = true
 
 [workspace.package]
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/squrell-inc/VAM"
@@ -41,6 +43,8 @@ authors = ["Squrell and VAM contributors"]
 ed25519-dalek = "2.1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 sha2 = "0.10"
+# Sortable ids for the memory broker's event log (MIT OR Apache-2.0).
+ulid = "1"
 # Host HTTPS client: rustls only (aws-lc-rs provider), no OpenSSL. Clients trust the bundled
 # Mozilla roots through vam_security::tls_roots, not the platform store.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "charset", "form", "query"] }

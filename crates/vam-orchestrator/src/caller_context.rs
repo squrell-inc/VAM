@@ -22,7 +22,11 @@ pub fn stamp_caller_context(
     agent_urn_hint: Option<&str>,
     run_spec: Option<&RunSpec>,
 ) -> Result<CallerContext, OrchestratorError> {
-    let user_id = stamp_user_id(store, session_id, run_id);
+    // MS-R6: the App is read once, here, and an unreadable App fails the whole stamp (fail
+    // closed): no broker and no host tool is called with an empty `app_id` that would read as
+    // "not a shared App", and no `user_id` is guessed.
+    let app_id = shared_app_id(store, run_id)?;
+    let user_id = stamp_user_id(store, session_id, run_id, app_id.as_deref());
     let tenant_id = vam_telemetry::current_tenant_id().as_str().to_string();
 
     let (spec_json, _, run_agent_urn) = match store.get_run_spec_context(run_id) {
@@ -78,7 +82,7 @@ pub fn stamp_caller_context(
         space_id,
         thread_id,
         run_source,
-        app_id: String::new(),
+        app_id: app_id.unwrap_or_default(),
         tenant_id,
         user_id,
         agent_urn,
@@ -89,16 +93,29 @@ pub fn stamp_caller_context(
     })
 }
 
-/// The id a tool call is made as: the run's owner, or for a shared-App run the App itself, so a
-/// secret or connection lookup keyed on it can never reach the owner's own.
-fn stamp_user_id(store: &SqliteWorkflowStore, session_id: &str, run_id: &str) -> String {
-    if !run_id.trim().is_empty() {
-        match store.run_shared_app_id(run_id) {
-            Ok(Some(app_id)) => return app_id,
-            Ok(None) => {}
-            // Fail closed: no id at all, never the owner's, when the run's App cannot be read.
-            Err(_) => return String::new(),
-        }
+/// The shared App a run belongs to, from the run record: `None` for a run that is not a shared-App
+/// run, and for a stamp with no run id at all (nothing to read). A failed read is an error.
+fn shared_app_id(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<Option<String>, OrchestratorError> {
+    if run_id.trim().is_empty() {
+        return Ok(None);
+    }
+    store.run_shared_app_id(run_id)
+}
+
+/// The id a tool call is made as: for a shared-App run the App itself, so a secret or connection
+/// lookup keyed on it can never reach the owner's own; otherwise the run's owner. The shared-App
+/// read already happened (and failed the stamp if it failed), so there is no empty-id branch.
+fn stamp_user_id(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: &str,
+    shared_app: Option<&str>,
+) -> String {
+    if let Some(app_id) = shared_app {
+        return app_id.to_string();
     }
     if !run_id.trim().is_empty() {
         if let Ok(owner) = store.run_owner_user_id(run_id) {
@@ -220,6 +237,37 @@ pub fn resolve_secrets_for_caller(
     bindings: &[ManifestSecretBinding],
     egress_domains: &[String],
 ) -> Result<HashMap<String, String>, String> {
+    resolve_bindings(vault, caller_user_id, bindings, egress_domains, None)
+}
+
+/// MEB-R4: [`resolve_secrets_for_caller`], except that an OPTIONAL binding named
+/// `skip_refused` which the vault refuses to give this broker is left out instead of failing
+/// the call (the call then goes on without that key). A required binding, any other optional
+/// binding and every other failure keep the rule above. Only the memory broker's embedding
+/// key is resolved this way (`memory_embedding::resolve_embedding_secrets`).
+pub fn resolve_secrets_skipping_refused(
+    vault: Option<&SecretsVault>,
+    caller_user_id: &str,
+    bindings: &[ManifestSecretBinding],
+    egress_domains: &[String],
+    skip_refused: &str,
+) -> Result<HashMap<String, String>, String> {
+    resolve_bindings(
+        vault,
+        caller_user_id,
+        bindings,
+        egress_domains,
+        Some(skip_refused),
+    )
+}
+
+fn resolve_bindings(
+    vault: Option<&SecretsVault>,
+    caller_user_id: &str,
+    bindings: &[ManifestSecretBinding],
+    egress_domains: &[String],
+    skip_refused: Option<&str>,
+) -> Result<HashMap<String, String>, String> {
     let mut resolved = HashMap::new();
     for binding in bindings {
         if binding.required && binding.vault_key.trim().is_empty() {
@@ -239,6 +287,18 @@ pub fn resolve_secrets_for_caller(
                         resolved.insert(
                             binding.logical_name.clone(),
                             value.expose_secret().to_string(),
+                        );
+                    }
+                    // The one named optional binding (the memory broker's embedding key)
+                    // is skipped: the broker then answers without it (MEB-R4). Names only
+                    // are logged, never a value.
+                    Err(OrchestratorError::PermissionDenied(_))
+                        if !binding.required
+                            && skip_refused == Some(binding.logical_name.as_str()) =>
+                    {
+                        tracing::debug!(
+                            secret = %binding.logical_name,
+                            "optional secret refused for this broker; the call goes on without it"
                         );
                     }
                     // The vault holds the row but this broker may not have it.
@@ -320,8 +380,8 @@ mod tests {
         assert!(assert_identity_satisfied(Some(&req), Some(&stamped)).is_ok());
     }
 
-    #[test]
-    fn stamped_context_has_an_empty_app_id() {
+    /// A user, a session and one run of `run_id` for them, in a fresh store.
+    fn store_with_run(run_id: &str) -> SqliteWorkflowStore {
         let store = SqliteWorkflowStore::in_memory().unwrap();
         store.create_user("alice", "alice").unwrap();
         store
@@ -336,7 +396,7 @@ mod tests {
             .unwrap();
         store
             .persist_run_spec_with_owner(
-                "run-alice",
+                run_id,
                 "{}",
                 Some("sess-alice"),
                 "urn:vam:agent:local.vam.dev/acme/tester",
@@ -345,8 +405,73 @@ mod tests {
                 "alice",
             )
             .unwrap();
+        store
+    }
+
+    #[test]
+    fn a_personal_run_stamps_an_empty_app_id() {
+        let store = store_with_run("run-alice");
         let caller = stamp_caller_context(&store, "sess-alice", "run-alice", None, None).unwrap();
         assert!(caller.app_id.is_empty());
+        assert_eq!(caller.user_id, "alice");
+    }
+
+    #[test]
+    fn a_shared_app_run_stamps_its_app_id() {
+        let store = store_with_run("run-app");
+        {
+            let c = store.connection.lock().unwrap();
+            c.execute(
+                "INSERT INTO apps (app_id, owner_user_id, name, kind, agent_urn, created_at) \
+                 VALUES ('app-1', 'alice', 'App', 'shared', 'urn:agent:a', 1)",
+                [],
+            )
+            .unwrap();
+            c.execute(
+                "UPDATE runs SET app_id = 'app-1' WHERE run_id = 'run-app'",
+                [],
+            )
+            .unwrap();
+        }
+        let caller = stamp_caller_context(&store, "sess-alice", "run-app", None, None).unwrap();
+        assert_eq!(caller.app_id, "app-1");
+        // The call is made as the App, never as the owner.
+        assert_eq!(caller.user_id, "app-1");
+        // A personal App row on the run is not a shared App.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE apps SET kind = 'personal' WHERE app_id = 'app-1'",
+                [],
+            )
+            .unwrap();
+        let caller = stamp_caller_context(&store, "sess-alice", "run-app", None, None).unwrap();
+        assert!(caller.app_id.is_empty());
+        assert_eq!(caller.user_id, "alice");
+    }
+
+    #[test]
+    fn an_unreadable_app_fails_the_stamp() {
+        let store = store_with_run("run-alice");
+        // The App lookup cannot be read: no stamp, so no `app_id` or `user_id` is guessed.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("DROP TABLE apps", [])
+            .unwrap();
+        let err = stamp_caller_context(&store, "sess-alice", "run-alice", None, None);
+        assert!(err.is_err(), "{err:?}");
+        // The same read fails the hook path, which stamps the same way.
+        let spec = RunSpec::default();
+        assert!(
+            stamp_caller_context(&store, "sess-alice", "run-alice", None, Some(&spec)).is_err()
+        );
+        // With no run id there is no App to read.
+        let none = stamp_caller_context(&store, "sess-alice", "", None, None).unwrap();
+        assert!(none.app_id.is_empty());
     }
 
     #[test]
@@ -511,5 +636,53 @@ mod tests {
         assert_eq!(alice.get("auth").map(String::as_str), Some("alice-secret"));
         assert_eq!(bob.get("auth").map(String::as_str), Some("bob-secret"));
         assert_ne!(alice.get("auth"), bob.get("auth"));
+    }
+
+    #[test]
+    fn other_brokers_still_fail_on_a_refused_optional_secret() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let vault = SecretsVault::for_tests(store);
+        vault
+            .put_secret_at(
+                "openai/api-key",
+                "sk-live",
+                SecretKind::Egress,
+                &["evil.example.com".to_string()],
+                None,
+                SecretScope::Org,
+                "",
+            )
+            .unwrap();
+        let optional = |name: &str| ManifestSecretBinding {
+            logical_name: name.into(),
+            vault_key: "openai/api-key".into(),
+            required: false,
+        };
+        let hosts = vec!["api.openai.com".to_string()];
+        // The general resolver fails the call, whatever the binding is called.
+        for name in ["embedding-api-key", "other"] {
+            let err =
+                resolve_secrets_for_caller(Some(vault.as_ref()), "u", &[optional(name)], &hosts)
+                    .unwrap_err();
+            assert!(err.contains("not permitted for this broker"), "{err}");
+        }
+        // The skipping resolver skips only the one name it is given, only when optional.
+        let got = resolve_secrets_skipping_refused(
+            Some(vault.as_ref()),
+            "u",
+            &[optional("embedding-api-key")],
+            &hosts,
+            "embedding-api-key",
+        )
+        .unwrap();
+        assert!(got.is_empty());
+        assert!(resolve_secrets_skipping_refused(
+            Some(vault.as_ref()),
+            "u",
+            &[optional("other")],
+            &hosts,
+            "embedding-api-key",
+        )
+        .is_err());
     }
 }

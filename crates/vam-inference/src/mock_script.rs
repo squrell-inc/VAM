@@ -119,8 +119,26 @@ pub struct MockCondition {
     pub tool_described: Option<MockToolDescribed>,
     /// The request offers a tool with this name.
     pub offers_tool: Option<String>,
-    /// A substring of the `content` of any `system` message.
-    pub system_contains: Option<String>,
+    /// A substring of the `content` of any `system` message. A list holds several substrings,
+    /// each of which must be in some `system` message.
+    pub system_contains: Option<TextOrList>,
+}
+
+/// One text, or a list of texts (all must hold).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum TextOrList {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl TextOrList {
+    pub fn texts(&self) -> &[String] {
+        match self {
+            TextOrList::One(t) => std::slice::from_ref(t),
+            TextOrList::Many(v) => v,
+        }
+    }
 }
 
 /// `toolDescribed`: the offered tool named `tool` has a description containing `contains`.
@@ -155,7 +173,8 @@ pub struct MockFail {
 
 /// A tool call the reply makes. `args` must be a JSON object. `rawArgs` instead sends a string
 /// verbatim as the call's arguments (it need not be JSON), for scenarios about malformed calls;
-/// setting both is refused.
+/// setting both is refused. `unoffered: true` lets the reply call a tool the request did not
+/// offer, for scenarios that prove the host refuses a call the model was never given.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MockToolCall {
@@ -163,6 +182,8 @@ pub struct MockToolCall {
     #[serde(default = "empty_object")]
     pub args: serde_json::Value,
     pub raw_args: Option<String>,
+    #[serde(default)]
+    pub unoffered: bool,
 }
 
 fn empty_object() -> serde_json::Value {
@@ -444,12 +465,12 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
             return Err("tool names in conditions must not be empty".to_string());
         }
     }
-    for (key, value) in [
-        ("offersTool", &when.offers_tool),
-        ("systemContains", &when.system_contains),
-    ] {
-        if value.as_deref() == Some("") {
-            return Err(format!("{key} must not be empty"));
+    if when.offers_tool.as_deref() == Some("") {
+        return Err("offersTool must not be empty".to_string());
+    }
+    if let Some(list) = &when.system_contains {
+        if list.texts().is_empty() || list.texts().iter().any(|t| t.is_empty()) {
+            return Err("systemContains must not be empty".to_string());
         }
     }
     if let Some(d) = &when.tool_described {
@@ -695,10 +716,12 @@ fn condition_holds(
             .offers_tool
             .as_deref()
             .is_none_or(|name| tools.iter().any(|t| t.name == name))
-        && when.system_contains.as_deref().is_none_or(|needle| {
-            messages
-                .iter()
-                .any(|m| m.role == "system" && m.content.contains(needle))
+        && when.system_contains.as_ref().is_none_or(|wanted| {
+            wanted.texts().iter().all(|needle| {
+                messages
+                    .iter()
+                    .any(|m| m.role == "system" && m.content.contains(needle.as_str()))
+            })
         })
         && when.tool_described.as_ref().is_none_or(|want| {
             tools
@@ -733,7 +756,7 @@ fn build_plan(
     let tool_call = match &reply.tool_call {
         None => None,
         Some(call) => {
-            if !tools.iter().any(|tool| tool.name == call.name) {
+            if !call.unoffered && !tools.iter().any(|tool| tool.name == call.name) {
                 return Err(MockMatchError::ToolNotOffered {
                     id: id.to_string(),
                     name: call.name.clone(),
@@ -1339,6 +1362,16 @@ mod tests {
     }
 
     #[test]
+    fn an_unoffered_call_is_sent_when_the_reply_asks_for_it() {
+        let s = script(
+            r#"{"id": "s", "rules": [{"when": {}, "reply": {"toolCall": {"name": "echo", "unoffered": true}}}]}"#,
+        );
+        let plan = plan_reply(&s, &tools(&["search"]), &[message("user", "go")])
+            .expect("unoffered calls are allowed when asked for");
+        assert_eq!(plan.tool_call.expect("a call").name, "echo");
+    }
+
+    #[test]
     fn no_rule_matched_names_the_script_and_the_last_message() {
         let s = script(
             r#"{"id": "s", "rules": [{"when": {"lastRole": "tool"}, "reply": {"text": "x"}}]}"#,
@@ -1544,6 +1577,31 @@ mod tests {
             ));
             assert!(MockScripts::from_scripts(vec![s]).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn system_contains_list_needs_every_entry() {
+        let s = script(
+            r###"{"id":"l","rules":[
+              {"when":{"systemContains":["## Pinned context","Reply in German"]},"reply":{"text":"both"}},
+              {"when":{"systemContains":"Reply in German"},"reply":{"text":"one"}},
+              {"reply":{"text":"none"}}]}"###,
+        );
+        MockScripts::from_scripts(vec![s.clone()]).expect("valid");
+        let text = |msgs: &[ChatMessage]| plan_reply(&s, &[], msgs).unwrap().text;
+        let both = [message("system", "## Pinned context\nReply in German")];
+        let one = [message("system", "Reply in German")];
+        let other = [message("system", "## Pinned context")];
+        assert_eq!(text(&both), "both");
+        assert_eq!(text(&one), "one");
+        assert_eq!(text(&other), "none");
+        let bad =
+            script(r#"{"id":"b","rules":[{"when":{"systemContains":[]},"reply":{"text":"x"}}]}"#);
+        assert!(MockScripts::from_scripts(vec![bad]).is_err());
+        let bad = script(
+            r#"{"id":"b","rules":[{"when":{"systemContains":["a",""]},"reply":{"text":"x"}}]}"#,
+        );
+        assert!(MockScripts::from_scripts(vec![bad]).is_err());
     }
 
     #[test]

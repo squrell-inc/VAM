@@ -1083,7 +1083,10 @@ fn check_scenario(
                 for b in &x.copy_bins {
                     if !matches!(
                         b.as_str(),
-                        "vam-web-broker" | "vam-schedule-broker" | "vam-notify-broker"
+                        "vam-web-broker"
+                            | "vam-schedule-broker"
+                            | "vam-notify-broker"
+                            | "vam-memory-broker"
                     ) {
                         errors.push(CheckError::new(
                             p,

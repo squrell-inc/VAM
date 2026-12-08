@@ -61,7 +61,7 @@ if [ "$fc" -eq 1 ]; then
     exit 2
   fi
 elif [ -z "${VAM_E2E_SKIP_BUILD:-}" ]; then
-  cargo build -q -p vam-orchestrator -p vam-runtime -p vam-cli -p vam-e2e -p vam-schedule -p vam-web \
+  cargo build -q -p vam-orchestrator -p vam-runtime -p vam-cli -p vam-e2e -p vam-schedule -p vam-memory -p vam-web \
     --features vam-orchestrator/process-guest,vam-runtime/process-guest,vam-cli/upgrade-seam
   # The fake-transport notification broker is built on its own and last: a build of the same
   # package without the feature would replace target/debug/vam-notify-broker.
@@ -78,6 +78,9 @@ elif [ -z "${VAM_E2E_SKIP_BUILD:-}" ]; then
   # The schedule broker the `schedule-broker` piece starts.
   cp -f "$target_dir/debug/vam-schedule-broker" "$bin_dir/vam-schedule-broker"
   export VAM_E2E_SCHEDULE_BROKER="$bin_dir/vam-schedule-broker"
+  # The memory broker the `memory-broker` piece starts (and `cli` steps copy beside `vam`).
+  cp -f "$target_dir/debug/vam-memory-broker" "$bin_dir/vam-memory-broker"
+  export VAM_E2E_MEMORY_BROKER="$bin_dir/vam-memory-broker"
   # The notification broker the `notify-broker` piece starts: the fake-transport build (test only).
   cp -f "$target_dir/debug/vam-notify-broker" "$bin_dir/vam-notify-broker"
   export VAM_E2E_NOTIFY_BROKER="$bin_dir/vam-notify-broker"

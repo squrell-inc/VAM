@@ -549,6 +549,7 @@ async fn main() {
     let vault = Arc::new(
         SecretsVault::initialize(store.clone(), db_path).or_exit("secrets vault init failed"),
     );
+    store.set_host_vault(&vault);
     vault
         .import_env_secrets_if_enabled()
         .or_exit("importing secrets from the environment failed");
@@ -686,6 +687,12 @@ async fn main() {
                 tracing::info!(jails = ?swept, "removed stale jail directories");
             }
         }
+    }
+    // Hook context rows of runs that ended while vamd was down (MPB-R20).
+    match vam_orchestrator::hook_context::sweep_finished_rows(&store) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
+        Err(e) => tracing::warn!("[vamd] hook context sweep failed: {e}"),
     }
     #[cfg(feature = "process-guest")]
     if let Some(mode) = &process_mode {
@@ -995,6 +1002,12 @@ async fn main() {
                     tracing::info!("[vamd] expired {} stale HITL approval(s)", expired);
                 }
                 Err(e) => tracing::error!("[vamd] HITL expiry sweeper error: {}", e),
+            }
+            // After the approval sweep, so a run it just expired loses its hook context row now.
+            match vam_orchestrator::hook_context::sweep_finished_rows(&store_sweeper) {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
+                Err(e) => tracing::error!("[vamd] hook context sweeper error: {e}"),
             }
             match store_sweeper.prune_notifications(
                 std::time::SystemTime::now()

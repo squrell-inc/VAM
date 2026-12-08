@@ -34,7 +34,7 @@ esac
 t=""; prev=""
 for a in "$@"; do [ "$prev" = --target ] && t="${a%.2.34}"; prev="$a"; done
 rel="$CARGO_TARGET_DIR/$t/release"; mkdir -p "$rel"
-for b in vamd vam vam-web-broker vam-schedule-broker vam-notify-broker vam-runtime; do
+for b in vamd vam vam-web-broker vam-schedule-broker vam-notify-broker vam-memory-broker vam-runtime; do
   if [ "$b" = vam ]; then
     printf '#!/bin/sh\necho "vam %s (%s %s)"\n' "$STUB_VERSION_LINE" "$VAM_GIT_SHA" "$VAM_COMMIT_DATE" > "$rel/$b"
   else printf '#!/bin/sh\necho %s\n' "$b" > "$rel/$b"; fi
@@ -60,12 +60,13 @@ bld() {
 
 echo "the node set for x86_64 linux gnu"
 expect_ok "builds" bld -- x86_64-unknown-linux-gnu --set node --out "$t_tmp/o1"
-for b in vamd vam vam-web-broker vam-schedule-broker vam-notify-broker; do [ -x "$t_tmp/o1/$b" ] || bad "$b not in --out"; done; ok "all five binaries are in --out"
+for b in vamd vam vam-web-broker vam-schedule-broker vam-notify-broker vam-memory-broker; do [ -x "$t_tmp/o1/$b" ] || bad "$b not in --out"; done; ok "all six binaries are in --out"
 [ ! -e "$t_tmp/o1/vam-runtime" ] && ok "the guest init is not part of the host set" || bad "vam-runtime in the host set"
 build_line="$(grep 'auditable build' "$log")"
 expect_match "cargo auditable build with the pinned toolchain, locked, for the host triple" "^cargo \+$clippy auditable build --release --locked --target x86_64-unknown-linux-gnu -p " "$build_line"
 expect_nomatch "no zig and no glibc suffix on the target" "zig|\.2\.34" "$(cat "$log")"
-expect_match "…of every shipped binary only" "-p vam-cli --bin vam -p vam-orchestrator --bin vamd -p vam-web --bin vam-web-broker -p vam-schedule --bin vam-schedule-broker -p vam-notify --bin vam-notify-broker\$" "$build_line"
+expect_match "…of every shipped binary only" "-p vam-cli --bin vam -p vam-orchestrator --bin vamd -p vam-web --bin vam-web-broker -p vam-schedule --bin vam-schedule-broker -p vam-notify --bin vam-notify-broker -p vam-memory --bin vam-memory-broker\$" "$build_line"
+expect_nomatch "the bench crate and its feature are not in the release build line (MBM-R6)" "bench" "$build_line"
 expect_match "the checkout, CARGO_HOME and RUSTUP_HOME are remapped" "remap-path-prefix=$fx=/vam-src.*remap-path-prefix=$t_tmp/cargo-home=/cargo.*remap-path-prefix=$t_tmp/rustup-home=/rustup" "$(cat "$log")"
 expect_match "host binaries are stripped" "STRIP=true" "$(cat "$log")"
 expect_match "SOURCE_DATE_EPOCH is the commit time" "EPOCH=$epoch\$" "$(grep EPOCH= "$log" | head -n 1)"

@@ -1,0 +1,33 @@
+# vam-memory-bench
+
+The benchmark harness for the `vam.memory` broker: LoCoMo and LongMemEval-S, `vam-keyword` (the broker
+library, in process) against mem0 OSS, one answer prompt and one judge per dataset for both. Never part
+of a release. Spec: `spec/features/memory/7-benchmark.md`.
+
+## Operator note
+
+No model call happens until the owner approves a paid run. Every step before `run` is free and offline.
+
+1. **Pin the dataset hashes (first fetch only).** `datasets.toml` holds all-zero SHA-256 values and `fetch`
+   refuses them. Download each file once yourself, run `sha256sum` on it, write that value into
+   `datasets.toml` for that dataset, and commit the change with the first result file. After that,
+   `cargo run -p vam-memory-bench -- fetch` downloads into `$VAM_BENCH_DATA` (default `target/bench-data`)
+   and deletes a file whose hash differs.
+2. **Adapt and retrieve (no model).**
+   `vam-memory-bench adapt --dataset locomo --out work/locomo`, then
+   `vam-memory-bench retrieve --turns work/locomo/turns.jsonl --questions work/locomo/questions.jsonl --state-dir work/locomo/state --out work/locomo/vam.jsonl`.
+   For mem0, in a venv with `pip install -r bench/memory/mem0/requirements.txt` and a copy of
+   `mem0/config.example.yaml`: `python bench/memory/mem0/run.py --turns ... --questions ... --config ... --out work/locomo/mem0.jsonl`
+   (this one calls the config's LLM and embedder, so it also waits for approval).
+3. **Run, once approved.** Export the key in an environment variable (default `VAM_BENCH_API_KEY`; it is
+   never written to a file or log), then
+   `vam-memory-bench run --dataset locomo --questions work/locomo/questions.jsonl --retrieved work/locomo/vam.jsonl --retrieved work/locomo/mem0.jsonl --base-url https://<host>/v1 --answer-model <m> --judge-model <m>`.
+   Without `--yes` it prints the planned call count (questions x systems x runs x 2) and stops. Add `--yes`
+   to make the calls. There is no default endpoint. A stopped run resumes from `--cache` and calls only for
+   what is missing.
+4. **Results.** `bench/results/memory/<date>-<dataset>.json` holds models, hashes, the commit and the
+   numbers, no dataset text; `bench/results/memory/README.md` is the table, regenerated from every file
+   (`vam-memory-bench report`). Per-question answers and verdicts stay in the cache dir.
+
+CI tests the whole pipeline on the fixtures in `tests/fixtures/` with a scripted mock model: no network,
+no key.

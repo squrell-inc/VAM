@@ -384,6 +384,9 @@ pub async fn start_run(
     if spec.idempotency_key.is_empty() {
         spec.idempotency_key = opts.idempotency_key.clone();
     }
+    // MPB-R18: `hook_context` is the host's alone. A caller's value goes before anything reads
+    // the inputs, as `memory_kinds` does, so no later step (hooks, the stored spec) sees it.
+    crate::hook_context::remove_caller_value(&mut spec.inputs);
 
     if let Some(existing_run_id) = state
         .store
@@ -763,10 +766,15 @@ pub async fn start_run(
             caller.source.record().as_deref(),
             !spec.app_id.is_empty(),
         );
-    spec.inputs = crate::memory_tool::insert_kinds(
-        spec.inputs.clone(),
+    // `personal` and `space` (MS-R1) follow the memory broker's approval, the shared-App rule and
+    // the Space the run was just placed in; triggered and delegated runs pass through here too.
+    let offer = crate::memory_tool::offer(
+        &state.store,
         crate::delegation::offers(agent.permissions.as_ref()) && may_hand_off,
+        !spec.app_id.is_empty(),
+        &spec.space_id,
     );
+    spec.inputs = crate::memory_tool::insert_kinds(spec.inputs.clone(), offer);
 
     // Tags (AC-R25): the host line per person after the person's text, and the people as the
     // reserved run input the `ask_person` schema reads. A client-sent value is dropped.
@@ -936,6 +944,14 @@ pub async fn start_run(
     let agent_digest_bg = agent_digest.clone();
     let user_prompt = crate::run_context::extract_prompt_from_inputs(&spec);
     let run_inputs = crate::run_context::merge_agent_into_inputs(spec.inputs.clone(), &agent);
+    // The kept `OnRequest` context, fenced, goes into the run's host-only inputs here and nowhere
+    // else: `spec_json` was taken above and never holds it (MPB-R17).
+    let run_inputs = crate::hook_context::apply(
+        &state.store,
+        &run_id,
+        run_inputs,
+        &on_request.injected_context,
+    );
     let owner = caller.principal.clone();
     let owner_user_id = caller.owner_user_id.as_str().to_string();
     let model_bg = model.clone();

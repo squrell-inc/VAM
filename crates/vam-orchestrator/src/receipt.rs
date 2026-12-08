@@ -358,12 +358,25 @@ pub struct DelegationFacts {
     pub reports: Vec<(String, Option<String>)>,
 }
 
-/// The `memory` tool facts of one run: answered calls per kind (MC-R13) and the agent URNs the
-/// agents kind returned, each once, in the order first returned (MD-R11). Never a query.
+/// One save or forget the `remember` tool answered (MS-R13): the fact's id, `saved` or
+/// `forgotten`, and its scope. Never the fact's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryWrite {
+    pub id: String,
+    pub action: String,
+    pub scope: String,
+}
+
+/// The `memory` tool facts of one run: answered calls per kind (MC-R13, MS-R12), the saves and
+/// forgets `remember` answered (MS-R13) and the agent URNs the agents kind returned, each once, in
+/// the order first returned (MD-R11). Never a query or a text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryFacts {
     pub reads: std::collections::BTreeMap<String, u64>,
+    pub writes: Vec<MemoryWrite>,
     pub agents: Vec<String>,
+    /// The fact ids of the pinned brief that reached the prompt, in brief order (MPB-R19).
+    pub brief: Vec<String>,
 }
 
 /// Everything the builder reads; plain data so the builder is a pure function.
@@ -514,7 +527,7 @@ pub fn gather(
         harness: spec.as_ref().and_then(harness_fact),
         effects,
         delegation: crate::delegation::receipt_facts(store, run_id),
-        memory: crate::memory_tool::receipt_facts(store, run_id),
+        memory: crate::memory_tool::receipt_facts(store, run_id)?,
     })
 }
 
@@ -1072,12 +1085,30 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
             .collect();
         r.insert("requestReports".into(), Value::Array(reports));
     }
-    // MC-R13: counts per kind, never a query or a returned text; absent with no answered call.
-    if input.memory.reads.values().any(|n| *n > 0) {
+    // MC-R13, MS-R21: counts per kind, never a query or a returned text. The block is there when
+    // the run has an answered read or a write; `reads` is then always present (`{}` with only
+    // writes). With neither it is absent. A brief alone makes it present, with `reads` `{}`
+    // (MPB-R19; the one rule, not a second one).
+    if input.memory.reads.values().any(|n| *n > 0)
+        || !input.memory.writes.is_empty()
+        || !input.memory.brief.is_empty()
+    {
         let mut memory = Map::new();
         memory.insert("reads".into(), json!(input.memory.reads));
+        if !input.memory.writes.is_empty() {
+            let writes: Vec<Value> = input
+                .memory
+                .writes
+                .iter()
+                .map(|w| json!({"id": w.id, "action": w.action, "scope": w.scope}))
+                .collect();
+            memory.insert("writes".into(), Value::Array(writes));
+        }
         if !input.memory.agents.is_empty() {
             memory.insert("agents".into(), json!(input.memory.agents));
+        }
+        if !input.memory.brief.is_empty() {
+            memory.insert("brief".into(), json!(input.memory.brief));
         }
         r.insert("memory".into(), Value::Object(memory));
     }
@@ -1520,6 +1551,101 @@ mod tests {
         let mut without = r.clone();
         without.as_object_mut().unwrap().remove("memory");
         assert_eq!(without, plain);
+        i.memory.reads.insert("run".into(), 0);
+        assert!(build(&i).unwrap().0.get("memory").is_none());
+    }
+
+    #[test]
+    fn the_memory_block_lists_writes() {
+        let mut i = input();
+        i.memory.writes = vec![
+            MemoryWrite {
+                id: "f_01HZZZZZZZZZZZZZZZZZZZZZZZ".into(),
+                action: "saved".into(),
+                scope: "personal".into(),
+            },
+            MemoryWrite {
+                id: "f_01J0000000000000000000000A".into(),
+                action: "forgotten".into(),
+                scope: "space".into(),
+            },
+        ];
+        i.memory.reads.insert("personal".into(), 1);
+        let r = build(&i).unwrap().0;
+        assert_eq!(
+            r["memory"],
+            json!({
+                "reads": {"personal": 1},
+                "writes": [
+                    {"id": "f_01HZZZZZZZZZZZZZZZZZZZZZZZ", "action": "saved", "scope": "personal"},
+                    {"id": "f_01J0000000000000000000000A", "action": "forgotten", "scope": "space"},
+                ]
+            })
+        );
+        // No writes: no `writes` key.
+        i.memory.writes.clear();
+        assert_eq!(
+            build(&i).unwrap().0["memory"],
+            json!({"reads": {"personal": 1}})
+        );
+    }
+
+    #[test]
+    fn a_run_with_only_writes_has_empty_reads() {
+        let mut i = input();
+        i.memory.writes = vec![MemoryWrite {
+            id: "f_01HZZZZZZZZZZZZZZZZZZZZZZZ".into(),
+            action: "saved".into(),
+            scope: "personal".into(),
+        }];
+        let r = build(&i).unwrap().0;
+        assert_eq!(r["memory"]["reads"], json!({}));
+        assert_eq!(r["memory"]["writes"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_memory_block_lists_the_brief_ids() {
+        let mut i = input();
+        i.memory.reads.insert("personal".into(), 1);
+        i.memory.brief = vec![
+            "f_01HZZZZZZZZZZZZZZZZZZZZZZB".into(),
+            "f_01HZZZZZZZZZZZZZZZZZZZZZZA".into(),
+        ];
+        let r = build(&i).unwrap().0;
+        assert_eq!(
+            r["memory"],
+            json!({
+                "reads": {"personal": 1},
+                "brief": ["f_01HZZZZZZZZZZZZZZZZZZZZZZB", "f_01HZZZZZZZZZZZZZZZZZZZZZZA"]
+            })
+        );
+    }
+
+    #[test]
+    fn a_run_with_only_a_brief_has_empty_reads() {
+        let mut i = input();
+        i.memory.brief = vec!["f_01HZZZZZZZZZZZZZZZZZZZZZZA".into()];
+        let r = build(&i).unwrap().0;
+        assert_eq!(r["memory"]["reads"], json!({}));
+        assert_eq!(r["memory"]["brief"].as_array().unwrap().len(), 1);
+        assert!(r["memory"].get("writes").is_none());
+    }
+
+    #[test]
+    fn no_brief_no_brief_field() {
+        let mut i = input();
+        i.memory.reads.insert("run".into(), 1);
+        let r = build(&i).unwrap().0;
+        assert!(r["memory"].get("brief").is_none());
+        i.memory.brief.clear();
+        assert!(build(&i).unwrap().0["memory"].get("brief").is_none());
+    }
+
+    #[test]
+    fn no_reads_writes_or_brief_means_no_memory_block() {
+        let mut i = input();
+        assert!(build(&i).unwrap().0.get("memory").is_none());
+        i.memory.agents = vec!["urn:a".into()];
         i.memory.reads.insert("run".into(), 0);
         assert!(build(&i).unwrap().0.get("memory").is_none());
     }

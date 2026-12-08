@@ -886,8 +886,44 @@ impl SessionSecurityContext {
             || tool_name == crate::memory_tool::TOOL
             || adapter_id.starts_with("memory:")
         {
-            // The `run` kind never reaches the host; only `kind: agents` is answered here (MD-R2).
-            // Run, person and admin flag come from the leased run, never from the arguments.
+            // The `run` kind never reaches the host. `personal` and `space` go to the memory
+            // broker's `recall` (MS-R3, MS-R15); everything else is the agents kind (MD-R2). Run,
+            // person, Space and admin flag come from the leased run, never from the arguments.
+            if let Some(kind) = crate::memory_tool::recall_kind(&args) {
+                let outcome = crate::memory_tool::answer_recall(
+                    store,
+                    vault,
+                    &self.session_id,
+                    &run_id,
+                    &self.agent_urn,
+                    &args,
+                )
+                .await;
+                crate::trajectory::emit_guest_tool_outcome(
+                    store,
+                    &run_id,
+                    &serde_json::json!({
+                        "tool_name": tool_name,
+                        "exit_code": i32::from(outcome.is_err()),
+                        "host": true,
+                    }),
+                    outcome.is_err(),
+                );
+                // A typed text goes back as is, never wrapped in `tool_error:`, so the guest shows
+                // it as the refusal it is and the receipt does not count it (MS-R12, MS-R16).
+                let text_result = match outcome {
+                    Ok(text) => text,
+                    Err(msg) if msg.starts_with("memory_") => msg,
+                    Err(_) => crate::memory_tool::unavailable_text(kind),
+                };
+                return ExecuteHostToolResponse {
+                    text_result,
+                    artifact_relpath: String::new(),
+                    artifact_bytes: Vec::new(),
+                    extra_artifacts: Vec::new(),
+                    error: None,
+                };
+            }
             let outcome = crate::memory_tool::answer_agents(
                 store,
                 &run_id,
@@ -905,17 +941,26 @@ impl SessionSecurityContext {
                 outcome.is_err(),
             );
             match outcome {
-                Ok(text) => HostToolOutput {
-                    text,
-                    artifact: None,
-                },
+                Ok(text) => {
+                    // What vamd answered is the receipt's record of it (MD-R11).
+                    crate::trajectory::append_trajectory_event(
+                        store,
+                        &run_id,
+                        crate::memory_tool::EVENT_AGENTS_ANSWERED,
+                        &crate::memory_tool::agents_answered_payload(&request.call_id, &text),
+                    );
+                    HostToolOutput {
+                        text,
+                        artifact: None,
+                    }
+                }
                 // A typed refusal goes back as is, never wrapped in `tool_error:`, so the guest
                 // shows it as the refusal it is and the receipt does not count it (MD-R10).
                 Err(msg) => {
                     let text = if msg.starts_with("memory_") {
                         msg
                     } else {
-                        crate::memory_tool::unavailable_text()
+                        crate::memory_tool::unavailable_text("agents")
                     };
                     return ExecuteHostToolResponse {
                         text_result: text,
@@ -1592,7 +1637,17 @@ impl SessionSecurityContext {
         if let Some(err) = executed.error.as_ref() {
             return Err(err.message.clone());
         }
-        if let Some(message) = executed.text_result.strip_prefix("tool_error:") {
+        // A typed `memory_` refusal is not wrapped in `tool_error:` (MD-R10), but a step bound to
+        // `memory` that got one did not do its work.
+        let failed = executed
+            .text_result
+            .strip_prefix("tool_error:")
+            .or_else(|| {
+                (binding.tool_name == crate::memory_tool::TOOL
+                    && crate::memory_tool::is_refusal(&executed.text_result))
+                .then_some(executed.text_result.as_str())
+            });
+        if let Some(message) = failed {
             store
                 .complete_playbook_step(
                     run_id,
@@ -3750,6 +3805,17 @@ async fn invoke_hosted_tool(
     )
     .map_err(|err| host_err(format!("{err}")))?;
 
+    // MB-R26: this is the model's path. An export the approved manifest names in `vam.host_only`
+    // belongs to vamd alone (its own call goes through `invoke_admitted`), so a model call is
+    // refused as not in the catalog, here, before any grant, secret or dial. The label is read
+    // from the approval just loaded; a failed read never reaches this point (it failed above).
+    if crate::hsp_registry::host_only_exports(&approval.manifest).contains(call.export_tool_name) {
+        return Err(host_err(format!(
+            "hsp denied: tool '{}' is not in the catalog",
+            call.export_tool_name
+        )));
+    }
+
     // Grants (E5): the loop guard and the read-only checks of a grant request run here, before
     // anything else is touched. Rows and the credential are made only after preflight below.
     let grant_facts = crate::grants::CallFacts {
@@ -3808,26 +3874,39 @@ async fn invoke_hosted_tool(
         })?;
 
     // Least privilege: only the bindings this tool's export lists.
-    let exported: Vec<&str> = approval
-        .manifest
-        .tools
-        .iter()
-        .filter(|tool| tool.tool_name == call.export_tool_name)
-        .flat_map(|tool| tool.required_secrets.iter().map(String::as_str))
-        .collect();
-    let bindings: Vec<_> = approval
-        .manifest
-        .secret_bindings
-        .iter()
-        .filter(|binding| exported.contains(&binding.logical_name.as_str()))
-        .cloned()
-        .collect();
-    let resolved_secrets = crate::caller_context::resolve_secrets_for_caller(
-        vault,
-        &call.caller.user_id,
-        &bindings,
-        &approval.manifest.egress_domains,
-    )
+    let resolved_secrets = if broker_id == crate::memory_tool::MEMORY_BROKER {
+        // MEB-R4, MEB-R5: the memory broker's optional embedding key is withheld when its
+        // model record is unusable and skipped when the vault refuses it; nothing else changes.
+        let bindings =
+            crate::memory_embedding::embedding_bindings(store, &approval, call.export_tool_name);
+        crate::memory_embedding::resolve_embedding_secrets(
+            vault,
+            &call.caller.user_id,
+            &bindings,
+            &approval.manifest.egress_domains,
+        )
+    } else {
+        let exported: Vec<&str> = approval
+            .manifest
+            .tools
+            .iter()
+            .filter(|tool| tool.tool_name == call.export_tool_name)
+            .flat_map(|tool| tool.required_secrets.iter().map(String::as_str))
+            .collect();
+        let bindings: Vec<_> = approval
+            .manifest
+            .secret_bindings
+            .iter()
+            .filter(|binding| exported.contains(&binding.logical_name.as_str()))
+            .cloned()
+            .collect();
+        crate::caller_context::resolve_secrets_for_caller(
+            vault,
+            &call.caller.user_id,
+            &bindings,
+            &approval.manifest.egress_domains,
+        )
+    }
     .map_err(host_err)?;
     trace.dispatched = true;
     trace.secrets = resolved_secrets.values().cloned().collect();
@@ -3959,8 +4038,14 @@ async fn invoke_hosted_tool(
     if let Some(guard) = grant_guard {
         guard.disarm();
     }
+    let mut output = response.result.and_then(|r| r.output);
+    if broker_id == crate::memory_tool::MEMORY_BROKER {
+        // MEB-R17: the broker's `usage` never reaches the model; it is recorded against the
+        // run, priced from the record the approved label names.
+        crate::memory_embedding::absorb_usage(store, &approval.manifest, call.run_id, &mut output);
+    }
     Ok(HspSuccess {
-        output: response.result.and_then(|r| r.output),
+        output,
         artifact: response.artifact.map(|a| HostArtifact {
             suggested_relpath: a.suggested_relpath,
             bytes: a.bytes.to_vec(),
@@ -8665,6 +8750,12 @@ mod effect_journal_tests {
     }
 
     async fn hsp_world() -> (Arc<SqliteWorkflowStore>, BrokerSeen, tempfile::TempDir) {
+        hsp_world_with_labels(Default::default()).await
+    }
+
+    async fn hsp_world_with_labels(
+        labels: HashMap<String, String>,
+    ) -> (Arc<SqliteWorkflowStore>, BrokerSeen, tempfile::TempDir) {
         let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
         let adapter = vam_spec::validation::hosted_adapter_id("echo", "echo.ping");
         seed(&store, "echo_ping", &adapter);
@@ -8678,6 +8769,7 @@ mod effect_journal_tests {
                 destination_policy: Default::default(),
                 effect: None,
             }],
+            labels,
             ..Default::default()
         };
         store.upsert_hsp_broker_approval(&manifest).unwrap();
@@ -8736,6 +8828,158 @@ mod effect_journal_tests {
             store.effect_get(RUN, "call-h").unwrap().unwrap().state,
             EffectState::Confirmed
         );
+    }
+
+    #[tokio::test]
+    async fn a_model_call_to_a_host_only_export_is_refused() {
+        // MB-R26: the approved manifest names `echo.ping` host-only (a comma list, spaces and
+        // all). The model's call is refused as not in the catalog, the broker is never dialed.
+        let labels = HashMap::from([(
+            "vam.host_only".to_string(),
+            " other.tool , echo.ping ".to_string(),
+        )]);
+        let (store, seen, _dir) = hsp_world_with_labels(labels).await;
+        let adapter = vam_spec::validation::hosted_adapter_id("echo", "echo.ping");
+        let ctx = ctx("echo_ping");
+        let resp = intent(&ctx, &store, "echo_ping", &adapter, "call-h");
+        assert_eq!(resp.disposition, D::Authorized as i32, "{:?}", resp.error);
+        let registry = HostToolRegistry::with_test_adapters();
+        let out = execute(
+            &ctx,
+            &store,
+            &registry,
+            "echo_ping",
+            "call-h",
+            resp.capability_token.unwrap(),
+        )
+        .await;
+        assert!(
+            out.text_result.starts_with("tool_error")
+                && out.text_result.contains("not in the catalog"),
+            "{out:?}"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "the broker was dialed for a host-only export"
+        );
+
+        // vamd's own call to the same export still works: `invoke_admitted` needs only the
+        // manifest export.
+        let endpoint = store.get_hsp_broker_endpoint("echo").unwrap().unwrap();
+        let mut client = crate::hsp::HspClient::new(endpoint);
+        let reply = HspRegistry::new(&store)
+            .invoke_admitted(
+                "echo",
+                &mut client,
+                InvokeRequest {
+                    session_id: SESSION.into(),
+                    run_id: RUN.into(),
+                    tool_name: "echo.ping".into(),
+                    args: Some(Struct::default()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("vamd may call a host-only export");
+        assert!(reply.result.is_some(), "{reply:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_model_call_to_ingest_is_refused() {
+        // MEI-R2: the memory broker's manifest names `recall,ingest` host-only (MEI-R1). A model
+        // call to `ingest` is refused as not in the catalog by the MB-R26 path, the broker is
+        // never dialed, and vamd's own call through `invoke_admitted` still works.
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let adapter = vam_spec::validation::hosted_adapter_id("vam.memory", "ingest");
+        seed(&store, "memory_ingest", &adapter);
+        let export = |name: &str| vam_spec::v1::ToolExport {
+            tool_name: name.into(),
+            side_effect: 2,
+            ..Default::default()
+        };
+        let manifest = vam_spec::v1::CapabilityManifest {
+            broker_id: "vam.memory".into(),
+            trust_tier: 2,
+            tools: vec![export("remember"), export("recall"), export("ingest")],
+            labels: HashMap::from([("vam.host_only".to_string(), "recall,ingest".to_string())]),
+            ..Default::default()
+        };
+        store.upsert_hsp_broker_approval(&manifest).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        let broker = crate::hsp_echo::ScriptedInvokeBroker::new(move |_| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(InvokeResponse::default())
+        });
+        let (sock, _task) =
+            crate::hsp_echo::spawn_scripted_invoke_unix(dir.path().join("memory.sock"), broker)
+                .unwrap();
+        store
+            .set_hsp_broker_endpoint("vam.memory", &crate::hsp::HspEndpoint::Unix(sock))
+            .unwrap();
+        let ctx = ctx("memory_ingest");
+        let resp = intent(&ctx, &store, "memory_ingest", &adapter, "call-i");
+        assert_eq!(resp.disposition, D::Authorized as i32, "{:?}", resp.error);
+        let registry = HostToolRegistry::with_test_adapters();
+        let out = execute(
+            &ctx,
+            &store,
+            &registry,
+            "memory_ingest",
+            "call-i",
+            resp.capability_token.unwrap(),
+        )
+        .await;
+        assert!(
+            out.text_result.starts_with("tool_error")
+                && out.text_result.contains("not in the catalog"),
+            "{out:?}"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let endpoint = store
+            .get_hsp_broker_endpoint("vam.memory")
+            .unwrap()
+            .unwrap();
+        let mut client = crate::hsp::HspClient::new(endpoint);
+        HspRegistry::new(&store)
+            .invoke_admitted(
+                "vam.memory",
+                &mut client,
+                InvokeRequest {
+                    session_id: SESSION.into(),
+                    run_id: RUN.into(),
+                    tool_name: "ingest".into(),
+                    args: Some(Struct::default()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("vamd may call a host-only export");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_label_that_names_another_export_leaves_the_model_call_alone() {
+        let labels = HashMap::from([("vam.host_only".to_string(), "echo.status".to_string())]);
+        let (store, seen, _dir) = hsp_world_with_labels(labels).await;
+        let adapter = vam_spec::validation::hosted_adapter_id("echo", "echo.ping");
+        let ctx = ctx("echo_ping");
+        let resp = intent(&ctx, &store, "echo_ping", &adapter, "call-h");
+        let registry = HostToolRegistry::with_test_adapters();
+        let out = execute(
+            &ctx,
+            &store,
+            &registry,
+            "echo_ping",
+            "call-h",
+            resp.capability_token.unwrap(),
+        )
+        .await;
+        assert!(!out.text_result.starts_with("tool_error"), "{out:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

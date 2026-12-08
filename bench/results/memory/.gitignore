@@ -1,0 +1,6 @@
+# Only committed result files and the generated README live here (MBM-R18); drop anything else
+# (cached model answers, retrieved.jsonl, raw dataset text).
+*
+!.gitignore
+!*.json
+!README.md

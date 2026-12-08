@@ -42,6 +42,11 @@ pub struct Options {
     pub images: Vec<String>,
     /// First-party brokers to install and register (`--broker`).
     pub brokers: Vec<super::node_broker::Broker>,
+    /// The model record the memory broker embeds with (`--embedding-model`).
+    pub embedding_model: Option<String>,
+    /// With no `embedding_model`: reuse the embedding flags the memory broker's argument file
+    /// already has (`vam upgrade` passes this); the node is not called.
+    pub keep_embedding: bool,
     /// The global `--host` and `--token`, used to register the brokers.
     pub api_host: Option<String>,
     pub api_token: Option<String>,
@@ -699,6 +704,22 @@ pub async fn run_install(o: Options) -> Result<()> {
     }
     unchanged("checks", "the host can run a node");
 
+    // MEB-R1: the model record is read and judged before this run writes or registers anything.
+    let embedding = match o.embedding_model.as_deref() {
+        Some(id) => Some(
+            super::node_broker::resolve_embedding(
+                &root,
+                id,
+                &o.brokers,
+                o.api_host.as_deref(),
+                o.api_token.as_deref(),
+            )
+            .await?,
+        ),
+        None if o.keep_embedding => super::node_broker::kept_embedding(&root, &o.brokers),
+        None => None,
+    };
+
     step_state_dir(&root)?;
     step_assets(&root).await?;
     step_base(&root, &o).await?;
@@ -783,6 +804,7 @@ pub async fn run_install(o: Options) -> Result<()> {
         minted_key: minted_key.as_deref(),
         api_host: o.api_host.as_deref(),
         api_token: o.api_token.as_deref(),
+        embedding: embedding.as_ref(),
     })
     .await?;
 
@@ -1146,6 +1168,8 @@ esac\n",
             kit: None,
             images: Vec::new(),
             brokers: vec![],
+            embedding_model: None,
+            keep_embedding: false,
             api_host: None,
             api_token: None,
         };
@@ -1203,6 +1227,8 @@ esac\n",
             kit: None,
             images: Vec::new(),
             brokers: vec![],
+            embedding_model: None,
+            keep_embedding: false,
             api_host: None,
             api_token: None,
         };

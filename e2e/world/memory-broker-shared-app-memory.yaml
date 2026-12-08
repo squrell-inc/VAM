@@ -1,0 +1,31 @@
+piece: memory-broker-shared-app-memory
+kind: broker
+# The memory broker (`vam-memory-broker`, named by $VAM_E2E_MEMORY_BROKER) on a short socket path,
+# registered under its fixed id with the manifest the design gives. `recall` and `ingest` are named in the
+# `vam.host_only` label, so vamd never offers it to a model. Cleanup removes the registration, so
+# the tools do not reach later scenarios.
+# List it after `agent-that-remembers` in `given`: that agent requires `memory-broker`, and the later
+# registration of `vam.memory` is the one that stays.
+# The same broker with a rules file that turns `shared_app_memory` on (the fixture directory).
+fixture: memory-rules-shared-app
+bin: VAM_E2E_MEMORY_BROKER
+args: ["--socket", "{{socket}}", "--state-dir", "{{dir}}/state", "--rules", "{{fixture}}/rules.yaml"]
+body:
+  manifest:
+    brokerId: vam.memory
+    trustTier: TRUST_TIER_FIRST_PARTY
+    secretBindings: []
+    egressDomains: []
+    identityRequirement: { tenantId: true, userId: true, agent: true }
+    labels: { vam.host_only: "recall,ingest" }
+    hooks:
+      - { phase: HOOK_PHASE_ON_REQUEST, required: false }
+    tools:
+      - toolName: remember
+        sideEffect: SIDE_EFFECT_CLASS_MUTABLE_LOCAL
+        effect: { class: EFFECT_CLASS_IDEMPOTENT }
+      - { toolName: recall, sideEffect: SIDE_EFFECT_CLASS_READ_ONLY }
+      - toolName: ingest
+        sideEffect: SIDE_EFFECT_CLASS_MUTABLE_LOCAL
+        effect: { class: EFFECT_CLASS_IDEMPOTENT }
+  unixPath: "{{socket}}"

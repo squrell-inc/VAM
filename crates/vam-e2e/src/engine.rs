@@ -172,6 +172,8 @@ pub struct RunRec {
     /// The Space and thread ids the node reports; follow-ups and thread reads use them.
     pub space_id: String,
     pub thread_id: String,
+    /// The run was started as an App key in an App Space (`chat` with `app`).
+    pub app_run: bool,
     /// The agent resource the run was started on.
     pub agent_urn: String,
     pub state: String,
@@ -190,6 +192,8 @@ struct Ctx {
     pieces: HashMap<String, PieceRec>,
     order: Vec<String>,
     runs: Vec<RunRec>,
+    /// The scenario's `mock:` rules, in order (an App run's tool-result reads match them).
+    mock_rules: Vec<Value>,
     last_refusal: Option<String>,
     /// The HTTP status of that refusal, when the step knows it.
     last_refusal_status: Option<u16>,
@@ -1641,6 +1645,11 @@ impl Engine {
             }
         };
         self.key_of(Some(app))?;
+        self.ctx.mock_rules = s
+            .mock
+            .iter()
+            .filter_map(|m| serde_json::to_value(m).ok())
+            .collect();
         self.ctx.threads += 1;
         let thread = self.thread_name(self.ctx.threads);
         let prompt = self.chat_prompt(c.text(), s)?;
@@ -1653,7 +1662,11 @@ impl Engine {
         put_harness(&mut body, c.harness(), self.profile.as_deref());
         put_model(&mut body, c.model());
         let budget = self.cfg.step_budget;
-        self.start_and_wait(app, Some(app), body, budget, c.refused(), c.wait())
+        let r = self.start_and_wait(app, Some(app), body, budget, c.refused(), c.wait());
+        if let Some(rec) = self.ctx.runs.last_mut() {
+            rec.app_run = true;
+        }
+        r
     }
 
     /// The user text of a chat step. The mock reads the `e2e-step:<label>` marker and the
@@ -2642,6 +2655,38 @@ impl Engine {
         }
         let budget = self.cfg.step_budget;
         let mut seen = String::from("(not read)");
+        // An App Space has no thread route (`space_for_route` answers 404), and no run route
+        // carries tool-result text (the run events, trajectory, evidence and receipt hold none;
+        // the vamd trace cuts it). What the run does show is which mock rule matched
+        // (`mock.rule_matched`). So for an App run a tool-result expectation holds when a rule
+        // that matched this run is a `lastRole: tool` rule whose `contains` holds the text: the
+        // model saw that tool result, or the rule would not have matched. Harness only.
+        if self.ctx.runs[idx].app_run && role == "tool" && max_bytes.is_none() {
+            let absent = t.absent == Some(true);
+            let r = self.wait_for(budget, Some(idx), |en| {
+                let hit = tool_result_seen_by_mock(
+                    &en.ctx.runs[idx].events,
+                    &en.ctx.mock_rules,
+                    &contains,
+                );
+                seen = format!(
+                    "{} run events; a matched tool-result mock rule holds the text: {hit}",
+                    en.ctx.runs[idx].events.len()
+                );
+                Ok(match (hit, absent) {
+                    (true, true) => {
+                        Probe::Impossible(format!("a tool result contains {contains:?}"))
+                    }
+                    (true, false) | (false, true) => Probe::Met,
+                    (false, false) => Probe::Pending,
+                })
+            });
+            return r.map_err(|x| {
+                let mut f = self.wait_fail(x, &what, Some(idx));
+                f.observed = format!("{}; last read: {seen}", f.observed);
+                f
+            });
+        }
         let r = self.wait_for(budget, Some(idx), |en| {
             // Threads are the caller's own: read as the identity that started the run.
             let key = en.run_key(idx);
@@ -3042,6 +3087,28 @@ pub fn thread_has_message(body: &Value, role: &str, contains: &str) -> bool {
                 part_text(part, &mut text);
             }
             text.contains(contains)
+        })
+}
+
+/// Did a `mock.rule_matched` event of the run name a rule of `rules` (the scenario's `mock:`
+/// list, in order) with `lastRole: tool` and a `contains` holding `needle`?
+pub fn tool_result_seen_by_mock(events: &[Value], rules: &[Value], needle: &str) -> bool {
+    events
+        .iter()
+        .filter(|e| bare(e["eventType"].as_str().unwrap_or_default()) == "mock.rule_matched")
+        .any(|e| {
+            let payload = match &e["payload"] {
+                Value::String(p) => serde_json::from_str(p).unwrap_or(Value::Null),
+                other => other.clone(),
+            };
+            let when = &rules[..]
+                .get(payload["rule"].as_u64().unwrap_or(u64::MAX) as usize)
+                .map(|r| r["when"].clone())
+                .unwrap_or(Value::Null);
+            when["lastRole"].as_str() == Some("tool")
+                && when["contains"]
+                    .as_str()
+                    .is_some_and(|c| c.contains(needle))
         })
 }
 
@@ -3581,7 +3648,9 @@ impl Engine {
                     }
                 };
                 (
-                    format!("{name}{}", wp.binding_suffix.as_deref().unwrap_or("")),
+                    wp.binding_id.clone().unwrap_or_else(|| {
+                        format!("{name}{}", wp.binding_suffix.as_deref().unwrap_or(""))
+                    }),
                     kind,
                     wp.allowed_destinations.clone(),
                 )
@@ -4321,6 +4390,30 @@ fn first_str(values: &[&Value]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tool_result_is_seen_through_the_matched_mock_rule() {
+        let rules = vec![
+            json!({"when": {"step": "a"}}),
+            json!({"when": {"lastRole": "tool", "contains": "refused: x"}}),
+        ];
+        let ev = |rule: u64| json!({"eventType": "vam.v1.mock.rule_matched", "payload": json!({"rule": rule}).to_string()});
+        assert!(super::tool_result_seen_by_mock(
+            &[ev(1)],
+            &rules,
+            "refused:"
+        ));
+        assert!(!super::tool_result_seen_by_mock(
+            &[ev(0)],
+            &rules,
+            "refused:"
+        ));
+        assert!(!super::tool_result_seen_by_mock(
+            &[ev(9)],
+            &rules,
+            "refused:"
+        ));
+    }
+
     #[test]
     fn a_wanted_false_is_met_by_a_field_the_api_left_out_under_an_existing_parent() {
         let body = json!({"alwaysOffered": true, "target": "x", "card": {"title": "t"}});

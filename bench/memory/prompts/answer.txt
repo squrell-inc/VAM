@@ -1,0 +1,10 @@
+You answer a question about a person using only the memory items below. If the items do not say, answer that you do not know.
+
+Question date: {question_date}
+
+Memory items:
+{items}
+
+Question: {question}
+
+Answer briefly.
