@@ -311,6 +311,7 @@ fn request(run_id: &str, tail: &str, round: u32) -> CommitTurnRequest {
         }),
         round,
         wrote_files: true,
+        app_data: false,
     }
 }
 
@@ -334,6 +335,27 @@ async fn commit(
     request: &CommitTurnRequest,
 ) -> CommitTurnResponse {
     handle_commit_turn(store, committer, heads, session, request).await
+}
+
+/// DF-R6: `CommitTurnRequest` field 5 is `app_data`. It decodes from the wire,
+/// round-trips, and is false when an older guest does not send it.
+#[test]
+fn commit_turn_app_data_decode() {
+    use prost::Message;
+    // Field 5, varint 1.
+    let flagged = CommitTurnRequest::decode(&[0x28u8, 0x01][..]).expect("decode");
+    assert!(flagged.app_data);
+    assert!(flagged.lease.is_none() && flagged.round == 0 && !flagged.wrote_files);
+
+    let mut req = request(RUN, "", 7);
+    req.app_data = true;
+    let decoded = CommitTurnRequest::decode(&*req.encode_to_vec()).expect("round trip");
+    assert!(decoded.app_data);
+    assert_eq!(decoded.round, 7);
+
+    // A request from a guest that predates the field.
+    let bytes = request(RUN, "", 7).encode_to_vec();
+    assert!(!CommitTurnRequest::decode(&*bytes).expect("decode").app_data);
 }
 
 #[tokio::test]

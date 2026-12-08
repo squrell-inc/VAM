@@ -65,8 +65,8 @@ Status: pending
 Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
 Status: pending
 
-**DF-R29** WHEN the session's data folders are read at start THE SYSTEM SHALL write `{dirs, checkpoint: null}` to `drive9/sessions/<sid>/app-data.json` by atomic rename.
-Proves: Unproven (unit tests: vam-orchestrator app-data.json written at session start)
+**DF-R29** WHEN the session's data folders are read at start THE SYSTEM SHALL write `{dirs, checkpoint: null}` to `drive9/sessions/<sid>/app-data.json` by atomic rename; a checkpoint there is `{manifest_hash, taken_at_ms, turn_round}`, `turn_round` the newest turn commit round of the run when it was taken.
+Proves: app_data_state::tests::app_data_state_round_trips_and_a_missing_file_has_no_data_folders; app_data_state::tests::a_crash_before_the_rename_reads_the_previous_pointer (storage side; the vamd caller comes in waves 2 and 3)
 Status: pending
 
 **DF-R4** WHEN a `dataFolder` in HEAD resolves outside its app folder THE SYSTEM SHALL leave it out of `dirs` and write event `vam.v1.workspace.app_data_dir_refused`.
@@ -78,8 +78,8 @@ Proves: a-data-folder-named-mid-session-is-not-kept
 Status: pending
 
 **DF-R6** WHEN the vsock proto is built THE SYSTEM SHALL have `CommitTurnRequest` field `bool app_data = 5` (`proto/vam/v1/vsock_rpc.proto:317-322`).
-Proves: Unproven (unit tests: vam-orchestrator commit turn app_data decode)
-Status: pending
+Proves: turn_commit::tests::commit_turn_app_data_decode (vam-orchestrator)
+Status: met
 
 **DF-R7** WHEN a `RunAppHandler` call has run a handler THE SYSTEM SHALL have the guest `syncfs` and freeze through the existing freeze guard, never overlapping a turn commit.
 Proves: an-app-call-reply-says-durable-after-the-checkpoint
@@ -93,8 +93,8 @@ Status: pending
 Proves: an-app-call-reply-says-durable-after-the-checkpoint
 Status: pending
 
-**DF-R9** WHEN a checkpoint's chunks are stored THE SYSTEM SHALL then update `checkpoint {manifest_hash, taken_at_ms}` in `app-data.json` by atomic rename, so a host crash before it keeps the previous pointer.
-Proves: Unproven (unit tests: vam-orchestrator app-data pointer written after chunks)
+**DF-R9** WHEN a checkpoint's chunks are stored THE SYSTEM SHALL then update `checkpoint {manifest_hash, taken_at_ms, turn_round}` in `app-data.json` by atomic rename, so a host crash before it keeps the previous pointer; the base is newer than a checkpoint only when its turn commit round is higher than `turn_round`.
+Proves: app_data_state::tests::the_pointer_moves_only_to_a_stored_manifest; app_data_state::tests::a_crash_before_the_rename_reads_the_previous_pointer; app_data_state::tests::the_base_is_newer_only_when_its_round_is_higher (storage side; the vamd caller comes in waves 2 and 3)
 Status: pending
 
 **DF-R10** WHEN an `app_data` commit arrives with no handler run since the last checkpoint THE SYSTEM SHALL refuse it with `FailedPrecondition`.
@@ -102,11 +102,11 @@ Proves: Unproven (unit tests: vam-orchestrator app_data commit without call)
 Status: pending
 
 **DF-R11** WHEN the session is a process guest (directory backend) THE SYSTEM SHALL copy the data folders from the session tree instead of the image.
-Proves: an-app-call-reply-says-durable-after-the-checkpoint
+Proves: an-app-call-reply-says-durable-after-the-checkpoint; unit tests (storage side only, vamd side in waves 3 and 4): workspace::ext4_image_tests::checkpoint_data_copies_the_data_folders_from_the_session_tree_on_the_directory_backend; manifest::tests::tree_subtrees_copy_only_the_named_folder
 Status: pending
 
 **DF-R12** WHEN a data folder is over `VAMD_APP_DATA_MAX_BYTES` (256 MiB) or `VAMD_APP_DATA_MAX_ENTRIES` (10,000), the read passes 5 s, or the read fails THE SYSTEM SHALL thaw at once, keep the previous checkpoint and write event `vam.v1.workspace.app_data_checkpoint_failed`.
-Proves: a-data-folder-over-its-limit-is-not-durable
+Proves: a-data-folder-over-its-limit-is-not-durable; unit tests (storage read side only, the 5 s limit and the event in waves 3 and 4): manifest::tests::tree_subtrees_over_entries_refuse_without_reading_the_rest; manifest::tests::tree_subtrees_over_bytes_refuse_without_reading_the_rest; manifest::tests::image_subtrees_over_entries_stop_the_walk; manifest::tests::image_subtrees_over_bytes_refuse_a_file_before_reading_it; workspace::ext4_image_tests::checkpoint_data_reads_only_the_data_folders_from_the_session_image
 Status: pending
 
 **DF-R13** WHEN an app call finishes THE SYSTEM SHALL return `durable` true in the call reply if the checkpoint after it succeeded, and false otherwise, the result still returned.
@@ -139,12 +139,12 @@ Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
 Status: pending
 
 **DF-R19** WHEN a checkpoint subtree cannot be read at the end THE SYSTEM SHALL use the base's data folder, write an event and finish the end.
-Proves: Unproven (unit tests: vam-storage compose with unreadable subtree)
+Proves: unit tests (storage side only, the event and the end in wave 4): manifest::tests::compose_with_unreadable_subtree_falls_back_to_the_base_folder
 Status: pending
 
-**DF-R20** WHEN storage composes an end THE SYSTEM SHALL offer `WorkspaceManager::checkpoint_data(session, dirs)` and `compose_with_subtrees(base, overlay, dirs)` beside `compose_with_host_dir` (`workspace.rs:1504`).
-Proves: Unproven (unit tests: vam-storage checkpoint_data and compose_with_subtrees)
-Status: pending
+**DF-R20** WHEN storage composes an end THE SYSTEM SHALL offer `WorkspaceManager::checkpoint_data(session, dirs)` and `compose_with_subtrees(base, overlay, dirs)` beside `compose_with_host_dir` (`manifest.rs:237`).
+Proves: workspace::ext4_image_tests::checkpoint_data_reads_only_the_data_folders_from_the_session_image; workspace::ext4_image_tests::checkpoint_data_copies_the_data_folders_from_the_session_tree_on_the_directory_backend; manifest::tests::subtree_swap_keeps_outside_paths_and_rolls_back_unnamed_folders; manifest::tests::subtree_swap_drops_base_files_the_checkpoint_deleted; manifest::tests::subtree_names_must_be_plain_relative_paths
+Status: met
 
 **DF-R21** WHEN a stop summary is written into the conversation THE SYSTEM SHALL list the kept data folders and the checkpoint time and leave them out of the rolled-back list.
 Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
@@ -195,3 +195,5 @@ VAM `e2e/scenarios/` (firecracker):
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-08 | DF-R9, DF-R29 | A | coordinator, under Roshan's standing approval (2026-12-08 10:41Z) | W1 | The checkpoint gains `turn_round` (the newest turn commit round of the run when it was taken), so "the newer of" checkpoint and base (DF-R15) can be ordered: turn commits are stamped in seconds and cannot be ordered against `taken_at_ms`. Host-only file, no behaviour change. |
+| 2026-12-08 | DF-R20 | A | coordinator, under Roshan's standing approval (2026-12-08 10:41Z) | W1 | Citation only: `compose_with_host_dir` is at `manifest.rs:237`, not `workspace.rs:1504` (tracker open question 10). |
