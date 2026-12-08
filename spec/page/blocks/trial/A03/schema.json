@@ -1,0 +1,40 @@
+{
+ "type": "object",
+ "properties": {
+  "contact_count": {
+   "type": "integer"
+  },
+  "won_this_month": {
+   "type": "integer"
+  },
+  "contacts": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "name": {
+      "type": "string"
+     },
+     "email": {
+      "type": "string"
+     },
+     "company": {
+      "type": "string"
+     },
+     "stage": {
+      "type": "string",
+      "enum": [
+       "Lead",
+       "Qualified",
+       "Won",
+       "Lost"
+      ]
+     }
+    }
+   }
+  }
+ }
+}

@@ -1015,6 +1015,370 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/node/theme": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the org theme
+         * @description The theme pages are drawn with: closed colour, font and size tokens, an optional logo,
+         *     the locked list, `locale` and `currency` (defaults `en`, `EUR`), the uploaded brand
+         *     fonts, and the bundled font families. The VAM default theme (no `updatedAt`) until an
+         *     org admin stores one, and when the stored row cannot be read. Requires `node:read`.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The theme. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeTheme"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `node:read`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set the org theme
+         * @description Stores the whole theme and answers as GET does. Requires `users:admin`.
+         *     Idempotency-Key is required. Every rule is checked before anything is stored.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutNodeThemeRequest"];
+                };
+            };
+            responses: {
+                /** @description The stored theme. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeTheme"];
+                    };
+                };
+                /** @description `InvalidArgument` (InvalidContract). An unknown token name, a colour that is not `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:` PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a bad `locale` or `currency`, a body over 96 KiB, or a missing Idempotency-Key. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `users:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/theme/fonts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the uploaded brand fonts
+         * @description Requires `node:read`.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The uploaded fonts, oldest first. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            fonts: components["schemas"]["ThemeFont"][];
+                        };
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `node:read`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/theme/fonts/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch a brand font
+         * @description The WOFF2 bytes, with the sha256 digest as the `ETag`. Requires `node:read`.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @example acme-regular */
+                    name: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The WOFF2 file. */
+                200: {
+                    headers: {
+                        /** @description The quoted sha256 digest of the file. */
+                        ETag?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "font/woff2": string;
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `node:read`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No font has this name. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Upload a brand font
+         * @description Stores a WOFF2 file under `name`, replacing the font of the same name. A repeat of the
+         *     same upload stores nothing new. At most 24 fonts, 2 MiB each. Requires `users:admin`.
+         *     Idempotency-Key is required.
+         *
+         */
+        put: {
+            parameters: {
+                query: {
+                    /** @description The CSS family name; it may not be a bundled family. */
+                    family: string;
+                    weight: number;
+                    style: "normal" | "italic";
+                };
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path: {
+                    /** @example acme-regular */
+                    name: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "font/woff2": string;
+                };
+            };
+            responses: {
+                /** @description The stored font. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ThemeFont"];
+                    };
+                };
+                /** @description `InvalidArgument`. The file does not start with `wOF2`, the family is a bundled one, the name, family, weight or style is not valid, or the Idempotency-Key is missing. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `users:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `AlreadyExists`. The node holds 24 fonts and `name` is a new one. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The file is over 2 MiB. */
+                413: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        /**
+         * Delete a brand font
+         * @description Requires `users:admin`.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @example acme-regular */
+                    name: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The font is gone. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `users:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No font has this name. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `AlreadyExists`. A theme font token names this font's family; change the theme first. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/node/primary-agent": {
         parameters: {
             query?: never;
@@ -13135,6 +13499,74 @@ export interface components {
         PutAgentAdminsRequest: {
             /** @description The whole new list; 0 to 50 distinct, active user ids. */
             userIds: string[];
+        };
+        /** @description The closed token names. Each becomes `--vam-<kebab-name>` in a page. Omitted names take the VAM default. */
+        ThemeTokens: {
+            brand?: string;
+            brandText?: string;
+            surface?: string;
+            surfaceAlt?: string;
+            text?: string;
+            muted?: string;
+            border?: string;
+            success?: string;
+            warning?: string;
+            danger?: string;
+            info?: string;
+            /** @description A bundled or uploaded family. */
+            fontBody?: string;
+            /** @description A bundled or uploaded family. */
+            fontHeading?: string;
+            /** @description A bundled or uploaded family. */
+            fontMono?: string;
+            /** @example 8px */
+            radius?: string;
+            /** @example 8px */
+            spaceS?: string;
+            /** @example 16px */
+            spaceM?: string;
+            /** @example 32px */
+            spaceL?: string;
+        };
+        PutNodeThemeRequest: {
+            tokens?: components["schemas"]["ThemeTokens"];
+            /** @description A `data:` URL (PNG, JPEG, WebP, GIF, AVIF or SVG) of at most 64 KiB. */
+            logo?: string;
+            locked?: ("logo" | "brand")[];
+            /**
+             * @description A BCP 47 language tag such as `en` or `pt-BR`.
+             * @default en
+             */
+            locale: string;
+            /**
+             * @description Three capital letters.
+             * @default EUR
+             */
+            currency: string;
+        };
+        NodeTheme: {
+            tokens: components["schemas"]["ThemeTokens"];
+            logo?: string;
+            locked: ("logo" | "brand")[];
+            locale: string;
+            currency: string;
+            fonts: components["schemas"]["ThemeFont"][];
+            /** @description The bundled font families. */
+            bundledFonts: string[];
+            /** @description Unix seconds; absent for the VAM default. */
+            updatedAt?: number;
+        };
+        ThemeFont: {
+            name: string;
+            family: string;
+            weight: number;
+            /** @enum {string} */
+            style: "normal" | "italic";
+            /** @description sha256 hex of the file. */
+            digest: string;
+            bytes: number;
+            /** @description Unix seconds. */
+            createdAt: number;
         };
     };
     responses: {

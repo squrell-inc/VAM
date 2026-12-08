@@ -1,0 +1,17 @@
+root = Page("Who is out", [tabs])
+tabs = Tabs([
+  Tab("Today", [
+    Table(data.today, [
+      Col("Name", item.name),
+      Col("Reason", item.reason),
+      Col("Back on", date(item.back_on)),
+    ], empty: "Everyone is in today"),
+  ]),
+  Tab("This week", [
+    Table(data.this_week, [
+      Col("Name", item.name),
+      Col("Reason", item.reason),
+      Col("Back on", date(item.back_on)),
+    ], empty: "Nobody is out this week"),
+  ]),
+])

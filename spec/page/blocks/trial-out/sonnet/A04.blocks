@@ -1,0 +1,21 @@
+root = Page("Stock movements", [add, levels_section, moves_section])
+add = Form("record_movement", [
+  Select("sku", "Product", data.products, required: true),
+  Number("qty", "Quantity", min: 1, step: 1, required: true),
+  Select("direction", "Direction", ["in", "out"], required: true),
+  Date("date", "Date", required: true),
+], submit: "Record")
+levels_section = Section("Current stock", [levels])
+levels = Table(data.levels, [
+  Col("SKU", item.sku),
+  Col("Name", item.name),
+  Col("On hand", number(item.on_hand)),
+  Col("Alert", Badge("Low stock", tone: "warning", when: item.low)),
+])
+moves_section = Section("Last movements", [moves])
+moves = Table(data.movements, [
+  Col("Date", date(item.date)),
+  Col("SKU", item.sku),
+  Col("Quantity", number(item.qty)),
+  Col("Direction", item.direction),
+], empty: "No movements yet")

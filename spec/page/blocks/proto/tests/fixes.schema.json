@@ -1,0 +1,5 @@
+{"type":"object","properties":{
+ "name":{"type":"string"},"done":{"type":"number"},"cap":{"type":"number"},"ratio":{"type":"number"},
+ "sales":{"type":"array","items":{"type":"object","properties":{"month":{"type":"string"},"spend":{"type":"number"},"budget":{"type":"number"},"late":{"type":"boolean"},"status":{"type":"string"},"share":{"type":"number"}}}},
+ "cats":{"type":"array","items":{"type":"object","properties":{"value":{"type":"string"},"label":{"type":"string"}}}}
+}}

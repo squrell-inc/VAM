@@ -1,0 +1,41 @@
+{
+ "type": "object",
+ "properties": {
+  "today": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     },
+     "back_on": {
+      "type": "string",
+      "format": "date"
+     }
+    }
+   }
+  },
+  "this_week": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     },
+     "back_on": {
+      "type": "string",
+      "format": "date"
+     }
+    }
+   }
+  }
+ }
+}

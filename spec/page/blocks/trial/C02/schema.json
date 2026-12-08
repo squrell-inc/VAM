@@ -1,0 +1,18 @@
+{
+ "type": "object",
+ "properties": {
+  "cash": {
+   "type": "number"
+  },
+  "burn_monthly": {
+   "type": "number"
+  },
+  "runway_months": {
+   "type": "number"
+  },
+  "updated_at": {
+   "type": "string",
+   "format": "date-time"
+  }
+ }
+}

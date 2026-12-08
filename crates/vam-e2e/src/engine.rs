@@ -314,6 +314,9 @@ pub struct Engine {
     /// A step wrote a model record (`/v1/node/models/<id>`, `vam node models`); the teardown
     /// removes the operator's records, which puts a built-in it overrode back.
     node_records_touched: bool,
+    /// A step wrote `/v1/node/theme` or a font under it; the teardown puts the default theme
+    /// back and deletes the uploaded fonts.
+    node_theme_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
@@ -349,6 +352,7 @@ impl Engine {
             node_models_touched: false,
             node_primary_touched: false,
             node_records_touched: false,
+            node_theme_touched: false,
             node_gateway_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
             model_provider: None,
@@ -899,6 +903,48 @@ impl Engine {
         }
     }
 
+    /// Puts the VAM default theme back (bootstrap key) and deletes the uploaded fonts, so a theme
+    /// or font a scenario wrote does not outlive it. The theme goes first: a font a theme token
+    /// names cannot be deleted. A 404 or 405 (route missing) is ignored.
+    fn cleanup_node_theme(&mut self) {
+        if !std::mem::take(&mut self.node_theme_touched) {
+            return;
+        }
+        let default = json!({
+            "tokens": {
+                "brand": "#1F6FEB", "brandText": "#FFFFFF", "surface": "#FFFFFF",
+                "surfaceAlt": "#F6F7F9", "text": "#1A1D21", "muted": "#5B6470",
+                "border": "#E3E6EA", "success": "#1A7F37", "warning": "#9A6700",
+                "danger": "#CF222E", "info": "#0969DA", "fontBody": "Hanken Grotesk",
+                "fontHeading": "Hanken Grotesk", "fontMono": "IBM Plex Mono",
+                "radius": "8px", "spaceS": "8px", "spaceM": "16px", "spaceL": "32px"
+            },
+            "locked": []
+        });
+        match self.api.put("/v1/node/theme", &default) {
+            Ok(r) if r.ok() || matches!(r.status, 404 | 405) => {}
+            Ok(r) => eprintln!(
+                "vam-e2e: cleanup: the node theme could not be reset ({} {})",
+                r.status,
+                self.scrub(&r.body.chars().take(200).collect::<String>())
+            ),
+            Err(_) => eprintln!("vam-e2e: cleanup: the node theme could not be reset (no answer)"),
+        }
+        let Ok(list) = self.api.get("/v1/node/theme/fonts") else {
+            return;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&list.body) else {
+            return;
+        };
+        for f in v["fonts"].as_array().into_iter().flatten() {
+            if let Some(name) = f["name"].as_str() {
+                let _ = self
+                    .api
+                    .delete(&format!("/v1/node/theme/fonts/{}", seg(name)));
+            }
+        }
+    }
+
     /// Removes the operator's model records a scenario wrote, so a record it disabled does not
     /// outlive it. Best effort, like the default assistant.
     fn cleanup_node_records(&mut self) {
@@ -932,6 +978,7 @@ impl Engine {
         self.cleanup_connectors();
         self.cleanup_node_primary();
         self.cleanup_node_records();
+        self.cleanup_node_theme();
         self.cleanup_marketplaces();
         // The connection's credentials and host must not reach a later scenario's session.
         for id in std::mem::take(&mut self.ctx.mcp_connections) {

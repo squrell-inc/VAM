@@ -1,0 +1,12 @@
+# expect: ok
+# args: --kind card --schema tests/ref_card.schema.json
+root = Page("Sales this week", [kpis, top])
+kpis = Grid([
+  Stat("Revenue", money(data.revenue), delta: percent(data.revenue_change)),
+  Stat("Orders", number(data.orders)),
+], cols: 2)
+top = Table(data.top_products, [
+  Col("Product", item.name),
+  Col("Sold", number(item.units)),
+  Col("Stock", Badge(item.stock_state, tone: {low: "warning", out: "danger", _: "success"})),
+], limit: 5)

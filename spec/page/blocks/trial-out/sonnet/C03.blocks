@@ -1,0 +1,3 @@
+root = Page("Support tickets this week", [stats, chart])
+stats = Row([Stat("Still open", number(data.open_now)), Stat("Median first response (hours)", number(data.median_response_hours, 1))])
+chart = BarChart(data.days, "day", ["opened", "closed"], names: ["Opened", "Closed"])
