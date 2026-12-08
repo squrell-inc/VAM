@@ -65,11 +65,11 @@ Status: pending
 Proves: Unproven: unit test vam-spec blocks check
 Status: pending
 
-**BK-R32** WHEN `vam_spec::blocks::render(checked, snapshot, theme)` is called THE SYSTEM SHALL return a `CleanPage` (format 1) built from that snapshot.
+**BK-R32** WHEN `vam_spec::blocks::render(checked, snapshot, theme, files)` is called THE SYSTEM SHALL return a `CleanPage` (format 1) built from that snapshot, where `theme` is a `blocks::Theme { locale, currency, now }` (vamd fills it from the node theme and its clock) and `files` is a read-only workspace file source given by the caller.
 Proves: Unproven: unit test vam-spec blocks render
 Status: pending
 
-**BK-R26** WHEN `check` or `render` runs THE SYSTEM SHALL do no I/O and evaluate nothing as script.
+**BK-R26** WHEN `check` or `render` runs THE SYSTEM SHALL do no I/O of its own (files come only through the caller's file source, the time only from `theme.now`) and evaluate nothing as script.
 Proves: Unproven: unit test vam-spec blocks pure
 Status: pending
 
@@ -137,7 +137,7 @@ Status: pending
 Proves: Unproven: unit test vam-spec blocks when types
 Status: pending
 
-**BK-R43** WHEN a format call (`money number percent date datetime ago`) is rendered THE SYSTEM SHALL format the value with the theme `locale` and `currency` (defaults `en`, `EUR`), a code in `money(v, "USD")` overriding the currency and `percent` reading a fraction.
+**BK-R43** WHEN a format call (`money number percent date datetime ago`) is rendered THE SYSTEM SHALL format the value with the theme `locale` and `currency` (defaults `en`, `EUR`), a code in `money(v, "USD")` overriding the currency and `percent` reading a fraction; `date`, `datetime` and `ago` use UTC and `theme.now`.
 Depends on: 1b theme route fields `locale`, `currency`. Proves: Unproven: unit test vam-spec blocks formats
 Status: pending
 
@@ -223,11 +223,11 @@ Proves: Unproven: unit test vam-spec blocks field types
 Status: pending
 
 **BK-R22** WHEN a Form or Button has a valid action THE SYSTEM SHALL write `data-vam-action` on its form, with field names on the inputs and hidden inputs for `values`, as runtime 4.3 reads them.
-Depends on: 1b runtime and bridge v1. Proves: Unproven: unit test vam-spec blocks action markup
+Depends on: 1b runtime and bridge v1. Proves: Unproven: unit test vam-spec blocks action markup; a-blocks-button-confirms-then-sends-its-action-from-the-frame
 Status: pending
 
 **BK-R59** WHEN a Form or Button has `confirm:` THE SYSTEM SHALL render a two-step HTML popover (`popovertarget`) holding the real submit, adding no runtime attribute.
-Proves: Unproven: unit test vam-spec blocks confirm popover
+Proves: Unproven: unit test vam-spec blocks confirm popover; a-blocks-button-confirms-then-sends-its-action-from-the-frame
 Status: pending
 
 **BK-R17** WHEN a program has `Html(...)` THE SYSTEM SHALL pass its HTML and CSS through `vam_page::clean` and return its issues under that block's path.
@@ -326,16 +326,16 @@ Status: pending
 Proves: Unproven: unit test vam-spec blocks issue cap
 Status: pending
 
-**BK-R15** WHEN a program renders THE SYSTEM SHALL build the HTML only from host templates in `VAM/spec/page/blocks/` and style it only with `--vam-*` theme variables and `base.css` classes.
+**BK-R15** WHEN a program renders THE SYSTEM SHALL build the HTML only from host templates in `VAM/spec/page/blocks/` and style it only with `--vam-*` theme variables, `base.css` classes and the host CSS in `VAM/spec/page/blocks/`.
 Proves: Unproven: unit test vam-spec blocks template allowlist
 Status: pending
 
 **BK-R70** WHEN a frame is under 520 px wide THE SYSTEM SHALL have the host CSS stack Rows, put Grids in one column (two for all-Stat grids) and scroll Tables sideways, by container queries.
-Proves: Unproven: snapshot test vam-spec blocks host css
+Proves: Unproven: snapshot test vam-spec blocks host css; a-blocks-page-stacks-in-a-narrow-frame
 Status: pending
 
 **BK-R71** WHEN `Tabs` renders THE SYSTEM SHALL draw it as `:checked` radios with no script.
-Proves: Unproven: unit test vam-spec blocks tabs
+Proves: Unproven: unit test vam-spec blocks tabs; a-blocks-button-confirms-then-sends-its-action-from-the-frame
 Status: pending
 
 **BK-R19** WHEN `Image` names anything but a workspace file THE SYSTEM SHALL refuse it with `bad_asset`.
@@ -384,8 +384,14 @@ Status: pending
 Squrell-App `e2e/page-frame.spec.ts`, Desktop Web, vamd mocked, page fixture made by `render` from a trial
 card with a snapshot; the card contains a chart:
 - `a-blocks-card-shows-in-the-locked-frame-with-the-org-theme`
+- `a-blocks-page-stacks-in-a-narrow-frame` (BK-R70)
+- `a-blocks-button-confirms-then-sends-its-action-from-the-frame` (BK-R22, BK-R59, BK-R71; the card has Tabs)
 
 ## Spec changes
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-08 | BK-R32, BK-R26, BK-R43 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | `render` takes a caller file source (Image assets, cleaner) and a `blocks::Theme { locale, currency, now }` (vam-spec cannot use the orchestrator's Theme); no I/O of its own; dates and `ago` in UTC from `theme.now`. |
+| 2026-12-08 | BK-R15 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | Host CSS from `spec/page/blocks/` allowed alongside base.css (BK-R70 needs it). |
+| 2026-12-08 | BK-R29, BK-R30 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | The 8 Dec trial run stays as history; the rerun after its fixes is the one the lock reads. Screenshots come with the renderer (W3); HTML token counts from one Sonnet HTML answer per task. |
+| 2026-12-08 | BK-R22, BK-R59, BK-R70, BK-R71 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | Two scenarios added (playbook asks 3 to 8): narrow-frame stacking and a confirmed button action. |
