@@ -437,6 +437,10 @@ fn parse_audience(body: &[u8]) -> Result<(String, Vec<String>), ApiError> {
             .get("userIds")
             .and_then(Value::as_array)
             .ok_or_else(|| audience_invalid("userIds is required for users"))?;
+        // Bounded before the walk, so a huge list costs nothing.
+        if listed.is_empty() || listed.len() > page_share::MAX_AUDIENCE_USERS {
+            return Err(audience_invalid("userIds must hold 1 to 50 people"));
+        }
         for id in listed {
             let id = id
                 .as_str()
@@ -444,9 +448,6 @@ fn parse_audience(body: &[u8]) -> Result<(String, Vec<String>), ApiError> {
             if !ids.iter().any(|seen| seen == id) {
                 ids.push(id.to_string());
             }
-        }
-        if ids.is_empty() || ids.len() > page_share::MAX_AUDIENCE_USERS {
-            return Err(audience_invalid("userIds must hold 1 to 50 people"));
         }
     }
     Ok((audience.to_string(), ids))
