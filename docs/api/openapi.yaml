@@ -340,6 +340,160 @@ paths:
         "403":
           description: Authenticated caller is missing `brokers:admin`.
 
+  /v1/models:
+    get:
+      summary: List model records
+      description: |
+        Every effective model record, sorted by `id`: the built-in list plus operator
+        records, an operator record winning over the built-in one with the same id.
+        Requires `node:read` (members have it). `allowed` is true when the record is
+        enabled and the allowlist is empty or names its `modelName`. The endpoint and
+        secret name of a record are never returned. `?output=<modality>` keeps only
+        records whose `outputModalities` include it.
+      parameters:
+        - name: output
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [text, image, audio, video, embedding]
+          example: embedding
+      responses:
+        "200":
+          description: The effective records.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListModelsResponse"
+        "400":
+          description: Unknown output modality.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `node:read`.
+
+  /v1/node/models/{id}:
+    put:
+      summary: Add or override a model record
+      description: |
+        Saves one operator record, the whole record. A new id adds a model; a built-in
+        id overrides that model (also how a built-in is disabled). The endpoint and
+        secret name come from the provider's built-in values, never from the request.
+        Requires `brokers:admin` (operator only). Idempotency-Key is required.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"
+          example: team-haiku
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutNodeModelRequest"
+      responses:
+        "200":
+          description: The record as `GET /v1/models` shows it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelRecord"
+        "400":
+          description: >-
+            Bad id, unknown provider or modality, input listing `embedding`, empty output,
+            a price below 0 or above 10,000,000,000, `embeddingDimensions` not above 0 for a
+            record that makes `embedding` (or not 0 for one that doesn't), an empty
+            `modelName`, text over 256 characters, a `modelName` used by another record, more
+            than 500 records, or a missing Idempotency-Key. The message names the reason.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `brokers:admin`.
+    delete:
+      summary: Remove an operator model record
+      description: |
+        Removes the operator record with this id. When it overrode a built-in record,
+        the answer is that built-in record, now in effect again. A built-in record
+        with no operator record can't be removed: disable it with PUT instead.
+        Requires `brokers:admin`. Idempotency-Key is required.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: team-haiku
+      responses:
+        "200":
+          description: The override is gone; the built-in record now in effect.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelRecord"
+        "204":
+          description: The operator-only record is gone.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `brokers:admin`.
+        "404":
+          description: No record has this id.
+        "409":
+          description: The id is built in only; disable it instead.
+
+  /v1/node/model-usage:
+    get:
+      summary: Read model usage and cost
+      description: |
+        Calls, tokens and cost (micro-USD, the broker's per-call estimate) of the runs'
+        served model calls, summed by provider or by model. A row counts on the UTC day of
+        its run's first call to that model, `from` to `to` inclusive. Rows are sorted by
+        cost, highest first. Calls not bound to a run are left out. `unpricedCalls` counts
+        calls on rows with no cost and no record id (rows from before the upgrade, or a
+        model no record prices). Requires `brokers:admin` (operator only).
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: First UTC day. Default 29 days before `to`.
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: Last UTC day. Default today.
+        - name: by
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [provider, model]
+            default: provider
+      responses:
+        "200":
+          description: The totals.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNodeModelUsageResponse"
+        "400":
+          description: >-
+            A date that is not YYYY-MM-DD, `from` after `to`, a range over 366 days, or
+            `by` not `provider` or `model`. The message names the field.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `brokers:admin`.
+
   /v1/node/primary-agent:
     get:
       summary: Read the node default primary agent
@@ -6104,6 +6258,186 @@ components:
           type: string
           enum: [vercel, openrouter]
           description: The stored node default gateway.
+
+    ModelPrices:
+      type: object
+      description: Micro-USD per million tokens. A cache price of 0 means "use the input price".
+      properties:
+        inputMicro:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 10000000000
+        outputMicro:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 10000000000
+        cacheReadMicro:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 10000000000
+        cacheWriteMicro:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 10000000000
+
+    ModelRecord:
+      type: object
+      properties:
+        id:
+          type: string
+          example: team-haiku
+        provider:
+          type: string
+          enum: [anthropic, openai, openrouter, vercel, mock]
+        modelName:
+          type: string
+          description: What a run names and the allowlist lists. Unique across records.
+        displayName:
+          type: string
+        inputModalities:
+          type: array
+          items:
+            type: string
+            enum: [text, image, audio, video]
+        outputModalities:
+          type: array
+          items:
+            type: string
+            enum: [text, image, audio, video, embedding]
+        contextWindow:
+          type: integer
+        embeddingDimensions:
+          type: integer
+          description: Above 0 only for a record that makes `embedding`.
+        supportsTools:
+          type: boolean
+        supportsStructuredOutput:
+          type: boolean
+        prices:
+          $ref: "#/components/schemas/ModelPrices"
+        enabled:
+          type: boolean
+        allowed:
+          type: boolean
+          description: Enabled, and the allowlist is empty or names `modelName`.
+        source:
+          type: string
+          enum: [builtin, operator]
+
+    ListModelsResponse:
+      type: object
+      properties:
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelRecord"
+
+    ModelUsageRow:
+      type: object
+      properties:
+        provider:
+          type: string
+        modelId:
+          type: string
+          description: The record that priced the calls; empty by provider or when none did.
+        model:
+          type: string
+        calls:
+          type: integer
+          format: int64
+        promptTokens:
+          type: integer
+          format: int64
+        completionTokens:
+          type: integer
+          format: int64
+        costMicro:
+          type: integer
+          format: int64
+          description: Micro-USD.
+
+    ModelUsageTotals:
+      type: object
+      properties:
+        calls:
+          type: integer
+          format: int64
+        promptTokens:
+          type: integer
+          format: int64
+        completionTokens:
+          type: integer
+          format: int64
+        costMicro:
+          type: integer
+          format: int64
+
+    GetNodeModelUsageResponse:
+      type: object
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        by:
+          type: string
+          enum: [provider, model]
+        rows:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelUsageRow"
+        totals:
+          $ref: "#/components/schemas/ModelUsageTotals"
+        unpricedCalls:
+          type: integer
+          format: int64
+
+    PutNodeModelRequest:
+      type: object
+      description: The whole record. `id` is the path; `source` and `allowed` are not sent.
+      required: [provider, modelName, outputModalities]
+      properties:
+        provider:
+          type: string
+          enum: [anthropic, openai, openrouter, vercel]
+          description: "`mock` is accepted only on a node started with scripted mocks."
+        modelName:
+          type: string
+          maxLength: 256
+        displayName:
+          type: string
+          maxLength: 256
+        inputModalities:
+          type: array
+          items:
+            type: string
+            enum: [text, image, audio, video]
+        outputModalities:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum: [text, image, audio, video, embedding]
+        contextWindow:
+          type: integer
+        embeddingDimensions:
+          type: integer
+          description: Above 0 for a record that makes `embedding`, otherwise 0.
+        supportsTools:
+          type: boolean
+        supportsStructuredOutput:
+          type: boolean
+        prices:
+          $ref: "#/components/schemas/ModelPrices"
+        enabled:
+          type: boolean
+          description: Omitted means true.
 
     ApiKeyRecord:
       type: object

@@ -27,6 +27,9 @@ pub enum MemoryError {
     Migration { version: u32, message: String },
     #[error("database is version {found}, this broker supports up to {supported}")]
     StoreTooNew { found: u32, supported: u32 },
+    /// A bad embedding flag (MEB-R3); the text names the flag.
+    #[error("{0}")]
+    Embedding(String),
     #[error("internal error: {0}")]
     Internal(String),
 }

@@ -66,6 +66,17 @@ pub enum NodeCmd {
             value_name = "NAME"
         )]
         brokers: Vec<super::node_broker::Broker>,
+        /// The model record the memory broker embeds with (needs `--broker memory`): an enabled
+        /// record that makes `embedding`, read from the running node. Writes the broker's four
+        /// embedding flags and registers the matching manifest; a re-run with another id
+        /// replaces them. Without it the broker keeps keyword recall only.
+        #[arg(long, value_name = "RECORD_ID")]
+        embedding_model: Option<String>,
+        /// With no `--embedding-model`: keep the embedding flags the memory broker's argument
+        /// file already has (what `vam upgrade` passes, so an upgrade does not turn the broker
+        /// keyword-only). Reads that file only; the node is not called.
+        #[arg(long, hide = true)]
+        keep_embedding: bool,
     },
     /// The notification channels this node offers (operator): show them, or set the adapter, the
     /// vault secret names it reads its tokens from, the org's kind defaults and the app URL.
@@ -73,11 +84,89 @@ pub enum NodeCmd {
         #[command(subcommand)]
         command: Option<NotifyCmd>,
     },
+    /// The model records (operator): list them, or add, set, enable, disable and remove one.
+    Models {
+        #[command(subcommand)]
+        command: Option<ModelsCmd>,
+    },
+    /// Calls, tokens and cost by provider or model over a UTC date range (operator).
+    Usage {
+        /// Group by `provider` (default) or `model`.
+        #[arg(long, value_parser = ["provider", "model"])]
+        by: Option<String>,
+        /// First UTC day, YYYY-MM-DD (default: 29 days before `--to`).
+        #[arg(long)]
+        from: Option<String>,
+        /// Last UTC day, YYYY-MM-DD (default: today).
+        #[arg(long)]
+        to: Option<String>,
+    },
     /// The node default assistant (operator): show it, set it, or clear it.
     Pa {
         #[command(subcommand)]
         command: Option<super::pa::NodePaCmd>,
     },
+}
+
+/// The fields of a model record a flag can set. Prices are dollars per million tokens.
+#[derive(clap::Args, Default)]
+pub struct ModelFlags {
+    /// The provider: anthropic, openai, openrouter or vercel.
+    #[arg(long)]
+    provider: Option<String>,
+    /// The name the provider knows the model by.
+    #[arg(long)]
+    model_name: Option<String>,
+    #[arg(long)]
+    display_name: Option<String>,
+    /// What it reads: text, image, audio, video (comma separated).
+    #[arg(long = "input", value_delimiter = ',')]
+    input: Option<Vec<String>>,
+    /// What it makes: text, image, audio, video, embedding (comma separated).
+    #[arg(long = "output", value_delimiter = ',')]
+    output: Option<Vec<String>>,
+    #[arg(long)]
+    context_window: Option<i32>,
+    #[arg(long)]
+    embedding_dimensions: Option<i32>,
+    /// Supports tool calls (`--tools` or `--tools false`).
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    tools: Option<bool>,
+    /// Supports structured output (`--structured-output` or `--structured-output false`).
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    structured_output: Option<bool>,
+    #[arg(long)]
+    price_input: Option<f64>,
+    #[arg(long)]
+    price_output: Option<f64>,
+    #[arg(long)]
+    price_cache_read: Option<f64>,
+    #[arg(long)]
+    price_cache_write: Option<f64>,
+}
+
+#[derive(Subcommand)]
+pub enum ModelsCmd {
+    /// GET /v1/models (the default)
+    List,
+    /// PUT /v1/node/models/<id>: a new record
+    Add {
+        id: String,
+        #[command(flatten)]
+        flags: ModelFlags,
+    },
+    /// PUT /v1/node/models/<id>: the record as it is, with the named changes
+    Set {
+        id: String,
+        #[command(flatten)]
+        flags: ModelFlags,
+    },
+    /// Turn a record off: runs naming it are refused
+    Disable { id: String },
+    /// Turn a record back on
+    Enable { id: String },
+    /// DELETE /v1/node/models/<id>
+    Remove { id: String },
 }
 
 #[derive(Subcommand)]
@@ -120,6 +209,8 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
         kit,
         images,
         brokers,
+        embedding_model,
+        keep_embedding,
     } = cmd
     {
         let brokers = super::node_broker::dedupe(&brokers);
@@ -138,6 +229,8 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
             kit,
             images,
             brokers,
+            embedding_model,
+            keep_embedding,
             api_host: host,
             api_token: token,
         })
@@ -173,6 +266,28 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
         }
         NodeCmd::Init { .. } => anyhow::bail!("node init is handled before the config is resolved"),
         NodeCmd::Pa { command } => super::pa::run_node(&c, command).await?,
+        NodeCmd::Usage { by, from, to } => {
+            let mut query = Vec::new();
+            for (key, value) in [("by", &by), ("from", &from), ("to", &to)] {
+                if let Some(value) = value {
+                    query.push(format!("{key}={}", client::encode_path_segment(value)));
+                }
+            }
+            let path = if query.is_empty() {
+                "/v1/node/model-usage".to_string()
+            } else {
+                format!("/v1/node/model-usage?{}", query.join("&"))
+            };
+            let body = c.get(&path).await?;
+            if !crate::output::is_json() {
+                for line in usage_lines(&body) {
+                    println!("{line}");
+                }
+                return Ok(());
+            }
+            client::print_json(&body);
+        }
+        NodeCmd::Models { command } => run_models(&c, command.unwrap_or(ModelsCmd::List)).await?,
         NodeCmd::Notify { command } => match command.unwrap_or(NotifyCmd::Show) {
             NotifyCmd::Show => {
                 let body = c.get("/v1/node/notify").await?;
@@ -208,6 +323,282 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
         },
     }
     Ok(())
+}
+
+async fn run_models(c: &Client, cmd: ModelsCmd) -> Result<()> {
+    let path = |id: &str| format!("/v1/node/models/{}", client::encode_path_segment(id));
+    let put = |id: String, body: serde_json::Value| async move {
+        let key = client::resolve_idempotency_key(None);
+        c.put_raw_json(&path(&id), &body.to_string(), Some(&key))
+            .await
+    };
+    match cmd {
+        ModelsCmd::List => {
+            let body = c.get("/v1/models").await?;
+            if !crate::output::is_json() {
+                for line in model_lines(&body) {
+                    println!("{line}");
+                }
+                return Ok(());
+            }
+            client::print_json(&body);
+        }
+        ModelsCmd::Add { id, flags } => {
+            let body = put(id.clone(), merge_model(None, &flags)?).await?;
+            print_model(&body);
+        }
+        ModelsCmd::Set { id, flags } => {
+            let current = current_model(c, &id).await?;
+            let body = put(id, merge_model(Some(&current), &flags)?).await?;
+            print_model(&body);
+        }
+        ModelsCmd::Disable { id } => {
+            let current = current_model(c, &id).await?;
+            let mut body = merge_model(Some(&current), &ModelFlags::default())?;
+            body["enabled"] = serde_json::json!(false);
+            print_model(&put(id, body).await?);
+        }
+        ModelsCmd::Enable { id } => {
+            let current = current_model(c, &id).await?;
+            let mut body = merge_model(Some(&current), &ModelFlags::default())?;
+            body["enabled"] = serde_json::json!(true);
+            print_model(&put(id, body).await?);
+        }
+        ModelsCmd::Remove { id } => {
+            let key = client::resolve_idempotency_key(None);
+            c.delete(&path(&id), Some(&key)).await?;
+            println!("removed {id}");
+        }
+    }
+    Ok(())
+}
+
+/// The record `id` as `GET /v1/models` shows it.
+async fn current_model(c: &Client, id: &str) -> Result<serde_json::Value> {
+    let body = c.get("/v1/models").await?;
+    find_model(&body, id)
+}
+
+pub fn find_model(body: &str, id: &str) -> Result<serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    v["models"]
+        .as_array()
+        .and_then(|m| m.iter().find(|r| r["id"] == id))
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("Wrong: no model record '{id}'.\nFix: `vam node models` lists them; `vam node models add {id} ...` makes one."))
+}
+
+fn print_model(body: &str) {
+    if crate::output::is_json() {
+        client::print_json(body);
+    } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        println!("{}", model_line(&v));
+    } else {
+        client::print_json(body);
+    }
+}
+
+/// Dollars per million tokens from a `*Micro` price (an int64 may arrive as a string).
+fn dollars(v: &serde_json::Value) -> String {
+    let micro = v
+        .as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or(0);
+    let s = format!("{:.6}", micro as f64 / 1_000_000.0);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format!("${s}")
+}
+
+fn yes_no(v: &serde_json::Value) -> &'static str {
+    if v.as_bool().unwrap_or(false) {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+/// One line for a record: id, provider, model name, input and output price per million tokens,
+/// enabled, allowed, source.
+pub fn model_line(r: &serde_json::Value) -> String {
+    format!(
+        "{} provider={} model={} in={}/M out={}/M enabled={} allowed={} source={}",
+        r["id"].as_str().unwrap_or("?"),
+        r["provider"].as_str().unwrap_or("?"),
+        r["modelName"].as_str().unwrap_or("?"),
+        dollars(&r["prices"]["inputMicro"]),
+        dollars(&r["prices"]["outputMicro"]),
+        yes_no(&r["enabled"]),
+        yes_no(&r["allowed"]),
+        r["source"].as_str().unwrap_or("?"),
+    )
+}
+
+/// The lines of a `GET /v1/models` body, one per record.
+pub fn model_lines(body: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    v["models"]
+        .as_array()
+        .map(|m| m.iter().map(model_line).collect())
+        .unwrap_or_default()
+}
+
+/// An int64 that may arrive as a number or a string; a field left out reads as 0.
+fn count(v: &serde_json::Value) -> i64 {
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or(0)
+}
+
+/// Whole dollars and cents with up to six places, from micro-USD: `$0.0015`, `$12.5`.
+fn cost_dollars(micro: i64) -> String {
+    let s = format!("{:.6}", micro as f64 / 1_000_000.0);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format!("${s}")
+}
+
+/// The lines of a `GET /v1/node/model-usage` body: one per row, then a total line (MR-R31).
+pub fn usage_lines(body: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let by_model = v["by"].as_str() == Some("model");
+    let mut lines: Vec<String> = v["rows"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|r| {
+                    let name = if by_model {
+                        format!(
+                            "{} model={}",
+                            r["provider"].as_str().unwrap_or("?"),
+                            r["model"].as_str().unwrap_or("?")
+                        )
+                    } else {
+                        r["provider"].as_str().unwrap_or("?").to_string()
+                    };
+                    format!(
+                        "{name} calls={} tokens={} cost={}",
+                        count(&r["calls"]),
+                        count(&r["promptTokens"]) + count(&r["completionTokens"]),
+                        cost_dollars(count(&r["costMicro"]))
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let t = &v["totals"];
+    let mut total = format!(
+        "total calls={} tokens={} cost={}",
+        count(&t["calls"]),
+        count(&t["promptTokens"]) + count(&t["completionTokens"]),
+        cost_dollars(count(&t["costMicro"]))
+    );
+    let unpriced = count(&v["unpricedCalls"]);
+    if unpriced > 0 {
+        total.push_str(&format!(" unpriced-calls={unpriced}"));
+    }
+    lines.push(total);
+    lines
+}
+
+fn micro(dollars: f64) -> i64 {
+    (dollars * 1_000_000.0).round() as i64
+}
+
+/// The `PUT` body: the current record (or an empty new one) with the named flags laid over it.
+/// Only the fields the route accepts are kept (`id`, `source`, `allowed` are not sent).
+pub fn merge_model(
+    current: Option<&serde_json::Value>,
+    f: &ModelFlags,
+) -> Result<serde_json::Value> {
+    use serde_json::{json, Value};
+    let mut out = match current {
+        Some(cur) => {
+            let mut o = serde_json::Map::new();
+            for key in [
+                "provider",
+                "modelName",
+                "displayName",
+                "inputModalities",
+                "outputModalities",
+                "contextWindow",
+                "embeddingDimensions",
+                "supportsTools",
+                "supportsStructuredOutput",
+                "enabled",
+            ] {
+                if let Some(v) = cur.get(key) {
+                    o.insert(key.into(), v.clone());
+                }
+            }
+            let p = &cur["prices"];
+            let get = |k: &str| -> i64 {
+                p[k].as_i64()
+                    .or_else(|| p[k].as_str().and_then(|s| s.parse().ok()))
+                    .unwrap_or(0)
+            };
+            o.insert(
+                "prices".into(),
+                json!({
+                    "inputMicro": get("inputMicro"),
+                    "outputMicro": get("outputMicro"),
+                    "cacheReadMicro": get("cacheReadMicro"),
+                    "cacheWriteMicro": get("cacheWriteMicro"),
+                }),
+            );
+            Value::Object(o)
+        }
+        None => json!({
+            "inputModalities": ["text"],
+            "prices": {"inputMicro": 0, "outputMicro": 0, "cacheReadMicro": 0, "cacheWriteMicro": 0},
+            "enabled": true,
+        }),
+    };
+    let o = out.as_object_mut().expect("object");
+    if let Some(v) = &f.provider {
+        o.insert("provider".into(), json!(v));
+    }
+    if let Some(v) = &f.model_name {
+        o.insert("modelName".into(), json!(v));
+    }
+    if let Some(v) = &f.display_name {
+        o.insert("displayName".into(), json!(v));
+    }
+    if let Some(v) = &f.input {
+        o.insert("inputModalities".into(), json!(v));
+    }
+    if let Some(v) = &f.output {
+        o.insert("outputModalities".into(), json!(v));
+    }
+    if let Some(v) = f.context_window {
+        o.insert("contextWindow".into(), json!(v));
+    }
+    if let Some(v) = f.embedding_dimensions {
+        o.insert("embeddingDimensions".into(), json!(v));
+    }
+    if let Some(v) = f.tools {
+        o.insert("supportsTools".into(), json!(v));
+    }
+    if let Some(v) = f.structured_output {
+        o.insert("supportsStructuredOutput".into(), json!(v));
+    }
+    for (value, key) in [
+        (f.price_input, "inputMicro"),
+        (f.price_output, "outputMicro"),
+        (f.price_cache_read, "cacheReadMicro"),
+        (f.price_cache_write, "cacheWriteMicro"),
+    ] {
+        if let Some(d) = value {
+            if !(d.is_finite() && d >= 0.0) {
+                anyhow::bail!(
+                    "Wrong: a price of {d}.\nFix: give dollars per million tokens, 0 or more."
+                );
+            }
+            o.get_mut("prices")
+                .and_then(Value::as_object_mut)
+                .expect("prices")
+                .insert(key.into(), json!(micro(d)));
+        }
+    }
+    Ok(out)
 }
 
 /// The `{"signingKeys":[{keyId,publicKey,state}]}` document of a `GET /v1/node` body.
@@ -435,6 +826,77 @@ mod tests {
         base_line, isolation_line, keys_document, merge_notify, models_lines, notify_lines,
         version_lines,
     };
+    use super::{find_model, merge_model, model_lines, ModelFlags};
+
+    const MODELS: &str = r#"{"models":[{"id":"team-haiku","provider":"anthropic","modelName":"team-haiku","inputModalities":["text"],"outputModalities":["text"],"contextWindow":8000,"prices":{"inputMicro":"1500000","outputMicro":5000000},"enabled":true,"allowed":false,"source":"operator"}]}"#;
+
+    #[test]
+    fn usage_lines_print_a_line_per_row_and_a_total() {
+        let body = r#"{"from":"2026-11-08","to":"2026-12-07","by":"model","rows":[{"provider":"mock","modelId":"mock-model","model":"mock-model","calls":"2","promptTokens":"10","completionTokens":5,"costMicro":"1500"}],"totals":{"calls":2,"promptTokens":10,"completionTokens":5,"costMicro":1500},"unpricedCalls":1}"#;
+        assert_eq!(
+            super::usage_lines(body),
+            vec![
+                "mock model=mock-model calls=2 tokens=15 cost=$0.0015",
+                "total calls=2 tokens=15 cost=$0.0015 unpriced-calls=1"
+            ]
+        );
+        let by_provider =
+            r#"{"by":"provider","rows":[{"provider":"mock","calls":1}],"totals":{"calls":1}}"#;
+        assert_eq!(
+            super::usage_lines(by_provider),
+            vec![
+                "mock calls=1 tokens=0 cost=$0",
+                "total calls=1 tokens=0 cost=$0"
+            ]
+        );
+    }
+
+    #[test]
+    fn model_lines_show_prices_in_dollars_per_million() {
+        let lines = model_lines(MODELS);
+        assert_eq!(
+            lines,
+            vec!["team-haiku provider=anthropic model=team-haiku in=$1.5/M out=$5/M enabled=yes allowed=no source=operator"]
+        );
+        assert!(model_lines("nope").is_empty());
+    }
+
+    #[test]
+    fn model_set_sends_the_whole_record_with_changes() {
+        let cur = find_model(MODELS, "team-haiku").unwrap();
+        let flags = ModelFlags {
+            price_output: Some(2.5),
+            output: Some(vec!["text".into(), "image".into()]),
+            ..Default::default()
+        };
+        let body = merge_model(Some(&cur), &flags).unwrap();
+        assert_eq!(body["provider"], "anthropic");
+        assert_eq!(body["prices"]["inputMicro"], 1_500_000);
+        assert_eq!(body["prices"]["outputMicro"], 2_500_000);
+        assert_eq!(
+            body["outputModalities"],
+            serde_json::json!(["text", "image"])
+        );
+        assert!(body.get("id").is_none() && body.get("allowed").is_none());
+        assert!(find_model(MODELS, "nope").is_err());
+    }
+
+    #[test]
+    fn model_add_starts_enabled_with_text_input() {
+        let flags = ModelFlags {
+            provider: Some("openai".into()),
+            price_input: Some(-1.0),
+            ..Default::default()
+        };
+        assert!(merge_model(None, &flags).is_err());
+        let ok = ModelFlags {
+            provider: Some("openai".into()),
+            ..Default::default()
+        };
+        let body = merge_model(None, &ok).unwrap();
+        assert_eq!(body["enabled"], true);
+        assert_eq!(body["inputModalities"], serde_json::json!(["text"]));
+    }
 
     #[test]
     fn notify_set_lays_changes_over_the_current_settings() {

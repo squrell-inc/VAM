@@ -28,6 +28,9 @@ proves:
   - brokers/vam-memory/src/ingest.rs::secret_shaped_text_is_refused_whole
   - brokers/vam-memory/src/ingest.rs::text_over_4000_chars_is_refused
   - brokers/vam-memory/src/ingest.rs::episode_memory_off_refuses
+  - recall-finds-a-fact-by-meaning-with-the-org-embedding-model
+  - recall-falls-back-to-keywords-when-the-embedder-is-down
+  - node-init-installs-the-memory-broker-with-an-embedding-model
 ---
 
 `vam.memory` is a first-party HSP broker (package `vam-memory`, binary `vam-memory-broker`, source in `brokers/vam-memory`). It keeps facts a person told an agent, so a later conversation can use them. It holds only what a person said: nothing about how VAM works, and nothing an agent worked out alone.
@@ -40,7 +43,7 @@ proves:
 | `recall` | Read only | `vamd` alone, from M5 (the `memory` tool's personal and Space kinds). The manifest names it in the label `vam.host_only`, so `vamd` never offers it to a model and refuses a model call to it. |
 | `ingest` | Local write, idempotent | `vamd` alone, when a person's run ends (see [Episodes](#episodes)). Also named in the label `vam.host_only` (`recall,ingest`). |
 
-The manifest is first party tier, needs no secrets, names no egress domains, declares one hook (`OnRequest`, not required; see [The pinned brief](#the-pinned-brief)), and requires the tenant, user and agent identity. `vam-memory-broker manifest` prints it.
+The manifest is first party tier, needs no secrets and names no egress domains unless the broker was installed with an embedding model (see [Embeddings](#embeddings)), declares one hook (`OnRequest`, not required; see [The pinned brief](#the-pinned-brief)), and requires the tenant, user and agent identity. `vam-memory-broker manifest` prints it.
 
 ## Install
 
@@ -51,6 +54,30 @@ sudo ./vam node init --broker memory
 This writes `/etc/vam/broker-memory.env` with paths and flags only (`--socket`, `--state-dir /var/lib/vam/brokers/memory`, `--rules /etc/vam/memory-rules.yaml`), creates the state directory with mode `0700`, and registers the manifest. A re-run changes nothing. It does not write a rules file. See [Overview](/hosted/overview/) for how `node init` installs a broker.
 
 The broker takes `--socket`, `--state-dir` and `--rules`. `RUST_LOG` sets the log filter. One process may use a state directory: it holds an exclusive lock, and a second broker on the same directory exits.
+
+## Embeddings
+
+Without an embedding model the broker searches by keyword only and makes no network call. With one, `recall` also finds a fact by meaning: a question about "automobile colour" finds "I drive a red car to work".
+
+**Pick a record.** The operator adds an embedding model record (`vam node models`, or `PUT /v1/node/models/<id>`) with `outputModalities: [embedding]`, its `embeddingDimensions` (1 to 4096) and an input price, and installs the broker with it:
+
+```bash
+sudo ./vam node init --broker memory --embedding-model <record id>
+```
+
+`node init` reads the record from `GET /v1/models?output=embedding` and refuses, writing and registering nothing, when the record is missing, disabled, does not make `embedding`, has dimensions outside 1 to 4096, or comes from a provider other than `openai`, `openrouter` or `vercel` (`mock` exists only for tests on a node in scripted mock mode). It needs a running node and an API key that can read models. It then adds four flags to `/etc/vam/broker-memory.env` (`--embedding-model-id`, `--embedding-model`, `--embedding-provider`, `--embedding-dims`) and registers a manifest that names the record in the label `vam.embedding_model`. A re-run with another id replaces the four flags and registers again. A run without the flag writes the keyword-only file, so pass the flag on every `node init` that should keep embeddings. `vam upgrade` is the exception: it passes a hidden `--keep-embedding`, which reuses the four flags already in `broker-memory.env` (no node call), so an upgrade keeps the installed embedding model.
+
+**Key and egress.** The provider decides both. `openai`: vault key `openai/api-key`, host `api.openai.com`. `openrouter`: `openrouter/api-key`, `openrouter.ai`. `vercel`: `vercel/api-key`, `ai-gateway.vercel.sh`. The manifest adds that host to the broker's egress list and an optional secret binding `embedding-api-key`. `vamd` hands the broker the key with each call and the broker keeps it only for that call: never in a file, a table or a log. Set the key with `vam secrets set`; the node's chat provider key is the same row.
+
+**What is embedded.** Only the text of a live fact or episode and the `recall` query, one request per call (at most 2 seconds), with the model name. No ids, scopes, categories or dates leave the broker. A saved fact is committed first and embedded in the same call; a failed embedding changes nothing and leaves the fact pending. A save or an episode ingest also embeds up to 32 pending facts of the same scope, oldest first, so facts saved before the model was set, or during an outage, fill in gradually. A `recall` in a scope with no vectors yet answers by keyword and sends no request, so the backfill of such a scope starts at its next save or ingest. There is no background job.
+
+**Recall.** The keyword list and the vector list (cosine 0.30 or more, same scope only) are fused by reciprocal rank fusion, and the answer has the same shape, limit and 4 KB as before.
+
+**Keyword fallback.** When the broker has no embedding flags, the call has no key, the record is disabled or gone, the provider fails or is slow, or the scope has no vectors yet, `recall` answers by keyword exactly as before and never errors because of the embedder. `vamd` withholds the key when the record named in the manifest label is missing, disabled or no longer makes `embedding`; re-run `node init` to fix the label.
+
+**Usage.** Every embedding request made during a run is one call in `GET /v1/node/model-usage` (`vam node usage --by model`) under the record's id, priced at `inputMicro` per million input tokens. The model never sees this accounting. A call without a run records nothing.
+
+**Vectors are personal data.** They live in the tenant's own database file (table `fact_vectors`), next to the facts they came from, each with the fact id, scope, record id, dimensions, a hash of the embedded text and the time. A vector is deleted with its fact in the same transaction. They are never mixed across models: search reads only vectors of the configured record id and dimensions, and a fact whose only vectors belong to another record counts as pending. Changing the model therefore re-embeds gradually, as facts are saved and recalled; a costed shadow re-embed with an atomic switch comes in a later phase (M12).
 
 ## Where facts live
 
@@ -133,7 +160,7 @@ Order of checks for a save: the locked gate, the arguments, the secret check, th
 
 `vamd` calls `recall {scope, query, limit}` when the model uses the `memory` tool with `kind: personal` or `kind: space` (see [Tools](/runtime/tools/#memory)). `vamd` sends only those three arguments and the stamped context, and it passes the broker's answer on unchanged. The tenant file and every id of the scope come from the stamped context. The `scope` argument only chooses `personal` or `space`. The locked gate applies except the person rule.
 
-* The search matches live facts of the scope on any word of `query`. Each word is quoted, so no search syntax gets through. Results are ordered by match quality, then newest first.
+* The keyword search matches live facts of the scope on any word of `query`. Each word is quoted, so no search syntax gets through. Results are ordered by match quality, then newest first.
 * The answer is `{"facts":[{"id","text","category","date","pinned"}],"more":bool}`, with `date` the day the fact was recorded. It holds at most `limit` facts (1 to 10, default 5) and fits in 4 KB: whole facts are dropped, never cut, and `more` is set.
 * When the call has no `run_source`, the returned facts get `last_used` set to now. A call with a `run_source` changes nothing.
 * A missing or unknown `scope`, an empty `query` or one over 500 characters, a `limit` outside 1 to 10, or a value of the wrong type answers `memory_bad_request:`.
@@ -191,7 +218,7 @@ The broker logs fact ids, tenant ids and outcomes. It never writes fact text or 
 
 ## Not built yet
 
-* Embedding search. Search is by keyword only; the broker makes no network calls and holds no secret.
+* External vector stores, other embedding providers (Anthropic, Voyage, Cohere, Bedrock, local) and custom endpoints, and a costed re-embed on a model change.
 * Strength scoring, tiers and a daily sweep. Purge and erase of retired text.
 * Finding similar facts, `replaces`, and the review of what a run learned.
 * Splitting a long message into several episodes, a receipt count of kept episodes, and the review of what a run learned.

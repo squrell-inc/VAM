@@ -20,6 +20,8 @@ use crate::error::MemoryError;
 
 mod episode;
 pub use episode::{EPISODE_CAP, SNIPPET_CHARS};
+mod vectors;
+pub use vectors::{PendingText, VectorIndex, VectorRow};
 
 /// Schema versions, applied in order and tracked by `PRAGMA user_version`. Add, never edit.
 pub const MIGRATIONS: &[&str] = &[
@@ -85,6 +87,22 @@ CREATE TABLE idempotency (
 "#,
     // 3 (M8): episodes are counted and skipped by lobe (MEI-R13, MEI-R14), per scope key.
     "CREATE INDEX facts_lobe ON facts (scope_key, lobe, retired_at);",
+    // 4 (M9): one embedding per (fact, model record), little-endian f32 (MEB-R10). Not derived from
+    // the log: a replay keeps it and drops the rows of facts that are no longer live or whose text
+    // changed (MEB-R11). Searched by scope key, record id and dimensions only.
+    r#"
+CREATE TABLE fact_vectors (
+    fact_id     TEXT NOT NULL,
+    scope_key   TEXT NOT NULL,
+    record_id   TEXT NOT NULL,
+    dims        INTEGER NOT NULL,
+    text_sha256 TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    vector      BLOB NOT NULL,
+    PRIMARY KEY (fact_id, record_id)
+);
+CREATE INDEX fact_vectors_scope ON fact_vectors (scope_key, record_id, dims);
+"#,
 ];
 
 /// The caller's memory scope: (user, agent) for personal, the Space for space. The tenant is
@@ -910,6 +928,8 @@ fn retire_row(
         params![ts, why, fact_id],
     )?;
     tx.execute("DELETE FROM facts_fts WHERE fact_id = ?1", [fact_id])?;
+    // MEB-R11: the vectors go in the same transaction as the retire.
+    vectors::delete_in_tx(tx, fact_id)?;
     Ok(())
 }
 
@@ -1061,7 +1081,48 @@ pub(crate) fn replay(conn: &mut Connection, now: DateTime<Utc>) -> Result<(), Me
          SELECT text, id FROM facts WHERE retired_at IS NULL ORDER BY rowid",
         [],
     )?;
+    drop_stale_vectors(&tx)?;
     tx.commit()?;
+    Ok(())
+}
+
+/// MEB-R11: vectors are not derived, so a replay keeps them, then drops the rows whose fact is not
+/// live (retired, or purged: its text row is gone) or whose embedded text no longer matches the
+/// fact's text. No embedder is called.
+fn drop_stale_vectors(tx: &rusqlite::Transaction<'_>) -> Result<(), MemoryError> {
+    tx.execute(
+        "DELETE FROM fact_vectors WHERE fact_id NOT IN \
+         (SELECT id FROM facts WHERE retired_at IS NULL)",
+        [],
+    )?;
+    let stale: Vec<(String, String)> = {
+        let mut st = tx.prepare(
+            "SELECT v.fact_id, v.record_id, v.text_sha256, f.text FROM fact_vectors v \
+             JOIN facts f ON f.id = v.fact_id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (fact_id, record_id, sha, text) = row?;
+            if sha != sha256_hex(&text) {
+                out.push((fact_id, record_id));
+            }
+        }
+        out
+    };
+    for (fact_id, record_id) in stale {
+        tx.execute(
+            "DELETE FROM fact_vectors WHERE fact_id = ?1 AND record_id = ?2",
+            params![fact_id, record_id],
+        )?;
+    }
     Ok(())
 }
 
@@ -1544,7 +1605,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(v as usize, MIGRATIONS.len());
-        assert_eq!(MIGRATIONS.len(), 3);
+        assert_eq!(MIGRATIONS.len(), 4);
         let n: i64 = s
             .with_conn("acme", |c| {
                 Ok(c.query_row(
@@ -1616,5 +1677,213 @@ mod tests {
             .find_live_by_text("acme", &personal(), "Caroline: I adopted a dog")
             .unwrap()
             .is_none());
+    }
+    // ---- vectors (M9) ----
+
+    fn vrow(f: &Fact, record: &str, vector: Vec<f32>) -> VectorRow {
+        VectorRow {
+            fact_id: f.id.clone(),
+            scope_key: f.scope_key.clone(),
+            record_id: record.into(),
+            dims: vector.len(),
+            text_sha256: sha256_hex(&f.text),
+            at: fmt_ts(t0()),
+            vector,
+        }
+    }
+
+    #[test]
+    fn vectors_live_in_the_tenant_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let a = s.save_fact("acme", &new_fact("alpha tea", false)).unwrap();
+        let b = s
+            .save_fact("acme", &new_fact("beta coffee", false))
+            .unwrap();
+        s.upsert(
+            "acme",
+            &[
+                vrow(&a, "m1", vec![1.0, 0.0, 0.0]),
+                vrow(&b, "m1", vec![0.0, 1.0, 0.0]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(s.vector_count("acme", &a.id), 1);
+        // The rows are in the tenant's own file, in the columns the spec names.
+        let path = tenant_db_path(d.path(), "acme");
+        drop(s);
+        let conn = Connection::open(&path).unwrap();
+        let row: (String, String, String, i64, String, String, i64) = conn
+            .query_row(
+                "SELECT fact_id, scope_key, record_id, dims, text_sha256, at, length(vector) \
+                 FROM fact_vectors WHERE fact_id = ?1",
+                [&a.id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            row,
+            (
+                a.id.clone(),
+                personal().key(),
+                "m1".into(),
+                3,
+                sha256_hex("alpha tea"),
+                fmt_ts(t0()),
+                12
+            )
+        );
+        drop(conn);
+        // They survive a reopen and are found by cosine, best first, cut at the minimum.
+        let (s, _) = store(d.path());
+        let near = s
+            .nearest(
+                "acme",
+                &personal().key(),
+                "m1",
+                3,
+                &[1.0, 0.2, 0.0],
+                10,
+                0.30,
+            )
+            .unwrap();
+        assert_eq!(near.len(), 1);
+        assert_eq!(near[0].0, a.id);
+        let near = s
+            .nearest(
+                "acme",
+                &personal().key(),
+                "m1",
+                3,
+                &[1.0, 1.0, 0.0],
+                10,
+                0.30,
+            )
+            .unwrap();
+        assert_eq!(near.len(), 2);
+        // An upsert replaces the row of the same fact and record.
+        s.upsert("acme", &[vrow(&a, "m1", vec![0.0, 0.0, 1.0])])
+            .unwrap();
+        assert_eq!(s.vector_count("acme", &a.id), 1);
+    }
+
+    #[test]
+    fn another_models_vectors_are_never_searched() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let a = s.save_fact("acme", &new_fact("alpha tea", false)).unwrap();
+        let key = personal().key();
+        s.upsert("acme", &[vrow(&a, "old-model", vec![1.0, 0.0, 0.0])])
+            .unwrap();
+        // Another record id: not a candidate, and the fact is pending for the configured one.
+        let none = |rec: &str, dims: usize, q: &[f32]| {
+            s.nearest("acme", &key, rec, dims, q, 10, 0.0)
+                .unwrap()
+                .is_empty()
+        };
+        assert!(none("new-model", 3, &[1.0, 0.0, 0.0]));
+        assert!(!s.has_vectors("acme", &key, "new-model", 3).unwrap());
+        assert!(s.has_vectors("acme", &key, "old-model", 3).unwrap());
+        let pending = s.pending("acme", &key, "new-model", 3, 32).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].fact_id, a.id);
+        // The same record id with other dimensions is another model too.
+        assert!(none("old-model", 4, &[1.0, 0.0, 0.0, 0.0]));
+        assert_eq!(
+            s.pending("acme", &key, "old-model", 4, 32).unwrap().len(),
+            1
+        );
+        // With its own record and dimensions it is found, and no longer pending.
+        assert!(s
+            .pending("acme", &key, "old-model", 3, 32)
+            .unwrap()
+            .is_empty());
+        assert!(!none("old-model", 3, &[1.0, 0.0, 0.0]));
+        // A row whose hash does not match the text counts as pending (the text changed).
+        s.with_conn("acme", |c| {
+            c.execute("UPDATE fact_vectors SET text_sha256 = 'other'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            s.pending("acme", &key, "old-model", 3, 32).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn retiring_a_fact_deletes_its_vectors() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let a = s.save_fact("acme", &new_fact("alpha tea", false)).unwrap();
+        let b = s
+            .save_fact("acme", &new_fact("beta coffee", false))
+            .unwrap();
+        let c = s.save_fact("acme", &new_fact("gamma milk", true)).unwrap();
+        for f in [&a, &b, &c] {
+            s.upsert(
+                "acme",
+                &[vrow(f, "m1", vec![1.0, 0.0]), vrow(f, "m2", vec![0.0, 1.0])],
+            )
+            .unwrap();
+        }
+        // Forget: both records' vectors go with the retire.
+        assert!(s.retire("acme", &a.id, "forgotten").unwrap());
+        assert_eq!(s.vector_count("acme", &a.id), 0);
+        assert_eq!(s.vector_count("acme", &b.id), 2);
+        // Unused: the same transaction.
+        clock.advance(Duration::days(100));
+        assert_eq!(
+            s.retire_unused("acme", &personal()).unwrap(),
+            vec![b.id.clone()]
+        );
+        assert_eq!(s.vector_count("acme", &b.id), 0);
+        // The pinned fact keeps its vectors.
+        assert_eq!(s.vector_count("acme", &c.id), 2);
+        // A failure of the retire leaves the vectors too: the event and the delete are one unit.
+        s.delete_fact("acme", &c.id).unwrap();
+        assert_eq!(s.vector_count("acme", &c.id), 0);
+    }
+
+    #[test]
+    fn migration_4_adds_the_vector_table_to_an_m8_tenant() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("tenants")).unwrap();
+        let path = tenant_db_path(d.path(), "acme");
+        {
+            // A tenant file exactly as M8 left it: three migrations applied.
+            let conn = Connection::open(&path).unwrap();
+            for (i, sql) in MIGRATIONS.iter().take(3).enumerate() {
+                conn.execute_batch(&format!(
+                    "BEGIN;\n{sql}\nPRAGMA user_version = {};\nCOMMIT;",
+                    i + 1
+                ))
+                .unwrap();
+            }
+        }
+        let (s, _) = store(d.path());
+        s.save_fact("acme", &new_fact("alpha tea", false)).unwrap();
+        let v: u32 = s
+            .with_conn("acme", |c| {
+                Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+            })
+            .unwrap();
+        assert_eq!(v, 4);
+        assert!(
+            s.pending("acme", &personal().key(), "m1", 3, 32)
+                .unwrap()
+                .len()
+                == 1
+        );
     }
 }

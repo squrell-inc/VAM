@@ -114,7 +114,18 @@ fn args_file(b: Broker) -> String {
 
 /// The arguments the broker runs with. `prefix` is `""` for what the unit sees (host paths) and
 /// the redirected root for a process started here under `--root`.
+#[cfg(test)]
 fn broker_args(b: Broker, prefix: &str, gateway: Option<&str>) -> Vec<String> {
+    broker_args_with(b, prefix, gateway, None)
+}
+
+/// [`broker_args`] with the memory broker's embedding flags (MEB-R1); other brokers ignore them.
+fn broker_args_with(
+    b: Broker,
+    prefix: &str,
+    gateway: Option<&str>,
+    embedding: Option<&EmbeddingFlags>,
+) -> Vec<String> {
     let mut a = vec![
         "--socket".to_string(),
         format!("{prefix}{}", socket_path(b)),
@@ -131,6 +142,9 @@ fn broker_args(b: Broker, prefix: &str, gateway: Option<&str>) -> Vec<String> {
             a.push(format!("{prefix}{}", state_path(b)));
             a.push("--rules".into());
             a.push(format!("{prefix}{ETC_DIR}/memory-rules.yaml"));
+            if let Some(e) = embedding {
+                a.extend(e.args());
+            }
         }
         Broker::Schedule | Broker::Notify => {
             a.push("--state-dir".into());
@@ -145,14 +159,203 @@ fn broker_args(b: Broker, prefix: &str, gateway: Option<&str>) -> Vec<String> {
 }
 
 /// The argument file. It names paths and flags only: a credential never goes here.
+#[cfg(test)]
 pub(crate) fn args_file_text(b: Broker, gateway: Option<&str>) -> String {
+    args_file_text_with(b, gateway, None)
+}
+
+fn args_file_text_with(
+    b: Broker,
+    gateway: Option<&str>,
+    embedding: Option<&EmbeddingFlags>,
+) -> String {
     format!(
         "# vam-broker@{n}: written by `vam node init --broker {n}`. Paths and flags only; the\n\
          # broker's credentials go in the vault (`vam secrets set`), never in this file.\n\
          BROKER_ARGS={args}\n",
         n = b.name(),
-        args = broker_args(b, "", gateway).join(" ")
+        args = broker_args_with(b, "", gateway, embedding).join(" ")
     )
+}
+
+/// The four flags `vam node init --embedding-model` writes for the memory broker (MEB-R1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmbeddingFlags {
+    pub id: String,
+    pub model: String,
+    pub provider: String,
+    pub dims: u32,
+}
+
+/// The providers the memory broker has a table row for (MEB-R2).
+const EMBEDDING_PROVIDERS: [&str; 4] = ["openai", "openrouter", "vercel", "mock"];
+const MAX_EMBEDDING_DIMS: u64 = 4096;
+
+impl EmbeddingFlags {
+    pub(crate) fn args(&self) -> Vec<String> {
+        vec![
+            "--embedding-model-id".into(),
+            self.id.clone(),
+            "--embedding-model".into(),
+            self.model.clone(),
+            "--embedding-provider".into(),
+            self.provider.clone(),
+            "--embedding-dims".into(),
+            self.dims.to_string(),
+        ]
+    }
+}
+
+/// A value the argument file can carry as one word and `sh` and systemd read back unchanged.
+fn plain_word(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-./:@+".contains(c))
+}
+
+/// The record `id` in the answer of `GET /v1/models?output=embedding`, checked for MEB-R1: it
+/// must be listed (so it makes `embedding`), enabled, with 1 to 4096 dimensions, and from a
+/// provider the broker has a row for. Nothing is written before this returns.
+pub(crate) fn embedding_flags_from(list: &Value, id: &str) -> Result<EmbeddingFlags> {
+    let rec = list["models"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["id"].as_str() == Some(id)))
+        .ok_or_else(|| {
+            anyhow!(
+                "--embedding-model {id}: no model record `{id}` makes embeddings; list them with `vam node models`"
+            )
+        })?;
+    if !rec["outputModalities"]
+        .as_array()
+        .is_some_and(|m| m.iter().any(|x| x.as_str() == Some("embedding")))
+    {
+        bail!("--embedding-model {id}: the record does not make embeddings");
+    }
+    if rec["enabled"].as_bool() == Some(false) {
+        bail!("--embedding-model {id}: the record is disabled; enable it first");
+    }
+    let provider = rec["provider"].as_str().unwrap_or_default();
+    if !EMBEDDING_PROVIDERS.contains(&provider) {
+        bail!(
+            "--embedding-model {id}: provider `{provider}` is not supported; use a record from {}",
+            EMBEDDING_PROVIDERS.join(", ")
+        );
+    }
+    let dims = rec["embeddingDimensions"].as_u64().unwrap_or(0);
+    if !(1..=MAX_EMBEDDING_DIMS).contains(&dims) {
+        bail!(
+            "--embedding-model {id}: the record has {dims} dimensions; the memory broker takes 1 to {MAX_EMBEDDING_DIMS}"
+        );
+    }
+    let model = rec["modelName"].as_str().unwrap_or_default();
+    if !plain_word(id) || !plain_word(model) {
+        bail!("--embedding-model {id}: the record id and model name must be plain words (letters, digits, `_-./:@+`)");
+    }
+    Ok(EmbeddingFlags {
+        id: id.to_string(),
+        model: model.to_string(),
+        provider: provider.to_string(),
+        dims: dims as u32,
+    })
+}
+
+/// The embedding flags an argument file carries, in the order the broker takes them; empty when
+/// it has none (the M4 file).
+pub(crate) fn embedding_args_in(text: &str) -> Vec<String> {
+    let Some(line) = text.lines().find_map(|l| l.strip_prefix("BROKER_ARGS=")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut it = line.split_whitespace();
+    while let Some(t) = it.next() {
+        if matches!(
+            t,
+            "--embedding-model-id"
+                | "--embedding-model"
+                | "--embedding-provider"
+                | "--embedding-dims"
+        ) {
+            if let Some(v) = it.next() {
+                out.push(t.to_string());
+                out.push(v.to_string());
+            }
+        }
+    }
+    out
+}
+
+impl EmbeddingFlags {
+    /// The flags back from the eight words [`embedding_args_in`] reads; `None` unless all four are
+    /// there and the dimensions are a number.
+    pub(crate) fn from_args(args: &[String]) -> Option<Self> {
+        let get = |name: &str| {
+            args.chunks(2)
+                .find(|pair| pair.first().map(String::as_str) == Some(name))
+                .and_then(|pair| pair.get(1))
+                .cloned()
+        };
+        Some(Self {
+            id: get("--embedding-model-id")?,
+            model: get("--embedding-model")?,
+            provider: get("--embedding-provider")?,
+            dims: get("--embedding-dims")?.parse().ok()?,
+        })
+    }
+}
+
+/// `--keep-embedding`: the embedding flags the memory broker's argument file already has under
+/// `root`, when the memory broker is among `brokers`. No node call; `None` (keyword only) when
+/// the file is missing or has none, as `vam node init` without either flag does (MEB-R1).
+pub(crate) fn kept_embedding(root: &Path, brokers: &[Broker]) -> Option<EmbeddingFlags> {
+    if !brokers.contains(&Broker::Memory) {
+        return None;
+    }
+    let text = std::fs::read_to_string(under(root, &args_file(Broker::Memory))).ok()?;
+    EmbeddingFlags::from_args(&embedding_args_in(&text))
+}
+
+/// Read the record from the node and check it, before this run writes anything (MEB-R1). Needs a
+/// running node and a key that can read models; refuses otherwise.
+pub(crate) async fn resolve_embedding(
+    root: &Path,
+    id: &str,
+    brokers: &[Broker],
+    api_host: Option<&str>,
+    api_token: Option<&str>,
+) -> Result<EmbeddingFlags> {
+    if !brokers.contains(&Broker::Memory) {
+        bail!("--embedding-model belongs to the memory broker: add `--broker memory`");
+    }
+    let file = ConfigFile::load().unwrap_or_default();
+    let own_ca = {
+        let ca = under(root, STATE_DIR).join("tls/ca.pem");
+        ca.is_file().then_some(ca)
+    };
+    let target = resolve_target(
+        None,
+        api_host,
+        api_token,
+        std::env::var("VAM_HOST").ok().as_deref(),
+        std::env::var("VAM_API_KEY").ok().as_deref(),
+        &file,
+        own_ca,
+    )
+    .ok_or_else(|| {
+        anyhow!("--embedding-model reads the model record from the node and needs an API key (--token, VAM_API_KEY or `vam login`)")
+    })?;
+    let client = Client::new_with_ca(
+        &ResolvedConfig {
+            host: target.host.clone(),
+            api_key: target.key.clone(),
+        },
+        target.ca.as_deref(),
+    )?;
+    let body = client
+        .get("/v1/models?output=embedding")
+        .await
+        .with_context(|| format!("--embedding-model {id}: read the model records from the node"))?;
+    let list: Value = serde_json::from_str(&body).context("read the model records")?;
+    embedding_flags_from(&list, id)
 }
 
 /// The `--gateway-socket` an argument file already carries (learned from `vamd` earlier).
@@ -339,7 +542,13 @@ fn stop_recorded(root: &Path, b: Broker) {
 
 /// Start the broker detached from this process (its own process group, no stdin, output to a
 /// log file) and record its pid. It has no supervisor: used only under `--no-systemd`.
-fn spawn_detached(root: &Path, b: Broker, bin: &Path, gateway: Option<&str>) -> Result<()> {
+fn spawn_detached(
+    root: &Path,
+    b: Broker,
+    bin: &Path,
+    gateway: Option<&str>,
+    embedding: Option<&EmbeddingFlags>,
+) -> Result<()> {
     let prefix = if root == Path::new("/") {
         String::new()
     } else {
@@ -353,7 +562,7 @@ fn spawn_detached(root: &Path, b: Broker, bin: &Path, gateway: Option<&str>) -> 
         .open(&log)
         .with_context(|| format!("open {}", log.display()))?;
     let child = Command::new(bin)
-        .args(broker_args(b, &prefix, gateway))
+        .args(broker_args_with(b, &prefix, gateway, embedding))
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .stdin(Stdio::null())
@@ -457,9 +666,12 @@ pub(crate) async fn register_one(
     Ok((Registered::Done, gw))
 }
 
-fn broker_manifest(bin: &Path) -> Result<Value> {
+/// `<bin> manifest`, with the embedding flags the broker's argument file carries (none: the M4
+/// call, MEB-R1).
+fn broker_manifest(bin: &Path, embedding_args: &[String]) -> Result<Value> {
     let out = Command::new(bin)
         .arg("manifest")
+        .args(embedding_args)
         .output()
         .with_context(|| format!("run {} manifest", bin.display()))?;
     if !out.status.success() {
@@ -479,6 +691,8 @@ pub(crate) struct Plan<'a> {
     pub minted_key: Option<&'a str>,
     pub api_host: Option<&'a str>,
     pub api_token: Option<&'a str>,
+    /// The checked `--embedding-model` record (memory only), written into its argument file.
+    pub embedding: Option<&'a EmbeddingFlags>,
 }
 
 fn unchanged(step: &str, detail: &str) {
@@ -614,7 +828,7 @@ pub(crate) async fn run_brokers(p: Plan<'_>) -> Result<()> {
         let gateway = std::fs::read_to_string(&file)
             .ok()
             .and_then(|t| gateway_in(&t));
-        let text = args_file_text(*b, gateway.as_deref());
+        let text = args_file_text_with(*b, gateway.as_deref(), p.embedding);
         let changed = write_if_changed(&file, text.as_bytes(), 0o644)?;
         args_changed.push(changed);
         let step = format!("broker-args {}", b.id());
@@ -675,7 +889,10 @@ pub(crate) async fn run_brokers(p: Plan<'_>) -> Result<()> {
     }
     for b in p.brokers {
         let sock = under(p.root, &socket_path(*b)).display().to_string();
-        let manifest = broker_manifest(&dir.join(b.binary()))?;
+        let embedding_args = std::fs::read_to_string(under(p.root, &args_file(*b)))
+            .map(|t| embedding_args_in(&t))
+            .unwrap_or_default();
+        let manifest = broker_manifest(&dir.join(b.binary()), &embedding_args)?;
         match register_one(&client, &manifest, &sock).await {
             Ok((outcome, gateway)) => {
                 let step = format!("broker {}", b.id());
@@ -689,7 +906,11 @@ pub(crate) async fn run_brokers(p: Plan<'_>) -> Result<()> {
                         .ok()
                         .and_then(|t| gateway_in(&t));
                     if known.as_deref() != Some(g.as_str()) {
-                        write_if_changed(&file, args_file_text(*b, Some(&g)).as_bytes(), 0o644)?;
+                        write_if_changed(
+                            &file,
+                            args_file_text_with(*b, Some(&g), p.embedding).as_bytes(),
+                            0o644,
+                        )?;
                         done(
                             &format!("broker-args {}", b.id()),
                             "added the gateway socket vamd reported",
@@ -730,7 +951,7 @@ fn start_broker(
         if socket_alive(&sock) {
             stop_recorded(p.root, b);
         }
-        spawn_detached(p.root, b, &dir.join(b.binary()), gateway)?;
+        spawn_detached(p.root, b, &dir.join(b.binary()), gateway, p.embedding)?;
         let log = under(p.root, &brokers_dir()).join(format!("{}.log", b.name()));
         done(
             &format!("broker-process {}", b.id()),
@@ -773,7 +994,7 @@ fn restart_broker(
 ) -> Result<()> {
     if p.no_systemd {
         stop_recorded(p.root, b);
-        return spawn_detached(p.root, b, &dir.join(b.binary()), Some(gateway));
+        return spawn_detached(p.root, b, &dir.join(b.binary()), Some(gateway), p.embedding);
     }
     if real_root && !p.no_start {
         let unit = unit_name(b);
@@ -1195,5 +1416,104 @@ mod tests {
         let (r, _) = register_one(&c, &manifest, "/s").await.unwrap();
         assert_eq!(r, Registered::Unchanged);
         put.assert_calls(1);
+    }
+
+    fn embed_list(extra: Value) -> Value {
+        let mut rec = json!({
+            "id": "mock-embed", "provider": "mock", "modelName": "mock-embed",
+            "outputModalities": ["embedding"], "embeddingDimensions": 64, "enabled": true
+        });
+        for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+            rec[k] = v;
+        }
+        json!({ "models": [rec] })
+    }
+
+    #[test]
+    fn an_embedding_record_becomes_the_four_flags() {
+        let f = embedding_flags_from(&embed_list(json!({})), "mock-embed").unwrap();
+        assert_eq!(
+            f.args().join(" "),
+            "--embedding-model-id mock-embed --embedding-model mock-embed \
+             --embedding-provider mock --embedding-dims 64"
+        );
+        let text = args_file_text_with(Broker::Memory, None, Some(&f));
+        assert!(text.contains("--rules /etc/vam/memory-rules.yaml --embedding-model-id mock-embed"));
+        assert_eq!(embedding_args_in(&text), f.args());
+        // No flag: today's file, byte for byte.
+        assert_eq!(
+            args_file_text_with(Broker::Memory, None, None),
+            args_file_text(Broker::Memory, None)
+        );
+        assert!(embedding_args_in(&args_file_text(Broker::Memory, None)).is_empty());
+        // Only the memory broker carries them.
+        assert!(!args_file_text_with(Broker::Web, None, Some(&f)).contains("embedding"));
+    }
+
+    #[test]
+    fn keep_embedding_reads_the_flags_back_from_the_argument_file() {
+        let root = tempfile::tempdir().unwrap();
+        let file = under(root.path(), &args_file(Broker::Memory));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // No file: keyword only, as `node init` without either flag.
+        assert_eq!(kept_embedding(root.path(), &[Broker::Memory]), None);
+        let f = embedding_flags_from(&embed_list(json!({})), "mock-embed").unwrap();
+        std::fs::write(&file, args_file_text_with(Broker::Memory, None, Some(&f))).unwrap();
+        assert_eq!(kept_embedding(root.path(), &[Broker::Memory]), Some(f));
+        // Not the memory broker: nothing to keep.
+        assert_eq!(kept_embedding(root.path(), &[Broker::Web]), None);
+        // The M4 file has none.
+        std::fs::write(&file, args_file_text(Broker::Memory, None)).unwrap();
+        assert_eq!(kept_embedding(root.path(), &[Broker::Memory]), None);
+        // A file with only part of the four is not kept.
+        std::fs::write(
+            &file,
+            "BROKER_ARGS=--embedding-model-id a --embedding-model b\n",
+        )
+        .unwrap();
+        assert_eq!(kept_embedding(root.path(), &[Broker::Memory]), None);
+    }
+
+    #[test]
+    fn a_bad_embedding_record_is_refused_with_its_reason() {
+        let refused = |extra: Value, id: &str| -> String {
+            embedding_flags_from(&embed_list(extra), id)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(refused(json!({}), "other").contains("no model record"));
+        assert!(refused(json!({"enabled": false}), "mock-embed").contains("disabled"));
+        assert!(
+            refused(json!({"outputModalities": ["text"]}), "mock-embed").contains("does not make")
+        );
+        assert!(refused(json!({"embeddingDimensions": 0}), "mock-embed").contains("0 dimensions"));
+        assert!(refused(json!({"embeddingDimensions": 4097}), "mock-embed").contains("4097"));
+        assert!(refused(json!({"provider": "anthropic"}), "mock-embed").contains("not supported"));
+        assert!(refused(json!({"modelName": "a b"}), "mock-embed").contains("plain words"));
+        for p in ["openai", "openrouter", "vercel", "mock"] {
+            assert!(
+                embedding_flags_from(&embed_list(json!({"provider": p})), "mock-embed").is_ok()
+            );
+        }
+        assert!(embedding_flags_from(
+            &embed_list(json!({"embeddingDimensions": 4096})),
+            "mock-embed"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn a_rerun_replaces_the_flags() {
+        let a = embedding_flags_from(&embed_list(json!({})), "mock-embed").unwrap();
+        let b = embedding_flags_from(
+            &embed_list(json!({"id": "big", "modelName": "text-embedding-3-large", "provider": "openai", "embeddingDimensions": 3072})),
+            "big",
+        )
+        .unwrap();
+        let first = args_file_text_with(Broker::Memory, None, Some(&a));
+        let second = args_file_text_with(Broker::Memory, None, Some(&b));
+        assert_ne!(first, second);
+        assert_eq!(second.matches("--embedding-model-id").count(), 1);
+        assert_eq!(embedding_args_in(&second), b.args());
     }
 }

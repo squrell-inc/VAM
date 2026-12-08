@@ -17,7 +17,9 @@ pub use budget::{EstimatedCost, SessionBudget, UsageSummaryWithProvenance};
 pub use cache::{
     CacheKey, CacheKeySource, CacheMode, CachePlan, CacheRetention, CacheTokens, CacheTtl,
 };
-pub use catalog::{AdapterSpec, ModelCatalog, ModelCatalogEntry, PriceProvenance};
+pub use catalog::{
+    builtin_record_id, AdapterSpec, ModelCatalog, ModelCatalogEntry, PriceProvenance,
+};
 pub use error::VamInferenceError;
 pub use mock_script::{MockScript, MockScriptError, MockScripts, MockTrace, MockTraceCallback};
 pub use provider::{AnthropicProvider, InferenceProvider, MockProvider, OpenAiProvider};

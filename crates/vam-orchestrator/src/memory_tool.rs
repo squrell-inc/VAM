@@ -846,6 +846,7 @@ fn recall_outcome(response: vam_spec::v1::InvokeResponse, kind: &str) -> Result<
 /// `space` is not answered here.
 pub async fn answer_recall(
     store: &SqliteWorkflowStore,
+    vault: Option<&crate::secrets::SecretsVault>,
     session_id: &str,
     run_id: &str,
     agent_urn: &str,
@@ -859,8 +860,27 @@ pub async fn answer_recall(
         .ok()
         .flatten()
         .ok_or_else(|| unavailable_text(kind))?;
+    // MEB-R4, MEB-R5: the embedding key for this one call, from the approval the call is
+    // admitted under. A refused or missing key means no key, never a failed recall; any
+    // other failure is the same unavailable text as before. The map lives on this stack frame
+    // only and is dropped with the request.
+    let approval = store
+        .get_hsp_broker_approval(MEMORY_BROKER)
+        .ok()
+        .flatten()
+        .filter(|a| a.enabled)
+        .ok_or_else(|| unavailable_text(kind))?;
+    let bindings = crate::memory_embedding::embedding_bindings(store, &approval, RECALL_TOOL);
+    let secrets = crate::memory_embedding::resolve_embedding_secrets(
+        vault,
+        &caller.user_id,
+        &bindings,
+        &approval.manifest.egress_domains,
+    )
+    .map_err(|_| unavailable_text(kind))?;
     let limit_secs = std::time::Duration::from_secs(RECALL_TIMEOUT_SECS);
     let request = vam_spec::v1::InvokeRequest {
+        resolved_secrets: secrets.clone(),
         session_id: session_id.to_string(),
         run_id: run_id.to_string(),
         tool_name: RECALL_TOOL.to_string(),
@@ -881,7 +901,22 @@ pub async fn answer_recall(
             .await
     };
     match tokio::time::timeout(limit_secs, call).await {
-        Ok(Ok(response)) => recall_outcome(response, kind),
+        Ok(Ok(mut response)) => {
+            // MEB-R17: the broker's `usage` is stripped and recorded before the answer is
+            // checked, so `valid_recall_answer` still sees exactly two keys.
+            if let Some(result) = response.result.as_mut() {
+                crate::memory_embedding::absorb_usage(
+                    store,
+                    &approval.manifest,
+                    run_id,
+                    &mut result.output,
+                );
+            }
+            // Whatever the broker said is cleared of the key before the model can see it.
+            recall_outcome(response, kind)
+                .map(|text| crate::memory_embedding::redact_key(&secrets, text))
+                .map_err(|text| crate::memory_embedding::redact_key(&secrets, text))
+        }
         // Dial, admission, transport and the time limit alike.
         Ok(Err(_)) | Err(_) => Err(unavailable_text(kind)),
     }
@@ -1742,6 +1777,7 @@ mod tests {
     async fn recall(store: &SqliteWorkflowStore, run: &str, kind: &str) -> Result<String, String> {
         answer_recall(
             store,
+            None,
             "sess-x",
             run,
             ASSISTANT,
@@ -1931,7 +1967,7 @@ mod tests {
                 kind: Some(Kind::NumberValue(3.0)),
             },
         );
-        answer_recall(&store, "sess-x", "r1", ASSISTANT, &call)
+        answer_recall(&store, None, "sess-x", "r1", ASSISTANT, &call)
             .await
             .unwrap();
         let seen = seen.lock().unwrap();
@@ -2394,5 +2430,301 @@ mod tests {
             "recall is host-only, remember is not"
         );
         assert_eq!(entries[0].entrypoint, "hosted:vam.memory:remember");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The embedding key and usage (MEB-R4, MEB-R5, MEB-R17)
+    // -----------------------------------------------------------------------------------------
+
+    use crate::memory_embedding::{EMBEDDING_KEY, EMBEDDING_MODEL_LABEL, USAGE_KEY};
+
+    const KEY: &str = "sk-embedding-live-0123456789";
+
+    /// The memory broker's manifest as the M9 broker prints it: the key bound but optional,
+    /// listed on `remember` and `recall`, labelled with the model record id.
+    fn approve_embedding_broker(store: &SqliteWorkflowStore, label: Option<&str>) {
+        let export = |name: &str| vam_spec::v1::ToolExport {
+            tool_name: name.into(),
+            side_effect: 3,
+            required_secrets: vec![EMBEDDING_KEY.to_string()],
+            ..Default::default()
+        };
+        let mut labels = std::collections::HashMap::from([(
+            "vam.host_only".to_string(),
+            RECALL_TOOL.to_string(),
+        )]);
+        if let Some(label) = label {
+            labels.insert(EMBEDDING_MODEL_LABEL.to_string(), label.to_string());
+        }
+        let manifest = vam_spec::v1::CapabilityManifest {
+            broker_id: MEMORY_BROKER.into(),
+            trust_tier: 2,
+            tools: vec![export(RECALL_TOOL), export(REMEMBER_TOOL)],
+            labels,
+            secret_bindings: vec![vam_spec::v1::ManifestSecretBinding {
+                logical_name: EMBEDDING_KEY.into(),
+                vault_key: "openai/api-key".into(),
+                required: false,
+            }],
+            egress_domains: vec!["api.openai.com".to_string()],
+            identity_requirement: Some(vam_spec::v1::IdentityRequirement {
+                user_id: true,
+                agent: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        store.upsert_hsp_broker_approval(&manifest).unwrap();
+    }
+
+    fn embedding_record(enabled: bool, price: i64) -> crate::model_records::ModelRow {
+        crate::model_records::ModelRow {
+            id: "emb".into(),
+            source: "operator".into(),
+            provider: "openai".into(),
+            model_name: "text-embedding-3-small".into(),
+            display_name: String::new(),
+            endpoint: String::new(),
+            secret_ref: String::new(),
+            price_input_micro: price,
+            price_output_micro: 0,
+            price_cache_read_micro: 0,
+            price_cache_write_micro: 0,
+            context_window: 0,
+            embedding_dimensions: 1536,
+            supports_tools: false,
+            supports_structured_output: false,
+            enabled,
+            input_modalities: vec!["text".into()],
+            output_modalities: vec!["embedding".into()],
+        }
+    }
+
+    fn vault(pinned: &[&str]) -> Arc<crate::secrets::SecretsVault> {
+        let vault = crate::secrets::SecretsVault::for_tests(Arc::new(
+            SqliteWorkflowStore::in_memory().unwrap(),
+        ));
+        let pinned: Vec<String> = pinned.iter().map(|s| s.to_string()).collect();
+        vault
+            .put_secret_at(
+                "openai/api-key",
+                KEY,
+                crate::secrets::SecretKind::Egress,
+                &pinned,
+                None,
+                crate::secrets::SecretScope::Org,
+                "",
+            )
+            .unwrap();
+        vault
+    }
+
+    async fn recall_with(
+        store: &SqliteWorkflowStore,
+        vault: Option<&crate::secrets::SecretsVault>,
+    ) -> Result<String, String> {
+        answer_recall(
+            store,
+            vault,
+            "sess-x",
+            "r1",
+            ASSISTANT,
+            &recall_call("personal", "German"),
+        )
+        .await
+    }
+
+    fn embedding_world(
+        script: impl Fn(&InvokeRequest) -> Result<InvokeResponse, tonic::Status> + Send + Sync + 'static,
+        record: Option<crate::model_records::ModelRow>,
+    ) -> (SqliteWorkflowStore, Seen, tempfile::TempDir) {
+        let (store, seen, dir) = memory_world(script);
+        approve_embedding_broker(&store, Some("emb"));
+        if let Some(record) = record {
+            store.put_operator_model("op", record, false).unwrap();
+        }
+        add_run(&store, "r1", None);
+        set_space(&store, "r1", "sp_1");
+        (store, seen, dir)
+    }
+
+    fn with_usage(mut answer: Value, entries: Value) -> InvokeResponse {
+        answer
+            .as_object_mut()
+            .unwrap()
+            .insert(USAGE_KEY.to_string(), entries);
+        ok_answer(answer)
+    }
+
+    #[tokio::test]
+    async fn recall_carries_the_embedding_key_when_bound() {
+        let (store, seen, _dir) =
+            embedding_world(|_| Ok(ok_answer(good())), Some(embedding_record(true, 0)));
+        let vault = vault(&[]);
+        let text = recall_with(&store, Some(vault.as_ref())).await.unwrap();
+        assert_eq!(text, GOOD);
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen[0]
+                .resolved_secrets
+                .get(EMBEDDING_KEY)
+                .map(String::as_str),
+            Some(KEY)
+        );
+        assert_eq!(seen[0].resolved_secrets.len(), 1);
+        // The args are still scope, query and limit only: the key is not an argument.
+        let sent = struct_value(seen[0].args.as_ref().unwrap());
+        assert_eq!(sent.as_object().unwrap().len(), 3);
+        assert!(!sent.to_string().contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn a_refused_embedding_key_does_not_fail_the_call() {
+        let (store, seen, _dir) =
+            embedding_world(|_| Ok(ok_answer(good())), Some(embedding_record(true, 0)));
+        // The vault row is pinned to a host outside the broker's egress list: refused.
+        let pinned = vault(&["evil.example.com"]);
+        let text = recall_with(&store, Some(pinned.as_ref())).await.unwrap();
+        assert_eq!(text, GOOD);
+        // No vault row at all, and no vault: the same.
+        let empty = crate::secrets::SecretsVault::for_tests(Arc::new(
+            SqliteWorkflowStore::in_memory().unwrap(),
+        ));
+        assert_eq!(
+            recall_with(&store, Some(empty.as_ref())).await.unwrap(),
+            GOOD
+        );
+        assert_eq!(recall_with(&store, None).await.unwrap(), GOOD);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen.iter().all(|r| r.resolved_secrets.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_disabled_embedding_record_withholds_the_key() {
+        let vault = vault(&[]);
+        // A disabled record, a missing record and a manifest with no label: no key is sent.
+        for (record, label) in [
+            (Some(embedding_record(false, 0)), Some("emb")),
+            (None, Some("emb")),
+            (Some(embedding_record(true, 0)), None),
+        ] {
+            let (store, seen, _dir) = embedding_world(|_| Ok(ok_answer(good())), record);
+            approve_embedding_broker(&store, label);
+            assert_eq!(
+                recall_with(&store, Some(vault.as_ref())).await.unwrap(),
+                GOOD
+            );
+            assert!(seen.lock().unwrap()[0].resolved_secrets.is_empty());
+        }
+        // The same record, enabled, gets the key (the control).
+        let (store, seen, _dir) =
+            embedding_world(|_| Ok(ok_answer(good())), Some(embedding_record(true, 0)));
+        recall_with(&store, Some(vault.as_ref())).await.unwrap();
+        assert_eq!(seen.lock().unwrap()[0].resolved_secrets.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn usage_is_stripped_before_the_model_sees_it() {
+        let usage = serde_json::json!([{"input_tokens": 12}, {"input_tokens": "x"}]);
+        let (store, _seen, _dir) = embedding_world(
+            move |_| Ok(with_usage(good(), usage.clone())),
+            Some(embedding_record(true, 20_000)),
+        );
+        let text = recall_with(&store, Some(vault(&[]).as_ref()))
+            .await
+            .unwrap();
+        // `valid_recall_answer` still sees exactly two keys, and the text has no usage.
+        assert_eq!(text, GOOD);
+        assert!(!text.contains(USAGE_KEY));
+        // A broker that reports usage and then a bad answer is still an unavailable memory.
+        let (store, _seen, _dir) = embedding_world(
+            |_| {
+                Ok(with_usage(
+                    serde_json::json!({"facts": "no", "more": false}),
+                    serde_json::json!([{"input_tokens": 5}]),
+                ))
+            },
+            Some(embedding_record(true, 20_000)),
+        );
+        let err = recall_with(&store, None).await.unwrap_err();
+        assert!(
+            err.starts_with("memory_unavailable") || err.contains("unavailable"),
+            "{err}"
+        );
+        assert!(!err.contains(USAGE_KEY));
+    }
+
+    #[tokio::test]
+    async fn each_usage_entry_is_one_priced_call() {
+        let usage = serde_json::json!([{"input_tokens": 1500}, {"input_tokens": 0}]);
+        let (store, _seen, _dir) = embedding_world(
+            move |_| Ok(with_usage(good(), usage.clone())),
+            Some(embedding_record(true, 20_000)),
+        );
+        recall_with(&store, None).await.unwrap();
+        let (model, provider, host, calls, prompt, cost, id): (
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            i64,
+            String,
+        ) = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT model, provider, endpoint_host, calls, prompt_tokens, cost_micro, model_id \
+                 FROM run_models WHERE run_id = 'r1'",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (model.as_str(), provider.as_str(), host.as_str()),
+            ("text-embedding-3-small", "openai", "api.openai.com")
+        );
+        // 1500 * 20_000 / 1_000_000 = 30; two entries are two calls.
+        assert_eq!((calls, prompt, cost, id.as_str()), (2, 1500, 30, "emb"));
+    }
+
+    #[tokio::test]
+    async fn the_key_is_redacted_from_what_the_broker_says() {
+        // A broker that echoes the key in a typed error or in a fact text.
+        let (store, _seen, _dir) = embedding_world(
+            |_| Ok(err_answer(&format!("memory_bad_request: bad key {KEY}"))),
+            Some(embedding_record(true, 0)),
+        );
+        let err = recall_with(&store, Some(vault(&[]).as_ref()))
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("memory_bad_request:"), "{err}");
+        assert!(!err.contains(KEY), "{err}");
+        let echo = serde_json::json!({
+            "facts": [{"category": "preference", "date": "2026-12-07",
+                       "id": "f_01HZZZZZZZZZZZZZZZZZZZZZZZ", "pinned": false,
+                       "text": format!("the key is {KEY}")}],
+            "more": false
+        });
+        let (store, _seen, _dir) = embedding_world(
+            move |_| Ok(ok_answer(echo.clone())),
+            Some(embedding_record(true, 0)),
+        );
+        let text = recall_with(&store, Some(vault(&[]).as_ref()))
+            .await
+            .unwrap();
+        assert!(!text.contains(KEY), "{text}");
     }
 }

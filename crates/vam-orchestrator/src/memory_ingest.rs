@@ -8,6 +8,11 @@
 //! id the broker keys on comes from the host stamp, never from the prompt, a tool result, model
 //! text or hook context, and none of this can change the run: it returns `()`, runs after the
 //! run's state is final, and logs no text.
+//!
+//! The call carries the org embedding key like every other `vam.memory` call (MEB-R4, MEB-R5):
+//! resolved for this one call from the daemon's vault, withheld when the model record is
+//! unusable, never kept; the broker's `usage` is stripped and recorded against the run before the
+//! answer is read (MEB-R17). The outcome event still carries no text and no key.
 
 use std::time::Duration;
 
@@ -49,12 +54,40 @@ impl Outcome {
 /// Called once per run end by `dispatch_on_complete_for_terminal`, which several paths can reach
 /// for one run: each call sends the same key (`ingest:<run_id>`), so the broker stores one episode.
 pub async fn after_terminal(store: &SqliteWorkflowStore, run_id: &str, session_id: &str) {
-    let Some(request) = build_request(store, run_id, session_id) else {
+    let Some(mut request) = build_request(store, run_id, session_id) else {
         return;
     };
     let Some(endpoint) = store.get_hsp_broker_endpoint(MEMORY_BROKER).ok().flatten() else {
         return;
     };
+    // MEB-R4, MEB-R5: the embedding key for this one call, from the approval the call is
+    // admitted under. A refused or missing key means no key, never a failed ingest; a binding
+    // that cannot be resolved at all calls nothing, like any other check that fails. The map lives
+    // on this stack frame and is dropped with the request.
+    let Some(approval) = store
+        .get_hsp_broker_approval(MEMORY_BROKER)
+        .ok()
+        .flatten()
+        .filter(|a| a.enabled)
+    else {
+        return;
+    };
+    let user_id = request
+        .caller_context
+        .as_ref()
+        .map(|c| c.user_id.clone())
+        .unwrap_or_default();
+    let bindings = crate::memory_embedding::embedding_bindings(store, &approval, INGEST_TOOL);
+    let vault = store.host_vault();
+    let Ok(secrets) = crate::memory_embedding::resolve_embedding_secrets(
+        vault.as_deref(),
+        &user_id,
+        &bindings,
+        &approval.manifest.egress_domains,
+    ) else {
+        return;
+    };
+    request.resolved_secrets = secrets.clone();
     let limit = Duration::from_secs(INGEST_TIMEOUT_SECS);
     let call = async {
         let mut client = crate::hsp::HspClient::connect_with_timeout(endpoint, limit).await?;
@@ -63,7 +96,26 @@ pub async fn after_terminal(store: &SqliteWorkflowStore, run_id: &str, session_i
             .await
     };
     let outcome = match tokio::time::timeout(limit, call).await {
-        Ok(Ok(response)) => outcome_of(response),
+        Ok(Ok(mut response)) => {
+            // MEB-R17: `usage` is stripped and recorded against this run, priced from the
+            // labelled record, before the answer is checked. The answer is read for its prefix
+            // only and never leaves this function; the key is cleared from it all the same.
+            if let Some(result) = response.result.as_mut() {
+                crate::memory_embedding::absorb_usage(
+                    store,
+                    &approval.manifest,
+                    run_id,
+                    &mut result.output,
+                );
+                if let Some(error) = result.error.as_mut() {
+                    error.message = crate::memory_embedding::redact_key(
+                        &secrets,
+                        std::mem::take(&mut error.message),
+                    );
+                }
+            }
+            outcome_of(response)
+        }
         // Dial, admission, transport and the time limit alike.
         Ok(Err(_)) | Err(_) => Outcome::Unavailable,
     };
@@ -602,7 +654,241 @@ mod tests {
         // Exactly as stored, spaces included.
         assert_eq!(text("text"), WORDS);
         assert_eq!(text("said_at"), "2027-01-15T08:00:00Z");
+        // No embedding label and no record: no key (MEB-R5).
         assert!(calls[0].resolved_secrets.is_empty() && calls[0].run_grant.is_none());
+    }
+
+    // ---- M9: the embedding key and usage (MEB-R4, MEB-R5, MEB-R17) ----
+
+    const KEY: &str = "sk-embedding-live-0123456789";
+    const EMBEDDING_KEY: &str = crate::memory_embedding::EMBEDDING_KEY;
+
+    /// The M9 broker's manifest: the key bound but optional, listed on every export, labelled
+    /// with the model record id.
+    fn approve_embedding(store: &SqliteWorkflowStore, label: Option<&str>) {
+        let export = |name: &str| vam_spec::v1::ToolExport {
+            tool_name: name.into(),
+            side_effect: 2,
+            required_secrets: vec![EMBEDDING_KEY.to_string()],
+            ..Default::default()
+        };
+        let mut labels = std::collections::HashMap::from([(
+            "vam.host_only".to_string(),
+            "recall,ingest".to_string(),
+        )]);
+        if let Some(label) = label {
+            labels.insert(
+                crate::memory_embedding::EMBEDDING_MODEL_LABEL.to_string(),
+                label.to_string(),
+            );
+        }
+        let manifest = vam_spec::v1::CapabilityManifest {
+            broker_id: MEMORY_BROKER.into(),
+            trust_tier: 2,
+            tools: vec![export("remember"), export("recall"), export(INGEST_TOOL)],
+            labels,
+            secret_bindings: vec![vam_spec::v1::ManifestSecretBinding {
+                logical_name: EMBEDDING_KEY.into(),
+                vault_key: "openai/api-key".into(),
+                required: false,
+            }],
+            egress_domains: vec!["api.openai.com".to_string()],
+            identity_requirement: Some(vam_spec::v1::IdentityRequirement {
+                user_id: true,
+                agent: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        store.upsert_hsp_broker_approval(&manifest).unwrap();
+    }
+
+    fn embedding_record(enabled: bool) -> crate::model_records::ModelRow {
+        crate::model_records::ModelRow {
+            id: "emb".into(),
+            source: "operator".into(),
+            provider: "openai".into(),
+            model_name: "text-embedding-3-small".into(),
+            display_name: String::new(),
+            endpoint: String::new(),
+            secret_ref: String::new(),
+            price_input_micro: 20_000,
+            price_output_micro: 0,
+            price_cache_read_micro: 0,
+            price_cache_write_micro: 0,
+            context_window: 0,
+            embedding_dimensions: 1536,
+            supports_tools: false,
+            supports_structured_output: false,
+            enabled,
+            input_modalities: vec!["text".into()],
+            output_modalities: vec!["embedding".into()],
+        }
+    }
+
+    /// An embedding world: the key in a vault the store knows, the labelled record as given.
+    fn embedding_world(
+        script: impl Fn(&InvokeRequest) -> Result<InvokeResponse, tonic::Status> + Send + Sync + 'static,
+        record: Option<crate::model_records::ModelRow>,
+    ) -> (
+        SqliteWorkflowStore,
+        Seen,
+        tempfile::TempDir,
+        Arc<crate::secrets::SecretsVault>,
+    ) {
+        let (store, seen, dir) = world(script);
+        approve_embedding(&store, Some("emb"));
+        if let Some(record) = record {
+            store.put_operator_model("op", record, false).unwrap();
+        }
+        let vault = crate::secrets::SecretsVault::for_tests(Arc::new(
+            SqliteWorkflowStore::in_memory().unwrap(),
+        ));
+        vault
+            .put_secret_at(
+                "openai/api-key",
+                KEY,
+                crate::secrets::SecretKind::Egress,
+                &[],
+                None,
+                crate::secrets::SecretScope::Org,
+                "",
+            )
+            .unwrap();
+        store.set_host_vault(&vault);
+        add_run(&store, RUN, None, WORDS);
+        (store, seen, dir, vault)
+    }
+
+    fn kept_with_usage(entries: serde_json::Value) -> InvokeResponse {
+        let mut response = ok_answer("Ingested f_01HZZZZZZZZZZZZZZZZZZZZZZZ").unwrap();
+        let output = response.result.as_mut().unwrap().output.as_mut().unwrap();
+        output.fields.insert(
+            crate::memory_embedding::USAGE_KEY.to_string(),
+            json_to_value(&entries),
+        );
+        response
+    }
+
+    fn json_to_value(v: &serde_json::Value) -> prost_types::Value {
+        let kind = match v {
+            serde_json::Value::Null => Kind::NullValue(0),
+            serde_json::Value::Bool(b) => Kind::BoolValue(*b),
+            serde_json::Value::Number(n) => Kind::NumberValue(n.as_f64().unwrap()),
+            serde_json::Value::String(s) => Kind::StringValue(s.clone()),
+            serde_json::Value::Array(a) => Kind::ListValue(prost_types::ListValue {
+                values: a.iter().map(json_to_value).collect(),
+            }),
+            serde_json::Value::Object(o) => Kind::StructValue(Struct {
+                fields: o
+                    .iter()
+                    .map(|(k, v)| (k.clone(), json_to_value(v)))
+                    .collect(),
+            }),
+        };
+        prost_types::Value { kind: Some(kind) }
+    }
+
+    #[tokio::test]
+    async fn ingest_sends_the_embedding_key_when_the_record_is_usable() {
+        let (store, seen, _dir, _vault) = embedding_world(
+            |_| ok_answer("Ingested f_01HZZZZZZZZZZZZZZZZZZZZZZZ"),
+            Some(embedding_record(true)),
+        );
+        after_terminal(&store, RUN, SESSION).await;
+        let calls = sent(&seen);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]
+                .resolved_secrets
+                .get(EMBEDDING_KEY)
+                .map(String::as_str),
+            Some(KEY)
+        );
+        assert_eq!(calls[0].resolved_secrets.len(), 1);
+        // The key is not an argument, and the outcome event has no text and no key.
+        assert!(!format!("{:?}", calls[0].args).contains(KEY));
+        let events = events(&store);
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            payload(&events[0]),
+            serde_json::json!({"broker_id": MEMORY_BROKER, "outcome": "ingested"})
+        );
+        assert!(!events[0].payload.contains(KEY) && !events[0].payload.contains("Mia"));
+    }
+
+    #[tokio::test]
+    async fn ingest_withholds_the_key_when_the_record_is_unusable_or_the_vault_refuses() {
+        // A disabled record, a missing record, a manifest with no label, no vault, a vault row
+        // pinned to another host: the ingest still happens, with no key.
+        for (record, label, vault) in [
+            (Some(embedding_record(false)), Some("emb"), true),
+            (None, Some("emb"), true),
+            (Some(embedding_record(true)), None, true),
+            (Some(embedding_record(true)), Some("emb"), false),
+        ] {
+            let (store, seen, _dir, vault_kept) = embedding_world(
+                |_| ok_answer("Ingested f_01HZZZZZZZZZZZZZZZZZZZZZZZ"),
+                record,
+            );
+            approve_embedding(&store, label);
+            if !vault {
+                *store.host_vault.write().unwrap() = None;
+            }
+            after_terminal(&store, RUN, SESSION).await;
+            let calls = sent(&seen);
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].resolved_secrets.is_empty());
+            assert_eq!(payload(&events(&store)[0])["outcome"], "ingested");
+            drop(vault_kept);
+        }
+        let (store, seen, _dir, _vault) = embedding_world(
+            |_| ok_answer("Ingested f_01HZZZZZZZZZZZZZZZZZZZZZZZ"),
+            Some(embedding_record(true)),
+        );
+        let pinned = crate::secrets::SecretsVault::for_tests(Arc::new(
+            SqliteWorkflowStore::in_memory().unwrap(),
+        ));
+        pinned
+            .put_secret_at(
+                "openai/api-key",
+                KEY,
+                crate::secrets::SecretKind::Egress,
+                &["evil.example.com".to_string()],
+                None,
+                crate::secrets::SecretScope::Org,
+                "",
+            )
+            .unwrap();
+        store.set_host_vault(&pinned);
+        after_terminal(&store, RUN, SESSION).await;
+        assert!(sent(&seen)[0].resolved_secrets.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ingest_records_the_brokers_usage_against_the_run() {
+        let usage = serde_json::json!([{"input_tokens": 1500}, {"input_tokens": 0}]);
+        let (store, _seen, _dir, _vault) = embedding_world(
+            move |_| Ok(kept_with_usage(usage.clone())),
+            Some(embedding_record(true)),
+        );
+        after_terminal(&store, RUN, SESSION).await;
+        // The answer was still read as `Ingested f_...` with `usage` stripped first.
+        assert_eq!(payload(&events(&store)[0])["outcome"], "ingested");
+        let (model, calls, prompt, cost, id): (String, i64, i64, i64, String) = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT model, calls, prompt_tokens, cost_micro, model_id FROM run_models \
+                 WHERE run_id = ?1",
+                [RUN],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(model, "text-embedding-3-small");
+        // 1500 * 20_000 / 1_000_000 = 30; two entries are two calls.
+        assert_eq!((calls, prompt, cost, id.as_str()), (2, 1500, 30, "emb"));
     }
 
     #[test]
