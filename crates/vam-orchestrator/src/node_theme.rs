@@ -31,10 +31,9 @@ pub const MAX_FONT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_FONTS: usize = 24;
 /// WCAG contrast the text/surface and brandText/brand pairs must reach.
 pub const MIN_CONTRAST: f64 = 4.5;
-/// The valid tone names: Jig's five plus `accent` and `muted`.
-pub const TONES: &[&str] = &[
-    "neutral", "info", "success", "warning", "danger", "accent", "muted",
-];
+/// The valid tone names: Jig's five plus `accent` and `muted`. One list, kept in `vam-spec` so the
+/// Blocks checker and the org theme cannot drift apart.
+pub use vam_spec::blocks::TONES;
 const LOCKABLE: &[&str] = &["logo", "brand"];
 
 /// The bundled font list, `spec/page/fonts.json`.

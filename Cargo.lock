@@ -5094,6 +5094,8 @@ dependencies = [
  "tonic-prost",
  "tonic-prost-build",
  "url",
+ "vam-page",
+ "vam-spec",
 ]
 
 [[package]]

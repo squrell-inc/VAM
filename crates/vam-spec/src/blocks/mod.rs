@@ -1,0 +1,214 @@
+//! Blocks (`blocks/1`): the short program an agent writes for a card or app page, and its checker.
+//!
+//! [`check`] parses a program, checks it against the 29-component catalog, `page.json` and the
+//! snapshot shape, and returns a [`Checked`] program or the [`Issue`]s found (made for one repair
+//! round). It does no I/O of its own and evaluates nothing as script: files come only through the
+//! caller's [`FileSource`]. Spec: `spec/features/page-protocol/3-blocks-compiler.md`; grammar:
+//! `spec/page/blocks/reference.md`. Behind the cargo feature `blocks`, because `Html` blocks go
+//! through `vam_page::clean`.
+
+mod catalog;
+mod check;
+mod html;
+mod issue;
+mod lex;
+mod model;
+mod parse;
+mod schema;
+
+#[cfg(test)]
+mod tests;
+
+pub use catalog::{
+    catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
+};
+pub use check::Limits;
+pub use issue::{Code, Failed, Issue, Severity, MAX_ISSUES};
+pub use model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
+pub use parse::parse;
+pub use schema::infer_schema;
+pub use vam_page::FileSource;
+
+use serde_json::Value;
+
+/// The format id in `page.json` `format`.
+pub const FORMAT_ID: &str = "blocks/1";
+
+/// The valid tone names (one list: the org theme and Blocks share it).
+pub const TONES: &[&str] = &[
+    "neutral", "info", "success", "warning", "danger", "accent", "muted",
+];
+
+/// A card (a dashboard tile) or an app page: the caps differ (grammar.md section 12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Card,
+    App,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Card => "card",
+            Kind::App => "app",
+        }
+    }
+}
+
+/// Options for one [`check`].
+#[derive(Clone, Copy)]
+pub struct CheckOptions<'a> {
+    pub kind: Kind,
+    /// The caller's read-only workspace file source: `Html` images and `Image` files are looked up
+    /// in it. When absent, `Image` paths are checked for shape only and `Html` cannot load files.
+    pub files: Option<&'a dyn FileSource>,
+}
+
+impl CheckOptions<'_> {
+    pub fn new(kind: Kind) -> Self {
+        CheckOptions { kind, files: None }
+    }
+}
+
+/// A program that passed `check`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checked {
+    pub program: Program,
+    pub kind: Kind,
+    /// The schema the data paths were checked against, when there was one.
+    pub schema: Option<Value>,
+    /// Action names the program uses, in first-use order.
+    pub actions: Vec<String>,
+    /// Never blocking; at most [`MAX_ISSUES`].
+    pub warnings: Vec<Issue>,
+    /// How many warnings were left out of `warnings`.
+    pub warnings_omitted: usize,
+    /// SHA-256 of the catalog file, for lane 2 to store per page version.
+    pub catalog_digest: String,
+}
+
+/// Checks a program. `manifest` is `page.json` (absent for a card with no actions), `snapshot` is
+/// `snapshot.json`: its shape is the schema when `page.json` has no `schema`.
+pub fn check(
+    program: &str,
+    manifest: Option<&Value>,
+    snapshot: Option<&Value>,
+    opts: &CheckOptions<'_>,
+) -> Result<Checked, Failed> {
+    let schema = match manifest.and_then(|m| m.get("schema")) {
+        Some(s) if s.is_object() => Some(s.clone()),
+        _ => snapshot.map(infer_schema),
+    };
+    check_with_schema(program, manifest, schema, opts)
+}
+
+pub(crate) fn check_with_schema(
+    program: &str,
+    manifest: Option<&Value>,
+    schema: Option<Value>,
+    opts: &CheckOptions<'_>,
+) -> Result<Checked, Failed> {
+    let fail = |issues: Vec<Issue>| {
+        let (issues, omitted) = issue::cap_issues(issues);
+        Failed { issues, omitted }
+    };
+    let top = |code, message: String, fix: &str| {
+        Issue::new(Severity::Error, code, "/", 0, 0, message, fix)
+    };
+    let cat = match catalog() {
+        Ok(c) => c,
+        Err(e) => {
+            return Err(fail(vec![top(
+                Code::Syntax,
+                format!("the catalog file is not readable: {e}"),
+                "",
+            )]))
+        }
+    };
+    let mut issues: Vec<Issue> = Vec::new();
+    if let Some(m) = manifest {
+        match m.get("format").and_then(Value::as_str) {
+            Some(FORMAT_ID) => {}
+            other => issues.push(top(
+                Code::UnsupportedFormat,
+                match other {
+                    Some(f) => format!("page.json format '{f}' is not supported"),
+                    None => "page.json has no format".to_string(),
+                },
+                &format!("set \"format\": \"{FORMAT_ID}\""),
+            )),
+        }
+    }
+    let lim = Limits::of(opts.kind);
+    if program.len() > lim.bytes {
+        issues.push(top(
+            Code::TooMany,
+            format!(
+                "file is {} bytes; the {} limit is {}",
+                program.len(),
+                opts.kind.as_str(),
+                lim.bytes
+            ),
+            "simplify the page",
+        ));
+        return Err(fail(issues));
+    }
+    let prog = match parse(program) {
+        Ok(p) => p,
+        Err(pe) => {
+            issues.push(Issue::new(
+                Severity::Error,
+                pe.code,
+                "/",
+                pe.line,
+                pe.col,
+                pe.message,
+                pe.fix,
+            ));
+            return Err(fail(issues));
+        }
+    };
+    let mut ck = check::Checker::new(
+        &prog.stmts,
+        cat,
+        opts.kind,
+        manifest,
+        schema.clone(),
+        opts.files,
+    );
+    ck.run();
+    let used = ck.used_actions.clone();
+    issues.extend(std::mem::take(&mut ck.issues));
+    if schema.is_none() {
+        match opts.kind {
+            Kind::App => issues.push(top(
+                Code::MissingProp,
+                "an app page needs a schema in page.json or a snapshot.json to check its data paths against".into(),
+                "add \"schema\" to page.json, or commit snapshot.json",
+            )),
+            Kind::Card => issues.push(Issue::new(
+                Severity::Warning,
+                Code::Unchecked,
+                "/",
+                0,
+                0,
+                "no schema in page.json and no snapshot.json; data paths not checked",
+                "",
+            )),
+        }
+    }
+    let has_error = issues.iter().any(|i| i.severity == Severity::Error);
+    let (issues, omitted) = issue::cap_issues(issues);
+    if has_error {
+        return Err(Failed { issues, omitted });
+    }
+    Ok(Checked {
+        program: prog,
+        kind: opts.kind,
+        schema,
+        actions: used,
+        warnings: issues,
+        warnings_omitted: omitted,
+        catalog_digest: catalog_digest(),
+    })
+}

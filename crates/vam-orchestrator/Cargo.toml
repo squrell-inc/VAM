@@ -54,7 +54,7 @@ vam-inference = { path = "../vam-inference" }
 vam-network = { path = "../vam-network" }
 vam-page = { path = "../vam-page" }
 vam-security = { workspace = true, features = ["ssrf-guard", "secret-forms"] }
-vam-spec.workspace = true
+vam-spec = { workspace = true, features = ["blocks"] }
 vam-storage.workspace = true
 vam-telemetry.workspace = true
 tracing.workspace = true
