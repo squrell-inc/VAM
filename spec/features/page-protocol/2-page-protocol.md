@@ -144,17 +144,17 @@ Status: pending
 **PP-R12** WHEN the app is built THE SYSTEM SHALL vendor VAM `spec/page/` (`runtime.js`, `base.css`,
 `bridge.schema.json`, `fonts.json`) into Squrell-App `src/pageframe/spec/`, and a digest test SHALL
 fail on any drift, as `src/jig/specDigest.ts` does.
-Proves: Unproven (unit test: Squrell-App pageframe spec digest)
-Status: pending
+Proves: unit tests src/pageframe/specDigest.test.ts (matches the digest pinned from vam, holds exactly the files the digest covers) (Squrell-App PR 78); the files are VAM spec/page/ (VAM PR 354)
+Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R13** WHEN a page uses `data-vam-screen`, `-go`, `-toggle`, `-sort` or `-filter` THE SYSTEM SHALL
 switch screens, toggle `hidden` and `aria-expanded`, sort and filter as in design 4.3, holding state in memory only.
-Proves: Unproven: runtime.js unit test (jsdom) screens, toggle, sort, filter
-Status: pending
+Proves: runtime.js jsdom tests src/pageframe/runtime.test.ts::"runtime.js screens, toggle, sort, filter (PP-R13)" (shows only the first screen, toggles hidden and aria-expanded, sorts a table by header click, filters the rows or children, filters table body rows) (Squrell-App PR 78)
+Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R14** WHEN the frame is in auto mode THE SYSTEM SHALL send `size` on resize, clamped 40 to 20 000.
-Proves: Unproven: runtime.js unit test (jsdom) size clamp
-Status: pending
+Proves: runtime.js jsdom tests src/pageframe/runtime.test.ts::"runtime.js size clamp (PP-R14)" (sends size clamped 40 to 20 000 in auto mode, and nothing in fixed mode; ignores messages that do not come from window.parent) (Squrell-App PR 78)
+Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R15** WHEN `PageFrame` renders THE SYSTEM SHALL use one sandbox constant `allow-scripts allow-forms
 allow-modals` with `referrerpolicy="no-referrer"`, and a test SHALL fail on `allow-same-origin`,
@@ -213,7 +213,7 @@ Status: pending
 
 **PP-R22** WHEN the theme changes or the user reloads while a page is open THE SYSTEM SHALL rebuild
 the document and send `init` with `restore {screen, scrollY}`.
-Proves: Unproven: runtime.js unit test (jsdom) restore
+Proves: Unproven: runtime side built, runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js restore" shows the restored screen and scroll position from init (Squrell-App PR 78); the rebuild and the `init` send are PageFrame's (1b W4)
 Status: pending
 
 **PP-R23** WHEN vamd starts THE SYSTEM SHALL create `node_theme` (single row) and `node_theme_fonts`
@@ -300,12 +300,12 @@ Proves: unit tests vam-page tests::reserved::action_names_are_checked_and_listed
 Status: met (VAM PR 353)
 
 **PP-R39** WHEN a `#id` link is clicked in the frame THE SYSTEM SHALL send `scroll`.
-Proves: Unproven: runtime.js unit test (jsdom) scroll
-Status: pending
+Proves: runtime.js jsdom tests src/pageframe/runtime.test.ts::"runtime.js scroll and open (PP-R39)" (sends scroll with the target's offset in auto mode, scrolls the target into view itself in fixed mode) (Squrell-App PR 78)
+Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R40** WHEN the app sends `print` THE SYSTEM SHALL show all screens, open `details` and call `print()`.
-Depends on: 1a spike result (print). Proves: Unproven: runtime.js unit test (jsdom) print
-Status: pending
+Depends on: 1a spike result (print). Proves: runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js print (PP-R40)" (shows all screens, opens details and calls print(), then puts the page back after printing) (Squrell-App PR 78)
+Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R41** WHEN the frame loads THE SYSTEM SHALL have the app fill `data-vam-logo` from the theme.
 Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
@@ -366,8 +366,8 @@ Proves: unit tests vam-page tests::logo (logo_without_src_is_kept, logo_with_src
 Status: met (VAM PR 353)
 
 **PP-R54** WHEN the runtime starts THE SYSTEM SHALL send `ready` once with `runtime` set to the sha256 of `runtime.js`.
-Proves: Unproven: runtime.js unit test (jsdom) ready hash
-Status: pending
+Proves: runtime.js jsdom tests src/pageframe/runtime.test.ts::"runtime.js ready (PP-R54)" (sends ready once with the sha256 of its own text, echoes the meta tag when crypto.subtle is missing, still sends the right hash when the page clobbers document and form properties) (Squrell-App PR 78)
+Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R55** WHEN a page uses a brand font deleted after publish THE SYSTEM SHALL show the fallback font stack with no error.
 Proves: Unproven (unit tests: Squrell-App pageframe font fallback)
@@ -375,12 +375,12 @@ Status: pending
 
 **PP-R56** WHEN the app sends `slide {n}` (`n` a 1-based slide number) to a frame showing a deck THE SYSTEM SHALL show slide `n`.
 Note: bridge v1 checks it like every message (PP-R18), rate 10/s (design 4.4).
-Proves: Unproven: runtime.js unit test (jsdom) go to slide
-Status: pending
+Proves: runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js slides (PP-R56, PP-R72)" go to slide n shows the nth slide of a deck (Squrell-App PR 78)
+Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R72** WHEN a frame that is not a deck receives `slide` THE SYSTEM SHALL ignore it.
-Proves: Unproven: runtime.js unit test (jsdom) slide ignored outside decks
-Status: pending
+Proves: runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js slides (PP-R56, PP-R72)" slide is ignored outside decks (Squrell-App PR 78)
+Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R57** WHEN the app mounts a display-only card (a card with no actions) in chat or on the dashboard THE SYSTEM SHALL mount the cleaned page in tile mode, at a fixed size and with no runtime.
 Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
@@ -399,8 +399,8 @@ Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
 Status: pending
 
 **PP-R76** WHEN a form in the frame is submitted THE SYSTEM SHALL have the runtime call `preventDefault` on it (WebView2 shows its blocked page after a blocked `form-action`; 1a).
-Proves: Unproven: runtime.js unit test (jsdom) submit prevented; an-action-in-a-read-only-page-is-refused-by-the-app
-Status: pending
+Proves: runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js form submit (PP-R76)" submit is prevented on every form, with or without an action (Squrell-App PR 78); the read-only action scenario an-action-in-a-read-only-page-is-refused-by-the-app runs with the app's validator in W5
+Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R77** WHEN the app sends `print` on macOS desktop THE SYSTEM SHALL print the frame document through a Tauri print command, because frame `print()` does nothing in WKWebView (1a). Desktop IPC command only, no HTTP route.
 Proves: Unproven (unit test for the print document; cargo test for the print window; the owner's Mac check recorded in the PR)
