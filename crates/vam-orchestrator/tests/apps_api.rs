@@ -604,6 +604,8 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         ("GET", "/v1/pages/pg_x/versions".into()),
         ("GET", "/v1/pages/pg_x/assets/a.png".into()),
         ("DELETE", "/v1/pages/pg_x".into()),
+        // AP-R48 default deny: the call route has no allowlist row either.
+        ("POST", "/v1/pages/pg_x/calls".into()),
         ("GET", "/v1/agents".into()),
         ("GET", "/v1/apps".into()),
         ("POST", "/v1/apps".into()),

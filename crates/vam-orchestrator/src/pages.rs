@@ -325,6 +325,19 @@ impl SqliteWorkflowStore {
             .optional()?)
     }
 
+    /// The page by id whoever owns it. Only the call route reads this way: it must tell a
+    /// caller who is not the owner (403 `owner_only`, AP-R12) from a missing page (404).
+    pub fn get_page_any_owner(&self, page_id: &str) -> Result<Option<PageRow>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        Ok(conn
+            .query_row(
+                &format!("SELECT {PAGE_COLUMNS} FROM pages WHERE page_id = ?1"),
+                params![page_id],
+                page_from_row,
+            )
+            .optional()?)
+    }
+
     /// The owner's pages, most recently updated first; `limit` rows.
     pub fn list_pages(
         &self,

@@ -10,6 +10,7 @@
 pub mod agent_access;
 pub mod allowed_models;
 pub mod api;
+pub mod app_call;
 pub mod app_manifest;
 pub mod app_quota;
 pub mod app_retention;
@@ -94,6 +95,7 @@ pub mod notify_gateway;
 pub mod outbox;
 pub mod outcomes;
 pub mod owner;
+pub mod page_calls;
 pub mod page_clean;
 pub mod page_publish;
 pub mod pages;

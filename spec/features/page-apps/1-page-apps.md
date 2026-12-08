@@ -96,41 +96,41 @@ Status: met
 **AP-R8** WHEN the Space owner sends `POST /v1/pages/{pageId}/calls` with an `Idempotency-Key` and valid input THE SYSTEM SHALL run the handler and answer 200 `{callId, status, result, state, coldStart, durationMs}`.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
 Contract: POST /v1/pages/{pageId}/calls, 200
-Status: pending
+Status: met
 
 **AP-R48** WHEN a caller whose token lacks scope `sessions:write` sends `POST /v1/pages/{pageId}/calls` THE SYSTEM SHALL refuse it with 403 from the existing scope check.
 Proves: Unproven (unit tests: vam-orchestrator app call scope)
 Contract: POST /v1/pages/{pageId}/calls, 403
-Status: pending
+Status: met
 
 **AP-R9** WHEN the call has no `Idempotency-Key` THE SYSTEM SHALL answer 400 `idempotency_key_missing`.
 Proves: an-app-call-with-bad-input-is-refused-and-recorded
 Contract: POST /v1/pages/{pageId}/calls, 400
-Status: pending
+Status: met
 
 **AP-R10** WHEN an input field is a string and the manifest names `number`, `integer` or `boolean` THE SYSTEM SHALL convert it (`"17"` to `17`) before the input check.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
-Status: pending
+Status: met
 
 **AP-R11** WHEN an input field is missing, unknown, of the wrong type or out of range against the pinned manifest THE SYSTEM SHALL answer 400 `input_invalid` naming the `field`.
 Proves: an-app-call-with-bad-input-is-refused-and-recorded
 Contract: POST /v1/pages/{pageId}/calls, 400
-Status: pending
+Status: met
 
 **AP-R12** WHEN the caller is not the Space owner, an org admin included THE SYSTEM SHALL answer 403 `owner_only`.
 Proves: an-app-call-by-someone-other-than-the-owner-is-refused
 Contract: POST /v1/pages/{pageId}/calls, 403
-Status: pending
+Status: met
 
 **AP-R13** WHEN the owner may no longer run the Space's agent THE SYSTEM SHALL answer 403 `agent_not_runnable` and the page still opens.
 Proves: Unproven (unit tests: vam-orchestrator app call agent not runnable)
 Contract: POST /v1/pages/{pageId}/calls, 403
-Status: pending
+Status: met
 
 **AP-R14** WHEN the page is missing, is not kind `app`, or the action is not in the pinned manifest THE SYSTEM SHALL answer 404 `page_not_found`, `not_an_app` or `action_not_found`.
 Proves: an-app-call-with-bad-input-is-refused-and-recorded
 Contract: POST /v1/pages/{pageId}/calls, 404
-Status: pending
+Status: met
 
 **AP-R15** WHEN the input is over 64 KiB or the handler's stdout over 256 KiB THE SYSTEM SHALL answer 413 `input_too_large` or `output_too_large`.
 Proves: Unproven (unit tests: vam-orchestrator app call caps)
@@ -149,16 +149,16 @@ Status: pending
 
 **AP-R18** WHEN a retry arrives with the same key and input hash THE SYSTEM SHALL return the stored response, errors after the gate included, and wait for it if the first is still `running`.
 Proves: an-app-call-repeated-with-the-same-key-returns-the-stored-reply
-Status: pending
+Status: met
 
 **AP-R19** WHEN a retry has the same key and a different input hash THE SYSTEM SHALL answer 409 `idempotency_conflict`.
 Proves: an-app-call-repeated-with-the-same-key-returns-the-stored-reply
 Contract: POST /v1/pages/{pageId}/calls, 409
-Status: pending
+Status: met
 
 **AP-R20** WHEN a call reaches the gate THE SYSTEM SHALL write one `page_app_calls` row of kind `app_call` with `page_id`, `session_id` and `version` set, `refused` with its `error_code` if refused, keeping the input hash and size but never the input.
 Proves: an-app-call-with-bad-input-is-refused-and-recorded
-Status: pending
+Status: met
 
 **AP-R21** WHEN a call row is 24 h old THE SYSTEM SHALL set `response_json` NULL, and at 7 days `stderr_tail` NULL.
 Proves: Unproven (unit tests: vam-orchestrator page_app_calls retention)
@@ -166,7 +166,7 @@ Status: pending
 
 **AP-R22** WHEN the Space has no live session THE SYSTEM SHALL start one from the golden snapshot with `origin = 'app'` and the agent's image and VM size, counted in the node's 64.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
-Status: pending
+Status: met
 
 **AP-R49** WHEN vamd starts an app session THE SYSTEM SHALL give it no egress grant.
 Proves: an-app-handler-cannot-reach-the-network-or-secrets
@@ -174,12 +174,12 @@ Status: pending
 
 **AP-R50** WHEN a call had to start the app session THE SYSTEM SHALL mark the call `cold_start` and answer `coldStart: true`.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
-Status: pending
+Status: met
 
 **AP-R23** WHEN the node has 64 sessions or the app session fails to boot THE SYSTEM SHALL answer 503 `node_full` (`Retry-After: 10`) or `machine_unavailable` and mark the session failed.
 Proves: Unproven (unit tests: vam-orchestrator app session boot failure)
 Contract: POST /v1/pages/{pageId}/calls, 503
-Status: pending
+Status: met
 
 **AP-R24** WHEN an agent run is live in the Space THE SYSTEM SHALL send the call into that run's session and list it on the run's receipt as "app call by owner, reported by the guest".
 Proves: an-app-call-during-a-live-run-uses-that-runs-machine
@@ -196,7 +196,7 @@ Status: pending
 
 **AP-R27** WHEN vamd forwards a call THE SYSTEM SHALL send vsock method `RunAppHandler` on guest port 52 with argv from the pinned manifest, cwd the app folder, the stdin JSON of design 4.5, the timeout and output cap; `ExecuteTool` stays unchanged.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
-Status: pending
+Status: met
 
 **AP-R28** WHEN the guest runs a handler THE SYSTEM SHALL use the `exec.rs` subprocess path (uid 1000, `env_clear`, rlimits, Landlock, group kill) with no proxy variables and no `VAM_SECRET_*` or placeholder variables.
 Proves: an-app-handler-cannot-reach-the-network-or-secrets
@@ -208,22 +208,22 @@ Status: pending
 
 **AP-R30** WHEN the handler exits 0 with `ok: true` and a `state` object and the manifest names a `snapshot` THE SYSTEM SHALL have the guest write `state` to it by temp file and rename.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
-Status: pending
+Status: met
 
 **AP-R31** WHEN the handler prints `{ok: false, error}` THE SYSTEM SHALL answer 422 `app_error` with `appCode` and `appMessage`, and row status `app_error`.
 Proves: an-app-handler-that-fails-returns-its-error-and-no-state
 Contract: POST /v1/pages/{pageId}/calls, 422
-Status: pending
+Status: met
 
 **AP-R32** WHEN the handler exits non-zero or its stdout is not the contract JSON THE SYSTEM SHALL answer 422 `handler_exit` or `handler_bad_output`, keep the last 4 KiB of stderr for the owner, and return no state.
 Proves: an-app-handler-that-fails-returns-its-error-and-no-state
 Contract: POST /v1/pages/{pageId}/calls, 422
-Status: pending
+Status: met
 
 **AP-R33** WHEN the handler passes `timeoutSecs` THE SYSTEM SHALL kill its process group and answer 504 `handler_timeout`.
 Proves: an-app-handler-that-runs-too-long-is-stopped
 Contract: POST /v1/pages/{pageId}/calls, 504
-Status: pending
+Status: met
 
 **AP-R34** WHEN the guest dies during a call, or vamd restarts with `running` rows from before its start THE SYSTEM SHALL set those rows `failed`.
 Proves: Unproven (unit tests: vam-orchestrator page_app_calls failed on restart)

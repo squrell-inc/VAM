@@ -664,6 +664,90 @@ paths:
         "404": { description: "No such page, version or asset, or the caller does not own it." }
         "415": { description: The stored asset is of a type pages may not serve. }
 
+  /v1/pages/{id}/calls:
+    post:
+      summary: Call an action of an app page
+      description: |
+        One press of an app button. vamd checks the call against the `page.json` pinned in the
+        page's current version and forwards it to the Space's machine, where the handler runs once
+        with no network and no secrets. Scope `sessions:write`; an App key is refused (403).
+        `Idempotency-Key` is required and any string of 1 to 255 printable characters: a retry with
+        the same key and the same action and input returns the stored answer (an error after the
+        gate included) and waits for it while the first call runs; the same key with another input
+        is 409. A capacity refusal (`node_full`, `machine_unavailable`, `app_busy`) frees its key.
+        Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
+        body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
+        never the input. String input for a number, integer or boolean field is converted first.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppCallRequest" }
+      responses:
+        "200":
+          description: The handler ran and said `ok`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallResult" }
+        "400":
+          description: "`idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "401": { description: Missing or invalid bearer token. }
+        "403":
+          description: "Missing `sessions:write`, or an App key; `owner_only` (the caller is not the Space owner); `agent_not_runnable`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "404":
+          description: "`page_not_found`, `not_an_app` or `action_not_found`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "409":
+          description: "`idempotency_conflict`: the key was used with another action or input, or its stored answer has expired."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "413":
+          description: "`output_too_large`: the handler wrote more than a call may return."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "422":
+          description: |
+            `app_error` (the handler said `ok: false`; `appCode`, `appMessage`), `handler_exit` or
+            `handler_bad_output` (`stderrTail` holds the last 4 KiB of stderr). No state is returned.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "429":
+          description: "`app_busy`: an agent run holds the Space. `Retry-After` is set."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "503":
+          description: "`node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network). `Retry-After: 10`."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "504":
+          description: "`handler_timeout`: the handler ran past its `timeoutSecs` and its process group was killed."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+
   /v1/node/theme:
     get:
       summary: Read the org theme
@@ -10431,6 +10515,43 @@ components:
                   contentType: { type: string }
                   bytes: { type: integer }
                   sha256: { type: string }
+    AppCallRequest:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, description: An action named in the pinned `page.json`. }
+        input:
+          type: object
+          additionalProperties: true
+          description: The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check.
+    AppCallResult:
+      type: object
+      required: [callId, status, result, coldStart, durationMs]
+      properties:
+        callId: { type: string, description: "`pc_` and 26 characters." }
+        status: { type: string, enum: [ok] }
+        result:
+          type: object
+          additionalProperties: true
+          description: The handler's `result`; `message` (at most 200 characters) is shown as text.
+        state:
+          type: object
+          additionalProperties: true
+          description: The handler's `state`, when it returned one.
+        coldStart: { type: boolean, description: True when this call started the app's machine. }
+        durationMs: { type: integer }
+    AppCallError:
+      type: object
+      required: [code, message, retryable, errorCode]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        retryable: { type: boolean }
+        errorCode: { type: string }
+        field: { type: string, description: With `input_invalid`; empty when the body itself is wrong. }
+        appCode: { type: string, description: With `app_error`. }
+        appMessage: { type: string, description: With `app_error`; at most 1000 characters. }
+        stderrTail: { type: string, description: With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. }
     ThemeFont:
       type: object
       required: [name, family, weight, style, digest, bytes, createdAt]

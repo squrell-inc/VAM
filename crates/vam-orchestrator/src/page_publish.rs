@@ -516,7 +516,7 @@ where
 }
 
 /// Writes an app version's files as chunks and then the page manifest (no `index.html`).
-fn store_files(
+pub fn store_files(
     layout: &Drive9Layout,
     space_id: &str,
     files: &[(String, Vec<u8>)],
@@ -555,6 +555,19 @@ pub fn read_app_files(
         .iter()
         .map(|f| (f.path.clone(), f.size_bytes))
         .collect())
+}
+
+/// One pinned file of an app version (`path` relative to the app folder), or `None` when the
+/// version does not hold it. The call path reads `page.json` this way: vamd uses the manifest
+/// pinned at publish, never the live file.
+pub fn read_app_file(
+    layout: &Drive9Layout,
+    space_id: &str,
+    manifest_hash: &str,
+    path: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let manifest = load_manifest(layout, space_id, manifest_hash)?;
+    read_file(&ChunkStore::new(layout.clone()), &manifest, path)
 }
 
 /// Where the run's files and identity come from.
@@ -677,7 +690,6 @@ pub async fn run(
     };
     if args.kind == "app" {
         let prepared = {
-            let files = files;
             let path = args.path.clone();
             run_guarded_app(move || prepare_app(&path, &files)).await?
         };

@@ -1366,6 +1366,155 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pages/{id}/calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Call an action of an app page
+         * @description One press of an app button. vamd checks the call against the `page.json` pinned in the
+         *     page's current version and forwards it to the Space's machine, where the handler runs once
+         *     with no network and no secrets. Scope `sessions:write`; an App key is refused (403).
+         *     `Idempotency-Key` is required and any string of 1 to 255 printable characters: a retry with
+         *     the same key and the same action and input returns the stored answer (an error after the
+         *     gate included) and waits for it while the first call runs; the same key with another input
+         *     is 409. A capacity refusal (`node_full`, `machine_unavailable`, `app_busy`) frees its key.
+         *     Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
+         *     body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
+         *     never the input. String input for a number, integer or boolean field is converted first.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "Idempotency-Key": string;
+                };
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AppCallRequest"];
+                };
+            };
+            responses: {
+                /** @description The handler ran and said `ok`. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallResult"];
+                    };
+                };
+                /** @description `idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action). */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `sessions:write`, or an App key; `owner_only` (the caller is not the Space owner); `agent_not_runnable`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `page_not_found`, `not_an_app` or `action_not_found`. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `idempotency_conflict`: the key was used with another action or input, or its stored answer has expired. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `output_too_large`: the handler wrote more than a call may return. */
+                413: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `app_error` (the handler said `ok: false`; `appCode`, `appMessage`), `handler_exit` or
+                 *     `handler_bad_output` (`stderrTail` holds the last 4 KiB of stderr). No state is returned.
+                 *      */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `app_busy`: an agent run holds the Space. `Retry-After` is set. */
+                429: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network). `Retry-After: 10`. */
+                503: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `handler_timeout`: the handler ran past its `timeoutSecs` and its process group was killed. */
+                504: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/node/theme": {
         parameters: {
             query?: never;
@@ -13950,6 +14099,45 @@ export interface components {
                     sha256: string;
                 }[];
             };
+        };
+        AppCallRequest: {
+            /** @description An action named in the pinned `page.json`. */
+            action: string;
+            /** @description The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check. */
+            input?: {
+                [key: string]: unknown;
+            };
+        };
+        AppCallResult: {
+            /** @description `pc_` and 26 characters. */
+            callId: string;
+            /** @enum {string} */
+            status: "ok";
+            /** @description The handler's `result`; `message` (at most 200 characters) is shown as text. */
+            result: {
+                [key: string]: unknown;
+            };
+            /** @description The handler's `state`, when it returned one. */
+            state?: {
+                [key: string]: unknown;
+            };
+            /** @description True when this call started the app's machine. */
+            coldStart: boolean;
+            durationMs: number;
+        };
+        AppCallError: {
+            code: string;
+            message: string;
+            retryable: boolean;
+            errorCode: string;
+            /** @description With `input_invalid`; empty when the body itself is wrong. */
+            field?: string;
+            /** @description With `app_error`. */
+            appCode?: string;
+            /** @description With `app_error`; at most 1000 characters. */
+            appMessage?: string;
+            /** @description With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. */
+            stderrTail?: string;
         };
         ThemeFont: {
             name: string;
