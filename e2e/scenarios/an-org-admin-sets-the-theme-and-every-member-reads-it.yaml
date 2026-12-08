@@ -17,5 +17,4 @@ then:
 guards:
   - vam:crates/vam-orchestrator/src/node_theme.rs
   - vam:crates/vam-orchestrator/src/api/node_theme.rs
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

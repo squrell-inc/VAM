@@ -212,55 +212,55 @@ Status: pending
 **PP-R23** WHEN vamd starts THE SYSTEM SHALL create `node_theme` (single row) and `node_theme_fonts`
 as in design section 3, as `node_notify_settings` does (`node_notify.rs:151-162`).
 Proves: Unproven (unit test: vam-orchestrator theme tables)
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R24** WHEN a caller with `node:read` sends `GET /v1/node/theme` THE SYSTEM SHALL answer
 `{tokens, logo?, locked, fonts, bundledFonts, updatedAt?}`, the VAM default when unset or unreadable (logged).
 Proves: an-org-admin-sets-the-theme-and-every-member-reads-it
 Contract: GET /v1/node/theme, 200, 401, 403
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R25** WHEN a caller with `users:admin` sends `PUT /v1/node/theme` with an `Idempotency-Key`
 and a valid theme THE SYSTEM SHALL store it and answer as GET; without `users:admin` 403.
 Proves: an-org-admin-sets-the-theme-and-every-member-reads-it
 Contract: PUT /v1/node/theme, 200, 403
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R26** WHEN a theme has an unknown name, a bad hex, contrast under 4.5:1 (text/surface,
 brandText/brand), an unknown font, a logo over 64 KiB or of a bad type, `locked` outside
 `logo`/`brand`, or is over 96 KiB THE SYSTEM SHALL answer 400 `InvalidContract` and store nothing.
 Proves: a-theme-that-breaks-the-rules-is-refused
 Contract: PUT /v1/node/theme, 400
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R27** WHEN a caller with `node:read` sends `GET /v1/node/theme/fonts` THE SYSTEM SHALL list
 `{name, family, weight, style, digest, bytes, createdAt}` for each uploaded font.
 Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
 Contract: GET /v1/node/theme/fonts, 200, 401, 403
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R28** WHEN a `users:admin` caller sends `PUT /v1/node/theme/fonts/{name}?family=&weight=&style=`
 with raw WOFF2 THE SYSTEM SHALL store it and return the record.
 Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
 Contract: PUT /v1/node/theme/fonts/{name}, 200, 403
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R29** WHEN a `node:read` caller sends `GET /v1/node/theme/fonts/{name}` THE SYSTEM SHALL return
 the WOFF2 bytes with `ETag` = digest, or 404.
 Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
 Contract: GET /v1/node/theme/fonts/{name}, 200, 404
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R30** WHEN a `users:admin` caller sends `DELETE /v1/node/theme/fonts/{name}` THE SYSTEM SHALL
 delete it with 204, or 404 if unknown.
 Proves: Unproven (unit tests: vam-orchestrator font delete)
 Contract: DELETE /v1/node/theme/fonts/{name}, 204, 404
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R31** WHEN the theme or a font changes THE SYSTEM SHALL write an audit record with actor,
 route, changed token names and font digest.
 Proves: Unproven (unit tests: vam-orchestrator theme audit)
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R32** WHEN the app loads THE SYSTEM SHALL use 12 bundled OFL WOFF2 Latin fonts from
 `public/fonts/`, Hanken Grotesk among them, and no Google Fonts link (`index.html:7-11`).
@@ -315,32 +315,32 @@ Status: pending
 **PP-R44** WHEN a font PUT is not `wOF2` or its family is a bundled one THE SYSTEM SHALL answer 400.
 Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
 Contract: PUT /v1/node/theme/fonts/{name}, 400
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R45** WHEN a font PUT is over 2 MiB THE SYSTEM SHALL answer 413.
 Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
 Contract: PUT /v1/node/theme/fonts/{name}, 413
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R46** WHEN a font PUT would make a 25th font THE SYSTEM SHALL answer 409.
 Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
 Contract: PUT /v1/node/theme/fonts/{name}, 409
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R47** WHEN a font PUT has a bad slug, weight or style THE SYSTEM SHALL answer 400.
 Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
 Contract: PUT /v1/node/theme/fonts/{name}, 400
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R48** WHEN a font PUT lacks an `Idempotency-Key` THE SYSTEM SHALL refuse it, and a repeat with the same key SHALL not store the font twice.
 Proves: Unproven (unit tests: vam-orchestrator font idempotency)
 Contract: PUT /v1/node/theme/fonts/{name}, 400
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R49** WHEN a font is named by a theme token and a `users:admin` caller sends `DELETE` for it THE SYSTEM SHALL answer 409 and delete nothing.
 Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it (last steps)
 Contract: DELETE /v1/node/theme/fonts/{name}, 409
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R50** WHEN the desktop app runs THE SYSTEM SHALL enforce the same CSP with `ipc: http://ipc.localhost` and a `devCsp` for Vite.
 Depends on: 1a spike result (CSP violation list fixed first). Proves: Unproven (read in review; desktop check on a built app on each webview, covering boot, sign-in, a thread and a connector page, recorded in the PR)
@@ -402,11 +402,11 @@ Status: pending
 **PP-R58** WHEN a theme is stored THE SYSTEM SHALL hold `locale` and `currency` fields (defaults `en`, `EUR`) for Blocks format calls, and `PUT /v1/node/theme` SHALL answer 400 `InvalidContract` for a bad value.
 Proves: a-theme-that-breaks-the-rules-is-refused
 Contract: PUT /v1/node/theme, 400
-Status: pending
+Status: met (VAM PR 348)
 
 **PP-R59** WHEN a theme is validated THE SYSTEM SHALL accept the tones Jig's five plus `accent` and `muted`, and refuse any other tone name.
 Proves: Unproven (unit tests: vam-orchestrator theme tones)
-Status: pending
+Status: met (VAM PR 348)
 
 ## Scenarios to add (pending)
 

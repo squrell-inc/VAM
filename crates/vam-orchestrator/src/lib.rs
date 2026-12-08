@@ -84,6 +84,7 @@ pub mod model_records;
 pub mod model_usage;
 pub mod node_base;
 pub mod node_notify;
+pub mod node_theme;
 pub mod notification_prefs;
 pub mod notifications;
 pub mod notifications_tool;
