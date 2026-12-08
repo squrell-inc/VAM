@@ -1,0 +1,58 @@
+id: an-org-admin-uploads-a-brand-font-and-members-fetch-it
+title: An org admin uploads a brand font and members fetch it
+description: >
+  An org admin uploads a WOFF2 brand font and a member lists it and fetches the same bytes with the digest as ETag. A member cannot upload. A file that is not WOFF2, a bundled family, a bad name, weight or style, a body over 2 MiB, a request without an Idempotency-Key and a 25th font are all refused and store nothing. A font a theme token names cannot be deleted; an unknown font answers 404.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, path: /v1/me, status: 200 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-regular?family=Acme%20Sans&weight=400&style=normal", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2, fields: { name: acme-regular, family: Acme Sans, weight: 400, style: normal, digest: "82bb9e7720c5b539820a2ad60027f076fe15bdd1b428e00b30cee852ccf9b9f0" } }
+then:
+  - identity-request: { as: member, credential: key, path: /v1/node/theme/fonts, status: 200, fields: { fonts.0.name: acme-regular, fonts.0.family: Acme Sans, fonts.0.digest: "82bb9e7720c5b539820a2ad60027f076fe15bdd1b428e00b30cee852ccf9b9f0", fonts.0.bytes: 48 } }
+  - identity-request: { as: member, credential: key, path: /v1/node/theme/fonts/acme-regular, status: 200, bodySha256: "82bb9e7720c5b539820a2ad60027f076fe15bdd1b428e00b30cee852ccf9b9f0", headers: { etag: { matches: "82bb9e7720c5b539820a2ad60027f076fe15bdd1b428e00b30cee852ccf9b9f0" } } }
+  - identity-request: { as: member, credential: key, path: /v1/node/theme/fonts/no-such-font, status: 404 }
+  - identity-request: { as: member, credential: key, method: put, path: "/v1/node/theme/fonts/acme-member?family=Acme%20Sans&weight=400&style=normal", status: 403, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-text?family=Acme%20Sans&weight=400&style=normal", status: 400, bodyFile: fonts/not-a-font.txt, contentType: font/woff2, fields: { code: InvalidArgument } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-bundled?family=Hanken%20Grotesk&weight=400&style=normal", status: 400, bodyFile: fonts/tiny.woff2, contentType: font/woff2, fields: { code: InvalidArgument } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/Bad_Name?family=Acme%20Sans&weight=400&style=normal", status: 400, bodyFile: fonts/tiny.woff2, contentType: font/woff2, fields: { code: InvalidArgument } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-weight?family=Acme%20Sans&weight=950&style=normal", status: 400, bodyFile: fonts/tiny.woff2, contentType: font/woff2, fields: { code: InvalidArgument } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-style?family=Acme%20Sans&weight=400&style=oblique", status: 400, bodyFile: fonts/tiny.woff2, contentType: font/woff2, fields: { code: InvalidArgument } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-big?family=Acme%20Sans&weight=400&style=normal", status: 413, bodyFile: fonts/tiny.woff2, contentType: font/woff2, padTo: 2097153 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-nokey?family=Acme%20Sans&weight=400&style=normal", status: 400, bodyFile: fonts/tiny.woff2, contentType: font/woff2, idempotencyKey: false, fields: { code: InvalidArgument } }
+  - identity-request: { as: member, credential: key, path: /v1/node/theme/fonts, status: 200, fields: { fonts.1: { absent: true } } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { tokens: { brand: "#0B5FFF", brandText: "#FFFFFF", surface: "#FFFFFF", surfaceAlt: "#F6F7F9", text: "#1A1D21", muted: "#5B6470", border: "#E3E6EA", success: "#1A7F37", warning: "#9A6700", danger: "#CF222E", info: "#0969DA", fontBody: "Acme Sans", fontHeading: "Hanken Grotesk", fontMono: "IBM Plex Mono", radius: "8px", spaceS: "8px", spaceM: "16px", spaceL: "32px" }, locked: [brand] } }
+  - identity-request: { as: admin, credential: key, method: delete, path: /v1/node/theme/fonts/acme-regular, status: 409 }
+  - identity-request: { as: member, credential: key, path: /v1/node/theme/fonts/acme-regular, status: 200, bodySha256: "82bb9e7720c5b539820a2ad60027f076fe15bdd1b428e00b30cee852ccf9b9f0" }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-02?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-03?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-04?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-05?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-06?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-07?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-08?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-09?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-10?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-11?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-12?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-13?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-14?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-15?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-16?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-17?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-18?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-19?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-20?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-21?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-22?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-23?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-24?family=Acme%20Sans&weight=400&style=italic", status: 200, bodyFile: fonts/tiny.woff2, contentType: font/woff2 }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/node/theme/fonts/acme-25?family=Acme%20Sans&weight=400&style=italic", status: 409, bodyFile: fonts/tiny.woff2, contentType: font/woff2, fields: { code: AlreadyExists } }
+  - identity-request: { as: admin, credential: key, method: delete, path: /v1/node/theme/fonts/no-such-font, status: 404 }
+guards:
+  - vam:crates/vam-orchestrator/src/node_theme.rs
+  - vam:crates/vam-orchestrator/src/api/node_theme.rs
+status: pending
+expectFail: { step: when.1, class: product }
