@@ -52,7 +52,7 @@ Proves: Unproven (unit test: vam-network::secrets::tests::secret_that_breaks_the
 **ES-R3** WHEN a URL secret was substituted and the request is refused by policy, the IP floor,
 the port allowlist, or name resolution THE SYSTEM SHALL name the host in its placeholder form
 (the host as the guest wrote it), never the substituted host, in the error and in the trace line.
-This covers a rule label that names the host, and the resolved IP address, which is not named
+This covers a deny rule (not shown at all then, since it can name the host or part of it), and the resolved IP address, which is not named
 (an IP-literal secret would otherwise appear in full). The decision event keeps the rule as written.
 Proves: Unproven (unit tests: vam-network::broker::tests::placeholder_host_denied_by_policy_names_the_placeholder,
 vam-network::broker::tests::jira_base_url_to_a_denied_tenant_names_the_placeholder)

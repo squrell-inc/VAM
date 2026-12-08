@@ -555,7 +555,7 @@ impl BrokerGate {
                     return Err(Denial {
                         error: GateError::Denied(denied_by_rule_message(
                             shown_host,
-                            &shown(rule.clone(), host, shown_host),
+                            &shown_rule(&rule, host, shown_host),
                             owner_can_allow,
                         )),
                         rule,
@@ -627,11 +627,11 @@ impl BrokerGate {
                     rule,
                     owner_can_allow,
                 } => {
-                    // A rule can name the host itself; the guest sees the shown form, the
-                    // decision event keeps the rule as written (owner-side audit).
+                    // A rule can name the host, or part of it; the guest never sees it then, and
+                    // the decision event keeps the rule as written (owner-side audit).
                     let reason = denied_by_rule_message(
                         shown_host,
-                        &shown(rule.clone(), host, shown_host),
+                        &shown_rule(&rule, host, shown_host),
                         owner_can_allow,
                     );
                     egress_trace(format!("Policy Check Failed: {}", reason));
@@ -1361,6 +1361,16 @@ fn shown(message: String, host: &str, shown_host: &str) -> String {
         message
     } else {
         message.replace(host, shown_host)
+    }
+}
+
+/// The rule as the guest and the trace see it. When a URL-site secret changed the host, a rule
+/// may name that host or a part of it (a trailing-dot form, a wildcard), so it is not shown.
+fn shown_rule(rule: &str, host: &str, shown_host: &str) -> String {
+    if host == shown_host {
+        rule.to_string()
+    } else {
+        "not shown: the host holds a URL secret".to_string()
     }
 }
 
@@ -3515,6 +3525,19 @@ mod tests {
         }
     }
 
+    /// Denies with a wildcard rule built from the first label of the host it was asked about.
+    struct DenyWithPartOfTheHost;
+
+    impl EgressAuthorizer for DenyWithPartOfTheHost {
+        fn authorize(&self, host: &str) -> EgressAuthorization {
+            let first = host.split('.').next().unwrap_or_default();
+            EgressAuthorization::Deny {
+                rule: format!("agent rule deny {first}.*"),
+                owner_can_allow: true,
+            }
+        }
+    }
+
     fn es_query_binding(placeholder: &str, secret_ref: &str) -> SecretBinding {
         SecretBinding {
             binding_id: secret_ref.to_string(),
@@ -3733,6 +3756,40 @@ mod tests {
                 "rule names the host after dns failure",
                 EsGate {
                     authorizer: Some(Arc::new(DenyNamingTheHost)),
+                    resolver: failing_dns(),
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com/x", None),
+            ),
+            (
+                "rule names the trailing-dot host",
+                EsGate {
+                    authorizer: Some(Arc::new(DenyNamingTheHost)),
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com./x", None),
+            ),
+            (
+                "rule names the trailing-dot host after dns failure",
+                EsGate {
+                    authorizer: Some(Arc::new(DenyNamingTheHost)),
+                    resolver: failing_dns(),
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com./x", None),
+            ),
+            (
+                "wildcard rule holds part of the host",
+                EsGate {
+                    authorizer: Some(Arc::new(DenyWithPartOfTheHost)),
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com/x", None),
+            ),
+            (
+                "wildcard rule holds part of the host after dns failure",
+                EsGate {
+                    authorizer: Some(Arc::new(DenyWithPartOfTheHost)),
                     resolver: failing_dns(),
                     ..Default::default()
                 },
