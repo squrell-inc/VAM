@@ -292,8 +292,19 @@ fn read_file(args: &Struct) -> Result<String, String> {
 
     let resolved = resolve_read_path(&path)?;
     let guest_source = guest_visible_skills_path(&resolved);
-    let content =
-        fs::read_to_string(&resolved).map_err(|e| format!("failed to read '{}': {}", path, e))?;
+    let bytes = fs::read(&resolved).map_err(|e| format!("failed to read '{}': {}", path, e))?;
+    let content = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => {
+            let bytes = e.into_bytes();
+            return Ok(format!(
+                "[binary file: {}, {}, {} bytes]",
+                path,
+                binary_mime(&bytes, &path),
+                bytes.len()
+            ));
+        }
+    };
 
     let lines: Vec<&str> = content.lines().collect();
     let start_idx = offset.saturating_sub(1);
@@ -335,15 +346,147 @@ fn write_file(args: &Struct) -> Result<String, String> {
     let path = get_string(args, "path")
         .or_else(|| get_string(args, "filepath"))
         .ok_or_else(|| "write_file requires 'path'".to_string())?;
-    let content = get_string(args, "content").unwrap_or_default();
+    let bytes = match (
+        get_string(args, "content"),
+        get_string(args, "content_base64"),
+    ) {
+        (Some(text), None) => text.into_bytes(),
+        (None, Some(encoded)) => decode_content_base64(&encoded)?,
+        _ => return Err("write_file needs exactly one of content or content_base64".to_string()),
+    };
 
+    let created = missing_parent_dirs(&path);
     let resolved = resolve_jailed_path(&path, true)?;
     if let Some(parent) = resolved.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create parent directories: {}", e))?;
     }
-    fs::write(&resolved, &content).map_err(|e| format!("failed to write '{}': {}", path, e))?;
-    Ok(format!("Wrote {} bytes to {}", content.len(), path))
+    fs::write(&resolved, &bytes).map_err(|e| format!("failed to write '{}': {}", path, e))?;
+    hand_to_agent_user(&path, &resolved, &created);
+    Ok(format!("Wrote {} bytes to {}", bytes.len(), path))
+}
+
+/// Largest decoded size `write_file` accepts through `content_base64`.
+const MAX_BASE64_DECODED_BYTES: usize = 10 * 1024 * 1024;
+
+/// Decodes standard base64, refusing an input whose decoded size would pass the cap before any
+/// decoding happens, so memory stays bounded.
+fn decode_content_base64(encoded: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    let data_len = encoded.trim_end_matches('=').len();
+    if data_len / 4 * 3 + (data_len % 4) * 3 / 4 > MAX_BASE64_DECODED_BYTES {
+        return Err("content_base64 decodes to more than 10 MiB; write_file accepts at most 10 MiB per call".to_string());
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|e| format!("content_base64 is not valid standard base64: {e}"))
+}
+
+/// The agent user's ids in the guest (`/etc/passwd`), as guest init hands the workspace over.
+#[cfg(unix)]
+const AGENT_UID: u32 = 1000;
+#[cfg(unix)]
+const AGENT_GID: u32 = 100;
+
+/// Workspace folders `path` needs that do not exist yet, outermost first.
+fn missing_parent_dirs(path: &str) -> Vec<PathBuf> {
+    let Ok(rel) = normalize_rel_path(path) else {
+        return Vec::new();
+    };
+    let root = workspace_root();
+    let mut missing = Vec::new();
+    let mut dir = root.join(&rel);
+    while dir.pop() && dir != root && dir.starts_with(&root) {
+        if fs::symlink_metadata(&dir).is_ok() {
+            break;
+        }
+        missing.push(dir.clone());
+    }
+    missing.reverse();
+    missing
+}
+
+/// While the runtime is root (it is in the guest), leave a file the builtin tools wrote, and any
+/// folder it created, owned by the agent user so a script can change it later. The top-level
+/// `.vam/` tree stays root-owned, like the boot hand-over.
+#[cfg(unix)]
+fn hand_to_agent_user(path: &str, file: &Path, created_dirs: &[PathBuf]) {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    if normalize_rel_path(path)
+        .ok()
+        .and_then(|rel| rel.components().next().map(|c| c.as_os_str() == ".vam"))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    use std::os::unix::ffi::OsStrExt;
+    for target in created_dirs.iter().map(PathBuf::as_path).chain([file]) {
+        if let Ok(c) = std::ffi::CString::new(target.as_os_str().as_bytes()) {
+            // SAFETY: `c` is a valid NUL-terminated path; lchown never follows a link.
+            let _ = unsafe { libc::lchown(c.as_ptr(), AGENT_UID, AGENT_GID) };
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn hand_to_agent_user(_path: &str, _file: &Path, _created_dirs: &[PathBuf]) {}
+
+const OFFICE_MIMES: [(&str, &str); 3] = [
+    (
+        "docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    (
+        "xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
+    (
+        "pptx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ),
+];
+
+/// Type of a non-text file: magic bytes first, then the extension, else octet-stream.
+fn binary_mime(bytes: &[u8], path: &str) -> &'static str {
+    let ext = Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let office = OFFICE_MIMES
+        .iter()
+        .find(|(e, _)| *e == ext)
+        .map(|(_, mime)| *mime);
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"%PDF-") {
+        "application/pdf"
+    } else if bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"PK\x05\x06")
+        || bytes.starts_with(b"PK\x07\x08")
+    {
+        office.unwrap_or("application/zip")
+    } else if let Some(mime) = office {
+        mime
+    } else {
+        match ext.as_str() {
+            "zip" => "application/zip",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "pdf" => "application/pdf",
+            _ => "application/octet-stream",
+        }
+    }
 }
 
 fn edit_file(args: &Struct) -> Result<String, String> {
@@ -356,8 +499,10 @@ fn edit_file(args: &Struct) -> Result<String, String> {
     let replace_all = get_bool(args, "replace_all");
 
     let resolved = resolve_jailed_path(&path, true)?;
-    let content =
-        fs::read_to_string(&resolved).map_err(|e| format!("failed to read '{}': {}", path, e))?;
+    let bytes = fs::read(&resolved).map_err(|e| format!("failed to read '{}': {}", path, e))?;
+    let content = String::from_utf8(bytes).map_err(|_| {
+        "edit_file only edits text; use write_file with content_base64 or a script".to_string()
+    })?;
 
     let count = content.matches(&old_string).count();
     if count == 0 {
@@ -380,6 +525,7 @@ fn edit_file(args: &Struct) -> Result<String, String> {
     };
 
     fs::write(&resolved, &updated).map_err(|e| format!("failed to write '{}': {}", path, e))?;
+    hand_to_agent_user(&path, &resolved, &[]);
 
     let replaced = if replace_all { count } else { 1 };
     Ok(format!("Replaced {} occurrence(s) in {}", replaced, path))
@@ -641,8 +787,8 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     SideEffectClass::ReadOnly as i32,
                 ),
                 "write_file" => (
-                    "Create or overwrite a file in the workspace. Creates parent directories.",
-                    r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}"#,
+                    "Create or overwrite a file in the workspace. Creates parent directories. Give exactly one of content (text) or content_base64 (standard base64, up to 10 MiB decoded) for binary files.",
+                    r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"content_base64":{"type":"string"}},"required":["path"]}"#,
                     SideEffectClass::MutableLocal as i32,
                 ),
                 "edit_file" => (
@@ -1132,6 +1278,265 @@ mod tests {
             .insert("path".into(), string_field("path", &abs).1);
         let glob_out = execute_builtin("glob", Some(&glob_args)).unwrap();
         assert!(String::from_utf8_lossy(&glob_out.stdout).contains("SCHEMA.md"));
+    }
+
+    fn call(tool: &str, fields: &[(&str, &str)]) -> Result<String, String> {
+        let mut args = Struct::default();
+        for (k, v) in fields {
+            args.fields.insert((*k).into(), string_field(k, v).1);
+        }
+        execute_builtin(tool, Some(&args)).map(|r| String::from_utf8_lossy(&r.stdout).into_owned())
+    }
+
+    // 1x1 PNG, 70 bytes.
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+    #[test]
+    fn test_write_file_content_base64_writes_decoded_bytes() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let out = call(
+            "write_file",
+            &[("path", "img/pic.png"), ("content_base64", PNG_B64)],
+        )
+        .unwrap();
+        assert_eq!(out, "Wrote 70 bytes to img/pic.png");
+        let bytes = fs::read(ws.join("img/pic.png")).unwrap();
+        assert_eq!(bytes.len(), 70);
+        assert_eq!(&bytes[..4], &[0x89, b'P', b'N', b'G']);
+        // Empty content_base64 is a valid empty file.
+        let out = call(
+            "write_file",
+            &[("path", "empty.bin"), ("content_base64", "")],
+        )
+        .unwrap();
+        assert_eq!(out, "Wrote 0 bytes to empty.bin");
+    }
+
+    #[test]
+    fn test_write_file_needs_exactly_one_content_field() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        fs::write(ws.join("keep.txt"), "original").unwrap();
+        let want = "write_file needs exactly one of content or content_base64";
+        let both = call(
+            "write_file",
+            &[
+                ("path", "keep.txt"),
+                ("content", "x"),
+                ("content_base64", "eA=="),
+            ],
+        );
+        assert_eq!(both.unwrap_err(), want);
+        let neither = call("write_file", &[("path", "keep.txt")]);
+        assert_eq!(neither.unwrap_err(), want);
+        assert_eq!(fs::read_to_string(ws.join("keep.txt")).unwrap(), "original");
+        assert!(!ws.join("new/dir").exists());
+    }
+
+    #[test]
+    fn test_write_file_rejects_invalid_base64_and_leaves_file() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        fs::write(ws.join("keep.bin"), "original").unwrap();
+        let err = call(
+            "write_file",
+            &[("path", "keep.bin"), ("content_base64", "not*base64")],
+        )
+        .unwrap_err();
+        assert!(err.contains("base64"), "{err}");
+        let err = call(
+            "write_file",
+            &[("path", "sub/x.bin"), ("content_base64", "abc")],
+        )
+        .unwrap_err();
+        assert!(err.contains("base64"), "{err}");
+        assert_eq!(fs::read_to_string(ws.join("keep.bin")).unwrap(), "original");
+        assert!(!ws.join("sub").exists());
+    }
+
+    #[test]
+    fn test_write_file_base64_cap_is_checked_before_decoding() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        fs::write(ws.join("keep.bin"), "original").unwrap();
+        // 10 MiB + 1 byte decoded. The characters are not even valid base64 ('*'), so the
+        // size error proves the cap runs before any decoding.
+        let over = "*".repeat((10usize * 1024 * 1024 + 1).div_ceil(3) * 4);
+        let err = call(
+            "write_file",
+            &[("path", "keep.bin"), ("content_base64", &over)],
+        )
+        .unwrap_err();
+        assert!(err.contains("10 MiB"), "{err}");
+        assert_eq!(fs::read_to_string(ws.join("keep.bin")).unwrap(), "original");
+        // Exactly 10 MiB decoded is accepted.
+        use base64::Engine as _;
+        let exact = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 10 * 1024 * 1024]);
+        let out = call(
+            "write_file",
+            &[("path", "big.bin"), ("content_base64", &exact)],
+        )
+        .unwrap();
+        assert_eq!(out, format!("Wrote {} bytes to big.bin", 10 * 1024 * 1024));
+    }
+
+    #[test]
+    fn test_write_file_protected_and_outside_paths_still_refused_with_base64() {
+        let _guard = test_guard();
+        let (_dir, _ws) = setup_workspace();
+        assert!(call(
+            "write_file",
+            &[("path", ".vam/workspace.json"), ("content_base64", "eA==")]
+        )
+        .is_err());
+        assert!(call(
+            "write_file",
+            &[("path", "../escape.bin"), ("content_base64", "eA==")]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_read_file_binary_returns_one_line() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        call(
+            "write_file",
+            &[("path", "pic.png"), ("content_base64", PNG_B64)],
+        )
+        .unwrap();
+        assert_eq!(
+            call("read_file", &[("path", "pic.png")]).unwrap(),
+            "[binary file: pic.png, image/png, 70 bytes]"
+        );
+        // Magic bytes win over the extension.
+        fs::write(ws.join("real.pdf"), b"\x89PNG\r\n\x1a\n\xff\xfe").unwrap();
+        assert_eq!(
+            call("read_file", &[("path", "real.pdf")]).unwrap(),
+            "[binary file: real.pdf, image/png, 10 bytes]"
+        );
+        fs::write(ws.join("noext"), [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(
+            call("read_file", &[("path", "noext")]).unwrap(),
+            "[binary file: noext, application/octet-stream, 3 bytes]"
+        );
+    }
+
+    #[test]
+    fn test_binary_mime_table() {
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        let xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        let pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+        let zip = b"PK\x03\x04\xff\xff";
+        assert_eq!(binary_mime(zip, "a.docx"), docx);
+        assert_eq!(binary_mime(zip, "a.XLSX"), xlsx);
+        assert_eq!(binary_mime(zip, "a.pptx"), pptx);
+        assert_eq!(binary_mime(zip, "a.zip"), "application/zip");
+        assert_eq!(binary_mime(zip, "a"), "application/zip");
+        assert_eq!(binary_mime(b"\xff\xfe", "a.docx"), docx);
+        assert_eq!(binary_mime(b"\xff\xd8\xff\xe0", "a.bin"), "image/jpeg");
+        assert_eq!(binary_mime(b"GIF89a\xff", "a.bin"), "image/gif");
+        assert_eq!(
+            binary_mime(b"RIFF\x00\x00\x00\x00WEBPVP8 ", "a.bin"),
+            "image/webp"
+        );
+        assert_eq!(binary_mime(b"%PDF-1.7\xff", "a.bin"), "application/pdf");
+        for (ext, mime) in [
+            ("zip", "application/zip"),
+            ("png", "image/png"),
+            ("jpg", "image/jpeg"),
+            ("jpeg", "image/jpeg"),
+            ("gif", "image/gif"),
+            ("webp", "image/webp"),
+            ("pdf", "application/pdf"),
+            ("dat", "application/octet-stream"),
+        ] {
+            assert_eq!(binary_mime(b"\xff\xfe", &format!("x.{ext}")), mime, "{ext}");
+        }
+    }
+
+    #[test]
+    fn test_edit_file_refuses_binary_and_leaves_it() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        call(
+            "write_file",
+            &[("path", "pic.png"), ("content_base64", PNG_B64)],
+        )
+        .unwrap();
+        let before = fs::read(ws.join("pic.png")).unwrap();
+        let err = call(
+            "edit_file",
+            &[
+                ("path", "pic.png"),
+                ("old_string", "PNG"),
+                ("new_string", "JPG"),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "edit_file only edits text; use write_file with content_base64 or a script"
+        );
+        assert_eq!(fs::read(ws.join("pic.png")).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_builtin_writes_are_handed_to_agent_user_when_root() {
+        use std::os::unix::fs::MetadataExt;
+        if unsafe { libc::geteuid() } != 0 {
+            eprintln!("skip: needs root");
+            return;
+        }
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let owner = |p: &str| {
+            let m = fs::symlink_metadata(ws.join(p)).unwrap();
+            (m.uid(), m.gid())
+        };
+        call("write_file", &[("path", "a/b/c.txt"), ("content", "hi")]).unwrap();
+        assert_eq!(owner("a"), (1000, 100));
+        assert_eq!(owner("a/b"), (1000, 100));
+        assert_eq!(owner("a/b/c.txt"), (1000, 100));
+        // An existing root-owned folder and file: the folder keeps its owner, the edited file is handed over.
+        fs::create_dir_all(ws.join("old")).unwrap();
+        fs::write(ws.join("old/f.txt"), "one").unwrap();
+        call("write_file", &[("path", "old/new/g.txt"), ("content", "g")]).unwrap();
+        assert_eq!(owner("old"), (0, 0));
+        assert_eq!(owner("old/new"), (1000, 100));
+        call(
+            "edit_file",
+            &[
+                ("path", "old/f.txt"),
+                ("old_string", "one"),
+                ("new_string", "two"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(owner("old/f.txt"), (1000, 100));
+        // The top-level .vam tree stays root.
+        call(
+            "write_file",
+            &[("path", ".vam/agent/x.txt"), ("content", "x")],
+        )
+        .unwrap();
+        assert_eq!(owner(".vam"), (0, 0));
+        assert_eq!(owner(".vam/agent/x.txt"), (0, 0));
+    }
+
+    #[test]
+    fn test_write_file_schema_lists_content_base64() {
+        let spec = builtin_tool_specs()
+            .into_iter()
+            .find(|t| t.name == "write_file")
+            .unwrap();
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert_eq!(schema["required"], serde_json::json!(["path"]));
+        assert_eq!(schema["properties"]["content"]["type"], "string");
+        assert_eq!(schema["properties"]["content_base64"]["type"], "string");
+        assert!(spec.description.contains("content_base64"));
     }
 
     #[test]

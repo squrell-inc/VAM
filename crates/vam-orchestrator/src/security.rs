@@ -657,7 +657,13 @@ fn write_file_size_bytes(tool_name: &str, args: &serde_json::Value) -> Option<i6
         "write_file" => map
             .get("content")
             .and_then(|v| v.as_str())
-            .map(|s| s.len() as i64),
+            .map(|s| s.len() as i64)
+            .or_else(|| {
+                // `content_base64`: the decoded size, taken from the encoded length alone.
+                map.get("content_base64")
+                    .and_then(|v| v.as_str())
+                    .map(|s| (s.trim_end_matches('=').len() * 3 / 4) as i64)
+            }),
         "edit_file" => map
             .get("new_string")
             .and_then(|v| v.as_str())
@@ -4249,6 +4255,17 @@ mod pep_path_tests {
             }),
             call_id: String::new(),
         }
+    }
+
+    #[test]
+    fn write_file_size_covers_content_base64_without_decoding() {
+        let size = |args: serde_json::Value| write_file_size_bytes("write_file", &args);
+        assert_eq!(size(serde_json::json!({"content": "hello"})), Some(5));
+        // 70 decoded bytes, padded base64.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        assert_eq!(size(serde_json::json!({"content_base64": png})), Some(70));
+        assert_eq!(size(serde_json::json!({"content_base64": ""})), Some(0));
+        assert_eq!(size(serde_json::json!({"path": "x"})), None);
     }
 
     #[test]

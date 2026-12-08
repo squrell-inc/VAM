@@ -1,0 +1,111 @@
+id: a-script-updates-existing-workspace-files-in-place
+title: A script in a later run updates the files an earlier run left in the workspace, in place
+description: >
+  One run makes a text file through the file tool. A Word document (a zip), a picture and a second
+  text file are then uploaded from the host into the same Space, so they arrive root-owned like
+  the file tool's file (a file a script made keeps the script's owner and cannot show the bug). A
+  follow-up run on the same workspace, where the disk is rebuilt on the host, has one script append
+  to the text files, rewrite a part inside the document, and rewrite the picture, with no copies
+  left beside them. The same script is still refused when it writes into the platform's own folders.
+tags: [workspace]
+needs: firecracker
+given:
+  - org-admin
+  - agent-with-shell
+when:
+  - chat: "e2e-step:make Make the workspace files"
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: /v1/spaces, status: 200, remember: { field: "spaces.name={{name:agent-with-shell}}.spaceId", as: sp } }
+  - cli: { as: org-admin, args: [workspace, put, notes.txt, "{{root}}/notes.txt", --space, "{{sp}}"], root: { from: file-update }, exit: ok, contains: ["notes.txt"] }
+  - cli: { as: org-admin, args: [workspace, put, docs/report.docx, "{{root}}/docs/report.docx", --space, "{{sp}}"], root: { same: true }, exit: ok, contains: ["docs/report.docx"] }
+  - cli: { as: org-admin, args: [workspace, put, docs/logo.png, "{{root}}/docs/logo.png", --space, "{{sp}}"], root: { same: true }, exit: ok, contains: ["docs/logo.png"] }
+  - chat: { text: "e2e-step:update Update the workspace files", thread: continue }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: txt-updated } }
+  - expect: { thread: { role: tool, contains: docx-updated } }
+  - expect: { thread: { role: tool, contains: png-updated } }
+  - expect: { thread: { role: tool, contains: new-updated } }
+  - expect: { thread: { role: tool, contains: "docs-list=logo.png,new.txt,report.docx" } }
+  - expect: { thread: { role: tool, contains: vam-denied } }
+  - expect: { thread: { role: tool, contains: skills-denied } }
+guards:
+  - vam:crates/vam-runtime/src/bin/guest_init/pid1.rs
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-runtime/src/exec.rs
+mock:
+  - when: { step: make, afterTool: write_file }
+    reply: { text: Made. }
+  - when: { step: make }
+    reply:
+      toolCall:
+        name: write_file
+        args: { path: docs/new.txt, content: "first line\n" }
+  - when: { step: update, afterTool: run }
+    reply: { text: Updated. }
+  - when: { step: update }
+    reply:
+      toolCall:
+        name: run
+        args:
+          # The tokens are assembled by the script so the command text never contains them.
+          command: |
+            python3 - <<'PY'
+            import os, zipfile
+
+            def attempt(name, fn):
+                try:
+                    fn()
+                    print(name + "-" + "updated")
+                except PermissionError:
+                    print("failed-" + name)
+
+            def txt():
+                with open('notes.txt', 'a') as f:
+                    f.write('more\n')
+
+            def docx():
+                src = 'docs/report.docx'
+                tmp = 'docs/report.docx.tmp'
+                with zipfile.ZipFile(src) as zin, zipfile.ZipFile(tmp, 'w') as zout:
+                    for item in zin.infolist():
+                        data = zin.read(item.filename)
+                        if item.filename == 'word/document.xml':
+                            data = b'<w:document>v2</w:document>'
+                        zout.writestr(item, data)
+                os.replace(tmp, src)
+
+            def png():
+                with open('docs/logo.png', 'r+b') as f:
+                    f.seek(0)
+                    f.write(bytes([137, 80, 78, 71, 13, 10, 26, 10]) + bytes(range(32, 64)))
+
+            def new():
+                with open('docs/new.txt', 'a') as f:
+                    f.write('second line\n')
+
+            attempt('txt', txt)
+            attempt('docx', docx)
+            attempt('png', png)
+            attempt('new', new)
+            print('docs-' + 'list=' + ','.join(sorted(os.listdir('docs'))))
+
+            import errno
+
+            def probe(name, path):
+                # .vam/agent is made by the runtime (root) before any tool runs; the skills
+                # mount is read-only. Only a refusal counts as denied, never a missing folder.
+                try:
+                    with open(path, 'w') as f:
+                        f.write('x')
+                    print(name + '-' + 'written')
+                except OSError as e:
+                    if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+                        print(name + '-' + 'denied')
+                    else:
+                        print(name + '-' + 'error-' + errno.errorcode.get(e.errno, str(e.errno)))
+
+            probe('vam', '.vam/agent/probe.txt')
+            probe('skills', '/mnt/drive9/skills/probe.txt')
+            PY
+status: active
