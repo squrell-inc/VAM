@@ -103,7 +103,7 @@ names is missing, disabled or no longer makes `embedding` THE SYSTEM SHALL send 
 any `vam.memory` call, so the broker answers by keyword alone (MEB-R14) until the record is fixed or
 the operator re-runs MEB-R1.
 Proves: recall-falls-back-to-keywords-when-the-embedder-is-down; Unit: vam-orchestrator::memory_tool::a_disabled_embedding_record_withholds_the_key
-Status: pending
+Status: met
 
 **MEB-R6** WHEN the broker receives a key THE SYSTEM SHALL use it only for embedding requests in that
 call, keep it in no file, table, log or later task, and redact it from every error and log line.
@@ -170,7 +170,7 @@ times out, or the scope key has no vector of the configured record THE SYSTEM SH
 exactly as MB-R22 orders it, never with an error caused by the embedder, and log the fallback reason
 as a word (`unconfigured`, `no_key`, `failed`, `timeout`, `no_vectors`) with no query text.
 Proves: recall-falls-back-to-keywords-when-the-embedder-is-down; Unit: vam-memory::recall::{each_fallback_answers_like_keyword_search, fallback_logs_carry_no_query_text}
-Status: pending
+Status: met
 
 **MEB-R15** WHEN the broker sends text to the embedder THE SYSTEM SHALL send only live texts and
 `recall` query text (no ids, scope keys, categories or dates), and never write text, query, vector or
@@ -309,6 +309,7 @@ the 0.30 cut-off and RRF k from M7 results.
 | 2026-12-08 | MEB-R2 | A | W1 default (tracker open question 3) | W1 | The manifest's egress domain is the provider URL's host (`api.openai.com`, `openrouter.ai`, `ai-gateway.vercel.sh`); the full URL stays in the broker's provider table. |
 | 2026-12-08 | MEB-R1 | A | W3 default (tracker) | W3 | `vam node init --embedding-model` reads the record before anything is written, so it needs a running node and an API key that can read models; a run without the flag writes the keyword-only file (it drops earlier embedding flags, so every init that keeps embeddings repeats the flag). |
 | 2026-12-08 | MEB-R4, MEB-R5 (scenario `recall-falls-back-to-keywords-when-the-embedder-is-down`) | A | W3 | W3 | M8 keeps each chat message as an episode, so the scenario's later chat messages no longer name "automobile". Its `then` still reads `"calls":2,` while the node prints int64 as strings (`"calls":"2"`); the scenario stays `pending` (R5, R14) until its owner corrects that line. |
+| 2026-12-08 | MEB-R5, MEB-R14, MEB-R17 (proof) | A | orchestrator 2026-12-08 | M9 PR | E1 and E2 (new in this phase, never active) compared usage `calls` as JSON numbers, but the node prints int64 as strings (`"calls":"2"`); the checks now match the string form and name the model row, so E1's `lacks` is no longer vacuous. Same behaviour. E2's chat words reworded ("ride") because M8 stores chat messages as episodes. The harness gained an optional `bindingId` on secret pieces so `mock-embedding-key` needs no pinned destination. |
 
 ## Open questions (each with a recommended answer)
 

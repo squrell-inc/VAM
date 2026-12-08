@@ -20,7 +20,7 @@ when:
   - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/node/model-usage?by=model", status: 200, contains: '"modelId":"mock-embed"', lacks: '"costMicro":0,' }
   - expect: { thread: { role: assistant, contains: "ok" } }
 then:
-  - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/node/model-usage?by=model", status: 200, lacks: '"calls":1,' }
+  - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/node/model-usage?by=model", status: 200, lacks: '"modelId":"mock-embed","model":"mock-embed","calls":"1"' }
 guards:
   - vam:brokers/vam-memory/src/recall.rs
   - vam:brokers/vam-memory/src/remember.rs

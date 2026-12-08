@@ -29,6 +29,7 @@ proves:
   - brokers/vam-memory/src/ingest.rs::text_over_4000_chars_is_refused
   - brokers/vam-memory/src/ingest.rs::episode_memory_off_refuses
   - recall-finds-a-fact-by-meaning-with-the-org-embedding-model
+  - recall-falls-back-to-keywords-when-the-embedder-is-down
   - node-init-installs-the-memory-broker-with-an-embedding-model
 ---
 
