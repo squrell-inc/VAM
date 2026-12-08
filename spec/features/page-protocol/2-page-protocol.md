@@ -49,7 +49,6 @@ only through bridge v1. Org admins set the theme and brand fonts. The CSP is enf
 - `page_publish`, page records, versions, pins, dashboard (lane 2); `onAction` handlers (lanes 4, 6).
 - `page` catalog kind (design question 13); a `page_check` tool or CLI (Later).
 - Dark theme, per-App themes, more lockable items, bridge v2 (Later).
-- A Tauri print command (design question 8; only if 1a says so).
 
 ## Requirements
 
@@ -130,7 +129,8 @@ Proves: Unproven (unit tests: vam-orchestrator page_clean)
 Status: pending
 
 **PP-R11** WHEN `cargo deny` runs THE SYSTEM SHALL pass with an MPL-2.0 exception for `lightningcss`
-and `cssparser` only, like `webpki-roots` (`deny.toml:10-31`).
+family only (`lightningcss`, `lightningcss-derive`, `cssparser`, `cssparser-macros`,
+`cssparser-color`, `parcel_selectors`, `dtoa-short`), like `webpki-roots` (`deny.toml:10-31`).
 Proves: Unproven (CI cargo deny job)
 Status: pending
 
@@ -163,7 +163,7 @@ Status: pending
 Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
 Status: pending
 
-**PP-R68** WHEN the app loads the frame document THE SYSTEM SHALL load it by the method 1a chose.
+**PP-R68** WHEN the app loads the frame document THE SYSTEM SHALL load it as a `blob:` URL (the method 1a chose).
 Depends on: 1a spike result (load method).
 Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
 Status: pending
@@ -338,12 +338,12 @@ Contract: PUT /v1/node/theme/fonts/{name}, 400
 Status: pending
 
 **PP-R49** WHEN a font is named by a theme token and a `users:admin` caller sends `DELETE` for it THE SYSTEM SHALL answer 409 and delete nothing.
-Proves: a-font-the-theme-uses-cannot-be-deleted
+Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it (last steps)
 Contract: DELETE /v1/node/theme/fonts/{name}, 409
 Status: pending
 
 **PP-R50** WHEN the desktop app runs THE SYSTEM SHALL enforce the same CSP with `ipc: http://ipc.localhost` and a `devCsp` for Vite.
-Depends on: 1a spike result (CSP violation list fixed first). Proves: Unproven (read in review; desktop check on each webview recorded in the PR)
+Depends on: 1a spike result (CSP violation list fixed first). Proves: Unproven (read in review; desktop check on a built app on each webview, covering boot, sign-in, a thread and a connector page, recorded in the PR)
 Status: pending
 
 **PP-R51** WHEN a page file is not valid UTF-8 THE SYSTEM SHALL refuse it with `NotUtf8`.
@@ -391,6 +391,14 @@ Status: pending
 Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
 Status: pending
 
+**PP-R76** WHEN a form in the frame is submitted THE SYSTEM SHALL have the runtime call `preventDefault` on it (WebView2 shows its blocked page after a blocked `form-action`; 1a).
+Proves: Unproven: runtime.js unit test (jsdom) submit prevented; an-action-in-a-read-only-page-is-refused-by-the-app
+Status: pending
+
+**PP-R77** WHEN the app sends `print` on macOS desktop THE SYSTEM SHALL print the frame document through a Tauri print command, because frame `print()` does nothing in WKWebView (1a). Desktop IPC command only, no HTTP route.
+Proves: Unproven (unit test for the print document; cargo test for the print window; the owner's Mac check recorded in the PR)
+Status: pending
+
 **PP-R58** WHEN a theme is stored THE SYSTEM SHALL hold `locale` and `currency` fields (defaults `en`, `EUR`) for Blocks format calls, and `PUT /v1/node/theme` SHALL answer 400 `InvalidContract` for a bad value.
 Proves: a-theme-that-breaks-the-rules-is-refused
 Contract: PUT /v1/node/theme, 400
@@ -419,3 +427,9 @@ Squrell-App `e2e/page-frame.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-08 | PP-R68 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | Load method fixed to `blob:` from 1a. |
+| 2026-12-08 | PP-R76 (new) | B | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | Runtime prevents every form submit (1a: WebView2 blanks the frame otherwise). |
+| 2026-12-08 | PP-R77 (new) | B | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | macOS Tauri print command; removed from Out of scope. No HTTP route. |
+| 2026-12-08 | PP-R50 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | Desktop check covers signed-in views on a built app on each webview (1a proved them only in dev mode). |
+| 2026-12-08 | PP-R11 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | The lightningcss family is seven MPL-2.0 crates, not two (breakdown, crates.io). |
+| 2026-12-08 | PP-R49 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | Proof folded into the font scenario so the phase has eight scenarios (playbook cap). |

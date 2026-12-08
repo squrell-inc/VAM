@@ -188,3 +188,364 @@ section; no release (1a ships with 1b's lane release).
 - Keep `.gitattributes` LF for hashed scripts (Windows autocrlf changed the CSP hash).
 - Seen in the owner's dev smoke, not frame or CSP findings: `Failed to fetch runs` / `Failed to create
   run` warnings while the reply still arrives; duplicate React key on the thread list.
+
+### Phase 1b — Page protocol
+
+**Goal:** vamd checks an agent's HTML page and returns a clean page or typed issues; org admins set
+the theme and brand fonts through six new routes; the app shows a clean page in the locked frame
+with our runtime, the org theme and bundled fonts, talks to it only through bridge v1, and enforces
+the CSP on web and desktop.  
+**Depends on:** 1a closed 2026-12-08 (Squrell-App #75, #76). VAM lane `feat/page-protocol` at
+`1e58fa6`; Squrell-App lane `feat/page-protocol` at `9b8854d`.  
+**Spec:** `spec/features/page-protocol/2-page-protocol.md` on VAM `feat/page-protocol` (approved
+2026-12-08 09:50Z, coordinator for Roshan; PP-R1 to PP-R75, plus two proposed below).  
+**Plan:** not approved (breakdown below).  
+**Exit:** every wave merged with its CI green; the eight scenarios below `active` and green (three
+VAM process scenarios in the VAM wave PRs' `CI:` runs, five Squrell-App titles strict-green in
+`E2E_SPECS`); every PP-R `Status: met` (unit-proven ones with the named tests, PP-R11 at the release
+PR's `cargo deny`, PP-R50 with the desktop results table in the W6 PR body).
+
+**Pending spec changes** (proposed to the coordinator; each marked so it can be dropped without
+breaking the plan. If dropped, delete the item lines that cite it.)
+
+- **P1 (approved by the coordinator 10:29Z, in the spec)** PP-R68 reads "load it as a `blob:` URL" (1a finding). Dropped: PP-R68
+  still points at 1a, which named `blob:`; no plan change.
+- **P2 (approved by the coordinator 10:29Z, in the spec)** new **PP-R76**: WHEN a form in the frame is submitted THE SYSTEM SHALL
+  have the runtime call `preventDefault` on it (WebView2 shows its blocked page after a blocked
+  `form-action`). Proves: runtime.js unit test (jsdom) submit prevented;
+  `an-action-in-a-read-only-page-is-refused-by-the-app`.
+- **P3 (approved by the coordinator 10:29Z, in the spec)** new **PP-R77**: WHEN the app sends `print` on macOS desktop THE SYSTEM
+  SHALL print the frame document through a Tauri print command (frame `print()` does nothing on
+  WKWebView). Desktop IPC command, no HTTP route. Proves: Unproven (cargo test for the print
+  document; the owner's Mac check recorded in the W6 PR). Also removes "A Tauri print command" from
+  the spec's Out of scope.
+- **P4 (approved by the coordinator 10:29Z, in the spec)** PP-R50's desktop check covers signed-in views (a thread, a connector
+  page) on a built app on each webview.
+- **P5 (raised by this breakdown, class A, recorded in the spec)** PP-R11 cannot pass as worded: the
+  MPL-2.0 crates `lightningcss` pulls in are `lightningcss`, `lightningcss-derive`, `cssparser`,
+  `cssparser-macros`, `cssparser-color`, `parcel_selectors` and `dtoa-short` (crates.io, checked
+  2026-12-08; with `default-features = false, features = ["visitor"]`). Proposed text: "an MPL-2.0
+  exception for the `lightningcss` crate family only (those seven crates)".
+- **P6 (raised by this breakdown, class A, recorded in the spec)** PP-R49's Proves line moves into
+  `an-org-admin-uploads-a-brand-font-and-members-fetch-it`, so the phase has eight scenarios, not
+  nine (playbook §3: 3 to 8). Dropped: keep `a-font-the-theme-uses-cannot-be-deleted` as a ninth
+  scenario in W0 and W1; nothing else changes.
+
+**Code map** (VAM `1e58fa6`, Squrell-App `9b8854d`)
+
+VAM:
+- No `crates/vam-page`, no `spec/page/`. Workspace members `Cargo.toml:3-22`. `html5ever` 0.38.0
+  and `markup5ever_rcdom` 0.38.0+unofficial already in `Cargo.lock:1462`, `:2107` (via `htmd`).
+  **Gotcha (PP-R63):** `RcDom` drops source lines; html5ever reports them through
+  `TreeSink::set_current_line`, so the cleaner needs a thin sink wrapper that records the line on
+  each `create_element`. `lightningcss` (1.0.0-alpha.72) defaults pull `bundler`, `nodejs`,
+  `sourcemap` (rayon, dashmap): use `default-features = false, features = ["visitor"]`.
+- `deny.toml:28-31` holds the one MPL exception (`webpki-roots`); `[graph] all-features = true`.
+  `cargo deny` runs only in `scripts/e2e/check-release-gate.sh:26-33` (PRs into `main`) and
+  `release.yml:67`, not in the fast tier, so PP-R11 is proven locally in W2 and in CI at the
+  release PR.
+- Single-row pattern: `node_notify.rs:151-162` (table), schema init `workflow.rs:694`, routes
+  `api/node_notify.rs:21-62` (GET/PUT, `require_idempotency_key` at `:62`, which checks presence
+  only; there is no shared replay store, each route keeps its own), router merge
+  `api/mod.rs:255`. Scopes `keys.rs:23` (`users:admin`), `node:read` in member, publisher and
+  org-admin defaults (`:83`, `:96`, `:69`). Per-route body cap precedent: `api/images.rs:26`
+  (`DefaultBodyLimit::max`); axum's default is 2 MB, so the font route needs its own limit to
+  answer 413 itself. Audit: `workflow.rs:3061` `record_audit_event` (used at `api/mod.rs:3558`).
+- Workspace read for `page_clean.rs`: `vam-storage/src/workspace_read.rs:136`
+  `read_workspace_file_from_head(layout, ws, path, max_bytes)`.
+- `docs/api/openapi.yaml:288` `/v1/node`; a change regenerates the TS SDK types
+  (`sdk/typescript` `npm run gen`; CI `rust.yml:260` "Types match docs/api/openapi.yaml") and the
+  route sweep test reads the paths (`tests/apps_api.rs:809`).
+- e2e: `identity-request` (`crates/vam-e2e/src/identity.rs:146`) sends JSON bodies only and
+  matches JSON fields only: no raw body, no content type, no response headers. The font scenario
+  needs all three. Node-wide writes get a teardown (precedent: the default assistant,
+  `e2e/README.md:490`). Pieces `org-administrator` (OrgAdmin, `users:admin`), `org-member`.
+
+Squrell-App:
+- No `src/pageframe/`, no `public/fonts/`. `index.html:7-11` Google Fonts link.
+  `src/jig/specDigest.ts` + `specDigest.test.ts` are the vendoring pattern. vitest runs in jsdom
+  (`vite.config.ts:129-133`), so runtime.js tests live here, on the vendored copy.
+- `src-tauri/tauri.conf.json`: `withGlobalTauri: false` (1a), `security.csp: null`.
+  `capabilities/default.json` grants plugins to `windows: ["main"]` only. `lib.rs:391` `vamd_get`
+  returns `String`, so brand-font bytes on desktop need a bytes command. 1a spike code:
+  `lib.rs:5-6`, `:2500`, `:2661` (`frame-spike` feature), `src-tauri/frame-spike.conf.json`,
+  `spike/frame/`, `e2e/*.spike.ts`, `.github/workflows/frame-spike.yml` (dispatch, or the
+  `run-frame-spike` PR label).
+- `nginx.conf` sends report-only in every app location; `pr-tests.yml` step "nginx CSP header"
+  asserts report-only and **no** enforcing header (flips in W6). `E2E_SPECS` in `pr-tests.yml`.
+  Pending convention: `const pending = () => test.fail(!strict, "not built yet")` with a strict env
+  switch (`e2e/my-assistant.spec.ts:20-29`); mocks with an allowlist and `expectNoUnmockedCalls`.
+- **No page surface exists until lane 2** (no route shows a page, no card is a page). The five
+  Playwright titles need a mount point: question 2.
+- Squrell-App is private: Actions minutes are billed (Windows about 2x, macOS about 10x Linux).
+
+**How the desktop checks get done (PP-R50, P3, P4)**
+
+One dispatch-only workflow, reused from 1a: `frame-spike.yml` becomes `desktop-check.yml` and
+builds the real app (debug, no bundle) with the real `tauri.conf.json` CSP and a `desktop-check`
+cargo feature (replaces `frame-spike`): an init script on the main window records
+`securitypolicyviolation` events, failed IPC and whether the page frame's runtime sent `ready`, for
+each view it visits, then writes `desktop-check-<os>.json` and quits.
+- **Windows and Linux (CI, one dispatch, at most two):** a small stub vamd started in the job
+  (Node, serves the existing e2e fixture JSON for login, `/v1/me`, a thread and a connector page,
+  and the theme) lets the app sign in; the script visits the thread, the connector page and the
+  page-frame harness route (question 2). About 45 billed minutes per dispatch.
+- **macOS (the owner's Mac, about 30 min through Remote Control):** `yarn desktop:check` builds the
+  same feature; he signs in to his real node, opens a thread and a connector page, opens the
+  harness page, and presses Print (P3: the print dialog shows the page). A `macos-latest` dispatch
+  only if he cannot.
+
+**Scenario delta**
+
+| # | Scenario | Change | Layer | Given | Proves | Red for the right reason (W0) |
+|---|---|---|---|---|---|---|
+| T1 | `an-org-admin-sets-the-theme-and-every-member-reads-it` | new | VAM process | `org-administrator`, `org-member` | PP-R24, PP-R25 (PP-R23 by use) | `when.1` admin `PUT /v1/node/theme` answers 404, class `product` |
+| T2 | `a-theme-that-breaks-the-rules-is-refused` | new | VAM process | `org-administrator` | PP-R26, PP-R58 | `when.1` expects 400 `InvalidContract` for a bad hex, gets 404 |
+| T3 | `an-org-admin-uploads-a-brand-font-and-members-fetch-it` | new | VAM process | `org-administrator`, `org-member` | PP-R27, R28, R29, R44, R45, R46, R47, PP-R49 (P6) | `when.1` font PUT answers 404 |
+| F1 | `a-page-shows-in-the-locked-frame-with-the-org-theme` | new | Squrell-App `e2e/page-frame.spec.ts`, Desktop Web, vamd mocked | theme with locked logo and brand, one brand font; fixture page naming it, with page CSS that tries to recolour links | PP-R16, R67, R68 (P1), R17, R41, R42 | no frame with the page's title on the harness route |
+| F2 | `a-link-in-a-page-opens-only-after-the-app-confirms` | new | same | page with an `https:` link (`data-vam-href`) | PP-R19, R69, R70, R71 | no frame (as F1) |
+| F3 | `a-bad-bridge-message-is-dropped-and-a-flood-stops-the-frame` | new | same | plain page | PP-R18 | no frame (as F1) |
+| F4 | `an-action-in-a-read-only-page-is-refused-by-the-app` | new | same | page with a `data-vam-action` form, mounted `readOnly` | PP-R20, PP-R76 (P2) | no frame (as F1) |
+| F5 | `a-page-whose-runtime-does-not-start-shows-static` | new | same | runtime blocked (harness option, question 2); a page with `format: 2` | PP-R21, PP-R43 | no frame (as F1) |
+
+T1 to T3 assert through the API only (status, JSON fields, the font bytes' digest and `ETag`); F1
+to F5 through what a user sees (computed colour of a link and `.vam-accent`, the logo in the label
+strip and in the page, "Made by an agent", the confirm and its 0.5 s arm, `inert` on the frame, the
+message text in `[data-vam-message]`, the reload banner, "Update the app to view this page") and
+console warnings. F3: a message posted from the main window and malformed ones from the frame
+(Playwright `frame.evaluate`) are dropped with a warning; after 101 drops a valid `open` draws no
+confirm. F4 also asserts the frame is still on the page after the submit (P2). Wrong reasons (any
+fails W0 review): a failure in arrange, a test timeout, an unmocked call, a pass without the strict
+switch; for T1 to T3 any class other than `product`.
+
+Unit-test proven, no scenario: PP-R1 to R11, R12 to R15, R22, R30, R31, R32, R33, R34 to R40,
+R48, R50 (desktop check), R51 to R57, R59 to R66, R72 to R75, R77 (P3). Each item names its tests.
+
+**Must stay green:** the five current `E2E_SPECS` files, `src/jig/specDigest.test.ts`,
+`src/config/tauriConfig.test.ts`, all of `yarn test`; VAM fast tier and the route sweep test.
+
+**Items**
+
+- [ ] **PP-1b.0** (W0, VAM; no requirement flips): T1 to T3 as `status: pending` with
+  `expectFail { step: when.1, class: product }`; `guards` on the new theme files. Harness, in
+  `vam-e2e` `identity-request`: `bodyFile: <world/fixtures path>` (raw bytes) with `contentType`,
+  `padTo: <bytes>` (for the 2 MiB + 1 case, no large file in the repo), and
+  `headers: { <name>: <matcher> }` and `bodySha256: <hex | {{remembered}}>` on the answer; `check`
+  lints them; README lines. Teardown: a scenario that writes `/v1/node/theme` or
+  `/v1/node/theme/fonts/*` gets the theme reset (bootstrap key) and its fonts deleted at teardown,
+  404/405 ignored (route missing before W1). Fixtures: `world/fixtures/fonts/` with a tiny valid
+  WOFF2 (`wOF2` magic) and a non-WOFF2 file. Check: each of T1 to T3 red at `when.1`, class
+  `product`, via `scripts/e2e/run.sh --scenarios`.
+- [ ] **PP-1b.0b** (W0, Squrell-App; no requirement flips): `e2e/page-frame.spec.ts` with F1 to F5,
+  each starting with `pending()`, strict switch `PAGE_FRAME_STRICT=1`, 5 s action and expect
+  timeouts, Desktop Web only, `afterEach` `expectNoUnmockedCalls`. `e2e/fixtures/pageFrameMock.ts`
+  in the `myAssistantMock.ts` style: signed-in user; `GET /v1/node/theme` (the 4.6 shape);
+  `GET /v1/node/theme/fonts/{name}` (WOFF2 bytes, `ETag`); the screens' existing calls; anything
+  else 404 and recorded. Fixture `CleanPage` JSON per scenario (shapes from design section 3) handed
+  to the harness route by `page.addInitScript` (question 2). Add the spec to `E2E_SPECS`.
+- [ ] **PP-1b.1** (W1; PP-R23, R24, R25, R26, R31, R58, R59): `node_theme.rs`: table as design
+  section 3 (`CHECK id = 1`, `updated_by`), init beside `node_notify` in `workflow.rs`; `Theme`
+  struct (serde, `deny_unknown_fields`) with the closed token names, `logo`, `locked`, `locale`
+  (default `en`), `currency` (default `EUR`); validation: names, `#RRGGBB`, contrast 4.5:1 for
+  text/surface and brandText/brand (WCAG relative luminance), font tokens bundled (`fonts.json`) or
+  uploaded, logo `data:` PNG/JPEG/WebP/GIF/AVIF/SVG at most 64 KiB (magic bytes), `locked` subset of
+  `logo`/`brand`, body at most 96 KiB (route limit), locale and currency (question 7); one tone list
+  (Jig's five plus `accent`, `muted`) with its token map (question 6). VAM default theme as a const;
+  an unreadable row logs and answers the default. `api/node_theme.rs`: `GET /v1/node/theme`
+  (`node:read`; `bundledFonts` from `fonts.json`, `fonts` from the table), `PUT` (`users:admin`,
+  `Idempotency-Key`), 400 `InvalidContract`, 403. Audit record (actor, route, changed token names).
+  `spec/page/fonts.json` (the bundled list: family, weight or range, style, file; question 8),
+  `include_str!`'d. Tests: `node_theme::tests::{tables_created_on_start, default_when_unset,
+  default_when_row_unreadable, put_needs_users_admin, refuses_each_rule, contrast_ratio,
+  locale_and_currency_defaults_and_refusals, tones_are_the_seven, audit_names_changed_tokens}`.
+- [ ] **PP-1b.2** (W1; PP-R27, R28, R29, R30, R31, R44 to R49): `node_theme_fonts` table;
+  `GET /v1/node/theme/fonts` (list), `PUT /v1/node/theme/fonts/{name}?family=&weight=&style=`
+  (`users:admin`, `Idempotency-Key` required, raw body, `DefaultBodyLimit` just over 2 MiB so the
+  route answers 413 itself; slug, weight 100 to 900, style; `wOF2` magic; family not bundled; 409
+  on a 25th name; replace by name), `GET .../{name}` (bytes, `ETag` = digest, 404),
+  `DELETE .../{name}` (204, 404, 409 when a theme font token names its family). Idempotency:
+  question 9. Audit with the digest. `docs/api/openapi.yaml` six paths; `sdk/typescript`
+  `npm run gen`; docs page section in `orchestrator/api.md`. Tests:
+  `node_theme::tests::{font_put_refuses_bad_magic_bundled_family_bad_slug_weight_style,
+  font_put_over_2mib_is_413, twenty_fifth_font_is_409, font_put_needs_key_and_repeat_stores_once,
+  font_get_etag_and_404, font_delete_204_404_and_409_when_used, font_audit_has_digest}`; T1 to T3
+  green.
+- [ ] **PP-1b.3** (W2; PP-R1, R2, R5, R8, R51, R52, R60 to R63, R9): new crate `crates/vam-page`
+  (workspace member, `thiserror`, no I/O, no async, no `unwrap`): `FileSource`, `clean`,
+  `CleanOptions { limits, allowed_fonts }`, `CleanPage`, `PageIssue` (kind, severity, file, line,
+  col for CSS, message, fix), `INVALID_PAGE_PREFIX`. Byte caps before parsing, UTF-8 check, html5ever
+  parse through a line-recording sink, element and attribute allowlists from design 4.1 as one
+  table, depth and element caps, assets by magic bytes with per-type and total caps, re-serialise
+  `body` only from the allowlisted tree (anything unknown is refused, never copied). Warnings
+  (`MissingAlt`, `UnlabeledInput`, `UnknownFont`, `ChromiumOnly`, `HeadingOrder`). Tests per spec
+  Proves names: `elements_and_attributes`, `issue_position`, `assets`, `caps`, `warnings`, `utf8`,
+  `link_elements`, plus a hostile-input table (mixed case, entities, `javascript:` with
+  whitespace and entities, SVG `use` to outside, `srcset`, `formaction`, namespaced attributes).
+- [ ] **PP-1b.4** (W2; PP-R3, R4, R6, R7, R34 to R38, R53, R64, R65, R66): SVG rules (`href` only
+  `#id`; `animate`/`set` not on `href` or `on*`); links (`#id` kept, `http(s):`/`mailto:` moved to
+  `data-vam-href`, other schemes and relative pages `BadScheme`, meta refresh `Redirect`); CSS with
+  lightningcss (`visitor`): `@import`/`@namespace`, `url()` and `@font-face src` to assets or small
+  `data:image/*`, `--vam-*` set, `!important` in `style`, local `.css` links inlined in source order;
+  `data-vam-*` from design 4.3 only, action names, `actions` list, `<img data-vam-logo>` without
+  `src`. Tests: `svg`, `links`, `css`, `reserved`, `logo`.
+- [ ] **PP-1b.5** (W2; PP-R10, R11): `orchestrator/src/page_clean.rs`: `FileSource` over the
+  workspace head (`read_workspace_file_from_head` with the cap), `spawn_blocking` + 2 s timeout +
+  `catch_unwind`, `page check failed, try again` and a log on panic or timeout, issues joined after
+  `invalid page: `; no caller yet (lane 2). `deny.toml` exception per P5 (or per PP-R11 as written if
+  P5 is dropped, which will fail `cargo deny`). Tests: `page_clean::tests::{clean_page_from_head,
+  issues_start_with_prefix, panic_gives_try_again, timeout_gives_try_again}`; local
+  `cargo deny --exclude-dev check licenses` pasted.
+- [ ] **PP-1b.6** (W3, VAM PR; PP-R12 source, PP-R13, R14, R22, R39, R40, R54, R56, R72, PP-R76):
+  `spec/page/runtime.js` (ES2020, no build, about 400 lines; reads only `data-vam-*`; accepts only
+  `window.parent`; screens, go, toggle, sort, filter in memory; auto height with `size` clamped 40 to
+  20 000; `#id` clicks handled (no native follow, 1a) and sent as `scroll` in auto mode; `data-vam-href`
+  click sends `open`; `action` and `result` with restore and `[data-vam-message]` as text; `print`:
+  `vam-print`, all screens, `details` open, `print()`; `slide {n}` on decks only; `init` with
+  `restore`; `ready` once with its sha256 (question 3); `preventDefault` on every submit (P2)),
+  `spec/page/base.css` (theme variables in `vam.base`, the locked rules for links, buttons,
+  `.vam-accent`, logo), `spec/page/bridge.schema.json` (design 4.4, the four app-to-frame and five
+  frame-to-app types with rates). `.gitattributes`: `spec/page/** text eol=lf` (1a: CRLF changed the
+  hash).
+- [ ] **PP-1b.7** (W3, Squrell-App PR; PP-R12 to R14, R22, R39, R40, R54, R56, R72, PP-R76):
+  vendor `spec/page/` into `src/pageframe/spec/`; `src/pageframe/specDigest.ts` (+ test) pinning the
+  digest as Jig does; `src/pageframe/runtime.test.ts` (jsdom, loads the vendored file): the spec
+  Proves titles (screens, toggle, sort, filter; size clamp; restore; scroll; print; ready hash; go to
+  slide; slide ignored outside decks) and "submit is prevented".
+- [ ] **PP-1b.8** (W4; PP-R15, R16, R67, R68, R17, R41, R42, R21, R43, R22, R55, R57, R73, R74, R75):
+  `src/pageframe/`: `SANDBOX` constant and `PageFrame` (`referrerpolicy="no-referrer"`, title);
+  `buildFrameDocument(page, theme, fonts, opts)` in the PP-R16 order (frame CSP meta with the runtime
+  hash, `@font-face` as `data:` only for `page.fonts`, `@layer vam.locked, vam.base;`, theme
+  variables and `base.css`, locked items `!important`, page CSS, body, runtime; tile mode leaves the
+  runtime out); load as `blob:` (P1) and revoke on rebuild; theme from `GET /v1/node/theme`
+  (`src/services/pageTheme.ts`, web `apiGet`, desktop `vamd_get`), brand fonts by GET (desktop: new
+  `vamd_get_bytes` command returning base64, registered in `generate_handler!`); logo filled from the
+  theme and drawn in the label strip with the agent name and "Made by an agent"; states
+  `Building/Loading/Ready/Static/Refused` (3 s `ready` timer, reload banner; `format > 1` refused
+  with "Update the app to view this page"); rebuild with `restore` on theme change or reload; tile
+  mode (no runtime, fixed size, no `ready`, no Static, rebuild with no message); deleted brand font
+  falls back silently. Harness route (question 2). Tests:
+  `src/pageframe/sandbox.test.ts::sandbox flags`, `frameDocument.test.ts::order, fonts only those named,
+  data URLs, locked layer`, `PageFrame.test.tsx::{tile mode (four cases), font fallback, static after 3 s,
+  refused when format is newer, rebuild with restore}`. Turns F1 and F5 green.
+- [ ] **PP-1b.9** (W4; PP-R32): 12 OFL WOFF2 Latin files in `public/fonts/` with their OFL texts,
+  matching `fonts.json`; app `@font-face` for Hanken Grotesk; the Google Fonts link and preconnects
+  removed from `index.html`. Tests: `src/pageframe/bundledFonts.test.ts::{public/fonts holds the 12
+  files fonts.json lists, index.html has no Google Fonts link}`.
+- [ ] **PP-1b.10** (W5; PP-R18, R19, R20, R69, R70, R71): `src/pageframe/bridge.ts` validator
+  (source is the frame's `contentWindow`, origin `"null"`, envelope `{vam: "bridge", v: 1}`, type,
+  fields and rates from `bridge.schema.json`; drop with a console warning and a counter; `Stopped`
+  after 100 drops, listener removed); link-out confirm drawn by the app outside the frame (http,
+  https, mailto, at most 2 048 chars; frame `inert` while it shows; buttons armed after 0.5 s; opens
+  only on confirm: web `window.open(url, "_blank", "noopener,noreferrer")`, desktop the opener
+  plugin); `action` with `readOnly` or no `onAction` answered with
+  `result {clickId, ok: false, message: "Actions are not available here"}`. Tests:
+  `bridge.test.ts::{wrong source, wrong origin, bad envelope, unknown type, bad fields, over rate,
+  stops after 100}`, `LinkConfirm.test.tsx::{inert, arms after 0.5 s, opens only on confirm}`,
+  `PageFrame.test.tsx::read-only action refused`. Turns F2, F3, F4 green.
+- [ ] **PP-1b.11** (W6; PP-R33): `nginx.conf` enforced `Content-Security-Policy` (design 4.5 web
+  policy with `'sha256-<runtime>'`), report-only removed, in every app location; the "nginx CSP
+  header" step flipped (enforcing header with the hash, no report-only). `src/pageframe/cspHash.test.ts`:
+  the hash in `nginx.conf` and `tauri.conf.json` equals the sha256 of the vendored `runtime.js`.
+  Question 4 (no report-only release).
+- [ ] **PP-1b.12** (W6; PP-R50, P4): `tauri.conf.json` `security.csp` (web policy plus
+  `ipc: http://ipc.localhost` in `connect-src`) and `devCsp` for Vite (HMR socket, inline preamble);
+  `tauriConfig.test.ts` cases for both. `desktop-check.yml` and the `desktop-check` feature as in the
+  section above; the 1a spike harness, `frame-spike` feature, `frame-spike.conf.json` and the two
+  `*.spike.ts` specs deleted (1a question 5). Results table (Windows, Linux, macOS × boot, sign-in,
+  thread, connector page, page frame `ready`, violations) in the PR body.
+- [ ] **PP-1b.13** (W6; PP-R40 desktop, PP-R77 / P3): Tauri command `print_page(html)` used by
+  `PageFrame.print()` only on macOS desktop (elsewhere it posts `print`): the app builds a print form
+  of the frame document (no runtime script, all screens shown, `details` open, CSP meta with
+  `script-src 'none'`), opens a hidden window labelled `page-print` (in no capability), denies every
+  navigation after the first load, calls `print()` and closes it. Tests:
+  `printDocument.test.ts::no script, CSP meta, screens shown, details open`;
+  `cargo test print_page` (window label, navigation denied) run locally and pasted; the owner's Mac
+  check.
+
+**Waves**
+
+VAM PRs run the fast tier plus their `CI:` scenarios (free, public repo); every wave is `lane: no`
+(no VM path). Squrell-App has no CI-tier parser: its `CI:` line names what the wave turns green;
+`pr-tests.yml` always runs tsc, vitest and the mocked `E2E_SPECS`. Push once when ready, fixes
+batched in one push, at most one re-run for an infrastructure failure. A W3 pair is one agent and
+two PRs: the VAM PR merges first, then the Squrell-App PR pins the merged digest.
+
+| Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | Local check (once before the push) | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | PP-1b.0, 1b.0b | none (T1 to T3, F1 to F5 red, right reason) | none | VAM and Squrell-App (2 PRs) | Sonnet 5.5 low (scenarios, a mock and two small harness fields in an existing style) | ~200K tokens, 90 min | approval | VAM: `cargo run -p vam-e2e -- check`; `scripts/e2e/run.sh --scenarios <T1,T2,T3>` (each red at `when.1`, `product`); `scripts/ci/local.sh --fast --base origin/feat/page-protocol`. App: `yarn tsc --noEmit`; `PAGE_FRAME_STRICT=1 npx playwright test --project='Desktop Web' e2e/page-frame.spec.ts` (all five fail at the step in the table); non-strict over `E2E_SPECS` (all pass) | VAM `CI: scenarios=an-org-admin-sets-the-theme-and-every-member-reads-it,a-theme-that-breaks-the-rules-is-refused,an-org-admin-uploads-a-brand-font-and-members-fetch-it` (pending); App `CI: e2e=a-page-shows-in-the-locked-frame-with-the-org-theme,a-link-in-a-page-opens-only-after-the-app-confirms,a-bad-bridge-message-is-dropped-and-a-flood-stops-the-frame,an-action-in-a-read-only-page-is-refused-by-the-app,a-page-whose-runtime-does-not-start-shows-static (all pending)` | [ ] | |
+| 1 | PP-1b.1, 1b.2 | T1, T2, T3 | PP-R23 to R31, R44 to R49, R58, R59 | VAM | Sonnet 5.5 medium (two tables, six routes, a binary route with its own body limit, idempotency and audit, OpenAPI and SDK regen) | ~350K tokens, 150 min | 0 | `scripts/ci/local.sh --fast --base origin/feat/page-protocol --scenarios <T1,T2,T3>`; `cd sdk/typescript && npm run check:gen` | `CI: scenarios=an-org-admin-sets-the-theme-and-every-member-reads-it,a-theme-that-breaks-the-rules-is-refused,an-org-admin-uploads-a-brand-font-and-members-fetch-it` | [ ] | |
+| 2 | PP-1b.3, 1b.4, 1b.5 | unit: vam-page, page_clean | PP-R1 to R11, R34 to R38, R51 to R53, R60 to R66 | VAM | Opus 5.5 high (the HTML and CSS allowlist is the security boundary for model-written content; brief asked for it, outside playbook §2: question 11) | ~600K tokens, 240 min | 0 (independent of 1) | `scripts/ci/local.sh --fast --base origin/feat/page-protocol` (new crate forces the workspace); `cargo deny --exclude-dev check licenses` (pinned tool from `scripts/release/install-tool.sh`), pasted | `CI: tests=workspace` (PP-R11's CI proof is the release PR's `cargo deny`) | [ ] | |
+| 3 | PP-1b.6, 1b.7 | unit: spec digest, runtime (jsdom) | PP-R12, R13, R14, R22 (runtime side), R39, R40 (runtime side), R54, R56, R72, PP-R76 (P2) | VAM, then Squrell-App (2 PRs) | Sonnet 5.5 medium (both repos; plain JS with no build step against a fixed bridge table) | ~300K tokens, 150 min | 0 | VAM: `scripts/ci/local.sh --fast --base origin/feat/page-protocol`. App: `yarn tsc --noEmit`; `yarn test` | VAM: none beyond the fast tier. App `CI: unit=src/pageframe/specDigest.test.ts,src/pageframe/runtime.test.ts` | [ ] | |
+| 4 | PP-1b.8, 1b.9 | F1, F5 | PP-R15, R16, R17, R21, R22, R32, R41, R42, R43, R55, R57, R67, R68 (P1), R73, R74, R75 | Squrell-App | Sonnet 5.5 medium (document builder, theme and font loading on web and desktop with one new Tauri command, frame state machine, tile mode) | ~400K tokens, 180 min | 1 (theme shape), 3 (runtime) | `yarn tsc --noEmit`; `yarn test`; `cargo test --manifest-path src-tauri/Cargo.toml vamd_get_bytes`; `PAGE_FRAME_STRICT=1 npx playwright test --project='Desktop Web' e2e/page-frame.spec.ts -g "locked-frame\|does-not-start"`; non-strict `E2E_SPECS` | `CI: e2e=a-page-shows-in-the-locked-frame-with-the-org-theme,a-page-whose-runtime-does-not-start-shows-static unit=src/pageframe/sandbox.test.ts,src/pageframe/frameDocument.test.ts,src/pageframe/PageFrame.test.tsx,src/pageframe/bundledFonts.test.ts` | [ ] | |
+| 5 | PP-1b.10 | F2, F3, F4 | PP-R18, R19, R20, R69, R70, R71 | Squrell-App | Sonnet 5.5 medium (bridge validator and confirm; the orchestrator reads the validator in review: question 11) | ~250K tokens, 120 min | 4 | `yarn tsc --noEmit`; `yarn test`; strict `-g "link-in-a-page\|bad-bridge\|read-only"`; then all five strict; non-strict `E2E_SPECS` | `CI: e2e=a-link-in-a-page-opens-only-after-the-app-confirms,a-bad-bridge-message-is-dropped-and-a-flood-stops-the-frame,an-action-in-a-read-only-page-is-refused-by-the-app unit=src/pageframe/bridge.test.ts,src/pageframe/LinkConfirm.test.tsx` | [ ] | |
+| 6 | PP-1b.11, 1b.12, 1b.13 | nginx step (enforced), config and hash tests, desktop results table | PP-R33, R40 (macOS), R50 (P4), PP-R77 (P3) | Squrell-App | Opus 5.5 high (CSP enforcement on web and desktop and a new window that loads model-written HTML; brief asked for it: question 11) | ~350K tokens, 180 min plus the owner's Mac | 4 (fonts, harness), 5 | `yarn tsc --noEmit`; `yarn test`; the nginx step's script under Docker if available; `cargo test --manifest-path src-tauri/Cargo.toml --features desktop-check print_page`, pasted | `CI: unit=src/pageframe/cspHash.test.ts,src/config/tauriConfig.test.ts,src/pageframe/printDocument.test.ts step=nginx CSP header desktop=desktop-check.yml dispatch (windows, ubuntu; macos on the owner's Mac)` | [ ] | |
+
+**Order and cost.** W0 → W1 → W2 → W3 → W4 → W5 → W6, one at a time (W2 may swap with W1; W4 needs
+W1's shape and W3's runtime). Nine PRs: four VAM (free Actions), five Squrell-App (five billed PR
+runs of about 25 Linux minutes). One desktop dispatch in W6 (Windows and Linux, about 45 billed
+minutes), a second only after one batched fix. No paid macOS runner unless the owner says so.
+
+**Owner's part (W6).** About 30 minutes on his Mac through Remote Control: `yarn desktop:check`,
+sign in to his node, open a thread, a connector page and the harness page, press Print and confirm
+the dialog shows the page; note any CSP break.
+
+**Open questions** (each with a default)
+
+1. **Nine named scenarios, cap is eight.** Default: P6, fold PP-R49 into T3 (its last steps: set the
+   theme's heading font to the uploaded family, DELETE is 409, reset, DELETE is 204). If refused,
+   keep nine.
+2. **Mount point for the Playwright titles and the desktop check** (no page surface before lane 2).
+   Default: a harness route `#/dev/page-frame`, registered only when `import.meta.env.DEV` or the
+   build flag `VITE_PAGEFRAME_HARNESS=1` (set by `desktop-check` only, never by `release.yml` or the
+   deploy); it reads a `CleanPage` and options (`readOnly`, `tile`, agent name, a wrong runtime hash
+   for F5) from `window.__VAM_PAGE_FIXTURE__`, and the theme and fonts from the (mocked) routes. A
+   unit test fails if the route is reachable without the flag in a production build.
+3. **PP-R54: how the runtime knows its own sha256** (a file cannot hold its own hash). Default: it
+   hashes `document.currentScript.textContent` with `crypto.subtle.digest` before sending `ready`;
+   fallback, if `crypto.subtle` is missing in a webview: the app writes the hash into a
+   `<meta name="vam-runtime">` in the frame head and the runtime echoes it.
+4. **PP-R33 vs design 4.5 "report-only for one release, then enforced".** 1a's report-only never
+   reached `main` (it ships with this lane), so no field release ran report-only. Default: follow the
+   approved spec and enforce in 1b (the 1a violation list is only Google Fonts, removed in W4).
+   Alternative: release 1a's report-only to `main` first and enforce one release later.
+5. **PP-R11 crate list.** Default: P5 (seven crates of the lightningcss family). As written it fails.
+6. **PP-R59 "tones" in a theme** (the theme JSON has no tone field). Default: one tone list in the
+   theme module (`neutral info success warning danger accent muted`) with a fixed map to tokens
+   (`accent` → `brand`, `muted` → `muted`, `neutral` → `text`, the rest by name), a lookup that
+   refuses any other name, unit-tested; no new theme field. 1c's Blocks checker uses it.
+7. **PP-R58 valid locale and currency.** Default: locale a BCP 47 language tag
+   (`^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$`), currency `^[A-Z]{3}$`; no full ISO list.
+8. **Which 12 bundled fonts.** Default (all OFL, Latin subset): Hanken Grotesk, Inter, Source Serif 4,
+   Lora (each variable, roman and italic: 8 files), IBM Plex Sans 400 and 600, IBM Plex Mono 400 and
+   600 (4 files).
+9. **PP-R48 font idempotency.** No shared replay store exists. Default: PUT replaces by name, so a
+   repeat never makes a second row; a repeat with the same key and the same digest answers the stored
+   record and writes no second audit row. No new column.
+10. **P4 signed-in views on Windows and Linux.** Default: stub vamd in the dispatch (section above).
+    Fallback if the stub costs too much: Windows signed-in views on the team checklist at release,
+    Linux boot only (not shipped), recorded as a class A note as in 1a.
+11. **Models.** Opus 5.5 high for W2 and W6 is outside playbook §2 (Opus is the breakdown agent
+    only; the security boundary row says Sonnet high). Default: as briefed, Opus high for W2 and W6;
+    W5 (the bridge validator, also a boundary) on Sonnet 5.5 medium with the orchestrator reading
+    `bridge.ts` in review. The owner confirms before W2 starts (playbook §1).
+12. **How the app learns of a theme change** (PP-R22, R75; no push). Default: the theme query
+    refetches on window focus and after any theme write the app makes; the requirement is proven by
+    the unit tests that give `PageFrame` a new theme.
+13. **Where the app sends `print` from** (PP-R40, P3). Default: `PageFrame.print()` only; no Print
+    button in 1b (lane 2's page view adds one); the harness page has one for the checks.
+
+**Ambiguous or not buildable as written** (for the coordinator)
+
+- PP-R11: not buildable as worded (P5).
+- PP-R54: self-hash method unstated (question 3).
+- PP-R59: no tone field in the theme (question 6).
+- PP-R33: conflicts with design 4.5's report-only release (question 4).
+- PP-R57, R73 to R75 say "in chat or on the dashboard", but no card is a page until lane 2; proven on
+  `PageFrame` alone. PP-R10 "store nothing": nothing stores until lane 2; proven by the function's
+  result.
+- PP-R63: buildable, but needs a custom html5ever sink for HTML lines (code map).
+
+**Phase close:** all waves merged into the lane; the eight scenarios `active` and green; spec PP-R
+lines set to `met` with PR links and the P1 to P6 rows in the spec changes table; desktop results
+table in the W6 PR; team checklist (theme PUT and GET with curl, font upload, the web app loads with
+no CSP errors in the console, the desktop app signs in on Windows); release on the owner's word.
