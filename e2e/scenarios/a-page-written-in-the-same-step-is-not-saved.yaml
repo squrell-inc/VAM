@@ -19,11 +19,11 @@ guards:
   - vam:crates/vam-orchestrator/src/api/pages.rs
   - vam:crates/vam-runtime/src/skills.rs
 mock:
-  - when: { afterTool: write_file }
+  - when: { toolName: write_file }
     reply: { toolCall: { name: page_publish, args: { path: late.html, kind: document, title: Late } } }
-  - when: { afterTool: page_publish }
+  - when: { toolName: page_publish }
     reply: { text: Done. }
-  - when: { step: late }
+  - when: { step: late, stepStart: true }
     reply:
       toolCall:
         name: write_file
@@ -31,8 +31,8 @@ mock:
           path: late.html
           content: |
             <!doctype html>
-            <html lang="en"><head><meta charset="utf-8"><title>Late</title>
+            <html lang="en"><head><title>Late</title>
             </head>
             <body><h1>Late</h1></body></html>
 status: pending
-expectFail: { step: then.0, class: product }
+expectFail: { step: then.1, class: product }

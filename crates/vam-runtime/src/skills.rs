@@ -12,6 +12,7 @@ pub const STEP_COMPLETE_TOOL_NAME: &str = "step_complete";
 pub const START_PLAYBOOK_TOOL_NAME: &str = "start_playbook";
 /// Name of the read-only notification list tool.
 pub const NOTIFICATIONS_LIST_TOOL_NAME: &str = "notifications_list";
+pub const PAGE_PUBLISH_TOOL_NAME: &str = "page_publish";
 /// Name of the host tool that hands a job to another agent (PA-R201).
 pub const DELEGATE_RUN_TOOL_NAME: &str = "delegate_run";
 /// Run input with the agents `delegate_run` offers (host-written JSON `[{urn, label}]`).
@@ -563,6 +564,31 @@ pub fn notifications_list_tool_spec() -> ToolSpec {
     }
 }
 
+/// Host-exec tool that publishes a page from the workspace: vamd checks the file with the page
+/// cleaner, freezes a copy as a version and (with `show`) posts a card in chat. The host decides
+/// whether the run may call it (a permission rule on `builtin:page_publish`). The file must
+/// have been saved in an earlier step: vamd reads the newest turn commit, not the live files.
+pub fn page_publish_tool_spec() -> ToolSpec {
+    ToolSpec {
+        name: PAGE_PUBLISH_TOOL_NAME.to_string(),
+        description: "Publish a page you wrote in the workspace so the person can open it again. kind is `document` or `deck` (an HTML file; its images and fonts are the files it names) or `card`. The file must be saved in an earlier step: write it, then publish in your next step. title is 1 to 120 characters. size (`s`, `m` or `l`) is for cards only. refresh is an optional note, up to 1000 characters, on how to refresh the page. show (default true) posts the page in chat. Publishing the same path again adds a new version."
+            .to_string(),
+        input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
+            .to_string(),
+        execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+            HostExecSpec {
+                adapter_id: PAGE_PUBLISH_TOOL_NAME.to_string(),
+                config: Default::default(),
+            },
+        )),
+        required_secrets: vec![],
+        side_effect: SideEffectClass::MutableLocal as i32,
+        output_schema_json: String::new(),
+        timeout: None,
+        ..Default::default()
+    }
+}
+
 /// An agent the host offers `delegate_run` (run input `delegate_agents`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct OfferedAgent {
@@ -898,6 +924,8 @@ pub fn boot_candidate_tools(
     tools.extend(crate::outbox::tool_specs());
     // Offered only when the host advertises it (a permission rule opts in).
     tools.push(notifications_list_tool_spec());
+    // Offered only when the host advertises it (a permission rule on `builtin:page_publish`).
+    tools.push(page_publish_tool_spec());
     // Offered only when the host advertises it (a rule names `builtin:delegate_run`).
     tools.push(delegate_run_tool_spec(&current_delegate_agents()));
     // Offered only when the host advertises it (a rule of exactly `ask` on `builtin:ask_person`).

@@ -94,6 +94,8 @@ pub mod outbox;
 pub mod outcomes;
 pub mod owner;
 pub mod page_clean;
+pub mod page_publish;
+pub mod pages;
 #[cfg(test)]
 mod paging_store_tests;
 pub mod password;

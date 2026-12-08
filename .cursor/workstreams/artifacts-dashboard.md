@@ -199,14 +199,14 @@ a finding, no baseline run.
 
 **Items**
 
-- [ ] **PG-2a.1** (W1; PG-R1, R3, R4, R5, R33, R34) `page_publish` tool spec in
+- [x] **PG-2a.1** (W1; PG-R1, R3, R4, R5, R33, R34) `page_publish` tool spec in
   `vam-runtime/src/skills.rs` (host-exec, MUTABLE_LOCAL, schema with `path kind title size refresh show`;
   `kind` enum `card document deck`), host catalog entry and `is_internal_adapter`, dispatch in
   `host_tools.rs` to a new `orchestrator/src/page_publish.rs`. Field checks: title 1 to 120, `size` only
   on `card`, `refresh` up to 1 000, path normalised (`normalize_workspace_file_path`) else
   `page_not_found_in_workspace`, `app` or unknown kind `kind_not_supported`. Until W4, `card` also answers
   `kind_not_supported` (question 3). Tests: `page_publish` schema, path, kind, fields.
-- [ ] **PG-2a.2** (W1; PG-R2, R7, R9, R10, R11, R13, R36, R35 process half) Read from the newest
+- [ ] **PG-2a.2** (W1, PR 359 built it; PG-R2 waits on a decision about the same-step scenario, R35 microVM half is W2; PG-R2, R7, R9, R10, R11, R13, R36, R35 process half) Read from the newest
   complete turn commit of the run's Space (new store query beside `turn_commit.rs:719`); a
   `FileSource` over that commit's manifest (process backend); the cleaner via `page_clean::run_guarded`
   reads only the entry and the files it names. No commit, file not in it, or unreadable copy:
@@ -215,7 +215,7 @@ a finding, no baseline run.
   On pass: chunks into the shared CAS, one page manifest (a valid `MerkleManifest` named
   `page-<hash>` in `manifests_dir(space)`; files `index.html` and the assets; question 1), written
   before the row. Tests: unit for each error; the manifest parses for `gc.rs`.
-- [ ] **PG-2a.3** (W1; PG-R15, R16, R17, R19, R20, R21) `pages` and `page_versions` tables (design
+- [x] **PG-2a.3** (W1; PG-R15, R16, R17, R19, R20, R21) `pages` and `page_versions` tables (design
   section 3) at schema init; first publish of `(spaceId, path)` mints `pg_` (`spaces::mint_id`) with
   owner, Space, agent and thread from the leased run; again adds n+1 (never reused, `MAX(version)+1`
   in one transaction), sets `current_version`; version row with `manifest_hash`, `source_manifest`,
@@ -224,7 +224,7 @@ a finding, no baseline run.
   `show` true appends `outbox.card {source: "page", pageId, version, kind, title, size, card_id:
   "page:<pageId>"}` as a host card (`delegation.rs:1833` pattern). Tests: rows, version numbering,
   receipt, card event with and without `show`.
-- [ ] **PG-2a.4** (W1; PG-R22, R23, R24, R25, R26, R27, R48, R49, R50) `api/pages.rs`: the five routes
+- [x] **PG-2a.4** (W1; PG-R22, R23, R24, R25, R26, R27, R48, R49, R50) `api/pages.rs`: the five routes
   (scope `runs:write`; a page not owned by the caller is 404). `GET /v1/pages` newest first,
   `spaceId`, `kind`, `pageSize`, `pageToken` (shared paging helper `api/paging.rs`), 400 on a bad query;
   `GET /v1/pages/{id}[?version=n]` `{page, version:{version, createdAt, html, assets[]}}` read from the
@@ -281,7 +281,7 @@ infrastructure failure.
 | Wave | Items | Turns green | Requirements | Repo | Model | Lane | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 0 | PG-2a.0, 2a.0b | none (10 red, right reason) | none | VAM PR + Squrell-App draft PR (stays open for W3) | Sonnet 5.5 low (scenarios and mocks in existing styles) | no | ~150K tokens, 60 min | approval | VAM `CI: scenarios=an-agent-publishes-a-document-and-the-owner-reads-it-back,a-page-written-in-the-same-step-is-not-saved,a-refused-page-is-not-stored,publishing-the-same-path-again-adds-a-version,a-page-another-member-owns-reads-as-missing,deleting-a-page-removes-its-versions,an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page` (pending); App: draft, no run | [ ] | VAM #357, Squrell-App #83 (draft) |
-| 1 | PG-2a.1 to 2a.4 | 6 VAM process scenarios (all but Blocks) | see coverage | VAM | Sonnet 5.5 medium (new host tool across guest and orchestrator, two tables, five routes, OpenAPI and SDK) | yes (`vam-runtime` tool list) | ~500K tokens, 240 min | 0 | `CI: scenarios=an-agent-publishes-a-document-and-the-owner-reads-it-back,a-page-written-in-the-same-step-is-not-saved,a-refused-page-is-not-stored,publishing-the-same-path-again-adds-a-version,a-page-another-member-owns-reads-as-missing,deleting-a-page-removes-its-versions lane=yes` | [ ] | |
+| 1 | PG-2a.1 to 2a.4 | 6 VAM process scenarios (all but Blocks) | see coverage | VAM | Sonnet 5.5 medium (new host tool across guest and orchestrator, two tables, five routes, OpenAPI and SDK) | yes (`vam-runtime` tool list) | ~500K tokens, 240 min | 0 | `CI: scenarios=an-agent-publishes-a-document-and-the-owner-reads-it-back,a-refused-page-is-not-stored,publishing-the-same-path-again-adds-a-version,a-page-another-member-owns-reads-as-missing,deleting-a-page-removes-its-versions lane=yes` (same-step scenario stays pending: see PR) | [ ] PR open, 5 scenarios green locally | VAM #359 |
 | 2 | PG-2a.5, 2a.6 | unit only | R6, R12, R14, R18, R28, R35, R39 | VAM | Sonnet 5.5 medium (ext4 image read path in vam-storage and the orchestrator, start-up sweep) | yes (image read) | ~300K tokens, 150 min | 1 | `CI: scenarios=an-agent-publishes-a-document-and-the-owner-reads-it-back lane=yes` | [ ] | |
 | 3 | PG-2a.7, 2a.8 | 3 Squrell-App titles | R29 to R32, R37, R38, R40, R51 | Squrell-App (the W0 draft PR, marked ready) | Sonnet 5.5 medium (new route, side panel layout in a 2.3k-line view, service, card, deck view) | no | ~400K tokens, 180 min | 1 (route shape); may run beside W2 only if the orchestrator allows (different repo, no shared file) | `CI: e2e=a-published-card-shows-in-chat-in-a-fixed-frame,a-document-opens-in-the-viewer-and-prints,a-deck-opens-in-the-viewer unit=src/utils/outbox.test.ts,src/pageframe/PageFrame.test.tsx` | [ ] | |
 | 4 | PG-2a.9 | `an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page` | R8, R44, R45, R46 | VAM | Sonnet 5.5 medium (wires a new module behind a cargo feature; publish and GET paths) | no | ~250K tokens, 120 min | 1, 2; **1c W2 and W3 merged into `feat/page-protocol` and that merged into this lane** | `CI: scenarios=an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page,an-agent-publishes-a-document-and-the-owner-reads-it-back tests=workspace` | [ ] | |

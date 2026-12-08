@@ -33,7 +33,7 @@ guards:
   - vam:crates/vam-orchestrator/src/api/pages.rs
   - vam:crates/vam-runtime/src/skills.rs
 mock:
-  - when: { step: write-bad }
+  - when: { step: write-bad, stepStart: true }
     reply:
       toolCall:
         name: write_file
@@ -41,10 +41,10 @@ mock:
           path: bad.html
           content: |
             <!doctype html>
-            <html lang="en"><head><meta charset="utf-8"><title>Bad</title>
+            <html lang="en"><head><title>Bad</title>
             </head>
             <body><h1>Bad</h1><script src="https://example.com/x.js"></script></body></html>
-  - when: { step: write-missing }
+  - when: { step: write-missing, stepStart: true }
     reply:
       toolCall:
         name: write_file
@@ -52,10 +52,10 @@ mock:
           path: missing.html
           content: |
             <!doctype html>
-            <html lang="en"><head><meta charset="utf-8"><title>Missing</title>
+            <html lang="en"><head><title>Missing</title>
             </head>
             <body><h1>Missing</h1><img src="nope.png" alt="x"></body></html>
-  - when: { step: write-fake-html }
+  - when: { step: write-fake-html, stepStart: true }
     reply:
       toolCall:
         name: write_file
@@ -63,20 +63,19 @@ mock:
           path: fake.html
           content: |
             <!doctype html>
-            <html lang="en"><head><meta charset="utf-8"><title>Fake</title>
+            <html lang="en"><head><title>Fake</title>
             </head>
             <body><h1>Fake</h1><img src="fake.png" alt="x"></body></html>
-  - when: { step: write-fake-png }
+  - when: { step: write-fake-png, stepStart: true }
     reply: { toolCall: { name: write_file, args: { path: fake.png, content: "this is text, not a picture" } } }
-  - when: { step: pub-bad }
+  - when: { step: pub-bad, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: bad.html, kind: document, title: Bad } } }
-  - when: { step: pub-missing }
+  - when: { step: pub-missing, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: missing.html, kind: document, title: Missing } } }
-  - when: { step: pub-fake }
+  - when: { step: pub-fake, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: fake.html, kind: document, title: Fake } } }
-  - when: { afterTool: write_file }
+  - when: { toolName: write_file }
     reply: { text: Written. }
-  - when: { afterTool: page_publish }
+  - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.9, class: product }
+status: active

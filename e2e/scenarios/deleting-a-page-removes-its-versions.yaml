@@ -31,7 +31,7 @@ guards:
   - vam:crates/vam-orchestrator/src/api/pages.rs
   - vam:crates/vam-runtime/src/skills.rs
 mock:
-  - when: { step: write-html }
+  - when: { step: write-html, stepStart: true }
     reply:
       toolCall:
         name: write_file
@@ -39,16 +39,16 @@ mock:
           path: report.html
           content: |
             <!doctype html>
-            <html lang="en"><head><meta charset="utf-8"><title>Q3 report</title>
+            <html lang="en"><head><title>Q3 report</title>
             <style>body{font-family:sans-serif}@media print{.noprint{display:none}}</style>
             </head>
             <body><h1>Q3 report</h1><img src="chart.png" alt="Revenue chart"><p class="noprint">Draft</p></body></html>
-  - when: { step: write-png }
+  - when: { step: write-png, stepStart: true }
     reply:
       toolCall:
         name: write_file
         args: { path: chart.png, content_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" }
-  - when: { step: rewrite }
+  - when: { step: rewrite, stepStart: true }
     reply:
       toolCall:
         name: write_file
@@ -56,15 +56,14 @@ mock:
           path: report.html
           content: |
             <!doctype html>
-            <html lang="en"><head><meta charset="utf-8"><title>Q3 report</title>
+            <html lang="en"><head><title>Q3 report</title>
             <style>body{font-family:sans-serif}@media print{.noprint{display:none}}</style>
             </head>
             <body><h1>Q3 report</h1><img src="chart.png" alt="Revenue chart"><p class="noprint">Final</p></body></html>
-  - when: { step: publish }
+  - when: { step: publish, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: report.html, kind: document, title: "Q3 report" } } }
-  - when: { afterTool: write_file }
+  - when: { toolName: write_file }
     reply: { text: Written. }
-  - when: { afterTool: page_publish }
+  - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active
