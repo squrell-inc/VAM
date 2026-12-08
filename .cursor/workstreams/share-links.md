@@ -243,7 +243,7 @@ Requirements proved by unit or integration tests (`Unproven:` in the spec), and 
 
 **Wave 0 — scenarios** (written as `pending`, red for the right reason)
 
-- [ ] **SL-3.0** VAM: the 7 process scenarios above in `e2e/scenarios/`, `status: pending`,
+- [x] **SL-3.0** VAM: the 7 process scenarios above in `e2e/scenarios/`, `status: pending`,
   `expectFail` at the first step that needs the new behaviour (the first `PUT .../audience`, class
   `product`), `guards` `api/pages.rs`, `pages.rs`, `page_share.rs`, `api/node_sharing.rs`. Harness:
   a write to `/v1/node/sharing` marks the scenario (`identity.rs:954-960` pattern) and teardown puts
@@ -260,14 +260,14 @@ Requirements proved by unit or integration tests (`Unproven:` in the spec), and 
 
 **Items**
 
-- [ ] **SL-3.1** (W1; R1) `pages.rs` `initialize_schema`: `ALTER TABLE pages ADD COLUMN audience TEXT
+- [x] **SL-3.1** (W1; R1) `pages.rs` `initialize_schema`: `ALTER TABLE pages ADD COLUMN audience TEXT
   NOT NULL DEFAULT 'owner' CHECK (audience IN ('owner','users','org'))` and `audience_updated_at
   INTEGER` (tolerate an existing column, `users.rs:1535`); `page_audience_users` and `page_reads` as
   design section 3 (index `page_reads(page_id, last_at)` for the readers list, `page_reads(day)` for
   the sweep). `PageRow` gains `audience`. `node_sharing.rs` (new): single-row table and
   `node_org_sharing() -> bool` (true when no row), `put_node_org_sharing(bool)`, `node_notify.rs:151-216`
   pattern. Tests: R1.
-- [ ] **SL-3.2** (W1; R2, R3, R5, R6, R7, R12, R37) `page_share.rs` (new): `page_access(store,
+- [x] **SL-3.2** (W1; R2, R3, R5, R6, R7, R12, R37) `page_share.rs` (new): `page_access(store,
   caller, page_id) -> Owner(PageRow) | Viewer(PageRow) | None`, one store read per call, nothing
   cached. Owner: `resolved_owner(caller) == owner_user_id`. Viewer: the owner row is active, the
   caller is an active user that is not `operator`, `local` or `marketplace:%` and not an App key,
@@ -275,16 +275,16 @@ Requirements proved by unit or integration tests (`Unproven:` in the spec), and 
   `node_org_sharing()` on. `api/pages.rs`: `get_page` and `get_asset` call it in place of `owned()`;
   `list_versions`, `delete_page` and `list_pages` keep the owner gate. Every refusal is
   `missing()` (`api/pages.rs:40`). Tests: the R3 and R7 unit rows; Opus review agent reads this file.
-- [ ] **SL-3.3** (W1; R4, R8, R9, R10, R11) Response shape: top-level `viewerMode` beside `page` and
+- [x] **SL-3.3** (W1; R4, R8, R9, R10, R11) Response shape: top-level `viewerMode` beside `page` and
   `version`; owner adds `audience` and `shareUrl` (`<app_url>/p/<pageId>` from
   `node_notify_settings().app_url`, else null); viewer drops `page.spaceId`, `page.path` and the
   clean report (question 3); viewer `?version=` not current is 404 on page and asset. Tests: R9, R10,
   R11.
-- [ ] **SL-3.4** (W1; R13, R14, R39) After an allowed viewer page read (not asset): upsert
+- [x] **SL-3.4** (W1; R13, R14, R39) After an allowed viewer page read (not asset): upsert
   `page_reads (page_id, reader, UTC day)` setting `version`, `count = count + 1`, `first_at` on insert,
   `last_at`; a failure is `tracing::warn!` and the read answers. Rate limit: no code (key bucket,
   question 5). Tests: R14, R39.
-- [ ] **SL-3.5** (W1; R16 delete half, R17, R18, R19, R20, R21, R38) `GET/PUT
+- [x] **SL-3.5** (W1; R16 delete half, R17, R18, R19, R20, R21, R38) `GET/PUT
   /v1/pages/{id}/audience` in `api/pages.rs` (owner gate, else 404; scope `runs:write`). GET body
   `{audience, users:[Person], orgSharing, shareUrl, readers}`; readers joined to users for
   `displayName`, last 90 days, `last_at` desc, 200 max. PUT body `{audience, userIds?}`: unknown
@@ -295,10 +295,10 @@ Requirements proved by unit or integration tests (`Unproven:` in the spec), and 
   `delete_page` (`pages.rs:359`) also deletes the page's audience and read rows. OpenAPI for both
   routes and the changed `PageRead` (`viewerMode`, `audience`, `shareUrl`), SDK regen, route sweep
   rows. Tests: R16 delete, R38.
-- [ ] **SL-3.6** (W2; R22 route half, R23, R24, R25) `api/node_sharing.rs` (new): `GET /v1/node/sharing`
+- [x] **SL-3.6** (W2; R22 route half, R23, R24, R25) `api/node_sharing.rs` (new): `GET /v1/node/sharing`
   and `PUT` (`users:admin`, else 403; PUT needs `Idempotency-Key`; body exactly `{orgSharing: bool}`,
   else 400), merged at `api/mod.rs:257`. Tests: R25.
-- [ ] **SL-3.7** (W2; R15, R16 erase half, R26) `prune_page_reads(now)` (rows with `day` older than
+- [x] **SL-3.7** (W2; R15, R16 erase half, R26) `prune_page_reads(now)` (rows with `day` older than
   90 days) called from the store sweeper beside `bin/vamd.rs:1012` (question 6); `erase_space_rows`
   (`app_retention.rs:324`) deletes the Space's pages' audience and read rows (subquery on
   `pages.space_id`), placed before PG-R28's page delete (question 8). OpenAPI for the two node routes,
@@ -427,3 +427,4 @@ off); release on the owner's word, after lane 2.
 | Date | Phase | What landed |
 |---|---|---|
 | 2026-12-08 | 3 | Tracker opened; phase 3 breakdown written (5 waves, 5 PRs) |
+| 2026-12-08 | 3 | W0+W1+W2 in VAM PR 361 (one CI run): 7 VAM scenarios active; SL-R1 to R26, R37 to R39 met (R9 waits on app W4). a-bad-audience-is-refused then.5 removed (bootstrap key has no account; own-id case = then.3 + unit test), coordinator OK 22:21Z. Viewer assets `private, no-store` (review finding). Fix cycles 0. |
