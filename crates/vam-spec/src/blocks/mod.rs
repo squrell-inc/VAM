@@ -9,12 +9,16 @@
 
 mod catalog;
 mod check;
+mod format;
 mod html;
 mod issue;
 mod lex;
 mod model;
 mod parse;
+mod render;
 mod schema;
+mod svg;
+mod template;
 
 #[cfg(test)]
 mod tests;
@@ -26,6 +30,7 @@ pub use check::Limits;
 pub use issue::{Code, Failed, Issue, Severity, MAX_ISSUES};
 pub use model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
 pub use parse::parse;
+pub use render::{render, Theme, HOST_CSS};
 pub use schema::infer_schema;
 pub use vam_page::FileSource;
 
