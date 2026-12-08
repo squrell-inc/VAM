@@ -4,7 +4,7 @@ code: SL
 lane: feat/share-links
 phase: 3
 title: Share links
-status: approved
+status: verified
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-share-links.md on feat/share-links (sections 2, 3, 4, 5, 6, 8); https://claude.ai/artifact/Hi4UKA6rtxnoGgWkmX5iNa
@@ -95,7 +95,7 @@ Status: met
 **SL-R9** WHEN the owner reads `GET /v1/pages/{id}` THE SYSTEM SHALL add `audience` and `shareUrl`, built as `<appUrl>/p/<pageId>` from the node's `appUrl` (`node_notify.rs:45`), or null when no `appUrl` is set.
 Proves: the-owner-shares-a-page-from-the-share-dialog; Unproven: vam-orchestrator owner page read adds audience and shareUrl
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **SL-R10** WHEN a viewer reads a page THE SYSTEM SHALL leave out `spaceId`, `path`, `refresh`, `cleanReport`, `audience`, `shareUrl` and any run id.
 Proves: a-page-shared-with-named-people-reads-for-them-only; Unproven: vam-orchestrator viewer page read leaves out owner fields
@@ -189,47 +189,47 @@ Status: met
 
 **SL-R27** WHEN the app routes are built THE SYSTEM SHALL add `/p/:pageId` to `src/routes/AppRoutes.tsx` inside the signed-in layout, so an unsigned reader logs in and comes back (`AppRoutes.tsx:134-147`).
 Proves: an-unsigned-reader-signs-in-and-lands-on-the-page
-Status: pending
+Status: met
 
 **SL-R28** WHEN `/p/:pageId` gets `viewerMode: owner` THE SYSTEM SHALL show the same view as `/pages/:pageId`.
 Proves: the-owner-shares-a-page-from-the-share-dialog
-Status: pending
+Status: met
 
 **SL-R29** WHEN `/p/:pageId` gets `viewerMode: viewer` THE SYSTEM SHALL show lane 2's viewer under a host banner "Shared by <owner> · made by agent <name> · read only", with no Share, Pin or Refresh control.
 Proves: a-shared-link-opens-read-only-with-a-banner
-Status: pending
+Status: met
 
 **SL-R30** WHEN a viewer frame sends any bridge message other than height, print, theme or `open` THE SYSTEM SHALL drop it and log it.
 Proves: Unproven: Squrell-App viewer frame drops action messages
-Status: pending
+Status: met
 
 **SL-R40** WHEN a viewer frame sends bridge `open` THE SYSTEM SHALL still pass it through the app's link-out confirm, as for the owner (PP-R19).
 Proves: Unproven: Squrell-App viewer frame open shows the link-out confirm
-Status: pending
+Status: met
 
 **SL-R31** WHEN `/p/:pageId` gets 404 THE SYSTEM SHALL show "This page does not exist or you do not have access".
 Proves: a-link-the-reader-may-not-see-shows-not-found
-Status: pending
+Status: met
 
 **SL-R32** WHEN the owner views a page in owner mode THE SYSTEM SHALL offer a Share control that opens the Share dialog.
 Proves: the-owner-shares-a-page-from-the-share-dialog
-Status: pending
+Status: met
 
 **SL-R33** WHEN the Share dialog opens THE SYSTEM SHALL show the audience choice, a people picker on `GET /v1/people?q=` (2 or more characters), Copy link and the "Who opened it" list, and save with `PUT /v1/pages/{id}/audience`.
 Proves: the-owner-shares-a-page-from-the-share-dialog
-Status: pending
+Status: met
 
 **SL-R34** WHEN `orgSharing` is false THE SYSTEM SHALL grey out the whole-org choice in the Share dialog with the reason.
 Proves: Unproven: Squrell-App share dialog org off
-Status: pending
+Status: met
 
 **SL-R35** WHEN `shareUrl` is null on web THE SYSTEM SHALL copy `<own origin>/p/<pageId>`.
 Proves: Unproven: Squrell-App share dialog no app url web
-Status: pending
+Status: met
 
 **SL-R36** WHEN `shareUrl` is null on desktop THE SYSTEM SHALL show "Ask your admin to set the app address" in place of Copy link.
 Proves: Unproven: Squrell-App share dialog no app url desktop
-Status: pending
+Status: met
 
 **SL-R37** WHEN anyone sends `GET /v1/pages` THE SYSTEM SHALL list only the caller's own pages, never pages shared with them.
 Proves: a-viewer-cannot-see-or-change-the-audience

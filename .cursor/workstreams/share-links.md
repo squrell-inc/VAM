@@ -1,9 +1,9 @@
 # Workstream: share-links (Pages lane 3)
 
 ```yaml
-status: active
+status: done
 slug: share-links
-current_phase: 3
+current_phase: none (phase 3 verified; next /release)
 design_docs:
   - design/pages-share-links.md
 ```
@@ -56,6 +56,7 @@ Do not re-litigate without editing this list. From the spec front matter (owner 
 
 | Phase | Name | Done |
 |---|---|---|
+| 3 | Share links | 2026-12-08 (VAM PR 361, Squrell-App PR 87) |
 
 ### Phase 3 — Share links
 
@@ -251,7 +252,7 @@ Requirements proved by unit or integration tests (`Unproven:` in the spec), and 
   one line in `e2e/README.md` beside the theme teardown. Check: `cargo run -p vam-e2e -- check`;
   `scripts/e2e/run.sh --scenarios <the 7>` each red at its step, class `product`; the lane 2
   scenario still green.
-- [ ] **SL-3.0b** Squrell-App: `e2e/share-links.spec.ts` with the 4 titles, `pending()` unless
+- [x] **SL-3.0b** Squrell-App: `e2e/share-links.spec.ts` with the 4 titles, `pending()` unless
   `SHARE_LINKS_STRICT=1` (the `page-frame.spec.ts:23-27` pattern), `e2e/fixtures/shareLinksMock.ts`
   (session or none, login, `GET /v1/pages/pg_x` owner, viewer and 404 bodies, assets, audience GET/PUT,
   `GET /v1/people`, `GET /v1/node/theme`); added to `E2E_SPECS`. Opened as a **draft PR that stays
@@ -303,16 +304,16 @@ Requirements proved by unit or integration tests (`Unproven:` in the spec), and 
   (`app_retention.rs:324`) deletes the Space's pages' audience and read rows (subquery on
   `pages.space_id`), placed before PG-R28's page delete (question 8). OpenAPI for the two node routes,
   SDK regen, route sweep rows for all four new routes (R26). Tests: R15, R16 erase, R26.
-- [ ] **SL-3.8** (W3; R27, R28, R29, R31) Squrell-App: `/p/:pageId` inside the signed-in layout
+- [x] **SL-3.8** (W3; R27, R28, R29, R31) Squrell-App: `/p/:pageId` inside the signed-in layout
   (`AppRoutes.tsx:172-225`), link form per question 1; loads `GET /v1/pages/{id}` through lane 2's
   page service; `viewerMode: owner` renders the same `PageView` as `/pages/:pageId`; `viewer`
   renders it with a host banner "Shared by <page.owner.displayName> · made by agent
   <page.agent.name> · read only" and no Share, Pin or Refresh; 404 shows "This page does not exist or
   you do not have access". Unit: `AppRoutes.test.tsx` redirect kept for `/p/...`.
-- [ ] **SL-3.9** (W3; R30, R40) `PageFrame` viewer mode (new prop `viewer`, implies `readOnly`): in
+- [x] **SL-3.9** (W3; R30, R40) `PageFrame` viewer mode (new prop `viewer`, implies `readOnly`): in
   the switch at `PageFrame.tsx:181-226` an `action` is dropped with a `console.warn` (question 2);
   `open` goes to `LinkConfirm` unchanged. Unit: R30, R40.
-- [ ] **SL-3.10** (W4; R32, R33, R34, R35, R36) `src/components/pages/ShareDialog.tsx` and a Share
+- [x] **SL-3.10** (W4; R32, R33, R34, R35, R36) `src/components/pages/ShareDialog.tsx` and a Share
   button in `PageView`'s owner header (side panel and full page, question 7):
   `src/services/pageShare.ts` (audience GET/PUT); audience radio (only me, named people, whole org);
   people picker on `searchPeople` (2+ characters; question 9); chosen people as removable chips; Save
@@ -428,3 +429,4 @@ off); release on the owner's word, after lane 2.
 |---|---|---|
 | 2026-12-08 | 3 | Tracker opened; phase 3 breakdown written (5 waves, 5 PRs) |
 | 2026-12-08 | 3 | W0+W1+W2 in VAM PR 361 (one CI run): 7 VAM scenarios active; SL-R1 to R26, R37 to R39 met (R9 waits on app W4). a-bad-audience-is-refused then.5 removed (bootstrap key has no account; own-id case = then.3 + unit test), coordinator OK 22:21Z. Viewer assets `private, no-store` (review finding). Fix cycles 0. |
+| 2026-12-08 | 3 | App W0+W3+W4 in Squrell-App PR 87 (one billed run, 57 e2e + 1733 unit green; merge 7af312d). All 40 SL requirements met; spec verified. Follow-ups: PageView should treat any viewerMode other than `owner` as viewer (today opt-in; safe because PageView passes readOnly and no onAction); SL-R30 requirement line still has the old message list (the spec-changes row has the right one); the /p/ rewrite drops a query string. Fix cycles 0. |
