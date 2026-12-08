@@ -214,20 +214,20 @@ Status: met
 **PG-R29** WHEN the page side panel (PG-R32) opens a document or deck THE SYSTEM SHALL fetch HTML and assets with
 the user's token and turn assets into `data:` URLs.
 Proves: a-document-opens-in-the-viewer-and-prints; a-deck-opens-in-the-viewer
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R30** WHEN the user presses Print in the page side panel THE SYSTEM SHALL send bridge `print` so the page prints with its own `@media print`.
 Depends on: 1a spike result (print). Proves: a-document-opens-in-the-viewer-and-prints
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R31** WHEN chat gets a card event of kind `card` THE SYSTEM SHALL show a `PageCard` in a frame of
 the page's size (S, M or L), in lane 1 tile mode (no runtime) when the card has no actions (PP-R57).
 Proves: a-published-card-shows-in-chat-in-a-fixed-frame
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R32** WHEN chat gets a card event of kind `document` or `deck` THE SYSTEM SHALL show an Open tile; WHEN the user clicks an Open tile or a page card in chat THE SYSTEM SHALL open the page in a side panel beside the chat (resizable, closable, the chat stays usable) and put `?page=<pageId>` in the URL. `/pages/:pageId` is only a deep link that renders the same panel content full width inside the signed-in layout, with the left sidebar kept.
 Proves: a-document-opens-in-the-viewer-and-prints
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R33** WHEN `size` is given on a non-card THE SYSTEM SHALL refuse the call with a tool error naming the field.
 Proves: Unit tests: page_publish::tests::bad_fields_are_tool_errors_naming_the_field
@@ -247,15 +247,15 @@ Status: met
 
 **PG-R37** WHEN the page side panel opens a document or deck THE SYSTEM SHALL mount the lane 1 frame with the runtime and auto height.
 Proves: a-document-opens-in-the-viewer-and-prints; a-deck-opens-in-the-viewer
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R51** WHEN the user picks a slide in the side panel's deck view (go to slide) THE SYSTEM SHALL send bridge `slide {n}` to the frame (PP-R56).
 Proves: a-deck-opens-in-the-viewer
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R38** WHEN chat gets a card event whose `card_id` it already shows THE SYSTEM SHALL update that `PageCard` in place.
 Proves: a-published-card-shows-in-chat-in-a-fixed-frame
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R39** WHEN a page is published in an App Space THE SYSTEM SHALL set the page owner to the App owner.
 Proves: Unit tests: page_publish::tests::owner_on_an_app_space_is_the_app_owner; pages::tests::two_owners_never_share_a_space_id (a Space has one owner, so a publish into an existing page needs no owner check)
@@ -263,7 +263,7 @@ Status: met
 
 **PG-R40** WHEN a page version is pruned while the viewer has it open THE SYSTEM SHALL keep showing what the app already loaded, and show the current version on the next load.
 Proves: Unproven (Squrell-App unit tests: pages viewer keeps loaded version after prune)
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 ## Scenarios to add (pending)
 

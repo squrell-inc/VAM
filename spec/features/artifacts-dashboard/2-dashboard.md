@@ -216,68 +216,68 @@ Status: pending
 
 **DB-R34** WHEN the app routes are built THE SYSTEM SHALL add `/dashboard` to `src/routes/AppRoutes.tsx` inside the signed-in layout.
 Proves: the-dashboard-shows-pinned-tiles-in-their-sizes
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R35** WHEN a `PageCard` or a `SkillCard` shows in the chat view THE SYSTEM SHALL show a Pin button that sends `POST /v1/pins`.
 Proves: pinning-a-card-from-chat-adds-it-to-the-dashboard
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R36** WHEN `/dashboard` shows pins THE SYSTEM SHALL lay them in a grid with S 1×1, M 2×1 and L 2×2.
 Proves: the-dashboard-shows-pinned-tiles-in-their-sizes
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R50** WHEN the person drags a tile to a new place THE SYSTEM SHALL save the new order with `PUT /v1/pins/order`.
 Proves: reordering-pins-needs-every-pin-once; Unproven: Squrell-App dashboard drag sends order
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R37** WHEN a tile's menu changes its size THE SYSTEM SHALL send `PATCH /v1/pins/{pin_id}`.
 Proves: the-dashboard-shows-pinned-tiles-in-their-sizes
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R38** WHEN a tile is off screen THE SYSTEM SHALL not mount its frame.
 Proves: Unproven: Squrell-App dashboard off-screen tiles not mounted
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R39** WHEN a page or tool card tile shows THE SYSTEM SHALL draw a host strip above it with the agent, "made by an agent" and "updated N min ago".
 Proves: the-dashboard-shows-pinned-tiles-in-their-sizes
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R51** WHEN a page or tool card tile shows THE SYSTEM SHALL put a Refresh button in its host strip that sends `POST /v1/pins/{pin_id}/refresh`.
 Proves: the-dashboard-shows-pinned-tiles-in-their-sizes
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R52** WHEN a page or tool card tile shows THE SYSTEM SHALL give its host strip a menu with open in chat and unpin.
 Proves: the-dashboard-shows-pinned-tiles-in-their-sizes
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R40** WHEN `/dashboard` is open THE SYSTEM SHALL poll `GET /v1/pins` every 30 s with `If-None-Match` and show a new version when it arrives.
 Proves: Unproven: Squrell-App dashboard polls with etag
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R41** WHEN `/dashboard` opens THE SYSTEM SHALL send `POST /v1/pins/{pin_id}/refresh` once per stale tile, a stale tile being a page or tool card tile last updated over 30 minutes ago.
 Proves: a-stale-tile-refreshes-when-the-dashboard-opens
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R42** WHEN a page or tool card tile shows THE SYSTEM SHALL offer exactly the controls Refresh, open in chat and unpin, and no control that sets a refresh interval.
 Proves: Unproven: Squrell-App dashboard tile control list (unit test asserts the exact set)
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R43** WHEN a refresh is refused or a pin is `failed` THE SYSTEM SHALL keep the last version with its age and show why ("busy, try again" for `space_busy`, the reason for `refresh_cap` and `refresh_error`).
 Proves: a-refresh-that-does-not-publish-marks-the-pin-failed
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R44** WHEN an Inbox tile shows THE SYSTEM SHALL list pending approvals from `GET /v1/approvals`.
 Proves: the-inbox-tile-lists-pending-approvals
 Contract: GET /v1/approvals, 200 (used as is)
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R45** WHEN the person clicks an approval in the Inbox tile THE SYSTEM SHALL open its thread.
 Proves: the-inbox-tile-lists-pending-approvals
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 **DB-R46** WHEN a tool card pin comes back with no `toolCard` THE SYSTEM SHALL show "no longer available" with Unpin.
 Proves: Unproven: Squrell-App dashboard tool card gone
-Status: pending
+Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
 ## Scenarios to add (pending)
 
