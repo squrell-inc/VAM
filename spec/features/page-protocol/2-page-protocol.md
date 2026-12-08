@@ -54,78 +54,85 @@ only through bridge v1. Org admins set the theme and brand fonts. The CSP is enf
 
 **PP-R1** WHEN `vam_page::clean(entry, files, opts)` is called THE SYSTEM SHALL return a `CleanPage`
 (design section 3) or all `PageIssue`s found, doing no I/O, and build `body` only from the allowlisted tree.
-Proves: Unproven (unit tests: vam-page clean)
+Proves: unit tests vam-page tests::clean (returns_a_clean_page_built_from_the_tree, body_is_reserialised_not_copied, all_issues_are_returned_errors_first, issue_json_shape, clean_page_json_is_camel_case) and tests::caps::each_path_is_read_once_and_every_issue_is_kept (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R2** WHEN a page holds an element outside the format 1 lists, other than `script`, THE SYSTEM SHALL refuse it with `ElementNotAllowed`.
-Proves: Unproven (unit tests: vam-page elements and attributes)
+Proves: unit tests vam-page tests::elements_and_attributes (allowed_elements_are_kept, other_elements_are_element_not_allowed, element_table_is_one_table) (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R60** WHEN a page holds a `script` element THE SYSTEM SHALL refuse it with `ScriptNotAllowed`.
-Proves: Unproven (unit tests: vam-page elements and attributes)
+Proves: unit tests vam-page tests::elements_and_attributes::script_is_script_not_allowed (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R61** WHEN an element has an attribute outside the format 1 lists, other than `on*`, THE SYSTEM SHALL refuse it with `AttributeNotAllowed`.
-Proves: Unproven (unit tests: vam-page elements and attributes)
+Proves: unit tests vam-page tests::elements_and_attributes::attributes_outside_the_lists (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R62** WHEN an element has an `on*` attribute THE SYSTEM SHALL refuse it with `EventAttribute`.
-Proves: Unproven (unit tests: vam-page elements and attributes)
+Proves: unit tests vam-page tests::elements_and_attributes::on_attributes_are_event_attribute (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R63** WHEN the cleaner returns a `PageIssue` THE SYSTEM SHALL give its file and line, and for CSS also the column (design 4.2).
-Proves: Unproven (unit tests: vam-page issue position)
+Proves: unit tests vam-page tests::issue_position (html_issues_give_file_and_line, css_issues_give_line_and_column, css_url_column, linked_css_issues_name_the_css_file, css_parse_error_position, style_attribute_issue_has_column, asset_file_issue_names_the_asset, display_shows_position) (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R3** WHEN inline SVG uses `href` other than `#id`, or `animate`/`set` targets `href` or `on*`,
 THE SYSTEM SHALL refuse the page.
-Proves: Unproven (unit tests: vam-page svg)
+Proves: unit tests vam-page tests::svg (href_only_to_an_id, animate_may_not_target_href_or_events, presentation_urls_only_to_an_id, refused_svg_parts) (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R4** WHEN a page link is `#id` THE SYSTEM SHALL keep it.
-Proves: Unproven (unit tests: vam-page links)
+Proves: unit tests vam-page tests::links::id_links_are_kept (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R5** WHEN `src`, CSS `url()` or `@font-face src` is not a workspace asset or a `data:image/*` URL
 of at most 32 KiB THE SYSTEM SHALL refuse it with `OutsideAddress`, `AssetMissing` or `AssetType`,
 types checked by magic bytes (PNG, JPEG, WebP, GIF, AVIF, SVG, WOFF2).
-Proves: Unproven (unit tests: vam-page assets)
+Proves: unit tests vam-page tests::assets (workspace_images_are_listed_by_digest, types_by_magic_bytes, missing_file_is_asset_missing, wrong_type_is_asset_type, outside_addresses, small_data_images_are_kept, svg_assets_are_cleaned_with_the_svg_rules, fonts_must_be_workspace_woff2) and tests::css::every_loading_url_form_is_judged (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R6** WHEN page CSS uses `@import` or `@namespace` THE SYSTEM SHALL refuse it with `CssImport`.
-Proves: Unproven (unit tests: vam-page css)
+Proves: unit tests vam-page tests::css (import_and_namespace_are_css_import, attr_is_refused) (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R64** WHEN page CSS sets a `--vam-*` property THE SYSTEM SHALL refuse it with `ReservedVariable`.
-Proves: Unproven (unit tests: vam-page css)
+Proves: unit tests vam-page tests::css::setting_vam_variables_is_reserved_variable (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R65** WHEN a `style` attribute uses `!important` THE SYSTEM SHALL refuse it with `CssParse`.
-Proves: Unproven (unit tests: vam-page css)
+Proves: unit tests vam-page tests::css::important_in_a_style_attribute_is_css_parse (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R66** WHEN a page links local `.css` files THE SYSTEM SHALL inline them in source order and remove the `link` elements.
-Proves: Unproven (unit tests: vam-page css)
+Proves: unit tests vam-page tests::css::local_css_is_inlined_in_source_order and tests::link_elements::local_stylesheet_is_inlined_and_removed (VAM PR 353)
+Status: met (VAM PR 353)
+
+**PP-R78** WHEN page CSS declares or adds to a cascade layer named `vam` or `vam.*` (an `@layer` block,
+an `@layer` statement or `@import ... layer(...)`) THE SYSTEM SHALL refuse the page with `ReservedLayer`,
+matching the name case-insensitively and through white space, comments and CSS escapes, so page CSS
+cannot override `vam.locked` (PP-R17).
+Proves: unit tests vam-page tests::css::vam_cascade_layers_are_reserved_layer (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R7** WHEN a page uses a `data-vam-*` attribute not in design 4.3 THE SYSTEM SHALL refuse it with `ReservedAttribute`.
-Proves: Unproven (unit tests: vam-page reserved)
+Proves: unit tests vam-page tests::reserved (data_vam_attributes_from_4_3_are_kept, other_data_vam_attributes_are_reserved_attribute) (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R8** WHEN an input is over a cap in design 4.1, or the smaller cap a caller passes, THE SYSTEM
 SHALL refuse it (`TooLarge`, `TooManyElements`, `TooDeep`, `TooManyAssets`, `AssetTooLarge`), byte caps before parsing.
-Proves: Unproven (unit tests: vam-page caps)
+Proves: unit tests vam-page tests::caps (html_over_the_cap_is_too_large_before_parsing, css_over_the_cap_is_too_large, too_many_elements, too_deep, too_many_assets_count_and_total, one_asset_too_large, a_file_the_source_finds_too_large_is_too_large_not_missing), tests::css::css_nesting_is_capped_before_parsing, tests::hostile::deep_css_is_refused_without_overflowing_a_small_stack; vam-orchestrator page_clean::tests::files_over_the_caps_are_too_large_not_missing (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R9** WHEN a page lacks `alt`, labels, a bundled or named font, heading order, or uses a
 Chromium-only feature THE SYSTEM SHALL add a warning to `warnings` and still return the page.
-Proves: Unproven (unit tests: vam-page warnings)
+Proves: unit tests vam-page tests::warnings (each_warning_still_returns_the_page, allowed_and_declared_fonts_do_not_warn, warnings_ride_along_with_errors) (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R10** WHEN `page_clean.rs` runs the cleaner over the workspace head THE SYSTEM SHALL use
 `spawn_blocking`, a 2 s budget and `catch_unwind`, and on a panic or timeout return
 `page check failed, try again`, store nothing and log it; issues start with `invalid page: `.
-Proves: Unproven (unit tests: vam-orchestrator page_clean)
+Proves: unit tests vam-orchestrator page_clean::tests (clean_page_from_head, issues_start_with_prefix, panic_gives_try_again, timeout_gives_try_again, budget_is_two_seconds, the_check_runs_on_a_large_stack, deep_css_is_an_issue_not_an_abort) (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R11** WHEN `cargo deny` runs THE SYSTEM SHALL pass with an MPL-2.0 exception for `lightningcss`
@@ -273,23 +280,23 @@ Depends on: 1a spike result (CSP violation list fixed first). Proves: Unproven (
 Status: pending
 
 **PP-R34** WHEN a page link is `http(s):` or `mailto:` THE SYSTEM SHALL move it to `data-vam-href`.
-Proves: Unproven (unit tests: vam-page links)
+Proves: unit tests vam-page tests::links::http_and_mailto_move_to_data_vam_href (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R35** WHEN a page link is any other scheme or a relative page THE SYSTEM SHALL refuse it with `BadScheme`.
-Proves: Unproven (unit tests: vam-page links)
+Proves: unit tests vam-page tests::links::other_schemes_and_relative_pages_are_bad_scheme (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R36** WHEN a page has a meta refresh THE SYSTEM SHALL refuse it with `Redirect`.
-Proves: Unproven (unit tests: vam-page links)
+Proves: unit tests vam-page tests::links::meta_refresh_is_redirect (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R37** WHEN a `data-vam-action` name does not match `[a-z][a-z0-9_.-]{0,63}` THE SYSTEM SHALL refuse it with `BadActionName`.
-Proves: Unproven (unit tests: vam-page reserved)
+Proves: unit tests vam-page tests::reserved::action_names_are_checked_and_listed (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R38** WHEN a `data-vam-action` name is valid THE SYSTEM SHALL list it in `actions`.
-Proves: Unproven (unit tests: vam-page reserved)
+Proves: unit tests vam-page tests::reserved::action_names_are_checked_and_listed (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R39** WHEN a `#id` link is clicked in the frame THE SYSTEM SHALL send `scroll`.
@@ -347,15 +354,15 @@ Depends on: 1a spike result (CSP violation list fixed first). Proves: Unproven (
 Status: pending
 
 **PP-R51** WHEN a page file is not valid UTF-8 THE SYSTEM SHALL refuse it with `NotUtf8`.
-Proves: Unproven (unit tests: vam-page utf8)
+Proves: unit tests vam-page tests::utf8 (entry_not_utf8, linked_css_not_utf8, svg_asset_not_utf8) (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R52** WHEN a page has a `link` element other than a local stylesheet THE SYSTEM SHALL refuse it with `ElementNotAllowed`.
-Proves: Unproven (unit tests: vam-page link elements)
+Proves: unit tests vam-page tests::link_elements::any_other_link_is_element_not_allowed (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R53** WHEN `<img data-vam-logo>` has a `src` THE SYSTEM SHALL refuse the page.
-Proves: Unproven (unit tests: vam-page logo)
+Proves: unit tests vam-page tests::logo (logo_without_src_is_kept, logo_with_src_is_refused) (VAM PR 353)
 Status: met (VAM PR 353)
 
 **PP-R54** WHEN the runtime starts THE SYSTEM SHALL send `ready` once with `runtime` set to the sha256 of `runtime.js`.
@@ -433,3 +440,5 @@ Squrell-App `e2e/page-frame.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-08 | PP-R50 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | Desktop check covers signed-in views on a built app on each webview (1a proved them only in dev mode). |
 | 2026-12-08 | PP-R11 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | The lightningcss family is seven MPL-2.0 crates, not two (breakdown, crates.io). |
 | 2026-12-08 | PP-R49 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | Proof folded into the font scenario so the phase has eight scenarios (playbook cap). |
+| 2026-12-08 | PP-R78 (new) | B | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (decision 14:37Z) | VAM #353 | Cleaner refuses page CSS layers named vam / vam.* so page CSS cannot override vam.locked (PP-R17). |
+| 2026-12-08 | PP-R6 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | VAM #353 | Cleaner also refuses CSS `attr()` anywhere in page CSS (`CssParse`): it can build a URL, e.g. `image-set(attr(data-x type(<url>)) 1x)`. |
