@@ -10,7 +10,8 @@ description = "First-party HSP memory broker (vam.memory): remember and recall, 
 # This file declares every dependency the whole of the memory broker needs (phase M4), so
 # Cargo.lock changes once. The stub uses only the HSP serving ones; the rest come with the later
 # waves. A broker never depends on `vam-orchestrator` or on another broker. The tenant id rule is a
-# local copy (no `vam-telemetry`, which pulls OpenTelemetry and reqwest).
+# local copy (no `vam-telemetry`, which pulls OpenTelemetry). `reqwest` is here for the embeddings
+# request only (phase M9), with the bundled roots of `vam-security`.
 
 [dependencies]
 async-trait = "0.1"
@@ -19,6 +20,7 @@ clap = { version = "4.5", features = ["derive"] }
 http = "1"
 libc = "0.2"
 prost-types = "0.14"
+reqwest = { workspace = true, features = ["json"] }
 rusqlite.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = "1.0"
@@ -35,6 +37,7 @@ tower = "0.5"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 ulid.workspace = true
+vam-security = { workspace = true, features = ["tls-roots"] }
 vam-spec.workspace = true
 
 # Off in every shipped build; only vam-memory-bench turns it on (MBM-R6).
@@ -43,6 +46,8 @@ bench = []
 
 [dev-dependencies]
 tempfile = "3.8"
+# Only the provider table test reads the catalog (MEB-R2); the broker never links it.
+vam-inference = { path = "../../crates/vam-inference" }
 
 [[bin]]
 name = "vam-memory-broker"

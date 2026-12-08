@@ -15,28 +15,53 @@ use tokio_stream::wrappers::UnixListenerStream;
 use tonic::transport::Server;
 use vam_spec::v1::hosted_broker_server::{HostedBroker, HostedBrokerServer};
 
-/// What a started broker holds: the rules, the state lock (held while this lives) and the bound socket.
+/// What a started broker holds: the rules, the embedding config (if any), the state lock (held
+/// while this lives) and the bound socket.
 #[cfg(unix)]
 pub struct Started {
     pub rules: crate::rules::Rules,
+    pub embedding: Option<crate::embed::EmbeddingConfig>,
     pub lock: crate::state::StateLock,
     pub listener: UnixListener,
 }
 
-/// Startup order (MB-R19): rules first, so a bad file stops the broker before it takes the lock,
-/// creates anything or listens; then the state lock; then the socket.
+/// [`start_with`] with no embedding flags.
 #[cfg(unix)]
 pub fn start(
     socket: &Path,
     state_dir: &Path,
     rules_path: Option<&Path>,
 ) -> Result<Started, crate::error::MemoryError> {
+    start_with(
+        socket,
+        state_dir,
+        rules_path,
+        &crate::cli::EmbeddingArgs::default(),
+    )
+}
+
+/// Startup order: the embedding flags first (MEB-R3), so a half-set or wrong flag stops the broker
+/// before anything else; then the rules (MB-R19), so a bad file stops it before it takes the lock,
+/// creates anything or listens; then the state lock; then the socket.
+#[cfg(unix)]
+pub fn start_with(
+    socket: &Path,
+    state_dir: &Path,
+    rules_path: Option<&Path>,
+    embedding: &crate::cli::EmbeddingArgs,
+) -> Result<Started, crate::error::MemoryError> {
+    let embedding = embedding.config().map_err(|e| {
+        // The message names the flag and never holds a value that could be a key.
+        tracing::error!(error = %e, "embedding flags rejected");
+        crate::error::MemoryError::Embedding(e.to_string())
+    })?;
     let rules = crate::rules::Rules::load(rules_path)?;
     let lock = crate::state::StateLock::open(state_dir)?;
     let listener =
         bind_unix_listener(socket).map_err(|e| crate::error::MemoryError::io(socket, e))?;
     Ok(Started {
         rules,
+        embedding,
         lock,
         listener,
     })
@@ -117,5 +142,71 @@ mod tests {
         drop(started);
         let started = start(&socket, &state, None).unwrap();
         assert_eq!(started.rules.retention_days_unused, 90);
+    }
+
+    #[tokio::test]
+    async fn bad_embedding_flags_stop_the_broker_before_it_listens() {
+        use crate::cli::EmbeddingArgs;
+        let full = || EmbeddingArgs {
+            embedding_model_id: Some("m1".into()),
+            embedding_model: Some("text-embedding-3-small".into()),
+            embedding_provider: Some("openai".into()),
+            embedding_dims: Some(1536),
+        };
+        let cases: Vec<(EmbeddingArgs, &str)> = vec![
+            (
+                EmbeddingArgs {
+                    embedding_dims: None,
+                    ..full()
+                },
+                "--embedding-dims",
+            ),
+            (
+                EmbeddingArgs {
+                    embedding_model_id: None,
+                    ..full()
+                },
+                "--embedding-model-id",
+            ),
+            (
+                EmbeddingArgs {
+                    embedding_provider: Some("anthropic".into()),
+                    ..full()
+                },
+                "--embedding-provider",
+            ),
+            (
+                EmbeddingArgs {
+                    embedding_dims: Some(0),
+                    ..full()
+                },
+                "--embedding-dims",
+            ),
+            (
+                EmbeddingArgs {
+                    embedding_dims: Some(4097),
+                    ..full()
+                },
+                "--embedding-dims",
+            ),
+        ];
+        for (flags, wrong) in cases {
+            let t = tempfile::tempdir().unwrap();
+            let socket = t.path().join("run/memory.sock");
+            let state = t.path().join("state");
+            let err = start_with(&socket, &state, None, &flags).err().unwrap();
+            assert!(err.to_string().contains(wrong), "{err} for {wrong}");
+            // Nothing listened, no lock, nothing created.
+            assert!(!socket.exists() && !state.exists());
+        }
+        // The full set starts and carries the config; no flag carries none.
+        let t = tempfile::tempdir().unwrap();
+        let socket = t.path().join("run/memory.sock");
+        let state = t.path().join("state");
+        let started = start_with(&socket, &state, None, &full()).unwrap();
+        assert_eq!(started.embedding.as_ref().unwrap().dims, 1536);
+        drop(started);
+        let started = start(&socket, &state, None).unwrap();
+        assert!(started.embedding.is_none());
     }
 }

@@ -8,6 +8,7 @@
 
 use serde_json::Value;
 
+use crate::embed::{self, Embedding};
 use crate::error::ToolError;
 use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
@@ -115,11 +116,21 @@ fn parse(args: &Value) -> Result<Action, ToolError> {
     })
 }
 
-/// Run one `remember` call. `Ok` is the answer text.
+/// Run one `remember` call with no embedder. `Ok` is the answer text.
 pub fn remember(
     store: &Store,
     rules: &Rules,
     call: &RememberCall<'_>,
+) -> Result<String, ToolError> {
+    remember_with(store, rules, call, None)
+}
+
+/// Run one `remember` call; a new save is embedded after it commits (MEB-R8, MEB-R9).
+pub fn remember_with(
+    store: &Store,
+    rules: &Rules,
+    call: &RememberCall<'_>,
+    embedding: Option<&Embedding<'_>>,
 ) -> Result<String, ToolError> {
     let caller = call.caller;
     gate::locked_gate(caller, rules, true)?;
@@ -131,7 +142,9 @@ pub fn remember(
             category,
             scope,
             pin,
-        } => save(store, rules, call, &text, &category, scope, pin, key),
+        } => save(
+            store, rules, call, &text, &category, scope, pin, key, embedding,
+        ),
         Action::Forget(id) => by_id(store, rules, caller, key, &id, Op::Forget),
         Action::Pin(id) => by_id(store, rules, caller, key, &id, Op::Pin),
         Action::Unpin(id) => by_id(store, rules, caller, key, &id, Op::Unpin),
@@ -165,6 +178,7 @@ fn save(
     kind: ScopeKind,
     pin: bool,
     key: Option<&str>,
+    embedding: Option<&Embedding<'_>>,
 ) -> Result<String, ToolError> {
     let caller = call.caller;
     let tenant = caller.tenant.as_str();
@@ -219,6 +233,10 @@ fn save(
         pin,
     };
     let fact = store.save_fact_keyed(tenant, &new, key)?;
+    // MEB-R8: committed exactly as before; the embedding comes after and changes nothing saved.
+    if let Some(e) = embedding {
+        embed::embed_saved(store, tenant, &new.scope, e, &fact.id, text);
+    }
     Ok(format!("Remembered {} ({})", fact.id, fact.scope))
 }
 
@@ -1072,5 +1090,127 @@ mod tests {
             .unwrap_err();
         assert!(err.message.starts_with("memory_refused: text is over 300"));
         assert!(e.store.events("acme").unwrap().is_empty());
+    }
+
+    // ---- embeddings (M9) ----
+
+    use crate::embed::testing::{config, Fake, Mode};
+    use crate::embed::Embedding;
+
+    #[test]
+    fn a_save_stores_its_vector() {
+        let e = env();
+        let (cfg, fake) = (config(64), Fake::new(64));
+        let emb = Embedding::new(&cfg, &fake, Some("k"));
+        let args = save_args("I drive a red car to work", "preference", "personal");
+        let a = remember_with(
+            &e.store,
+            &e.rules,
+            &call(&me(), &args, "run1", ""),
+            Some(&emb),
+        )
+        .unwrap();
+        let id = id_of(&a);
+        assert!(a.starts_with("Remembered f_"), "{a}");
+        // The save is as before, and its vector is stored under the configured record.
+        assert_eq!(e.store.vector_count("acme", &id), 1);
+        let scope = Scope::Personal {
+            user_id: "u1".into(),
+            agent_urn: "a1".into(),
+        };
+        assert!(e
+            .store
+            .has_vectors("acme", &scope.key(), "mock-embed", 64)
+            .unwrap());
+        assert!(e
+            .store
+            .pending("acme", &scope.key(), "mock-embed", 64, 32)
+            .unwrap()
+            .is_empty());
+        assert_eq!(emb.usage().len(), 1);
+        // A duplicate answers its id and sends nothing more.
+        remember_with(
+            &e.store,
+            &e.rules,
+            &call(&me(), &args, "run1", ""),
+            Some(&emb),
+        )
+        .unwrap();
+        assert_eq!(fake.request_count(), 1);
+        // Forgetting sends nothing and drops the vector.
+        let forget = json!({"forget": id});
+        remember_with(
+            &e.store,
+            &e.rules,
+            &call(&me(), &forget, "run1", ""),
+            Some(&emb),
+        )
+        .unwrap();
+        assert_eq!(fake.request_count(), 1);
+        assert_eq!(e.store.vector_count("acme", &id), 0);
+    }
+
+    #[test]
+    fn a_failed_embedding_still_saves_and_leaves_it_pending() {
+        let e = env();
+        let (cfg, fake) = (config(64), Fake::new(64));
+        let scope = Scope::Personal {
+            user_id: "u1".into(),
+            agent_urn: "a1".into(),
+        };
+        let plain = e.run(
+            &me(),
+            save_args("Reply in German", "preference", "personal"),
+        );
+        let same_shape = |a: &str| a.replace(a.split_whitespace().nth(1).unwrap(), "f_X");
+        let plain = same_shape(&plain.unwrap());
+        for mode in [
+            Mode::Fail,
+            Mode::Stall,
+            Mode::WrongCount,
+            Mode::WrongDims,
+            Mode::LeakKey,
+        ] {
+            fake.set(mode);
+            let emb = Embedding::new(&cfg, &fake, Some("k"));
+            let args = save_args(
+                &format!("text under {}", mode as u8),
+                "preference",
+                "personal",
+            );
+            let a = remember_with(
+                &e.store,
+                &e.rules,
+                &call(&me(), &args, "run1", ""),
+                Some(&emb),
+            )
+            .unwrap();
+            // The same answer as without an embedder, and the fact is live.
+            assert_eq!(same_shape(&a), plain, "{a}");
+            let f = e.store.get("acme", &id_of(&a)).unwrap().unwrap();
+            assert!(f.retired_at.is_none());
+            assert_eq!(e.store.vector_count("acme", &f.id), 0);
+            assert!(e
+                .store
+                .pending("acme", &scope.key(), "mock-embed", 64, 32)
+                .unwrap()
+                .iter()
+                .any(|p| p.fact_id == f.id));
+            // The request that was sent is reported with 0 tokens.
+            assert_eq!(emb.usage(), vec![0]);
+        }
+        // No key: nothing sent at all, still saved.
+        let before = fake.request_count();
+        let emb = Embedding::new(&cfg, &fake, None);
+        let args = save_args("saved with no key", "preference", "personal");
+        remember_with(
+            &e.store,
+            &e.rules,
+            &call(&me(), &args, "run1", ""),
+            Some(&emb),
+        )
+        .unwrap();
+        assert_eq!(fake.request_count(), before);
+        assert!(emb.usage().is_empty());
     }
 }

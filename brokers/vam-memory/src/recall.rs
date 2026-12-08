@@ -1,13 +1,17 @@
-//! The `recall` tool (MB-R15, MB-R22 to MB-R25, MEI-R15, MEI-R16): keyword search over live facts
-//! and personal episodes in one ranked list, called by vamd
+//! The `recall` tool (MB-R15, MB-R22 to MB-R25, MEI-R15, MEI-R16, MEB-R12 to MEB-R14): keyword
+//! search over live facts and personal episodes in one ranked list, fused with vector search when
+//! the node has an embedding model and the call a key. Called by vamd
 //! only (the manifest's `vam.host_only` label hides it from the model).
+
+use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
+use crate::embed::{self, Embedding, PENDING_BATCH};
 use crate::error::ToolError;
 use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
-use crate::store::{Store, EPISODE, SNIPPET_CHARS};
+use crate::store::{Fact, Scope, Store, VectorIndex, EPISODE, SNIPPET_CHARS};
 
 /// The answer is at most this many bytes of JSON (MB-R23).
 pub const MAX_ANSWER_BYTES: usize = 4096;
@@ -70,8 +74,36 @@ fn parse(args: &Value) -> Result<Parsed, ToolError> {
     })
 }
 
-/// Run one `recall` call. `Ok` is the answer JSON `{"facts":[...],"more":bool}`.
+/// Fusion constants (MEB-R12), in one place: the reciprocal rank fusion `k`, how many each list
+/// keeps, and the cosine a vector match must reach.
+pub const RRF_K: f64 = 60.0;
+pub const TOP_N: usize = 50;
+pub const MIN_COSINE: f32 = 0.30;
+/// A vector-only episode over [`SNIPPET_CHARS`] comes back as its first this many characters, then `…`.
+const VECTOR_ONLY_CHARS: usize = SNIPPET_CHARS;
+
+/// One fused candidate: the fact and whether the keyword list found it (a keyword match gets
+/// MEI-R16's snippet; a vector-only one gets its start).
+struct Ranked {
+    fact: Fact,
+    by_keyword: bool,
+}
+
+/// Run one `recall` call with no embedder: today's keyword answer. `Ok` is the answer JSON
+/// `{"facts":[...],"more":bool}`.
 pub fn recall(store: &Store, rules: &Rules, call: &RecallCall<'_>) -> Result<Value, ToolError> {
+    recall_with(store, rules, call, None)
+}
+
+/// Run one `recall` call. With an embedding that has a key and a scope key that has vectors, the
+/// answer fuses the keyword and vector lists (MEB-R12); in every other case it is the keyword
+/// answer, and the fallback reason is logged as a word (MEB-R14).
+pub fn recall_with(
+    store: &Store,
+    rules: &Rules,
+    call: &RecallCall<'_>,
+    embedding: Option<&Embedding<'_>>,
+) -> Result<Value, ToolError> {
     let caller = call.caller;
     // The locked gate of `remember` except the run_source rule: reading needs no person.
     gate::locked_gate(caller, rules, false)?;
@@ -79,23 +111,43 @@ pub fn recall(store: &Store, rules: &Rules, call: &RecallCall<'_>) -> Result<Val
     let tenant = caller.tenant.as_str();
     let scope = gate::scope_for(caller, p.scope)?;
     store.retire_unused(tenant, &scope)?;
-    // One more than the limit tells whether there is more to read.
-    let mut found = store.search(tenant, &scope, &p.query, p.limit + 1)?;
+    let mut ranked = match hybrid(store, tenant, &scope, &p, embedding)? {
+        Some(fused) => fused,
+        None => {
+            // One more than the limit tells whether there is more to read.
+            let found = store.search(tenant, &scope, &p.query, p.limit + 1)?;
+            found
+                .into_iter()
+                .map(|fact| Ranked {
+                    fact,
+                    by_keyword: true,
+                })
+                .collect()
+        }
+    };
     // MEI-R15: Space memory is explicit facts only; an episode is personal (one ranked list, so the
-    // order of `search` is kept).
+    // order is kept).
     if p.scope == ScopeKind::Space {
-        found.retain(|f| f.lobe != EPISODE);
+        ranked.retain(|r| r.fact.lobe != EPISODE);
     }
-    let mut more = found.len() > p.limit;
-    found.truncate(p.limit);
+    let mut more = ranked.len() > p.limit;
+    ranked.truncate(p.limit);
     let mut facts: Vec<Value> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
-    for f in &found {
+    for r in &ranked {
+        let f = &r.fact;
         // MEI-R15, MEI-R16: an episode is marked by its category, is never pinned, and a long one
-        // comes back as the snippet of its matched words.
+        // comes back as the snippet of its matched words (MEB-R12: its start when only the vectors
+        // found it).
         let is_episode = f.lobe == EPISODE;
         let text = if is_episode && f.text.chars().count() > SNIPPET_CHARS {
-            store.episode_snippet(tenant, &f.id, &p.query)?
+            if r.by_keyword {
+                store.episode_snippet(tenant, &f.id, &p.query)?
+            } else {
+                let mut cut: String = f.text.chars().take(VECTOR_ONLY_CHARS).collect();
+                cut.push('…');
+                cut
+            }
         } else {
             f.text.clone()
         };
@@ -119,6 +171,113 @@ pub fn recall(store: &Store, rules: &Rules, call: &RecallCall<'_>) -> Result<Val
         store.mark_used(tenant, &ids)?;
     }
     Ok(json!({ "facts": facts, "more": more }))
+}
+
+/// The word logged when a recall answers by keyword alone (MEB-R14). Never the query.
+fn fallback(reason: &str) {
+    tracing::info!(fallback = reason, "memory recall answered by keyword");
+}
+
+/// MEB-R12: embed the query once (with up to 32 pending texts of the scope key riding along,
+/// MEB-R9), then fuse the keyword and vector lists. `None` is a fallback to the keyword answer.
+fn hybrid(
+    store: &Store,
+    tenant: &str,
+    scope: &Scope,
+    p: &Parsed,
+    embedding: Option<&Embedding<'_>>,
+) -> Result<Option<Vec<Ranked>>, ToolError> {
+    let Some(e) = embedding else {
+        fallback("unconfigured");
+        return Ok(None);
+    };
+    if !e.has_key() {
+        fallback("no_key");
+        return Ok(None);
+    }
+    let cfg = e.config();
+    let scope_key = scope.key();
+    match store.has_vectors(tenant, &scope_key, &cfg.record_id, cfg.dims) {
+        Ok(true) => {}
+        Ok(false) => {
+            fallback("no_vectors");
+            return Ok(None);
+        }
+        Err(_) => {
+            fallback("failed");
+            return Ok(None);
+        }
+    }
+    let mut ids: Vec<String> = Vec::new();
+    let mut texts = vec![p.query.clone()];
+    if let Ok(pending) = store.pending(tenant, &scope_key, &cfg.record_id, cfg.dims, PENDING_BATCH)
+    {
+        for t in pending {
+            ids.push(t.fact_id);
+            texts.push(t.text);
+        }
+    }
+    let mut vectors = match e.embed(&texts) {
+        Ok(v) => v,
+        Err(reason) => {
+            fallback(reason.word());
+            return Ok(None);
+        }
+    };
+    let query_vector = vectors.remove(0);
+    embed::store_vectors(store, tenant, &scope_key, cfg, &ids, &texts[1..], vectors);
+    // The scope key is in both queries' WHERE clauses: another scope's rows are never read.
+    let keyword = store.search(tenant, scope, &p.query, TOP_N)?;
+    let near = match store.nearest(
+        tenant,
+        &scope_key,
+        &cfg.record_id,
+        cfg.dims,
+        &query_vector,
+        TOP_N,
+        MIN_COSINE,
+    ) {
+        Ok(near) => near,
+        Err(_) => {
+            fallback("failed");
+            return Ok(None);
+        }
+    };
+    let near_ids: Vec<String> = near.into_iter().map(|(id, _)| id).collect();
+    let mut by_id = store.live_facts_by_ids(tenant, &scope_key, &near_ids)?;
+    let vector: Vec<Fact> = near_ids.iter().filter_map(|id| by_id.remove(id)).collect();
+    Ok(Some(fuse(keyword, vector)))
+}
+
+/// Reciprocal rank fusion: each fact scores the sum, over the lists it is in, of
+/// `1 / (RRF_K + rank)` (rank from 1); best first, ties newest first.
+fn fuse(keyword: Vec<Fact>, vector: Vec<Fact>) -> Vec<Ranked> {
+    let mut by_id: HashMap<String, (f64, Ranked)> = HashMap::new();
+    for (list, is_keyword) in [(keyword, true), (vector, false)] {
+        for (i, fact) in list.into_iter().enumerate() {
+            let gain = 1.0 / (RRF_K + (i + 1) as f64);
+            by_id
+                .entry(fact.id.clone())
+                .and_modify(|(score, r)| {
+                    *score += gain;
+                    r.by_keyword |= is_keyword;
+                })
+                .or_insert((
+                    gain,
+                    Ranked {
+                        fact,
+                        by_keyword: is_keyword,
+                    },
+                ));
+        }
+    }
+    let mut all: Vec<(f64, Ranked)> = by_id.into_values().collect();
+    all.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| b.1.fact.valid_from.cmp(&a.1.fact.valid_from))
+            .then_with(|| b.1.fact.id.cmp(&a.1.fact.id))
+    });
+    all.into_iter().map(|(_, r)| r).collect()
 }
 
 /// Size of the answer with these facts, counting `more` as set (the larger form).
@@ -620,5 +779,369 @@ mod tests {
         ] {
             assert!(e.recall(&me(), v.clone()).is_ok(), "{v}");
         }
+    }
+
+    // ---- hybrid recall (M9) ----
+
+    use crate::embed::testing::{config, Fake, Mode};
+    use crate::embed::{embed_saved, Embedding, EmbeddingConfig};
+    use crate::testkit::capture_logs;
+
+    fn fact_at(id: &str, valid_from: &str) -> Fact {
+        Fact {
+            id: id.into(),
+            tenant: "acme".into(),
+            scope_key: "k".into(),
+            scope: "personal".into(),
+            user_id: None,
+            agent_urn: None,
+            space_id: None,
+            text: id.into(),
+            category: "preference".into(),
+            lobe: "profile".into(),
+            pinned: false,
+            source: "said".into(),
+            run_id: None,
+            thread_id: None,
+            valid_from: valid_from.into(),
+            recorded: valid_from.into(),
+            last_used: None,
+            strength: None,
+            retired_at: None,
+            retired_why: None,
+        }
+    }
+
+    fn order(r: &[Ranked]) -> Vec<String> {
+        r.iter().map(|r| r.fact.id.clone()).collect()
+    }
+
+    impl Env {
+        /// Save a fact and embed it (the broker's save path).
+        fn save_vec(
+            &self,
+            caller: &Caller,
+            emb: &Embedding<'_>,
+            text: &str,
+            scope: &str,
+        ) -> String {
+            let args = json!({"text": text, "category": "preference", "scope": scope});
+            let a = crate::remember::remember_with(
+                &self.store,
+                &self.rules,
+                &call(caller, &args, "r", ""),
+                Some(emb),
+            )
+            .unwrap();
+            a.split_whitespace().nth(1).unwrap().to_string()
+        }
+        fn hybrid(&self, caller: &Caller, emb: Option<&Embedding<'_>>, args: Value) -> Value {
+            recall_with(
+                &self.store,
+                &self.rules,
+                &RecallCall {
+                    caller,
+                    args: &args,
+                },
+                emb,
+            )
+            .unwrap()
+        }
+    }
+
+    fn q(query: &str) -> Value {
+        json!({"scope": "personal", "query": query, "limit": 10})
+    }
+
+    #[test]
+    fn rrf_fuses_keyword_and_vector_lists() {
+        // The pure fusion: 1 / (60 + rank), summed over the lists, ranks from 1.
+        let x = fact_at("x", "2025-01-01");
+        let y = fact_at("y", "2025-01-01");
+        let z = fact_at("z", "2025-01-01");
+        let fused = fuse(vec![x.clone(), y.clone()], vec![y.clone(), z.clone()]);
+        assert_eq!(order(&fused), ["y", "x", "z"]);
+        assert!(fused[0].by_keyword && fused[1].by_keyword && !fused[2].by_keyword);
+        // Equal scores: the newest first.
+        let (old, new) = (
+            fact_at("a_old", "2024-01-01"),
+            fact_at("b_new", "2025-06-01"),
+        );
+        assert_eq!(
+            order(&fuse(vec![old.clone()], vec![new.clone()])),
+            ["b_new", "a_old"]
+        );
+        assert_eq!(order(&fuse(vec![new], vec![old])), ["b_new", "a_old"]);
+        assert_eq!((RRF_K, TOP_N, MIN_COSINE), (60.0, 50, 0.30));
+
+        // End to end: a keyword-only, a vector-only and a both-lists fact.
+        let e = env();
+        let (cfg, fake) = (config(64), Fake::new(64));
+        let emb = Embedding::new(&cfg, &fake, Some("k"));
+        let vector_only = e.save_vec(&me(), &emb, "I drive a red car to work", "personal");
+        let both = e.save_vec(&me(), &emb, "automobile colour chart", "personal");
+        let keyword_only = e.save_vec(
+            &me(),
+            &emb,
+            "colour wheel zebra quokka giraffe walrus pangolin",
+            "personal",
+        );
+        let r = e.hybrid(&me(), Some(&emb), q("automobile colour"));
+        let got = ids(&r);
+        assert_eq!(got.len(), 3, "{r}");
+        assert_eq!(got[0], both, "in both lists: first");
+        assert!(got.contains(&vector_only) && got.contains(&keyword_only));
+        // Keyword alone finds the two that share a word, not the meaning-only one.
+        let kw = e.recall(&me(), q("automobile colour")).unwrap();
+        assert!(!ids(&kw).contains(&vector_only));
+        assert_eq!(kw["more"], false);
+        // The usual limit and `more` still apply.
+        let r = e.hybrid(
+            &me(),
+            Some(&emb),
+            json!({"scope": "personal", "query": "automobile colour", "limit": 2}),
+        );
+        assert_eq!((ids(&r).len(), r["more"].clone()), (2, json!(true)));
+    }
+
+    #[test]
+    fn a_weak_vector_match_is_dropped() {
+        let e = env();
+        let (cfg, fake) = (config(64), Fake::new(64));
+        let emb = Embedding::new(&cfg, &fake, Some("k"));
+        e.save_vec(&me(), &emb, "My cat sleeps all day", "personal");
+        e.save_vec(&me(), &emb, "Dinner is at seven", "personal");
+        // No word in common and no shared concept: cosine under 0.30 for both.
+        let r = e.hybrid(&me(), Some(&emb), q("automobile colour"));
+        assert!(ids(&r).is_empty(), "{r}");
+        // Just under and just over the cut, on the index directly.
+        let key = Scope::Personal {
+            user_id: "u1".into(),
+            agent_urn: "a1".into(),
+        }
+        .key();
+        let v = |x: f32| {
+            let mut v = vec![0f32; 64];
+            v[0] = x;
+            v[1] = (1.0 - x * x).sqrt();
+            v
+        };
+        let f = e
+            .store
+            .save_fact("acme", &crate::store::tests_support::new_fact("zzz", false))
+            .unwrap();
+        let row = |vector: Vec<f32>| crate::store::VectorRow {
+            fact_id: f.id.clone(),
+            scope_key: f.scope_key.clone(),
+            record_id: "r".into(),
+            dims: 64,
+            text_sha256: String::new(),
+            at: String::new(),
+            vector,
+        };
+        e.store.upsert("acme", &[row(v(0.29))]).unwrap();
+        let q1 = v(1.0);
+        let near = |q: &[f32]| {
+            e.store
+                .nearest("acme", &f.scope_key, "r", 64, q, 50, MIN_COSINE)
+                .unwrap()
+        };
+        assert!(near(&q1).is_empty(), "0.29 is under the cut");
+        e.store.upsert("acme", &[row(v(0.31))]).unwrap();
+        assert_eq!(near(&q1).len(), 1);
+        let _ = key;
+    }
+
+    #[test]
+    fn vectors_of_another_scope_key_are_never_candidates() {
+        let e = env();
+        let (cfg, fake) = (config(64), Fake::new(64));
+        let emb = Embedding::new(&cfg, &fake, Some("k"));
+        let theirs = person("u2", "a1", "sp2");
+        e.save_vec(&theirs, &emb, "I drive a red car to work", "personal");
+        e.save_vec(&theirs, &emb, "Team drives a red car", "space");
+        e.save_vec(&me(), &emb, "My cat sleeps all day", "personal");
+        // Another person, another agent, another Space: nothing of theirs comes back.
+        for caller in [me(), person("u1", "a2", "sp1")] {
+            let r = e.hybrid(&caller, Some(&emb), q("automobile colour"));
+            assert!(ids(&r).is_empty(), "{r}");
+        }
+        let r = e.hybrid(
+            &me(),
+            Some(&emb),
+            json!({"scope": "space", "query": "automobile colour"}),
+        );
+        assert!(ids(&r).is_empty(), "{r}");
+        // And they do find their own.
+        assert_eq!(
+            ids(&e.hybrid(&theirs, Some(&emb), q("automobile colour"))).len(),
+            1
+        );
+        // Another tenant's file holds nothing of this one.
+        let foreign = Caller {
+            tenant: "other".into(),
+            ..theirs.clone()
+        };
+        assert!(ids(&e.hybrid(&foreign, Some(&emb), q("automobile colour"))).is_empty());
+    }
+
+    #[test]
+    fn the_scope_filter_runs_before_the_vector_search() {
+        let e = env();
+        let (cfg, fake) = (config(64), Fake::new(64));
+        let emb = Embedding::new(&cfg, &fake, Some("k"));
+        let theirs = person("u2", "a1", "sp2");
+        // 60 other-scope facts that are all nearer to the query than mine: if the search took the
+        // top 50 first and filtered after, mine would be pushed out.
+        for i in 0..60 {
+            e.save_vec(&theirs, &emb, &format!("automobile colour {i}"), "personal");
+        }
+        let mine = e.save_vec(&me(), &emb, "car quokka giraffe", "personal");
+        let r = e.hybrid(&me(), Some(&emb), q("automobile colour"));
+        assert_eq!(ids(&r), vec![mine.clone()], "{r}");
+        // Straight on the index: 50 neighbours of the other scope never include mine, and mine
+        // alone is returned for my scope key.
+        let my_key = Scope::Personal {
+            user_id: "u1".into(),
+            agent_urn: "a1".into(),
+        }
+        .key();
+        let their_key = Scope::Personal {
+            user_id: "u2".into(),
+            agent_urn: "a1".into(),
+        }
+        .key();
+        let query = Fake::new(64);
+        let qv = Embedding::new(&cfg, &query, Some("k"))
+            .embed(&["automobile colour".to_string()])
+            .unwrap()
+            .remove(0);
+        let theirs_near = e
+            .store
+            .nearest("acme", &their_key, "mock-embed", 64, &qv, 50, 0.30)
+            .unwrap();
+        assert_eq!(theirs_near.len(), 50);
+        assert!(theirs_near.iter().all(|(id, _)| *id != mine));
+        let mine_near = e
+            .store
+            .nearest("acme", &my_key, "mock-embed", 64, &qv, 50, 0.30)
+            .unwrap();
+        assert_eq!(mine_near.len(), 1);
+        assert_eq!(mine_near[0].0, mine);
+    }
+
+    fn fallbacks(e: &Env, cfg: &EmbeddingConfig) -> Vec<(&'static str, Value, String)> {
+        // Facts saved before any embedder: no vectors yet.
+        e.save(&me(), "Red car on the drive", "personal");
+        let args = || q("red car");
+        let mut out = Vec::new();
+        let fake = Fake::new(64);
+        // unconfigured
+        let (r, log) = capture_logs(|| e.hybrid(&me(), None, args()));
+        out.push(("unconfigured", r, log));
+        // no key
+        let emb = Embedding::new(cfg, &fake, None);
+        let (r, log) = capture_logs(|| e.hybrid(&me(), Some(&emb), args()));
+        out.push(("no_key", r, log));
+        // a key but the scope has no vectors
+        let emb = Embedding::new(cfg, &fake, Some("k"));
+        let (r, log) = capture_logs(|| e.hybrid(&me(), Some(&emb), args()));
+        assert_eq!(fake.request_count(), 0, "no vectors: nothing is sent");
+        out.push(("no_vectors", r, log));
+        // Vectors exist now (a keyed save), then the embedder fails and stalls.
+        e.save_vec(&me(), &emb, "Blue bicycle in the shed", "personal");
+        for (word, mode) in [("failed", Mode::Fail), ("timeout", Mode::Stall)] {
+            fake.set(mode);
+            let emb = Embedding::new(cfg, &fake, Some("k"));
+            let (r, log) = capture_logs(|| e.hybrid(&me(), Some(&emb), args()));
+            out.push((word, r, log));
+        }
+        out
+    }
+
+    #[test]
+    fn each_fallback_answers_like_keyword_search() {
+        let e = env();
+        let cfg = config(64);
+        let results = fallbacks(&e, &cfg);
+        let keyword = e.recall(&me(), q("red car")).unwrap();
+        assert_eq!(ids(&keyword).len(), 1);
+        assert_eq!(results.len(), 5);
+        for (word, answer, log) in results {
+            assert_eq!(answer, keyword, "{word}");
+            assert!(
+                log.contains(&format!("fallback=\"{word}\"")),
+                "{word}: {log}"
+            );
+        }
+    }
+
+    #[test]
+    fn fallback_logs_carry_no_query_text() {
+        let e = env();
+        let cfg = config(64);
+        let fake = Fake::new(64);
+        let emb = Embedding::new(&cfg, &fake, Some("k"));
+        e.save_vec(&me(), &emb, "Red car on the drive", "personal");
+        let secret_query = "zanzibar quokka marmalade";
+        for mode in [Mode::Ok, Mode::Fail, Mode::Stall, Mode::LeakKey] {
+            fake.set(mode);
+            let emb = Embedding::new(&cfg, &fake, Some("sk-key-in-log-test"));
+            let (_, log) = capture_logs(|| e.hybrid(&me(), Some(&emb), q(secret_query)));
+            for word in ["zanzibar", "quokka", "marmalade", "sk-key-in-log-test"] {
+                assert!(!log.contains(word), "{word} leaked: {log}");
+            }
+        }
+        let (_, log) = capture_logs(|| e.hybrid(&me(), None, q(secret_query)));
+        assert!(log.contains("unconfigured") && !log.contains("zanzibar"));
+    }
+
+    #[test]
+    fn a_vector_only_long_episode_is_cut_to_300_chars() {
+        let e = env();
+        let (cfg, fake) = (config(64), Fake::new(64));
+        let emb = Embedding::new(&cfg, &fake, Some("k"));
+        let long = "red car ".repeat(60);
+        assert!(long.chars().count() > 300);
+        let id = e.episode(&long, "2025-12-30T10:00:00Z");
+        let scope = mine_scope();
+        embed_saved(&e.store, "acme", &scope, &emb, &id, &long);
+        // The query has no word of the episode: only the vectors find it.
+        let r = e.hybrid(&me(), Some(&emb), q("automobile colour"));
+        let fact = &r["facts"][0];
+        assert_eq!(fact["id"], json!(id));
+        assert_eq!(fact["category"], "episode");
+        let text = fact["text"].as_str().unwrap();
+        let want: String = long.chars().take(300).chain(std::iter::once('…')).collect();
+        assert_eq!(text, want);
+        // A keyword match on the same episode is the snippet, at most 300 chars.
+        let r = e.hybrid(&me(), Some(&emb), q("red car"));
+        let text = r["facts"][0]["text"].as_str().unwrap();
+        assert!(text.chars().count() <= 300, "{}", text.chars().count());
+        // A short episode is whole either way.
+        let short = e.episode("My red car is a Fiat", "2025-12-31T10:00:00Z");
+        embed_saved(
+            &e.store,
+            "acme",
+            &scope,
+            &emb,
+            &short,
+            "My red car is a Fiat",
+        );
+        let r = e.hybrid(&me(), Some(&emb), q("automobile colour"));
+        let got = r["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == json!(short))
+            .unwrap();
+        assert_eq!(got["text"], "My red car is a Fiat");
+        // Space memory never holds episodes, vectors or not.
+        let r = e.hybrid(
+            &me(),
+            Some(&emb),
+            json!({"scope": "space", "query": "automobile colour"}),
+        );
+        assert!(ids(&r).is_empty());
     }
 }

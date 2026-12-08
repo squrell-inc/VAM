@@ -13,6 +13,7 @@ use vam_spec::v1::{
 };
 
 use crate::brief::{self, Brief};
+use crate::embed::{Embedder, Embedding, EmbeddingConfig, KEY_NAME};
 use crate::error::ToolError;
 use crate::gate::Caller;
 use crate::ingest::{self, IngestCall};
@@ -21,10 +22,13 @@ use crate::remember::{self, RememberCall};
 use crate::rules::Rules;
 use crate::store::Store;
 use crate::tools;
+use crate::usage;
 
 struct Inner {
     store: Store,
     rules: Rules,
+    /// The org's embedding model and how to call it; `None` is a keyword-only broker (MEB-R14).
+    embedding: Option<(EmbeddingConfig, Arc<dyn Embedder>)>,
     /// One call at a time: a check (duplicate, cap, idempotency key) and the write after it must
     /// not interleave with another call. Each call is a few SQLite statements.
     serial: Mutex<()>,
@@ -37,10 +41,20 @@ pub struct MemoryBroker {
 
 impl MemoryBroker {
     pub fn new(store: Store, rules: Rules) -> Self {
+        Self::with_embedding(store, rules, None)
+    }
+
+    /// A broker that embeds with `embedding` when a call carries the key (M9).
+    pub fn with_embedding(
+        store: Store,
+        rules: Rules,
+        embedding: Option<(EmbeddingConfig, Arc<dyn Embedder>)>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 store,
                 rules,
+                embedding,
                 serial: Mutex::new(()),
             }),
         }
@@ -60,8 +74,20 @@ impl MemoryBroker {
             .map(struct_to_json)
             .unwrap_or_else(|| json!({}));
         let _one_at_a_time = inner.serial.lock().unwrap_or_else(|p| p.into_inner());
-        match req.tool_name.as_str() {
-            tools::REMEMBER => remember::remember(
+        // The call's key (MEB-R6): borrowed from the request for this call only, held by nothing
+        // that outlives this frame, never logged, stored or returned.
+        let key = req
+            .resolved_secrets
+            .get(KEY_NAME)
+            .map(String::as_str)
+            .filter(|k| !k.is_empty());
+        let embedding = inner
+            .embedding
+            .as_ref()
+            .map(|(config, embedder)| Embedding::new(config, embedder.as_ref(), key));
+        let embedding = embedding.as_ref();
+        let mut out = match req.tool_name.as_str() {
+            tools::REMEMBER => remember::remember_with(
                 &inner.store,
                 &inner.rules,
                 &RememberCall {
@@ -70,17 +96,19 @@ impl MemoryBroker {
                     run_id: &req.run_id,
                     idempotency_key: &req.idempotency_key,
                 },
+                embedding,
             )
             .map(|answer| json!({ "result": answer })),
-            tools::RECALL => recall::recall(
+            tools::RECALL => recall::recall_with(
                 &inner.store,
                 &inner.rules,
                 &RecallCall {
                     caller: &caller,
                     args: &args,
                 },
+                embedding,
             ),
-            tools::INGEST => ingest::ingest(
+            tools::INGEST => ingest::ingest_with(
                 &inner.store,
                 &inner.rules,
                 &IngestCall {
@@ -89,10 +117,16 @@ impl MemoryBroker {
                     run_id: &req.run_id,
                     idempotency_key: &req.idempotency_key,
                 },
+                embedding,
             )
             .map(|answer| json!({ "result": answer })),
             _ => Err(ToolError::bad_request("unknown tool")),
+        }?;
+        // MEB-R16: one entry per embedding request this call sent, on success and fallback alike.
+        if let Some(e) = embedding {
+            usage::attach(&mut out, &e.usage());
         }
+        Ok(out)
     }
 }
 
@@ -511,5 +545,174 @@ mod tests {
         let first = text(&invoke(&b, a.clone()).await);
         let second = text(&invoke(&b, a).await);
         assert_eq!(first, second);
+    }
+
+    // The proto Struct carries numbers as f64, so the counts read back as 7.0.
+    // ---- embeddings (M9) ----
+
+    use crate::embed::testing::{config, stub, Fake, Mode};
+    use crate::embed::{OpenAiEmbedder, TIMEOUT};
+
+    fn embedding_broker(fake: Arc<Fake>) -> (MemoryBroker, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = test_store(dir.path());
+        let embedder: Arc<dyn crate::embed::Embedder> = fake;
+        (
+            MemoryBroker::with_embedding(store, Rules::default(), Some((config(64), embedder))),
+            dir,
+        )
+    }
+
+    fn with_key(mut req: InvokeRequest, key: &str) -> InvokeRequest {
+        req.resolved_secrets
+            .insert("embedding-api-key".into(), key.into());
+        req
+    }
+
+    fn output(r: &ToolResult) -> Value {
+        struct_to_json(r.output.as_ref().expect("an answer"))
+    }
+
+    fn save_req(text: &str) -> InvokeRequest {
+        request(
+            "remember",
+            json!({"text": text, "category": "preference", "scope": "personal"}),
+            "",
+        )
+    }
+
+    #[tokio::test]
+    async fn usage_lists_one_entry_per_request() {
+        let fake = Arc::new(Fake::new(64));
+        *fake.tokens.lock().unwrap() = Some(7);
+        let (b, _d) = embedding_broker(fake.clone());
+        // remember: one request, its tokens.
+        let r = invoke(&b, with_key(save_req("I drive a red car to work"), "k1")).await;
+        let out = output(&r);
+        assert!(out["result"].as_str().unwrap().starts_with("Remembered f_"));
+        assert_eq!(out["usage"], json!([{"input_tokens": 7.0}]));
+        // recall: one request for the query, on success...
+        let recall = |q: &str| {
+            with_key(
+                request("recall", json!({"scope": "personal", "query": q}), ""),
+                "k1",
+            )
+        };
+        let out = output(&invoke(&b, recall("automobile colour")).await);
+        assert_eq!(out["facts"].as_array().unwrap().len(), 1);
+        assert_eq!(out["usage"], json!([{"input_tokens": 7.0}]));
+        // ...and on fallback: the request was sent and failed, so one entry of 0.
+        fake.set(Mode::Fail);
+        let out = output(&invoke(&b, recall("car")).await);
+        assert_eq!(out["facts"].as_array().unwrap().len(), 1, "keyword answer");
+        assert_eq!(out["usage"], json!([{"input_tokens": 0.0}]));
+        // A save with backfill is still one request: one entry.
+        fake.set(Mode::Ok);
+        let out = output(&invoke(&b, with_key(save_req("I like green tea"), "k1")).await);
+        assert_eq!(out["usage"], json!([{"input_tokens": 7.0}]));
+        assert_eq!(fake.request_count(), 4);
+    }
+
+    #[tokio::test]
+    async fn no_request_no_usage_key() {
+        let fake = Arc::new(Fake::new(64));
+        let (b, _d) = embedding_broker(fake.clone());
+        // No key: nothing is sent, no usage key, the save and the answer are as before.
+        let out = output(&invoke(&b, save_req("I drive a red car")).await);
+        assert!(out.get("usage").is_none(), "{out}");
+        let out = output(
+            &invoke(
+                &b,
+                request("recall", json!({"scope": "personal", "query": "car"}), ""),
+            )
+            .await,
+        );
+        assert!(out.get("usage").is_none());
+        // A key but no vectors yet in the scope: the recall sends nothing either.
+        let out = output(
+            &invoke(
+                &b,
+                with_key(
+                    request("recall", json!({"scope": "personal", "query": "car"}), ""),
+                    "k1",
+                ),
+            )
+            .await,
+        );
+        assert!(out.get("usage").is_none());
+        // A forget, a duplicate and a refusal send nothing.
+        let forget = request("remember", json!({"forget": "f_nope"}), "");
+        assert!(invoke(&b, with_key(forget, "k1")).await.error.is_some());
+        assert_eq!(fake.request_count(), 0);
+        // A broker with no embedding at all never has a usage key, key or not.
+        let (plain, _d2) = broker();
+        let out = output(&invoke(&plain, with_key(save_req("I drive a red car"), "k1")).await);
+        assert!(out.get("usage").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_http_embedder_runs_on_the_broker_blocking_thread() {
+        // The real request path, against a local stub: `invoke` runs it on a blocking thread.
+        let body = json!({
+            "data": [{"index": 0, "embedding": vec![0.5f64; 64]}],
+            "usage": {"prompt_tokens": 9}
+        })
+        .to_string();
+        let (url, seen) = stub(200, Some(body));
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = test_store(dir.path());
+        let embedder: Arc<dyn crate::embed::Embedder> =
+            Arc::new(OpenAiEmbedder::new(&url, "text-embedding-3-small", TIMEOUT).unwrap());
+        let b = MemoryBroker::with_embedding(store, Rules::default(), Some((config(64), embedder)));
+        let out = output(&invoke(&b, with_key(save_req("I drive a red car"), "sk-live-xyz")).await);
+        assert_eq!(out["usage"], json!([{"input_tokens": 9.0}]));
+        let seen = seen.join().unwrap();
+        let auth = seen
+            .headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .unwrap();
+        assert_eq!(auth.1, "Bearer sk-live-xyz");
+        assert_eq!(seen.body["input"], json!(["I drive a red car"]));
+    }
+
+    #[tokio::test]
+    async fn ingest_embeds_the_episode_like_a_save() {
+        let fake = Arc::new(Fake::new(64));
+        let (b, _d) = embedding_broker(fake.clone());
+        let mut req = request(
+            "ingest",
+            json!({"text": "My sister Mia paints watercolours", "said_at": "2025-12-30T10:00:00Z"}),
+            "",
+        );
+        req.idempotency_key = "ingest:run1".into();
+        let out = output(&invoke(&b, with_key(req.clone(), "k1")).await);
+        assert!(out["result"].as_str().unwrap().starts_with("Ingested f_"));
+        assert_eq!(out["usage"].as_array().unwrap().len(), 1);
+        // A retry answers the stored result and sends nothing.
+        let again = output(&invoke(&b, with_key(req, "k1")).await);
+        assert_eq!(again["result"], out["result"]);
+        assert!(again.get("usage").is_none());
+        assert_eq!(fake.request_count(), 1);
+        // Found by meaning: nothing of the query is in the episode.
+        let found = output(
+            &invoke(
+                &b,
+                with_key(
+                    request(
+                        "recall",
+                        json!({"scope": "personal", "query": "sibling painting"}),
+                        "",
+                    ),
+                    "k1",
+                ),
+            )
+            .await,
+        );
+        assert_eq!(
+            found["facts"].as_array().unwrap().len(),
+            0,
+            "no shared concept: no hit"
+        );
     }
 }
