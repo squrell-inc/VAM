@@ -1078,4 +1078,52 @@ mod tests {
             .map(|(_, value)| value.as_str());
         assert_eq!(auth, Some("Bearer secret"));
     }
+
+    // ES-R6: a URL secret that breaks the URL gives a 403 whose body holds no secret.
+    #[tokio::test]
+    async fn forbidden_body_for_a_broken_secret_url_holds_no_secret() {
+        use crate::broker::BrokerGate;
+        use crate::policy::ActivePolicyContainer;
+        use crate::secrets::InMemorySecretProvider;
+        use std::sync::Mutex;
+        use vam_spec::v1::{
+            InjectionSite, InjectionSiteType, NetworkPolicySnapshot, SecretBinding,
+        };
+
+        let provider = Arc::new(InMemorySecretProvider::new());
+        provider.insert("bad", "mitm secret 9917");
+        let bindings = Arc::new(Mutex::new(vec![SecretBinding {
+            binding_id: "bad".to_string(),
+            placeholder: "vamsec_bad".to_string(),
+            secret_ref: "bad".to_string(),
+            allowed_destinations: vec!["*".to_string()],
+            inject_at: Some(InjectionSite {
+                r#type: InjectionSiteType::InjectionSiteQueryParam as i32,
+                key: String::new(),
+            }),
+        }]));
+        let gate = BrokerGate::new(
+            Arc::new(ActivePolicyContainer::new(NetworkPolicySnapshot::default())),
+            provider,
+            bindings,
+        );
+        let err = match gate
+            .prepare_request(EgressRequest {
+                method: "GET".to_string(),
+                url: "https://vamsec_bad.example.com:443/x".to_string(),
+                headers: HashMap::new(),
+                body: Vec::new(),
+            })
+            .await
+        {
+            Ok(_) => panic!("a broken URL must be refused"),
+            Err(err) => err,
+        };
+        let response = gate_response(err);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8_lossy(&body);
+        assert!(!body.contains("9917"), "{body}");
+        assert!(body.contains("Invalid URL"), "{body}");
+    }
 }

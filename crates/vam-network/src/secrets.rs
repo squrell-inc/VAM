@@ -134,6 +134,9 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[derive(Debug, Default)]
 pub struct SecretInjectionPlan {
     pub url_substituted: Vec<usize>,
+    /// The URL's host as the guest wrote it, placeholders still in. Errors and logs name this
+    /// host, never the one after substitution (ES-R3).
+    pub display_host: Option<String>,
 }
 
 /// Normalizes a URL after placeholder substitution:
@@ -255,6 +258,16 @@ pub fn phase1_substitute_url_secrets(
 ) -> Result<SecretInjectionPlan, VamNetworkError> {
     let mut plan = SecretInjectionPlan::default();
 
+    // ES-R1: check the URL with the placeholders still in, before any secret is read. The text
+    // is fixed: a parser message could quote the URL.
+    let raw_host = reqwest::Url::parse(&normalize_effective_url(&request.url))
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .ok_or_else(|| VamNetworkError::EgressForbidden {
+            reason: "Invalid URL".to_string(),
+        })?;
+    plan.display_host = Some(raw_host);
+
     for (idx, binding) in bindings.iter().enumerate() {
         let placeholder = &binding.placeholder;
         if placeholder.is_empty() {
@@ -296,6 +309,17 @@ pub fn phase1_substitute_url_secrets(
     }
 
     request.url = normalize_effective_url(&request.url);
+    // ES-R2: a substituted secret can break the URL. Say so without the URL or the parser text.
+    if !plan.url_substituted.is_empty()
+        && reqwest::Url::parse(&request.url)
+            .ok()
+            .and_then(|url| url.host_str().map(|_| ()))
+            .is_none()
+    {
+        return Err(VamNetworkError::EgressForbidden {
+            reason: "Invalid URL after secret substitution".to_string(),
+        });
+    }
     Ok(plan)
 }
 
@@ -1094,6 +1118,7 @@ mod tests {
         // A URL-site substitution performed in phase 1 is also a secret on the wire.
         let url_plan = SecretInjectionPlan {
             url_substituted: vec![0],
+            ..Default::default()
         };
         let no_placeholder = EgressRequest {
             method: "GET".to_string(),
@@ -1108,5 +1133,83 @@ mod tests {
             "http"
         )
         .is_err());
+    }
+
+    fn query_binding(placeholder: &str, secret_ref: &str) -> SecretBinding {
+        SecretBinding {
+            binding_id: placeholder.to_string(),
+            placeholder: placeholder.to_string(),
+            secret_ref: secret_ref.to_string(),
+            allowed_destinations: vec!["*".to_string()],
+            inject_at: Some(InjectionSite {
+                r#type: vam_spec::v1::InjectionSiteType::InjectionSiteQueryParam as i32,
+                key: String::new(),
+            }),
+        }
+    }
+
+    fn get(url: &str) -> EgressRequest {
+        EgressRequest {
+            method: "GET".to_string(),
+            url: url.to_string(),
+            headers: HashMap::new(),
+            body: Vec::new(),
+        }
+    }
+
+    // ES-R1
+    #[test]
+    fn placeholder_inside_ipv6_brackets_is_refused_without_the_secret() {
+        let provider = InMemorySecretProvider::new();
+        provider.insert("q", "es-r1-secret-value");
+        let mut request = get("https://[vamsec_q]/path");
+        let err = phase1_substitute_url_secrets(
+            &mut request,
+            &[query_binding("vamsec_q", "q")],
+            &provider,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(!err.contains("es-r1-secret-value"), "{err}");
+        assert!(err.ends_with("Invalid URL"), "{err}");
+    }
+
+    // ES-R2
+    #[test]
+    fn secret_that_breaks_the_url_is_refused_with_fixed_text() {
+        let provider = InMemorySecretProvider::new();
+        provider.insert("q", "es r2 secret/val");
+        let mut request = get("https://vamsec_q.example.com/path");
+        let err = phase1_substitute_url_secrets(
+            &mut request,
+            &[query_binding("vamsec_q", "q")],
+            &provider,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(!err.contains("es r2"), "{err}");
+        assert!(
+            err.ends_with("Invalid URL after secret substitution"),
+            "{err}"
+        );
+    }
+
+    // ES-R3: the plan keeps the host as the guest wrote it.
+    #[test]
+    fn plan_keeps_the_placeholder_host() {
+        let provider = InMemorySecretProvider::new();
+        provider.insert("jira", "https://tenant-es.atlassian.net");
+        let mut request = get("vamsec_jira_base_url/rest/api/3/search");
+        let plan = phase1_substitute_url_secrets(
+            &mut request,
+            &[query_binding("vamsec_jira_base_url", "jira")],
+            &provider,
+        )
+        .unwrap();
+        assert_eq!(
+            request.url,
+            "https://tenant-es.atlassian.net/rest/api/3/search"
+        );
+        assert_eq!(plan.display_host.as_deref(), Some("vamsec_jira_base_url"));
     }
 }
