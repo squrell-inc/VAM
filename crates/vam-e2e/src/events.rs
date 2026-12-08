@@ -22,6 +22,7 @@ pub const KNOWN_EVENTS: &[&str] = &[
     "inbox.started",
     "inference.completed",
     "memory.brief",
+    "memory.ingested",
     "mock.rule_matched",
     "mock.unmatched",
     "model.fallback",

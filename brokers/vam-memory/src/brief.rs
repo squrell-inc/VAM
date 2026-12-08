@@ -457,6 +457,33 @@ mod tests {
     }
 
     #[test]
+    fn episodes_never_reach_the_brief() {
+        let f = fixture();
+        let me = person("u1", "a1", "sp1");
+        let ep = f
+            .store
+            .insert_episode(
+                "acme",
+                &personal(),
+                "My sister Mia paints",
+                "2025-12-31T00:00:00Z".parse().unwrap(),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(build(&f.store, &Rules::default(), &me), Brief::Empty);
+        // Beside a pinned fact, the block names the fact only.
+        let p = f.save(personal(), "Reply in German", true);
+        let b = block(build(&f.store, &Rules::default(), &me));
+        let text = format!("{b:?}");
+        assert!(
+            text.contains(&p.id) && !text.contains(&ep) && !text.contains("Mia"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn no_pins_means_no_block() {
         let f = fixture();
         let me = person("u1", "a1", "sp1");

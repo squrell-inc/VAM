@@ -8813,6 +8813,82 @@ mod effect_journal_tests {
     }
 
     #[tokio::test]
+    async fn a_model_call_to_ingest_is_refused() {
+        // MEI-R2: the memory broker's manifest names `recall,ingest` host-only (MEI-R1). A model
+        // call to `ingest` is refused as not in the catalog by the MB-R26 path, the broker is
+        // never dialed, and vamd's own call through `invoke_admitted` still works.
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let adapter = vam_spec::validation::hosted_adapter_id("vam.memory", "ingest");
+        seed(&store, "memory_ingest", &adapter);
+        let export = |name: &str| vam_spec::v1::ToolExport {
+            tool_name: name.into(),
+            side_effect: 2,
+            ..Default::default()
+        };
+        let manifest = vam_spec::v1::CapabilityManifest {
+            broker_id: "vam.memory".into(),
+            trust_tier: 2,
+            tools: vec![export("remember"), export("recall"), export("ingest")],
+            labels: HashMap::from([("vam.host_only".to_string(), "recall,ingest".to_string())]),
+            ..Default::default()
+        };
+        store.upsert_hsp_broker_approval(&manifest).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        let broker = crate::hsp_echo::ScriptedInvokeBroker::new(move |_| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(InvokeResponse::default())
+        });
+        let (sock, _task) =
+            crate::hsp_echo::spawn_scripted_invoke_unix(dir.path().join("memory.sock"), broker)
+                .unwrap();
+        store
+            .set_hsp_broker_endpoint("vam.memory", &crate::hsp::HspEndpoint::Unix(sock))
+            .unwrap();
+        let ctx = ctx("memory_ingest");
+        let resp = intent(&ctx, &store, "memory_ingest", &adapter, "call-i");
+        assert_eq!(resp.disposition, D::Authorized as i32, "{:?}", resp.error);
+        let registry = HostToolRegistry::with_test_adapters();
+        let out = execute(
+            &ctx,
+            &store,
+            &registry,
+            "memory_ingest",
+            "call-i",
+            resp.capability_token.unwrap(),
+        )
+        .await;
+        assert!(
+            out.text_result.starts_with("tool_error")
+                && out.text_result.contains("not in the catalog"),
+            "{out:?}"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let endpoint = store
+            .get_hsp_broker_endpoint("vam.memory")
+            .unwrap()
+            .unwrap();
+        let mut client = crate::hsp::HspClient::new(endpoint);
+        HspRegistry::new(&store)
+            .invoke_admitted(
+                "vam.memory",
+                &mut client,
+                InvokeRequest {
+                    session_id: SESSION.into(),
+                    run_id: RUN.into(),
+                    tool_name: "ingest".into(),
+                    args: Some(Struct::default()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("vamd may call a host-only export");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn a_label_that_names_another_export_leaves_the_model_call_alone() {
         let labels = HashMap::from([("vam.host_only".to_string(), "echo.status".to_string())]);
         let (store, seen, _dir) = hsp_world_with_labels(labels).await;

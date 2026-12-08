@@ -2924,7 +2924,7 @@ fn unix_seconds_to_timestamp(seconds: i64) -> Timestamp {
     Timestamp { seconds, nanos: 0 }
 }
 
-fn extract_prompt_from_inputs(inputs: Option<&prost_types::Struct>) -> String {
+pub(crate) fn extract_prompt_from_inputs(inputs: Option<&prost_types::Struct>) -> String {
     let Some(inputs) = inputs else {
         return String::new();
     };
@@ -4044,7 +4044,7 @@ pub(crate) fn stored_resume_inputs(
     inputs
 }
 
-fn run_spec_inputs_from_store(
+pub(crate) fn run_spec_inputs_from_store(
     store: &SqliteWorkflowStore,
     run_id: &str,
 ) -> Option<prost_types::Struct> {
@@ -5252,6 +5252,9 @@ async fn dispatch_on_complete_for_terminal(
     if result.aborted && upper == "SUCCEEDED" {
         let _ = store.update_run_state(run_id, "FAILED");
     }
+    // MEI-R3: only after OnComplete dispatched (an `Err` above returned already). Never fails and
+    // changes nothing in the run (MEI-R5).
+    crate::memory_ingest::after_terminal(store, run_id, session_id).await;
     Ok(())
 }
 

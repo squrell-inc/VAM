@@ -27,7 +27,7 @@ use crate::clock::TestClock;
 use crate::error::MemoryError;
 use crate::rules::Rules;
 use crate::state::StateLock;
-use crate::store::{fmt_ts, tenant_db_path, valid_tenant, Store};
+use crate::store::{fmt_ts, tenant_db_path, valid_tenant, Store, EPISODE_CAP};
 
 /// A turn is at most this many characters (MBM-R4): the benchmark adapters split longer ones.
 pub const MAX_TURN_CHARS: usize = 500;
@@ -44,7 +44,7 @@ pub const MAX_TURNS: usize = 1_000_000;
 pub enum ImportError {
     #[error("line {line}: {reason}")]
     BadLine { line: usize, reason: &'static str },
-    #[error("line {line}: scope would hold more than the cap of {cap} facts")]
+    #[error("line {line}: scope would hold more than the cap of {cap} episodes")]
     ScopeOverCap { line: usize, cap: u32 },
     #[error("the turns file holds no turns")]
     EmptyFile,
@@ -160,9 +160,8 @@ fn parse_line(raw: &str, line: usize) -> Result<Turn, ImportError> {
 }
 
 /// Read and check the whole file. Returns the turns in file order, or the first bad line.
-fn read_turns(path: &Path, rules: &Rules) -> Result<Vec<Turn>, ImportError> {
+fn read_turns(path: &Path, cap: u32) -> Result<Vec<Turn>, ImportError> {
     let file = std::fs::File::open(path).map_err(|e| MemoryError::io(path, e))?;
-    let cap = rules.max_facts.personal;
     let mut turns = Vec::new();
     let mut per_scope: HashMap<(String, String), u32> = HashMap::new();
     // Read with a limit so a file with no newline cannot fill memory before the length check.
@@ -245,7 +244,7 @@ pub fn import_turns(
     if !valid_tenant(tenant) {
         return Err(MemoryError::BadTenant.into());
     }
-    let turns = read_turns(turns_path, rules)?;
+    let turns = read_turns(turns_path, EPISODE_CAP)?;
     // Held to the end: a running broker on this directory makes this fail with `Locked`.
     let lock = StateLock::open(state_dir)?;
     if tenant_has_events(lock.dir(), tenant)? {
@@ -630,33 +629,47 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_over_the_cap_is_refused() {
+    fn the_import_cap_is_the_episode_cap() {
+        // The cap is 20000 live episodes per scope key (MEI-R13), whatever `max_facts.personal` says.
+        assert_eq!(EPISODE_CAP, 20000);
         let d = tempfile::tempdir().unwrap();
-        let mut r = rules();
-        r.max_facts.personal = 3;
-        let mut lines: Vec<String> = (0..3)
+        let mut lines: Vec<String> = (0..EPISODE_CAP)
             .map(|i| line("u1", &format!("turn {i}"), "2023-05-08T13:56:00Z"))
             .collect();
         // Another scope has room of its own.
         lines.push(line("u2", "other", "2023-05-08T13:56:00Z"));
         let ok = write(d.path(), &lines);
-        let counts = import_turns(&d.path().join("s1"), "bench", &ok, &r, now()).unwrap();
-        assert_eq!(
-            counts,
-            ImportCounts {
-                turns: 4,
-                scopes: 2
-            }
+        let turns = read_turns(&ok, EPISODE_CAP).unwrap();
+        assert_eq!(turns.len(), EPISODE_CAP as usize + 1);
+        lines.insert(
+            EPISODE_CAP as usize,
+            line("u1", "one too many", "2023-05-08T13:56:00Z"),
         );
-        lines.insert(3, line("u1", "one too many", "2023-05-08T13:56:00Z"));
         let over = write(d.path(), &lines);
+        let mut r = rules();
+        r.max_facts.personal = 3;
         let state = d.path().join("s2");
         let err = import_turns(&state, "bench", &over, &r, now()).unwrap_err();
         assert!(
-            matches!(err, ImportError::ScopeOverCap { line: 4, cap: 3 }),
+            matches!(
+                err,
+                ImportError::ScopeOverCap {
+                    line: 20001,
+                    cap: 20000
+                }
+            ),
             "{err}"
         );
         assert!(!tenant_db_path(&state, "bench").exists());
+        // A small `max_facts.personal` does not limit an import any more.
+        let small = write(
+            d.path(),
+            &(0..5)
+                .map(|i| line("u1", &format!("t {i}"), "2023-05-08T13:56:00Z"))
+                .collect::<Vec<_>>(),
+        );
+        let counts = import_turns(&d.path().join("s3"), "bench", &small, &r, now()).unwrap();
+        assert_eq!(counts.turns, 5);
     }
 
     #[test]
@@ -706,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn imported_facts_are_not_retired_on_recall() {
+    fn imported_episodes_are_not_retired_on_recall() {
         let d = tempfile::tempdir().unwrap();
         let state = d.path().join("state");
         let file = sample(d.path());
@@ -730,9 +743,8 @@ mod tests {
         // Recall refreshes last_used, so a later recall within the retention of that still finds it.
         clock.advance(Duration::days(80));
         assert_eq!(ask(&s)["facts"].as_array().unwrap().len(), 1);
-        // The retention still applies to a fact that is never read: u2's was never recalled.
+        // An episode never retires as unused (MEI-R13), read or not: u2's was never recalled.
         clock.advance(Duration::days(100));
-        let gone = s.retire_unused("bench", &scope("u2")).unwrap();
-        assert_eq!(gone.len(), 1);
+        assert!(s.retire_unused("bench", &scope("u2")).unwrap().is_empty());
     }
 }

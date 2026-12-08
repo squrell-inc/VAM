@@ -1,5 +1,5 @@
-//! The two tools, with the side effects the manifest declares. The `remember` description and
-//! input schema are built from the rules in force (MB-R14); `recall` is fixed.
+//! The three tools, with the side effects the manifest declares. The `remember` description and
+//! input schema are built from the rules in force (MB-R14); `recall` and `ingest` are fixed.
 
 use serde_json::json;
 use vam_spec::v1::tool_spec::ExecutionProvider;
@@ -9,6 +9,7 @@ use crate::rules::{Rules, MAX_TEXT_CHARS};
 
 pub const REMEMBER: &str = "remember";
 pub const RECALL: &str = "recall";
+pub const INGEST: &str = "ingest";
 
 const ADAPTER_ID: &str = "broker-memory";
 
@@ -114,7 +115,19 @@ fn recall_schema() -> serde_json::Value {
     })
 }
 
-/// The two tool specs, in manifest order.
+fn ingest_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "maxLength": crate::ingest::MAX_EPISODE_CHARS},
+            "said_at": {"type": "string", "description": "RFC 3339 time the person sent it."}
+        },
+        "required": ["text", "said_at"],
+        "additionalProperties": false
+    })
+}
+
+/// The three tool specs, in manifest order.
 pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
     vec![
         spec(
@@ -128,6 +141,12 @@ pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
             "Search saved facts. Only the host calls this.",
             &recall_schema().to_string(),
             SideEffectClass::ReadOnly,
+        ),
+        spec(
+            INGEST,
+            "Keep the person's message. Only the host calls this.",
+            &ingest_schema().to_string(),
+            SideEffectClass::MutableLocal,
         ),
     ]
 }
