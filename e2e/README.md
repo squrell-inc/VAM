@@ -305,6 +305,12 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
   prompt, so it carries the mock marker, and the step follows the run it
   starts (it becomes the latest run). `stop { refused }` calls
   `POST /v1/runs/{id}/stop` on the latest run and waits until it is terminal.
+  `chat` and `send` take `mentions: [ "{<alias>.userId}", ... ]` (org aliases or literal user ids),
+  sent as `mentions: [{ userId }]` on `POST /v1/runs`. The text of `chat` and `send`, and the string
+  values of `expect` matchers (`fields` of approval, thread-info, thread-records, receipt and
+  notifications, and the `contains` of `thread` and `thread-records`), take `{<alias>.userId}`,
+  `{<alias>.username}`, `{<alias>.USERNAME}`, `{tag}` (unique to the scenario and run, as in
+  `identity-request`) and a remembered `{{var}}`.
   `answer { response, refused, as }` decides the latest pending question
   (`APPROVAL_KIND_QUESTION`) with `HITL_DECISION_SUBMITTED` and the response.
   With `refused: true` a step passes only on a 4xx (and, for `answer`, when
@@ -383,11 +389,12 @@ with a `username` tests what the node accepts: if the node refuses the create, t
 `product` at `given` (a pending scenario names it with `expectFail: { step: given, class: product }`);
 without a `username` a refused create is class `harness`. `world/org-member-email.yaml` is such a piece.
 
-- `login: { as, password: current | previous, case: as-created | lower | upper, refused }`: `POST /v1/login`
+- `login: { as, password: current | previous, case: as-created | lower | upper, refused, fields }`: `POST /v1/login`
   with the identity's username and its current (default) or previous password. `case` is the letter case the
   username is sent in: as created (default), lower or upper. On 200 the returned `token` becomes the
   identity's current session; the session it replaces is kept as `previous-session`. `refused: true` passes
-  only on 401 and stores nothing.
+  only on 401 and stores nothing. `fields` (optional) matches dotted paths over the login answer with the same
+  matchers as `identity-request`; the token and refresh token never show in a failure.
 - `change-password: { as, via: session | key, current: right | wrong, new: fresh | same, idempotencyKey,
   status, contains }`: `POST /v1/me/password` with `{ currentPassword, newPassword }`, bearer the identity's
   current session (`via: session`, default) or its API key (`via: key`). `as` may be omitted with `via: key`
@@ -404,7 +411,8 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   the usual matchers (exact value, `{ contains }`, `{ matches: <regex> }`, `{ present }`, `{ absent }`; an array
   element is picked with `key=value`, e.g. `keys.name=e2e.userId`). In `path`, `contains`, `lacks` and in the
   string values of `fields`, `{<alias>.userId}`, `{<alias>.username}` and `{<alias>.USERNAME}` (the username
-  upper-cased) are replaced by that `org` identity's values; in `path` each value is percent-encoded. `<alias>`
+  upper-cased) are replaced by that `org` identity's values (the keys of `fields` take them too, and
+  `{{remembered}}` words); in `path` each value is percent-encoded. `<alias>`
   may be any `org` piece of `given`, not only `as`. `as` naming an `org` piece of role Owner (it has no account)
   works with `credential: key` only: the request goes out with the bootstrap key.
 - `create-user: { as, username, userId, status, contains }`: `POST /v1/users` (`role: member`, a fresh
@@ -488,7 +496,9 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   items by index, e.g. `receipt.toolCalls.lines.0.tool`). A non-2xx answer is `product`, even when
   every field is `absent`.
 - Any `fields` family (event, approval, gate, node, receipt) also takes `{ present: true }` and
-  `{ absent: true }` (a missing path or `null` is absent; `false` flips the meaning).
+  `{ absent: true }` (a missing path or `null` is absent; `false` flips the meaning). A wanted `false`
+  is also met by a field the API left out (proto3 JSON omits `false`), but only when the field's
+  parent object exists in the answer, so a typo in a parent path still fails.
 - `verify-receipt: {}` writes the latest run's receipt under a scratch directory and runs the
   built `vam receipt verify <file>` (path in `VAM_E2E_CLI`, exported by `run.sh`) with no host and
   no key; it passes on exit 0. `verify-receipt: { tamper: true }` changes one byte inside the
@@ -666,9 +676,13 @@ Steps and expects:
   grant read from `<broker dir>/grant-token` (never printed) as the bearer; the body is a real run
   start whose prompt carries the `bearer` label. Pair it with `expect: { runs: { count } }`.
 - `expect: { runs: { count, latest: { fields } } }`: runs listed for the latest run's agent, and
-  fields of the latest run's status.
+  fields of the latest run's status. When no run started in the scenario (every start was refused),
+  `count` alone counts the runs the scenario's members list (a deactivated member's revoked key is
+  skipped).
 - `chat: { thread: { id: latest } }` names the latest run's thread by the `th_...` id the thread
-  list reports. `expect: { spaces: { workspace, fields } }` and
+  list reports. `chat: { thread: { id: "{{var}}", space: "{{var}}" } }` writes into a thread the
+  scenario remembered (one vamd opened, such as a request thread; remember the ids with
+  `identity-request ... remember`). `expect: { spaces: { workspace, fields } }` and
   `expect: { threads: { workspace, count, fields, by: name|id, messages } }` read `GET /v1/spaces`
   and the workspace's thread list (`workspace` is a `workspace-seed` alias, else the latest run's).
 
@@ -715,8 +729,10 @@ PT10S}}`), never cron, so no clock seam is needed; cron, DST and catch-up arithm
 For work vamd starts on its own after a person's run (a child that `delegate_run` started, and the
 report run that brings its result back).
 
-- `wait-run: { agent, within, label }` waits (default 30s) for a run of the agent piece `agent`
-  that the scenario has not seen, listed as the identity of the run before it. It becomes the latest
+- `wait-run: { agent, within, label, as }` waits (default 30s) for a run of the agent piece `agent`
+  that the scenario has not seen, listed as the identity of the run before it, or as the `org` piece
+  `as` when given (a report run on the asker's thread after the colleague's run; `check` refuses an
+  alias that is not an org piece). It becomes the latest
   run. `label` is the `e2e-step` label of the child's message (a report run has none: its mock rule
   matches `contains: "<vam:report"`). None in time is `product`.
 - `of: <index>` on an `expect` reads the run at that index (from 0, in the order the scenario saw its

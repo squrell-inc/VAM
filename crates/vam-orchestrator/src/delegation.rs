@@ -1227,6 +1227,7 @@ fn enqueue_on(
             thread_ref: thread_id.to_string(),
             workspace_id: space_id.to_string(),
             queued_spec_json: Some(queued_spec_json),
+            mentions: None,
         },
         child_run_id,
     )
@@ -1753,6 +1754,8 @@ pub fn receipt_facts(store: &SqliteWorkflowStore, run_id: &str) -> crate::receip
             facts.requested_by = Some((row.parent_run_id, asker));
         }
     }
+    facts.requests = crate::ask_person::receipt_requests(store, run_id);
+    crate::requests::receipt_facts_into(store, run_id, &mut facts);
     facts.reports = store
         .connection
         .lock()
@@ -1957,6 +1960,15 @@ pub fn origin_json(
 ) -> serde_json::Value {
     let kind = row.origin_kind();
     let mut out = serde_json::json!({ "kind": kind.as_str() });
+    if kind == crate::spaces::OriginKind::Request {
+        if let (Some(from), Some(o)) = (
+            crate::requests::origin_from_user(store, row),
+            out.as_object_mut(),
+        ) {
+            o.insert("fromUser".into(), from);
+        }
+        return out;
+    }
     if kind != crate::spaces::OriginKind::SubAgent {
         return out;
     }
@@ -4046,6 +4058,7 @@ mod tests {
                 thread_ref: "th_live".into(),
                 workspace_id: "ws".into(),
                 queued_spec_json: None,
+                mentions: None,
             })
             .unwrap();
         let discarded = crate::inbox::discard_for_stop(&store, LIVE).unwrap();
@@ -4734,6 +4747,7 @@ mod tests {
                     thread_ref: "th_asking".into(),
                     workspace_id: parent_space.clone(),
                     queued_spec_json: None,
+                    mentions: None,
                 },
                 &crate::inbox_store::NewQueuedRun {
                     run_id: "q-person".into(),
@@ -4756,6 +4770,7 @@ mod tests {
                 thread_ref: "th_asking".into(),
                 workspace_id: parent_space.clone(),
                 queued_spec_json: None,
+                mentions: None,
             })
             .unwrap();
 
@@ -5242,6 +5257,7 @@ mod tests {
                     thread_ref: "th_live".to_string(),
                     workspace_id: space.clone(),
                     queued_spec_json: None,
+                    mentions: None,
                 })
                 .unwrap();
         }

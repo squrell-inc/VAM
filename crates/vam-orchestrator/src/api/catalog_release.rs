@@ -54,6 +54,9 @@ pub(crate) async fn release_agent_wildcard(
         })?;
     require_release_authorization(&state.store, &auth, "agents", &urn, "agent")?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    // An `allow` on `builtin:ask_person` is refused here, before anything is released: a request
+    // to a colleague always asks the person, so an allow could never do what it says (AC-R28).
+    refuse_allow_on_ask_person(&state.store, &urn)?;
     let meta = release_meta(&note, &auth);
     // Read before the release: the version this one follows.
     let previous = state
@@ -83,6 +86,36 @@ pub(crate) async fn release_agent_wildcard(
     };
     let (code, json) = json_response("vam.v1.ReleaseAgentResponse", &resp)?;
     Ok(json_http_response(code, json))
+}
+
+/// 400 when the draft about to be released gives `builtin:ask_person` the decision `allow`.
+/// A missing or unreadable draft passes: the release itself answers for it.
+pub(crate) fn refuse_allow_on_ask_person(
+    store: &crate::workflow::SqliteWorkflowStore,
+    urn: &str,
+) -> Result<(), OrchestratorError> {
+    use prost::Message;
+    let Ok(draft) = store.draft_for_freeze(crate::catalog::CatalogKind::Agent, urn) else {
+        return Ok(());
+    };
+    let Ok(spec) = vam_spec::v1::AgentSpec::decode(draft.spec_bytes.as_slice()) else {
+        return Ok(());
+    };
+    if crate::ask_person::has_allow_rule(spec.permissions.as_ref()) {
+        return Err(OrchestratorError::InvalidContract(
+            "builtin:ask_person cannot be allowed: every request to a colleague asks the person \
+             first. Set the rule to ask and release again."
+                .into(),
+        ));
+    }
+    // The same for the two tools that answer a colleague's request (AC-R44).
+    if let Some(target) = crate::request_reply::allow_rule_target(spec.permissions.as_ref()) {
+        return Err(OrchestratorError::InvalidContract(format!(
+            "{target} cannot be allowed: every answer to a colleague asks the person first. \
+             Set the rule to ask and release again."
+        )));
+    }
+    Ok(())
 }
 
 async fn release_playbook_wildcard(
@@ -228,4 +261,80 @@ fn parse_release_request(body: &str) -> Result<(Version, String), ApiError> {
         .into());
     }
     Ok((version, req.note))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vam_spec::v1::{
+        AgentPermissions, AgentSpec, PermissionDecision, PermissionRule, ResourceId,
+        ToolPermissions,
+    };
+
+    const URN: &str = "urn:vam:agent:local.vam.dev/acme/asker";
+
+    fn agent(rule: Option<(&str, PermissionDecision)>) -> AgentSpec {
+        AgentSpec {
+            resource_id: Some(ResourceId { urn: URN.into() }),
+            display_name: "Asker".into(),
+            description: "release test".into(),
+            role: "assistant".into(),
+            instruction_source: Some(
+                vam_spec::v1::agent_spec::InstructionSource::SystemInstructions("x".into()),
+            ),
+            permissions: rule.map(|(target, decision)| AgentPermissions {
+                tools: Some(ToolPermissions {
+                    rules: vec![PermissionRule {
+                        target: target.into(),
+                        decision: decision as i32,
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn check(rule: Option<(&str, PermissionDecision)>) -> Result<(), OrchestratorError> {
+        let store = crate::workflow::SqliteWorkflowStore::in_memory().unwrap();
+        store.initialize_catalog_schema().unwrap();
+        store.create_user("owner", "owner").unwrap();
+        store.put_agent_with_owner(&agent(rule), "owner").unwrap();
+        refuse_allow_on_ask_person(&store, URN)
+    }
+
+    #[test]
+    fn allow_on_the_reply_tools_is_refused() {
+        for target in ["builtin:request_reply", "builtin:request_decline"] {
+            let err = check(Some((target, PermissionDecision::Allow))).unwrap_err();
+            assert!(
+                matches!(&err, OrchestratorError::InvalidContract(m) if m.contains(target)),
+                "{err:?}"
+            );
+            check(Some((target, PermissionDecision::Ask))).unwrap();
+            check(Some((target, PermissionDecision::Deny))).unwrap();
+        }
+        check(Some(("tools:*", PermissionDecision::Allow))).unwrap();
+        check(None).unwrap();
+    }
+
+    #[test]
+    fn allow_on_ask_person_is_refused() {
+        let err = check(Some(("builtin:ask_person", PermissionDecision::Allow))).unwrap_err();
+        assert!(
+            matches!(&err, OrchestratorError::InvalidContract(m) if m.contains("builtin:ask_person")),
+            "{err:?}"
+        );
+        // Only an allow on exactly this tool is refused.
+        check(Some(("builtin:ask_person", PermissionDecision::Ask))).unwrap();
+        check(Some(("builtin:ask_person", PermissionDecision::Deny))).unwrap();
+        check(Some(("builtin:delegate_run", PermissionDecision::Allow))).unwrap();
+        check(Some(("tools:*", PermissionDecision::Allow))).unwrap();
+        check(None).unwrap();
+        // No draft: the release answers for itself.
+        let store = crate::workflow::SqliteWorkflowStore::in_memory().unwrap();
+        store.initialize_catalog_schema().unwrap();
+        refuse_allow_on_ask_person(&store, URN).unwrap();
+    }
 }

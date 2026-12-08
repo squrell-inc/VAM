@@ -20,8 +20,8 @@ use crate::password::validate_password;
 use crate::primary_agent::NotUsable;
 use crate::users::ChangeOwnPassword;
 use vam_spec::v1::{
-    ChangeMyPasswordRequest, ChangeMyPasswordResponse, GetMeResponse, PutMyPrimaryAgentRequest,
-    PutMyPrimaryAgentResponse,
+    ChangeMyPasswordRequest, ChangeMyPasswordResponse, GetMeResponse, PutMyDisplayNameRequest,
+    PutMyDisplayNameResponse, PutMyPrimaryAgentRequest, PutMyPrimaryAgentResponse,
 };
 
 /// Returns `userId`, `username`, `role`, the bearer's live scopes, and the
@@ -38,16 +38,16 @@ pub async fn get_me(
     let owner_id = user_id.clone();
     // The stored namespace (user-identity decision 17); a principal with no user row keeps the
     // old derivation from its id, as the member draft rule does.
-    let (username, namespace) = match state.store.get_user(&user_id) {
+    let (username, namespace, display_name) = match state.store.get_user(&user_id) {
         Ok(user) => {
             if user.is_deactivated() {
                 return Err(OrchestratorError::Unauthenticated.into());
             }
             let namespace = user.effective_namespace();
-            (user.username, namespace)
+            (user.username, namespace, user.display_name)
         }
         Err(OrchestratorError::NotFound(_)) => {
-            (user_id.clone(), vam_spec::default_namespace(&user_id))
+            (user_id.clone(), vam_spec::default_namespace(&user_id), None)
         }
         Err(e) => return Err(e.into()),
     };
@@ -62,6 +62,7 @@ pub async fn get_me(
         registry_domain: domains.registry_domain().to_string(),
         marketplace_domain: domains.marketplace_domain().to_string(),
         username,
+        display_name: display_name.unwrap_or_default(),
         role: auth.role().as_str().to_string(),
         scopes: auth.key.record.scopes.clone(),
         admin_of_agents,
@@ -247,4 +248,35 @@ pub async fn put_my_primary_agent(
         code,
         crate::primary_agent::with_stale_always(json)?,
     ))
+}
+
+/// `PUT /v1/me/display-name`: set or clear the caller's own display name (AC-R4, R5). Order: key,
+/// body, user row (403), then the name rules (400). Any session or personal key may call it.
+pub async fn put_my_display_name(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    headers: HeaderMap,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
+    let req: PutMyDisplayNameRequest = parse_json_body("vam.v1.PutMyDisplayNameRequest", &body)?;
+    let user_id = auth.owner_user_id().to_string();
+    match state.store.get_user(&user_id) {
+        Ok(_) => {}
+        Err(OrchestratorError::NotFound(_)) => {
+            return Err(OrchestratorError::PermissionDenied(
+                "setting a display name needs a user account".to_string(),
+            )
+            .into())
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let name = crate::users::validate_display_name(&req.display_name)?;
+    let user = state.store.set_display_name(&user_id, name.as_deref())?;
+    let resp = PutMyDisplayNameResponse {
+        user: Some(user_account(user)),
+    };
+    let (code, json) = json_response("vam.v1.PutMyDisplayNameResponse", &resp)?;
+    Ok(json_http_response(code, json))
 }

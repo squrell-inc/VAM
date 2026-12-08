@@ -106,6 +106,7 @@ async fn list_skill_packages(
         .store
         .list_skill_packages_visible(auth.owner_user_id(), auth.has_users_admin())?;
     state.store.attach_skill_package_origins(&mut packages)?;
+    state.store.attach_skill_package_owners(&mut packages)?;
     state.store.attach_skill_package_deps(&mut packages)?;
     let resp = ListSkillPackagesResponse {
         packages,
@@ -163,6 +164,9 @@ async fn get_skill_package_wildcard(
     state
         .store
         .attach_skill_package_origins(std::slice::from_mut(&mut package))?;
+    state
+        .store
+        .attach_skill_package_owners(std::slice::from_mut(&mut package))?;
     state
         .store
         .attach_skill_package_deps(std::slice::from_mut(&mut package))?;

@@ -1,0 +1,25 @@
+id: a-member-sets-their-display-name-and-sees-it-everywhere-they-appear
+title: A member sets their display name and sees it everywhere they appear
+description: >
+  The member puts a display name with spaces around it and gets the trimmed name back. Their identity and a fresh login show it. An empty name clears it, and both leave the name out. A put without an Idempotency-Key is refused and changes nothing.
+tags: [members, permissions]
+needs: process
+given:
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "  Ada Member e2e  " }, fields: { user.displayName: "Ada Member e2e" } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { displayName: "Ada Member e2e" } }
+  - login: { as: member, fields: { displayName: "Ada Member e2e" } }
+then:
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "" }, fields: { user.displayName: { absent: true } } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { displayName: { absent: true } } }
+  - login: { as: member, fields: { displayName: { absent: true } } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "Ada Again e2e" }, fields: { user.displayName: "Ada Again e2e" } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/display-name, status: 400, idempotencyKey: false, body: { displayName: "Changed e2e" } }
+  - identity-request: { as: member, credential: key, path: /v1/me, status: 200, fields: { displayName: "Ada Again e2e" } }
+guards:
+  - vam:crates/vam-orchestrator/src/users.rs
+  - vam:crates/vam-orchestrator/src/api/me.rs
+  - vam:crates/vam-orchestrator/src/api/login.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+status: active

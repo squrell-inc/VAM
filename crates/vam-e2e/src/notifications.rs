@@ -129,6 +129,9 @@ pub const KINDS: &[&str] = &[
     "connection.needs_reauth",
     "change.requested",
     "change.decided",
+    "request.received",
+    "request.replied",
+    "request.declined",
 ];
 
 /// Problems with a notifications step or expect, for `vam-e2e check`. `orgs` are the aliases of
@@ -275,7 +278,13 @@ impl Engine {
         let run_id = latest.map(|i| self.ctx.runs[i].run_id.clone());
         // The suite shares one vamd and one identity: without `run:`, only the records of this
         // scenario's own runs are matched.
-        let own_runs: Vec<String> = self.ctx.runs.iter().map(|r| r.run_id.clone()).collect();
+        // A named identity (`as:`) has its own list, shared with no other scenario, and its
+        // records (a request received) carry no run of this scenario.
+        let own_runs: Vec<String> = if x.as_.is_some() {
+            Vec::new()
+        } else {
+            self.ctx.runs.iter().map(|r| r.run_id.clone()).collect()
+        };
         let run_key = latest.and_then(|i| self.run_key(i));
         let state = x.state.clone().unwrap_or_else(|| "all".into());
         let what = format!(
@@ -719,6 +728,13 @@ fn summarize(t: &Totals) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_kinds_are_known() {
+        for k in ["request.received", "request.replied", "request.declined"] {
+            assert!(KINDS.contains(&k), "{k}");
+        }
+    }
 
     #[test]
     fn steps_parse_in_their_documented_shapes() {

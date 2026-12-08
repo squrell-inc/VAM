@@ -23,6 +23,16 @@ pub struct WaitRun {
     /// The `e2e-step` label the run's message carries, so the mock rules for it match a step.
     /// A report run has no label of its own: leave it out and match `contains: "<vam:report"`.
     pub label: Option<String>,
+    /// Alias of the `org` piece whose runs to list, when the run to follow belongs to someone
+    /// other than the identity of the latest run (a report run that lands on the asker's thread
+    /// after the colleague's run). The run found is then that identity's.
+    #[serde(rename = "as")]
+    pub as_: Option<String>,
+}
+
+/// The identity alias a followed run belongs to: the named one, else the one of the run before.
+pub fn listing_identity(base: Option<&str>, named: Option<&str>) -> Option<String> {
+    named.or(base).map(str::to_string)
 }
 
 fn product(expected: impl Into<String>, observed: impl Into<String>) -> Fail {
@@ -130,7 +140,11 @@ impl Engine {
                 )
             })?;
         let base = self.ctx.runs[self.last_run()?].clone();
-        let key = self.run_key(self.last_run()?);
+        let key = match w.as_.as_deref() {
+            Some(a) => self.key_of(Some(a))?,
+            None => self.run_key(self.last_run()?),
+        };
+        let identity = listing_identity(base.identity.as_deref(), w.as_.as_deref());
         let start = Instant::now();
         loop {
             let r = self
@@ -158,6 +172,7 @@ impl Engine {
             if let Some(s) = fresh {
                 let mut rec = run_rec(s, &base);
                 rec.agent = w.agent.clone();
+                rec.identity = identity;
                 self.ctx.runs.push(rec);
                 return Ok(());
             }
@@ -283,6 +298,18 @@ mod tests {
                 .unwrap();
         expand_run_ids(&mut v, &ids);
         assert_eq!(v["contains"], "id run_b and run_a not {{run:5}}");
+    }
+
+    #[test]
+    fn wait_run_lists_as_the_named_identity() {
+        assert_eq!(
+            listing_identity(Some("ada"), Some("asker")).as_deref(),
+            Some("asker")
+        );
+        assert_eq!(listing_identity(Some("ada"), None).as_deref(), Some("ada"));
+        assert_eq!(listing_identity(None, None), None);
+        let w: WaitRun = serde_yaml::from_str("{ agent: asks, as: asker, within: 20s }").unwrap();
+        assert_eq!(w.as_.as_deref(), Some("asker"));
     }
 
     #[test]

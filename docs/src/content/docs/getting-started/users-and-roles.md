@@ -15,6 +15,12 @@ proves:
   - username-differing-only-in-letter-case-is-refused
   - user-path-resolves-by-id-then-by-login-name
   - generated-id-and-email-login-survive-a-restart
+  - a-member-sets-their-display-name-and-sees-it-everywhere-they-appear
+  - a-display-name-that-breaks-the-rules-is-refused
+  - an-org-admin-names-a-user-and-creates-one-with-a-name
+  - an-access-request-shows-the-requesters-display-name
+  - an-org-admin-names-users-from-the-cli
+  - a-catalog-agent-shows-its-owners-display-name
   - crates/vam-orchestrator/tests/vamd_username_clash.rs
   - crates/vam-orchestrator/tests/user_identity_migration_tests.rs
   - member-chats-with-a-released-agent
@@ -97,6 +103,25 @@ vamd --rename-user usr_mfrggzdfmztwq2lknnwg23tpoa bob-2
 `--rename-user <user_id> <new_username>` checks the new name by the rules above, prints the old and new
 name and exits. Like `--reset-password`, it works on a database that has clashes. Start `vamd` again after
 the last rename. There is no HTTP route for a rename.
+
+## Display names
+
+A user can have a **display name**, the name other people see. It is optional. Until one is set, people see
+the login name. The user sets their own with `PUT /v1/me/display-name`, and an org admin sets anyone's with
+`PUT /v1/users/{id}/display-name` or `vam users set-name <user-id> "<name>"`. An empty name clears it.
+`POST /v1/users` and `vam users create --display-name` take one at create time, and `vam users ls` shows a
+NAME column.
+
+A display name is trimmed and is 1 to 64 characters. It may not hold a control character, a
+bidirectional control or a zero-width character, and it may not equal another user's login name (ignoring
+letter case). Two users may share a display name. A refused name is a 400 that starts
+`display_name_invalid:`. A new login name that equals another user's display name is a 409
+(`username_matches_display_name:`).
+
+The node reads the name from the user each time, so a change shows on the next read everywhere:
+`displayName` on `GET /v1/me`, `POST /v1/login` and the users list, `label` on access requests and agent
+admins, and `owner` (`userId`, `label`, `username`) on agents, skills and skill packages that a user owns.
+Items installed from a marketplace have no `owner`.
 
 ## Operator is not that admin
 

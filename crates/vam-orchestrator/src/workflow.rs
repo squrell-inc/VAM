@@ -679,6 +679,7 @@ impl SqliteWorkflowStore {
             crate::effect_store::initialize_schema(&connection)?;
             crate::resume_store::initialize_schema(&connection)?;
             crate::spaces::initialize_schema(&connection)?;
+            crate::requests::initialize_schema(&connection)?;
             crate::apps::initialize_schema(&connection)?;
             crate::notifications::initialize_schema(&connection)?;
             crate::denials::initialize_schema(&connection)?;
@@ -1737,7 +1738,29 @@ impl SqliteWorkflowStore {
              SELECT ?1, tool_name, args_digest FROM hitl_grants WHERE session_id = ?2",
             params![to_session, from_session],
         )?;
+        // An `ask_person`, `request_reply` or `request_decline` grant is a one-time approval of
+        // one send or one end: it moves to the resumed session and never lives in two, so a
+        // second resume of the same parked session cannot hand the same approval out again.
+        connection.execute(
+            "DELETE FROM hitl_grants WHERE session_id = ?1 AND tool_name IN (?2, ?3, ?4)",
+            params![
+                from_session,
+                crate::ask_person::TOOL,
+                crate::request_reply::REPLY_TOOL,
+                crate::request_reply::DECLINE_TOOL
+            ],
+        )?;
         Ok(())
+    }
+
+    /// Spends a grant (a one-time approval: `ask_person`, `request_reply`, `request_decline`). Nothing to spend is not an error.
+    pub fn delete_hitl_grant(&self, session_id: &str, tool_name: &str, args_digest: &str) {
+        if let Ok(connection) = self.connection.lock() {
+            let _ = connection.execute(
+                "DELETE FROM hitl_grants WHERE session_id = ?1 AND tool_name = ?2 AND args_digest = ?3",
+                params![session_id, tool_name, args_digest],
+            );
+        }
     }
 
     pub fn has_hitl_grant(&self, session_id: &str, tool_name: &str, args_digest: &str) -> bool {

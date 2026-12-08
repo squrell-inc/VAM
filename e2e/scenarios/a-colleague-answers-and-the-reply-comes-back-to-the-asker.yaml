@@ -1,0 +1,81 @@
+id: a-colleague-answers-and-the-reply-comes-back-to-the-asker
+title: A colleague answers once she approves the text and the reply comes back to the asker
+tags: [members, delegation, approval, notifications]
+needs: process
+description: >
+  The colleague writes in the request thread and her assistant calls request_reply. The card shows who and the exact text, with no always choice. After she allows it the tool answers replied, her request notification is resolved and the thread reads replied. The asker gets one request.replied notification that attaches the text, one report task on their thread shown as written by her, a vam.request card that reads replied, and receipts with ids and digests only.
+given:
+  - { piece: org-member, as: asker }
+  - { piece: org-member-email, as: ada }
+  - { piece: agent-that-asks-colleagues, as: asks }
+  - { piece: agent-that-answers-colleagues, as: answers }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:answers}}" } }
+  - chat: { text: "e2e-step:ask Ask {ada.username} to send me the Q3 figures", agent: asks, as: asker, mentions: ["{ada.userId}"] }
+  - expect: { approval: pending, tool: ask_person }
+  - approve: { as: asker }
+  - expect: { run: succeeded }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.threadId, as: rq_thread } }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.spaceId, as: rq_space } }
+  - chat: { text: "e2e-step:ada Please answer the request", agent: answers, as: ada, thread: { id: "{{rq_thread}}", space: "{{rq_space}}" } }
+  - expect: { approval: pending, tool: request_reply, fields: { alwaysOffered: false, approvalMessage: { contains: "Reply to " } } }
+  - expect: { approval: pending, tool: request_reply, fields: { approvalMessage: { contains: "@{asker.username}" } } }
+  - expect: { approval: pending, tool: request_reply, fields: { approvalMessage: { contains: "Q3 figures attached in the next message: revenue 4.2M." } } }
+  - approve: { as: ada }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: replied } }
+  - expect: { notifications: { kind: request.received, as: ada, state: open, absent: true } }
+  - expect: { of: 1, thread-info: { fields: { request.state: replied, request.endedAt: { present: true } } } }
+  - expect: { notifications: { kind: request.replied, as: asker, count: 1, fields: { title: { contains: "Reply from" } } } }
+  - notification-mark: { action: get, kind: request.replied, of: asker, as: asker, contains: "Q3 figures attached in the next message: revenue 4.2M." }
+  - wait-run: { agent: asks, as: asker }
+  - expect: { run: succeeded }
+  - expect: { of: 2, thread-records: { kind: message, role: user, contains: "<vam:reply", min: 1, max: 1, fields: { author.kind: person, author.userId: "{ada.userId}" } } }
+  - expect: { of: 2, thread-records: { kind: message, role: user, contains: "outcome=\"replied\"", min: 1, max: 1, fields: { message.role: user } } }
+  - expect: { of: 2, thread-records: { kind: task_start, any: true, max: 1, fields: { detail.source.kind: request } } }
+  - expect: { of: 0, event: outbox.card, fields: { data.jig: vam.request, data.data.state: replied } }
+  - expect: { of: 1, receipt: { fields: { receipt.replies.0.requestId: { present: true }, receipt.replies.0.fromUserId: "{asker.userId}", receipt.replies.0.decision: replied, receipt.replies.0.textDigest: { present: true }, receipt.replies.0.text: { absent: true } } } }
+  - expect: { of: 2, receipt: { fields: { receipt.requestReply.requestId: { present: true }, receipt.requestReply.outcome: replied, receipt.requestReply.repliedRunId: "{{run:1}}", receipt.requestReply.text: { absent: true } } } }
+  - expect: { notifications: { kind: run.finished, as: asker, run: latest, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/requests.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/inbox_store.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/notifications.rs
+  - vam:crates/vam-orchestrator/src/delegation/report.rs
+mock:
+  - when: { step: ask, toolName: ask_person }
+    reply: { text: "Asked." }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { contains: "<vam:reply" }
+    reply: { text: "Ada has answered." }
+  - when: { step: ada, toolName: request_reply }
+    reply: { text: "Done." }
+  - when: { step: ada, lastRole: user, contains: "has already executed" }
+    reply: { text: "Done." }
+  - when: { step: ada, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not sent." }
+  - when: { step: ada, stepStart: true }
+    reply:
+      toolCall:
+        name: request_reply
+        args: { text: "Q3 figures attached in the next message: revenue 4.2M." }
+status: active

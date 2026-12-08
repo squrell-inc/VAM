@@ -1,0 +1,21 @@
+id: an-org-admin-names-users-from-the-cli
+title: An org admin names users from the CLI
+description: >
+  An org admin creates a user with a display name and names a member with set-name. The users list has a NAME column that shows the names, and an empty name clears one.
+tags: [members, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - cli: { as: admin, args: [users, create, --username, "{member.username}.cli", --role, member, --password-from-env, E2E_PW, --display-name, "Ada L"], root: { from: version/empty }, env: { E2E_PW: "e2e-display-name-password-0123456789" }, exit: ok, contains: ["Ada L"] }
+  - cli: { as: admin, args: [users, set-name, "{member.userId}", "Ada Lovelace"], root: { from: version/empty }, exit: ok, contains: ["Ada Lovelace"] }
+then:
+  - cli: { as: admin, args: [users, ls], root: { from: version/empty }, exit: ok, contains: ["NAME", "Ada Lovelace", "Ada L"] }
+  # Not checked on `ls`: a reused node may hold another run's "Ada Lovelace".
+  - cli: { as: admin, args: [users, set-name, "{member.userId}", ""], root: { from: version/empty }, exit: ok, absent: ["Ada Lovelace"] }
+guards:
+  - vam:crates/vam-cli/src/main.rs
+  - vam:crates/vam-cli/src/cmd/users.rs
+  - vam:crates/vam-orchestrator/src/api/users_admin.rs
+status: active

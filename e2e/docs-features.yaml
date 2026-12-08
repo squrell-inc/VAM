@@ -143,19 +143,43 @@ features:
       - crates/vam-orchestrator/tests/login_tests.rs
   - id: login-refresh-logout-who-am-i
     area: "Auth and users"
-    surface: "CLI vam login, vam logout; API /v1/login, /v1/login/refresh, /v1/logout, /v1/me"
+    surface: "CLI vam login, vam logout; API /v1/login, /v1/login/refresh, /v1/logout, /v1/me (displayName), PUT /v1/me/display-name"
     dev: [getting-started/cli]
     arch: [orchestrator/user-isolation]
     proves:
       - crates/vam-orchestrator/tests/login_tests.rs
       - crates/vam-orchestrator/tests/me_tests.rs
+      - a-member-sets-their-display-name-and-sees-it-everywhere-they-appear
+      - a-display-name-that-breaks-the-rules-is-refused
+  - id: ask-colleague-tag-and-send
+    area: "Auth and users"
+    surface: "API GET /v1/people, mentions on POST /v1/runs, request threads (origin request, ThreadRequest), request.received notification; CLI vam people, vam run --mention"
+    dev: [orchestrator/notifications]
+    arch: []
+    proves:
+      - crates/vam-orchestrator/src/api/notifications.rs::request_received_title_is_rendered_and_only_the_detail_attaches_the_text
+      - crates/vam-orchestrator/src/api/threads.rs::a_request_thread_reads_its_request_and_never_the_askers_ids
+      - crates/vam-orchestrator/src/api/run_start.rs::the_first_task_in_a_request_thread_gets_the_fence_once
+  - id: ask-colleague-answer-and-report-back
+    area: "Auth and users"
+    surface: "request.replied and request.declined notifications, reply report (author kind person, task_start source request), run receipt replies and requestReply, ThreadRequest end state and endedAt"
+    dev: [orchestrator/notifications]
+    arch: []
+    proves:
+      - crates/vam-orchestrator/src/requests.rs::a_reply_report_task_start_names_the_request
+      - crates/vam-orchestrator/src/api/threads.rs::a_reply_report_reads_as_the_recipient_in_both_views
+      - crates/vam-orchestrator/src/receipt.rs::replies_and_request_reply_are_ids_and_digests_only
   - id: users-and-roles-deactivate-password-reset-publish
     area: "Auth and users"
-    surface: "CLI vam users create; API /v1/users…, /v1/catalog/reassign-owner"
+    surface: "CLI vam users create (--display-name), vam users ls (NAME), vam users set-name; API /v1/users…, PUT /v1/users/{id}/display-name, /v1/catalog/reassign-owner"
     dev: [getting-started/users-and-roles]
     arch: [orchestrator/user-isolation]
     proves:
       - member-chats-with-a-released-agent
+      - an-org-admin-names-a-user-and-creates-one-with-a-name
+      - an-org-admin-names-users-from-the-cli
+      - an-access-request-shows-the-requesters-display-name
+      - a-catalog-agent-shows-its-owners-display-name
   - id: generated-user-ids-and-case-insensitive-login-names
     area: "Auth and users"
     surface: "API POST /v1/users, /v1/login, /v1/users/:id/keys; CLI vam keys create --user-id; vamd --rename-user"

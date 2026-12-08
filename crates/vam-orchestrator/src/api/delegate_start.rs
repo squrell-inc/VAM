@@ -134,3 +134,59 @@ pub async fn start_reports(state: &AppState) -> usize {
     }
     started
 }
+
+/// Starts every recorded reply report (AC-R50), in the order their requests ended, as the asker
+/// (the request's caller copy, re-checked) and the asking Space's assistant. A busy Space
+/// queues the report behind its live task as a whole run, never a steer. Returns how many
+/// started. Called inside the queue starter's pass.
+pub async fn start_reply_reports(state: &AppState) -> usize {
+    let store = &state.store;
+    let mut started = 0;
+    for report in crate::requests::reply_reports_to_start(store) {
+        if store.queue_start_in_progress(&report) {
+            continue;
+        }
+        let starting = store.begin_queue_start(&report);
+        let Some(prepared) = crate::requests::prepare_reply_report_start(store, &report) else {
+            continue;
+        };
+        let opts = StartOpts {
+            skip_if_busy: false,
+            idempotency_key: prepared.spec.idempotency_key.clone(),
+            traceparent: None,
+        };
+        let req = CreateRunRequest {
+            spec: Some(prepared.spec),
+            ..Default::default()
+        };
+        match start_run(state, &prepared.caller, req, opts).await {
+            Ok(_) => started += 1,
+            Err(StartError::Busy { .. }) => {
+                drop(starting);
+                crate::requests::queue_reply_report_after_busy_start(store, &report);
+            }
+            Err(err) => {
+                let err = err.into_api();
+                if (err.status == StatusCode::CONFLICT
+                    || err.status == StatusCode::TOO_MANY_REQUESTS)
+                    && err.retryable
+                {
+                    continue;
+                }
+                let reason =
+                    if err.status == StatusCode::FORBIDDEN || err.status == StatusCode::NOT_FOUND {
+                        crate::delegation::REASON_NO_ACCESS
+                    } else {
+                        crate::delegation::REASON_START_FAILED
+                    };
+                crate::requests::reply_report_not_started(
+                    store,
+                    &report,
+                    reason,
+                    &format!("the reply was not started: {}", err.message),
+                );
+            }
+        }
+    }
+    started
+}

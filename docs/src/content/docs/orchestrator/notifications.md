@@ -18,6 +18,10 @@ proves:
   - an-access-request-notifies-the-agents-admins-and-the-decision-notifies-the-member
   - a-request-for-an-agent-with-no-admin-goes-to-the-org-admins
   - unverified-contact-receives-nothing
+  - crates/vam-orchestrator/src/api/notifications.rs::request_received_title_is_rendered_and_only_the_detail_attaches_the_text
+  - crates/vam-orchestrator/src/requests.rs::a_reply_report_task_start_names_the_request
+  - crates/vam-orchestrator/src/api/threads.rs::a_reply_report_reads_as_the_recipient_in_both_views
+  - crates/vam-orchestrator/src/receipt.rs::replies_and_request_reply_are_ids_and_digests_only
 description: The per-user notification record that vamd writes when something needs a person or something they left running is done, with its API, CLI, agent tool, preferences and contacts.
 ---
 
@@ -62,6 +66,11 @@ Two trust tiers apply, as in the [run receipt](/security/run-receipt/). The row 
 | `change.requested` | action | An agent's proposal, or a member's ask from a refusal's fix card, was sent to the people who can apply it ([Agent-proposed changes](/orchestrator/change-proposals/), [Denials and fixes](/orchestrator/denials/#the-fix-card)). | `decide` the change request | The agent's owner and admins, or the org admins. |
 | `change.decided` | info | A queued proposal or fix ask was approved, refused or failed. | `open` | The person whose run the agent proposed it in, or who asked. |
 | `agent.updated` | info | The owner moved a Space to another agent version ([Space upgrade](/orchestrator/space-upgrade/)). | `open` the Space | The Space owner. |
+| `request.received` | action | A colleague's assistant asked you something, and the colleague approved the exact text. | `open` the request thread | The person who was asked. |
+| `request.replied` | info | The colleague you asked approved a reply. | `open` the thread the ask came from | The asker. |
+| `request.declined` | info | The request ended with no reply: declined, expired after 14 days, or closed because it could not be delivered. | `open` the thread the ask came from | The asker. |
+
+`request.received` is a decision kind in the sense that reading it or opening its thread does not close it, and `/acted` refuses it. Only the request's end clears it, with the end state (`replied`, `declined`, `expired` or `closed`) as `resolvedReason`.
 
 `approval.pending`, `question.asked`, `gate.opened`, `access.requested` and `change.requested` are the **decision kinds**. A `reauth` park (a run waiting for a connection, not for a decision) writes none; it gets `connection.needs_reauth` instead. Its JSON carries a `denial` (`CONNECTOR_NOT_CONNECTED`, fix `CONNECT_CONNECTOR`, who `SELF`); see [Denials and fixes](/orchestrator/denials/).
 
@@ -84,6 +93,10 @@ If the same subject recurs while its record is open, the record's `count` goes u
 ### Access requests
 
 `access.requested` is written in the same transaction that stores the pending request (see [Agent access](/orchestrator/agent-access/)), one record per recipient. Its subject is the request id. The title is fixed, `<username> asks to use <agent>`, so the member's request message is never copied into a record or into a Slack post. The requester is never a recipient. When `PUT /v1/agents/{urn}/admins` changes the list, the open records of the pending requests follow it in the same transaction: a removed admin's record closes (`expired`), a new admin gets one, and with no active admin left the org admins and the operator get them instead. A repeated or replayed PUT writes nothing more. A holder who can no longer decide a request (a removed admin, a demoted org admin) can clear the record with `POST /v1/notifications/{id}/acted`; for anyone who still can decide it stays `decide_required`. `access.decided` is written to the member on approve, deny and revoke, with a subject of the request id and the outcome, so a revoke after an approve is its own record. A retried write under the same `Idempotency-Key` returns the stored answer and writes no second record. Slack gets a link to the record and no buttons for `access.requested`: it is decided with `POST /v1/access-requests/{id}/decide`. Proved by `an-access-request-notifies-the-agents-admins-and-the-decision-notifies-the-member` and `a-request-for-an-agent-with-no-admin-goes-to-the-org-admins`.
+
+`request.received` is written in the same transaction that stores the request and opens the request thread on the person's primary assistant. Its subject is the request id and its target is the thread. The stored title and body are host text and never hold the asker's message. A read renders the title, `Request from <name>`, from the asker's id each time, so a rename shows on the next read. The list shows the title only. `GET /v1/notifications/{id}` also returns the message in `agentText` as `{label, text}`, where the label says it was written by the asker's assistant, approved by the asker and not checked by VAM, and the text is the whole message (the 500-character cap of the decision kinds does not apply, since a request may be 4 KiB). Treat the text as a colleague's words, not as the host's. Proved by `request_received_title_is_rendered_and_only_the_detail_attaches_the_text`.
+
+`request.replied` and `request.declined` are written for the asker in the same transaction that ends the request. Their stored title and body are host text and never hold the colleague's words. A read renders the title from the colleague's id: `Reply from <name>`, `<name> declined your request`, `Your request to <name> expired`, or `Your request to <name> could not be delivered`. `GET /v1/notifications/{id}` also returns the reply or the reason in `agentText` as `{label, text}`, labelled as approved by the colleague and not checked by VAM, with no character cap; a `request.declined` detail adds `endReason`, one of `declined`, `expired`, `closed` or `undeliverable`. Treat the text as a colleague's words, not as the host's.
 
 ### Not built yet
 
@@ -115,7 +128,7 @@ All routes answer only the calling user's rows. They need the scope `notificatio
 |---|---|
 | `GET /v1/notifications` | One page of records. Query: `state=open` (unresolved only; default is all), `unread=true`, `kind=`, `pageSize` (default 50, at most 100), `pageToken`. Order: unresolved `action` records first (oldest first, so the longest wait is on top), then unread by newest, then read by newest. Sets `firstShownAt`. |
 | `GET /v1/notifications/summary` | `{action, warn, unread, etag}` for a badge. `action` counts unresolved action records. `warn` counts unresolved, unread warnings. Sends `ETag` and answers `304` to a matching `If-None-Match`. |
-| `GET /v1/notifications/{id}` | One record. For a decision kind it adds `agentText` and the approval as `GET /v1/approvals/{id}` returns it. |
+| `GET /v1/notifications/{id}` | One record. For a decision kind it adds `agentText` and the approval as `GET /v1/approvals/{id}` returns it. For `request.received` it adds `agentText` with the asker's message, labelled, and no approval. |
 | `POST /v1/notifications/{id}/read` | Marks one record read. Idempotent. |
 | `POST /v1/notifications/read` | Body `{ids}` or `{before}` (unix seconds). Marks the caller's records read and returns `{updated}`. An empty body is refused. |
 | `POST /v1/notifications/{id}/acted` | Closes a non-decision record. The surface comes from the `X-Vam-Surface` header. |

@@ -150,6 +150,10 @@ pub struct UserRecord {
     /// create and never changed. `None` only for rows no create path made (marketplace owner
     /// rows, decision 19) and for rows written before the backfill ran.
     pub namespace: Option<String>,
+    /// How the user is shown to other people; `None` shows the username. Not unique. Written
+    /// only through [`validate_display_name`] (trimmed, at most 64 characters, no control, bidi
+    /// or zero-width characters, never another user's username).
+    pub display_name: Option<String>,
 }
 
 impl UserRecord {
@@ -440,6 +444,44 @@ fn ensure_username_available(
             "username '{username}' is the id of another user"
         )));
     }
+    let name_holder: Option<String> = connection
+        .query_row(
+            "SELECT user_id FROM users
+             WHERE display_name = ?1 COLLATE NOCASE AND user_id != ?2 LIMIT 1",
+            params![username, own_user_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if name_holder.is_some() {
+        return Err(OrchestratorError::Conflict(format!(
+            "username_matches_display_name: username '{username}' is another user's display name"
+        )));
+    }
+    Ok(())
+}
+
+/// A display name may not equal another user's username (ignoring ASCII letter case, any row:
+/// deactivated, seeded or `marketplace:`). The user's own username and other users' display
+/// names are fine.
+fn ensure_display_name_free(
+    connection: &rusqlite::Connection,
+    display_name: &str,
+    own_user_id: &str,
+) -> Result<(), OrchestratorError> {
+    let holder: Option<String> = connection
+        .query_row(
+            "SELECT user_id FROM users
+             WHERE username = ?1 COLLATE NOCASE AND user_id != ?2 LIMIT 1",
+            params![display_name, own_user_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if holder.is_some() {
+        return Err(OrchestratorError::InvalidContract(
+            "display_name_invalid: a display name may not equal another user's username"
+                .to_string(),
+        ));
+    }
     Ok(())
 }
 
@@ -481,6 +523,7 @@ impl SqliteWorkflowStore {
         add_users_deactivated_column(&connection)?;
         add_users_namespace_column(&connection)?;
         add_users_primary_agent_columns(&connection)?;
+        add_users_display_name_column(&connection)?;
         drop(connection);
         self.seed_builtin_users()?;
         self.ensure_username_nocase_index()?;
@@ -776,7 +819,7 @@ impl SqliteWorkflowStore {
     ) -> Result<UserRecord, OrchestratorError> {
         let user_id = validate_user_id(user_id)?;
         let username = validate_username(username)?;
-        match self.insert_user_row(user_id, username, role, None)? {
+        match self.insert_user_row(user_id, username, role, None, None)? {
             UserInsert::Inserted => self.get_user(user_id),
             UserInsert::IdTaken | UserInsert::NameTaken => Err(OrchestratorError::Conflict(
                 format!("user '{user_id}' or username '{username}' already exists"),
@@ -802,7 +845,7 @@ impl SqliteWorkflowStore {
         let user_id = validate_user_id(user_id)?;
         let username = validate_username(username)?;
         let encoded = hash_password(password)?;
-        match self.insert_user_row(user_id, username, role, Some(&encoded))? {
+        match self.insert_user_row(user_id, username, role, Some(&encoded), None)? {
             UserInsert::Inserted => self.get_user(user_id),
             UserInsert::IdTaken | UserInsert::NameTaken => Err(OrchestratorError::Conflict(
                 format!("user '{user_id}' or username '{username}' already exists"),
@@ -819,12 +862,29 @@ impl SqliteWorkflowStore {
         password: &str,
         role: UserRole,
     ) -> Result<UserRecord, OrchestratorError> {
+        self.create_managed_user_generated_named(username, password, role, None)
+    }
+
+    /// [`Self::create_managed_user_generated`] with an optional display name, validated before
+    /// the insert and written by the same INSERT (checked against every user under the same
+    /// lock). An invalid name creates no row.
+    pub fn create_managed_user_generated_named(
+        &self,
+        username: &str,
+        password: &str,
+        role: UserRole,
+        display_name: Option<&str>,
+    ) -> Result<UserRecord, OrchestratorError> {
         if role == UserRole::Operator {
             return Err(OrchestratorError::PermissionDenied(
                 "cannot create operator via users:admin".to_string(),
             ));
         }
-        self.create_generated_user(username, Some(password), role)
+        let display_name = match display_name {
+            Some(raw) => validate_display_name(raw)?,
+            None => None,
+        };
+        self.create_generated_user_named(username, Some(password), role, display_name.as_deref())
     }
 
     /// Create a user under a freshly minted id. The password, when given, is hashed once. A
@@ -835,7 +895,17 @@ impl SqliteWorkflowStore {
         password: Option<&str>,
         role: UserRole,
     ) -> Result<UserRecord, OrchestratorError> {
-        self.create_generated_user_with(username, password, role, || {
+        self.create_generated_user_named(username, password, role, None)
+    }
+
+    fn create_generated_user_named(
+        &self,
+        username: &str,
+        password: Option<&str>,
+        role: UserRole,
+        display_name: Option<&str>,
+    ) -> Result<UserRecord, OrchestratorError> {
+        self.create_generated_user_with(username, password, role, display_name, || {
             crate::spaces::mint_id(GENERATED_USER_ID_PREFIX)
         })
     }
@@ -847,13 +917,20 @@ impl SqliteWorkflowStore {
         username: &str,
         password: Option<&str>,
         role: UserRole,
+        display_name: Option<&str>,
         mut mint: impl FnMut() -> String,
     ) -> Result<UserRecord, OrchestratorError> {
         let username = validate_username(username)?;
         let encoded = password.map(hash_password).transpose()?;
         for _ in 0..MAX_GENERATED_ID_ATTEMPTS {
             let user_id = mint();
-            match self.insert_user_row(&user_id, username, role, encoded.as_deref())? {
+            match self.insert_user_row(
+                &user_id,
+                username,
+                role,
+                encoded.as_deref(),
+                display_name,
+            )? {
                 UserInsert::Inserted => return self.get_user(&user_id),
                 UserInsert::IdTaken => continue,
                 UserInsert::NameTaken => {
@@ -876,12 +953,17 @@ impl SqliteWorkflowStore {
         username: &str,
         role: UserRole,
         password_hash: Option<&str>,
+        display_name: Option<&str>,
     ) -> Result<UserInsert, OrchestratorError> {
         let connection = self
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         ensure_username_available(&connection, username, user_id)?;
+        if let Some(name) = display_name {
+            ensure_display_name_free(&connection, name, user_id)?;
+            // A name equal to the new user's own username is allowed.
+        }
         // Decision 18: chosen under the same lock as the insert, so two creates never take one
         // namespace (the unique index is the backstop). A seeded id keeps its fixed value.
         let namespace = match seeded_namespace(user_id) {
@@ -896,14 +978,14 @@ impl SqliteWorkflowStore {
         let now = unix_timestamp();
         let result = match password_hash {
             Some(hash) => connection.execute(
-                "INSERT INTO users (user_id, username, tenant_id, created_at, role, password_hash, password_updated_at, namespace)
-                 VALUES (?1, ?2, ?1, ?3, ?4, ?5, ?3, ?6)",
-                params![user_id, username, now, role.as_str(), hash, namespace],
+                "INSERT INTO users (user_id, username, tenant_id, created_at, role, password_hash, password_updated_at, namespace, display_name)
+                 VALUES (?1, ?2, ?1, ?3, ?4, ?5, ?3, ?6, ?7)",
+                params![user_id, username, now, role.as_str(), hash, namespace, display_name],
             ),
             None => connection.execute(
-                "INSERT INTO users (user_id, username, tenant_id, created_at, role, namespace)
-                 VALUES (?1, ?2, ?1, ?3, ?4, ?5)",
-                params![user_id, username, now, role.as_str(), namespace],
+                "INSERT INTO users (user_id, username, tenant_id, created_at, role, namespace, display_name)
+                 VALUES (?1, ?2, ?1, ?3, ?4, ?5, ?6)",
+                params![user_id, username, now, role.as_str(), namespace, display_name],
             ),
         };
         match result {
@@ -1115,7 +1197,7 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut stmt = connection.prepare(
-            "SELECT user_id, username, tenant_id, created_at, password_hash, password_updated_at, role, deactivated_at, namespace
+            "SELECT user_id, username, tenant_id, created_at, password_hash, password_updated_at, role, deactivated_at, namespace, display_name
              FROM users WHERE username = ?1 COLLATE NOCASE
              ORDER BY (username = ?1) DESC, created_at ASC, user_id ASC LIMIT 2",
         )?;
@@ -1142,13 +1224,36 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut stmt = connection.prepare(
-            "SELECT user_id, username, tenant_id, created_at, password_hash, password_updated_at, role, deactivated_at, namespace
+            "SELECT user_id, username, tenant_id, created_at, password_hash, password_updated_at, role, deactivated_at, namespace, display_name
              FROM users WHERE user_id NOT LIKE 'marketplace:%' ORDER BY created_at ASC",
         )?;
         // `marketplace:<id>` rows are the owners of catalog installs (CN-4.5), not people.
         let rows = stmt.query_map([], parse_user_row)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(OrchestratorError::Database)
+    }
+
+    /// Set or clear (`None`) a user's display name. The caller passes the output of
+    /// [`validate_display_name`]; the clash check and the write share one connection lock.
+    pub fn set_display_name(
+        &self,
+        user_id: &str,
+        display_name: Option<&str>,
+    ) -> Result<UserRecord, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        get_user_on(&connection, user_id)?;
+        if let Some(name) = display_name {
+            ensure_display_name_free(&connection, name, user_id)?;
+        }
+        connection.execute(
+            "UPDATE users SET display_name = ?1 WHERE user_id = ?2",
+            params![display_name, user_id],
+        )?;
+        let user = get_user_on(&connection, user_id)?;
+        Ok(user)
     }
 
     /// Rename a user. `user_id` is never changed.
@@ -1370,6 +1475,7 @@ fn parse_user_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserRecord> {
         role: UserRole::from_db(role_raw.as_deref().unwrap_or(UserRole::Member.as_str())),
         deactivated_at: row.get(7)?,
         namespace: row.get(8)?,
+        display_name: row.get(9)?,
     })
 }
 
@@ -1396,6 +1502,17 @@ fn add_users_primary_agent_columns(
         }
     }
     Ok(())
+}
+
+/// Nullable `display_name`: every existing user reads NULL (shown by username).
+fn add_users_display_name_column(
+    connection: &rusqlite::Connection,
+) -> Result<(), OrchestratorError> {
+    match connection.execute("ALTER TABLE users ADD COLUMN display_name TEXT", []) {
+        Ok(_) => Ok(()),
+        Err(e) if is_duplicate_column(&e) => Ok(()),
+        Err(e) => Err(OrchestratorError::Database(e)),
+    }
 }
 
 fn add_users_password_columns(connection: &rusqlite::Connection) -> Result<(), OrchestratorError> {
@@ -1520,6 +1637,90 @@ pub fn validate_username(value: &str) -> Result<&str, OrchestratorError> {
     Ok(trimmed)
 }
 
+/// Longest display name, in Unicode scalar values (as usernames count).
+pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
+
+/// Check and normalise a display name: trim; nothing left reads as no name (`None`); otherwise at
+/// most [`MAX_DISPLAY_NAME_CHARS`] scalar values and no control (Cc), bidi control (U+202A to
+/// U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C) or zero-width character (U+200B, U+2060,
+/// U+FEFF). The joiners U+200C and U+200D are allowed.
+pub fn validate_display_name(raw: &str) -> Result<Option<String>, OrchestratorError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_DISPLAY_NAME_CHARS {
+        return Err(OrchestratorError::InvalidContract(format!(
+            "display_name_invalid: a display name must be at most {MAX_DISPLAY_NAME_CHARS} characters"
+        )));
+    }
+    if let Some(bad) = trimmed.chars().find(|c| {
+        c.is_control()
+            || matches!(
+                *c,
+                '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{061C}'
+                    | '\u{200B}'
+                    | '\u{2060}'
+                    | '\u{FEFF}'
+            )
+    }) {
+        return Err(OrchestratorError::InvalidContract(format!(
+            "display_name_invalid: a display name may not contain the character U+{:04X}",
+            bad as u32
+        )));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+/// The person a user id names: display name else username as `label`. `None` for an unknown id
+/// and for a `marketplace:<id>` owner row (not a person). An empty id reads as the seeded `local`.
+pub(crate) fn person_on(
+    connection: &rusqlite::Connection,
+    user_id: &str,
+) -> Option<vam_spec::v1::Person> {
+    let id = if user_id.is_empty() { "local" } else { user_id };
+    if id.starts_with("marketplace:") {
+        return None;
+    }
+    connection
+        .query_row(
+            "SELECT user_id, username, display_name FROM users WHERE user_id = ?1",
+            [id],
+            |r| {
+                let username: String = r.get(1)?;
+                let name: Option<String> = r.get(2)?;
+                Ok(vam_spec::v1::Person {
+                    user_id: r.get(0)?,
+                    label: name
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| username.clone()),
+                    username,
+                })
+            },
+        )
+        .ok()
+}
+
+/// [`person_on`] for many ids: one lookup per distinct id, read at call time.
+pub(crate) fn persons_on<'a>(
+    connection: &rusqlite::Connection,
+    user_ids: impl Iterator<Item = &'a str>,
+) -> std::collections::HashMap<String, vam_spec::v1::Person> {
+    let mut out = std::collections::HashMap::new();
+    for id in user_ids {
+        if !out.contains_key(id) {
+            if let Some(p) = person_on(connection, id) {
+                out.insert(id.to_string(), p);
+            }
+        }
+    }
+    out
+}
+
 /// [`SqliteWorkflowStore::get_user`] on a connection the caller already holds.
 pub(crate) fn get_user_on(
     connection: &rusqlite::Connection,
@@ -1527,7 +1728,7 @@ pub(crate) fn get_user_on(
 ) -> Result<UserRecord, OrchestratorError> {
     connection
         .query_row(
-            "SELECT user_id, username, tenant_id, created_at, password_hash, password_updated_at, role, deactivated_at, namespace
+            "SELECT user_id, username, tenant_id, created_at, password_hash, password_updated_at, role, deactivated_at, namespace, display_name
              FROM users WHERE user_id = ?1",
             [user_id],
             parse_user_row,
@@ -1795,6 +1996,226 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn display_name_column_added_and_reads_null() {
+        let path = temp_db_path("display-name-migrate");
+        {
+            let conn = Connection::open(&path).expect("legacy open");
+            conn.execute_batch(
+                "
+                CREATE TABLE users (
+                    user_id TEXT PRIMARY KEY NOT NULL,
+                    username TEXT NOT NULL UNIQUE,
+                    tenant_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO users (user_id, username, tenant_id, created_at)
+                VALUES ('local', 'local', 'local', 1),
+                       ('operator', 'operator', 'operator', 1);
+                ",
+            )
+            .expect("legacy users");
+        }
+        let store = SqliteWorkflowStore::open(&path).expect("migrate open");
+        assert_eq!(store.get_user(LOCAL_USER_ID).unwrap().display_name, None);
+        drop(store);
+        let store = SqliteWorkflowStore::open(&path).expect("second open");
+        assert_eq!(store.get_user(OPERATOR_USER_ID).unwrap().display_name, None);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn display_name_is_trimmed_counted_and_checked() {
+        assert_eq!(
+            validate_display_name("  Ada Lovelace \n")
+                .unwrap()
+                .as_deref(),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(validate_display_name("   ").unwrap(), None);
+        assert_eq!(validate_display_name("").unwrap(), None);
+        // 64 multi-byte scalars pass, 65 fail.
+        assert!(validate_display_name(&"\u{e9}".repeat(64))
+            .unwrap()
+            .is_some());
+        assert!(matches!(
+            validate_display_name(&"\u{e9}".repeat(65)),
+            Err(OrchestratorError::InvalidContract(m)) if m.starts_with("display_name_invalid:")
+        ));
+        for bad in [
+            "Bob\tTab",
+            "Bob\0Nul",
+            "a\u{202A}b",
+            "a\u{202E}b",
+            "a\u{2066}b",
+            "a\u{2069}b",
+            "a\u{200E}b",
+            "a\u{200F}b",
+            "a\u{061C}b",
+            "a\u{200B}b",
+            "a\u{2060}b",
+            "a\u{FEFF}b",
+        ] {
+            assert!(
+                matches!(
+                    validate_display_name(bad),
+                    Err(OrchestratorError::InvalidContract(m)) if m.starts_with("display_name_invalid:")
+                ),
+                "{bad:?}"
+            );
+        }
+        // Joiners are allowed.
+        assert!(validate_display_name("a\u{200C}b").unwrap().is_some());
+        assert!(validate_display_name("a\u{200D}b").unwrap().is_some());
+        // Blank stores NULL.
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let u = store
+            .create_managed_user_generated_named(
+                "blank",
+                "pw-blank-secret",
+                UserRole::Member,
+                Some("  "),
+            )
+            .unwrap();
+        assert_eq!(u.display_name, None);
+    }
+
+    #[test]
+    fn display_name_may_not_equal_another_users_username() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let ada = store
+            .create_managed_user_generated("Ada", "pw-ada-secret", UserRole::Member)
+            .unwrap();
+        let bob = store
+            .create_managed_user_generated("bob", "pw-bob-secret", UserRole::Member)
+            .unwrap();
+        let gone = store
+            .create_managed_user_generated("gone", "pw-gone-secret", UserRole::Member)
+            .unwrap();
+        store.deactivate_user(&gone.user_id).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO users (user_id, username, tenant_id, created_at, role)
+                 VALUES ('marketplace:x', 'marketplace:x', 'marketplace:x', 1, 'member')",
+                [],
+            )
+            .unwrap();
+        for taken in ["ADA", "gone", "operator", "Local", "marketplace:x"] {
+            assert!(
+                matches!(
+                    store.set_display_name(&bob.user_id, Some(taken)),
+                    Err(OrchestratorError::InvalidContract(m)) if m.starts_with("display_name_invalid:")
+                ),
+                "{taken}"
+            );
+        }
+        assert_eq!(store.get_user(&bob.user_id).unwrap().display_name, None);
+        // Own username and another user's display name pass.
+        assert!(store.set_display_name(&bob.user_id, Some("BOB")).is_ok());
+        store
+            .set_display_name(&ada.user_id, Some("Shared"))
+            .unwrap();
+        let bob = store
+            .set_display_name(&bob.user_id, Some("Shared"))
+            .unwrap();
+        assert_eq!(bob.display_name.as_deref(), Some("Shared"));
+        let cleared = store.set_display_name(&bob.user_id, None).unwrap();
+        assert_eq!(cleared.display_name, None);
+    }
+
+    #[test]
+    fn create_with_a_display_name_writes_it_in_the_same_insert() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let made = store
+            .create_managed_user_generated_named(
+                "carl",
+                "pw-carl-secret",
+                UserRole::Member,
+                Some("  Carl C "),
+            )
+            .unwrap();
+        assert_eq!(made.display_name.as_deref(), Some("Carl C"));
+        for bad in ["Bad\tName", "carl"] {
+            let before = store.list_users().unwrap().len();
+            let r = store.create_managed_user_generated_named(
+                if bad == "carl" { "dave" } else { "eve" },
+                "pw-x-secret-1",
+                UserRole::Member,
+                Some(if bad == "carl" { "OPERATOR" } else { bad }),
+            );
+            assert!(
+                matches!(r, Err(OrchestratorError::InvalidContract(_))),
+                "{bad}"
+            );
+            assert_eq!(store.list_users().unwrap().len(), before);
+        }
+        // A name equal to the new user's own username is accepted.
+        let own = store
+            .create_managed_user_generated_named(
+                "frank",
+                "pw-frank-secret",
+                UserRole::Member,
+                Some("Frank"),
+            )
+            .unwrap();
+        assert_eq!(own.display_name.as_deref(), Some("Frank"));
+    }
+
+    #[test]
+    fn create_with_a_username_equal_to_a_display_name_is_refused() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        store
+            .create_managed_user_generated_named(
+                "gina",
+                "pw-gina-secret",
+                UserRole::Member,
+                Some("Gina G"),
+            )
+            .unwrap();
+        let r = store.create_managed_user_generated("gina.g", "pw-other-secret", UserRole::Member);
+        assert!(r.is_ok());
+        store
+            .create_managed_user_generated_named(
+                "hal",
+                "pw-hal-secret",
+                UserRole::Member,
+                Some("Hal.Name"),
+            )
+            .unwrap();
+        assert!(matches!(
+            store.create_managed_user_generated("hal.NAME", "pw-hal2-secret", UserRole::Member),
+            Err(OrchestratorError::Conflict(m)) if m.starts_with("username_matches_display_name:")
+        ));
+    }
+
+    #[test]
+    fn rename_to_another_users_display_name_is_refused() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let a = store
+            .create_managed_user_generated_named(
+                "ivy",
+                "pw-ivy-secret",
+                UserRole::Member,
+                Some("Ivy.Name"),
+            )
+            .unwrap();
+        let b = store
+            .create_managed_user_generated("jon", "pw-jon-secret", UserRole::Member)
+            .unwrap();
+        assert!(matches!(
+            store.update_username(&b.user_id, "ivy.name"),
+            Err(OrchestratorError::Conflict(m)) if m.starts_with("username_matches_display_name:")
+        ));
+        assert_eq!(store.get_user(&b.user_id).unwrap().username, "jon");
+        // The user's own display name does not block their own rename.
+        assert!(store.update_username(&a.user_id, "Ivy.name").is_ok());
     }
 
     #[test]
@@ -2568,7 +2989,7 @@ mod tests {
         // Two clashes, then a free id: created on the third attempt.
         let mut calls = 0;
         let user = store
-            .create_generated_user_with("retry-ok", None, UserRole::Member, || {
+            .create_generated_user_with("retry-ok", None, UserRole::Member, None, || {
                 calls += 1;
                 if calls < 3 {
                     "usr_taken".to_string()
@@ -2582,7 +3003,7 @@ mod tests {
         // Three clashes: it gives up, and leaves no row.
         let mut calls = 0;
         let err = store
-            .create_generated_user_with("retry-fail", None, UserRole::Member, || {
+            .create_generated_user_with("retry-fail", None, UserRole::Member, None, || {
                 calls += 1;
                 "usr_taken".to_string()
             })
@@ -2593,7 +3014,7 @@ mod tests {
         // A taken username is a conflict at once, not three retries.
         let mut calls = 0;
         let err = store
-            .create_generated_user_with("RETRY-OK", None, UserRole::Member, || {
+            .create_generated_user_with("RETRY-OK", None, UserRole::Member, None, || {
                 calls += 1;
                 format!("usr_fresh{calls}")
             })

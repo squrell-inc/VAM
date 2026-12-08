@@ -29,6 +29,8 @@ struct RefreshRequest {
 struct LoginResponse {
     user_id: String,
     username: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
     token: String,
     expires_at: i64,
     refresh_token: String,
@@ -45,6 +47,7 @@ impl From<IssuedSession> for LoginResponse {
         Self {
             user_id: issued.user_id,
             username: issued.username,
+            display_name: issued.display_name,
             token: issued.token,
             expires_at: issued.expires_at,
             refresh_token: issued.refresh_token,

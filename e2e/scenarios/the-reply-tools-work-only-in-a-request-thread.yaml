@@ -1,0 +1,52 @@
+id: the-reply-tools-work-only-in-a-request-thread
+title: The reply tools work only in a request thread
+tags: [members, approval]
+needs: process
+description: >
+  In her ordinary thread the colleague's assistant calls request_reply and request_decline. Each is refused as not_a_request_thread and neither shows a card.
+given:
+  - { piece: org-member-email, as: ada }
+  - { piece: agent-that-answers-colleagues, as: answers }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:answers}}" } }
+  - chat: { text: "e2e-step:reply Please reply to my colleague", agent: answers, as: ada }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: not_a_request_thread } }
+  - chat: { text: "e2e-step:decline Please decline my colleague", agent: answers, as: ada }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: not_a_request_thread } }
+guards:
+  - vam:crates/vam-orchestrator/src/requests.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/inbox_store.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/notifications.rs
+  - vam:crates/vam-orchestrator/src/delegation/report.rs
+mock:
+  - when: { step: reply, toolName: request_reply }
+    reply: { text: "Done." }
+  - when: { step: reply, lastRole: user, contains: "has already executed" }
+    reply: { text: "Done." }
+  - when: { step: reply, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not sent." }
+  - when: { step: reply, stepStart: true }
+    reply:
+      toolCall:
+        name: request_reply
+        args: { text: "A reply." }
+  - when: { step: decline, toolName: request_decline }
+    reply: { text: "Done." }
+  - when: { step: decline, lastRole: user, contains: "has already executed" }
+    reply: { text: "Done." }
+  - when: { step: decline, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not sent." }
+  - when: { step: decline, stepStart: true }
+    reply:
+      toolCall:
+        name: request_decline
+        args: { reason: "No." }
+status: active

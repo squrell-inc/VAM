@@ -31,12 +31,13 @@ const CHANGE_PROPOSAL_JSON: &str = include_str!("../../../spec/jig/builtins/chan
 const DELEGATION_JSON: &str = include_str!("../../../spec/jig/builtins/delegation.json");
 const FIX_JSON: &str = include_str!("../../../spec/jig/builtins/fix.json");
 const QUESTION_JSON: &str = include_str!("../../../spec/jig/builtins/question.json");
+const REQUEST_JSON: &str = include_str!("../../../spec/jig/builtins/request.json");
 const PROGRESS_JSON: &str = include_str!("../../../spec/jig/builtins/progress.json");
 const PLAYBOOK_START_JSON: &str = include_str!("../../../spec/jig/builtins/playbook_start.json");
 const GATE_DEFAULT_JSON: &str = include_str!("../../../spec/jig/builtins/gate_default.json");
 
 /// Every file under `spec/jig/`, in digest order.
-const FILES: [(&str, &str); 12] = [
+const FILES: [(&str, &str); 13] = [
     ("a2ui.md", A2UI_MD),
     ("builtins/approve.json", APPROVE_JSON),
     ("builtins/change_proposal.json", CHANGE_PROPOSAL_JSON),
@@ -46,6 +47,7 @@ const FILES: [(&str, &str); 12] = [
     ("builtins/playbook_start.json", PLAYBOOK_START_JSON),
     ("builtins/progress.json", PROGRESS_JSON),
     ("builtins/question.json", QUESTION_JSON),
+    ("builtins/request.json", REQUEST_JSON),
     ("catalog.json", CATALOG_JSON),
     ("ir.d.ts", IR_D_TS),
     ("ir.schema.json", IR_SCHEMA_JSON),
@@ -217,6 +219,7 @@ fn load_registry() -> Result<Registry, String> {
         ("delegation.json", DELEGATION_JSON),
         ("fix.json", FIX_JSON),
         ("question.json", QUESTION_JSON),
+        ("request.json", REQUEST_JSON),
         ("progress.json", PROGRESS_JSON),
         ("playbook_start.json", PLAYBOOK_START_JSON),
         ("gate_default.json", GATE_DEFAULT_JSON),

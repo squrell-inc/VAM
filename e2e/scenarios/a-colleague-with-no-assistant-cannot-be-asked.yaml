@@ -1,0 +1,38 @@
+id: a-colleague-with-no-assistant-cannot-be-asked
+title: A colleague with no assistant reads as having none and cannot be asked
+tags: [members, delegation, approval]
+needs: process
+description: >
+  Nora never picked an assistant and the node has no default. The people search shows hasAssistant false, and ask_person to her is refused with recipient_no_assistant and no card.
+given:
+  - { piece: org-member, as: asker }
+  - { piece: org-member-same-local-part-north, as: nora }
+  - { piece: agent-that-asks-colleagues, as: boss }
+when:
+  - identity-request: { as: asker, credential: key, path: "/v1/people?q={nora.username}", status: 200, fields: { people.0.userId: "{nora.userId}", people.0.hasAssistant: false } }
+  - chat: { text: "e2e-step:ask Ask {nora.username} for the report", agent: boss, as: asker, mentions: ["{nora.userId}"] }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: recipient_no_assistant } }
+  - expect: { notifications: { kind: request.received, as: nora, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/people.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/inbox.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: ask, toolName: ask_person }
+    reply: { text: "Refused." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the report."
+status: active

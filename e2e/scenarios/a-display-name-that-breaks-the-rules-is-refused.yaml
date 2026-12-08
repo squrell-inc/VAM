@@ -1,0 +1,24 @@
+id: a-display-name-that-breaks-the-rules-is-refused
+title: A display name that breaks the rules is refused
+description: >
+  Two members ada and bob. Bob's name is refused when it is 65 characters long, holds a tab, or equals ada's username in any letter case, and bob keeps no name. His own username and the display name ada already holds are accepted.
+tags: [members, permissions]
+needs: process
+given:
+  # Short usernames: the default ones are longer than 64 characters, which would refuse a name for its length.
+  - { piece: org-member-email, as: ada }
+  - { piece: org-member-name-not-a-slug-other, as: bob }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "Ada Shared e2e" }, fields: { user.displayName: "Ada Shared e2e" } }
+  - identity-request: { as: bob, credential: key, method: put, path: /v1/me/display-name, status: 400, body: { displayName: "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklm" }, contains: "display_name_invalid:" }
+  - identity-request: { as: bob, credential: key, method: put, path: /v1/me/display-name, status: 400, body: { displayName: "Bob\tTab" }, contains: "display_name_invalid:" }
+  - identity-request: { as: bob, credential: key, method: put, path: /v1/me/display-name, status: 400, body: { displayName: "{ada.USERNAME}" }, contains: "display_name_invalid:" }
+then:
+  - identity-request: { as: bob, credential: key, path: /v1/me, status: 200, fields: { displayName: { absent: true } } }
+  - identity-request: { as: bob, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "{bob.username}" }, fields: { user.displayName: "{bob.username}" } }
+  - identity-request: { as: bob, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "Ada Shared e2e" }, fields: { user.displayName: "Ada Shared e2e" } }
+guards:
+  - vam:crates/vam-orchestrator/src/users.rs
+  - vam:crates/vam-orchestrator/src/api/me.rs
+  - vam:crates/vam-orchestrator/src/api/users_admin.rs
+status: active

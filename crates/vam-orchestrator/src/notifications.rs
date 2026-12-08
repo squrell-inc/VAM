@@ -62,10 +62,16 @@ pub enum Kind {
     AgentUpdated,
     ChangeRequested,
     ChangeDecided,
+    /// A colleague's request reached the recipient's request thread (ask-colleague AC1).
+    RequestReceived,
+    /// The colleague answered a request the asker made (ask-colleague AC2).
+    RequestReplied,
+    /// A request ended without an answer: declined, expired or closed (ask-colleague AC2).
+    RequestDeclined,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 17] = [
+    pub const ALL: [Kind; 20] = [
         Kind::ApprovalPending,
         Kind::QuestionAsked,
         Kind::GateOpened,
@@ -83,6 +89,9 @@ impl Kind {
         Kind::AgentUpdated,
         Kind::ChangeRequested,
         Kind::ChangeDecided,
+        Kind::RequestReceived,
+        Kind::RequestReplied,
+        Kind::RequestDeclined,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -104,6 +113,9 @@ impl Kind {
             Kind::AgentUpdated => "agent.updated",
             Kind::ChangeRequested => "change.requested",
             Kind::ChangeDecided => "change.decided",
+            Kind::RequestReceived => "request.received",
+            Kind::RequestReplied => "request.replied",
+            Kind::RequestDeclined => "request.declined",
         }
     }
 
@@ -120,12 +132,15 @@ impl Kind {
             | Kind::GateOpened
             | Kind::ConnectionNeedsReauth
             | Kind::AccessRequested
-            | Kind::ChangeRequested => Severity::Action,
+            | Kind::ChangeRequested
+            | Kind::RequestReceived => Severity::Action,
             Kind::RunFinished
             | Kind::ReportArrived
             | Kind::TriggerFired
             | Kind::AccessDecided
             | Kind::ChangeDecided
+            | Kind::RequestReplied
+            | Kind::RequestDeclined
             | Kind::AgentUpdated => Severity::Info,
             Kind::DelegationStopped
             | Kind::DelegationExpired
@@ -136,7 +151,8 @@ impl Kind {
     }
 
     /// A decision kind is cleared only by deciding what it names: an approval, or for
-    /// `access.requested` the access request (subject = request id).
+    /// `access.requested` the access request (subject = request id). `request.received` is
+    /// cleared only by the request's end (a reply, a decline, expiry or a close).
     pub fn is_decision(self) -> bool {
         matches!(
             self,
@@ -145,6 +161,7 @@ impl Kind {
                 | Kind::GateOpened
                 | Kind::AccessRequested
                 | Kind::ChangeRequested
+                | Kind::RequestReceived
         )
     }
 
@@ -198,6 +215,11 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::ChangeRequested => format!("{agent} proposes a change: {detail}"),
         // `detail` is `approved`, `refused` or `failed`.
         Kind::ChangeDecided => format!("Your proposed change for {agent} was {detail}"),
+        // `detail` is the asker's label (a name the host owns), never the request text.
+        Kind::RequestReceived => format!("Request from {detail}"),
+        // `detail` is the colleague's label (a name the host owns), never her words.
+        Kind::RequestReplied => format!("Reply from {detail}"),
+        Kind::RequestDeclined => format!("{detail} declined your request"),
     };
     let mut body = match kind {
         Kind::ApprovalPending => format!("Tool: {detail}"),
@@ -208,6 +230,9 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::AgentUpdated => "Open the Space to see the change.".to_string(),
         Kind::ChangeRequested => "Open the change request to approve or refuse it.".to_string(),
         Kind::ChangeDecided => "Open the change request to see the outcome.".to_string(),
+        Kind::RequestReceived => "Open the request thread to read it and reply.".to_string(),
+        Kind::RequestReplied => "Open the thread to read the reply.".to_string(),
+        Kind::RequestDeclined => "Open the thread to see what happened.".to_string(),
         _ => detail.to_string(),
     };
     if let Some(at) = expires_at {
@@ -725,6 +750,138 @@ fn record_access_requested_copy(
     )
 }
 
+/// `request.received` for a request that was just stored: `action`, verb `open`, subject = the
+/// request id, target the request thread. The stored title and body are host text; the asker's
+/// message is never copied (reads attach it, fenced). Not a decision kind here. Runs on the
+/// transaction that holds the request, so it records nothing twice.
+pub(crate) fn record_request_received(
+    tx: &Connection,
+    request_id: &str,
+    asker_user_id: &str,
+    recipient_user_id: &str,
+    space_id: &str,
+    thread_id: &str,
+    agent_urn: &str,
+) -> Result<RecordOutcome, OrchestratorError> {
+    let kind = Kind::RequestReceived;
+    let asker = crate::users::person_on(tx, asker_user_id)
+        .map(|p| p.label)
+        .unwrap_or_else(|| "a colleague".to_string());
+    let agent_label = access_agent_label(tx, agent_urn);
+    let (title, body) = render(kind, &agent_label, &asker, None);
+    record(
+        tx,
+        &NewNotification {
+            user_id: recipient_user_id.to_string(),
+            kind,
+            severity: kind.severity(),
+            subject_key: request_id.to_string(),
+            run_id: None,
+            space_id: Some(space_id.to_string()),
+            thread_id: Some(thread_id.to_string()),
+            approval_id: None,
+            grant_id: None,
+            receipt_digest: None,
+            agent_urn: agent_urn.to_string(),
+            agent_label,
+            via: None,
+            title,
+            body,
+            action: json!({
+                "verb": kind.action_verb(),
+                "target": { "kind": "thread", "id": thread_id },
+            }),
+        },
+    )
+}
+
+/// `request.replied` or `request.declined` for the asker of a request that just ended: `info`,
+/// verb `open`, subject the request id, `run_id` the asking run, target the asker's thread. The
+/// stored title and body are host text with the recipient's label read now; her reply and reason
+/// are never copied (the detail read attaches them). Runs on the end's transaction.
+pub(crate) fn record_request_ended(
+    tx: &Connection,
+    request: &crate::requests::RequestRow,
+    recipient_label: &str,
+) -> Result<RecordOutcome, OrchestratorError> {
+    let kind = if request.state == crate::requests::STATE_REPLIED {
+        Kind::RequestReplied
+    } else {
+        Kind::RequestDeclined
+    };
+    let agent_urn: String = tx
+        .query_row(
+            "SELECT COALESCE(agent_urn, '') FROM runs WHERE run_id = ?1",
+            [&request.from_run_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let agent_label = if agent_urn.is_empty() {
+        String::new()
+    } else {
+        access_agent_label(tx, &agent_urn)
+    };
+    let (_, body) = render(kind, &agent_label, recipient_label, None);
+    let title = crate::requests::end_title(&request.state, recipient_label);
+    record(
+        tx,
+        &NewNotification {
+            user_id: request.from_user_id.clone(),
+            kind,
+            severity: kind.severity(),
+            subject_key: request.request_id.clone(),
+            run_id: Some(request.from_run_id.clone()),
+            space_id: Some(request.from_space_id.clone()),
+            thread_id: Some(request.from_thread_id.clone()),
+            approval_id: None,
+            grant_id: None,
+            receipt_digest: None,
+            agent_urn,
+            agent_label,
+            via: None,
+            title,
+            body,
+            action: json!({
+                "verb": kind.action_verb(),
+                "target": { "kind": "thread", "id": request.from_thread_id },
+            }),
+        },
+    )
+}
+
+/// Closes the recipient's open `request.received` for a request that ended, with `resolvedReason`
+/// the end state; its delivery rows follow. Idempotent. Returns how many rows closed.
+pub(crate) fn resolve_request_received(
+    tx: &Connection,
+    request_id: &str,
+    end_state: &str,
+) -> Result<usize, OrchestratorError> {
+    let ids: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM notifications
+             WHERE kind = 'request.received' AND subject_key = ?1 AND resolved_at IS NULL",
+        )?;
+        let rows = stmt
+            .query_map([request_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    let ts = now();
+    for id in &ids {
+        tx.execute(
+            "UPDATE notifications SET resolved_at = ?2, resolved_reason = ?3, updated_at = ?2
+             WHERE id = ?1 AND resolved_at IS NULL",
+            params![id, ts, end_state],
+        )?;
+        crate::notify_delivery::on_resolved(
+            tx,
+            crate::notify_delivery::Resolved::Notification(id),
+        )?;
+    }
+    Ok(ids.len())
+}
+
 /// Brings the `access.requested` copies of every pending request on `urn` in line with who can
 /// decide now, after the admin list changed: a copy held by a user who is no longer a recipient
 /// closes as `expired` (delivery rows follow), and a recipient with no open copy gets one. With
@@ -1119,7 +1276,9 @@ pub fn run_finished_wanted(
     waited: bool,
 ) -> bool {
     if let Some(src) = source {
-        if src.starts_with(DELEGATE_RUN_SOURCE_PREFIX) || src.starts_with(REPORT_RUN_SOURCE_PREFIX)
+        if src.starts_with(DELEGATE_RUN_SOURCE_PREFIX)
+            || src.starts_with(REPORT_RUN_SOURCE_PREFIX)
+            || src.starts_with(crate::requests::REQUEST_SOURCE_PREFIX)
         {
             return false;
         }
@@ -1814,6 +1973,9 @@ impl SqliteWorkflowStore {
                         .unwrap_or_else(|| "{id}".to_string());
                     format!("decide the request with POST /v1/access-requests/{target}/decide")
                 }
+                (None, "request.received") => {
+                    "answer or decline it in the request thread".to_string()
+                }
                 (None, _) => "decide the approval with POST /v1/approvals/{id}/decide".to_string(),
             };
             return Err(OrchestratorError::Conflict(format!(
@@ -2265,10 +2427,19 @@ mod tests {
         put_run(&s, "askedfail", Some("delegate:parent"), "FAILED", None);
         put_waited(&s, "askedfail");
         put_run(&s, "report", Some("report:child"), "FAILED", None);
+        put_run(&s, "reply", Some("request:rq_1"), "FAILED", None);
         for id in ["trig", "parked", "failed"] {
             assert!(finished(&s, id, Some("sha256:d")), "{id}");
         }
-        for id in ["chat", "stop", "trigstop", "asked", "askedfail", "report"] {
+        for id in [
+            "chat",
+            "stop",
+            "trigstop",
+            "asked",
+            "askedfail",
+            "report",
+            "reply",
+        ] {
             assert!(!finished(&s, id, Some("sha256:d")), "{id}");
             assert_eq!(count_finished(&s, id).0, 0, "{id}");
         }
@@ -2340,6 +2511,188 @@ mod tests {
             receipt_digest: Some("sha256:r".into()),
             succeeded,
         }
+    }
+
+    #[test]
+    fn request_received_is_recorded_without_the_message() {
+        let s = store();
+        let asker = s.create_user("ada", "ada").unwrap().user_id;
+        let to = s.create_user("bob", "bob").unwrap().user_id;
+        s.set_display_name(&asker, Some("Ada Rao")).unwrap();
+        let secret_text = "please send the contract";
+        let c = s.connection.lock().unwrap();
+        let RecordOutcome::Inserted(id) = record_request_received(
+            &c,
+            "rq_1",
+            &asker,
+            &to,
+            "sp_b",
+            "th_b",
+            "urn:vam:agent:a/b/c",
+        )
+        .unwrap() else {
+            panic!("inserted")
+        };
+        // The same request records nothing twice.
+        assert!(matches!(
+            record_request_received(&c, "rq_1", &asker, &to, "sp_b", "th_b", "urn:vam:agent:a/b/c")
+                .unwrap(),
+            RecordOutcome::Updated(u) if u == id
+        ));
+        drop(c);
+        let j = s.get_notification(&to, &id).unwrap().to_json();
+        assert_eq!(j["kind"], "request.received");
+        assert_eq!(j["severity"], "action");
+        assert_eq!(j["title"], "Request from Ada Rao");
+        assert_eq!(j["action"]["verb"], "open");
+        assert_eq!(j["action"]["target"]["id"], "th_b");
+        assert_eq!(j["threadId"], "th_b");
+        assert!(!j.to_string().contains(secret_text));
+        assert!(Kind::ALL.contains(&Kind::RequestReceived));
+        assert_eq!(Kind::parse("request.received"), Some(Kind::RequestReceived));
+        // A decision kind (AC2): only the request's end clears it.
+        assert!(Kind::RequestReceived.is_decision());
+    }
+
+    /// A stored open request from `ann` (asker) to `bob`, with bob's `request.received`.
+    fn open_request(s: &SqliteWorkflowStore) -> (String, String) {
+        let asker = s.create_user("ann", "ann").unwrap().user_id;
+        let to = s.create_user("bob", "bob").unwrap().user_id;
+        s.set_display_name(&to, Some("Bob Ray")).unwrap();
+        let c = s.connection.lock().unwrap();
+        crate::requests::insert_request_on(
+            &c,
+            &crate::requests::NewRequest {
+                request_id: "rq_9".into(),
+                from_user_id: asker.clone(),
+                from_run_id: "run-ann".into(),
+                from_space_id: "sp_a".into(),
+                from_thread_id: "th_a".into(),
+                to_user_id: to.clone(),
+                to_space_id: "sp_b".into(),
+                to_thread_id: "th_b".into(),
+                message: "send me the contract".into(),
+                message_digest: "sha256:00".into(),
+                caller_json: None,
+            },
+        )
+        .unwrap();
+        record_request_received(
+            &c,
+            "rq_9",
+            &asker,
+            &to,
+            "sp_b",
+            "th_b",
+            "urn:vam:agent:a/b/c",
+        )
+        .unwrap();
+        (asker, to)
+    }
+
+    #[test]
+    fn request_replied_and_declined_are_recorded_without_her_words() {
+        use crate::requests::End;
+        assert!(Kind::ALL.contains(&Kind::RequestReplied));
+        assert!(Kind::ALL.contains(&Kind::RequestDeclined));
+        assert_eq!(Kind::parse("request.replied"), Some(Kind::RequestReplied));
+        assert_eq!(Kind::parse("request.declined"), Some(Kind::RequestDeclined));
+        assert_eq!(Kind::ALL.len(), 20);
+        let ends = [
+            (
+                End::Replied {
+                    text: "SECRET-REPLY".into(),
+                    run: "r".into(),
+                },
+                "request.replied",
+                "Reply from Bob Ray",
+            ),
+            (
+                End::Declined {
+                    reason: Some("SECRET-REASON".into()),
+                    run: "r".into(),
+                },
+                "request.declined",
+                "Bob Ray declined your request",
+            ),
+            (
+                End::Expired,
+                "request.declined",
+                "Your request to Bob Ray expired",
+            ),
+            (
+                End::Closed,
+                "request.declined",
+                "Your request to Bob Ray could not be delivered",
+            ),
+        ];
+        for (end, kind, title) in ends {
+            let s = store();
+            let (asker, _) = open_request(&s);
+            {
+                let c = s.connection.lock().unwrap();
+                assert!(crate::requests::end_on(&c, "rq_9", &end, 100)
+                    .unwrap()
+                    .is_some());
+            }
+            let rows = s
+                .list_notifications(&asker, &ListFilter::default(), None, 10)
+                .unwrap();
+            assert_eq!(rows.len(), 1, "{end:?}");
+            let j = rows[0].to_json();
+            assert_eq!(j["kind"], kind);
+            assert_eq!(j["severity"], "info");
+            assert_eq!(j["title"], title);
+            assert_eq!(j["action"]["verb"], "open");
+            assert_eq!(j["action"]["target"]["id"], "th_a");
+            assert_eq!(j["runId"], "run-ann");
+            let text = j.to_string();
+            assert!(!text.contains("SECRET"), "{text}");
+            assert!(!text.contains("send me the contract"), "{text}");
+        }
+    }
+
+    #[test]
+    fn request_received_is_a_decision_kind_cleared_only_by_the_end() {
+        let s = store();
+        let (asker, to) = open_request(&s);
+        let id = s
+            .list_notifications(&to, &ListFilter::default(), None, 10)
+            .unwrap()[0]
+            .id
+            .clone();
+        // `/acted` cannot clear it.
+        let err = s.mark_notification_acted(&to, &id, "app").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("decide_required: answer or decline it in the request thread"),
+            "{err}"
+        );
+        assert!(s.get_notification(&to, &id).unwrap().resolved_at.is_none());
+        // The end clears it, with the end state as the reason, once.
+        {
+            let c = s.connection.lock().unwrap();
+            let end = crate::requests::End::Declined {
+                reason: None,
+                run: "r".into(),
+            };
+            assert!(crate::requests::end_on(&c, "rq_9", &end, 100)
+                .unwrap()
+                .is_some());
+            assert!(crate::requests::end_on(&c, "rq_9", &end, 101)
+                .unwrap()
+                .is_none());
+        }
+        let row = s.get_notification(&to, &id).unwrap();
+        assert!(row.resolved_at.is_some());
+        assert_eq!(row.resolved_reason.as_deref(), Some("declined"));
+        // The asker's notice is theirs to clear like any non-decision kind.
+        let notice = s
+            .list_notifications(&asker, &ListFilter::default(), None, 10)
+            .unwrap()[0]
+            .id
+            .clone();
+        assert!(s.mark_notification_acted(&asker, &notice, "app").is_ok());
     }
 
     #[test]

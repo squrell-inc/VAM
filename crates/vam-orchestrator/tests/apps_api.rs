@@ -1550,3 +1550,26 @@ async fn reassign_refuses_a_bad_target_and_writes_nothing() {
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn an_app_key_cannot_tag_people_or_list_them() {
+    let k = keyed();
+    // No allowlist row: the narrowing layer refuses the people list.
+    let (s, text) = k.app_key("GET", "/v1/people?q=ad").await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{text}");
+    assert!(text.contains(REFUSAL), "{text}");
+    // `POST /v1/runs` is on the allowlist, but a mention is refused 403 before anything starts
+    // (the same answer for any entry, valid or not).
+    let body = r#"{"spec":{"inputs":{"prompt":"hi"}},"mentions":[{"userId":"usr_aaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#;
+    let (s, text) = send(
+        &k.w,
+        "POST",
+        "/v1/runs",
+        &k.secret,
+        &[("Idempotency-Key", "tag-1")],
+        body,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{text}");
+    assert!(text.contains("cannot tag people"), "{text}");
+}
