@@ -19,8 +19,6 @@ guards:
   - vam:crates/vam-orchestrator/src/api/pages.rs
   - vam:crates/vam-runtime/src/skills.rs
 mock:
-  - when: { toolName: write_file }
-    reply: { toolCall: { name: page_publish, args: { path: late.html, kind: document, title: Late } } }
   - when: { toolName: page_publish }
     reply: { text: Done. }
   - when: { step: late, stepStart: true }
@@ -34,5 +32,7 @@ mock:
             <html lang="en"><head><title>Late</title>
             </head>
             <body><h1>Late</h1></body></html>
-status: pending
-expectFail: { step: then.1, class: product }
+      alsoToolCalls:
+        - name: page_publish
+          args: { path: late.html, kind: document, title: Late }
+status: active
