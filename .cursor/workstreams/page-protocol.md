@@ -554,6 +554,8 @@ no CSP errors in the console, the desktop app signs in on Windows); release on t
 
 ### Phase 1c — Blocks compiler
 
+**1c CLOSED 2026-12-08.** VAM #356 (grammar trial, 40/40 first try, blocks/1 locked), #358 (checker), #360 (renderer); Squrell-App #82 (three frame scenarios on golden pages). Spec `3-blocks-compiler.md` verified. No route yet: lane 2 calls `check` from `page_publish` and `render` from the page-version GET. Known: one cold-run failure of the F2 link scenario seen locally (1 in 8 runs), never in CI.
+
 **Goal:** vamd can check a short Blocks program (`blocks/1`) against the 29-component catalog,
 `page.json` and the snapshot shape, returning errors made for one repair round, and render a checked
 program with a snapshot into a clean Page from host templates; a grammar trial gates the lock.  
@@ -627,14 +629,14 @@ of `yarn test`.
 
 **Items**
 
-- [ ] **PP-1c.0** (W0, Squrell-App, draft PR; no requirement flips): B1 to B3 in
+- [x] **PP-1c.0** (W0, Squrell-App, draft PR; no requirement flips): B1 to B3 in
   `e2e/page-frame.spec.ts`, each starting with `pending()`, Desktop Web only, `afterEach`
   `expectNoUnmockedCalls`; placeholder fixtures `e2e/fixtures/blocks/{card-chart,app-narrow,
   app-actions}.page.json` (valid `CleanPage`, title only); fixture fields `width` and
   `recordActions` declared in `PageFixture` (the harness reads them in W4). Check: strict run fails
   each at the step in the table, non-strict `E2E_SPECS` passes; output pasted in the PR body. The PR
   stays a draft (drafts run nothing) and carries W4 (question 2).
-- [ ] **PP-1c.1** (W1, VAM; BK-R29, BK-R30): the grammar trial and the lock. Copy the 20 tasks
+- [x] **PP-1c.1** (W1, VAM; BK-R29, BK-R30): the grammar trial and the lock. Copy the 20 tasks
   (schema, `page.json`, `snapshot.json`) into `spec/page/blocks/trial/` (they become BK-R27's fixed
   corpus). Apply the trial's reference fixes (chart field accepts a field-name string, one chart
   example, Select `{value, label}`, `percent` fraction, Stat tone, interpolation in titles; question
@@ -688,7 +690,7 @@ of `yarn test`.
   totals over 8 / 32 KiB refused `too_many`. Feature `blocks` adds the optional `vam-page` dep;
   `vam-orchestrator` enables it (`cargo tree -e features` pasted to show `vam-runtime` does not pull
   `vam-page`). Tests: `html_block`, `html_static` (check side), `html_cap`.
-- [ ] **PP-1c.5** (unit side done in VAM PR 360; scenarios in W4) (W3, VAM; BK-R32, R26, R15, R70, R71, R41, R45, R16, R77, R78, R67, R66):
+- [x] **PP-1c.5** (W3, VAM; BK-R32, R26, R15, R70, R71, R41, R45, R16, R77, R78, R67, R66):
   `blocks/render.rs`: `render(checked, snapshot, theme, files) -> Result<CleanPage, Vec<Issue>>`
   (gap G1, G2). HTML only from host templates in `spec/page/blocks/templates/` (one small template
   per component, `include_str!`, filled by an escaping writer, no template engine) and host CSS
@@ -701,14 +703,14 @@ of `yarn test`.
   map to the runtime's `data-vam-sort`/`data-vam-filter`. Tests: `render`, `template_allowlist`
   (every tag and class in output comes from the templates), `host_css` (snapshot), `tabs`, `when`,
   `tone_maps`, `escaping`, `interpolation`, `nulls`, `row_limit`, `pure` (render side).
-- [ ] **PP-1c.6** (unit side done in VAM PR 360; scenarios in W4) (W3, VAM; BK-R43, R20, R93): `blocks/format.rs`: `money number percent date
+- [x] **PP-1c.6** (W3, VAM; BK-R43, R20, R93): `blocks/format.rs`: `money number percent date
   datetime ago` with theme `locale` and `currency` (defaults `en`/`EUR`), `money(v, "USD")`,
   `percent` reads a fraction, a fixed separator and month-name table (question 4), `ago` from
   `theme.now`, datetimes in UTC (gap G1). `blocks/svg.rs`: BarChart (stacked, horizontal),
   LineChart (area), PieChart (donut) as inline SVG with `--vam-*` fills, axis labels thinned, at most
   6 series, the first 200 points then a "200 of N points" note, no script, no `href` but `#id`.
   Tests: `formats`, `chart_points`, chart SVG cases (each passes `vam_page::clean`).
-- [ ] **PP-1c.7** (unit side done in VAM PR 360; scenarios in W4) (W3, VAM; BK-R22, R59, R60, R61, R94, R95, R18, R27): Form and Button markup
+- [x] **PP-1c.7** (W3, VAM; BK-R22, R59, R60, R61, R94, R95, R18, R27): Form and Button markup
   (`<form data-vam-action>`, field names on inputs, hidden inputs for `values`, submit, the
   `[data-vam-message]` slot, one form per row in Table actions); `confirm:` as a `popover` div with
   a `popovertarget` opener and the real submit inside, no runtime attribute; `Html` inserted with no
@@ -727,7 +729,7 @@ of `yarn test`.
   manifest and the `.page.json` for each scenario, not `fixtures/`); `UPDATE_GOLDEN=1 cargo test -p
   vam-spec golden` rewrites them; screenshots of the 20 trial answers are in `trial-shots/`.
   W4 copies only `golden/*.page.json`. BK-R20, R22, R59, R70, R71 stay pending until the scenarios run.
-- [ ] **PP-1c.8** (W4, Squrell-App, same PR as W0; turns B1 to B3 green; BK-R20, R70, R22, R59, R71
+- [x] **PP-1c.8** (W4, Squrell-App, same PR as W0; turns B1 to B3 green; BK-R20, R70, R22, R59, R71
   scenario side, BK-R24 app side): copy the three golden files over the placeholders; the harness
   reads `width` (frame container width) and `recordActions` (accept an `action`, store it on
   `window.__VAM_PAGE_ACTIONS__`, answer `result {ok: true}`), dev harness only; remove the three

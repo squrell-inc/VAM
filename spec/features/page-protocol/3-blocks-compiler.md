@@ -4,7 +4,8 @@ code: BK
 lane: feat/page-protocol
 phase: 1c
 title: Blocks compiler
-status: approved
+status: verified
+verified_at: 2026-12-08T21:40Z
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/page-protocol.md on feat/page-protocol (sections 4.2b, 8 phase 3, 9 question 10); full grammar in project files rust-ui/research/blocks/grammar.md, reasons in rust-ui/research/blocks/report.md; https://claude.ai/artifact/KjXr2mSX9pQkEBcAa2793c
@@ -224,11 +225,11 @@ Status: met (VAM PR 358)
 
 **BK-R22** WHEN a Form or Button has a valid action THE SYSTEM SHALL write `data-vam-action` on its form, with field names on the inputs and hidden inputs for `values`, as runtime 4.3 reads them.
 Depends on: 1b runtime and bridge v1. Proves: unit tests vam-spec blocks::tests::render::action_markup (a_form_writes_data_vam_action_field_names_and_hidden_values, a_button_is_a_one_button_form_and_table_actions_get_one_form_per_row, field_values_and_text_are_escaped); a-blocks-button-confirms-then-sends-its-action-from-the-frame
-Status: pending (unit side met (VAM PR 360); the scenario is W4)
+Status: met (VAM PR 360, Squrell-App PR 82)
 
 **BK-R59** WHEN a Form or Button has `confirm:` THE SYSTEM SHALL render a two-step HTML popover (`popovertarget`) holding the real submit, adding no runtime attribute.
 Proves: unit tests vam-spec blocks::tests::render::confirm_popover (confirm_is_a_two_step_popover_holding_the_real_submit, each_confirm_gets_its_own_popover_id); a-blocks-button-confirms-then-sends-its-action-from-the-frame
-Status: pending (unit side met (VAM PR 360); the scenario is W4)
+Status: met (VAM PR 360, Squrell-App PR 82)
 
 **BK-R17** WHEN a program has `Html(...)` THE SYSTEM SHALL pass its HTML and CSS through `vam_page::clean` and return its issues under that block's path.
 Proves: unit tests vam-spec blocks::tests::caps::html_block (a_clean_fragment_with_css_passes, cleaner_issues_come_back_under_the_blocks_path, cleaner_lines_are_mapped_back_into_the_program, outside_addresses_and_whole_documents_are_refused, a_workspace_image_in_html_is_read_from_the_callers_files) (VAM PR 358)
@@ -332,11 +333,11 @@ Status: met (VAM PR 360)
 
 **BK-R70** WHEN a frame is under 520 px wide THE SYSTEM SHALL have the host CSS stack Rows, put Grids in one column (two for all-Stat grids) and scroll Tables sideways, by container queries.
 Proves: unit tests vam-spec blocks::tests::render::host_css (the_narrow_rules_are_container_queries_under_520px); golden fixture app-narrow.page.json; a-blocks-page-stacks-in-a-narrow-frame
-Status: pending (unit side met (VAM PR 360); the scenario is W4)
+Status: met (VAM PR 360, Squrell-App PR 82)
 
 **BK-R71** WHEN `Tabs` renders THE SYSTEM SHALL draw it as `:checked` radios with no script.
 Proves: unit tests vam-spec blocks::tests::render::tabs (tabs_are_checked_radios_with_labels_and_panels_and_no_script); golden fixture app-actions.page.json; a-blocks-button-confirms-then-sends-its-action-from-the-frame
-Status: pending (unit side met (VAM PR 360); the scenario is W4)
+Status: met (VAM PR 360, Squrell-App PR 82)
 
 **BK-R19** WHEN `Image` names anything but a workspace file THE SYSTEM SHALL refuse it with `bad_asset`.
 Proves: unit tests vam-spec blocks::tests::usage::image (anything_but_a_workspace_file_is_bad_asset, a_relative_path_is_accepted_and_looked_up_in_the_callers_files) (VAM PR 358)
@@ -357,7 +358,7 @@ Status: met (VAM PR 360)
 **BK-R20** WHEN a program has `BarChart`, `LineChart` or `PieChart` THE SYSTEM SHALL draw it on the server as inline SVG with no script and no outside `href`.
 Note: the card fixture for this scenario contains a chart.
 Proves: unit tests vam-spec blocks::tests::render::charts (a_bar_chart_is_inline_svg_with_one_rect_per_point_and_no_script_or_href, series_stacked_horizontal_and_negative_values_draw_one_rect_per_value, a_line_chart_draws_paths_dots_and_an_area_when_asked, a_pie_has_one_slice_per_positive_value_and_a_donut_is_thinner); golden fixture card-chart.page.json; a-blocks-card-shows-in-the-locked-frame-with-the-org-theme
-Status: pending (unit side met (VAM PR 360); the scenario is W4)
+Status: met (VAM PR 360, Squrell-App PR 82)
 
 **BK-R18** WHEN render output is ready THE SYSTEM SHALL run `vam_page::clean` on it and return the cleaner's `CleanPage`.
 Proves: unit tests vam-spec blocks::tests::render::output_cleaned (the_output_is_what_vam_page_clean_returns, a_page_the_cleaner_refuses_is_returned_as_issues_not_a_page) (VAM PR 360)
@@ -406,3 +407,4 @@ card with a snapshot; the card contains a chart:
 | 2026-12-08 | BK-R43 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 360 | `datetime` shows UTC with a ` UTC` suffix; a value that is not a date shows its own text; a half rounds up (as `Intl`); `ago` shows minutes, hours and days up to 30 days, then the date; the host's own words (`and N more`, `Updated`, `Search`, `Cancel`, `N of M points`) are in the same 12-language table. |
 | 2026-12-08 | BK-R22, BK-R59, BK-R70, BK-R20 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 360 | Markup the Squrell-App scenarios read: `data-block="<Component>"` on every painted component, `data-tone` for tones, Page title as `h1`, tabs as `role=tab` labels over `:checked` radios with `role=tabpanel` panels, the confirm popover (Cancel plus the real submit, labelled as the button) inside the form; Toggle sends `false` through a hidden input of the same name. |
 | 2026-12-08 | BK-R61 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 360 | `@keyframes`, `@font-face`, `@property`, `@layer`, `@import`, `@namespace`, `@charset` and `@page` in an `Html` block's CSS cannot nest and stay outside the wrapper rule; the cleaner judges them. |
+| 2026-12-08 | BK-R20 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | Squrell-App PR 82 | Scenario check "no script of its own" reads as: the rendered page and the chart carry no script or outside href, and the frame's only script is the app runtime (PP-R12). |
