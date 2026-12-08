@@ -109,6 +109,12 @@ pub struct DaemonConfig {
     /// `--connector-client-id <id>=<client id>` values (repeatable). The environment
     /// (`VAMD_CONNECTOR_<ID>_CLIENT_ID`) is read with them by [`Self::connector_config`].
     pub connector_client_id_flags: Vec<String>,
+    /// Most bytes a session's data folders may hold for a data checkpoint
+    /// (`VAMD_APP_DATA_MAX_BYTES`, default 256 MiB; environment only).
+    pub app_data_max_bytes: u64,
+    /// Most entries (files and folders) a session's data folders may hold for a data
+    /// checkpoint (`VAMD_APP_DATA_MAX_ENTRIES`, default 10,000; environment only).
+    pub app_data_max_entries: u64,
 }
 
 pub const ENV_EGRESS_PASSTHROUGH_HOSTS: &str = "VAMD_EGRESS_PASSTHROUGH_HOSTS";
@@ -116,6 +122,10 @@ pub const ENV_EGRESS_PASSTHROUGH_HOSTS: &str = "VAMD_EGRESS_PASSTHROUGH_HOSTS";
 pub const ENV_EGRESS_MAX_BYTES: &str = "VAMD_EGRESS_MAX_BYTES";
 
 pub const ENV_REGISTRY_DOMAIN: &str = "VAMD_REGISTRY_DOMAIN";
+
+pub const ENV_APP_DATA_MAX_BYTES: &str = "VAMD_APP_DATA_MAX_BYTES";
+
+pub const ENV_APP_DATA_MAX_ENTRIES: &str = "VAMD_APP_DATA_MAX_ENTRIES";
 
 pub const ENV_MARKETPLACE_DOMAIN: &str = "VAMD_MARKETPLACE_DOMAIN";
 
@@ -187,6 +197,16 @@ pub fn parse_egress_max_bytes(raw: Option<&str>) -> u64 {
         return DEFAULT_EGRESS_MAX_BYTES;
     };
     raw.parse::<u64>().unwrap_or(DEFAULT_EGRESS_MAX_BYTES)
+}
+
+/// Parse a data checkpoint limit (`VAMD_APP_DATA_MAX_BYTES`, `VAMD_APP_DATA_MAX_ENTRIES`). Empty,
+/// zero, negative or non-numeric input falls back to `default`: a limit of 0 would refuse every
+/// checkpoint, and a typo must not do that quietly.
+pub fn parse_app_data_limit(raw: Option<&str>, default: u64) -> u64 {
+    raw.map(str::trim)
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(default)
 }
 
 /// Split `egress.passthroughHosts`. Empty pieces are dropped. Matching is
@@ -407,6 +427,15 @@ impl DaemonConfig {
             .unwrap_or_default();
         let mut egress_max_bytes =
             parse_egress_max_bytes(env::var(ENV_EGRESS_MAX_BYTES).ok().as_deref());
+
+        let app_data_max_bytes = parse_app_data_limit(
+            env::var(ENV_APP_DATA_MAX_BYTES).ok().as_deref(),
+            crate::app_data::DEFAULT_MAX_BYTES,
+        );
+        let app_data_max_entries = parse_app_data_limit(
+            env::var(ENV_APP_DATA_MAX_ENTRIES).ok().as_deref(),
+            crate::app_data::DEFAULT_MAX_ENTRIES,
+        );
 
         let mut registry_domain = env::var(ENV_REGISTRY_DOMAIN).unwrap_or_default();
         let mut marketplace_domain = env::var(ENV_MARKETPLACE_DOMAIN).unwrap_or_default();
@@ -643,6 +672,8 @@ impl DaemonConfig {
             registry_domain,
             marketplace_domain,
             connector_client_id_flags,
+            app_data_max_bytes,
+            app_data_max_entries,
         }
     }
 
@@ -900,6 +931,18 @@ mod tests {
             parse_tool_hitl_timeout_secs(Some("99999999")),
             crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS
         );
+    }
+
+    #[test]
+    fn app_data_limits_fall_back_to_the_default_unless_a_positive_number() {
+        let d = crate::app_data::DEFAULT_MAX_ENTRIES;
+        assert_eq!(parse_app_data_limit(None, d), d);
+        assert_eq!(parse_app_data_limit(Some(""), d), d);
+        assert_eq!(parse_app_data_limit(Some("0"), d), d);
+        assert_eq!(parse_app_data_limit(Some("-1"), d), d);
+        assert_eq!(parse_app_data_limit(Some("lots"), d), d);
+        assert_eq!(parse_app_data_limit(Some(" 3 "), d), 3);
+        assert_eq!(crate::app_data::DEFAULT_MAX_BYTES, 256 * 1024 * 1024);
     }
 
     #[test]

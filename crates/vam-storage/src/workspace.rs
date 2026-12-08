@@ -964,6 +964,28 @@ impl WorkspaceManager {
         })
     }
 
+    /// Moves the session's checkpoint pointer in `app-data.json` (DF-R9) to a manifest that
+    /// `checkpoint_data` already stored. The read-modify-write runs under the session's lock, so
+    /// it cannot interleave with another writer of the file; the pointer is replaced by rename,
+    /// so a crash before it keeps the previous one. Refuses, leaving the pointer, when the
+    /// manifest is not stored. Do not call it from inside `with_session_lock`.
+    pub fn record_data_checkpoint(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        checkpoint: crate::app_data_state::AppDataCheckpoint,
+    ) -> Result<(), Drive9Error> {
+        self.with_session_lock(session_id, || {
+            crate::app_data_state::record_checkpoint(
+                &self.layout,
+                &self.manifest_manager,
+                workspace_id,
+                session_id,
+                checkpoint,
+            )
+        })
+    }
+
     /// Commits the modified session directory back, generating chunks, manifests, and updating HEAD.
     pub fn commit(&self, session_id: &str, workspace_id: &str) -> Result<String, Drive9Error> {
         let session_dir = self.layout.session_dir(session_id);

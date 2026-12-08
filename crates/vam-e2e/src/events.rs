@@ -43,6 +43,7 @@ pub const KNOWN_EVENTS: &[&str] = &[
     "tool.failed",
     "tool.invoked",
     "web.used",
+    "workspace.app_data_checkpoint_failed",
     "workspace.app_data_dir_refused",
 ];
 

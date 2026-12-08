@@ -82,31 +82,31 @@ Proves: turn_commit::tests::commit_turn_app_data_decode (vam-orchestrator)
 Status: met
 
 **DF-R7** WHEN a `RunAppHandler` call has run a handler THE SYSTEM SHALL have the guest `syncfs` and freeze through the existing freeze guard, never overlapping a turn commit.
-Proves: an-app-call-reply-says-durable-after-the-checkpoint
+Proves: an-app-call-reply-says-durable-after-the-checkpoint; unit tests (guest library side only, the trigger from `RunAppHandler` comes with lane 4's wiring): freeze::tests::two_frozen_sections_never_overlap; freeze::tests::a_waiting_section_that_is_dropped_takes_nothing_and_blocks_nothing; pep::tests::a_data_checkpoint_is_asked_between_the_freeze_and_the_thaw_with_app_data_set
 Status: pending
 
 **DF-R30** WHEN the guest has frozen after a handler run THE SYSTEM SHALL have it send `CommitTurn` with `app_data` true, in an app session or a run's session.
-Proves: an-app-call-reply-says-durable-after-the-checkpoint
+Proves: an-app-call-reply-says-durable-after-the-checkpoint; unit tests (library side only, nothing calls `checkpoint_app_data` until lane 4's wiring): pep::tests::a_data_checkpoint_is_asked_between_the_freeze_and_the_thaw_with_app_data_set; pep::tests::a_failed_freeze_sends_no_data_checkpoint_request
 Status: pending
 
 **DF-R8** WHEN vamd gets `CommitTurn` with `app_data` true THE SYSTEM SHALL read only the session's data folders from the frozen image into chunks, answer `manifest_hash` = the subtree manifest, write no turn commit row and ignore `round`.
-Proves: an-app-call-reply-says-durable-after-the-checkpoint
-Status: pending
+Proves: turn_commit::tests::app_data_commit::after_a_handler_run_a_commit_answers_the_manifest_hash_and_writes_no_row; turn_commit::tests::app_data_commit::the_directory_backend_reads_the_folders_and_moves_the_pointer; workspace::ext4_image_tests::checkpoint_data_reads_only_the_data_folders_from_the_session_image (vam-orchestrator, vam-storage)
+Status: met
 
 **DF-R9** WHEN a checkpoint's chunks are stored THE SYSTEM SHALL then update `checkpoint {manifest_hash, taken_at_ms, turn_round}` in `app-data.json` by atomic rename, so a host crash before it keeps the previous pointer; the base is newer than a checkpoint only when its turn commit round is higher than `turn_round`.
-Proves: app_data_state::tests::the_pointer_moves_only_to_a_stored_manifest; app_data_state::tests::a_crash_before_the_rename_reads_the_previous_pointer; app_data_state::tests::the_base_is_newer_only_when_its_round_is_higher (storage side; the vamd caller comes in waves 2 and 3)
-Status: pending
+Proves: app_data_state::tests::the_pointer_moves_only_to_a_stored_manifest; app_data_state::tests::a_crash_before_the_rename_reads_the_previous_pointer; app_data_state::tests::the_base_is_newer_only_when_its_round_is_higher (vam-storage); turn_commit::tests::app_data_commit::the_directory_backend_reads_the_folders_and_moves_the_pointer; turn_commit::tests::app_data_commit::a_slow_read_is_answered_at_the_timeout_and_its_late_result_does_not_move_the_pointer (vam-orchestrator)
+Status: met
 
 **DF-R10** WHEN an `app_data` commit arrives with no handler run since the last checkpoint THE SYSTEM SHALL refuse it with `FailedPrecondition`.
-Proves: Unproven (unit tests: vam-orchestrator app_data commit without call)
-Status: pending
+Proves: turn_commit::tests::app_data_commit::an_app_data_commit_with_no_handler_run_is_refused_with_failed_precondition; turn_commit::tests::app_data_commit::one_handler_run_is_checkpointed_once; app_data::checkpoint_tests::app_data_commit_without_call_has_no_ticket_until_a_handler_ran (vam-orchestrator)
+Status: met
 
 **DF-R11** WHEN the session is a process guest (directory backend) THE SYSTEM SHALL copy the data folders from the session tree instead of the image.
-Proves: an-app-call-reply-says-durable-after-the-checkpoint; unit tests (storage side only, vamd side in waves 3 and 4): workspace::ext4_image_tests::checkpoint_data_copies_the_data_folders_from_the_session_tree_on_the_directory_backend; manifest::tests::tree_subtrees_copy_only_the_named_folder
-Status: pending
+Proves: workspace::ext4_image_tests::checkpoint_data_copies_the_data_folders_from_the_session_tree_on_the_directory_backend; manifest::tests::tree_subtrees_copy_only_the_named_folder (vam-storage); turn_commit::tests::app_data_commit::the_directory_backend_reads_the_folders_and_moves_the_pointer (vam-orchestrator)
+Status: met
 
 **DF-R12** WHEN a data folder is over `VAMD_APP_DATA_MAX_BYTES` (256 MiB) or `VAMD_APP_DATA_MAX_ENTRIES` (10,000), the read passes 5 s, or the read fails THE SYSTEM SHALL thaw at once, keep the previous checkpoint and write event `vam.v1.workspace.app_data_checkpoint_failed`.
-Proves: a-data-folder-over-its-limit-is-not-durable; unit tests (storage read side only, the 5 s limit and the event in waves 3 and 4): manifest::tests::tree_subtrees_over_entries_refuse_without_reading_the_rest; manifest::tests::tree_subtrees_over_bytes_refuse_without_reading_the_rest; manifest::tests::image_subtrees_over_entries_stop_the_walk; manifest::tests::image_subtrees_over_bytes_refuse_a_file_before_reading_it; workspace::ext4_image_tests::checkpoint_data_reads_only_the_data_folders_from_the_session_image
+Proves: a-data-folder-over-its-limit-is-not-durable; unit tests (host side and the guest thaw as a library; no guest calls it until lane 4's wiring, so the whole clause is pending): manifest::tests::tree_subtrees_over_entries_refuse_without_reading_the_rest; manifest::tests::tree_subtrees_over_bytes_refuse_without_reading_the_rest; manifest::tests::image_subtrees_over_entries_stop_the_walk; manifest::tests::image_subtrees_over_bytes_refuse_a_file_before_reading_it; workspace::ext4_image_tests::checkpoint_data_reads_only_the_data_folders_from_the_session_image; turn_commit::tests::app_data_commit::over_a_limit_answers_at_once_keeps_the_pointer_and_raises_the_event; turn_commit::tests::app_data_commit::a_slow_read_is_answered_at_the_timeout_and_its_late_result_does_not_move_the_pointer; daemon::tests::app_data_limits_fall_back_to_the_default_unless_a_positive_number; pep::tests::a_refused_data_checkpoint_still_thaws_and_is_not_durable
 Status: pending
 
 **DF-R13** WHEN an app call finishes THE SYSTEM SHALL return `durable` true in the call reply if the checkpoint after it succeeded, and false otherwise, the result still returned.
@@ -115,7 +115,7 @@ Contract: POST /v1/pages/{pageId}/calls, 200
 Status: pending
 
 **DF-R14** WHEN the session has no data folders THE SYSTEM SHALL take no checkpoint and return `durable` false.
-Proves: Unproven (unit tests: vam-orchestrator app call durable without data folder)
+Proves: Unproven (unit tests: vam-orchestrator app call durable without data folder; host side only, the `durable` reply comes with lane 4's wiring): turn_commit::tests::app_data_commit::with_no_data_folders_nothing_is_read_and_the_call_is_not_durable
 Status: pending
 
 **DF-R15** WHEN a session ends `Stopped` (stop, guest crash, vamd restart with a running run) THE SYSTEM SHALL make HEAD the last turn commit plus host `.vam/`, with each data folder replaced by the newer of its checkpoint and the base's copy.
