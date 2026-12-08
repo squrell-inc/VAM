@@ -9,7 +9,8 @@ kept safely and quickly while the rest of the workspace rolls back. Output: a go
 **Depends on:** none (runs beside 5a and lane 1)
 **Spec:** `spec/features/app-data/1-checkpoint-spike.md` (approved 2026-12-08), design §8 phase 5b
 and the spike pass criteria
-**Plan:** drafted 2026-12-08, awaiting approval
+**Plan:** approved 2026-12-08 (coordinator, for Roshan)
+**Status:** VERIFIED 2026-12-08. GO for 5c. Results in VAM PR 343 (stays open, never merges; 5c cherry-picks `checkpoint_data`, `compose_with_subtrees`, `head_data_dirs` and the `app_data` flag). Kills 400/400, timing release build 10 MB slowest 85 ms, 256 MiB slowest 550 ms, manifest edit and directory backend pass. 3 of 3 labelled runs used.
 **Exit:** the spike PR body has pass or fail for each of the five design criteria (AD-R1 to AD-R8)
 and a go or no-go for 5c with reasons (AD-R9). Nothing merges to `main`; by default nothing merges
 to `feat/app-data` either (open question 1).
@@ -64,21 +65,21 @@ failing at least once, or explain why it did not.
 
 **Items**
 
-- [ ] `AD-5b.1` Storage prototype (AD-R1, AD-R7, AD-R8 basis). Add
+- [x] `AD-5b.1` Storage prototype (AD-R1, AD-R7, AD-R8 basis). Add
   `WorkspaceManager::checkpoint_data(session, dirs) -> manifest hash` and
   `compose_with_subtrees(base, overlay, dirs)` beside `compose_with_host_dir`
   (`crates/vam-storage/src/manifest.rs:237`, `workspace.rs:949`, `compose_head` `workspace.rs:1504`).
   On ext4 it reads the subtrees from the **frozen** image (`image_read.rs`). On the directory backend
   it copies them from the session tree. Mark both `#[doc(hidden)]` and spike-only. Acceptance: unit
   tests above; `cargo test -p vam-storage`.
-- [ ] `AD-5b.2` Checkpoint trigger and writer (AD-R1, R2). Prototype `bool app_data = 5` on
+- [x] `AD-5b.2` Checkpoint trigger and writer (AD-R1, R2). Prototype `bool app_data = 5` on
   `CommitTurnRequest` (design §4.2) on the spike branch only. With it set, the host freezes through
   the existing guard (`crates/vam-runtime/src/freeze.rs`), runs `checkpoint_data`, answers the
   manifest hash and writes no turn commit row. Add `ad-writer.py`, which uses Python `sqlite3` on
   the standard base: insert row n, commit, request a checkpoint, repeat. The host side of the
   harness records the highest row id in each **acknowledged** checkpoint, so acks survive the kill.
   Acceptance: one VM run in the smoke job shows acks advancing.
-- [ ] `AD-5b.3` Kill harness (AD-R1, R2, R6, R7). Drive vamd as `e2e_tests.rs`
+- [x] `AD-5b.3` Kill harness (AD-R1, R2, R6, R7). Drive vamd as `e2e_tests.rs`
   `test_vamd_real_firecracker_e2e` does. Then `SIGKILL` the Firecracker process after a seeded
   uniform random delay (0.2 to 5 s into the loop). Compose HEAD as last turn commit plus the newest
   acked checkpoint. Check it with rusqlite (already in `Cargo.lock`): `PRAGMA integrity_check` =
@@ -87,19 +88,19 @@ failing at least once, or explain why it did not.
   second folder, then the VM is killed. Pass when only the folder read from HEAD at session start
   is kept and the second folder is rolled back. Each run writes one JSON line; the job writes a
   count table to `$GITHUB_STEP_SUMMARY`.
-- [ ] `AD-5b.4` Timing (AD-R3, R4, R5). Data folder of 10 MB and of 256 MiB (fill with one SQLite
+- [x] `AD-5b.4` Timing (AD-R3, R4, R5). Data folder of 10 MB and of 256 MiB (fill with one SQLite
   db plus files). At least 20 runs each, timed from checkpoint request to manifest hash
   (freeze + subtree read). Report the median and the slowest; pass is judged on the slowest. With
   `FALLBACK=1`, measure a reflink copy of the image per call, read at session end (reuse the turn
   commit snapshot path; `crates/vam-storage/tests/turn_commit_cost.rs` shows reflink against copy
   on this runner). The fallback runs only if AD-R3 or AD-R4 fails, with the same sizes and a
   KILLS=200 rerun of AD-5b.3 against it.
-- [ ] `AD-5b.5` Directory backend (AD-R8). Same harness with `BACKEND=directory`
+- [x] `AD-5b.5` Directory backend (AD-R8). Same harness with `BACKEND=directory`
   (`Drive9Backend::Directory`): `SIGKILL` the process guest, then check AD-R1, R2 and R7. It runs
   in the session and in the spike workflow's `timing` job.
-- [ ] `AD-5b.6` Spike workflow and run (all). `.github/workflows/spike-app-data.yml` as above, plus
+- [x] `AD-5b.6` Spike workflow and run (all). `.github/workflows/spike-app-data.yml` as above, plus
   `spike/app-data/run.env`. Smoke run with KILLS=10, fix, then the full run with KILLS=200.
-- [ ] `AD-5b.7` Results and go/no-go (AD-R9). PR body: one table per criterion with counts and
+- [x] `AD-5b.7` Results and go/no-go (AD-R9). PR body: one table per criterion with counts and
   times, the run URL and the seed. Pass or fail for criteria 1 to 5, then go or no-go for 5c with
   the reason for any no-go. Update the spec's `Proves`/`Status` lines and the progress log.
 
