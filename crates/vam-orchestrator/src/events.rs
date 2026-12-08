@@ -31,6 +31,10 @@ pub const TYPE_CARD_SKIPPED: &str = "vam.v1.card.skipped";
 /// A turn or session-end workspace commit failed; the work was kept (AR-2.8).
 /// Payload: workspace, session, run, kept id (never a host path), error, phase.
 pub const TYPE_WORKSPACE_COMMIT_FAILED: &str = "vam.v1.workspace.commit_failed";
+/// A `dataFolder` read from HEAD at session start was left out of the session's data folders
+/// (DF-R4). Payload: app (folder under `workspace/`), dataFolder (the value, cut to 200
+/// characters), reason (`invalid`, `outside_app_folder`, `link`).
+pub const TYPE_WORKSPACE_APP_DATA_DIR_REFUSED: &str = "vam.v1.workspace.app_data_dir_refused";
 pub const TYPE_EGRESS_DECIDED: &str = "vam.v1.egress.decided";
 pub const TYPE_SECRET_ACCESSED: &str = "vam.v1.secret.accessed";
 pub const TYPE_SESSION_BOOTED: &str = "vam.v1.session.booted";

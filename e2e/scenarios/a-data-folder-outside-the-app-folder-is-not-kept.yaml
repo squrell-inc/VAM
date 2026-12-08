@@ -26,5 +26,4 @@ mock:
     reply: { text: "Saved." }
   - when: { step: save, stepStart: true }
     reply: { toolCall: { name: write_file, args: { path: notes/page.json, content: "{\"v\":1,\"format\":\"blocks/1\",\"dataFolder\":\"../shared\"}" } } }
-status: pending
-expectFail: { step: when.3, class: product }
+status: active

@@ -1195,6 +1195,7 @@ async fn handle_create_session(
     let storage_profile_id_clone2 = storage_profile_id.clone();
     let timer_materialize = timer.clone();
     let workspace_manager_materialize = workspace_manager.clone();
+    let store_app_data = store.clone();
     let seed_label = seed_label(&store, &session_id, &workspace_id);
     let seed_dir_for_materialize = resolve_seed_dir(&seed_label);
 
@@ -1330,6 +1331,16 @@ async fn handle_create_session(
                 })?;
 
             merge_shared(&timer_materialize, materialize_steps);
+
+            // The data folders HEAD's page.json files name, read once, under the workspace
+            // lease `materialize` took (DF-R3, DF-R5). Later code reads `app-data.json`.
+            let refused = crate::app_data::start_app_data(
+                &workspace_manager_materialize,
+                &workspace_id_clone2,
+                &session_id_clone2,
+            )
+            .map_err(|e| OrchestratorError::Core(format!("App data read failed: {}", e)))?;
+            crate::app_data::emit_refused(&store_app_data, &session_id_clone2, &refused);
 
             Ok(workspace_manager_materialize
                 .layout()

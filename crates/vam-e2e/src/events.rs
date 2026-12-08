@@ -43,6 +43,7 @@ pub const KNOWN_EVENTS: &[&str] = &[
     "tool.failed",
     "tool.invoked",
     "web.used",
+    "workspace.app_data_dir_refused",
 ];
 
 /// `tool.completed` for both `tool.completed` and `vam.v1.tool.completed`.
@@ -52,7 +53,7 @@ pub fn bare(name: &str) -> &str {
 
 /// Events a pending scenario names before vamd emits them. Move a name to `KNOWN_EVENTS` in the
 /// wave that emits it (the sync test reads vamd's sources for `KNOWN_EVENTS` only).
-pub const PLANNED_EVENTS: &[&str] = &["workspace.app_data_dir_refused"];
+pub const PLANNED_EVENTS: &[&str] = &[];
 
 pub fn is_known(name: &str) -> bool {
     KNOWN_EVENTS.contains(&bare(name)) || PLANNED_EVENTS.contains(&bare(name))

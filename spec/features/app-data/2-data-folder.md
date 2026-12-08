@@ -50,32 +50,32 @@ with the data folder replaced by that copy. The call reply says whether the data
 ## Requirements
 
 **DF-R1** WHEN `page_publish` checks an app `page.json` with `dataFolder` THE SYSTEM SHALL accept it only as a relative folder path (such as `data/`, trailing slash optional) of 1 to 4 valid workspace names relative to the app folder, with no `..`, no leading `/`, no `.vam` and no link, else `manifest_invalid` at `/dataFolder`.
-Proves: Unproven (unit tests: vam-orchestrator app manifest dataFolder)
+Proves: Unproven (rule part: app_data::tests::app_data_rule_accepts_one_to_four_valid_names, app_data::tests::app_data_rule_calls_dot_dot_and_a_leading_slash_outside; the `page_publish` check at `/dataFolder` comes with lane 4 wiring in AD-5c.10)
 Status: pending
 
 **DF-R28** WHEN vamd reads a valid `dataFolder` value THE SYSTEM SHALL normalise it without the trailing slash, so `data/` and `data` name the same folder.
-Proves: Unproven (unit tests: vam-orchestrator app manifest dataFolder normalised)
-Status: pending
+Proves: app_data::tests::app_data_normalising_drops_one_trailing_slash; app_data::tests::app_data_dirs_come_from_every_page_json_normalised_and_sorted (vam-orchestrator)
+Status: met
 
 **DF-R2** WHEN an app `page.json` names both `dataFolder` and `snapshot` and the snapshot is not inside the data folder THE SYSTEM SHALL answer `manifest_invalid` at `/snapshot`.
 Proves: Unproven (unit tests: vam-orchestrator app manifest snapshot in data folder)
 Status: pending
 
 **DF-R3** WHEN a session starts THE SYSTEM SHALL read the `dataFolder` entries of the app manifests in HEAD as the session's data folders.
-Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
-Status: pending
+Proves: app_data::tests::app_data_dirs_come_from_every_page_json_normalised_and_sorted; app_data::tests::app_data_start_after_materialize_reads_head (vam-orchestrator)
+Status: met
 
 **DF-R29** WHEN the session's data folders are read at start THE SYSTEM SHALL write `{dirs, checkpoint: null}` to `drive9/sessions/<sid>/app-data.json` by atomic rename; a checkpoint there is `{manifest_hash, taken_at_ms, turn_round}`, `turn_round` the newest turn commit round of the run when it was taken.
-Proves: app_data_state::tests::app_data_state_round_trips_and_a_missing_file_has_no_data_folders; app_data_state::tests::a_crash_before_the_rename_reads_the_previous_pointer (storage side; the vamd caller comes in waves 2 and 3)
-Status: pending
+Proves: app_data_state::tests::app_data_state_round_trips_and_a_missing_file_has_no_data_folders; app_data_state::tests::a_crash_before_the_rename_reads_the_previous_pointer; app_data::tests::app_data_json_is_written_at_start_even_with_no_data_folders (vam-orchestrator)
+Status: met
 
 **DF-R4** WHEN a `dataFolder` in HEAD resolves outside its app folder THE SYSTEM SHALL leave it out of `dirs` and write event `vam.v1.workspace.app_data_dir_refused`.
-Proves: a-data-folder-outside-the-app-folder-is-not-kept
-Status: pending
+Proves: a-data-folder-outside-the-app-folder-is-not-kept; app_data::tests::app_data_outside_the_app_folder_is_refused_and_left_out; app_data::tests::app_data_a_link_on_the_folder_or_a_parent_is_refused
+Status: met
 
 **DF-R5** WHEN a manifest is edited during a session to add or change a `dataFolder` THE SYSTEM SHALL keep the set read at session start until the next session.
-Proves: a-data-folder-named-mid-session-is-not-kept
-Status: pending
+Proves: app_data::tests::app_data_set_is_fixed_after_start_until_the_next_session (vam-orchestrator; the scenario a-data-folder-named-mid-session-is-not-kept joins it in wave 6)
+Status: met
 
 **DF-R6** WHEN the vsock proto is built THE SYSTEM SHALL have `CommitTurnRequest` field `bool app_data = 5` (`proto/vam/v1/vsock_rpc.proto:317-322`).
 Proves: turn_commit::tests::commit_turn_app_data_decode (vam-orchestrator)
