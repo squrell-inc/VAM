@@ -275,8 +275,10 @@ async fn start_run(node: &Node, spec: Spec<'_>) -> Started {
         r7,
         timeout_secs,
     } = spec;
-    // URN segments are lowercase.
-    let label = &label.to_lowercase();
+    // URN segments are lowercase. The nonce keeps ids unique across test
+    // processes on one host: a guest left by an earlier, failed process must
+    // not answer this one's VMM socket.
+    let label = &format!("{}-{}", label.to_lowercase(), run_nonce());
     let workspace_id = format!("ad-ws-{label}");
     let session_id = format!("ad-sess-{label}");
     let vm_id = format!("ad-vm-{label}");
@@ -316,6 +318,21 @@ async fn start_run(node: &Node, spec: Spec<'_>) -> Started {
         pid,
         task,
     }
+}
+
+/// Six hex digits, fixed for this test process.
+fn run_nonce() -> &'static str {
+    static NONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NONCE.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        format!(
+            "{:06x}",
+            (nanos ^ std::process::id().rotate_left(12)) & 0xff_ffff
+        )
+    })
 }
 
 fn sigkill(pid: u32) {
@@ -623,7 +640,7 @@ async fn ad_timing() {
     let mut all_pass = true;
     for (name, fill_mb, pad_mib, limit_ms) in [
         ("10MB", 10u32, 0u64, 150.0f64),
-        ("256MiB", 256, 320, 5000.0),
+        ("256MiB", 256, 384, 5000.0),
     ] {
         let label = format!("timing-{name}-{}", if fallback { "fb" } else { "main" });
         let s = start_run(
@@ -640,6 +657,8 @@ async fn ad_timing() {
         )
         .await;
         let outcome = s.task.await.unwrap().expect("the writer task ends");
+        // End the guest before any assert, so a failure leaves no VM behind.
+        let _ = node.manager.terminate_session(s.session_id.clone()).await;
         let micros: Vec<f64> = outcome
             .output
             .as_ref()
@@ -658,8 +677,11 @@ async fn ad_timing() {
             .unwrap_or_default();
         assert!(
             micros.len() as u32 >= runs,
-            "{name}: only {} checkpoints timed",
-            micros.len()
+            "{name}: only {} checkpoints timed (state {}, error {:?}, output {:?})",
+            micros.len(),
+            outcome.state,
+            outcome.error,
+            outcome.output
         );
         let mut sorted = micros.clone();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -671,7 +693,6 @@ async fn ad_timing() {
             json!({"runs": micros.len(), "median_ms": med, "slowest_ms": slowest,
                    "limit_ms": limit_ms, "pass": pass, "all_ms": micros}),
         );
-        let _ = node.manager.terminate_session(s.session_id.clone()).await;
     }
     let report =
         json!({"backend": backend.name(), "fallback": fallback, "sizes": report, "pass": all_pass});

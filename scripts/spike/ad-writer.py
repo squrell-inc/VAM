@@ -13,6 +13,7 @@ acknowledged id itself, so the acknowledgement survives a kill of the VM.
 The table is `t(id INTEGER PRIMARY KEY, payload TEXT)`.
 """
 import os
+import shutil
 import sqlite3
 import sys
 
@@ -23,6 +24,10 @@ def main() -> int:
     r7 = len(sys.argv) > 5 and sys.argv[5] == "r7"
     root = os.path.dirname(os.path.dirname(os.path.dirname(db)))
     os.makedirs(os.path.dirname(db), exist_ok=True)
+    if fill_mb:
+        # The harness seeds `pad/` in HEAD only to size the session image (image =
+        # content + 64 MiB headroom). Free that room for the data folder first.
+        shutil.rmtree(os.path.join(root, "pad"), ignore_errors=True)
     con = sqlite3.connect(db, isolation_level=None)
     con.execute("PRAGMA journal_mode=%s" % ("WAL" if mode == "wal" else "DELETE"))
     con.execute("PRAGMA synchronous=FULL")
@@ -30,10 +35,18 @@ def main() -> int:
     if fill_mb:
         # One db plus files, for the timing runs: ~half in rows, rest in files.
         con.execute("BEGIN")
-        blob = "x" * 1024
-        for i in range(fill_mb * 512):
-            con.execute("INSERT INTO t(id, payload) VALUES (?, ?)", (-(i + 1), blob))
+        # 1000 bytes: four rows fill a 4 KiB page, so fill_mb * 512 rows is ~fill_mb / 2 MiB.
+        blob = "x" * 1000
+        count = fill_mb * 512
+        # Ascending ids (all below 1): appends keep pages full; descending ids
+        # split every page in half and double the db.
+        for i in range(count):
+            con.execute("INSERT INTO t(id, payload) VALUES (?, ?)", (i - count, blob))
         con.execute("COMMIT")
+        # Fold the fill into the db and drop the WAL, so the folder holds the
+        # data once, not twice.
+        if mode == "wal":
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         d = os.path.dirname(db)
         for i in range(max(fill_mb // 2, 1)):
             with open(os.path.join(d, "blob-%d.bin" % i), "wb") as f:

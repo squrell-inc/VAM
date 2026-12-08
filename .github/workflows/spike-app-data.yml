@@ -175,6 +175,7 @@ jobs:
           VAM_DRIVE9_ROOT: ${{ runner.temp }}/drive9
         run: |
           for n in 1 2; do
+            pkill -x firecracker || true
             AD_OUT_DIR="$RUNNER_TEMP/ad-out/timing-$n" cargo test -p vam-orchestrator --test data_checkpoint_spike ad_timing -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$RUNNER_TEMP/timing.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
           done
           test "$(grep -c 'test result: ok' "$RUNNER_TEMP/timing.log")" = 2
