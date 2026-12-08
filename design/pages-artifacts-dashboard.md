@@ -7,7 +7,7 @@ Branch `feat/artifacts-dashboard` (VAM and Squrell-App) · 8 Dec 2026 · main VA
 Today an agent's card is only a run event with no address. Nobody can open it again, pin it, print it or share it, and there is no document, deck or dashboard. This lane stores Pages as pinned versions, shows them in chat and in a viewer with print, and adds a dashboard of pinned cards that people can refresh.
 Scope: https://claude.ai/artifact/PbQ5RYeWmLjGpPbu3YfmuK
 
-**Decided by Roshan 8 Dec (07:36Z):** pinned cards are written in **Blocks** and compiled by lane 1's compiler at publish; documents and decks stay HTML. Everything after publish (store, viewer, pins, refresh) is unchanged.
+**Decided by Roshan 8 Dec (07:36Z):** pinned cards are written in **Blocks** and compiled by lane 1's compiler at publish; documents and decks stay HTML. Everything after publish (store, viewer, pins, refresh) is unchanged, except that for a Blocks page the page-version GET returns HTML that vamd renders at that moment with the latest snapshot (Blocks research, approved 8 Dec 09:05Z). A card needs a `page.json` only when it has actions.
 
 ## 2. How it works
 
