@@ -360,6 +360,32 @@ An App key lets an App's backend read its own App. It is an `http` key bound to 
 
 `GET` and `PUT /v1/node/primary-agent` (`brokers:admin`) read and set the node default: `{agentUrn, label}`, or `agentUrn: null` when none. An agent with no released version is 422 `not_released:`. Both PUTs need an `Idempotency-Key` (presence only). The CLI is `vam pa` and `vam node pa`.
 
+## Theme and brand fonts
+
+Six routes under `/v1/node/theme` carry the org theme the app draws pages with. Anyone with
+`node:read` reads; `users:admin` writes. Every write needs an `Idempotency-Key` (presence only).
+
+`GET /v1/node/theme` answers `{tokens, logo?, locked, locale, currency, fonts, bundledFonts, updatedAt?}`:
+the VAM default (no `updatedAt`) until an org admin stores one, and when the stored row cannot be read
+(logged). `tokens` is a closed set of names (`brand`, `brandText`, `surface`, `surfaceAlt`, `text`,
+`muted`, `border`, `success`, `warning`, `danger`, `info`, `fontBody`, `fontHeading`, `fontMono`,
+`radius`, `spaceS`, `spaceM`, `spaceL`). `PUT` stores the whole theme and answers as GET. A theme that
+breaks a rule is 400 `InvalidArgument` and nothing is stored: an unknown name, a colour that is not
+`#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font that is neither bundled
+(`spec/page/fonts.json`) nor uploaded, a logo over 64 KiB or not a `data:` PNG, JPEG, WebP, GIF, AVIF
+or SVG, `locked` naming anything but `logo` or `brand`, a `locale` that is not a language tag, a
+`currency` that is not three capital letters, or a body over 96 KiB. Locale and currency default to
+`en` and `EUR`.
+
+Brand fonts are WOFF2 files, up to 24 at 2 MiB each. `GET /v1/node/theme/fonts` lists
+`{name, family, weight, style, digest, bytes, createdAt}`. `PUT /v1/node/theme/fonts/{name}?family=&weight=&style=`
+takes the raw file and replaces the font of that name; a repeat of the same upload stores and audits
+nothing new. It is 400 for a file that does not start with `wOF2`, a bundled family, or a bad name
+(`[a-z0-9-]{1,48}`), weight (100 to 900) or style (`normal`, `italic`); 413 over 2 MiB; 409 for a 25th
+name. `GET .../{name}` returns the bytes with the sha256 digest as `ETag` (404 if unknown).
+`DELETE .../{name}` is 204, 404 if unknown, or 409 while a theme font token names the font's family.
+A theme or font change writes an audit record (actor, route, changed token names, font digest).
+
 ## Not proved here
 
 The status map in Errors is read from `api/error.rs`; `api_tests.rs` covers many codes but not

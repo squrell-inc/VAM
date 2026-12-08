@@ -541,6 +541,193 @@ paths:
         "403":
           description: Authenticated caller is missing `brokers:admin`.
 
+  /v1/node/theme:
+    get:
+      summary: Read the org theme
+      description: |
+        The theme pages are drawn with: closed colour, font and size tokens, an optional logo,
+        the locked list, `locale` and `currency` (defaults `en`, `EUR`), the uploaded brand
+        fonts, and the bundled font families. The VAM default theme (no `updatedAt`) until an
+        org admin stores one, and when the stored row cannot be read. Requires `node:read`.
+      responses:
+        "200":
+          description: The theme.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeTheme"
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `node:read`.
+    put:
+      summary: Set the org theme
+      description: |
+        Stores the whole theme and answers as GET does. Requires `users:admin`.
+        Idempotency-Key is required. Every rule is checked before anything is stored.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutNodeThemeRequest"
+      responses:
+        "200":
+          description: The stored theme.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeTheme"
+        "400":
+          description: >-
+            `InvalidArgument` (InvalidContract). An unknown token name, a colour that is not
+            `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that
+            names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:`
+            PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a
+            bad `locale` or `currency`, a body over 96 KiB, or a missing Idempotency-Key.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `users:admin`.
+
+  /v1/node/theme/fonts:
+    get:
+      summary: List the uploaded brand fonts
+      description: Requires `node:read`.
+      responses:
+        "200":
+          description: The uploaded fonts, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [fonts]
+                properties:
+                  fonts:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ThemeFont"
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `node:read`.
+
+  /v1/node/theme/fonts/{name}:
+    get:
+      summary: Fetch a brand font
+      description: The WOFF2 bytes, with the sha256 digest as the `ETag`. Requires `node:read`.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z0-9-]{1,48}$"
+          example: acme-regular
+      responses:
+        "200":
+          description: The WOFF2 file.
+          headers:
+            ETag:
+              description: The quoted sha256 digest of the file.
+              schema:
+                type: string
+          content:
+            font/woff2:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `node:read`.
+        "404":
+          description: No font has this name.
+    put:
+      summary: Upload a brand font
+      description: |
+        Stores a WOFF2 file under `name`, replacing the font of the same name. A repeat of the
+        same upload stores nothing new. At most 24 fonts, 2 MiB each. Requires `users:admin`.
+        Idempotency-Key is required.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z0-9-]{1,48}$"
+          example: acme-regular
+        - name: family
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+          description: The CSS family name; it may not be a bundled family.
+        - name: weight
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 100
+            maximum: 900
+        - name: style
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [normal, italic]
+      requestBody:
+        required: true
+        content:
+          font/woff2:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The stored font.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThemeFont"
+        "400":
+          description: >-
+            `InvalidArgument`. The file does not start with `wOF2`, the family is a bundled one,
+            the name, family, weight or style is not valid, or the Idempotency-Key is missing.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `users:admin`.
+        "409":
+          description: '`AlreadyExists`. The node holds 24 fonts and `name` is a new one.'
+        "413":
+          description: The file is over 2 MiB.
+    delete:
+      summary: Delete a brand font
+      description: Requires `users:admin`.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+          example: acme-regular
+      responses:
+        "204":
+          description: The font is gone.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `users:admin`.
+        "404":
+          description: No font has this name.
+        "409":
+          description: '`AlreadyExists`. A theme font token names this font''s family; change the theme first.'
+
   /v1/node/primary-agent:
     get:
       summary: Read the node default primary agent
@@ -10001,3 +10188,85 @@ components:
           maxItems: 50
           items: { type: string }
           description: The whole new list; 0 to 50 distinct, active user ids.
+
+    ThemeTokens:
+      type: object
+      additionalProperties: false
+      description: The closed token names. Each becomes `--vam-<kebab-name>` in a page. Omitted names take the VAM default.
+      properties:
+        brand: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        brandText: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        surface: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        surfaceAlt: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        text: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        muted: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        border: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        success: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        warning: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        danger: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        info: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        fontBody: { type: string, description: A bundled or uploaded family. }
+        fontHeading: { type: string, description: A bundled or uploaded family. }
+        fontMono: { type: string, description: A bundled or uploaded family. }
+        radius: { type: string, example: 8px }
+        spaceS: { type: string, example: 8px }
+        spaceM: { type: string, example: 16px }
+        spaceL: { type: string, example: 32px }
+
+    PutNodeThemeRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        tokens:
+          $ref: "#/components/schemas/ThemeTokens"
+        logo:
+          type: string
+          description: A `data:` URL (PNG, JPEG, WebP, GIF, AVIF or SVG) of at most 64 KiB.
+        locked:
+          type: array
+          items: { type: string, enum: [logo, brand] }
+        locale:
+          type: string
+          default: en
+          description: A BCP 47 language tag such as `en` or `pt-BR`.
+        currency:
+          type: string
+          default: EUR
+          description: Three capital letters.
+
+    NodeTheme:
+      type: object
+      required: [tokens, locked, locale, currency, fonts, bundledFonts]
+      properties:
+        tokens:
+          $ref: "#/components/schemas/ThemeTokens"
+        logo:
+          type: string
+        locked:
+          type: array
+          items: { type: string, enum: [logo, brand] }
+        locale: { type: string }
+        currency: { type: string }
+        fonts:
+          type: array
+          items:
+            $ref: "#/components/schemas/ThemeFont"
+        bundledFonts:
+          type: array
+          items: { type: string }
+          description: The bundled font families.
+        updatedAt:
+          type: integer
+          description: Unix seconds; absent for the VAM default.
+
+    ThemeFont:
+      type: object
+      required: [name, family, weight, style, digest, bytes, createdAt]
+      properties:
+        name: { type: string }
+        family: { type: string }
+        weight: { type: integer, minimum: 100, maximum: 900 }
+        style: { type: string, enum: [normal, italic] }
+        digest: { type: string, description: sha256 hex of the file. }
+        bytes: { type: integer }
+        createdAt: { type: integer, description: Unix seconds. }
