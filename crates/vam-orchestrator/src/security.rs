@@ -7346,7 +7346,7 @@ pub(crate) mod permissions_mode_tests {
         call_with_args(ctx, store, "remember", remember_args())
     }
 
-    fn pending_count(store: &SqliteWorkflowStore) -> i64 {
+    fn pending_count_for_session(store: &SqliteWorkflowStore) -> i64 {
         store
             .connection
             .lock()
@@ -7395,7 +7395,7 @@ pub(crate) mod permissions_mode_tests {
         flag_the_run(&store);
         let response = remember(&ctx, &store);
         assert_eq!(response.disposition, Disposition::Suspended as i32);
-        assert_eq!(pending_count(&store), 1);
+        assert_eq!(pending_count_for_session(&store), 1);
         let (locked, tool): (String, String) = store
             .connection
             .lock()
@@ -7428,7 +7428,7 @@ pub(crate) mod permissions_mode_tests {
             remember(&ctx, &store).disposition,
             Disposition::Authorized as i32
         );
-        assert_eq!(pending_count(&store), 1);
+        assert_eq!(pending_count_for_session(&store), 1);
         // The grant is for these exact arguments only: other arguments ask.
         let store = setup(allow_remember(), draft_ver());
         let ctx = context(&store);
@@ -7525,7 +7525,7 @@ pub(crate) mod permissions_mode_tests {
             remember(&ctx, &store).disposition,
             Disposition::Suspended as i32
         );
-        assert_eq!(pending_count(&store), 1);
+        assert_eq!(pending_count_for_session(&store), 1);
         // Allow on that card writes the grant for the same tool and digest: the call runs, once,
         // with no second card.
         grant_remember(&store);
@@ -7533,7 +7533,7 @@ pub(crate) mod permissions_mode_tests {
             remember(&ctx, &store).disposition,
             Disposition::Authorized as i32
         );
-        assert_eq!(pending_count(&store), 1);
+        assert_eq!(pending_count_for_session(&store), 1);
     }
 
     #[test]
@@ -7544,7 +7544,7 @@ pub(crate) mod permissions_mode_tests {
             remember(&ctx, &store).disposition,
             Disposition::Authorized as i32
         );
-        assert_eq!(pending_count(&store), 0);
+        assert_eq!(pending_count_for_session(&store), 0);
     }
 
     #[test]
