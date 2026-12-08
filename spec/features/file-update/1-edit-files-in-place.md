@@ -4,7 +4,8 @@ code: FU
 lane: fix/file-update
 phase: F1
 title: Edit files in place
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 verified_at: 2026-12-07  # W0 VAM #322, W1 VAM #326; microVM lane green on 7b1a9d4; phase review passed
 approved_by: Roshan (coordinator on fast-track)
 approved_at: 2026-12-07  # owner page questions 1 and 2 taken as recommended
