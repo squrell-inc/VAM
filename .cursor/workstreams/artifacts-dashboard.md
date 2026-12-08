@@ -206,7 +206,7 @@ a finding, no baseline run.
   on `card`, `refresh` up to 1 000, path normalised (`normalize_workspace_file_path`) else
   `page_not_found_in_workspace`, `app` or unknown kind `kind_not_supported`. Until W4, `card` also answers
   `kind_not_supported` (question 3). Tests: `page_publish` schema, path, kind, fields.
-- [ ] **PG-2a.2** (W1, PR 359 built it; PG-R2 waits on a decision about the same-step scenario, R35 microVM half is W2; PG-R2, R7, R9, R10, R11, R13, R36, R35 process half) Read from the newest
+- [x] **PG-2a.2** (W1, PR 359 built it; PG-R2 closed in W2 with the mock's `alsoToolCalls`, R35 microVM half in W2; PG-R2, R7, R9, R10, R11, R13, R36, R35 process half) Read from the newest
   complete turn commit of the run's Space (new store query beside `turn_commit.rs:719`); a
   `FileSource` over that commit's manifest (process backend); the cleaner via `page_clean::run_guarded`
   reads only the entry and the files it names. No commit, file not in it, or unreadable copy:
@@ -232,11 +232,11 @@ a finding, no baseline run.
   `Content-Type`, `Cache-Control: private, immutable`, 415 off the list; `DELETE` drops rows and
   manifest files, 204. OpenAPI paths and schemas, SDK regen, route sweep. Tests: App key 403, scope,
   asset by version, 404 for another owner.
-- [ ] **PG-2a.5** (W2; PG-R35 microVM half) On the image backend, read the commit's private image copy
+- [x] **PG-2a.5** (W2; PG-R35 microVM half) On the image backend, read the commit's private image copy
   through `walk_ext4_image` with an `only` set: pass 1 the entry, pass 2 the named assets (a visitor
   that keeps bytes in memory under the caps, like `TreeWriter`'s only-list). Test: page read only-list
   on an image (an image with other files: only the listed ones are read).
-- [ ] **PG-2a.6** (W2; PG-R6, R12, R14, R18, R28, R39) 10 publishes a minute per run (`rate_limited`);
+- [x] **PG-2a.6** (W2; PG-R6, R12, R14, R18, R28, R39) 10 publishes a minute per run (`rate_limited`);
   40 assets / 20 MiB per version and 200 pages per Space (`too_large`); at start, delete `page-*`
   manifests with no version row; past 20 versions drop the oldest row and its manifest file;
   `erase_space_rows` deletes the Space's pages and versions; on an App Space the owner is the App owner.
@@ -282,7 +282,7 @@ infrastructure failure.
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 0 | PG-2a.0, 2a.0b | none (10 red, right reason) | none | VAM PR + Squrell-App draft PR (stays open for W3) | Sonnet 5.5 low (scenarios and mocks in existing styles) | no | ~150K tokens, 60 min | approval | VAM `CI: scenarios=an-agent-publishes-a-document-and-the-owner-reads-it-back,a-page-written-in-the-same-step-is-not-saved,a-refused-page-is-not-stored,publishing-the-same-path-again-adds-a-version,a-page-another-member-owns-reads-as-missing,deleting-a-page-removes-its-versions,an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page` (pending); App: draft, no run | [ ] | VAM #357, Squrell-App #83 (draft) |
 | 1 | PG-2a.1 to 2a.4 | 6 VAM process scenarios (all but Blocks) | see coverage | VAM | Sonnet 5.5 medium (new host tool across guest and orchestrator, two tables, five routes, OpenAPI and SDK) | yes (`vam-runtime` tool list) | ~500K tokens, 240 min | 0 | `CI: scenarios=an-agent-publishes-a-document-and-the-owner-reads-it-back,a-refused-page-is-not-stored,publishing-the-same-path-again-adds-a-version,a-page-another-member-owns-reads-as-missing,deleting-a-page-removes-its-versions lane=yes` (same-step scenario stays pending: see PR) | [ ] PR open, 5 scenarios green locally | VAM #359 |
-| 2 | PG-2a.5, 2a.6 | unit only | R6, R12, R14, R18, R28, R35, R39 | VAM | Sonnet 5.5 medium (ext4 image read path in vam-storage and the orchestrator, start-up sweep) | yes (image read) | ~300K tokens, 150 min | 1 | `CI: scenarios=an-agent-publishes-a-document-and-the-owner-reads-it-back lane=yes` | [ ] | |
+| 2 | PG-2a.5, 2a.6 | unit only | R6, R12, R14, R18, R28, R35, R39 | VAM | Sonnet 5.5 medium (ext4 image read path in vam-storage and the orchestrator, start-up sweep) | yes (image read) | ~300K tokens, 150 min | 1 | `CI: scenarios=an-agent-publishes-a-document-and-the-owner-reads-it-back,a-page-written-in-the-same-step-is-not-saved lane=yes` | [ ] PR open, 6 process scenarios green locally | VAM #364 |
 | 3 | PG-2a.7, 2a.8 | 3 Squrell-App titles | R29 to R32, R37, R38, R40, R51 | Squrell-App (the W0 draft PR, marked ready) | Sonnet 5.5 medium (new route, side panel layout in a 2.3k-line view, service, card, deck view) | no | ~400K tokens, 180 min | 1 (route shape); may run beside W2 only if the orchestrator allows (different repo, no shared file) | `CI: e2e=a-published-card-shows-in-chat-in-a-fixed-frame,a-document-opens-in-the-viewer-and-prints,a-deck-opens-in-the-viewer unit=src/utils/outbox.test.ts,src/pageframe/PageFrame.test.tsx` | [ ] | |
 | 4 | PG-2a.9 | `an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page` | R8, R44, R45, R46 | VAM | Sonnet 5.5 medium (wires a new module behind a cargo feature; publish and GET paths) | no | ~250K tokens, 120 min | 1, 2; **1c W2 and W3 merged into `feat/page-protocol` and that merged into this lane** | `CI: scenarios=an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page,an-agent-publishes-a-document-and-the-owner-reads-it-back tests=workspace` | [ ] | |
 
@@ -659,4 +659,5 @@ failed refresh, Inbox tile click); release on the owner's word, after lane 1.
 | Date | Phase | What landed |
 |---|---|---|
 | 2026-12-08 | 2a | Tracker opened; 2a breakdown written (5 waves, 5 PRs) |
+| 2026-12-08 | 2a W2 | PG-2a.5 and 2a.6 built: microVM read through `walk_ext4_image` with an only-list (`vam_storage::MemoryReader`, entry pass then a pass per set of named files), rate limit, caps, orphan sweep, prune past 20, retention erase, App-owner rule; PG-R2 scenario active (mock `alsoToolCalls` in `vam-inference`); a Space has one owner, so no owner check on republish (test `two_owners_never_share_a_space_id`) |
 | 2026-12-08 | 2b | 2b breakdown written (4 waves, 4 PRs; 13 scenarios) |

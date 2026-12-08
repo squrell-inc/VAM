@@ -342,6 +342,12 @@ pub(crate) fn erase_space_rows(
         "DELETE FROM notifications WHERE space_id = ?1",
         params![space_id],
     )?;
+    // The Space's pages and their versions (PG-R28); the manifests go with the Space's tree.
+    conn.execute(
+        "DELETE FROM page_versions WHERE page_id IN (SELECT page_id FROM pages WHERE space_id = ?1)",
+        params![space_id],
+    )?;
+    conn.execute("DELETE FROM pages WHERE space_id = ?1", params![space_id])?;
     conn.execute("DELETE FROM threads WHERE space_id = ?1", params![space_id])?;
     conn.execute(
         "DELETE FROM space_create_keys WHERE space_id = ?1",

@@ -219,6 +219,8 @@ pub fn run_startup_reconciliation(
     let mut dead_trees = Vec::new();
     if let Some(root) = drive9_root {
         let layout = vam_storage::Drive9Layout::new(root);
+        // Page manifests are written before their rows: drop any a crash left without one.
+        crate::page_publish::sweep_orphan_manifests(store, &layout);
         for session in &sessions {
             let keep_lock = session
                 .vmm_pid
