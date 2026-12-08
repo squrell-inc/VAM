@@ -23,6 +23,7 @@ then:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}?version=1", status: 200, fields: { version.html: { contains: "Sales total 7407" } } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.version: 2 } }
   - expect: { event: outbox.card, absent: true, fields: { data.version: 2 } }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
 guards:
   - vam:crates/vam-orchestrator/src/page_publish.rs
   - vam:crates/vam-orchestrator/src/api/pages.rs
