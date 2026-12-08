@@ -1,0 +1,52 @@
+id: the-assistant-finds-a-new-agent-with-memory-and-hands-it-work
+title: The assistant finds an agent it was never told about with memory and hands it work
+tags: [delegation, approval]
+needs: process
+description: >
+  Twenty-two agents are usable by the member and the one that fits was released last and never run by the member, so it is not in the assistant's short list. The assistant asks memory for agents by the role it needs and gets the target with its description and as usable. It hands the job over; the approval card names the agent by its display name, the child starts, and the receipt lists the agents the search returned.
+given:
+  - org-admin
+  - org-member
+  - { piece: assistant-that-finds-and-delegates, as: finder }
+  - agent-in-the-crowd
+  - { piece: agent-that-reconciles-invoices, as: target }
+when:
+  - chat: { text: "e2e-step:ask Find an agent that reconciles invoices and hand it the job", agent: finder, as: org-member }
+  - expect: { thread: { role: tool, contains: "\"access\":\"usable\"" } }
+  - expect: { thread: { role: tool, contains: "Matches supplier invoices against payments" } }
+  - expect: { thread: { role: tool, contains: "{{urn:target}}" } }
+  - expect: { approval: pending, tool: delegate_run, fields: { approvalMessage: { contains: "Invoice Reconciler" } } }
+  - approve: { as: org-member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: target, label: child }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread-info: { fields: { children.0.state: done, children.0.agentUrn: { contains: "{{name:target}}" } } } }
+  - expect: { of: 0, receipt: { fields: { receipt.memory.reads.agents: 1, receipt.memory.agents.0: "{{urn:target}}" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-orchestrator/src/agent_access.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+mock:
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started. I will report back." }
+  - when: { step: ask, toolName: memory, contains: "\"access\":\"usable\"" }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:target-}}"
+          title: "Reconcile the invoices"
+          message: "e2e-step:child Reconcile the invoices and say done. mock-script:the-assistant-finds-a-new-agent-with-memory-and-hands-it-work"
+  - when: { step: ask, toolName: memory }
+    reply: { text: "I could not find an agent for that." }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: agents, query: reconciler } } }
+  - when: { step: child, stepStart: true }
+    reply: { text: done }
+status: active

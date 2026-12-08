@@ -425,6 +425,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) session_cas: std::sync::RwLock<
         std::collections::HashMap<String, std::sync::Arc<vam_network::tls_ca::SessionCa>>,
     >,
+    /// vamd's one shared model list, built from the `models` table (`model_records.rs`).
+    pub(crate) model_catalog: std::sync::RwLock<std::sync::Arc<vam_inference::ModelCatalog>>,
 }
 
 /// Marks the `intended` journal row that waits on `approval_id` as failed (`denied` or
@@ -639,6 +641,10 @@ impl SqliteWorkflowStore {
             namespace_moves: std::sync::RwLock::new(Vec::new()),
             gateways: crate::gateway::Hub::default(),
             session_cas: std::sync::RwLock::new(std::collections::HashMap::new()),
+            // Filled from the `models` table by `initialize_models` below.
+            model_catalog: std::sync::RwLock::new(std::sync::Arc::new(
+                vam_inference::ModelCatalog::from_records(Vec::new()),
+            )),
         };
         store.initialize_users_schema()?;
         store.initialize_api_keys_schema()?;
@@ -649,6 +655,7 @@ impl SqliteWorkflowStore {
         store.initialize_hsp_broker_approvals_schema()?;
         store.initialize_mcp_connections_schema()?;
         store.initialize_operator_allowed_models_schema()?;
+        store.initialize_models()?;
         store.initialize_hitl_schema()?;
         store.initialize_session_targets_schema()?;
         store.initialize_owner_stamps()?;
@@ -951,10 +958,9 @@ impl SqliteWorkflowStore {
         let approval_message = match custom {
             Some(custom) => custom.message.clone(),
             // The existing card shows the agent, title and exact message (PA-R202).
-            None if tool_name == crate::delegation::TOOL => crate::delegation::approval_message(
-                &args_value,
-                &crate::delegation::run_offered_agents(self, &key.run_id),
-            ),
+            None if tool_name == crate::delegation::TOOL => {
+                crate::delegation::approval_message_for_run(self, &key.run_id, &args_value)
+            }
             None => {
                 render_approval_message_with_description(tool_name, model_description.as_deref())
             }

@@ -594,9 +594,9 @@ pub async fn start_run(
     admit_run_secret_requirements(state, caller.owner_user_id.as_str(), &agent)?;
 
     let (allowlist, node_default) = state.store.node_model_settings()?;
-    let catalog_default = vam_inference::ModelCatalog::new()
-        .default_model()
-        .to_string();
+    let catalog = state.store.model_catalog();
+    let catalog_default = catalog.default_model().to_string();
+    let records = state.store.effective_models()?;
     let resolved = crate::allowed_models::resolve_run_model(
         &mut spec,
         &agent,
@@ -604,6 +604,7 @@ pub async fn start_run(
             allowlist: &allowlist,
             default: node_default.as_deref(),
             catalog_default: &catalog_default,
+            records: &records,
         },
     )?;
     let model = resolved.model.clone();
@@ -613,7 +614,7 @@ pub async fn start_run(
         &mut spec,
         &agent,
         &model,
-        &vam_inference::ModelCatalog::new(),
+        &catalog,
         &default_gateway,
     )?;
     crate::allowed_models::require_scripted_mode_for_model(&model, state.e2e_mock_scripts)?;
@@ -645,11 +646,11 @@ pub async fn start_run(
     )?;
     // Resolved once, then persisted. Resume and active-time expiry read the
     // stored RunSpec; they do not resolve budgets again.
-    crate::run_context::resolve_run_budgets(&mut spec, &agent);
+    crate::run_context::resolve_run_budgets(&mut spec, &agent, &catalog);
     // The harness profile follows the model's catalog entry unless the caller named one.
     crate::run_context::default_harness_profile(
         &mut spec,
-        crate::run_context::catalog_profile_for(&model).as_deref(),
+        crate::run_context::catalog_profile_for(&catalog, &model).as_deref(),
     );
     crate::run_context::resolve_harness(&mut spec)?;
     let prepared = crate::run_context::prepare_playbook_admission(
@@ -690,6 +691,17 @@ pub async fn start_run(
         Vec::new()
     };
     spec.inputs = crate::delegation::insert_agents(spec.inputs.clone(), &delegate_agents);
+    // The `memory` kinds this run is offered (MD-R1): `agents` only where `delegate_run` is
+    // offered and the run may hand off (the one source rule, PA-R204 as amended by DS-R1).
+    let may_hand_off = caller.app_id.is_none()
+        && crate::delegation::may_hand_off(
+            caller.source.record().as_deref(),
+            !spec.app_id.is_empty(),
+        );
+    spec.inputs = crate::memory_tool::insert_kinds(
+        spec.inputs.clone(),
+        crate::delegation::offers(agent.permissions.as_ref()) && may_hand_off,
+    );
 
     let agent_urn = crate::run_context::agent_urn(&agent);
     let agent_digest = crate::run_context::agent_digest_hex(&agent, &spec);

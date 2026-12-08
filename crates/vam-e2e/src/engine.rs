@@ -305,6 +305,9 @@ pub struct Engine {
     /// A step wrote the node's default assistant (`/v1/node/primary-agent`, `vam node pa`); the
     /// teardown clears it with the bootstrap key.
     node_primary_touched: bool,
+    /// A step wrote a model record (`/v1/node/models/<id>`, `vam node models`); the teardown
+    /// removes the operator's records, which puts a built-in it overrode back.
+    node_records_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
@@ -339,6 +342,7 @@ impl Engine {
             extra_models: Vec::new(),
             node_models_touched: false,
             node_primary_touched: false,
+            node_records_touched: false,
             node_gateway_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
             model_provider: None,
@@ -608,54 +612,66 @@ impl Engine {
             piece_name(alias, &scenario.id, &self.eff_tag())
         };
         let mut urn = String::new();
-        if let Some(body) = &wp.body {
-            let text = self.subst(body.to_string(), &name);
-            let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            urn = body
-                .pointer("/spec/resourceId/urn")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let coll = match wp.kind {
-                PieceKind::Agent => "agents",
-                PieceKind::Playbook => "playbooks",
-                PieceKind::Org
-                | PieceKind::Secret
-                | PieceKind::McpConnection
-                | PieceKind::Skill
-                | PieceKind::Broker
-                | PieceKind::WorkspaceSeed
-                | PieceKind::MockProvider
-                | PieceKind::GitMarketplace
-                | PieceKind::ReleaseServer
-                | PieceKind::App => "",
-            };
-            // A deferred playbook, or a deferred agent that is not released, is written by a
-            // `put-draft` step, as an identity.
-            let skip_put = wp.written_by_step();
-            if !coll.is_empty() && !skip_put {
-                let r = self.api.put(&format!("/v1/{coll}"), &body).map_err(conn)?;
-                if !r.ok() {
-                    return Err(Fail::new(
-                        Class::Harness,
-                        format!("PUT /v1/{coll} for piece `{piece}`"),
-                        format!("{} {}", r.status, r.body),
-                    ));
+        // `copies: n` on an agent piece makes `n` agents named `<name>-1` to `<name>-<n>`; the
+        // piece's URN is the first copy's. Without it, one agent under `<name>`.
+        let made: Vec<String> = match (wp.kind, wp.copies) {
+            (PieceKind::Agent, Some(n)) => (1..=n).map(|i| format!("{name}-{i}")).collect(),
+            _ => vec![name.clone()],
+        };
+        for (copy, made_name) in made.iter().enumerate() {
+            if let Some(body) = &wp.body {
+                let text = self.subst(body.to_string(), made_name);
+                let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                let copy_urn = body
+                    .pointer("/spec/resourceId/urn")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if copy == 0 {
+                    urn = copy_urn.clone();
                 }
-                if wp.release && !wp.deferred {
-                    let r = self
-                        .api
-                        .post(
-                            &format!("/v1/{coll}/{}/release", seg(&urn)),
-                            &json!({ "version": { "major": 1, "minor": 0, "patch": 0 } }),
-                        )
-                        .map_err(conn)?;
+                let urn = copy_urn;
+                let coll = match wp.kind {
+                    PieceKind::Agent => "agents",
+                    PieceKind::Playbook => "playbooks",
+                    PieceKind::Org
+                    | PieceKind::Secret
+                    | PieceKind::McpConnection
+                    | PieceKind::Skill
+                    | PieceKind::Broker
+                    | PieceKind::WorkspaceSeed
+                    | PieceKind::MockProvider
+                    | PieceKind::GitMarketplace
+                    | PieceKind::ReleaseServer
+                    | PieceKind::App => "",
+                };
+                // A deferred playbook, or a deferred agent that is not released, is written by a
+                // `put-draft` step, as an identity.
+                let skip_put = wp.written_by_step();
+                if !coll.is_empty() && !skip_put {
+                    let r = self.api.put(&format!("/v1/{coll}"), &body).map_err(conn)?;
                     if !r.ok() {
                         return Err(Fail::new(
                             Class::Harness,
-                            format!("release of piece `{piece}`"),
+                            format!("PUT /v1/{coll} for piece `{piece}`"),
                             format!("{} {}", r.status, r.body),
                         ));
+                    }
+                    if wp.release && !wp.deferred {
+                        let r = self
+                            .api
+                            .post(
+                                &format!("/v1/{coll}/{}/release", seg(&urn)),
+                                &json!({ "version": { "major": 1, "minor": 0, "patch": 0 } }),
+                            )
+                            .map_err(conn)?;
+                        if !r.ok() {
+                            return Err(Fail::new(
+                                Class::Harness,
+                                format!("release of piece `{piece}`"),
+                                format!("{} {}", r.status, r.body),
+                            ));
+                        }
                     }
                 }
             }
@@ -877,6 +893,27 @@ impl Engine {
         }
     }
 
+    /// Removes the operator's model records a scenario wrote, so a record it disabled does not
+    /// outlive it. Best effort, like the default assistant.
+    fn cleanup_node_records(&mut self) {
+        if !std::mem::take(&mut self.node_records_touched) {
+            return;
+        }
+        let Ok(list) = self.api.get("/v1/models") else {
+            return;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&list.body) else {
+            return;
+        };
+        for r in v["models"].as_array().into_iter().flatten() {
+            if r["source"] == "operator" {
+                if let Some(id) = r["id"].as_str() {
+                    let _ = self.api.delete(&format!("/v1/node/models/{id}"));
+                }
+            }
+        }
+    }
+
     /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
     /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
@@ -888,6 +925,7 @@ impl Engine {
         // be cleared while the connector is installed, and removing its marketplace uninstalls it.
         self.cleanup_connectors();
         self.cleanup_node_primary();
+        self.cleanup_node_records();
         self.cleanup_marketplaces();
         // The connection's credentials and host must not reach a later scenario's session.
         for id in std::mem::take(&mut self.ctx.mcp_connections) {

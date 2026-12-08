@@ -1,0 +1,17 @@
+piece: assistant-that-finds-and-delegates
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Assistant that finds other agents and hands them work
+    description: Assistant offered memory and delegate_run (delegation asks first)
+    role: Assistant
+    systemInstructions: Find the right agent with memory, hand the job to it with delegate_run, then end the turn. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:memory", decision: allow }
+          - { target: "builtin:delegate_run", decision: ask }

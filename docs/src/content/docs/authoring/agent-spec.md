@@ -161,6 +161,7 @@ A released spec shows `version` and `digest` on each ref. The server wrote them.
 |---|---|---|
 | `resourceId.urn` | `string` | Globally unique identifier, format: `urn:vam:agent:<domain>/<name>` |
 | `displayName` | `string` | Short human-readable title |
+| `description` | `string` | What the assistant reads to find this agent. Say plainly what the agent does, in at least 12 words; marketplace CI warns below that |
 | `role` | `string` | Professional role statement establishing the LLM's persona |
 | `systemInstructions` | `string` | Baseline operational guidelines injected into the system prompt |
 

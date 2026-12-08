@@ -192,7 +192,11 @@ fn a_pending_catalog_profile_is_never_taken_implicitly() {
         "deepseek/deepseek-v4-pro",
         "mock-model",
     ] {
-        assert_eq!(catalog_profile_for(model), None, "{model}");
+        assert_eq!(
+            catalog_profile_for(&vam_inference::ModelCatalog::new(), model),
+            None,
+            "{model}"
+        );
     }
     assert_eq!(implicit_profile(Some("open-strong")), None);
     assert_eq!(implicit_profile(Some("no-such-profile")), None);

@@ -1,0 +1,47 @@
+id: agent-discovery-hides-restricted-agents-and-marks-the-ones-to-request
+title: Agent discovery hides restricted agents and marks the ones the member must request
+tags: [delegation, permissions]
+needs: process
+description: >
+  Three agents match the query. One is restricted, so the member cannot see it; one is open to the org on approval; one is the same with a request of the member's already waiting. The answer lists the last two as request and requested and never names the restricted one, and a query that only the restricted agent matches answers exactly as a query nothing matches.
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - { piece: assistant-that-finds-and-delegates, as: finder }
+  - { piece: agent-that-keeps-a-ledger, as: askable }
+  - { piece: agent-that-keeps-a-ledger, as: waiting }
+  - { piece: agent-that-keeps-a-lockbox-ledger, as: hidden }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:hidden}}/access-policy", status: 200, body: { visibility: restricted, mode: approval } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:askable}}/access-policy", status: 200, body: { visibility: org, mode: approval } }
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/agents/{{urn:waiting}}/access-policy", status: 200, body: { visibility: org, mode: approval } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/agents/{{urn:waiting}}/access", status: 202, body: { message: "please" }, fields: { request.state: pending }, remember: { field: request.requestId, as: acr } }
+  - chat: { text: "e2e-step:ask Who keeps the ledger?", agent: finder, as: member }
+  - expect: { thread: { role: tool, contains: "{{urn:askable}}" } }
+  - expect: { thread: { role: tool, contains: "\"access\":\"request\"" } }
+  - expect: { thread: { role: tool, contains: "\"access\":\"requested\"" } }
+  # Close the request, so its open notification does not count in later scenarios' lists.
+  - identity-request: { as: admin, credential: key, method: post, path: "/v1/access-requests/{{acr}}/decide", status: 200, body: { decision: deny, reason: "e2e cleanup" } }
+then:
+  - expect: { thread: { role: tool, contains: "{{urn:hidden}}", absent: true } }
+  - expect: { thread: { role: tool, contains: "{\"agents\":[],\"more\":false}" } }
+  - expect: { thread: { role: assistant, contains: "Nothing else keeps a lockbox ledger." } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-orchestrator/src/agent_access.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+mock:
+  - when: { step: ask, toolName: memory, contains: "{\"agents\":[],\"more\":false}" }
+    reply: { text: "Nothing else keeps a lockbox ledger." }
+  - when: { step: ask, toolName: memory, contains: "\"access\":\"requested\"" }
+    reply: { toolCall: { name: memory, args: { kind: agents, query: lockbox } } }
+  - when: { step: ask, toolName: memory }
+    reply: { text: "The answer did not hold the agents I expected." }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: agents, query: ledger } } }
+status: active

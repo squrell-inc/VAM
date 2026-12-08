@@ -1,0 +1,52 @@
+id: a-delegated-agent-cannot-discover-agents
+title: A delegated agent cannot discover agents
+tags: [delegation]
+needs: process
+description: >
+  The assistant finds the target agent with memory, which lists it. The target's own policy also allows memory, but its run was started by a delegation, so the same call in its run is refused as unavailable and the child thread holds the refusal.
+given:
+  - org-admin
+  - org-member
+  - { piece: assistant-that-finds-and-delegates, as: finder }
+  - { piece: agent-with-builtins-and-memory, as: seekme }
+when:
+  - chat: { text: "e2e-step:ask Find the tester agent and hand it a job", agent: finder, as: org-member }
+  - expect: { thread: { role: tool, contains: "\"access\":\"usable\"" } }
+  - expect: { thread: { role: tool, contains: "{{urn:seekme}}" } }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: org-member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: seekme, label: child }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "memory_kind_unavailable:" } }
+  - expect: { thread: { role: assistant, contains: "I cannot look for agents." } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-orchestrator/src/agent_access.rs
+  - vam:crates/vam-orchestrator/src/catalog.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+mock:
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started. I will report back." }
+  - when: { step: ask, toolName: memory, contains: "\"access\":\"usable\"" }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:seekme-}}"
+          title: "Look around"
+          message: "e2e-step:child Look for other agents. mock-script:a-delegated-agent-cannot-discover-agents"
+  - when: { step: ask, toolName: memory }
+    reply: { text: "I could not find the tester agent." }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: agents, query: tester } } }
+  - when: { step: child, toolName: memory }
+    reply: { text: "I cannot look for agents." }
+  - when: { step: child, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: agents, query: tester } } }
+status: active
