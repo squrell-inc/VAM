@@ -1,0 +1,12 @@
+# Golden card for scenario B1 (a-blocks-card-shows-in-the-locked-frame-with-the-org-theme):
+# a Badge with a tone map, two Stats (one null path), a BarChart of 4 points.
+root = Page("Weekly sales", [head, kpis, chart])
+head = Row([
+  Badge(data.status, tone: {live: "success", _: "muted"}),
+  Text("Region {data.region}", tone: "muted"),
+], align: "between")
+kpis = Grid([
+  Stat("Revenue", money(data.revenue), delta: percent(data.change), hint: "vs last week"),
+  Stat("Refunds", data.refunds),
+], cols: 2)
+chart = BarChart(data.weeks, "week", "sales", height: "medium")

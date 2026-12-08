@@ -191,6 +191,8 @@ section; no release (1a ships with 1b's lane release).
 
 ### Phase 1b — Page protocol
 
+**1b CLOSED 2026-12-08.** Waves W0 to W6 merged: VAM #346, #348, #353, #354, #355; Squrell-App #77, #78, #79, #80, #81. Spec `2-page-protocol.md` verified (PP-R11 at the release cargo deny gate; macOS print sheet checked with the owner at /release). Desktop check: Windows and Linux green in CI (stub vamd, signed in), macOS frame Ready with 0 violations on the owner's Mac. Owner-approved class B change: no `frame-ancestors`, `X-Frame-Options: DENY` on web (d3c29cf). Follow-up outside the lane: the desktop update check's S3 CORS refuses `tauri://localhost`.
+
 **Goal:** vamd checks an agent's HTML page and returns a clean page or typed issues; org admins set
 the theme and brand fonts through six new routes; the app shows a clean page in the locked frame
 with our runtime, the org theme and bundled fonts, talks to it only through bridge v1, and enforces
@@ -552,6 +554,8 @@ no CSP errors in the console, the desktop app signs in on Windows); release on t
 
 ### Phase 1c — Blocks compiler
 
+**1c CLOSED 2026-12-08.** VAM #356 (grammar trial, 40/40 first try, blocks/1 locked), #358 (checker), #360 (renderer); Squrell-App #82 (three frame scenarios on golden pages). Spec `3-blocks-compiler.md` verified. No route yet: lane 2 calls `check` from `page_publish` and `render` from the page-version GET. Known: one cold-run failure of the F2 link scenario seen locally (1 in 8 runs), never in CI.
+
 **Goal:** vamd can check a short Blocks program (`blocks/1`) against the 29-component catalog,
 `page.json` and the snapshot shape, returning errors made for one repair round, and render a checked
 program with a snapshot into a clean Page from host templates; a grammar trial gates the lock.  
@@ -625,14 +629,14 @@ of `yarn test`.
 
 **Items**
 
-- [ ] **PP-1c.0** (W0, Squrell-App, draft PR; no requirement flips): B1 to B3 in
+- [x] **PP-1c.0** (W0, Squrell-App, draft PR; no requirement flips): B1 to B3 in
   `e2e/page-frame.spec.ts`, each starting with `pending()`, Desktop Web only, `afterEach`
   `expectNoUnmockedCalls`; placeholder fixtures `e2e/fixtures/blocks/{card-chart,app-narrow,
   app-actions}.page.json` (valid `CleanPage`, title only); fixture fields `width` and
   `recordActions` declared in `PageFixture` (the harness reads them in W4). Check: strict run fails
   each at the step in the table, non-strict `E2E_SPECS` passes; output pasted in the PR body. The PR
   stays a draft (drafts run nothing) and carries W4 (question 2).
-- [ ] **PP-1c.1** (W1, VAM; BK-R29, BK-R30): the grammar trial and the lock. Copy the 20 tasks
+- [x] **PP-1c.1** (W1, VAM; BK-R29, BK-R30): the grammar trial and the lock. Copy the 20 tasks
   (schema, `page.json`, `snapshot.json`) into `spec/page/blocks/trial/` (they become BK-R27's fixed
   corpus). Apply the trial's reference fixes (chart field accepts a field-name string, one chart
   example, Select `{value, label}`, `percent` fraction, Stat tone, interpolation in titles; question
@@ -643,7 +647,7 @@ of `yarn test`.
   `tokens/measure.py`), a screenshot column filled in W3 (gap G4), totals against the bar, and the
   8 Dec run as history. Lock note: the owner reads it and writes "lock blocks/1" in the PR before
   merge; if the bar fails, change names and argument style and rerun (BK-R30) before W2.
-- [ ] **PP-1c.2** (W2, VAM; BK-R31, R26, R3, R75, R33, R34, R7, R76, R35, R36, R37, R39, R5, R40,
+- [x] **PP-1c.2** (W2, VAM; BK-R31, R26, R3, R75, R33, R34, R7, R76, R35, R36, R37, R39, R5, R40,
   R44, R49, R83, R63, R64, R81, R84, R86, R68, R69): `crates/vam-spec/src/blocks/` (mod, `lex.rs`,
   `parse.rs`, `model.rs`, `issue.rs`) behind feature `blocks`. Byte caps before parsing (64 / 16
   KiB by kind), lexer (double quotes, `"""` strings, escapes, names `[a-z][a-z0-9_]{0,39}`, commas
@@ -652,13 +656,13 @@ of `yarn test`.
   `"{...}"` with `{{`/`}}`), operators only inside `when:`, `root`/`Page`, duplicate names, unknown
   refs, cycles, depth 16, statement counts, string length. `Issue {severity, code, path, line, col,
   message, fix}` as JSON (serde) and the one-line text form; at most 20, errors before warnings, by
-  line, rest counted. `check(program, manifest, snapshot, opts) -> Result<Checked, Vec<Issue>>`,
+  line, rest counted. `check(program, manifest, snapshot, opts) -> Result<Checked, Failed { issues, omitted }>`,
   `opts.kind` card or app. Tests per spec Proves: `parse`, `root`, `duplicate_names`, `cycles`,
   `unknown_refs`, `lexer`, `arguments`, `values`, `no_state`, `operators`, `interpolation`,
   `no_indexing`, `app_caps`, `card_caps`, `item_caps` (string), `issue_format`, `issue_cap`, `pure`
   (no `std::fs`/`std::net`/`std::process` in the module, grep test, and no clock read). The 19 proto
   test programs are ported as fixtures with their expected codes.
-- [ ] **PP-1c.3** (W2, VAM; BK-R11, R37, R38, R42, R46, R47, R48, R79, R50, R51, R52, R80, R53, R54,
+- [x] **PP-1c.3** (W2, VAM; BK-R11, R37, R38, R42, R46, R47, R48, R79, R50, R51, R52, R80, R53, R54,
   R55, R56, R57, R58, R19, R72, R82, R85, R65, R87, R88, R89, R90, R91, R92, R73, R74, R24):
   `spec/page/blocks/catalog.json` (29 components, positional slots in order, named props with type,
   default and range, placement rules, tokens, aliases `Card`→`Section`, `Metric`→`Stat`), generated
@@ -679,14 +683,14 @@ of `yarn test`.
   `inferred_schema`, `schema_required`, `card_manifest`, `format_id`, `action_names`,
   `action_fields`, `missing_field`, `field_types`, `image`, `link`, `item_caps`, `catalog_digest`,
   `catalog_additive`); Jig tests and `catalog_digest` unchanged.
-- [ ] **PP-1c.4** (W2, VAM; BK-R17, R60, R62): `Html` at check: wrap the fragment in a document,
+- [x] **PP-1c.4** (W2, VAM; BK-R17, R60, R62): `Html` at check: wrap the fragment in a document,
   `vam_page::clean` through an in-memory `FileSource` (workspace files for its images come from the
   caller's source), cleaner issues re-pathed under the block (`/stmt/html`, code `html_invalid` plus
   the cleaner's kind), any `data-vam-action` (or other `data-vam-*` runtime hook) refused, `Html`
   totals over 8 / 32 KiB refused `too_many`. Feature `blocks` adds the optional `vam-page` dep;
   `vam-orchestrator` enables it (`cargo tree -e features` pasted to show `vam-runtime` does not pull
   `vam-page`). Tests: `html_block`, `html_static` (check side), `html_cap`.
-- [ ] **PP-1c.5** (W3, VAM; BK-R32, R26, R15, R70, R71, R41, R45, R16, R77, R78, R67, R66):
+- [x] **PP-1c.5** (W3, VAM; BK-R32, R26, R15, R70, R71, R41, R45, R16, R77, R78, R67, R66):
   `blocks/render.rs`: `render(checked, snapshot, theme, files) -> Result<CleanPage, Vec<Issue>>`
   (gap G1, G2). HTML only from host templates in `spec/page/blocks/templates/` (one small template
   per component, `include_str!`, filled by an escaping writer, no template engine) and host CSS
@@ -699,14 +703,14 @@ of `yarn test`.
   map to the runtime's `data-vam-sort`/`data-vam-filter`. Tests: `render`, `template_allowlist`
   (every tag and class in output comes from the templates), `host_css` (snapshot), `tabs`, `when`,
   `tone_maps`, `escaping`, `interpolation`, `nulls`, `row_limit`, `pure` (render side).
-- [ ] **PP-1c.6** (W3, VAM; BK-R43, R20, R93): `blocks/format.rs`: `money number percent date
+- [x] **PP-1c.6** (W3, VAM; BK-R43, R20, R93): `blocks/format.rs`: `money number percent date
   datetime ago` with theme `locale` and `currency` (defaults `en`/`EUR`), `money(v, "USD")`,
   `percent` reads a fraction, a fixed separator and month-name table (question 4), `ago` from
   `theme.now`, datetimes in UTC (gap G1). `blocks/svg.rs`: BarChart (stacked, horizontal),
   LineChart (area), PieChart (donut) as inline SVG with `--vam-*` fills, axis labels thinned, at most
   6 series, the first 200 points then a "200 of N points" note, no script, no `href` but `#id`.
   Tests: `formats`, `chart_points`, chart SVG cases (each passes `vam_page::clean`).
-- [ ] **PP-1c.7** (W3, VAM; BK-R22, R59, R60, R61, R94, R95, R18, R27): Form and Button markup
+- [x] **PP-1c.7** (W3, VAM; BK-R22, R59, R60, R61, R94, R95, R18, R27): Form and Button markup
   (`<form data-vam-action>`, field names on inputs, hidden inputs for `values`, submit, the
   `[data-vam-message]` slot, one form per row in Table actions); `confirm:` as a `popover` div with
   a `popovertarget` opener and the real submit inside, no runtime attribute; `Html` inserted with no
@@ -720,7 +724,12 @@ of `yarn test`.
   app-actions}.page.json` written by a test (`UPDATE_GOLDEN=1` rewrites, otherwise compares) for
   B1 to B3; screenshots of the 20 trial programs (through the 1b harness, local) added to
   `grammar-trial.md` (gap G4).
-- [ ] **PP-1c.8** (W4, Squrell-App, same PR as W0; turns B1 to B3 green; BK-R20, R70, R22, R59, R71
+  W3 landed in VAM PR 360. Differences from the plan: templates, `blocks.css` and the golden files are
+  at `spec/page/blocks/{templates,blocks.css,golden/}` (golden holds the `.blocks` source, snapshot,
+  manifest and the `.page.json` for each scenario, not `fixtures/`); `UPDATE_GOLDEN=1 cargo test -p
+  vam-spec golden` rewrites them; screenshots of the 20 trial answers are in `trial-shots/`.
+  W4 copies only `golden/*.page.json`. BK-R20, R22, R59, R70, R71 stay pending until the scenarios run.
+- [x] **PP-1c.8** (W4, Squrell-App, same PR as W0; turns B1 to B3 green; BK-R20, R70, R22, R59, R71
   scenario side, BK-R24 app side): copy the three golden files over the placeholders; the harness
   reads `width` (frame container width) and `recordActions` (accept an `action`, store it on
   `window.__VAM_PAGE_ACTIONS__`, answer `result {ok: true}`), dev harness only; remove the three
@@ -735,8 +744,8 @@ One wave at a time.
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 0 | PP-1c.0 | none (B1 to B3 red, right reason) | none | Squrell-App (draft PR, stays open for W4) | Sonnet 5.5 low (three tests and placeholders in the 1b style) | ~100K tokens, 45 min | approval | `yarn tsc --noEmit`; `PAGE_FRAME_STRICT=1 npx playwright test --project='Desktop Web' e2e/page-frame.spec.ts -g blocks` (three fail at the step in the table); non-strict `E2E_SPECS` | none (draft) | [ ] | |
 | 1 | PP-1c.1 | results fixture; owner's lock | BK-R29, R30 | VAM | Sonnet 5.5 low (runs the trial as briefed: 60 short generations through Sonnet and Haiku subagents, Python checker, a results table) | ~250K tokens incl. the trial, 90 min | approval | `python3 -I proto/run_tests.py` (research copy); fixture totals checked by hand | docs-only if `plan.sh` treats `spec/` as docs, else fast tier, no `CI:` line | [ ] | |
-| 2 | PP-1c.2, 1c.3, 1c.4 | unit: vam-spec blocks (check) | BK-R3, R5, R7, R11, R17, R19, R24, R26, R31, R33 to R40, R42, R44, R46 to R58, R60, R62 to R65, R68, R69, R72 to R76, R79 to R92 | VAM | Sonnet 5.5 medium (new module of about 2k lines, a cargo feature across two crates, the tone list moved out of the orchestrator) | ~500K tokens, 240 min | 1 (lock) | `scripts/ci/local.sh --fast --base origin/feat/page-protocol` | `CI: tests=workspace` | [ ] | |
-| 3 | PP-1c.5, 1c.6, 1c.7 | unit: vam-spec blocks (render); golden fixtures | BK-R15, R16, R18, R20, R22, R26, R27, R32, R41, R43, R45, R59, R60, R61, R66, R67, R70, R71, R77, R78, R93, R94, R95 | VAM | Sonnet 5.5 medium (29 templates, SVG charts, locale formats; `vam_page::clean` stays the boundary on the output, so no high) | ~450K tokens, 210 min | 2 | `scripts/ci/local.sh --fast --base origin/feat/page-protocol` | `CI: tests=workspace` | [ ] | |
+| 2 | PP-1c.2, 1c.3, 1c.4 | unit: vam-spec blocks (check) | BK-R3, R5, R7, R11, R17, R19, R24, R26, R31, R33 to R40, R42, R44, R46 to R58, R60, R62 to R65, R68, R69, R72 to R76, R79 to R92 | VAM | Sonnet 5.5 medium (new module of about 2k lines, a cargo feature across two crates, the tone list moved out of the orchestrator) | ~500K tokens, 240 min | 1 (lock) | `scripts/ci/local.sh --fast --base origin/feat/page-protocol` | `CI: tests=workspace` | [x] | 358 |
+| 3 | PP-1c.5, 1c.6, 1c.7 | unit: vam-spec blocks (render); golden fixtures | BK-R15, R16, R18, R20, R22, R26, R27, R32, R41, R43, R45, R59, R60, R61, R66, R67, R70, R71, R77, R78, R93, R94, R95 | VAM | Sonnet 5.5 medium (29 templates, SVG charts, locale formats; `vam_page::clean` stays the boundary on the output, so no high) | ~450K tokens, 210 min | 2 | `scripts/ci/local.sh --fast --base origin/feat/page-protocol` | `CI: tests=workspace` | [x] | 360 |
 | 4 | PP-1c.8 | B1, B2, B3 | BK-R20, R22, R59, R70, R71 (scenario side), R24 (app side) | Squrell-App (the W0 PR, marked ready) | Sonnet 5.5 low (copy three files, two harness options, remove `pending()`) | ~120K tokens, 60 min | 3 | `yarn tsc --noEmit`; `yarn test`; strict `-g blocks`, then the whole file strict; non-strict `E2E_SPECS` | `CI: e2e=a-blocks-card-shows-in-the-locked-frame-with-the-org-theme,a-blocks-page-stacks-in-a-narrow-frame,a-blocks-button-confirms-then-sends-its-action-from-the-frame unit=src/jig/specDigest.test.ts` | [ ] | |
 
 **Order and cost.** W0 → W1 (owner reads the trial and locks) → W2 → W3 → W4. No Opus wave: the
