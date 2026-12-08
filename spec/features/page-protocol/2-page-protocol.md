@@ -55,78 +55,78 @@ only through bridge v1. Org admins set the theme and brand fonts. The CSP is enf
 **PP-R1** WHEN `vam_page::clean(entry, files, opts)` is called THE SYSTEM SHALL return a `CleanPage`
 (design section 3) or all `PageIssue`s found, doing no I/O, and build `body` only from the allowlisted tree.
 Proves: Unproven (unit tests: vam-page clean)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R2** WHEN a page holds an element outside the format 1 lists, other than `script`, THE SYSTEM SHALL refuse it with `ElementNotAllowed`.
 Proves: Unproven (unit tests: vam-page elements and attributes)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R60** WHEN a page holds a `script` element THE SYSTEM SHALL refuse it with `ScriptNotAllowed`.
 Proves: Unproven (unit tests: vam-page elements and attributes)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R61** WHEN an element has an attribute outside the format 1 lists, other than `on*`, THE SYSTEM SHALL refuse it with `AttributeNotAllowed`.
 Proves: Unproven (unit tests: vam-page elements and attributes)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R62** WHEN an element has an `on*` attribute THE SYSTEM SHALL refuse it with `EventAttribute`.
 Proves: Unproven (unit tests: vam-page elements and attributes)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R63** WHEN the cleaner returns a `PageIssue` THE SYSTEM SHALL give its file and line, and for CSS also the column (design 4.2).
 Proves: Unproven (unit tests: vam-page issue position)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R3** WHEN inline SVG uses `href` other than `#id`, or `animate`/`set` targets `href` or `on*`,
 THE SYSTEM SHALL refuse the page.
 Proves: Unproven (unit tests: vam-page svg)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R4** WHEN a page link is `#id` THE SYSTEM SHALL keep it.
 Proves: Unproven (unit tests: vam-page links)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R5** WHEN `src`, CSS `url()` or `@font-face src` is not a workspace asset or a `data:image/*` URL
 of at most 32 KiB THE SYSTEM SHALL refuse it with `OutsideAddress`, `AssetMissing` or `AssetType`,
 types checked by magic bytes (PNG, JPEG, WebP, GIF, AVIF, SVG, WOFF2).
 Proves: Unproven (unit tests: vam-page assets)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R6** WHEN page CSS uses `@import` or `@namespace` THE SYSTEM SHALL refuse it with `CssImport`.
 Proves: Unproven (unit tests: vam-page css)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R64** WHEN page CSS sets a `--vam-*` property THE SYSTEM SHALL refuse it with `ReservedVariable`.
 Proves: Unproven (unit tests: vam-page css)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R65** WHEN a `style` attribute uses `!important` THE SYSTEM SHALL refuse it with `CssParse`.
 Proves: Unproven (unit tests: vam-page css)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R66** WHEN a page links local `.css` files THE SYSTEM SHALL inline them in source order and remove the `link` elements.
 Proves: Unproven (unit tests: vam-page css)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R7** WHEN a page uses a `data-vam-*` attribute not in design 4.3 THE SYSTEM SHALL refuse it with `ReservedAttribute`.
 Proves: Unproven (unit tests: vam-page reserved)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R8** WHEN an input is over a cap in design 4.1, or the smaller cap a caller passes, THE SYSTEM
 SHALL refuse it (`TooLarge`, `TooManyElements`, `TooDeep`, `TooManyAssets`, `AssetTooLarge`), byte caps before parsing.
 Proves: Unproven (unit tests: vam-page caps)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R9** WHEN a page lacks `alt`, labels, a bundled or named font, heading order, or uses a
 Chromium-only feature THE SYSTEM SHALL add a warning to `warnings` and still return the page.
 Proves: Unproven (unit tests: vam-page warnings)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R10** WHEN `page_clean.rs` runs the cleaner over the workspace head THE SYSTEM SHALL use
 `spawn_blocking`, a 2 s budget and `catch_unwind`, and on a panic or timeout return
 `page check failed, try again`, store nothing and log it; issues start with `invalid page: `.
 Proves: Unproven (unit tests: vam-orchestrator page_clean)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R11** WHEN `cargo deny` runs THE SYSTEM SHALL pass with an MPL-2.0 exception for `lightningcss`
 family only (`lightningcss`, `lightningcss-derive`, `cssparser`, `cssparser-macros`,
@@ -274,23 +274,23 @@ Status: pending
 
 **PP-R34** WHEN a page link is `http(s):` or `mailto:` THE SYSTEM SHALL move it to `data-vam-href`.
 Proves: Unproven (unit tests: vam-page links)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R35** WHEN a page link is any other scheme or a relative page THE SYSTEM SHALL refuse it with `BadScheme`.
 Proves: Unproven (unit tests: vam-page links)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R36** WHEN a page has a meta refresh THE SYSTEM SHALL refuse it with `Redirect`.
 Proves: Unproven (unit tests: vam-page links)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R37** WHEN a `data-vam-action` name does not match `[a-z][a-z0-9_.-]{0,63}` THE SYSTEM SHALL refuse it with `BadActionName`.
 Proves: Unproven (unit tests: vam-page reserved)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R38** WHEN a `data-vam-action` name is valid THE SYSTEM SHALL list it in `actions`.
 Proves: Unproven (unit tests: vam-page reserved)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R39** WHEN a `#id` link is clicked in the frame THE SYSTEM SHALL send `scroll`.
 Proves: Unproven: runtime.js unit test (jsdom) scroll
@@ -348,15 +348,15 @@ Status: pending
 
 **PP-R51** WHEN a page file is not valid UTF-8 THE SYSTEM SHALL refuse it with `NotUtf8`.
 Proves: Unproven (unit tests: vam-page utf8)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R52** WHEN a page has a `link` element other than a local stylesheet THE SYSTEM SHALL refuse it with `ElementNotAllowed`.
 Proves: Unproven (unit tests: vam-page link elements)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R53** WHEN `<img data-vam-logo>` has a `src` THE SYSTEM SHALL refuse the page.
 Proves: Unproven (unit tests: vam-page logo)
-Status: pending
+Status: met (VAM PR 353)
 
 **PP-R54** WHEN the runtime starts THE SYSTEM SHALL send `ready` once with `runtime` set to the sha256 of `runtime.js`.
 Proves: Unproven: runtime.js unit test (jsdom) ready hash
