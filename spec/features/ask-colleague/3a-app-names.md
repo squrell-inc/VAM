@@ -4,7 +4,8 @@ code: AC
 lane: feat/ask-colleague
 phase: AC3a
 title: App names
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 approved_by: coordinator for Roshan (fast-track)
 approved_at: 2026-12-07
 design: design/ask-colleague.md (sections 4 "person", 5, 6 "Names can't impersonate", 9 row AC3a, 10 decisions 2 and 4)

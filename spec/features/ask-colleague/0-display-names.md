@@ -4,7 +4,8 @@ code: AC
 lane: feat/ask-colleague
 phase: AC0
 title: Display names
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 verified_at: 2026-12-07
 approved_by: Roshan
 approved_at: 2026-12-05

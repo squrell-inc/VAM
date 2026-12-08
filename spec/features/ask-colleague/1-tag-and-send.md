@@ -4,7 +4,8 @@ code: AC
 lane: feat/ask-colleague
 phase: AC1
 title: Tag and send
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 approved_by: coordinator for Roshan (fast-track)
 approved_at: 2026-12-07
 design: design/ask-colleague.md (sections 2, 3 except the report rows, 4 routes, ask_person, the request fence and the card, 6, 7 rows on tags and recipients, 8, 9 row AC1, 10 decisions 1, 2, 7, 8)

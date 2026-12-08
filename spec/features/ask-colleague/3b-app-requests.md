@@ -4,7 +4,8 @@ code: AC
 lane: feat/ask-colleague
 phase: AC3b
 title: App requests
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 approved_by: coordinator for Roshan (fast-track)
 approved_at: 2026-12-07
 design: design/ask-colleague.md (sections 2, 4 "Jig card and app" and the route table, 6 "Names can't impersonate", 9 row AC3b, 10 decisions 1, 6, 7, 8)
