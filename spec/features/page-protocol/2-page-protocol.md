@@ -275,7 +275,7 @@ Proves: bundledFonts.test.ts "public/fonts holds the 12 files fonts.json lists",
 Status: met (Squrell-App PR 79)
 
 **PP-R33** WHEN the web app is served THE SYSTEM SHALL send the enforced web CSP from design 4.5 with
-the runtime hash.
+the runtime hash and no `frame-ancestors`, plus `X-Frame-Options: DENY`.
 Depends on: 1a spike result (CSP violation list fixed first). Proves: Unproven (unit tests: nginx.conf CSP header)
 Status: pending
 
@@ -349,7 +349,7 @@ Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it (last steps)
 Contract: DELETE /v1/node/theme/fonts/{name}, 409
 Status: met (VAM PR 348)
 
-**PP-R50** WHEN the desktop app runs THE SYSTEM SHALL enforce the same CSP with `ipc: http://ipc.localhost` and a `devCsp` for Vite.
+**PP-R50** WHEN the desktop app runs THE SYSTEM SHALL enforce the same CSP (no `frame-ancestors`) with `ipc: http://ipc.localhost` and a `devCsp` for Vite.
 Depends on: 1a spike result (CSP violation list fixed first). Proves: Unproven (read in review; desktop check on a built app on each webview, covering boot, sign-in, a thread and a connector page, recorded in the PR)
 Status: pending
 
@@ -445,3 +445,6 @@ Squrell-App `e2e/page-frame.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-08 | PP-R6 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | VAM #353 | Cleaner also refuses CSS `attr()` anywhere in page CSS (`CssParse`): it can build a URL, e.g. `image-set(attr(data-x type(<url>)) 1x)`. |
 | 2026-12-08 | PP-R56 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | VAM #354 | Decks are told apart by page kind in the app, which alone sends slide; no page-side deck marker. |
 | 2026-12-08 | PP-R7 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | VAM #354 | data-vam-message added to the cleaner's reserved data attributes as design 4.3 lists. |
+| 2026-12-08 | PP-R33, PP-R50 | B | Roshan, 2026-12-08 18:11Z (via the coordinator) | Squrell-App #81 | `frame-ancestors` dropped from the web and desktop CSP: WebKit applies the inherited directive to the blob page frame and the runtime never starts (`'self'` fails too). The web refuses framing with `X-Frame-Options: DENY` instead. Design 4.5 updated. |
+| 2026-12-08 | PP-R77 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | Squrell-App #81 | The hidden `page-print` window stays until the next print or app quit instead of closing after `print()`: closing it cancels the macOS print sheet. |
+| 2026-12-08 | PP-R8 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | VAM #353 | Cleaner refuses CSS nested deeper than 32 levels (`TooDeep`) so lightningcss cannot overflow the stack. |
