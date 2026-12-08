@@ -541,6 +541,129 @@ paths:
         "403":
           description: Authenticated caller is missing `brokers:admin`.
 
+  /v1/pages:
+    get:
+      summary: List the caller's pages
+      description: |
+        The pages the caller owns, most recently updated first. Another member's page is never
+        listed. Filter by `spaceId` and `kind`. Scope `runs:write`; an App key is refused (403).
+      parameters:
+        - { name: spaceId, in: query, required: false, schema: { type: string } }
+        - { name: kind, in: query, required: false, schema: { type: string, enum: [card, document, deck, app] } }
+        - { name: pageSize, in: query, required: false, schema: { type: integer } }
+        - { name: pageToken, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: The pages.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pages, pagination]
+                properties:
+                  pages:
+                    type: array
+                    items: { $ref: "#/components/schemas/Page" }
+                  pagination:
+                    type: object
+                    properties:
+                      nextPageToken: { type: string }
+        "400": { description: "A bad kind, pageSize or pageToken." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+
+  /v1/pages/{id}:
+    get:
+      summary: Read a page and one version
+      description: |
+        The page and its current version, or `?version=n`. `html` is the stored clean document;
+        `clean` is the cleaner's page (css, body, fonts, actions, assets) that the frame mounts.
+        Read from the content store: no VM runs. A page the caller does not own is 404, as a
+        missing one is. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: version, in: query, required: false, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: The page and the version.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageRead" }
+        "400": { description: "`version` is not a whole number from 1." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such page or version, or the caller does not own it." }
+    delete:
+      summary: Delete a page
+      description: Drops the page, all its versions and their manifest files. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such page, or the caller does not own it." }
+
+  /v1/pages/{id}/versions:
+    get:
+      summary: List a page's versions
+      description: Newest first. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The versions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [versions]
+                properties:
+                  versions:
+                    type: array
+                    items:
+                      type: object
+                      required: [version, createdAt, runId, bytesTotal]
+                      properties:
+                        version: { type: integer }
+                        createdAt: { type: string, format: date-time }
+                        runId: { type: string }
+                        bytesTotal: { type: integer }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such page, or the caller does not own it." }
+
+  /v1/pages/{id}/assets/{path}:
+    get:
+      summary: Fetch a page asset
+      description: |
+        The bytes of one asset of the current version, or of `?version=n`, with an allow-listed
+        `Content-Type` and `Cache-Control: private, immutable`. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: path, in: path, required: true, schema: { type: string }, description: The asset path as the page names it. }
+        - { name: version, in: query, required: false, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: The asset.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+              description: "`private, immutable`."
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+            image/gif: { schema: { type: string, format: binary } }
+            image/avif: { schema: { type: string, format: binary } }
+            image/svg+xml: { schema: { type: string, format: binary } }
+            font/woff2: { schema: { type: string, format: binary } }
+        "400": { description: "`version` is not a whole number from 1." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such page, version or asset, or the caller does not own it." }
+        "415": { description: The stored asset is of a type pages may not serve. }
+
   /v1/node/theme:
     get:
       summary: Read the org theme
@@ -10259,6 +10382,55 @@ components:
           type: integer
           description: Unix seconds; absent for the VAM default.
 
+    Page:
+      type: object
+      required: [pageId, kind, title, spaceId, path, agent, owner, currentVersion, createdAt, updatedAt]
+      properties:
+        pageId: { type: string, description: "`pg_` and 26 characters." }
+        kind: { type: string, enum: [card, document, deck, app] }
+        title: { type: string }
+        size: { type: string, nullable: true, enum: [s, m, l, null] }
+        spaceId: { type: string }
+        path: { type: string, description: The workspace path it was published from. }
+        agent:
+          type: object
+          properties:
+            urn: { type: string }
+            name: { type: string }
+        owner:
+          type: object
+          properties:
+            userId: { type: string }
+            displayName: { type: string }
+        currentVersion: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    PageRead:
+      type: object
+      required: [page, version]
+      properties:
+        page: { $ref: "#/components/schemas/Page" }
+        version:
+          type: object
+          required: [version, createdAt, html, clean, assets]
+          properties:
+            version: { type: integer }
+            createdAt: { type: string, format: date-time }
+            html: { type: string }
+            clean:
+              type: object
+              description: The lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings).
+              additionalProperties: true
+            assets:
+              type: array
+              items:
+                type: object
+                required: [path, contentType, bytes, sha256]
+                properties:
+                  path: { type: string }
+                  contentType: { type: string }
+                  bytes: { type: integer }
+                  sha256: { type: string }
     ThemeFont:
       type: object
       required: [name, family, weight, style, digest, bytes, createdAt]

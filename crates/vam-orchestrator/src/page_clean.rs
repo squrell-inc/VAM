@@ -84,7 +84,7 @@ pub async fn clean_from_head(
 }
 
 /// Runs `check` on the blocking pool with `budget`, turning a panic or a timeout into `Failed`.
-async fn run_guarded<F>(budget: Duration, check: F) -> Result<CleanPage, PageCheckError>
+pub(crate) async fn run_guarded<F>(budget: Duration, check: F) -> Result<CleanPage, PageCheckError>
 where
     F: FnOnce() -> Result<CleanPage, Vec<PageIssue>> + Send + 'static,
 {

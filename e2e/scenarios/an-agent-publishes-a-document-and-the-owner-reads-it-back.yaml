@@ -22,12 +22,14 @@ then:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.title: Q3 report, version.version: 1, version.html: { present: true }, version.assets.0.path: chart.png } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/assets/chart.png", status: 200, headers: { content-type: image/png, cache-control: "private, immutable" }, bodySha256: c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77 }
   - expect: { receipt: { fields: { receipt.pages.lines.0.pageId: "{{pg}}", receipt.pages.lines.0.version: 1, receipt.pages.lines.0.manifestHash: { present: true } } } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run, and the page list is the owner's own.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
 guards:
   - vam:crates/vam-orchestrator/src/page_publish.rs
   - vam:crates/vam-orchestrator/src/api/pages.rs
   - vam:crates/vam-runtime/src/skills.rs
 mock:
-  - when: { step: write-html }
+  - when: { step: write-html, stepStart: true }
     reply:
       toolCall:
         name: write_file
@@ -35,20 +37,19 @@ mock:
           path: report.html
           content: |
             <!doctype html>
-            <html lang="en"><head><meta charset="utf-8"><title>Q3 report</title>
+            <html lang="en"><head><title>Q3 report</title>
             <style>body{font-family:sans-serif}@media print{.noprint{display:none}}</style>
             </head>
             <body><h1>Q3 report</h1><img src="chart.png" alt="Revenue chart"><p class="noprint">Draft</p></body></html>
-  - when: { step: write-png }
+  - when: { step: write-png, stepStart: true }
     reply:
       toolCall:
         name: write_file
         args: { path: chart.png, content_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" }
-  - when: { step: publish }
+  - when: { step: publish, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: report.html, kind: document, title: "Q3 report" } } }
-  - when: { afterTool: write_file }
+  - when: { toolName: write_file }
     reply: { text: Written. }
-  - when: { afterTool: page_publish }
+  - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

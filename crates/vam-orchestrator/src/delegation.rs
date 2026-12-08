@@ -1672,7 +1672,7 @@ pub fn prepare_child_start(store: &SqliteWorkflowStore, child_run_id: &str) -> O
 // ---------------------------------------------------------------------------------------------
 
 /// The agent's display name, or its URN when the record or name is missing.
-fn agent_label(store: &SqliteWorkflowStore, owner: &str, agent_urn: &str) -> String {
+pub(crate) fn agent_label(store: &SqliteWorkflowStore, owner: &str, agent_urn: &str) -> String {
     store
         .get_agent_record_admitted(agent_urn, owner, true)
         .ok()
