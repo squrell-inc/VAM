@@ -52,6 +52,12 @@ pub trait FsFreezer: Send + Sync {
     fn thaw(&self) -> io::Result<()>;
 }
 
+/// The guest-wide lock of frozen sections. Every [`around_frozen`] that freezes holds it from
+/// before the `syncfs` until after the thaw: a turn commit and an app call's data checkpoint
+/// (DF-R7) each hold the filesystem frozen while the host copies it, and two such sections must
+/// never overlap, or one would thaw the filesystem under the other's copy.
+static FROZEN_SECTION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// What came of running a request around a freeze.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Guarded<T> {
@@ -125,6 +131,9 @@ impl Drop for ThawGuard {
 /// afterwards however the request ends (a value, an error inside the value, a
 /// timeout inside it, or the future being dropped). Logs
 /// `[guest-agent] turn commit: sync_ms=… freeze_held_ms=…`.
+///
+/// Where a filesystem is frozen, sections run one at a time ([`FROZEN_SECTION`]): a second
+/// caller waits for the first to thaw before it syncs. A cancelled wait takes nothing.
 pub async fn around_frozen<T, Fut>(
     freezer: &Arc<dyn FsFreezer>,
     watchdog: Duration,
@@ -136,6 +145,8 @@ where
     if !freezer.applies() {
         return Guarded::NotApplicable(request().await);
     }
+    // Held until the end of the function; the thaw guard below drops first.
+    let _section = FROZEN_SECTION.lock().await;
     let started = Instant::now();
     if let Err(e) = freezer.sync() {
         return Guarded::Skipped(format!("syncfs failed: {e}"));
@@ -279,6 +290,7 @@ mod tests {
         fail_sync: bool,
         fail_freeze: bool,
         events: Mutex<Vec<&'static str>>,
+        froze: Mutex<Option<Instant>>,
         thaws: Mutex<Vec<Instant>>,
     }
 
@@ -313,6 +325,7 @@ mod tests {
             if self.fail_freeze {
                 return Err(io::Error::from_raw_os_error(libc::EBUSY));
             }
+            *self.froze.lock().unwrap() = Some(Instant::now());
             Ok(())
         }
         fn thaw(&self) -> io::Result<()> {
@@ -377,14 +390,17 @@ mod tests {
     async fn dropping_the_future_while_frozen_thaws() {
         let fake = Fake::mounted();
         let freezer = dynamic(&fake);
-        let cancelled = tokio::time::timeout(
-            Duration::from_millis(50),
-            around_frozen(&freezer, Duration::from_secs(30), || {
-                std::future::pending::<()>()
-            }),
-        )
-        .await;
-        assert!(cancelled.is_err(), "the request never finishes");
+        let (in_request, frozen) = tokio::sync::oneshot::channel::<()>();
+        // The request never finishes; once it is running the future is dropped (the select
+        // ends). Waiting on the signal, not a clock, keeps this independent of the guest-wide
+        // lock another test may hold.
+        tokio::select! {
+            _ = around_frozen(&freezer, Duration::from_secs(30), || async move {
+                let _ = in_request.send(());
+                std::future::pending::<()>().await
+            }) => panic!("the request never finishes"),
+            _ = frozen => {}
+        }
         assert_eq!(fake.events(), vec!["sync", "freeze", "thaw"]);
     }
 
@@ -392,7 +408,6 @@ mod tests {
     async fn the_watchdog_thaws_even_when_the_runtime_is_wedged() {
         let fake = Fake::mounted();
         let wedged = fake.clone();
-        let started = Instant::now();
         // The request blocks the runtime thread itself: only a plain thread can
         // thaw. The watchdog is 100 ms; the block lasts 600 ms.
         let out = around_frozen(&dynamic(&fake), Duration::from_millis(100), || async move {
@@ -408,7 +423,60 @@ mod tests {
             vec!["sync", "freeze", "request", "thaw", "request done"]
         );
         let thawed_at = fake.thaws.lock().unwrap()[0];
-        assert!(thawed_at.duration_since(started) < Duration::from_millis(500));
+        let froze_at = fake.froze.lock().unwrap().expect("frozen");
+        assert!(thawed_at.duration_since(froze_at) < Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn two_frozen_sections_never_overlap() {
+        // One filesystem, two callers (a turn commit and an app call's checkpoint): the second
+        // syncs only after the first has thawed.
+        let fake = Fake::mounted();
+        let section = |name: &'static str| {
+            let f = fake.clone();
+            let freezer = dynamic(&fake);
+            async move {
+                around_frozen(&freezer, Duration::from_secs(30), || async move {
+                    f.log(name);
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                })
+                .await
+            }
+        };
+        let (a, b) = tokio::join!(section("request"), section("request"));
+        assert!(matches!((a, b), (Guarded::Held(()), Guarded::Held(()))));
+        assert_eq!(
+            fake.events(),
+            vec!["sync", "freeze", "request", "thaw", "sync", "freeze", "request", "thaw"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_waiting_section_that_is_dropped_takes_nothing_and_blocks_nothing() {
+        let fake = Fake::mounted();
+        let freezer = dynamic(&fake);
+        let first = tokio::spawn({
+            let freezer = freezer.clone();
+            async move {
+                around_frozen(&freezer, Duration::from_secs(30), || async {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                })
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        // Waits for the lock, then is cancelled while waiting.
+        let waited = tokio::time::timeout(
+            Duration::from_millis(10),
+            around_frozen(&freezer, Duration::from_secs(30), || async {}),
+        )
+        .await;
+        assert!(waited.is_err());
+        assert!(matches!(first.await.unwrap(), Guarded::Held(())));
+        // The cancelled waiter never synced or froze; a later section runs normally.
+        assert_eq!(fake.events(), vec!["sync", "freeze", "thaw"]);
+        let later = around_frozen(&freezer, Duration::from_secs(30), || async { 1 }).await;
+        assert_eq!(later, Guarded::Held(1));
     }
 
     #[tokio::test]

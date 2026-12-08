@@ -237,6 +237,110 @@ where
     })
 }
 
+/// How a data checkpoint (`CommitTurn` with `app_data`) ended, as far as the guest can tell. The
+/// guest does not decide `durable`: vamd records the outcome itself, and this value is only for
+/// the guest's log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataCheckpointOutcome {
+    /// vamd stored the data folders and moved its pointer; this is the subtree manifest.
+    Accepted(String),
+    /// Nothing was stored: the workspace could not be frozen (no request was sent), vamd
+    /// refused (a limit, the 5 s read limit, no data folders, no handler run), or the call failed.
+    NotDurable(String),
+}
+
+/// Ask the host for a data checkpoint: `CommitTurn` with `app_data` set. `round` and the digest
+/// carry nothing (the host ignores them). The caller holds the filesystem frozen (see
+/// [`checkpoint_app_data`]).
+pub async fn request_data_checkpoint(
+    lease: &ExecutionLease,
+) -> Result<DataCheckpointOutcome, RuntimeError> {
+    let mut stream = guest_dial(2, 52).await.map_err(|e| {
+        RuntimeError::Handler(format!("Failed to connect to host PEP on Port 52: {}", e))
+    })?;
+    request_data_checkpoint_on(&mut stream, lease).await
+}
+
+pub(crate) async fn request_data_checkpoint_on<S>(
+    stream: &mut S,
+    lease: &ExecutionLease,
+) -> Result<DataCheckpointOutcome, RuntimeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    use vam_spec::v1::{CommitTurnRequest, CommitTurnResponse};
+
+    let request = CommitTurnRequest {
+        lease: Some(lease.clone()),
+        checkpoint_digest: None,
+        round: 0,
+        wrote_files: false,
+        app_data: true,
+    };
+    let mut payload = Vec::new();
+    request
+        .encode(&mut payload)
+        .map_err(|e| RuntimeError::Serialization(e.to_string()))?;
+    let envelope = round_trip(stream, "CommitTurn", 105, payload, COMMIT_TURN_TIMEOUT).await?;
+    if let Some(err) = envelope.error {
+        return Err(RuntimeError::Handler(format!(
+            "host CommitTurn failed: {}",
+            err.message
+        )));
+    }
+    let response = CommitTurnResponse::decode(&*envelope.payload)
+        .map_err(|e| RuntimeError::Serialization(e.to_string()))?;
+    if response.accepted {
+        return Ok(DataCheckpointOutcome::Accepted(response.manifest_hash));
+    }
+    Ok(DataCheckpointOutcome::NotDurable(
+        response
+            .error
+            .map(|e| e.message)
+            .unwrap_or_else(|| "the host did not accept the data checkpoint".into()),
+    ))
+}
+
+/// DF-R7, DF-R30: after an app handler ran, `syncfs` and freeze the workspace, ask the host for
+/// a data checkpoint, and thaw on the answer, a refusal, an error, a timeout or a dropped future.
+/// Never returns an error: a call whose checkpoint did not happen is not durable, its result is
+/// still returned by the caller. If the freeze fails no request is sent. The frozen section
+/// shares the guest-wide lock of [`crate::freeze::around_frozen`], so it never overlaps a turn
+/// commit. Wiring it into `RunAppHandler` is lane 4's call path (AD-5c.10).
+pub async fn checkpoint_app_data(lease: &ExecutionLease) -> DataCheckpointOutcome {
+    checkpoint_around(&crate::freeze::drive9_freezer(), || {
+        request_data_checkpoint(lease)
+    })
+    .await
+}
+
+/// `request` made with the freezer's filesystem synced and frozen (nothing is sent when that
+/// fails), and thawed after it however it ends.
+pub(crate) async fn checkpoint_around<Fut>(
+    freezer: &std::sync::Arc<dyn crate::freeze::FsFreezer>,
+    request: impl FnOnce() -> Fut,
+) -> DataCheckpointOutcome
+where
+    Fut: std::future::Future<Output = Result<DataCheckpointOutcome, RuntimeError>>,
+{
+    let answered =
+        crate::freeze::around_frozen(freezer, crate::freeze::FREEZE_WATCHDOG, request).await;
+    match answered {
+        crate::freeze::Guarded::NotApplicable(answer) | crate::freeze::Guarded::Held(answer) => {
+            answer.unwrap_or_else(|e| {
+                tracing::warn!("data checkpoint request failed: {e}");
+                DataCheckpointOutcome::NotDurable(e.to_string())
+            })
+        }
+        crate::freeze::Guarded::Skipped(why) => {
+            eprintln!(
+                "[guest-agent] data checkpoint skipped: the workspace could not be frozen ({why})"
+            );
+            DataCheckpointOutcome::NotDurable(format!("the workspace could not be frozen: {why}"))
+        }
+    }
+}
+
 /// What the host answered to `PullInbox`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PullInboxOutcome {
@@ -1021,6 +1125,10 @@ pub(crate) mod test_support {
         pub commit_turn_mode: u8,
         /// `(round, tail digest)` of every `CommitTurn` received.
         pub commit_turns_seen: Vec<(u32, String)>,
+        /// The `app_data` flag of every `CommitTurn` received, in order.
+        pub commit_turn_app_data: Vec<bool>,
+        /// The `manifest_hash` an accepting host answers with.
+        pub commit_turn_manifest_hash: String,
         /// Steers the host holds, by seq. A `PullInbox` returns those after its seq.
         pub inbox: Vec<(i64, String)>,
         /// Answer this many `PullInbox` calls with nothing before the steers show.
@@ -1205,6 +1313,7 @@ pub(crate) mod test_support {
             }
             "CommitTurn" => {
                 if let Ok(req) = vam_spec::v1::CommitTurnRequest::decode(&*request.payload) {
+                    host.commit_turn_app_data.push(req.app_data);
                     host.commit_turns_seen.push((
                         req.round,
                         req.checkpoint_digest
@@ -1215,6 +1324,7 @@ pub(crate) mod test_support {
                 let reply = match host.commit_turn_mode {
                     1 => Some(vam_spec::v1::CommitTurnResponse {
                         accepted: true,
+                        manifest_hash: host.commit_turn_manifest_hash.clone(),
                         ..Default::default()
                     }),
                     2 | 3 => {
@@ -1363,6 +1473,7 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use prost::Message;
+    use std::sync::Arc;
     use std::time::Duration;
     use vam_spec::v1::ResourceId;
     use vam_vsock::frame::{Frame, FrameType, MAX_PAYLOAD_SIZE};
@@ -1466,6 +1577,136 @@ mod tests {
                 vec![(4, digest.clone())]
             );
         }
+    }
+
+    /// Records the freezer calls; at the thaw it notes how many `CommitTurn`s the host had seen.
+    struct RecordingFreezer {
+        host: SharedMockHost,
+        fail_freeze: bool,
+        events: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl RecordingFreezer {
+        fn new(host: &SharedMockHost, fail_freeze: bool) -> Arc<Self> {
+            Arc::new(Self {
+                host: host.clone(),
+                fail_freeze,
+                events: Default::default(),
+            })
+        }
+        fn log(&self, what: impl Into<String>) {
+            self.events.lock().unwrap().push(what.into());
+        }
+        fn events(&self) -> Vec<String> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl crate::freeze::FsFreezer for RecordingFreezer {
+        fn applies(&self) -> bool {
+            true
+        }
+        fn sync(&self) -> std::io::Result<()> {
+            self.log("sync");
+            Ok(())
+        }
+        fn freeze(&self) -> std::io::Result<()> {
+            self.log("freeze");
+            if self.fail_freeze {
+                return Err(std::io::Error::from_raw_os_error(16));
+            }
+            Ok(())
+        }
+        fn thaw(&self) -> std::io::Result<()> {
+            let seen = self.host.lock().unwrap().commit_turns_seen.len();
+            self.log(format!("thaw after {seen} request(s)"));
+            Ok(())
+        }
+    }
+
+    /// Runs `checkpoint_around` with a request over a fresh mock-host stream.
+    async fn checkpoint_with(
+        host: &SharedMockHost,
+        freezer: &Arc<RecordingFreezer>,
+    ) -> DataCheckpointOutcome {
+        let freezer: Arc<dyn crate::freeze::FsFreezer> = freezer.clone();
+        let host = host.clone();
+        checkpoint_around(&freezer, || async move {
+            let mut stream = connect(&host);
+            request_data_checkpoint_on(&mut stream, &lease()).await
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_data_checkpoint_is_asked_between_the_freeze_and_the_thaw_with_app_data_set() {
+        let host = shared_host(None);
+        {
+            let mut h = host.lock().unwrap();
+            h.commit_turn_mode = 1;
+            h.commit_turn_manifest_hash = "subtree".into();
+        }
+        let freezer = RecordingFreezer::new(&host, false);
+        let outcome = checkpoint_with(&host, &freezer).await;
+        assert_eq!(outcome, DataCheckpointOutcome::Accepted("subtree".into()));
+        assert_eq!(
+            freezer.events(),
+            ["sync", "freeze", "thaw after 1 request(s)"],
+            "sync, freeze, request, thaw in order"
+        );
+        let h = host.lock().unwrap();
+        assert_eq!(h.commit_turn_app_data, [true]);
+        // The round and the digest carry nothing: the host ignores them.
+        assert_eq!(h.commit_turns_seen, vec![(0, String::new())]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_freeze_sends_no_data_checkpoint_request() {
+        let host = shared_host(None);
+        host.lock().unwrap().commit_turn_mode = 1;
+        let freezer = RecordingFreezer::new(&host, true);
+        let outcome = checkpoint_with(&host, &freezer).await;
+        assert!(
+            matches!(&outcome, DataCheckpointOutcome::NotDurable(why) if why.contains("frozen")),
+            "{outcome:?}"
+        );
+        assert_eq!(freezer.events(), ["sync", "freeze"]);
+        assert!(host.lock().unwrap().commit_turns_seen.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_data_checkpoint_still_thaws_and_is_not_durable() {
+        for mode in [2u8, 3, 0] {
+            let host = shared_host(None);
+            host.lock().unwrap().commit_turn_mode = mode;
+            let freezer = RecordingFreezer::new(&host, false);
+            let outcome = checkpoint_with(&host, &freezer).await;
+            assert!(
+                matches!(outcome, DataCheckpointOutcome::NotDurable(_)),
+                "mode {mode}: {outcome:?}"
+            );
+            assert_eq!(
+                freezer.events(),
+                ["sync", "freeze", "thaw after 1 request(s)"],
+                "mode {mode}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_data_checkpoint_that_fails_in_transit_still_thaws() {
+        let host = shared_host(None);
+        let freezer = RecordingFreezer::new(&host, false);
+        let as_dyn: Arc<dyn crate::freeze::FsFreezer> = freezer.clone();
+        let outcome = checkpoint_around(&as_dyn, || async {
+            Err::<DataCheckpointOutcome, _>(RuntimeError::Handler("no route to host".into()))
+        })
+        .await;
+        assert!(matches!(outcome, DataCheckpointOutcome::NotDurable(_)));
+        assert_eq!(
+            freezer.events(),
+            ["sync", "freeze", "thaw after 0 request(s)"]
+        );
     }
 
     #[tokio::test]

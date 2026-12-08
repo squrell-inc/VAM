@@ -35,6 +35,11 @@ pub const TYPE_WORKSPACE_COMMIT_FAILED: &str = "vam.v1.workspace.commit_failed";
 /// (DF-R4). Payload: app (folder under `workspace/`), dataFolder (the value, cut to 200
 /// characters), reason (`invalid`, `outside_app_folder`, `link`).
 pub const TYPE_WORKSPACE_APP_DATA_DIR_REFUSED: &str = "vam.v1.workspace.app_data_dir_refused";
+/// A data checkpoint was not taken (DF-R12): the data folders are over a limit, the read passed
+/// 5 s or failed. The previous checkpoint stays. Payload: reason (`over_bytes`, `over_entries`,
+/// `timeout`, `read_failed`), dirs (the session's data folders).
+pub const TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED: &str =
+    "vam.v1.workspace.app_data_checkpoint_failed";
 pub const TYPE_EGRESS_DECIDED: &str = "vam.v1.egress.decided";
 pub const TYPE_SECRET_ACCESSED: &str = "vam.v1.secret.accessed";
 pub const TYPE_SESSION_BOOTED: &str = "vam.v1.session.booted";

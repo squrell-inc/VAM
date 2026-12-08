@@ -402,6 +402,10 @@ pub struct SqliteWorkflowStore {
     /// Stop requests and workspace settlement of the sessions with a run
     /// being dispatched (AR-2.6). In memory: a restart has no dispatcher.
     pub session_ends: crate::session_end::SessionEnds,
+    /// Per-session state of data checkpoints: the "handler ran" mark, the generation of the
+    /// current call and its outcome (AD-5c.5). Lane 4's call path calls
+    /// `app_data.mark_handler_ran`.
+    pub app_data: crate::app_data::AppDataGate,
     /// Runs whose terminal state waits for the workspace to settle: the staged
     /// `(state, result_json)` once the run has finished (Wave 3b).
     pub(crate) deferred_runs: Mutex<std::collections::HashMap<String, Option<(String, String)>>>,
@@ -636,6 +640,7 @@ impl SqliteWorkflowStore {
             session_budgets: std::sync::RwLock::new(std::collections::HashMap::new()),
             thread_recorders: std::sync::RwLock::new(std::collections::HashMap::new()),
             session_ends: crate::session_end::SessionEnds::default(),
+            app_data: crate::app_data::AppDataGate::default(),
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
             effect_inflight: Mutex::new(std::collections::HashMap::new()),
             queue_wake: tokio::sync::Notify::new(),
@@ -3005,6 +3010,7 @@ impl SqliteWorkflowStore {
     /// Drop the recorder when its session ends, and the cards kept for it.
     pub fn remove_thread_recorder(&self, session_id: &str) {
         crate::skill_cards::forget_session(session_id);
+        self.app_data.forget(session_id);
         if let Ok(mut lock) = self.thread_recorders.write() {
             lock.remove(session_id);
         }
