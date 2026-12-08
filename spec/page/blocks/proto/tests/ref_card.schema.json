@@ -1,0 +1,2 @@
+{"type":"object","properties":{"revenue":{"type":"number"},"revenue_change":{"type":"number"},"orders":{"type":"integer"},
+"top_products":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"units":{"type":"integer"},"stock_state":{"type":"string","enum":["ok","low","out"]}}}}}}

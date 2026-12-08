@@ -54,12 +54,12 @@ into a clean Page from host templates and the org theme. A grammar trial runs fi
 Withdrawn: BK-R1, BK-R2, BK-R4, BK-R6, BK-R8, BK-R9, BK-R10, BK-R12, BK-R13, BK-R14, BK-R21, BK-R23, BK-R25, BK-R28
 
 **BK-R29** WHEN the phase starts, before `blocks.rs` is written, THE SYSTEM SHALL have the 20 trial tasks (research `trial-prompts.md`) written in Blocks by at least 2 models, recording per task and model: pass on first try, pass after one round of fed-back errors, Blocks tokens against the same task in HTML, and a screenshot, in the results fixture `spec/page/blocks/grammar-trial.md`.
-Proves: Unproven: results fixture spec/page/blocks/grammar-trial.md checked in the PR
-Status: pending
+Proves: spec/page/blocks/grammar-trial.md (rerun: Sonnet and Haiku 40/40 first try; VAM PR 356)
+Status: met (VAM PR 356)
 
 **BK-R30** WHEN the trial results are in THE SYSTEM SHALL lock `blocks/1` only if at least 85% pass on the first try and at least 95% after one fed-back round; otherwise change names and argument style from the results and run the trial again.
 Depends on: BK-R29. Proves: Unproven: results fixture shows the bar met; owner reads it before the lock
-Status: pending
+Status: met (VAM PR 356)
 
 **BK-R31** WHEN `vam_spec::blocks::check(program, manifest, snapshot, opts)` is called THE SYSTEM SHALL return a checked program with its warnings, or the issues found.
 Proves: Unproven: unit test vam-spec blocks check

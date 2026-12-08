@@ -1,0 +1,7 @@
+root = Page("Cash runway", [stats, runway], updated: data.updated_at)
+stats = Row([
+  Stat("Cash in bank", money(data.cash)),
+  Stat("Monthly burn", money(data.burn_monthly)),
+  Stat("Runway (months)", number(data.runway_months, 1)),
+])
+runway = Progress(data.runway_months, max: 18, label: "Runway toward 18 months")

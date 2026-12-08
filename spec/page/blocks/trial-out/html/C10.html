@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Habits today</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px}
+.card{max-width:340px;border:1px solid #ddd;border-radius:8px;padding:16px}
+h2{margin:0 0 4px;font-size:16px}
+ul{list-style:none;margin:8px 0 0;padding:0}
+li{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #eee}
+.t{flex:1}.t small{color:#666;display:block}
+form{margin:0}
+</style></head><body>
+<div class="card">
+<h2>Habits today</h2>
+<div>2 of 4 done</div>
+<ul>
+<li><span class="t">Meditate<small>12 day streak</small></span><span>Done</span></li>
+<li><span class="t">Read 20 pages<small>5 day streak</small></span>
+<form data-vam-action="mark_done"><input type="hidden" name="habit_id" value="2"><button>Done</button></form></li>
+<li><span class="t">Run<small>3 day streak</small></span><span>Done</span></li>
+<li><span class="t">No sugar<small>0 day streak</small></span>
+<form data-vam-action="mark_done"><input type="hidden" name="habit_id" value="4"><button>Done</button></form></li>
+</ul>
+</div>
+</body></html>

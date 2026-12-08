@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Event RSVPs</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px;max-width:600px}
+h1{font-size:20px}h2{font-size:16px}
+dl{display:grid;grid-template-columns:80px 1fr;gap:4px}dd{margin:0}
+form.add{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+label{display:flex;flex-direction:column;font-size:12px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:6px;border-top:1px solid #eee}
+form{margin:0}
+</style></head><body>
+<h1>Winter Launch Party</h1>
+<dl><dt>Date</dt><dd>2026-12-19 18:30</dd><dt>Place</dt><dd>The Boathouse, 12 Quay St</dd></dl>
+<h2>RSVP</h2>
+<form class="add" data-vam-action="rsvp">
+<label>Name<input name="name" maxlength="100" required></label>
+<label>Guests<input name="guests" type="number" min="0" max="10" value="0" required></label>
+<label>Vegetarian<select name="vegetarian"><option value="false">No</option><option value="true">Yes</option></select></label>
+<button>RSVP</button></form>
+<h2>Responses (9 guests so far)</h2>
+<table>
+<tr><th>Name</th><th>Guests</th><th>Vegetarian</th><th></th></tr>
+<tr><td>Ana Ruiz</td><td>2</td><td>Yes</td><td><details><summary>Cancel</summary><form data-vam-action="cancel_rsvp"><input type="hidden" name="id" value="1"><button>Confirm cancel</button></form></details></td></tr>
+<tr><td>Ben Okoye</td><td>4</td><td>No</td><td><details><summary>Cancel</summary><form data-vam-action="cancel_rsvp"><input type="hidden" name="id" value="2"><button>Confirm cancel</button></form></details></td></tr>
+<tr><td>Cara Lin</td><td>3</td><td>No</td><td><details><summary>Cancel</summary><form data-vam-action="cancel_rsvp"><input type="hidden" name="id" value="3"><button>Confirm cancel</button></form></details></td></tr>
+</table>
+</body></html>

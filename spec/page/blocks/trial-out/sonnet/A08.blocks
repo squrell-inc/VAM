@@ -1,0 +1,16 @@
+root = Page("Ticket triage", [stats, add, table])
+stats = Row([Stat("Open", number(data.open_count)), Stat("Urgent", number(data.urgent_count), tone: "danger")])
+add = Form("create_ticket", [
+  Input("subject", "Subject", required: true, maxLength: 200),
+  Select("priority", "Priority", ["low", "normal", "urgent"], required: true),
+  Input("description", "Description", multiline: true, maxLength: 4000),
+], submit: "Create ticket")
+table = Table(data.tickets, [
+  Col("Subject", item.subject),
+  Col("Customer", item.customer),
+  Col("Priority", Badge(item.priority, tone: {urgent: "danger", normal: "info", low: "muted"})),
+  Col("Age", ago(item.opened_at)),
+], actions: [
+  Button("Assign to me", "assign_to_me", values: {id: item.id}, tone: "neutral", when: !item.assigned_to_me),
+  Button("Close", "close_ticket", values: {id: item.id}, confirm: "Close this ticket?", tone: "danger"),
+], search: true, empty: "No open tickets")
