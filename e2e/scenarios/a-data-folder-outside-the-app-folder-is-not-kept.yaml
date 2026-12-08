@@ -1,0 +1,30 @@
+id: a-data-folder-outside-the-app-folder-is-not-kept
+title: A data folder that points outside its app folder is refused at the next session start
+description: >
+  A run saves an app page.json whose dataFolder is "../shared", outside the app folder. Once that session ends the file is in the workspace history. When the next session starts, the folder is left out of the session's data folders and a refusal event says so.
+tags: [workspace, apps]
+needs: process
+given:
+  - org-admin
+  - agent-with-shell
+when:
+  - chat: { text: "e2e-step:save Save the app manifest" }
+  - expect: { file: { path: notes/page.json, present: true } }
+  - chat: { text: "e2e-step:next Say hello", thread: new }
+  - expect: { event: workspace.app_data_dir_refused }
+then:
+  - expect: { run: succeeded }
+guards:
+  - vam:crates/vam-orchestrator/src/turn_commit.rs
+  - vam:crates/vam-orchestrator/src/session_end.rs
+  - vam:crates/vam-storage/src/workspace.rs
+  - vam:crates/vam-storage/src/manifest.rs
+mock:
+  - when: { step: next }
+    reply: { text: "Hello." }
+  - when: { step: save, toolName: write_file }
+    reply: { text: "Saved." }
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: notes/page.json, content: "{\"v\":1,\"format\":\"blocks/1\",\"dataFolder\":\"../shared\"}" } } }
+status: pending
+expectFail: { step: when.3, class: product }
