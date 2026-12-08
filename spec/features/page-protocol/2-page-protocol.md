@@ -4,7 +4,8 @@ code: PP
 lane: feat/page-protocol
 phase: 1b
 title: Page protocol
-status: verified
+status: shipped
+shipped_at: 2026-12-08
 verified_at: 2026-12-08T18:55Z
 verified_note: all requirements met except PP-R11, proven by the release cargo deny gate (the local cargo-deny panics on this workspace's metadata); the macOS print sheet (PP-R77) is checked with the owner at /release
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
