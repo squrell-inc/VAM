@@ -73,7 +73,7 @@ Status: met
 every model tool list and refuse a model call to it without dialing the broker, by MB-R17 and MB-R26
 with no new code path.
 Proves: ingest-is-never-offered-to-the-model; Unit: vam-orchestrator::host_tools::a_model_call_to_ingest_is_refused
-Status: pending
+Status: met
 
 **MEI-R3** WHEN a run reaches a terminal state and `dispatch_on_complete_for_terminal`
 (`api/mod.rs:5214`) has dispatched its OnComplete hooks THE SYSTEM SHALL call `ingest` once for that
@@ -82,7 +82,7 @@ run only when all hold: broker `vam.memory` is registered with an enabled approv
 stamped `app_id` is empty; and the run's stored RunSpec inputs carry a `prompt` string that is not
 empty after trimming. Otherwise vamd calls nothing; a stamp that fails under MS-R6 calls nothing.
 Proves: the-assistant-recalls-what-the-person-said-in-an-earlier-thread, a-shared-app-run-keeps-no-episode; Unit: vam-orchestrator::memory_ingest::{a_person_run_is_ingested_once, triggered_delegated_and_report_runs_are_not_ingested, a_shared_app_run_is_not_ingested, no_prompt_means_no_ingest, no_approved_broker_means_no_ingest, a_failed_stamp_means_no_ingest}
-Status: pending
+Status: met
 
 **MEI-R4** WHEN vamd calls `ingest` THE SYSTEM SHALL invoke it through `hsp_registry::invoke_admitted`
 with arguments `{text, said_at}` only, `text` being the `prompt` input exactly as the stored RunSpec
@@ -90,7 +90,7 @@ holds it and `said_at` the run's `created_at` as RFC 3339 UTC, the CallerContext
 `stamp_caller_context`, the run id and thread id of the run, and `idempotency_key`
 `ingest:<run_id>`; no tool result, model text, file, hook context or thread log record is read.
 Proves: the-assistant-recalls-what-the-person-said-in-an-earlier-thread; Unit: vam-orchestrator::memory_ingest::{ingest_gets_only_the_prompt_and_its_time, the_key_is_the_run_id}
-Status: pending
+Status: met
 
 **MEI-R5** WHEN the `ingest` call fails, is refused or passes 5 s THE SYSTEM SHALL leave the run's
 state, result and receipt unchanged and log no message text; a second call of
@@ -103,7 +103,7 @@ Status: met
 starts `Ingested f_`), `refused` (a typed `memory_` error) or `unavailable` (anything else), with no
 text and no fact id; the receipt gains no field (Open question 2).
 Proves: the-assistant-recalls-what-the-person-said-in-an-earlier-thread, a-message-with-a-secret-is-not-kept; Unit: vam-orchestrator::memory_ingest::{the_event_names_the_outcome_only, the_receipt_is_unchanged_by_ingest}
-Status: pending
+Status: met
 
 **MEI-R7** WHEN the broker receives `ingest` THE SYSTEM SHALL apply its locked gate first, which no
 rules file can loosen: `memory_scope_refused:` with the reason when `run_source` is not empty, when
@@ -123,7 +123,7 @@ Status: met
 MB-R7 splits it) THE SYSTEM SHALL answer `memory_refused: no secrets (locked rule)` and store
 nothing, not a redacted copy.
 Proves: a-message-with-a-secret-is-not-kept; Unit: vam-memory::ingest::secret_shaped_text_is_refused_whole
-Status: pending
+Status: met
 
 **MEI-R10** WHEN `ingest` has a missing, non-string or empty trimmed `text`, or a `said_at` that is
 missing, not RFC 3339, or later than the broker's clock plus 5 minutes THE SYSTEM SHALL answer
@@ -139,7 +139,7 @@ event (no text; fact id and text SHA-256, as MB-R28; detail lobe `episode`), wri
 source `said`, pinned false, run id and thread id from the request, valid-from = `said_at`, recorded
 = now) and its FTS5 row, and answer `Ingested f_<ULID>`.
 Proves: the-assistant-recalls-what-the-person-said-in-an-earlier-thread; Unit: vam-memory::ingest::{an_episode_is_one_event_one_text_row_one_fact, the_event_holds_no_text, valid_from_is_said_at}
-Status: pending
+Status: met
 
 **MEI-R12** WHEN `ingest` carries an `idempotency_key` already recorded for the same scope key THE
 SYSTEM SHALL answer the stored result and store nothing (MB-R13's table); the same text from another
@@ -169,7 +169,7 @@ each episode the existing entry shape with `category: "episode"`, `pinned: false
 `said_at` date; `scope: space` never returns an episode. The answer keeps MB-R23's shape and 4 KB
 limit, so vamd passes it unchanged (MS-R4).
 Proves: the-assistant-recalls-what-the-person-said-in-an-earlier-thread; Unit: vam-memory::recall::{episodes_and_facts_share_one_ranked_list, an_episode_is_marked_by_its_category, space_recall_never_returns_episodes}
-Status: pending
+Status: met
 
 **MEI-R16** WHEN an episode's text is over 300 chars in a `recall` answer THE SYSTEM SHALL return the
 FTS5 `snippet` of its matched words, at most 300 chars with `…` where text was cut, instead of the
@@ -186,7 +186,7 @@ Status: met
 **MEI-R18** WHEN the broker or vamd logs anything about `ingest` THE SYSTEM SHALL write no message
 text (MB-R21 extended to episodes).
 Proves: Unit: vam-memory::ingest::episode_text_is_never_logged, vam-orchestrator::memory_ingest::no_message_text_in_the_log
-Status: pending
+Status: met
 
 **MEI-R19** (docs only, no behaviour) WHEN M8 ships THE SYSTEM SHALL describe episodes in
 `docs/src/content/docs/hosted/memory.md`: what is kept (the person's own message that started a run,
@@ -195,7 +195,7 @@ delegated runs), the 4000-char and secret refusals, the `episode_memory` switch,
 categories cannot apply to verbatim messages, forget by id, and that forgotten words stay in the
 tenant file until purge or erase arrive (M10, M12).
 Proves: Unproven (docs only; the docs build checks the page)
-Status: pending
+Status: met
 
 **MEI-R20** WHEN M8 is verified THE SYSTEM SHALL have M7's harness rerun on the M8 build for the same
 answer model, judge and data, the new row `vam-keyword` (episodes now ranked with the 300-char
@@ -294,3 +294,9 @@ unchanged).
    thread log still holds the message); a re-send sweep is on the Later list.
 
 No requirement needs a new route, proto change or locked-decision change.
+
+## Spec changes
+
+| date | requirement | class | approved by | PR | note |
+|---|---|---|---|---|---|
+| 2026-12-08 | MEI-R6 (scenario `the-assistant-recalls-what-the-person-said-in-an-earlier-thread`) | A | orchestrator (fast-track) | M8 W0 | The scenario leaves out the check that run 1's receipt has no `memory.ingested` field: the harness has no way to assert a missing receipt field. The point is proven by the unit test `memory_ingest::the_receipt_is_unchanged_by_ingest`. |

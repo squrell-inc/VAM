@@ -43,7 +43,7 @@ search indexes, embeddings. No change to Ask a colleague.
 | M5 | Personal and Space kinds | M4 | `spec/features/memory/5-personal-and-space.md` | [x] |
 | M6 | Pinned brief | M4, M5 | `spec/features/memory/6-pinned-brief.md` | [x] |
 | M7 | Benchmark harness (LoCoMo, LongMemEval, mem0 OSS baseline) | M5 | tbd | [x] |
-| M8 | Episodic ingest | M7 | tbd | [ ] |
+| M8 | Episodic ingest | M7 | `spec/features/memory/8-episodic-ingest.md` | [x] |
 | M9 | Embeddings from model records + sqlite-vec, hybrid search | M8, model records | tbd | [ ] |
 | M10 | Strength score, tiers, daily sweep | M9 | tbd | [ ] |
 | M11 | Similar-fact check, `replaces` | M9 | tbd | [ ] |
@@ -870,7 +870,7 @@ test; selected as a dependent by any `vam-memory` change). W2 adds the run-end n
   failed at intake because of the `sk-` text (OQ11), class `harness`/`scenario`, S20 or S21 red. Checks:
   `scripts/e2e/run.sh --scenarios <S19..S22>,recall-is-never-offered-to-the-model,a-shared-app-run-cannot-reach-personal-memory`,
   `cargo run -p vam-e2e -- check`, `cargo test -p vam-e2e --test event_names_sync`.
-- [ ] **MEI-8.1** (W1, `brokers/vam-memory/**` + both memory broker pieces; MEI-R1, R7, R8, R9, R10, R11, R12, R13,
+- [x] **MEI-8.1** (W1, `brokers/vam-memory/**` + both memory broker pieces; MEI-R1, R7, R8, R9, R10, R11, R12, R13,
   R14, R15, R16, R17, R18 broker half): `MANIFEST_JSON` gains tool `ingest` (`SIDE_EFFECT_CLASS_MUTABLE_LOCAL`,
   `EFFECT_CLASS_IDEMPOTENT`) after `recall` and label `"recall,ingest"`, mirrored in `e2e/world/memory-broker.yaml`
   and `memory-broker-shared-app-memory.yaml`; `tools.rs` `INGEST` and its spec (description "Keep the person's
@@ -900,7 +900,7 @@ test; selected as a dependent by any `vam-memory` change). W2 adds the run-end n
   `the_import_cap_is_the_episode_cap`. Logs: no text, no `said_at` value with text. Read as identity code (scope
   ids only from `Caller`; a shared-App or triggered caller never writes). Tests: the spec's
   `vam-memory::{manifest,ingest,rules,store,import,remember,brief,recall,rebuild}` names.
-- [ ] **MEI-8.2** (W2, `crates/vam-orchestrator/**` + `vam-e2e/src/events.rs`; MEI-R2 unit, R3, R4, R5, R6, R18
+- [x] **MEI-8.2** (W2, `crates/vam-orchestrator/**` + `vam-e2e/src/events.rs`; MEI-R2 unit, R3, R4, R5, R6, R18
   vamd half): new `memory_ingest.rs` (`lib.rs` `pub mod memory_ingest`), one entry `pub async fn
   after_terminal(store, run_id, session_id)` returning `()`, called once at the end of
   `dispatch_on_complete_for_terminal` after the abort handling, only on the `Ok` path of `dispatch_on_complete`
@@ -922,7 +922,7 @@ test; selected as a dependent by any `vam-memory` change). W2 adds the run-end n
   (person-only, shared-App exclusion, ids only from the stamp, no tool/model/hook text read). Tests: the spec's
   `vam-orchestrator::{memory_ingest,host_tools}` names on `spawn_scripted_invoke_unix` /
   `spawn_hanging_echo_unix` brokers (paused tokio time for the 5 s cut).
-- [ ] **MEI-8.3** (W3, docs + flips; MEI-R19): `hosted/memory.md` episodes section with every point MEI-R19 lists
+- [x] **MEI-8.3** (W3, docs + flips; MEI-R19): `hosted/memory.md` episodes section with every point MEI-R19 lists
   (kept: the starting message, verbatim, per person x agent; never: tool, web, model text, shared Apps, triggered
   and delegated runs; 4000-char and secret refusals; `episode_memory`; `must_not` cannot apply to verbatim text;
   forget by id; forgotten words stay in the tenant file until M10/M12). Flip S19, S22 to `active` (drop
@@ -935,9 +935,9 @@ test; selected as a dependent by any `vam-memory` change). W2 adds the run-end n
 | Wave | Items | Turns green | Model | Budget | Depends on | Lane | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
 | M8 W0 | MEI-8.0 | S20, S21 (guards); S19, S22 red, right reason | Sonnet 5.5 low (four scenarios on existing patterns, one planned event name) | 45 min | approval | no | `CI: scenarios=the-assistant-recalls-what-the-person-said-in-an-earlier-thread,ingest-is-never-offered-to-the-model,a-shared-app-run-keeps-no-episode,a-message-with-a-secret-is-not-kept,recall-is-never-offered-to-the-model,a-shared-app-run-cannot-reach-personal-memory` | [x] | |
-| M8 W1 | MEI-8.1 | none alone (S19, S22 need W2's call); S20 now a real guard (ingest listed, hidden by label) | Sonnet 5.5 medium (broker export on the remember/import pattern; read the ingest gate as identity code) | 150 min | W0 | no | `CI: scenarios=ingest-is-never-offered-to-the-model,a-shared-app-run-keeps-no-episode,node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,recall-is-never-offered-to-the-model,the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,a-pinned-fact-is-in-the-next-threads-prompt,a-shared-app-brief-holds-only-space-facts` | [ ] | |
-| M8 W2 | MEI-8.2 | S19, S22 (with W1 merged) | Sonnet 5.5 high (run-end path; identity from the stamp, person-only, shared-App exclusion, fail closed on every read) | 150 min | W0 | no | `CI: scenarios=the-assistant-recalls-what-the-person-said-in-an-earlier-thread,a-message-with-a-secret-is-not-kept,a-shared-app-run-keeps-no-episode,ingest-is-never-offered-to-the-model,the-assistant-recalls-a-personal-preference-in-a-new-thread,the-assistant-remembers-a-preference-and-forgets-it-on-request,a-stopped-memory-broker-means-no-brief-and-the-run-goes-on,receipt-lists-each-external-effect-once,stop-ends-a-running-task-cleanly,stop-denies-a-pending-approval,effect-is-not-repeated-after-the-guest-crashes,schedule-is-saved-only-after-the-user-approves` | [ ] | |
-| M8 W3 | MEI-8.3 | S19, S22 `active` | Sonnet 5.5 medium (docs and flips) | 45 min | W1, W2 | no | `CI: scenarios=the-assistant-recalls-what-the-person-said-in-an-earlier-thread,ingest-is-never-offered-to-the-model,a-shared-app-run-keeps-no-episode,a-message-with-a-secret-is-not-kept,the-assistant-recalls-a-personal-preference-in-a-new-thread,a-pinned-fact-is-in-the-next-threads-prompt` | [ ] | |
+| M8 W1 | MEI-8.1 | none alone (S19, S22 need W2's call); S20 now a real guard (ingest listed, hidden by label) | Sonnet 5.5 medium (broker export on the remember/import pattern; read the ingest gate as identity code) | 150 min | W0 | no | `CI: scenarios=ingest-is-never-offered-to-the-model,a-shared-app-run-keeps-no-episode,node-init-installs-and-registers-the-memory-broker,the-assistant-remembers-a-preference-and-forgets-it-on-request,recall-is-never-offered-to-the-model,the-assistant-recalls-a-personal-preference-in-a-new-thread,space-memory-is-shared-within-its-space-only,a-shared-app-run-cannot-reach-personal-memory,a-pinned-fact-is-in-the-next-threads-prompt,a-shared-app-brief-holds-only-space-facts` | [x] | |
+| M8 W2 | MEI-8.2 | S19, S22 (with W1 merged) | Sonnet 5.5 high (run-end path; identity from the stamp, person-only, shared-App exclusion, fail closed on every read) | 150 min | W0 | no | `CI: scenarios=the-assistant-recalls-what-the-person-said-in-an-earlier-thread,a-message-with-a-secret-is-not-kept,a-shared-app-run-keeps-no-episode,ingest-is-never-offered-to-the-model,the-assistant-recalls-a-personal-preference-in-a-new-thread,the-assistant-remembers-a-preference-and-forgets-it-on-request,a-stopped-memory-broker-means-no-brief-and-the-run-goes-on,receipt-lists-each-external-effect-once,stop-ends-a-running-task-cleanly,stop-denies-a-pending-approval,effect-is-not-repeated-after-the-guest-crashes,schedule-is-saved-only-after-the-user-approves` | [x] | |
+| M8 W3 | MEI-8.3 | S19, S22 `active` | Sonnet 5.5 medium (docs and flips) | 45 min | W1, W2 | no | `CI: scenarios=the-assistant-recalls-what-the-person-said-in-an-earlier-thread,ingest-is-never-offered-to-the-model,a-shared-app-run-keeps-no-episode,a-message-with-a-secret-is-not-kept,the-assistant-recalls-a-personal-preference-in-a-new-thread,a-pinned-fact-is-in-the-next-threads-prompt` | [x] | |
 
 **Order:** W0 first. **W1 and W2 run in parallel** in separate worktrees: W1 is `brokers/vam-memory/**` and
 `e2e/world/memory-broker*.yaml` only, W2 is `crates/vam-orchestrator/**` and `crates/vam-e2e/src/events.rs` only,
@@ -1017,6 +1017,7 @@ Unproven until Roshan says so. Breakdown defaults below: pending approval.
 | 2026-12-07 | D2 = yes (Roshan 16:39Z): `MAX_AGENTS` 20 -> 5, PA-R201 and MD-R13 rows recorded. |
 | 2026-12-07 | Part 3 design (`design/memory-personal.md`) approved: coordinator for Roshan, P1 by Roshan. Broker internals (`design/memory-broker.md`) approved by Roshan, Q1-Q10 as recommended. Decision 25 added. Phases M4-M16 listed; release is one combined release planned by the coordinator. |
 | 2026-12-07 | M4 built on the phase branch: W0 stub + S7-S9; W1 store (event log, fact_texts, rules, rebuild); W3 remember/recall/docs; W2 host-only exports + node init memory + bundle. Mock gains `unoffered: true` so S8 can send a call the model was never offered (harness only, no `then` change). S7, S8, S9 and the must-stay-green set pass locally. PR into the lane waits for #320. |
+| 2026-12-08 | M8 W3 built: docs episodes section, S19 and S22 active, MEI-R1..R19 met; MEI-R20 pending, Unproven: paid runs wait for Roshan's word. Release note: a node that approved the M6 manifest re-approves and re-registers `vam.memory` (`manifest_is_subset`); vamd and broker ship together (an older broker answers `ingest` as unknown, outcome `unavailable`). Class A row on MEI-R6: S19 leaves out the receipt-has-no-field leg (no harness way to assert a missing field; unit-proven). |
 | 2026-12-07 | M4 phase review: all 28 requirements met, no blocking finding. Class A rows added (R7 stricter split, R12 unknown keys ignored, R13 idempotency table, one-call-at-a-time mutex, mock `unoffered` flag); docs say `recall` is called from M5. Tracked: tenant ids that differ only by case on case-insensitive filesystems (Linux production unaffected); idempotency table pruning with M10; S8 could assert the refusal text. |
 | 2026-12-07 | M4 closed: VAM #328 merged into the lane (a7ba726), CI green; spec verified. M5 (MS-R1..R21) and M6 (MPB-R1..R20, depends on M4 and M5) specs approved by the coordinator on Roshan's behalf. |
 | 2026-12-07 | M5 W1 built (MS-5.1): `personal`/`space` offered by `memory_tool::offer` at run start; `memory` arm dispatches `personal`/`space` to `answer_recall` (recheck from the leased run, `invoke_admitted` `recall` with `{scope, query, limit}` and the stamp, per-kind unavailable text); `stamp_caller_context` stamps `app_id` and fails closed on an unreadable App; receipt `writes` and the MS-R21 presence rule. No requirement flips (W3 turns S10-S12, S14 green). Scoreboard: unit tests memory_tool/caller_context/receipt/hsp_hooks/host_tools green, clippy `-D warnings` clean; scenarios 9 pass (S7, S8, M1/M2 neighbours, receipt/schedule/vault), S10-S12 and S14 still red at their expectFail step, 0 wrong. |
