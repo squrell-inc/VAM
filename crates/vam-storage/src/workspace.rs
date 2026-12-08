@@ -7,7 +7,7 @@ use crate::image_read::{
     ImageEntryKind, ImageLimits, ImageVisitor, ScanVisitor, TreeWriter, WalkReport,
 };
 use crate::instruction_template::{seed_plan_md_stub, seed_system_instruction_template};
-use crate::manifest::{ManifestManager, MerkleManifest};
+use crate::manifest::{DataCheckpointError, DataLimits, ManifestManager, MerkleManifest};
 use crate::path::validate_manifest_path;
 use crate::vam_dir::VAM_DIR;
 use sha2::{Digest, Sha256};
@@ -292,6 +292,15 @@ fn walk_tree(root: &Path, dir: &Path, visit: &mut dyn FnMut(&str, &fs::Metadata)
             walk_tree(root, &entry.path(), visit);
         }
     }
+}
+
+/// A stored data checkpoint: the hash of the manifest of the data folders and
+/// what was read to make it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataCheckpoint {
+    pub manifest_hash: String,
+    pub bytes: u64,
+    pub entries: u64,
 }
 
 pub struct WorkspaceManager {
@@ -915,6 +924,44 @@ impl WorkspaceManager {
             }
         }
         Ok(materialized)
+    }
+
+    /// Reads the named data folders into a manifest of just those files and stores
+    /// it (chunks first, then the manifest); HEAD does not move. On the image
+    /// backend the folders come from the session image, which the guest holds
+    /// frozen for the call (a copy of a filesystem nobody froze is not a
+    /// checkpoint). On the directory backend they are copied from the session
+    /// tree. The read stops as soon as the entries or bytes under `dirs` pass
+    /// `limits`. Takes the session's lock.
+    pub fn checkpoint_data(
+        &self,
+        session_id: &str,
+        workspace_id: &str,
+        dirs: &[String],
+        limits: &DataLimits,
+    ) -> Result<DataCheckpoint, DataCheckpointError> {
+        self.with_session_lock(session_id, || {
+            let (manifest, usage) = if self.backend == Drive9Backend::Ext4Image {
+                self.manifest_manager.build_subtrees_from_image(
+                    workspace_id,
+                    self.image_io.as_ref(),
+                    &self.layout.session_image_path(session_id),
+                    dirs,
+                    &ImageLimits::from_env(),
+                    limits,
+                )?
+            } else {
+                let tree = self.layout.session_dir(session_id).join("materialized");
+                self.manifest_manager
+                    .build_subtrees_from_tree(workspace_id, &tree, dirs, limits)?
+            };
+            let manifest_hash = self.manifest_manager.commit_manifest(&manifest)?;
+            Ok(DataCheckpoint {
+                manifest_hash,
+                bytes: usage.bytes,
+                entries: usage.entries,
+            })
+        })
     }
 
     /// Commits the modified session directory back, generating chunks, manifests, and updating HEAD.
@@ -3650,5 +3697,101 @@ mod ext4_image_tests {
         );
         assert!(!d.path().join("escape").exists());
         assert!(!m.layout().session_dir("s1").join("escape").exists());
+    }
+
+    fn checkpoint_limits() -> DataLimits {
+        DataLimits {
+            max_bytes: 1024 * 1024,
+            max_entries: 100,
+        }
+    }
+
+    #[test]
+    fn checkpoint_data_reads_only_the_data_folders_from_the_session_image() {
+        need_tools!();
+        let d = tempdir().unwrap();
+        let m = manager(d.path());
+        m.materialize("s1", "ws", &profile(), None, None, None)
+            .unwrap();
+        let scratch = d.path().join("scratch");
+        fs::create_dir_all(&scratch).unwrap();
+        guest_write(&m, "s1", &scratch, "app/data/rows.txt", b"row 1");
+        guest_write(&m, "s1", &scratch, "app/data/sub/more.txt", b"more");
+        guest_write(&m, "s1", &scratch, "app/scratch.txt", b"scratch");
+        let dirs = vec!["app/data".to_string()];
+        let ck = m
+            .checkpoint_data("s1", "ws", &dirs, &checkpoint_limits())
+            .unwrap();
+        assert_eq!((ck.bytes, ck.entries), (9, 3));
+        let manifest = m
+            .manifest_manager
+            .get_manifest("ws", &ck.manifest_hash)
+            .unwrap();
+        let paths: Vec<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["app/data/rows.txt", "app/data/sub/more.txt"]);
+        assert_eq!(m.head("ws").unwrap(), None, "HEAD does not move");
+        // Over a limit: refused, typed.
+        let over = m.checkpoint_data(
+            "s1",
+            "ws",
+            &dirs,
+            &DataLimits {
+                max_bytes: 1024,
+                max_entries: 2,
+            },
+        );
+        assert!(
+            matches!(over, Err(DataCheckpointError::OverEntries { limit: 2 })),
+            "{over:?}"
+        );
+        let over = m.checkpoint_data(
+            "s1",
+            "ws",
+            &dirs,
+            &DataLimits {
+                max_bytes: 6,
+                max_entries: 100,
+            },
+        );
+        assert!(
+            matches!(over, Err(DataCheckpointError::OverBytes { limit: 6 })),
+            "{over:?}"
+        );
+    }
+
+    #[test]
+    fn checkpoint_data_copies_the_data_folders_from_the_session_tree_on_the_directory_backend() {
+        let d = tempdir().unwrap();
+        let m = manager(d.path()).with_backend(Drive9Backend::Directory);
+        let tree = m
+            .materialize("s1", "ws", &profile(), None, None, None)
+            .unwrap();
+        fs::create_dir_all(tree.join("app/data")).unwrap();
+        fs::write(tree.join("app/data/rows.txt"), b"row 1").unwrap();
+        fs::write(tree.join("app/scratch.txt"), b"scratch").unwrap();
+        let dirs = vec!["app/data".to_string()];
+        let ck = m
+            .checkpoint_data("s1", "ws", &dirs, &checkpoint_limits())
+            .unwrap();
+        assert_eq!((ck.bytes, ck.entries), (5, 1));
+        let manifest = m
+            .manifest_manager
+            .get_manifest("ws", &ck.manifest_hash)
+            .unwrap();
+        let paths: Vec<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["app/data/rows.txt"]);
+        let over = m.checkpoint_data(
+            "s1",
+            "ws",
+            &dirs,
+            &DataLimits {
+                max_bytes: 4,
+                max_entries: 100,
+            },
+        );
+        assert!(
+            matches!(over, Err(DataCheckpointError::OverBytes { limit: 4 })),
+            "{over:?}"
+        );
     }
 }
