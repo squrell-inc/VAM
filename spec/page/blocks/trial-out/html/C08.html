@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Project status</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px}
+.card{max-width:360px;border:1px solid #ddd;border-radius:8px;padding:16px}
+h2{margin:0 0 8px;font-size:16px}
+dl{display:grid;grid-template-columns:1fr auto;gap:4px}
+dd{margin:0;text-align:right}
+.bar{height:10px;background:#e5e7eb;border-radius:5px;overflow:hidden}
+.bar i{display:block;height:100%;width:64%;background:#2563eb}
+ul{list-style:none;padding:0;margin:8px 0 0}
+li{display:flex;justify-content:space-between;padding:4px 0}
+.badge{font-size:12px;padding:1px 6px;border-radius:4px;background:#e5e7eb}
+.high{background:#fee2e2;color:#b91c1c}.medium{background:#fef3c7;color:#b45309}
+</style></head><body>
+<div class="card">
+<h2>Atlas migration</h2>
+<dl><dt>Owner</dt><dd>Priya Nair</dd><dt>Phase</dt><dd>Build</dd><dt>Due</dt><dd>2027-02-15</dd></dl>
+<p>64% done</p><div class="bar"><i></i></div>
+<h3>Open risks</h3>
+<ul>
+<li>Vendor API rate limits<span class="badge high">high</span></li>
+<li>Data cleanup backlog<span class="badge medium">medium</span></li>
+<li>Docs lag behind<span class="badge">low</span></li>
+</ul>
+</div>
+</body></html>

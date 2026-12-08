@@ -1,0 +1,68 @@
+/* VAM page base sheet. The app puts the theme variables (`:root { --vam-brand: ...; }`, names in the
+ * theme table) in `vam.base` before this file, and sets `data-vam-locked="logo brand"` on <html> from
+ * the theme's `locked` list. Page CSS is unlayered, so it beats `vam.base` but never `vam.locked`
+ * (important declarations in an earlier layer win). The fallbacks below are the VAM default theme. */
+@layer vam.locked, vam.base;
+
+@layer vam.base {
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    padding: var(--vam-space-m, 16px);
+    color: var(--vam-text, #1a1d21);
+    background: var(--vam-surface, #ffffff);
+    font-family: var(--vam-font-body, "Hanken Grotesk"), system-ui, sans-serif;
+    font-size: 16px;
+    line-height: 1.5;
+  }
+  h1, h2, h3, h4, h5, h6 { font-family: var(--vam-font-heading, "Hanken Grotesk"), system-ui, sans-serif; line-height: 1.25; }
+  code, kbd, pre, samp { font-family: var(--vam-font-mono, "IBM Plex Mono"), ui-monospace, monospace; }
+  small, .vam-muted { color: var(--vam-muted, #5b6470); }
+  hr { border: 0; border-top: 1px solid var(--vam-border, #e3e6ea); }
+  img, svg, video { max-width: 100%; height: auto; }
+  table { border-collapse: collapse; }
+  th, td { padding: var(--vam-space-s, 8px); border-bottom: 1px solid var(--vam-border, #e3e6ea); text-align: left; }
+  [data-vam-sort] th:not(tbody th) { cursor: pointer; }
+  [data-vam-message] { color: var(--vam-danger, #cf222e); }
+  a, a[data-vam-href] { color: var(--vam-brand, #1f6feb); cursor: pointer; text-decoration: underline; }
+  button, input[type="button"], input[type="submit"] {
+    padding: calc(var(--vam-space-s, 8px) / 2) var(--vam-space-m, 16px);
+    border: 0;
+    border-radius: var(--vam-radius, 8px);
+    background: var(--vam-brand, #1f6feb);
+    color: var(--vam-brand-text, #ffffff);
+    font: inherit;
+    cursor: pointer;
+  }
+  button:disabled, input:disabled { opacity: 0.6; cursor: default; }
+  .vam-accent { color: var(--vam-brand, #1f6feb); }
+  img[data-vam-logo] { display: block; max-height: 48px; width: auto; object-fit: contain; }
+  :where(.vam-surface-alt) { background: var(--vam-surface-alt, #f6f7f9); }
+  @media print {
+    body { padding: 0; }
+    .vam-print [data-vam-screen] { break-inside: avoid; }
+  }
+}
+
+/* Locked items: only when the theme's `locked` list names them. */
+@layer vam.locked {
+  :root[data-vam-locked~="brand"] a,
+  :root[data-vam-locked~="brand"] a[data-vam-href],
+  :root[data-vam-locked~="brand"] .vam-accent { color: var(--vam-brand, #1f6feb) !important; }
+  :root[data-vam-locked~="brand"] button,
+  :root[data-vam-locked~="brand"] input[type="button"],
+  :root[data-vam-locked~="brand"] input[type="submit"] {
+    background: var(--vam-brand, #1f6feb) !important;
+    color: var(--vam-brand-text, #ffffff) !important;
+  }
+  :root[data-vam-locked~="logo"] img[data-vam-logo] {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    max-height: 48px !important;
+    width: auto !important;
+    object-fit: contain !important;
+  }
+}

@@ -1015,6 +1015,721 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the caller's pages
+         * @description The pages the caller owns, most recently updated first. Another member's page is never
+         *     listed. Filter by `spaceId` and `kind`. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    spaceId?: string;
+                    kind?: "card" | "document" | "deck" | "app";
+                    pageSize?: number;
+                    pageToken?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The pages. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            pages: components["schemas"]["Page"][];
+                            pagination: {
+                                nextPageToken?: string;
+                            };
+                        };
+                    };
+                };
+                /** @description A bad kind, pageSize or pageToken. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a page and one version
+         * @description The page and its current version, or `?version=n`. `html` is the stored clean document;
+         *     `clean` is the cleaner's page (css, body, fonts, actions, assets) that the frame mounts.
+         *     Read from the content store: no VM runs. A page the caller does not own is 404, as a
+         *     missing one is. Scope `runs:write`.
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    version?: number;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The page and the version. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageRead"];
+                    };
+                };
+                /** @description `version` is not a whole number from 1. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page or version, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        /**
+         * Delete a page
+         * @description Drops the page, all its versions and their manifest files. Scope `runs:write`.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a page's versions
+         * @description Newest first. Scope `runs:write`.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The versions. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            versions: {
+                                version: number;
+                                /** Format: date-time */
+                                createdAt: string;
+                                runId: string;
+                                bytesTotal: number;
+                            }[];
+                        };
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/assets/{path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch a page asset
+         * @description The bytes of one asset of the current version, or of `?version=n`, with an allow-listed
+         *     `Content-Type` and `Cache-Control: private, immutable`. Scope `runs:write`.
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    version?: number;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                    /** @description The asset path as the page names it. */
+                    path: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The asset. */
+                200: {
+                    headers: {
+                        /** @description `private, immutable`. */
+                        "Cache-Control"?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "image/png": string;
+                        "image/jpeg": string;
+                        "image/webp": string;
+                        "image/gif": string;
+                        "image/avif": string;
+                        "image/svg+xml": string;
+                        "font/woff2": string;
+                    };
+                };
+                /** @description `version` is not a whole number from 1. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, version or asset, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The stored asset is of a type pages may not serve. */
+                415: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/theme": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the org theme
+         * @description The theme pages are drawn with: closed colour, font and size tokens, an optional logo,
+         *     the locked list, `locale` and `currency` (defaults `en`, `EUR`), the uploaded brand
+         *     fonts, and the bundled font families. The VAM default theme (no `updatedAt`) until an
+         *     org admin stores one, and when the stored row cannot be read. Requires `node:read`.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The theme. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeTheme"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `node:read`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set the org theme
+         * @description Stores the whole theme and answers as GET does. Requires `users:admin`.
+         *     Idempotency-Key is required. Every rule is checked before anything is stored.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutNodeThemeRequest"];
+                };
+            };
+            responses: {
+                /** @description The stored theme. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeTheme"];
+                    };
+                };
+                /** @description `InvalidArgument` (InvalidContract). An unknown token name, a colour that is not `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:` PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a bad `locale` or `currency`, a body over 96 KiB, or a missing Idempotency-Key. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `users:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/theme/fonts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the uploaded brand fonts
+         * @description Requires `node:read`.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The uploaded fonts, oldest first. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            fonts: components["schemas"]["ThemeFont"][];
+                        };
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `node:read`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/theme/fonts/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch a brand font
+         * @description The WOFF2 bytes, with the sha256 digest as the `ETag`. Requires `node:read`.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @example acme-regular */
+                    name: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The WOFF2 file. */
+                200: {
+                    headers: {
+                        /** @description The quoted sha256 digest of the file. */
+                        ETag?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "font/woff2": string;
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `node:read`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No font has this name. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Upload a brand font
+         * @description Stores a WOFF2 file under `name`, replacing the font of the same name. A repeat of the
+         *     same upload stores nothing new. At most 24 fonts, 2 MiB each. Requires `users:admin`.
+         *     Idempotency-Key is required.
+         *
+         */
+        put: {
+            parameters: {
+                query: {
+                    /** @description The CSS family name; it may not be a bundled family. */
+                    family: string;
+                    weight: number;
+                    style: "normal" | "italic";
+                };
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path: {
+                    /** @example acme-regular */
+                    name: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "font/woff2": string;
+                };
+            };
+            responses: {
+                /** @description The stored font. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ThemeFont"];
+                    };
+                };
+                /** @description `InvalidArgument`. The file does not start with `wOF2`, the family is a bundled one, the name, family, weight or style is not valid, or the Idempotency-Key is missing. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `users:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `AlreadyExists`. The node holds 24 fonts and `name` is a new one. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The file is over 2 MiB. */
+                413: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        /**
+         * Delete a brand font
+         * @description Requires `users:admin`.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @example acme-regular */
+                    name: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The font is gone. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Authenticated caller is missing `users:admin`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No font has this name. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `AlreadyExists`. A theme font token names this font's family; change the theme first. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/node/primary-agent": {
         parameters: {
             query?: never;
@@ -13135,6 +13850,118 @@ export interface components {
         PutAgentAdminsRequest: {
             /** @description The whole new list; 0 to 50 distinct, active user ids. */
             userIds: string[];
+        };
+        /** @description The closed token names. Each becomes `--vam-<kebab-name>` in a page. Omitted names take the VAM default. */
+        ThemeTokens: {
+            brand?: string;
+            brandText?: string;
+            surface?: string;
+            surfaceAlt?: string;
+            text?: string;
+            muted?: string;
+            border?: string;
+            success?: string;
+            warning?: string;
+            danger?: string;
+            info?: string;
+            /** @description A bundled or uploaded family. */
+            fontBody?: string;
+            /** @description A bundled or uploaded family. */
+            fontHeading?: string;
+            /** @description A bundled or uploaded family. */
+            fontMono?: string;
+            /** @example 8px */
+            radius?: string;
+            /** @example 8px */
+            spaceS?: string;
+            /** @example 16px */
+            spaceM?: string;
+            /** @example 32px */
+            spaceL?: string;
+        };
+        PutNodeThemeRequest: {
+            tokens?: components["schemas"]["ThemeTokens"];
+            /** @description A `data:` URL (PNG, JPEG, WebP, GIF, AVIF or SVG) of at most 64 KiB. */
+            logo?: string;
+            locked?: ("logo" | "brand")[];
+            /**
+             * @description A BCP 47 language tag such as `en` or `pt-BR`.
+             * @default en
+             */
+            locale: string;
+            /**
+             * @description Three capital letters.
+             * @default EUR
+             */
+            currency: string;
+        };
+        NodeTheme: {
+            tokens: components["schemas"]["ThemeTokens"];
+            logo?: string;
+            locked: ("logo" | "brand")[];
+            locale: string;
+            currency: string;
+            fonts: components["schemas"]["ThemeFont"][];
+            /** @description The bundled font families. */
+            bundledFonts: string[];
+            /** @description Unix seconds; absent for the VAM default. */
+            updatedAt?: number;
+        };
+        Page: {
+            /** @description `pg_` and 26 characters. */
+            pageId: string;
+            /** @enum {string} */
+            kind: "card" | "document" | "deck" | "app";
+            title: string;
+            /** @enum {string|null} */
+            size?: "s" | "m" | "l" | null;
+            spaceId: string;
+            /** @description The workspace path it was published from. */
+            path: string;
+            agent: {
+                urn?: string;
+                name?: string;
+            };
+            owner: {
+                userId?: string;
+                displayName?: string;
+            };
+            currentVersion: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        PageRead: {
+            page: components["schemas"]["Page"];
+            version: {
+                version: number;
+                /** Format: date-time */
+                createdAt: string;
+                html: string;
+                /** @description The lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings). */
+                clean: {
+                    [key: string]: unknown;
+                };
+                assets: {
+                    path: string;
+                    contentType: string;
+                    bytes: number;
+                    sha256: string;
+                }[];
+            };
+        };
+        ThemeFont: {
+            name: string;
+            family: string;
+            weight: number;
+            /** @enum {string} */
+            style: "normal" | "italic";
+            /** @description sha256 hex of the file. */
+            digest: string;
+            bytes: number;
+            /** @description Unix seconds. */
+            createdAt: number;
         };
     };
     responses: {

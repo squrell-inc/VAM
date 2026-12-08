@@ -320,6 +320,7 @@ pub fn check(root: &Path) -> Vec<CheckError> {
         check_scenario(&mut errors, &cat, &kebab, &p, stem, s);
         check_model(&mut errors, &p, s, sets.as_ref());
         check_cli_roots(&mut errors, root, &p, s);
+        check_body_files(&mut errors, root, &p, s);
     }
     for (id, n) in ids {
         if n > 1 {
@@ -1378,6 +1379,64 @@ fn check_scenario(
                         format!("{pos}: `idempotencyKey` is for writes; a get sends no key"),
                     ));
                 }
+                if x.is_raw() {
+                    if x.body.is_some() && x.body_file.is_some() {
+                        errors.push(CheckError::new(
+                            p,
+                            "identity-request",
+                            format!("{pos}: `body` and `bodyFile` are two bodies; use one"),
+                        ));
+                    }
+                    if x.pad_to.is_some() && x.body_file.is_none() {
+                        errors.push(CheckError::new(
+                            p,
+                            "identity-request",
+                            format!("{pos}: `padTo` pads a `bodyFile`; it needs one"),
+                        ));
+                    }
+                    if x.content_type.is_some() && x.body_file.is_none() {
+                        errors.push(CheckError::new(
+                            p,
+                            "identity-request",
+                            format!("{pos}: `contentType` is for a `bodyFile`; it needs one"),
+                        ));
+                    }
+                    if let Some(d) = &x.body_sha256 {
+                        let hex = d.len() == 64 && d.chars().all(|c| c.is_ascii_hexdigit());
+                        if !hex && !(d.starts_with("{{") && d.ends_with("}}")) {
+                            errors.push(CheckError::new(
+                                p,
+                                "identity-request",
+                                format!("{pos}: `bodySha256` is 64 hex digits or a `{{{{remembered}}}}` word"),
+                            ));
+                        }
+                    }
+                    if let Some(h) = &x.headers {
+                        for (name, m) in h {
+                            let ok = !name.is_empty()
+                                && match m {
+                                    serde_yaml::Value::String(_) => true,
+                                    serde_yaml::Value::Mapping(map) => {
+                                        map.len() == 1
+                                            && (map.get("present").is_some_and(|v| v.is_bool())
+                                                || map.get("matches").is_some_and(|v| {
+                                                    v.as_str().is_some_and(|r| {
+                                                        regex::Regex::new(r).is_ok()
+                                                    })
+                                                }))
+                                    }
+                                    _ => false,
+                                };
+                            if !ok {
+                                errors.push(CheckError::new(
+                                    p,
+                                    "identity-request",
+                                    format!("{pos}: header `{name}` is a string, `{{ present: bool }}` or `{{ matches: <regex> }}`"),
+                                ));
+                            }
+                        }
+                    }
+                }
                 if x.contains.as_deref() == Some("") || x.lacks.as_deref() == Some("") {
                     errors.push(CheckError::new(
                         p,
@@ -1658,6 +1717,27 @@ fn check_scenario(
                     }
                 }
             }
+        }
+    }
+}
+
+/// An `identity-request` `bodyFile` is a file under `world/fixtures`, with no `..`.
+fn check_body_files(errors: &mut Vec<CheckError>, root: &Path, p: &str, s: &Scenario) {
+    for (pos, st) in s.steps() {
+        let Step::IdentityRequest(x) = st else {
+            continue;
+        };
+        let Some(f) = &x.body_file else { continue };
+        let ok = !f.is_empty()
+            && !f.starts_with('/')
+            && !f.split('/').any(|c| c == "..")
+            && root.join("world").join("fixtures").join(f).is_file();
+        if !ok {
+            errors.push(CheckError::new(
+                p,
+                "identity-request",
+                format!("{pos}: `bodyFile` `{f}` is not a file under world/fixtures"),
+            ));
         }
     }
 }

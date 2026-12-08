@@ -1,0 +1,29 @@
+{
+ "type": "object",
+ "properties": {
+  "meetings": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "starts_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "attendees": {
+      "type": "integer"
+     },
+     "join_url": {
+      "type": "string"
+     },
+     "has_link": {
+      "type": "boolean"
+     }
+    }
+   }
+  }
+ }
+}

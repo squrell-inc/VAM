@@ -1,0 +1,26 @@
+# expect: ok
+# args: --manifest tests/petty.manifest.json --schema tests/petty.schema.json
+# Petty cash app: stats, add form, table with row actions, chart.
+root = Page("Petty cash", [stats, add, table, chart], updated: data.updated_at)
+stats = Grid([
+  Stat("Balance", money(data.totals.balance)),
+  Stat("Spent this month", money(data.totals.month), delta: percent(data.totals.month_change), good: "down"),
+  Stat("Waiting approval", data.totals.pending),
+], cols: 3)
+add = Form("add_expense", [
+  Input("note", "What for", required: true),
+  Number("amount", "Amount", min: 0, step: 0.01, required: true),
+  Select("category", "Category", data.categories, required: true),
+  Date("spent_on", "Date"),
+], submit: "Add")
+table = Table(data.expenses, [
+  Col("Date", date(item.spent_on)),
+  Col("What for", item.note),
+  Col("Category", item.category),
+  Col("Amount", money(item.amount)),
+  Col("Status", Badge(item.status, tone: {pending: "warning", approved: "success"})),
+], actions: [
+  Button("Approve", "approve", values: {id: item.id}, when: item.status == "pending"),
+  Button("Delete", "delete_expense", values: {id: item.id}, tone: "danger", confirm: "Delete this expense?"),
+], search: true, empty: "No expenses yet")
+chart = BarChart(data.by_category, item.name, item.total)

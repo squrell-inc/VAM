@@ -1,0 +1,6 @@
+{"v": 1, "format": "blocks/1", "page": "page.blocks",
+ "handler": {"command": ["python3", "handler.py"]},
+ "actions": {
+   "complete_task": {"input": {"id": {"type": "string", "required": true}}},
+   "snooze_task": {"input": {"id": {"type": "string", "required": true}, "days": {"type": "integer", "required": true}}}
+ }}

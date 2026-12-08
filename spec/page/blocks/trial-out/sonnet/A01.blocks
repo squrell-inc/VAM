@@ -1,0 +1,15 @@
+root = Page("Petty cash", [stats, add, table, chart])
+stats = Row([Stat("Balance", money(data.balance)), Stat("Spent this month", money(data.month_spend))])
+add = Form("add_expense", [
+  Input("note", "What for", required: true, maxLength: 200),
+  Number("amount", "Amount", min: 0, step: 0.01, required: true),
+  Select("category", "Category", data.categories, required: true),
+], submit: "Add")
+table = Table(data.expenses, [
+  Col("Date", date(item.date)),
+  Col("Note", item.note),
+  Col("Category", item.category),
+  Col("Amount", money(item.amount)),
+  Col("Status", Badge(item.status, tone: {pending: "warning", approved: "success"})),
+], actions: [Button("Approve", "approve", values: {id: item.id}, when: item.status == "pending")], empty: "No expenses yet")
+chart = BarChart(data.by_category, "name", "total")

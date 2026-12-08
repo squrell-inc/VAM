@@ -1,0 +1,4 @@
+# expect: ok
+# args: --kind card --schema tests/fixes.schema.json
+root = Page("F", [f])
+f = Form("go", [Select("cat", "Category", data.cats, required: true)])

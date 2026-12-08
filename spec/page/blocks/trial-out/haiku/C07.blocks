@@ -1,0 +1,9 @@
+root = Page("Low stock", [table])
+table = Table(data.items, [
+  Col("Name", item.name),
+  Col("SKU", item.sku),
+  Col("Stock left", item.stock),
+  Col("State", Badge(item.state, tone: {low: "warning", out: "danger", _: "muted"})),
+], actions: [
+  Button("Reorder", "reorder", values: {sku: item.sku, qty: item.reorder_qty}),
+], empty: "Nothing is running low")

@@ -1,0 +1,4 @@
+root = Page("Spending vs budget", [trend, month, note])
+trend = LineChart(data.months, "month", "spend", names: ["Spend"])
+month = Progress(data.this_month, max: data.budget, label: "This month against budget")
+note = Text("We are over budget this month.", tone: "danger", when: data.over_budget)

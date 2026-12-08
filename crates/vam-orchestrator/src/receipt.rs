@@ -401,6 +401,8 @@ pub struct Input {
     pub effects: Option<Vec<EffectRow>>,
     pub delegation: DelegationFacts,
     pub memory: MemoryFacts,
+    /// The pages the run published: `{callId, pageId, version, manifestHash}` per call (PG-R20).
+    pub pages: Vec<Value>,
 }
 
 // ---- gather -------------------------------------------------------------------------------
@@ -528,6 +530,7 @@ pub fn gather(
         effects,
         delegation: crate::delegation::receipt_facts(store, run_id),
         memory: crate::memory_tool::receipt_facts(store, run_id)?,
+        pages: crate::page_publish::receipt_lines(store, run_id),
     })
 }
 
@@ -1112,6 +1115,10 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
         }
         r.insert("memory".into(), Value::Object(memory));
     }
+    // PG-R20: one line per `page_publish` call that stored a version; absent with none.
+    if !input.pages.is_empty() {
+        r.insert("pages".into(), json!({ "lines": input.pages }));
+    }
     put(&mut r, "startedAt", input.facts.created_at.map(Value::from));
     put(&mut r, "endedAt", input.facts.ended_at.map(Value::from));
 
@@ -1517,6 +1524,7 @@ mod tests {
             effects: None,
             delegation: DelegationFacts::default(),
             memory: MemoryFacts::default(),
+            pages: vec![],
         }
     }
 

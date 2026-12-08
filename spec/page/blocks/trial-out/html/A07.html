@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Reading list</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px;max-width:600px}
+h1{font-size:20px}h2{font-size:16px}
+form.add{display:flex;gap:8px;align-items:end}
+label{display:flex;flex-direction:column;font-size:12px}
+ul{list-style:none;padding:0;margin:0}
+li{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #eee}
+.t{flex:1}.t small{color:#666;display:block}
+.badge{font-size:12px;padding:1px 6px;border-radius:4px;background:#e5e7eb}
+.reading{background:#dbeafe;color:#1d4ed8}.finished{background:#dcfce7;color:#15803d}
+form{margin:0}
+</style></head><body>
+<h1>Reading list</h1>
+<p><b>7</b> books finished this year</p>
+<h2>Add a book</h2>
+<form class="add" data-vam-action="add_book">
+<label>Title<input name="title" required></label>
+<label>Author<input name="author"></label>
+<button>Add</button></form>
+<h2>Books</h2>
+<ul>
+<li><span class="t">The Pragmatic Programmer<small>Hunt and Thomas</small></span><span class="badge">to read</span>
+<form data-vam-action="set_status"><input type="hidden" name="id" value="1"><input type="hidden" name="status" value="reading"><button>Start</button></form></li>
+<li><span class="t">Dune<small>Frank Herbert</small></span><span class="badge reading">reading</span>
+<form data-vam-action="set_status"><input type="hidden" name="id" value="2"><input type="hidden" name="status" value="finished"><button>Finished</button></form></li>
+<li><span class="t">Piranesi<small>Susanna Clarke</small></span><span class="badge finished">finished</span></li>
+</ul>
+</body></html>

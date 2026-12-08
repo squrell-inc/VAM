@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Mini CRM</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px;max-width:760px}
+h1{font-size:20px}h2{font-size:16px}
+.top{display:flex;gap:32px}.top b{font-size:24px;display:block}
+form.add{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+label{display:flex;flex-direction:column;font-size:12px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:6px;border-top:1px solid #eee}
+.badge{font-size:12px;padding:1px 6px;border-radius:4px;background:#e5e7eb}
+.Won{background:#dcfce7;color:#15803d}.Lost{background:#fee2e2;color:#b91c1c}
+form{margin:0}
+</style></head><body>
+<h1>Mini CRM</h1>
+<div class="top"><div><b>48</b>Contacts</div><div><b>5</b>Won this month</div></div>
+<h2>Add contact</h2>
+<form class="add" data-vam-action="add_contact">
+<label>Name<input name="name" required></label>
+<label>Email<input name="email" type="email" required></label>
+<label>Company<input name="company"></label>
+<label>Stage<select name="stage"><option>Lead</option><option>Qualified</option><option>Won</option><option>Lost</option></select></label>
+<button>Add</button></form>
+<h2>Contacts</h2>
+<table>
+<tr><th>Name</th><th>Email</th><th>Company</th><th>Stage</th><th></th></tr>
+<tr><td>Ella Hart</td><td>ella@northwind.example</td><td>Northwind</td><td><span class="badge Qualified">Qualified</span></td>
+<td><form data-vam-action="mark_won"><input type="hidden" name="id" value="1"><button>Mark won</button></form></td></tr>
+<tr><td>Omar Said</td><td>omar@globex.example</td><td>Globex</td><td><span class="badge Lead">Lead</span></td>
+<td><form data-vam-action="mark_won"><input type="hidden" name="id" value="2"><button>Mark won</button></form></td></tr>
+<tr><td>Yuki Mori</td><td>yuki@initech.example</td><td>Initech</td><td><span class="badge Won">Won</span></td><td></td></tr>
+</table>
+</body></html>

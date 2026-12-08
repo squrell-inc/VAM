@@ -1,0 +1,43 @@
+{
+ "type": "object",
+ "properties": {
+  "open_count": {
+   "type": "integer"
+  },
+  "urgent_count": {
+   "type": "integer"
+  },
+  "tickets": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "subject": {
+      "type": "string"
+     },
+     "customer": {
+      "type": "string"
+     },
+     "priority": {
+      "type": "string",
+      "enum": [
+       "low",
+       "normal",
+       "urgent"
+      ]
+     },
+     "opened_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "assigned_to_me": {
+      "type": "boolean"
+     }
+    }
+   }
+  }
+ }
+}
