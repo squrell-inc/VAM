@@ -93,6 +93,7 @@ pub mod notify_gateway;
 pub mod outbox;
 pub mod outcomes;
 pub mod owner;
+pub mod page_clean;
 #[cfg(test)]
 mod paging_store_tests;
 pub mod password;
