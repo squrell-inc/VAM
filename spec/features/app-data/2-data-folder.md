@@ -66,8 +66,8 @@ Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
 Status: pending
 
 **DF-R29** WHEN the session's data folders are read at start THE SYSTEM SHALL write `{dirs, checkpoint: null}` to `drive9/sessions/<sid>/app-data.json` by atomic rename; a checkpoint there is `{manifest_hash, taken_at_ms, turn_round}`, `turn_round` the newest turn commit round of the run when it was taken.
-Proves: app_data_state::tests::app_data_state_round_trips_and_a_missing_file_has_no_data_folders; app_data_state::tests::a_crash_before_the_rename_reads_the_previous_pointer
-Status: met
+Proves: app_data_state::tests::app_data_state_round_trips_and_a_missing_file_has_no_data_folders; app_data_state::tests::a_crash_before_the_rename_reads_the_previous_pointer (storage side; the vamd caller comes in waves 2 and 3)
+Status: pending
 
 **DF-R4** WHEN a `dataFolder` in HEAD resolves outside its app folder THE SYSTEM SHALL leave it out of `dirs` and write event `vam.v1.workspace.app_data_dir_refused`.
 Proves: a-data-folder-outside-the-app-folder-is-not-kept
@@ -94,8 +94,8 @@ Proves: an-app-call-reply-says-durable-after-the-checkpoint
 Status: pending
 
 **DF-R9** WHEN a checkpoint's chunks are stored THE SYSTEM SHALL then update `checkpoint {manifest_hash, taken_at_ms, turn_round}` in `app-data.json` by atomic rename, so a host crash before it keeps the previous pointer; the base is newer than a checkpoint only when its turn commit round is higher than `turn_round`.
-Proves: app_data_state::tests::the_pointer_moves_only_to_a_stored_manifest; app_data_state::tests::a_crash_before_the_rename_reads_the_previous_pointer; app_data_state::tests::the_base_is_newer_only_when_its_round_is_higher
-Status: met
+Proves: app_data_state::tests::the_pointer_moves_only_to_a_stored_manifest; app_data_state::tests::a_crash_before_the_rename_reads_the_previous_pointer; app_data_state::tests::the_base_is_newer_only_when_its_round_is_higher (storage side; the vamd caller comes in waves 2 and 3)
+Status: pending
 
 **DF-R10** WHEN an `app_data` commit arrives with no handler run since the last checkpoint THE SYSTEM SHALL refuse it with `FailedPrecondition`.
 Proves: Unproven (unit tests: vam-orchestrator app_data commit without call)
