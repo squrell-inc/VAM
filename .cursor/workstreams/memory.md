@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: memory
-current_phase: M9
+current_phase: M10
 design_docs:
   - design/memory.md
   - design/memory-personal.md
@@ -44,7 +44,7 @@ search indexes, embeddings. No change to Ask a colleague.
 | M6 | Pinned brief | M4, M5 | `spec/features/memory/6-pinned-brief.md` | [x] |
 | M7 | Benchmark harness (LoCoMo, LongMemEval, mem0 OSS baseline) | M5 | tbd | [x] |
 | M8 | Episodic ingest | M7 | `spec/features/memory/8-episodic-ingest.md` | [x] |
-| M9 | Embeddings from model records + sqlite-vec, hybrid search | M8, model records | tbd | [ ] |
+| M9 | Embeddings from model records + sqlite-vec, hybrid search | M8, model records | tbd | [x] |
 | M10 | Strength score, tiers, daily sweep | M9 | tbd | [ ] |
 | M11 | Similar-fact check, `replaces` | M9 | tbd | [ ] |
 | M12 | Erase hook (also the prompt store and per-run hook context rows), re-embed, rebuild | M9 | tbd | [ ] |
@@ -1233,3 +1233,4 @@ below: pending approval.
 | 2026-12-08 | M9 W3 built (MEB-9.3): `vam node init --embedding-model <id>` (record read from `GET /v1/models?output=embedding` before any write; four flags in `broker-memory.env`, re-run replaces; `<bin> manifest` gets the env file's flags); bench-only `bench-embed` (`bench.rs`) and bench system `vam-hybrid` (`vam-memory-bench retrieve` with the four flags and `--embedding-key-env`); docs `hosted/memory.md` Embeddings. E1, E3 active and green; E2 right-reason red at its `then` (wire format of int64, see MEB-9.3). MEB-R1, R2, R4, R8, R12, R17, R18, R19, R21, R22 `met` (R3, R6, R7, R9-R11, R13, R15, R16 already); R5, R14 `pending` with E2; R20 `pending` (paid runs wait for Roshan's word). Known gap: `vam upgrade` re-runs `node init --broker memory` without the flag, which writes the keyword-only file. |
 | 2026-12-08 | M9 spec-review fixes: vamd's M8 ingest now sends the embedding key (`embedding_bindings` + `resolve_embedding_secrets`, vault via `store.host_vault()` set by vamd) and absorbs usage against the run (MEB-R4, R8, R17); docs backfill wording corrected (recall with no vectors sends no request, MEB-R14); `vam upgrade` passes hidden `node init --keep-embedding` and so keeps the installed embedding model (closes the W3 known gap; class A row on MEB-R1). |
 | 2026-12-08 | M8 closed: VAM #336 merged into the lane (574eec9), CI green; review clean; MEI-R1..R19 met, R20 waits for paid runs. Tracked: log-absence tests are weak (thread-local subscriber), stamp-failure test reaches the shared-App branch first, duplicate `memory.ingested` on repeated terminal dispatch (harmless), a hung broker can add up to 5 s at run end. |
+| 2026-12-08 | M9 closed: VAM #337 merged into the lane (06f4fd4; also brings feat/model-registry), CI green; review fixes in (ingest embeds with the key and records usage; upgrade keeps the embedding model). MEB-R20 waits for paid runs. Tracked: mock provider accepted without a scripted-mode check of its own; an edited record still prices against install-time flags; usage lost when recall times out after the provider billed. Lane verified up to M9; M10+ not started. |

@@ -4,7 +4,8 @@ code: MEB
 lane: memory
 phase: M9
 title: Embeddings from model records and hybrid recall
-status: approved
+status: verified
+verified_on: 2026-12-08 (VAM #337, 06f4fd4); MEB-R20 unproven until Roshan approves the paid runs
 approved_by: coordinator for Roshan (standing rules, 2026-12-07 22:41Z); no paid benchmark runs until Roshan says so
 depends_on: [M4, M5, M7 (benchmark baseline), M8 (soft; see Dependencies), model records MR1 and MR2 merged into feat/memory]
 design: design/memory-broker.md (Decisions Q2, Q3, Q8, Q9, Q10 and the model records note; §3.1 Embedder adapter and Index rows; §3.5; §3.6; §4 re-embedding and "what goes to an external vector DB"; §6 row M9) and design/memory-personal.md (§4 decision P1, §12 P1); memory-broker.md wins where they differ. Model records: design/model-registry.md §3 "What the memory lane can rely on", §9 answers 1 and 3 (branch feat/model-registry)
