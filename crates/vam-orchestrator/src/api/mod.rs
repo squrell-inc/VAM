@@ -21,6 +21,7 @@ pub mod marketplaces;
 pub mod mcp_connections;
 pub mod mcp_oauth;
 pub mod me;
+pub mod models;
 pub mod node_notify;
 pub mod node_primary_agent;
 pub mod notifications;
@@ -184,6 +185,9 @@ pub fn router(state: AppState) -> Router {
             "/v1/node/allowed-models",
             allowed_models::allowed_models_route(),
         )
+        .route("/v1/models", get(models::list_models))
+        .route("/v1/node/models/{id}", models::node_model_route())
+        .route("/v1/node/model-usage", get(models::get_model_usage))
         .route(
             "/v1/node/primary-agent",
             node_primary_agent::node_primary_agent_route(),

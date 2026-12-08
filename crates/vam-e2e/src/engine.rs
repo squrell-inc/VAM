@@ -307,6 +307,9 @@ pub struct Engine {
     /// A step wrote the node's default assistant (`/v1/node/primary-agent`, `vam node pa`); the
     /// teardown clears it with the bootstrap key.
     node_primary_touched: bool,
+    /// A step wrote a model record (`/v1/node/models/<id>`, `vam node models`); the teardown
+    /// removes the operator's records, which puts a built-in it overrode back.
+    node_records_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
@@ -341,6 +344,7 @@ impl Engine {
             extra_models: Vec::new(),
             node_models_touched: false,
             node_primary_touched: false,
+            node_records_touched: false,
             node_gateway_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
             model_provider: None,
@@ -891,6 +895,27 @@ impl Engine {
         }
     }
 
+    /// Removes the operator's model records a scenario wrote, so a record it disabled does not
+    /// outlive it. Best effort, like the default assistant.
+    fn cleanup_node_records(&mut self) {
+        if !std::mem::take(&mut self.node_records_touched) {
+            return;
+        }
+        let Ok(list) = self.api.get("/v1/models") else {
+            return;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&list.body) else {
+            return;
+        };
+        for r in v["models"].as_array().into_iter().flatten() {
+            if r["source"] == "operator" {
+                if let Some(id) = r["id"].as_str() {
+                    let _ = self.api.delete(&format!("/v1/node/models/{id}"));
+                }
+            }
+        }
+    }
+
     /// Cancels the scenario's runs and ends their sessions. Catalog entries stay: their names are
     /// run-unique and the vamd is throwaway.
     fn cleanup_inner(&mut self) {
@@ -902,6 +927,7 @@ impl Engine {
         // be cleared while the connector is installed, and removing its marketplace uninstalls it.
         self.cleanup_connectors();
         self.cleanup_node_primary();
+        self.cleanup_node_records();
         self.cleanup_marketplaces();
         // The connection's credentials and host must not reach a later scenario's session.
         for id in std::mem::take(&mut self.ctx.mcp_connections) {

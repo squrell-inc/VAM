@@ -77,6 +77,8 @@ pub mod member_draft;
 pub mod memory_tool;
 pub mod mentions;
 pub mod metrics_scrape;
+pub mod model_records;
+pub mod model_usage;
 pub mod node_base;
 pub mod node_notify;
 pub mod notification_prefs;

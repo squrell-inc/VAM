@@ -813,7 +813,7 @@ pub async fn spawn_session_brokers(
     let session_owner_cache = session_owner.clone();
     tokio::spawn(async move {
         use std::sync::Arc;
-        use vam_inference::{AdvertisedToolsProvider, InferenceBrokerServer, ModelCatalog};
+        use vam_inference::{AdvertisedToolsProvider, InferenceBrokerServer};
 
         use crate::secrets::VaultSecretLookup;
 
@@ -839,7 +839,9 @@ pub async fn spawn_session_brokers(
             }
         }
 
-        let catalog = Arc::new(ModelCatalog::new());
+        // The session's snapshot of the shared list: a record changed later applies to sessions
+        // that start after it (MR-R6).
+        let catalog = store_clone_53.model_catalog();
         let secrets = Arc::new(
             VaultSecretLookup::new(vault_clone_53)
                 .with_caller(session_owner_53)
@@ -876,14 +878,19 @@ pub async fn spawn_session_brokers(
                         .get(model)
                         .map(|entry| crate::run_facts::endpoint_host(&entry.endpoint))
                         .unwrap_or_default();
-                    if let Err(error) = store_inf.record_model_call(
-                        bound,
-                        model,
-                        provider,
-                        &host,
-                        prompt_tokens,
-                        completion_tokens,
-                    ) {
+                    let model_id = catalog_inf.pricing_record_id(model).unwrap_or_default();
+                    if let Err(error) =
+                        store_inf.record_model_usage(&crate::run_facts::ModelUsage {
+                            run_id: bound,
+                            model_id: &model_id,
+                            model,
+                            provider,
+                            endpoint_host: &host,
+                            prompt_tokens,
+                            completion_tokens,
+                            cost_micro: spend_micro.unwrap_or(0),
+                        })
+                    {
                         tracing::warn!(run_id = bound, %error, "could not record the served model");
                     }
                 }
