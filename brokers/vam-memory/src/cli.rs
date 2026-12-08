@@ -98,6 +98,26 @@ pub enum Command {
         #[arg(long)]
         rules: Option<PathBuf>,
     },
+    /// Bench builds only: embed every pending text of a bench tenant in batches (MEB-R19). Refused
+    /// when the tenant holds any live row that is not a bench import, or a broker runs on the
+    /// state directory. Prints the requests and input tokens; records no usage.
+    #[cfg(feature = "bench")]
+    BenchEmbed {
+        /// The state directory (a test node's, never a live one).
+        #[arg(long)]
+        state_dir: PathBuf,
+        /// The bench tenant id.
+        #[arg(long)]
+        tenant: String,
+        #[command(flatten)]
+        embedding: EmbeddingArgs,
+        /// The environment variable that holds the embedding API key (never written anywhere).
+        #[arg(long)]
+        key_env: String,
+        /// The most texts per request.
+        #[arg(long, default_value_t = crate::bench::DEFAULT_BATCH)]
+        batch: usize,
+    },
 }
 
 #[cfg(test)]
@@ -144,6 +164,38 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(a.command, Some(Command::Import { .. })));
+    }
+
+    #[cfg(feature = "bench")]
+    #[test]
+    fn bench_embed_parses_in_a_bench_build() {
+        let a = Args::try_parse_from([
+            "vam-memory-broker",
+            "bench-embed",
+            "--state-dir",
+            "/x",
+            "--tenant",
+            "bench",
+            "--embedding-model-id",
+            "m",
+            "--embedding-model",
+            "m",
+            "--embedding-provider",
+            "mock",
+            "--embedding-dims",
+            "8",
+            "--key-env",
+            "K",
+        ])
+        .unwrap();
+        let Some(Command::BenchEmbed {
+            batch, embedding, ..
+        }) = a.command
+        else {
+            panic!("bench-embed");
+        };
+        assert_eq!(batch, 32);
+        assert_eq!(embedding.config().unwrap().unwrap().dims, 8);
     }
 
     #[test]

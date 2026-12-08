@@ -66,6 +66,12 @@ pub enum NodeCmd {
             value_name = "NAME"
         )]
         brokers: Vec<super::node_broker::Broker>,
+        /// The model record the memory broker embeds with (needs `--broker memory`): an enabled
+        /// record that makes `embedding`, read from the running node. Writes the broker's four
+        /// embedding flags and registers the matching manifest; a re-run with another id
+        /// replaces them. Without it the broker keeps keyword recall only.
+        #[arg(long, value_name = "RECORD_ID")]
+        embedding_model: Option<String>,
     },
     /// The notification channels this node offers (operator): show them, or set the adapter, the
     /// vault secret names it reads its tokens from, the org's kind defaults and the app URL.
@@ -198,6 +204,7 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
         kit,
         images,
         brokers,
+        embedding_model,
     } = cmd
     {
         let brokers = super::node_broker::dedupe(&brokers);
@@ -216,6 +223,7 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
             kit,
             images,
             brokers,
+            embedding_model,
             api_host: host,
             api_token: token,
         })

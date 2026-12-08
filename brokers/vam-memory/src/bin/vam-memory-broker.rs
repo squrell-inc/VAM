@@ -49,6 +49,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         println!("{counts}");
         return Ok(());
     }
+    #[cfg(feature = "bench")]
+    if let Some(Command::BenchEmbed {
+        state_dir,
+        tenant,
+        embedding,
+        key_env,
+        batch,
+    }) = &args.command
+    {
+        let Some(config) = embedding.config()? else {
+            return Err("bench-embed needs the four embedding flags".into());
+        };
+        let key = std::env::var(key_env).unwrap_or_default();
+        let counts = vam_memory::bench::bench_embed(state_dir, tenant, &config, &key, *batch)?;
+        println!("{counts}");
+        return Ok(());
+    }
     let (Some(socket), Some(state_dir)) = (args.socket.clone(), args.state_dir.clone()) else {
         Args::command()
             .error(

@@ -265,6 +265,7 @@ unchanged).
 | 2026-12-07 | MB-R9, MB-R10, MB-R11, MB-R16 | A | pending | spec | Episodes are left out of exact-text dedupe, fact caps and the unused retire; pin and unpin refuse an episode (MEI-R13, MEI-R14). |
 | 2026-12-07 | MB-R22, MB-R23 | A | pending | spec | Personal recall returns episodes in the same ranked list, `category: "episode"`, long ones as a 300-char snippet (MEI-R15, MEI-R16). |
 | 2026-12-07 | design memory-personal.md §2, §6 | A (FYI) | Roshan 2026-12-07 (broker Q1) | spec | "Not automatic extraction" and "memory learns only from `remember`" are amended by broker Q1: the person's own messages are kept as episodes. No route, proto or locked-decision change. |
+| 2026-12-08 | MEI-R6 (scenario `the-assistant-recalls-what-the-person-said-in-an-earlier-thread`) | A | orchestrator (fast-track) | M8 W0 | The scenario leaves out the check that run 1's receipt has no `memory.ingested` field: the harness has no way to assert a missing receipt field. The point is proven by the unit test `memory_ingest::the_receipt_is_unchanged_by_ingest`. |
 
 ## Open questions (each with a recommended answer)
 
@@ -295,9 +296,3 @@ unchanged).
    thread log still holds the message); a re-send sweep is on the Later list.
 
 No requirement needs a new route, proto change or locked-decision change.
-
-## Spec changes
-
-| date | requirement | class | approved by | PR | note |
-|---|---|---|---|---|---|
-| 2026-12-08 | MEI-R6 (scenario `the-assistant-recalls-what-the-person-said-in-an-earlier-thread`) | A | orchestrator (fast-track) | M8 W0 | The scenario leaves out the check that run 1's receipt has no `memory.ingested` field: the harness has no way to assert a missing receipt field. The point is proven by the unit test `memory_ingest::the_receipt_is_unchanged_by_ingest`. |

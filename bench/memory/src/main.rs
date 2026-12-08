@@ -57,8 +57,9 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Import the turns into a fresh state dir and recall per question (system `vam-keyword`).
-    /// No model call.
+    /// Import the turns into a fresh state dir and recall per question: system `vam-keyword`, or
+    /// with the four embedding flags `vam-hybrid` (embeds the turns first; the only network is the
+    /// embeddings request). No chat model call.
     Retrieve {
         #[arg(long)]
         turns: PathBuf,
@@ -69,6 +70,11 @@ enum Command {
         state_dir: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        #[command(flatten)]
+        embedding: vam_memory::cli::EmbeddingArgs,
+        /// The environment variable that holds the embedding API key (`vam-hybrid` only).
+        #[arg(long, default_value = "VAM_BENCH_EMBEDDING_KEY")]
+        embedding_key_env: String,
     },
     /// Answer, judge, score and report. Prints the planned call count and stops without `--yes`.
     Run {
@@ -171,9 +177,26 @@ fn run(args: Args) -> Result<(), String> {
             questions,
             state_dir,
             out,
+            embedding,
+            embedding_key_env,
         } => {
             let qs = pipeline::read_questions(&questions)?;
-            let rows = vam::retrieve(&turns, &qs, &state_dir)?;
+            let rows = match embedding.config().map_err(|e| e.to_string())? {
+                None => vam::retrieve(&turns, &qs, &state_dir)?,
+                Some(config) => {
+                    let key = std::env::var(&embedding_key_env).unwrap_or_default();
+                    if key.is_empty() {
+                        return Err(format!("{embedding_key_env} is not set"));
+                    }
+                    let embedder = vam_memory::embed::embedder_for(&config)?;
+                    let hybrid = vam::Hybrid {
+                        config: &config,
+                        embedder: embedder.as_ref(),
+                        key: &key,
+                    };
+                    vam::retrieve_hybrid(&turns, &qs, &state_dir, &hybrid)?
+                }
+            };
             normal::write_jsonl(&out, &rows)?;
             println!("retrieved for {} questions", rows.len());
             Ok(())

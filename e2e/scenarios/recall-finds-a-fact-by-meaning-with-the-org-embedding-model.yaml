@@ -40,5 +40,4 @@ mock:
     reply: { text: usage leaked }
   - when: { step: recall }
     reply: { text: ok }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active

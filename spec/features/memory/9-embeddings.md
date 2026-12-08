@@ -67,7 +67,7 @@ it SHALL add `--embedding-model-id <id> --embedding-model <modelName> --embeddin
 the flag it writes and registers exactly what M4 does (keyword only); a re-run with another id
 replaces the four flags and re-registers.
 Proves: node-init-installs-the-memory-broker-with-an-embedding-model
-Status: pending
+Status: met
 
 **MEB-R2** WHEN `vam-memory-broker manifest` runs with the four embedding flags THE SYSTEM SHALL print
 the M4 manifest plus: egress domain and secret binding `{logicalName: embedding-api-key, vaultKey:
@@ -78,7 +78,7 @@ the M4 manifest plus: egress domain and secret binding `{logicalName: embedding-
 `requiredSecrets: [embedding-api-key]` on `remember`, `recall` (and `ingest` when M8 has added it),
 and label `vam.embedding_model: <record id>`; without the flags it prints the M4 manifest unchanged.
 Proves: node-init-installs-the-memory-broker-with-an-embedding-model; Unit: vam-memory::manifest::{embedding_flags_add_egress_binding_and_label, no_flags_prints_the_m4_manifest, provider_table_matches_the_catalog_provider_defaults}
-Status: pending
+Status: met
 
 **MEB-R3** WHEN the broker starts with only some of the four embedding flags, an unknown provider, or
 dimensions outside 1 to 4096 THE SYSTEM SHALL exit non-zero before it listens and log which flag is
@@ -96,7 +96,7 @@ is missing, or that the vault refuses to give this broker (today `resolve_secret
 whole call on `PermissionDenied`, even for an optional binding), leaves the `vam.memory` call to go on
 without it, so the answer is keyword-only and never an error. Every other broker keeps today's rule.
 Proves: recall-finds-a-fact-by-meaning-with-the-org-embedding-model; Unit: vam-orchestrator::memory_tool::{recall_carries_the_embedding_key_when_bound, a_refused_embedding_key_does_not_fail_the_call}, vam-orchestrator::caller_context::other_brokers_still_fail_on_a_refused_optional_secret
-Status: pending
+Status: met
 
 **MEB-R5** WHEN the approved `vam.memory` manifest has no `vam.embedding_model` label, or the record it
 names is missing, disabled or no longer makes `embedding` THE SYSTEM SHALL send no embedding key on
@@ -125,7 +125,7 @@ SYSTEM SHALL first commit the save exactly as M4 and M8 do, then embed the text 
 store its vector; a failed embedding leaves the text pending and changes neither the answer nor the
 saved rows.
 Proves: recall-finds-a-fact-by-meaning-with-the-org-embedding-model; Unit: vam-memory::remember::{a_save_stores_its_vector, a_failed_embedding_still_saves_and_leaves_it_pending}
-Status: pending
+Status: met
 
 **MEB-R9** WHEN any call with a key reaches a scope key THE SYSTEM SHALL add up to 32 pending live texts
 of that scope key, oldest first, to the call's one embedding request (together with MEB-R8's text or
@@ -157,7 +157,7 @@ cosine 0.30 or more); it SHALL rank by reciprocal rank fusion, the sum over the 
 `1 / (60 + rank)`, ties newest first, and answer in the MB-R23 shape, limit and 4 KB. An episode over 300 chars returns MEI-R16's snippet
 when it is a keyword match, and its first 300 chars with `…` when only the vector list found it.
 Proves: recall-finds-a-fact-by-meaning-with-the-org-embedding-model; Unit: vam-memory::recall::{rrf_fuses_keyword_and_vector_lists, a_weak_vector_match_is_dropped, vectors_of_another_scope_key_are_never_candidates, a_vector_only_long_episode_is_cut_to_300_chars}
-Status: pending
+Status: met
 
 **MEB-R13** WHEN `recall` builds the vector list THE SYSTEM SHALL apply the scope key filter before the
 nearest-neighbour search, so a vector of another person, agent, Space or tenant is never a candidate
@@ -195,7 +195,7 @@ tokens 0 and cost `n * price.inputMicro / 1_000_000` rounded down; it records no
 no run id (MR §9 answer 3), and records the entry unpriced (model id empty, cost 0) when the record is
 gone. The rows then show in `GET /v1/node/model-usage` with no change there.
 Proves: recall-finds-a-fact-by-meaning-with-the-org-embedding-model; Unit: vam-orchestrator::memory_tool::{usage_is_stripped_before_the_model_sees_it, each_usage_entry_is_one_priced_call}
-Status: pending
+Status: met
 
 ### CI, bench and docs
 
@@ -205,7 +205,7 @@ no key, deterministically, from a fixed word-to-concept table shipped with the c
 record only on a node in scripted mock mode, as model records do. Unit tests use an `Embedder` trait
 fake that can fail, stall and return wrong dimensions; CI needs no network and no real model.
 Proves: recall-finds-a-fact-by-meaning-with-the-org-embedding-model; Unit: vam-memory::embed::mock_is_deterministic_and_offline
-Status: pending
+Status: met
 
 **MEB-R19** WHEN `vam-memory-broker bench-embed --state-dir <dir> --tenant <bench tenant> <four
 embedding flags> --key-env <VAR>` runs in a bench build (the same build feature as M7's importer)
@@ -213,7 +213,7 @@ THE SYSTEM SHALL embed every pending text of that tenant in batches, refuse a te
 no new marker) or while the broker holds the state lock, print the requests and input tokens, and record
 no usage (no run); a normal build has no such command.
 Proves: Unit: vam-memory::bench::{bench_embed_fills_a_bench_tenant, refuses_a_non_bench_tenant, absent_from_normal_builds}
-Status: pending
+Status: met
 
 **MEB-R20** WHEN M9 is verified THE SYSTEM SHALL have an M7 result for the same harness, answer model,
 judge and data run twice on the M9 build: keyword-only (no embedding flags) and hybrid with the named
@@ -221,7 +221,7 @@ record, three runs each, LoCoMo J for categories 1 to 4 and all 5 apart, LongMem
 type, tokens per answer; both are written in the tracker's M9 "Benchmark delta". M9's success measure
 is that hybrid beats keyword-only overall on both benchmarks beyond the run spread, with no question
 type worse by more than the spread plus 2 points.
-Proves: Unproven (benchmark report in the tracker; not CI); paid runs need the owner's word
+Proves: Unproven (benchmark report in the tracker; not CI); Unproven: paid runs wait for Roshan's word
 Status: pending
 
 **MEB-R22** WHEN M7's `vam-memory-bench` runs system `vam-hybrid` (added by M9; `vam-keyword` is
@@ -229,7 +229,7 @@ unchanged) THE SYSTEM SHALL embed the imported turns with the MEB-R19 library fu
 `vam_memory::recall::recall` in process with the key from `--embedding-key-env` and the same args,
 caller and `retrieved.jsonl` shape as MBM-R11, so MEB-R20's two rows differ only in retrieval.
 Proves: Unit: vam-memory-bench::vam::{hybrid_uses_the_embedder_fake, hybrid_and_keyword_share_one_retrieved_shape} (fake `Embedder`, no network)
-Status: pending
+Status: met
 
 **MEB-R21** WHEN M9 ships THE SYSTEM SHALL describe embeddings in
 `docs/src/content/docs/hosted/memory.md`: picking an embedding record, the `--embedding-model` flag,
@@ -237,7 +237,7 @@ which vault key and egress domain it uses, keyword fallback, where usage shows, 
 personal data kept in the tenant file, and that changing the model re-embeds gradually (MEB-R9,
 MEB-R10) until M12.
 Proves: Unproven (docs only; the docs build checks the page)
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
@@ -307,6 +307,8 @@ the 0.30 cut-off and RRF k from M7 results.
 | 2026-12-08 | MEB-R10, build note "sqlite-vec" | A/B | coordinator informed (Roshan's Q9 named sqlite-vec first) | W1 | sqlite-vec deferred behind `VectorIndex`; brute force first cut: vectors are little-endian f32 BLOBs in `fact_vectors` (migration 4), cosine in Rust over the scope key's rows only. The crate is not in the lock or the registry offline and adds a release-target and licence risk; a later `VectorIndex` impl swaps it in. Cost O(rows x dims) per recall. |
 | 2026-12-08 | MEB-R2, MEB-R18 | A | W1 default (tracker open question 2) | W1 | `mock` gets the same binding shape with vault key `mock/api-key` and no egress, so a key is present for the mock embedder (it ignores the value). |
 | 2026-12-08 | MEB-R2 | A | W1 default (tracker open question 3) | W1 | The manifest's egress domain is the provider URL's host (`api.openai.com`, `openrouter.ai`, `ai-gateway.vercel.sh`); the full URL stays in the broker's provider table. |
+| 2026-12-08 | MEB-R1 | A | W3 default (tracker) | W3 | `vam node init --embedding-model` reads the record before anything is written, so it needs a running node and an API key that can read models; a run without the flag writes the keyword-only file (it drops earlier embedding flags, so every init that keeps embeddings repeats the flag). |
+| 2026-12-08 | MEB-R4, MEB-R5 (scenario `recall-falls-back-to-keywords-when-the-embedder-is-down`) | A | W3 | W3 | M8 keeps each chat message as an episode, so the scenario's later chat messages no longer name "automobile". Its `then` still reads `"calls":2,` while the node prints int64 as strings (`"calls":"2"`); the scenario stays `pending` (R5, R14) until its owner corrects that line. |
 
 ## Open questions (each with a recommended answer)
 

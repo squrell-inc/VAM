@@ -3559,7 +3559,9 @@ impl Engine {
                     }
                 };
                 (
-                    format!("{name}{}", wp.binding_suffix.as_deref().unwrap_or("")),
+                    wp.binding_id.clone().unwrap_or_else(|| {
+                        format!("{name}{}", wp.binding_suffix.as_deref().unwrap_or(""))
+                    }),
                     kind,
                     wp.allowed_destinations.clone(),
                 )

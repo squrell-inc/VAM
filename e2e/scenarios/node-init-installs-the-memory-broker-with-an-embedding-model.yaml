@@ -35,5 +35,4 @@ when:
 guards:
   - vam:crates/vam-cli/src/cmd/node.rs
   - vam:crates/vam-cli/src/cmd/node_broker.rs
-status: pending
-expectFail: { step: when.1, class: product }
+status: active
