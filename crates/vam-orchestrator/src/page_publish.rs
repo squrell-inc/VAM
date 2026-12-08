@@ -15,7 +15,7 @@
 //! version, 200 pages a Space, 20 versions a page.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -710,7 +710,7 @@ impl FileSource for ImageFiles {
 
 /// Walks the image once for `wanted` and folds what it found into `state`.
 async fn image_pass(
-    image: &PathBuf,
+    image: &Path,
     wanted: HashSet<String>,
     state: &Arc<Mutex<ImageState>>,
 ) -> Result<HashSet<String>, PublishError> {
@@ -718,7 +718,7 @@ async fn image_pass(
         tracing::debug!(why, "page publish: image copy not read");
         typed("page_not_saved: the saved copy of this workspace cannot be read")
     };
-    let (image, to_walk) = (image.clone(), wanted.clone());
+    let (image, to_walk) = (image.to_path_buf(), wanted.clone());
     let reader = tokio::task::spawn_blocking(move || {
         let mut reader =
             vam_storage::MemoryReader::new(to_walk, MAX_VERSION_BYTES as u64, IMAGE_READ_TOTAL);
