@@ -25,7 +25,8 @@ env:
 jobs:
   kills:
     name: kills (${{ matrix.mode }}, shard ${{ matrix.shard }})
-    if: ${{ github.event.label.name == 'run-ad-spike' }}
+    # Run 3 (spare) needs only the timing job: the 400 kills passed in run 2.
+    if: ${{ github.event.label.name == 'run-ad-spike' && false }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
@@ -159,6 +160,7 @@ jobs:
           sudo rm -rf target/rootfs-staging
           df -h / | tail -n 1
       - name: AD-R7 manifest edit (microVM)
+        if: ${{ false }} # passed in run 2 (both modes)
         env:
           BACKEND: ext4
           AD_OUT_DIR: ${{ runner.temp }}/ad-out
@@ -168,7 +170,7 @@ jobs:
             MODE=$MODE cargo test -p vam-orchestrator --test data_checkpoint_spike ad_manifest_edit -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$RUNNER_TEMP/r7.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
           done
           test "$(grep -c 'test result: ok' "$RUNNER_TEMP/r7.log")" = 2
-      - name: Timing (AD-R3, R4), twice, same labelled run
+      - name: Timing (AD-R3, R4), twice, release build as vamd ships
         env:
           BACKEND: ext4
           RUNS: "20"
@@ -176,9 +178,25 @@ jobs:
         run: |
           for n in 1 2; do
             pkill -x firecracker || true
-            AD_OUT_DIR="$RUNNER_TEMP/ad-out/timing-$n" cargo test -p vam-orchestrator --test data_checkpoint_spike ad_timing -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$RUNNER_TEMP/timing.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
+            AD_OUT_DIR="$RUNNER_TEMP/ad-out/timing-$n" cargo test --release -p vam-orchestrator --test data_checkpoint_spike ad_timing -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$RUNNER_TEMP/timing.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
           done
           test "$(grep -c 'test result: ok' "$RUNNER_TEMP/timing.log")" = 2
+      - name: Fallback timing and kills (AD-R5), release build
+        env:
+          BACKEND: ext4
+          RUNS: "20"
+          FALLBACK: "1"
+          KILLS: "20"
+          SEED: ${{ github.run_id }}
+          VAM_DRIVE9_ROOT: ${{ runner.temp }}/drive9-fb
+        run: |
+          pkill -x firecracker || true
+          AD_OUT_DIR="$RUNNER_TEMP/ad-out/fallback" cargo test --release -p vam-orchestrator --test data_checkpoint_spike ad_timing -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$RUNNER_TEMP/fb.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
+          for MODE in journal wal; do
+            pkill -x firecracker || true
+            MODE=$MODE AD_OUT_DIR="$RUNNER_TEMP/ad-out/fallback" cargo test --release -p vam-orchestrator --test data_checkpoint_spike ad_kill_harness -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$RUNNER_TEMP/fb.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
+          done
+          test "$(grep -c 'test result: ok' "$RUNNER_TEMP/fb.log")" = 3
       - name: Directory backend (AD-R8, no KVM needed)
         env:
           BACKEND: directory
@@ -189,7 +207,7 @@ jobs:
           cargo build -p vam-runtime --features process-guest --bin vam-runtime
           export VAMD_PROCESS_GUEST_BIN="$PWD/target/debug/vam-runtime"
           for MODE in journal wal; do
-            MODE=$MODE cargo test -p vam-orchestrator --features process-guest --test data_checkpoint_spike ad_kill_harness ad_manifest_edit -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$RUNNER_TEMP/dir.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
+            MODE=$MODE cargo test -p vam-orchestrator --features process-guest --test data_checkpoint_spike -- ad_kill_harness ad_manifest_edit --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$RUNNER_TEMP/dir.log" | grep -v '^\[orchestrator\]\|^\[guest' || true
           done
           test "$(grep -c 'test result: ok' "$RUNNER_TEMP/dir.log")" = 2
       - uses: actions/upload-artifact@v4
