@@ -6,7 +6,10 @@ use prost::Message;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use vam_spec::v1::{ResumeFromSnapshotRequest, ShutdownRequest, VsockEnvelope};
+use vam_spec::v1::{
+    ResumeFromSnapshotRequest, RunAppHandlerRequest, RunAppHandlerResponse, ShutdownRequest,
+    VsockEnvelope,
+};
 use vam_vsock::frame::{Frame, FrameType};
 use vam_vsock::{
     handle_registration_handshake, host_dial, host_ping, ChallengeRegistry,
@@ -151,6 +154,44 @@ async fn registers_over_uds_answers_rpcs_and_exits_on_shutdown() {
     .await
     .unwrap();
     assert_eq!(resp.error.map(|e| e.code), Some(12), "UNIMPLEMENTED");
+
+    // RunAppHandler through the real dispatcher: a handler's state lands in the snapshot, or
+    // (kernel without Landlock ABI 4) the call is refused as UNAVAILABLE and nothing runs.
+    let app = dir.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    let resp = rpc(
+        &base,
+        "RunAppHandler",
+        RunAppHandlerRequest {
+            argv: ["sh", "-c", r#"echo '{"ok":true,"state":{"n":1}}'"#]
+                .map(String::from)
+                .to_vec(),
+            cwd: app.to_str().unwrap().to_string(),
+            timeout: Some(prost_types::Duration {
+                seconds: 10,
+                nanos: 0,
+            }),
+            snapshot_path: "snapshot.json".to_string(),
+            ..Default::default()
+        }
+        .encode_to_vec(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.method, "RunAppHandlerResponse");
+    if let Some(err) = resp.error {
+        assert_eq!(err.code, 14, "{}", err.message);
+        assert!(err.message.starts_with("machine_unavailable"));
+        assert!(!app.join("snapshot.json").exists());
+    } else {
+        let r = RunAppHandlerResponse::decode(&*resp.payload).unwrap();
+        assert_eq!(r.exit_code, 0);
+        assert!(r.snapshot_written, "{}", r.snapshot_error);
+        assert_eq!(
+            std::fs::read_to_string(app.join("snapshot.json")).unwrap(),
+            r#"{"n":1}"#
+        );
+    }
 
     let shutdown = ShutdownRequest {
         reason: "test".to_string(),

@@ -12,6 +12,7 @@ compile_error!(
 );
 
 pub mod agent;
+pub mod app_handler;
 pub mod compaction;
 pub mod context_window;
 pub mod denial_line;
