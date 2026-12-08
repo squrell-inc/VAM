@@ -1,0 +1,38 @@
+# Proves: PG-R2
+id: a-page-written-in-the-same-step-is-not-saved
+title: A page written in the same step as its publish is not saved
+description: >
+  One round writes late.html and calls page_publish on it before the turn is committed. The publish answers page_not_saved and the owner's page list stays empty, because publish reads the newest complete turn commit.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages
+when:
+  - chat: "e2e-step:late Write and publish late.html in one round"
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: page_not_saved } }
+  - identity-request: { as: org-admin, credential: key, path: /v1/pages, status: 200, fields: { pages: [] } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-runtime/src/skills.rs
+mock:
+  - when: { afterTool: write_file }
+    reply: { toolCall: { name: page_publish, args: { path: late.html, kind: document, title: Late } } }
+  - when: { afterTool: page_publish }
+    reply: { text: Done. }
+  - when: { step: late }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: late.html
+          content: |
+            <!doctype html>
+            <html lang="en"><head><meta charset="utf-8"><title>Late</title>
+            </head>
+            <body><h1>Late</h1></body></html>
+status: pending
+expectFail: { step: then.0, class: product }
