@@ -210,12 +210,12 @@ Status: pending
 Proves: Unproven (unit tests: vam-orchestrator app erase removes pages)
 Status: pending
 
-**PG-R29** WHEN `/pages/:pageId` opens a document or deck THE SYSTEM SHALL fetch HTML and assets with
+**PG-R29** WHEN the page side panel (PG-R32) opens a document or deck THE SYSTEM SHALL fetch HTML and assets with
 the user's token and turn assets into `data:` URLs.
 Proves: a-document-opens-in-the-viewer-and-prints; a-deck-opens-in-the-viewer
 Status: pending
 
-**PG-R30** WHEN the user presses Print in the viewer THE SYSTEM SHALL send bridge `print` so the page prints with its own `@media print`.
+**PG-R30** WHEN the user presses Print in the page side panel THE SYSTEM SHALL send bridge `print` so the page prints with its own `@media print`.
 Depends on: 1a spike result (print). Proves: a-document-opens-in-the-viewer-and-prints
 Status: pending
 
@@ -224,7 +224,7 @@ the page's size (S, M or L), in lane 1 tile mode (no runtime) when the card has 
 Proves: a-published-card-shows-in-chat-in-a-fixed-frame
 Status: pending
 
-**PG-R32** WHEN chat gets a card event of kind `document` or `deck` THE SYSTEM SHALL show an Open tile that goes to `/pages/:pageId`.
+**PG-R32** WHEN chat gets a card event of kind `document` or `deck` THE SYSTEM SHALL show an Open tile; WHEN the user clicks an Open tile or a page card in chat THE SYSTEM SHALL open the page in a side panel beside the chat (resizable, closable, the chat stays usable) and put `?page=<pageId>` in the URL. `/pages/:pageId` is only a deep link that renders the same panel content full width inside the signed-in layout, with the left sidebar kept.
 Proves: a-document-opens-in-the-viewer-and-prints
 Status: pending
 
@@ -244,11 +244,11 @@ Status: pending
 Proves: an-agent-publishes-a-document-and-the-owner-reads-it-back
 Status: pending
 
-**PG-R37** WHEN `/pages/:pageId` opens a document or deck THE SYSTEM SHALL mount the lane 1 frame with the runtime and auto height.
+**PG-R37** WHEN the page side panel opens a document or deck THE SYSTEM SHALL mount the lane 1 frame with the runtime and auto height.
 Proves: a-document-opens-in-the-viewer-and-prints; a-deck-opens-in-the-viewer
 Status: pending
 
-**PG-R51** WHEN the user picks a slide in the deck viewer (go to slide) THE SYSTEM SHALL send bridge `slide {n}` to the frame (PP-R56).
+**PG-R51** WHEN the user picks a slide in the side panel's deck view (go to slide) THE SYSTEM SHALL send bridge `slide {n}` to the frame (PP-R56).
 Proves: a-deck-opens-in-the-viewer
 Status: pending
 
@@ -284,3 +284,4 @@ Squrell-App `e2e/pages.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-08 | PG-R29, PG-R30, PG-R32, PG-R37, PG-R51 | B | coordinator for Roshan (his message 18:47Z: open pages in a side panel beside the chat, like Claude, never replacing the app) | none (docs) | viewer becomes a side panel beside the chat; `/pages/:pageId` stays as a deep link inside the signed-in layout; 2b DB-R52 "open" uses the same panel; no route or data change |
