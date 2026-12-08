@@ -845,6 +845,13 @@ mod imp {
         names
     }
 
+    /// The memory broker's argument file carries the embedding flags (`--embedding-model`).
+    fn has_embedding(dir: &Path) -> bool {
+        fs::read_to_string(dir.join("broker-memory.env"))
+            .map(|text| !crate::cmd::node_broker::embedding_args_in(&text).is_empty())
+            .unwrap_or(false)
+    }
+
     /// Repoints every `vam` link on PATH that resolves to `old` at `new`; returns the links.
     fn relink_on_path(path: &OsStr, old: &Path, new: &Path) -> Result<Vec<PathBuf>> {
         let old = old.canonicalize().unwrap_or_else(|_| old.to_path_buf());
@@ -935,6 +942,11 @@ mod imp {
         if !brokers.is_empty() {
             init.push("--broker".to_string());
             init.push(brokers.join(","));
+        }
+        // The memory broker's embedding model is kept as installed: `node init` without it
+        // would write the argument file keyword-only.
+        if has_embedding(broker_dir) {
+            init.push("--keep-embedding".to_string());
         }
         let shown = format!("{} {}", new_vam.display(), init.join(" "));
         if args.no_init {
@@ -1973,6 +1985,46 @@ mod imp {
             .unwrap();
             let init = fs::read_to_string(fx.new_bundle().join("init-args")).unwrap();
             assert_eq!(init.trim(), "node init --broker notify,web");
+        }
+
+        #[tokio::test]
+        async fn upgrade_node_keeps_the_installed_embedding_model() {
+            let run = |memory_env: Option<&'static str>| async move {
+                let fx = Fx::new();
+                fx.as_node();
+                let etc = tempfile::tempdir().unwrap();
+                fs::write(etc.path().join("broker-web.env"), "").unwrap();
+                if let Some(text) = memory_env {
+                    fs::write(etc.path().join("broker-memory.env"), text).unwrap();
+                }
+                let archive = node_bundle(&format!("vam-node-1.0.0-{NODE_TRIPLE}"), "1.0.0", 0);
+                let env = fx.env("0.1.0");
+                upgrade_node(
+                    &env,
+                    &args(false, None, false),
+                    &v("1.0.0"),
+                    &archive,
+                    etc.path(),
+                    &mut Vec::new(),
+                )
+                .await
+                .unwrap();
+                fs::read_to_string(fx.new_bundle().join("init-args"))
+                    .unwrap()
+                    .trim()
+                    .to_string()
+            };
+            let with = "BROKER_ARGS=--rules /etc/vam/memory-rules.yaml --embedding-model-id e \
+                        --embedding-model m --embedding-provider openai --embedding-dims 64\n";
+            assert_eq!(
+                run(Some(with)).await,
+                "node init --broker memory,web --keep-embedding"
+            );
+            // A keyword-only memory broker stays keyword-only: no flag.
+            assert_eq!(
+                run(Some("BROKER_ARGS=--rules /etc/vam/memory-rules.yaml\n")).await,
+                "node init --broker memory,web"
+            );
         }
 
         #[test]

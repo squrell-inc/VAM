@@ -44,6 +44,9 @@ pub struct Options {
     pub brokers: Vec<super::node_broker::Broker>,
     /// The model record the memory broker embeds with (`--embedding-model`).
     pub embedding_model: Option<String>,
+    /// With no `embedding_model`: reuse the embedding flags the memory broker's argument file
+    /// already has (`vam upgrade` passes this); the node is not called.
+    pub keep_embedding: bool,
     /// The global `--host` and `--token`, used to register the brokers.
     pub api_host: Option<String>,
     pub api_token: Option<String>,
@@ -713,6 +716,7 @@ pub async fn run_install(o: Options) -> Result<()> {
             )
             .await?,
         ),
+        None if o.keep_embedding => super::node_broker::kept_embedding(&root, &o.brokers),
         None => None,
     };
 
@@ -1165,6 +1169,7 @@ esac\n",
             images: Vec::new(),
             brokers: vec![],
             embedding_model: None,
+            keep_embedding: false,
             api_host: None,
             api_token: None,
         };
@@ -1223,6 +1228,7 @@ esac\n",
             images: Vec::new(),
             brokers: vec![],
             embedding_model: None,
+            keep_embedding: false,
             api_host: None,
             api_token: None,
         };

@@ -72,6 +72,11 @@ pub enum NodeCmd {
         /// replaces them. Without it the broker keeps keyword recall only.
         #[arg(long, value_name = "RECORD_ID")]
         embedding_model: Option<String>,
+        /// With no `--embedding-model`: keep the embedding flags the memory broker's argument
+        /// file already has (what `vam upgrade` passes, so an upgrade does not turn the broker
+        /// keyword-only). Reads that file only; the node is not called.
+        #[arg(long, hide = true)]
+        keep_embedding: bool,
     },
     /// The notification channels this node offers (operator): show them, or set the adapter, the
     /// vault secret names it reads its tokens from, the org's kind defaults and the app URL.
@@ -205,6 +210,7 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
         images,
         brokers,
         embedding_model,
+        keep_embedding,
     } = cmd
     {
         let brokers = super::node_broker::dedupe(&brokers);
@@ -224,6 +230,7 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
             images,
             brokers,
             embedding_model,
+            keep_embedding,
             api_host: host,
             api_token: token,
         })

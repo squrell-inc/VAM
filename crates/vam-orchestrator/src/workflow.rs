@@ -389,6 +389,9 @@ pub struct SqliteWorkflowStore {
         std::sync::RwLock<Option<std::sync::Arc<vam_telemetry::BroadcastEventBus>>>,
     pub(crate) audit_ledger:
         std::sync::RwLock<Option<std::sync::Arc<vam_telemetry::PartitionedAuditLedger>>>,
+    /// The daemon's secrets vault, for host paths that have only the store (the memory ingest
+    /// after a run ends, MEB-R4). Weak: the vault holds this store, and `vamd` owns the vault.
+    pub(crate) host_vault: std::sync::RwLock<Option<std::sync::Weak<crate::secrets::SecretsVault>>>,
     pub(crate) session_budgets: std::sync::RwLock<
         std::collections::HashMap<String, std::sync::Arc<vam_inference::SessionBudget>>,
     >,
@@ -629,6 +632,7 @@ impl SqliteWorkflowStore {
             connection: Mutex::new(connection),
             event_bus: std::sync::RwLock::new(None),
             audit_ledger: std::sync::RwLock::new(None),
+            host_vault: std::sync::RwLock::new(None),
             session_budgets: std::sync::RwLock::new(std::collections::HashMap::new()),
             thread_recorders: std::sync::RwLock::new(std::collections::HashMap::new()),
             session_ends: crate::session_end::SessionEnds::default(),
@@ -3001,6 +3005,21 @@ impl SqliteWorkflowStore {
 
     pub fn event_bus(&self) -> Option<std::sync::Arc<vam_telemetry::BroadcastEventBus>> {
         self.event_bus.read().ok().and_then(|lock| lock.clone())
+    }
+
+    /// Register the daemon's vault for store-only host paths (see `host_vault`).
+    pub fn set_host_vault(&self, vault: &std::sync::Arc<crate::secrets::SecretsVault>) {
+        if let Ok(mut lock) = self.host_vault.write() {
+            *lock = Some(std::sync::Arc::downgrade(vault));
+        }
+    }
+
+    /// The registered vault, or `None` when none is (tests, a store with no daemon).
+    pub fn host_vault(&self) -> Option<std::sync::Arc<crate::secrets::SecretsVault>> {
+        self.host_vault
+            .read()
+            .ok()
+            .and_then(|lock| lock.as_ref().and_then(std::sync::Weak::upgrade))
     }
 
     pub fn set_audit_ledger(&self, ledger: std::sync::Arc<vam_telemetry::PartitionedAuditLedger>) {

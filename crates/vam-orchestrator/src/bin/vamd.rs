@@ -549,6 +549,7 @@ async fn main() {
     let vault = Arc::new(
         SecretsVault::initialize(store.clone(), db_path).or_exit("secrets vault init failed"),
     );
+    store.set_host_vault(&vault);
     vault
         .import_env_secrets_if_enabled()
         .or_exit("importing secrets from the environment failed");

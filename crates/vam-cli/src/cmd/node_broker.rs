@@ -284,6 +284,36 @@ pub(crate) fn embedding_args_in(text: &str) -> Vec<String> {
     out
 }
 
+impl EmbeddingFlags {
+    /// The flags back from the eight words [`embedding_args_in`] reads; `None` unless all four are
+    /// there and the dimensions are a number.
+    pub(crate) fn from_args(args: &[String]) -> Option<Self> {
+        let get = |name: &str| {
+            args.chunks(2)
+                .find(|pair| pair.first().map(String::as_str) == Some(name))
+                .and_then(|pair| pair.get(1))
+                .cloned()
+        };
+        Some(Self {
+            id: get("--embedding-model-id")?,
+            model: get("--embedding-model")?,
+            provider: get("--embedding-provider")?,
+            dims: get("--embedding-dims")?.parse().ok()?,
+        })
+    }
+}
+
+/// `--keep-embedding`: the embedding flags the memory broker's argument file already has under
+/// `root`, when the memory broker is among `brokers`. No node call; `None` (keyword only) when
+/// the file is missing or has none, as `vam node init` without either flag does (MEB-R1).
+pub(crate) fn kept_embedding(root: &Path, brokers: &[Broker]) -> Option<EmbeddingFlags> {
+    if !brokers.contains(&Broker::Memory) {
+        return None;
+    }
+    let text = std::fs::read_to_string(under(root, &args_file(Broker::Memory))).ok()?;
+    EmbeddingFlags::from_args(&embedding_args_in(&text))
+}
+
 /// Read the record from the node and check it, before this run writes anything (MEB-R1). Needs a
 /// running node and a key that can read models; refuses otherwise.
 pub(crate) async fn resolve_embedding(
@@ -1418,6 +1448,30 @@ mod tests {
         assert!(embedding_args_in(&args_file_text(Broker::Memory, None)).is_empty());
         // Only the memory broker carries them.
         assert!(!args_file_text_with(Broker::Web, None, Some(&f)).contains("embedding"));
+    }
+
+    #[test]
+    fn keep_embedding_reads_the_flags_back_from_the_argument_file() {
+        let root = tempfile::tempdir().unwrap();
+        let file = under(root.path(), &args_file(Broker::Memory));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // No file: keyword only, as `node init` without either flag.
+        assert_eq!(kept_embedding(root.path(), &[Broker::Memory]), None);
+        let f = embedding_flags_from(&embed_list(json!({})), "mock-embed").unwrap();
+        std::fs::write(&file, args_file_text_with(Broker::Memory, None, Some(&f))).unwrap();
+        assert_eq!(kept_embedding(root.path(), &[Broker::Memory]), Some(f));
+        // Not the memory broker: nothing to keep.
+        assert_eq!(kept_embedding(root.path(), &[Broker::Web]), None);
+        // The M4 file has none.
+        std::fs::write(&file, args_file_text(Broker::Memory, None)).unwrap();
+        assert_eq!(kept_embedding(root.path(), &[Broker::Memory]), None);
+        // A file with only part of the four is not kept.
+        std::fs::write(
+            &file,
+            "BROKER_ARGS=--embedding-model-id a --embedding-model b\n",
+        )
+        .unwrap();
+        assert_eq!(kept_embedding(root.path(), &[Broker::Memory]), None);
     }
 
     #[test]
