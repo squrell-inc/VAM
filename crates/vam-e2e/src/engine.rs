@@ -923,7 +923,9 @@ impl Engine {
                 self.scrub(&r.body.chars().take(200).collect::<String>())
             ),
             Err(_) => {
-                eprintln!("vam-e2e: cleanup: node org sharing could not be switched back on (no answer)")
+                eprintln!(
+                    "vam-e2e: cleanup: node org sharing could not be switched back on (no answer)"
+                )
             }
         }
     }
