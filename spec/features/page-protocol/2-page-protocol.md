@@ -1,0 +1,421 @@
+---
+feature: page-protocol
+code: PP
+lane: feat/page-protocol
+phase: 1b
+title: Page protocol
+status: approved
+approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
+approved_at: 2026-12-08T09:50Z
+design: design/page-protocol.md on feat/page-protocol (sections 2, 3, 4.1 to 4.6, 5, 6, 8 phase 2, 9); https://claude.ai/artifact/KjXr2mSX9pQkEBcAa2793c
+tracker: https://claude.ai/artifact/CF1jcYoZCJuyuKh6TQWMMB
+repos:
+  - VAM           # vam-page, page_clean.rs, spec/page, theme tables and routes
+  - Squrell-App   # PageFrame, validator, link-out, bundled fonts, CSP
+new_routes:
+  - GET /v1/node/theme
+  - PUT /v1/node/theme
+  - GET /v1/node/theme/fonts
+  - PUT /v1/node/theme/fonts/{name}
+  - GET /v1/node/theme/fonts/{name}
+  - DELETE /v1/node/theme/fonts/{name}
+changed_routes: []
+owner_approval: Roshan 2026-12-08 09:05Z (all design recommendations)
+locked_decisions_relied_on:
+  - A Page is plain HTML, CSS and assets in a locked sandboxed frame with one runtime we ship; no model-written script; no network from the frame (approved background, design section 1).
+  - Cards and app pages are written in Blocks; documents and decks stay HTML; both end as the same clean Page (Roshan, 8 Dec 07:36Z). Blocks itself is 1c.
+  - Lane 2 owns page records and `page_publish`; this phase adds no built-in tool (design 4.2).
+  - Jig is unchanged (design section 7).
+  - The frame load method and the CSP findings come from 1a (spec page-protocol-1-frame-spike.md).
+  - Blocks research report `rust-ui/research/blocks/report.md` section 6 (questions 3 and 4), approved 09:05Z: one tone list, Jig's five plus `accent` and `muted` (PP-R59); theme fields `locale` and `currency`, defaults `en`, `EUR` (PP-R58).
+  - Design 4.4 (8 Dec): app-to-frame `slide {n}` for decks, and tile mode for display-only cards (PP-R56, PP-R57, PP-R72 to PP-R75).
+  - Answers recommended in design questions 7, 9, 11 and 12: lock logo and brand only; runtime in `VAM/spec/page/`; refuse, never strip; web `connect-src 'self' https:`.
+---
+
+# 1b: Page protocol
+
+Notes: line numbers are VAM `193165b` and Squrell-App `d61e7f6`. Cleaner requirements are proven
+by unit tests because no route reaches the cleaner until lane 2's `page_publish`.
+
+## Intent
+
+vamd can check an agent's HTML page and return a clean page or typed issues. The app shows a
+clean page in the locked frame with our runtime, the org theme and bundled fonts, and talks to it
+only through bridge v1. Org admins set the theme and brand fonts. The CSP is enforced.
+
+## Out of scope
+
+- Blocks compiler, host templates, server charts, `page.blocks` (1c).
+- `page_publish`, page records, versions, pins, dashboard (lane 2); `onAction` handlers (lanes 4, 6).
+- `page` catalog kind (design question 13); a `page_check` tool or CLI (Later).
+- Dark theme, per-App themes, more lockable items, bridge v2 (Later).
+- A Tauri print command (design question 8; only if 1a says so).
+
+## Requirements
+
+**PP-R1** WHEN `vam_page::clean(entry, files, opts)` is called THE SYSTEM SHALL return a `CleanPage`
+(design section 3) or all `PageIssue`s found, doing no I/O, and build `body` only from the allowlisted tree.
+Proves: Unproven (unit tests: vam-page clean)
+Status: pending
+
+**PP-R2** WHEN a page holds an element outside the format 1 lists, other than `script`, THE SYSTEM SHALL refuse it with `ElementNotAllowed`.
+Proves: Unproven (unit tests: vam-page elements and attributes)
+Status: pending
+
+**PP-R60** WHEN a page holds a `script` element THE SYSTEM SHALL refuse it with `ScriptNotAllowed`.
+Proves: Unproven (unit tests: vam-page elements and attributes)
+Status: pending
+
+**PP-R61** WHEN an element has an attribute outside the format 1 lists, other than `on*`, THE SYSTEM SHALL refuse it with `AttributeNotAllowed`.
+Proves: Unproven (unit tests: vam-page elements and attributes)
+Status: pending
+
+**PP-R62** WHEN an element has an `on*` attribute THE SYSTEM SHALL refuse it with `EventAttribute`.
+Proves: Unproven (unit tests: vam-page elements and attributes)
+Status: pending
+
+**PP-R63** WHEN the cleaner returns a `PageIssue` THE SYSTEM SHALL give its file and line, and for CSS also the column (design 4.2).
+Proves: Unproven (unit tests: vam-page issue position)
+Status: pending
+
+**PP-R3** WHEN inline SVG uses `href` other than `#id`, or `animate`/`set` targets `href` or `on*`,
+THE SYSTEM SHALL refuse the page.
+Proves: Unproven (unit tests: vam-page svg)
+Status: pending
+
+**PP-R4** WHEN a page link is `#id` THE SYSTEM SHALL keep it.
+Proves: Unproven (unit tests: vam-page links)
+Status: pending
+
+**PP-R5** WHEN `src`, CSS `url()` or `@font-face src` is not a workspace asset or a `data:image/*` URL
+of at most 32 KiB THE SYSTEM SHALL refuse it with `OutsideAddress`, `AssetMissing` or `AssetType`,
+types checked by magic bytes (PNG, JPEG, WebP, GIF, AVIF, SVG, WOFF2).
+Proves: Unproven (unit tests: vam-page assets)
+Status: pending
+
+**PP-R6** WHEN page CSS uses `@import` or `@namespace` THE SYSTEM SHALL refuse it with `CssImport`.
+Proves: Unproven (unit tests: vam-page css)
+Status: pending
+
+**PP-R64** WHEN page CSS sets a `--vam-*` property THE SYSTEM SHALL refuse it with `ReservedVariable`.
+Proves: Unproven (unit tests: vam-page css)
+Status: pending
+
+**PP-R65** WHEN a `style` attribute uses `!important` THE SYSTEM SHALL refuse it with `CssParse`.
+Proves: Unproven (unit tests: vam-page css)
+Status: pending
+
+**PP-R66** WHEN a page links local `.css` files THE SYSTEM SHALL inline them in source order and remove the `link` elements.
+Proves: Unproven (unit tests: vam-page css)
+Status: pending
+
+**PP-R7** WHEN a page uses a `data-vam-*` attribute not in design 4.3 THE SYSTEM SHALL refuse it with `ReservedAttribute`.
+Proves: Unproven (unit tests: vam-page reserved)
+Status: pending
+
+**PP-R8** WHEN an input is over a cap in design 4.1, or the smaller cap a caller passes, THE SYSTEM
+SHALL refuse it (`TooLarge`, `TooManyElements`, `TooDeep`, `TooManyAssets`, `AssetTooLarge`), byte caps before parsing.
+Proves: Unproven (unit tests: vam-page caps)
+Status: pending
+
+**PP-R9** WHEN a page lacks `alt`, labels, a bundled or named font, heading order, or uses a
+Chromium-only feature THE SYSTEM SHALL add a warning to `warnings` and still return the page.
+Proves: Unproven (unit tests: vam-page warnings)
+Status: pending
+
+**PP-R10** WHEN `page_clean.rs` runs the cleaner over the workspace head THE SYSTEM SHALL use
+`spawn_blocking`, a 2 s budget and `catch_unwind`, and on a panic or timeout return
+`page check failed, try again`, store nothing and log it; issues start with `invalid page: `.
+Proves: Unproven (unit tests: vam-orchestrator page_clean)
+Status: pending
+
+**PP-R11** WHEN `cargo deny` runs THE SYSTEM SHALL pass with an MPL-2.0 exception for `lightningcss`
+and `cssparser` only, like `webpki-roots` (`deny.toml:10-31`).
+Proves: Unproven (CI cargo deny job)
+Status: pending
+
+**PP-R12** WHEN the app is built THE SYSTEM SHALL vendor VAM `spec/page/` (`runtime.js`, `base.css`,
+`bridge.schema.json`, `fonts.json`) into Squrell-App `src/pageframe/spec/`, and a digest test SHALL
+fail on any drift, as `src/jig/specDigest.ts` does.
+Proves: Unproven (unit test: Squrell-App pageframe spec digest)
+Status: pending
+
+**PP-R13** WHEN a page uses `data-vam-screen`, `-go`, `-toggle`, `-sort` or `-filter` THE SYSTEM SHALL
+switch screens, toggle `hidden` and `aria-expanded`, sort and filter as in design 4.3, holding state in memory only.
+Proves: Unproven: runtime.js unit test (jsdom) screens, toggle, sort, filter
+Status: pending
+
+**PP-R14** WHEN the frame is in auto mode THE SYSTEM SHALL send `size` on resize, clamped 40 to 20 000.
+Proves: Unproven: runtime.js unit test (jsdom) size clamp
+Status: pending
+
+**PP-R15** WHEN `PageFrame` renders THE SYSTEM SHALL use one sandbox constant `allow-scripts allow-forms
+allow-modals` with `referrerpolicy="no-referrer"`, and a test SHALL fail on `allow-same-origin`,
+`allow-top-navigation*`, `allow-popups*`, `allow-downloads`, `allow-pointer-lock` or any `allow=`.
+Proves: Unproven (unit test: Squrell-App pageframe sandbox flags)
+Status: pending
+
+**PP-R16** WHEN the app builds the frame document THE SYSTEM SHALL put, in order, the frame CSP meta (design 4.5), `@font-face` rules, the layers, theme and `base.css`, locked items in `vam.locked`, page CSS, body and runtime.
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
+Status: pending
+
+**PP-R67** WHEN the app writes `@font-face` rules into the frame document THE SYSTEM SHALL write them as `data:` URLs and only for fonts named in the page's `fonts`.
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
+Status: pending
+
+**PP-R68** WHEN the app loads the frame document THE SYSTEM SHALL load it by the method 1a chose.
+Depends on: 1a spike result (load method).
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
+Status: pending
+
+**PP-R17** WHEN page CSS tries to override a locked logo or brand THE SYSTEM SHALL keep the locked value.
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
+Status: pending
+
+**PP-R18** WHEN a message reaches the app that is not from the frame window, not origin `"null"`, or
+fails the envelope, type, fields or rate of bridge v1 THE SYSTEM SHALL drop it with a console warning
+and count it, and after 100 drops stop listening (`Stopped`); the runtime accepts only `window.parent`.
+Proves: a-bad-bridge-message-is-dropped-and-a-flood-stops-the-frame
+Status: pending
+
+**PP-R19** WHEN the frame sends `open` with an http, https or mailto URL of at most 2 048 chars THE SYSTEM SHALL draw a confirm outside the frame.
+Proves: a-link-in-a-page-opens-only-after-the-app-confirms
+Status: pending
+
+**PP-R69** WHEN the open-link confirm is showing THE SYSTEM SHALL make the frame `inert`.
+Proves: a-link-in-a-page-opens-only-after-the-app-confirms
+Status: pending
+
+**PP-R70** WHEN the open-link confirm appears THE SYSTEM SHALL arm its buttons only after 0.5 s.
+Proves: a-link-in-a-page-opens-only-after-the-app-confirms
+Status: pending
+
+**PP-R71** WHEN the user answers the open-link confirm THE SYSTEM SHALL open the URL only if they confirmed.
+Proves: a-link-in-a-page-opens-only-after-the-app-confirms
+Status: pending
+
+**PP-R20** WHEN the frame sends `action` and the frame is `readOnly` or has no `onAction` THE SYSTEM
+SHALL answer `result {clickId, ok: false, message: "Actions are not available here"}`, and the runtime
+SHALL restore the fields and write the message as text into `[data-vam-message]`.
+Proves: an-action-in-a-read-only-page-is-refused-by-the-app
+Status: pending
+
+**PP-R21** WHEN no `ready` arrives within 3 s THE SYSTEM SHALL show the page `Static` with a reload banner.
+Proves: a-page-whose-runtime-does-not-start-shows-static
+Status: pending
+
+**PP-R22** WHEN the theme changes or the user reloads while a page is open THE SYSTEM SHALL rebuild
+the document and send `init` with `restore {screen, scrollY}`.
+Proves: Unproven: runtime.js unit test (jsdom) restore
+Status: pending
+
+**PP-R23** WHEN vamd starts THE SYSTEM SHALL create `node_theme` (single row) and `node_theme_fonts`
+as in design section 3, as `node_notify_settings` does (`node_notify.rs:151-162`).
+Proves: Unproven (unit test: vam-orchestrator theme tables)
+Status: pending
+
+**PP-R24** WHEN a caller with `node:read` sends `GET /v1/node/theme` THE SYSTEM SHALL answer
+`{tokens, logo?, locked, fonts, bundledFonts, updatedAt?}`, the VAM default when unset or unreadable (logged).
+Proves: an-org-admin-sets-the-theme-and-every-member-reads-it
+Contract: GET /v1/node/theme, 200, 401, 403
+Status: pending
+
+**PP-R25** WHEN a caller with `users:admin` sends `PUT /v1/node/theme` with an `Idempotency-Key`
+and a valid theme THE SYSTEM SHALL store it and answer as GET; without `users:admin` 403.
+Proves: an-org-admin-sets-the-theme-and-every-member-reads-it
+Contract: PUT /v1/node/theme, 200, 403
+Status: pending
+
+**PP-R26** WHEN a theme has an unknown name, a bad hex, contrast under 4.5:1 (text/surface,
+brandText/brand), an unknown font, a logo over 64 KiB or of a bad type, `locked` outside
+`logo`/`brand`, or is over 96 KiB THE SYSTEM SHALL answer 400 `InvalidContract` and store nothing.
+Proves: a-theme-that-breaks-the-rules-is-refused
+Contract: PUT /v1/node/theme, 400
+Status: pending
+
+**PP-R27** WHEN a caller with `node:read` sends `GET /v1/node/theme/fonts` THE SYSTEM SHALL list
+`{name, family, weight, style, digest, bytes, createdAt}` for each uploaded font.
+Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
+Contract: GET /v1/node/theme/fonts, 200, 401, 403
+Status: pending
+
+**PP-R28** WHEN a `users:admin` caller sends `PUT /v1/node/theme/fonts/{name}?family=&weight=&style=`
+with raw WOFF2 THE SYSTEM SHALL store it and return the record.
+Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
+Contract: PUT /v1/node/theme/fonts/{name}, 200, 403
+Status: pending
+
+**PP-R29** WHEN a `node:read` caller sends `GET /v1/node/theme/fonts/{name}` THE SYSTEM SHALL return
+the WOFF2 bytes with `ETag` = digest, or 404.
+Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
+Contract: GET /v1/node/theme/fonts/{name}, 200, 404
+Status: pending
+
+**PP-R30** WHEN a `users:admin` caller sends `DELETE /v1/node/theme/fonts/{name}` THE SYSTEM SHALL
+delete it with 204, or 404 if unknown.
+Proves: Unproven (unit tests: vam-orchestrator font delete)
+Contract: DELETE /v1/node/theme/fonts/{name}, 204, 404
+Status: pending
+
+**PP-R31** WHEN the theme or a font changes THE SYSTEM SHALL write an audit record with actor,
+route, changed token names and font digest.
+Proves: Unproven (unit tests: vam-orchestrator theme audit)
+Status: pending
+
+**PP-R32** WHEN the app loads THE SYSTEM SHALL use 12 bundled OFL WOFF2 Latin fonts from
+`public/fonts/`, Hanken Grotesk among them, and no Google Fonts link (`index.html:7-11`).
+Proves: Unproven (unit tests: Squrell-App bundled font file list and index.html)
+Status: pending
+
+**PP-R33** WHEN the web app is served THE SYSTEM SHALL send the enforced web CSP from design 4.5 with
+the runtime hash.
+Depends on: 1a spike result (CSP violation list fixed first). Proves: Unproven (unit tests: nginx.conf CSP header)
+Status: pending
+
+**PP-R34** WHEN a page link is `http(s):` or `mailto:` THE SYSTEM SHALL move it to `data-vam-href`.
+Proves: Unproven (unit tests: vam-page links)
+Status: pending
+
+**PP-R35** WHEN a page link is any other scheme or a relative page THE SYSTEM SHALL refuse it with `BadScheme`.
+Proves: Unproven (unit tests: vam-page links)
+Status: pending
+
+**PP-R36** WHEN a page has a meta refresh THE SYSTEM SHALL refuse it with `Redirect`.
+Proves: Unproven (unit tests: vam-page links)
+Status: pending
+
+**PP-R37** WHEN a `data-vam-action` name does not match `[a-z][a-z0-9_.-]{0,63}` THE SYSTEM SHALL refuse it with `BadActionName`.
+Proves: Unproven (unit tests: vam-page reserved)
+Status: pending
+
+**PP-R38** WHEN a `data-vam-action` name is valid THE SYSTEM SHALL list it in `actions`.
+Proves: Unproven (unit tests: vam-page reserved)
+Status: pending
+
+**PP-R39** WHEN a `#id` link is clicked in the frame THE SYSTEM SHALL send `scroll`.
+Proves: Unproven: runtime.js unit test (jsdom) scroll
+Status: pending
+
+**PP-R40** WHEN the app sends `print` THE SYSTEM SHALL show all screens, open `details` and call `print()`.
+Depends on: 1a spike result (print). Proves: Unproven: runtime.js unit test (jsdom) print
+Status: pending
+
+**PP-R41** WHEN the frame loads THE SYSTEM SHALL have the app fill `data-vam-logo` from the theme.
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
+Status: pending
+
+**PP-R42** WHEN a page is shown THE SYSTEM SHALL draw the logo in the label strip with the agent name and "Made by an agent".
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
+Status: pending
+
+**PP-R43** WHEN `format` is newer than the app THE SYSTEM SHALL show "Update the app to view this page".
+Proves: a-page-whose-runtime-does-not-start-shows-static
+Status: pending
+
+**PP-R44** WHEN a font PUT is not `wOF2` or its family is a bundled one THE SYSTEM SHALL answer 400.
+Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
+Contract: PUT /v1/node/theme/fonts/{name}, 400
+Status: pending
+
+**PP-R45** WHEN a font PUT is over 2 MiB THE SYSTEM SHALL answer 413.
+Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
+Contract: PUT /v1/node/theme/fonts/{name}, 413
+Status: pending
+
+**PP-R46** WHEN a font PUT would make a 25th font THE SYSTEM SHALL answer 409.
+Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
+Contract: PUT /v1/node/theme/fonts/{name}, 409
+Status: pending
+
+**PP-R47** WHEN a font PUT has a bad slug, weight or style THE SYSTEM SHALL answer 400.
+Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
+Contract: PUT /v1/node/theme/fonts/{name}, 400
+Status: pending
+
+**PP-R48** WHEN a font PUT lacks an `Idempotency-Key` THE SYSTEM SHALL refuse it, and a repeat with the same key SHALL not store the font twice.
+Proves: Unproven (unit tests: vam-orchestrator font idempotency)
+Contract: PUT /v1/node/theme/fonts/{name}, 400
+Status: pending
+
+**PP-R49** WHEN a font is named by a theme token and a `users:admin` caller sends `DELETE` for it THE SYSTEM SHALL answer 409 and delete nothing.
+Proves: a-font-the-theme-uses-cannot-be-deleted
+Contract: DELETE /v1/node/theme/fonts/{name}, 409
+Status: pending
+
+**PP-R50** WHEN the desktop app runs THE SYSTEM SHALL enforce the same CSP with `ipc: http://ipc.localhost` and a `devCsp` for Vite.
+Depends on: 1a spike result (CSP violation list fixed first). Proves: Unproven (read in review; desktop check on each webview recorded in the PR)
+Status: pending
+
+**PP-R51** WHEN a page file is not valid UTF-8 THE SYSTEM SHALL refuse it with `NotUtf8`.
+Proves: Unproven (unit tests: vam-page utf8)
+Status: pending
+
+**PP-R52** WHEN a page has a `link` element other than a local stylesheet THE SYSTEM SHALL refuse it with `ElementNotAllowed`.
+Proves: Unproven (unit tests: vam-page link elements)
+Status: pending
+
+**PP-R53** WHEN `<img data-vam-logo>` has a `src` THE SYSTEM SHALL refuse the page.
+Proves: Unproven (unit tests: vam-page logo)
+Status: pending
+
+**PP-R54** WHEN the runtime starts THE SYSTEM SHALL send `ready` once with `runtime` set to the sha256 of `runtime.js`.
+Proves: Unproven: runtime.js unit test (jsdom) ready hash
+Status: pending
+
+**PP-R55** WHEN a page uses a brand font deleted after publish THE SYSTEM SHALL show the fallback font stack with no error.
+Proves: Unproven (unit tests: Squrell-App pageframe font fallback)
+Status: pending
+
+**PP-R56** WHEN the app sends `slide {n}` (`n` a 1-based slide number) to a frame showing a deck THE SYSTEM SHALL show slide `n`.
+Note: bridge v1 checks it like every message (PP-R18), rate 10/s (design 4.4).
+Proves: Unproven: runtime.js unit test (jsdom) go to slide
+Status: pending
+
+**PP-R72** WHEN a frame that is not a deck receives `slide` THE SYSTEM SHALL ignore it.
+Proves: Unproven: runtime.js unit test (jsdom) slide ignored outside decks
+Status: pending
+
+**PP-R57** WHEN the app mounts a display-only card (a card with no actions) in chat or on the dashboard THE SYSTEM SHALL mount the cleaned page in tile mode, at a fixed size and with no runtime.
+Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
+Status: pending
+
+**PP-R73** WHEN a frame is in tile mode THE SYSTEM SHALL expect no `ready` and never show the `Static` state or a reload banner.
+Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
+Status: pending
+
+**PP-R74** WHEN the app mounts a card that has actions THE SYSTEM SHALL mount it with the runtime, as any other page.
+Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
+Status: pending
+
+**PP-R75** WHEN the theme changes while a tile-mode frame is shown THE SYSTEM SHALL rebuild its document and send it no message.
+Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
+Status: pending
+
+**PP-R58** WHEN a theme is stored THE SYSTEM SHALL hold `locale` and `currency` fields (defaults `en`, `EUR`) for Blocks format calls, and `PUT /v1/node/theme` SHALL answer 400 `InvalidContract` for a bad value.
+Proves: a-theme-that-breaks-the-rules-is-refused
+Contract: PUT /v1/node/theme, 400
+Status: pending
+
+**PP-R59** WHEN a theme is validated THE SYSTEM SHALL accept the tones Jig's five plus `accent` and `muted`, and refuse any other tone name.
+Proves: Unproven (unit tests: vam-orchestrator theme tones)
+Status: pending
+
+## Scenarios to add (pending)
+
+VAM `e2e/scenarios/` (process):
+- `an-org-admin-sets-the-theme-and-every-member-reads-it`
+- `a-theme-that-breaks-the-rules-is-refused`
+- `an-org-admin-uploads-a-brand-font-and-members-fetch-it`
+- `a-font-the-theme-uses-cannot-be-deleted`
+
+Squrell-App `e2e/page-frame.spec.ts`, Desktop Web, vamd mocked:
+- `a-page-shows-in-the-locked-frame-with-the-org-theme`
+- `a-link-in-a-page-opens-only-after-the-app-confirms`
+- `a-bad-bridge-message-is-dropped-and-a-flood-stops-the-frame`
+- `an-action-in-a-read-only-page-is-refused-by-the-app`
+- `a-page-whose-runtime-does-not-start-shows-static`
+
+## Spec changes
+
+| date | requirement | class | approved by | PR | note |
+|---|---|---|---|---|---|

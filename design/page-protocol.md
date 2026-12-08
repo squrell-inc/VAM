@@ -173,16 +173,22 @@ No new built-in tool: lane 2's `page_publish` returns the issues. A separate che
 
 ### 4.2b Blocks compiler (cards and app pages)
 
-New module `vam-spec/src/blocks.rs` (parser, checker, merge by name, compile to HTML), about 2k to 3k lines of Rust. Format id `blocks/1`. Full grammar in project files `rust-ui/research/engine.md` section 5.
+New module `vam-spec/src/blocks.rs` (parser, checker, renderer). Format `blocks/1`. Full grammar: project files `rust-ui/research/blocks/grammar.md`; summary and reasons: `rust-ui/research/blocks/report.md` (approved by Roshan 8 Dec 09:05Z).
 
-- A program is lines of `name = Expr`, entry `root`. Expressions: literals, lists, maps, component calls, `data.path`, `item.path` inside `Each`, `a ? b : c`, simple operators. No loops beyond `Each`, no user functions, no cycles, nothing evaluated as script.
-- First component set, about 20: Page, Section, Row, Column, Grid, Text, Heading, Stat, Badge, Image (workspace file only), Table, List, Form, Input, Number, Select, Toggle, Date, Button, BarChart, LineChart, PieChart, Html. Charts compile to SVG on the server.
-- `Html(...)` holds raw HTML and CSS for parts the list lacks; it goes through the cleaner in 4.2.
-- Checks at publish: grammar, known components and props, every `data.*` path against the snapshot schema, every action name against `page.json` (lane 4), caps (400 statements, 2 000 painted nodes, expression depth 16).
-- Output: plain page HTML with `data-vam-action` on forms and buttons, built from host templates in `VAM/spec/page/blocks/` and the org theme. It passes the cleaner by construction; the cleaner still runs on it.
-- Errors use the existing `JigError` path style, for example `/table/columns/3: unknown key "amont"`, returned by `page_publish`.
-- No `$state` in the first cut: tabs and panels compile to CSS and HTML state (`:checked`, `details`). Totals come from the handler's snapshot, not expressions.
-- Blocks is not Jig. Jig stays frozen for host cards; the two may share binding and error code.
+- **Shape.** One `name = Component(...)` per line, entry `root = Page(...)`, `#` comments, double quotes, commas required. Only the 1 to 3 required props go by position; all others are named. Duplicate names and unknown props are errors.
+- **29 components.** Layout: Page, Section, Row, Column, Grid, Tabs, Tab. Content: Heading, Text, Stat, Badge, Progress, KeyValue, Image (workspace file only), Link (host confirm). Data: Table, Col, List. Charts: BarChart, LineChart, PieChart (server SVG). Actions: Form, Input, Number, Select, Date, Toggle, Button. Escape: Html.
+- **Values are paths, never code.** `data.x` reads the snapshot; `item.x` only inside a Table, List or chart. Six format calls (`money number percent date datetime ago`), `"{path}"` inside strings, tone maps (`{paid: "success"}`). Operators only in `when:`. No ternary, arithmetic, aggregates, `Each` or `$state`: totals come from the handler's snapshot.
+- **Schema.** `data.*` paths are checked against `page.json` `schema` if given, else inferred from `snapshot.json`. An app page needs at least one of the two, or publish fails. Cards need a `page.json` only when they have actions.
+- **Actions** are checked at publish against `page.json`: name, each sent field, required inputs, types, enum options. `confirm:` compiles to an HTML popover two-step (no runtime change).
+- **Html** blocks are cleaned by 4.2, static (no data, no actions), CSS scoped to the block; in cards at most 8 KiB.
+- **Theme.** Tokens only: `tone` has 7 values (Jig's 5 + `accent`, `muted`), `size` and `gap` 3. A colour-like prop is an error naming the token. `money` and `date` use two new theme fields, `locale` and `currency` (defaults `en`, `EUR`); `money(v, "USD")` overrides.
+- **Layout.** No sizes. Under 520 px Rows stack, Grids go to one column (two for Stats), Tables scroll sideways.
+- **Caps.** App: 400 statements, 2 000 nodes, 64 KiB. Card: 80, 400, 16 KiB. Depth 16, lists 60/40, 12 columns, 3 row actions, 32 fields, 8 tabs, 6 series, rows painted 50 by default (max 200).
+- **Errors** for one repair round: `path + code + line:col + message + fix`, at most 20 per round, about 40 named codes, `JigError` path style.
+- **Render at open, on the server.** vamd renders a Blocks page with the latest snapshot when lane 2's page-version GET is called, and again after each action (lane 4), so charts and formats come from one Rust formatter and the frame needs no fill logic. Output is plain page HTML from host templates in `VAM/spec/page/blocks/`, with `data-vam-action` on forms and buttons; the cleaner still runs on it. The catalog digest is stored per page version.
+- **Evolution.** Additive only: new components and named props. Renames, removals or new positional slots need `blocks/2`.
+- **Edits** use the existing `edit_file` on `page.blocks`; patch-by-name is later.
+- Blocks is not Jig. Jig stays frozen; Blocks only copies its path style and tone names.
 
 ### 4.3 Runtime (declarative actions)
 
@@ -215,8 +221,9 @@ Every message: `{"vam": "bridge", "v": 1, "type": "...", ...}`. Names `[a-z][a-z
 | app to frame | `init` | `mode` (`auto` or `fixed`), `readOnly` (bool), `restore {screen, scrollY}` optional | once per load |
 | app to frame | `print` | none | 1/s |
 | app to frame | `result` | `clickId`, `ok` (bool), `message` (text, at most 1 KiB) optional | per action |
+| app to frame | `slide` | `n` (1-based slide number; decks only, ignored by other kinds) | 10/s |
 
-App accepts only when `event.source === frame.contentWindow`, `event.origin === "null"`, envelope, type and fields match, and the rate holds. The runtime accepts only from `window.parent`. `action` with `readOnly` or no `onAction` gets `result {ok: false, message: "Actions are not available here"}`. A reload after an action is the app rebuilding the document with `restore`; no message. Any later message is bridge v2; the app then speaks both.
+App accepts only when `event.source === frame.contentWindow`, `event.origin === "null"`, envelope, type and fields match, and the rate holds. The runtime accepts only from `window.parent`. `action` with `readOnly` or no `onAction` gets `result {ok: false, message: "Actions are not available here"}`. A reload after an action is the app rebuilding the document with `restore`; no message. A theme change is not a message: the app rebuilds the document (state diagram). **Tile mode** (display-only cards in chat and on the dashboard, that is cards with no actions): the app mounts the cleaned page with no runtime, so no `ready` is expected, the frame never enters `Static` and shows no reload banner; it has a fixed size. Cards with actions mount with the runtime as usual. Added 8 Dec with Roshan's approval of "go to slide" and the Blocks research. Any later message is bridge v2; the app then speaks both.
 
 ### 4.5 Frame, theme delivery and app hardening
 
@@ -285,7 +292,7 @@ App accepts only when `event.source === frame.contentWindow`, `event.origin === 
 
 1. **Frame spike and first hardening.** Results table for the three webviews (blob vs srcdoc, `#id` and `:target`, `popover`, `details name`, `:has()`, `submit` under `allow-forms` + `form-action 'none'`, `print()` in a frame, IPC unreachable, inherited CSP with the runtime hash, `data:` fonts); `withGlobalTauri` off; web CSP report-only. Size S. Depends on nothing. Split because it fixes the delivery and print path, and report-only needs a release in the field.
 2. **Page protocol.** `vam-page` cleaner and `page_clean.rs`; `spec/page` runtime, base sheet, bridge schema; `PageFrame`, validator, link-out confirm; theme tables and routes; bundled fonts; CSP enforced on web and desktop. Size M. Depends on phase 1.
-3. **Blocks compiler.** Starts with a short grammar check (20 cards in Blocks: tokens, first-try pass rate, look) to settle the grammar before it is locked; then `blocks.rs`, host templates for about 20 components, server SVG charts, `page_publish` accepting `page.blocks`. Size S to M. Depends on phase 2 (cleaner for `Html` blocks, frame, theme). Split because phase 2 is already M and the grammar check must come before code.
+3. **Blocks compiler.** Starts with the grammar trial (20 tasks, at least 2 models; lock bar: 85% pass first try, 95% after one fed-back round) before `blocks/1` is locked; then `blocks.rs`, host templates for 29 components, render at open, server SVG charts, `page_publish` accepting `page.blocks`. Size S to M. Depends on phase 2 (cleaner for `Html` blocks, frame, theme). Split because phase 2 is already M and the grammar check must come before code.
 
 ## 9. Questions
 
