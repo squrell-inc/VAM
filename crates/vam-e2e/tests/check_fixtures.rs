@@ -570,7 +570,10 @@ fn a_flood_expect_needs_an_earlier_flood_step_and_a_check() {
     let f = flood_fx(&FLOOD.replace("rateLimited: { atLeast: 20 }", "retryAfter: later"));
     f.expect_error("expect", "supports only `present`");
     let f = flood_fx(&FLOOD.replace("flood: { rateLimited: { atLeast: 20 } }", "flood: {}"));
-    f.expect_error("expect", "needs rateLimited, retryAfter, recovers or answers");
+    f.expect_error(
+        "expect",
+        "needs rateLimited, retryAfter, recovers or answers",
+    );
 }
 
 #[test]
