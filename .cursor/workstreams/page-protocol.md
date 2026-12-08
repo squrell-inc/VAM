@@ -549,3 +549,245 @@ the dialog shows the page; note any CSP break.
 lines set to `met` with PR links and the P1 to P6 rows in the spec changes table; desktop results
 table in the W6 PR; team checklist (theme PUT and GET with curl, font upload, the web app loads with
 no CSP errors in the console, the desktop app signs in on Windows); release on the owner's word.
+
+### Phase 1c — Blocks compiler
+
+**Goal:** vamd can check a short Blocks program (`blocks/1`) against the 29-component catalog,
+`page.json` and the snapshot shape, returning errors made for one repair round, and render a checked
+program with a snapshot into a clean Page from host templates; a grammar trial gates the lock.  
+**Depends on:** 1b (`vam_page::clean`, `CleanPage`, the frame and harness route, `base.css`, theme
+`locale`/`currency`, the tone list). VAM lane `feat/page-protocol` at `d3c29cf`; Squrell-App lane
+`feat/page-protocol` at `2340622`.  
+**Spec:** `spec/features/page-protocol/3-blocks-compiler.md` (approved 2026-12-08 09:50Z, coordinator
+for Roshan; 81 live BK-R ids, 14 withdrawn).  
+**Plan:** not approved (breakdown below).  
+**Exit:** every wave merged with its CI green; the frame scenarios below `active` and strict-green in
+`E2E_SPECS`; every BK-R `Status: met` (unit-proven ones with the named tests, BK-R29/R30 with the
+results fixture and the owner's lock note); no route added (lane 2 wires `page_publish` and the
+page-version GET).
+
+**Code map** (VAM `d3c29cf`, Squrell-App `2340622`)
+
+- `crates/vam-page/src/lib.rs:157` `clean(entry, &dyn FileSource, &CleanOptions) -> Result<CleanPage,
+  Vec<PageIssue>>`; `CleanPage` at `:135` (format, title, lang, css, body, assets, fonts, actions,
+  warnings). The cleaner already allows `popover`/`popovertarget` (`rules.rs:16-18`), inline SVG
+  (`rules.rs:396`), `@container` (`css.rs:575`) and rewrites `http(s):`/`mailto:` anchors to
+  `data-vam-href`. Html blocks are fragments, so the compiler wraps one in a document and serves it
+  through an in-memory `FileSource`.
+- `vam-page` does not depend on `vam-spec`; `vam-spec` is a dependency of 16 crates, the musl guest
+  `vam-runtime` among them. A plain `vam-spec → vam-page` edge pulls html5ever and lightningcss into
+  all of them: put `blocks` behind a `vam-spec` cargo feature `blocks` (optional `vam-page` dep),
+  enabled by `vam-orchestrator` and by vam-spec's own tests (question 6).
+- Tones: `crates/vam-orchestrator/src/node_theme.rs:35` `TONES`, `:86` `tone_token`; locale and
+  currency on the `Theme` struct (`:164-175`, defaults `en`/`EUR`, validators `:221`, `:249`).
+  `vam-spec` cannot see this crate: the tone list moves to `vam-spec` (one list, PP-R59 and research
+  question 3) and `node_theme` re-exports it; `render` takes a small `blocks::Theme` (gap G2).
+- Jig: `crates/vam-spec/src/jig.rs:87` `JigError` (path style), `:361` `catalog_digest` hashes every
+  file of `spec/jig/` only, so a catalog in `spec/page/blocks/` leaves the Jig digest and the app's
+  `src/jig/specDigest.test.ts` unchanged (BK-R24).
+- Runtime 4.3 reads `data-vam-action` on `form` and `button` (`spec/page/runtime.js:246`, `:351`,
+  `:378`), the `[data-vam-message]` slot (`:238`), `data-vam-sort` and `data-vam-filter`.
+- Research (project files `rust-ui/research/blocks/`): `proto/blocks_check.py` (stdlib Python
+  checker, one catalog table, 19 test programs in `proto/tests/`), `reference.md` (model prompt),
+  `trial/` (20 tasks with schema and `page.json`), `trial-out/{sonnet,haiku}/`. **A first trial ran
+  on 8 Dec** (`trial-results.md`): Sonnet 15/20 then 20/20, Haiku 19/20 then 20/20, both 34/40 = 85%
+  first try (exactly the bar) and 100% after one round; every Sonnet failure was chart fields written
+  as field-name strings. It recorded no per-task HTML token counts and no screenshots (gap G4).
+- Squrell-App: `e2e/page-frame.spec.ts` (F1 to F5, `pending()` with `PAGE_FRAME_STRICT=1`),
+  `e2e/fixtures/pageFrameMock.ts` (`installPageFixture`, `cleanPage`, `defaultTheme`, harness route
+  `/#/dev/page-frame`; fixture options `readOnly`, `tile`; no frame width option and no recorder for
+  an accepted `action`). Squrell-App is private: each PR run is billed.
+
+**Scenario delta**
+
+| # | Scenario | Change | Layer | Given | Proves | Red for the right reason (W0) |
+|---|---|---|---|---|---|---|
+| B1 | `a-blocks-card-shows-in-the-locked-frame-with-the-org-theme` | new (spec-named) | Squrell-App `e2e/page-frame.spec.ts`, Desktop Web, vamd mocked | `defaultTheme()` with a known `success` colour; fixture `e2e/fixtures/blocks/card-chart.page.json` made by VAM `render` from a trial card (Heading, two Stats, a Badge with a tone map, a BarChart of 4 points, one null path) | BK-R20 (as named); by use BK-R15, R18, R32, R45, R67 | W0 placeholder fixture (title only): fails at "the chart `svg` in the frame has 4 bars" |
+| B2 | `a-blocks-page-stacks-in-a-narrow-frame` | new (proposed, gap G9) | same | fixture `app-narrow.page.json` (a Row of 3 Texts, a Grid of 4 Stats, a 6-column Table) mounted 400 px wide | BK-R70 | placeholder: fails at "Row children stack" |
+| B3 | `a-blocks-button-confirms-then-sends-its-action-from-the-frame` | new (proposed, gap G9) | same | fixture `app-actions.page.json` (Tabs with 2 tabs; a Button with `confirm:` and `values: {id: data.id}`), not read-only, harness records accepted actions | BK-R22, R59, R71 | placeholder: fails at "second tab's panel shows after its label is clicked" |
+
+B1 to B3 assert what a user sees: the frame with the page title, the chart's `rect` count, the Badge's
+computed colour equal to the theme's `success`, `—` for the null value, no `script` element in the
+frame document; B2 bounding boxes (Row children on separate lines, Grid two columns wide, the table
+wrapper's `scrollWidth > clientWidth` with `overflow-x: auto`); B3 the tab panel switch with no
+script, the popover opening on the first click, nothing sent until the popover's submit, then one
+bridge `action {name, values: {id}}` recorded by the harness. Wrong reasons (any fails W0 review): a
+failure in arrange, a timeout, an unmocked call, a pass without the strict switch, a missing fixture
+file. Only B1 is named by the spec; B2 and B3 come from gap G9 (class A, Proves lines). If G9 is
+dropped, delete B2, B3 and the lines that cite them; the phase then has one scenario (question 1).
+
+Unit-test proven, no scenario: every other BK-R (spec Proves lines); BK-R29/R30 by the results
+fixture; BK-R24 by the existing Jig tests. Each item names its tests.
+
+**Must stay green:** VAM fast tier (vam-spec forces the workspace), `vam-spec` `jig` tests and
+`catalog_digest`; Squrell-App F1 to F5, `src/jig/specDigest.test.ts`, `src/pageframe/*.test.ts`, all
+of `yarn test`.
+
+**Items**
+
+- [ ] **PP-1c.0** (W0, Squrell-App, draft PR; no requirement flips): B1 to B3 in
+  `e2e/page-frame.spec.ts`, each starting with `pending()`, Desktop Web only, `afterEach`
+  `expectNoUnmockedCalls`; placeholder fixtures `e2e/fixtures/blocks/{card-chart,app-narrow,
+  app-actions}.page.json` (valid `CleanPage`, title only); fixture fields `width` and
+  `recordActions` declared in `PageFixture` (the harness reads them in W4). Check: strict run fails
+  each at the step in the table, non-strict `E2E_SPECS` passes; output pasted in the PR body. The PR
+  stays a draft (drafts run nothing) and carries W4 (question 2).
+- [ ] **PP-1c.1** (W1, VAM; BK-R29, BK-R30): the grammar trial and the lock. Copy the 20 tasks
+  (schema, `page.json`, `snapshot.json`) into `spec/page/blocks/trial/` (they become BK-R27's fixed
+  corpus). Apply the trial's reference fixes (chart field accepts a field-name string, one chart
+  example, Select `{value, label}`, `percent` fraction, Stat tone, interpolation in titles; question
+  3) to `reference.md` and `proto/blocks_check.py` (proto tests still pass), then run the 20 tasks
+  with Sonnet and Haiku (blind, `reference.md` only, one repair round with the checker's output),
+  and Sonnet once more for the HTML version of each task. Write `spec/page/blocks/grammar-trial.md`:
+  per task and model first-try pass, pass after one round, Blocks and HTML tokens (o200k,
+  `tokens/measure.py`), a screenshot column filled in W3 (gap G4), totals against the bar, and the
+  8 Dec run as history. Lock note: the owner reads it and writes "lock blocks/1" in the PR before
+  merge; if the bar fails, change names and argument style and rerun (BK-R30) before W2.
+- [ ] **PP-1c.2** (W2, VAM; BK-R31, R26, R3, R75, R33, R34, R7, R76, R35, R36, R37, R39, R5, R40,
+  R44, R49, R83, R63, R64, R81, R84, R86, R68, R69): `crates/vam-spec/src/blocks/` (mod, `lex.rs`,
+  `parse.rs`, `model.rs`, `issue.rs`) behind feature `blocks`. Byte caps before parsing (64 / 16
+  KiB by kind), lexer (double quotes, `"""` strings, escapes, names `[a-z][a-z0-9_]{0,39}`, commas
+  required, `;`/`'`/`$`/`@`/`[0]` hints, first syntax error stops), `name = Expr` statements and `#`
+  comments, values (literals, lists, maps, calls, refs, `data.`/`item.` paths, six format calls,
+  `"{...}"` with `{{`/`}}`), operators only inside `when:`, `root`/`Page`, duplicate names, unknown
+  refs, cycles, depth 16, statement counts, string length. `Issue {severity, code, path, line, col,
+  message, fix}` as JSON (serde) and the one-line text form; at most 20, errors before warnings, by
+  line, rest counted. `check(program, manifest, snapshot, opts) -> Result<Checked, Vec<Issue>>`,
+  `opts.kind` card or app. Tests per spec Proves: `parse`, `root`, `duplicate_names`, `cycles`,
+  `unknown_refs`, `lexer`, `arguments`, `values`, `no_state`, `operators`, `interpolation`,
+  `no_indexing`, `app_caps`, `card_caps`, `item_caps` (string), `issue_format`, `issue_cap`, `pure`
+  (no `std::fs`/`std::net`/`std::process` in the module, grep test, and no clock read). The 19 proto
+  test programs are ported as fixtures with their expected codes.
+- [ ] **PP-1c.3** (W2, VAM; BK-R11, R37, R38, R42, R46, R47, R48, R79, R50, R51, R52, R80, R53, R54,
+  R55, R56, R57, R58, R19, R72, R82, R85, R65, R87, R88, R89, R90, R91, R92, R73, R74, R24):
+  `spec/page/blocks/catalog.json` (29 components, positional slots in order, named props with type,
+  default and range, placement rules, tokens, aliases `Card`→`Section`, `Metric`→`Stat`), generated
+  once from the proto table and `include_str!`'d; `blocks/check.rs`: unknown component (nearest
+  name), positional only for required props in order, unknown or wrong-typed props refused, colour
+  props refused with the token fix, tokens with nearest token (tone list moved from `node_theme` to
+  `vam-spec`, re-exported), placement, `item` scope and nested rows, `when:` types, schema paths from
+  `page.json` `schema` or inferred from `snapshot.json` (`bad_path` with nearest and field list,
+  lists as values `wrong_type`), app page with neither refused, card with neither `unchecked`,
+  card without `page.json` (format from `.blocks`; Form/Button refused), `format: "blocks/1"`,
+  actions against `actions` and `effects` (names, fields, duplicates, required with the exact fix,
+  types and enums), `Image` workspace path only, `Link` schemes, painted-component counts with refs
+  expanded, list/column/row-action/field/tab/series/action caps. `blocks::catalog_digest()` (SHA-256
+  of `catalog.json`) returned with `Checked`; `spec/page/blocks/catalog.blocks-1.json` frozen at the
+  lock and a test that every component, prop, slot, default and token in it is still in
+  `catalog.json` with the same order. Tests per spec Proves (`components`, `props`, `placement`,
+  `when_types`, `tokens`, `colour_props`, `item_scope`, `nested_rows`, `schema_paths`,
+  `inferred_schema`, `schema_required`, `card_manifest`, `format_id`, `action_names`,
+  `action_fields`, `missing_field`, `field_types`, `image`, `link`, `item_caps`, `catalog_digest`,
+  `catalog_additive`); Jig tests and `catalog_digest` unchanged.
+- [ ] **PP-1c.4** (W2, VAM; BK-R17, R60, R62): `Html` at check: wrap the fragment in a document,
+  `vam_page::clean` through an in-memory `FileSource` (workspace files for its images come from the
+  caller's source), cleaner issues re-pathed under the block (`/stmt/html`, code `html_invalid` plus
+  the cleaner's kind), any `data-vam-action` (or other `data-vam-*` runtime hook) refused, `Html`
+  totals over 8 / 32 KiB refused `too_many`. Feature `blocks` adds the optional `vam-page` dep;
+  `vam-orchestrator` enables it (`cargo tree -e features` pasted to show `vam-runtime` does not pull
+  `vam-page`). Tests: `html_block`, `html_static` (check side), `html_cap`.
+- [ ] **PP-1c.5** (W3, VAM; BK-R32, R26, R15, R70, R71, R41, R45, R16, R77, R78, R67, R66):
+  `blocks/render.rs`: `render(checked, snapshot, theme, files) -> Result<CleanPage, Vec<Issue>>`
+  (gap G1, G2). HTML only from host templates in `spec/page/blocks/templates/` (one small template
+  per component, `include_str!`, filled by an escaping writer, no template engine) and host CSS
+  `spec/page/blocks/blocks.css` emitted as the page CSS (gap G3): `vam-b-*` classes using only
+  `--vam-*` variables and `base.css` classes, tone classes from the tone list, container queries
+  under 520 px (Row stacks, Grid one column or two for all-Stat grids, Table wrapper scrolls),
+  Tabs as `:checked` radios. `when:` false leaves the component out; tone maps pick by rendered
+  value with `_`; all text escaped (literals, interpolation, `{{`/`}}`); null or missing shows `—`,
+  missing list shows `empty`; Table/List paint `limit` rows then "and N more"; Table `sort`/`search`
+  map to the runtime's `data-vam-sort`/`data-vam-filter`. Tests: `render`, `template_allowlist`
+  (every tag and class in output comes from the templates), `host_css` (snapshot), `tabs`, `when`,
+  `tone_maps`, `escaping`, `interpolation`, `nulls`, `row_limit`, `pure` (render side).
+- [ ] **PP-1c.6** (W3, VAM; BK-R43, R20, R93): `blocks/format.rs`: `money number percent date
+  datetime ago` with theme `locale` and `currency` (defaults `en`/`EUR`), `money(v, "USD")`,
+  `percent` reads a fraction, a fixed separator and month-name table (question 4), `ago` from
+  `theme.now`, datetimes in UTC (gap G1). `blocks/svg.rs`: BarChart (stacked, horizontal),
+  LineChart (area), PieChart (donut) as inline SVG with `--vam-*` fills, axis labels thinned, at most
+  6 series, the first 200 points then a "200 of N points" note, no script, no `href` but `#id`.
+  Tests: `formats`, `chart_points`, chart SVG cases (each passes `vam_page::clean`).
+- [ ] **PP-1c.7** (W3, VAM; BK-R22, R59, R60, R61, R94, R95, R18, R27): Form and Button markup
+  (`<form data-vam-action>`, field names on inputs, hidden inputs for `values`, submit, the
+  `[data-vam-message]` slot, one form per row in Table actions); `confirm:` as a `popover` div with
+  a `popovertarget` opener and the real submit inside, no runtime attribute; `Html` inserted with no
+  interpolation, its CSS scoped by one wrapper class (CSS nesting under `.vam-b-html-N`, via
+  lightningcss; question 5); `Image` listed in `assets` (read through `files`), `Link` written as
+  an anchor the cleaner moves to `data-vam-href`; `vam_page::clean` on the output, its `CleanPage`
+  returned. Tests: `action_markup`, `confirm_popover`, `html_static` (render side),
+  `html_scoped_css`, `image_assets`, `link_markup`, `output_cleaned`, `output_passes_cleaner` over
+  the 20 trial programs and 500 programs from a seeded generator in test code (no new dependency),
+  failing on any cleaner error. Golden files `spec/page/blocks/fixtures/{card-chart,app-narrow,
+  app-actions}.page.json` written by a test (`UPDATE_GOLDEN=1` rewrites, otherwise compares) for
+  B1 to B3; screenshots of the 20 trial programs (through the 1b harness, local) added to
+  `grammar-trial.md` (gap G4).
+- [ ] **PP-1c.8** (W4, Squrell-App, same PR as W0; turns B1 to B3 green; BK-R20, R70, R22, R59, R71
+  scenario side, BK-R24 app side): copy the three golden files over the placeholders; the harness
+  reads `width` (frame container width) and `recordActions` (accept an `action`, store it on
+  `window.__VAM_PAGE_ACTIONS__`, answer `result {ok: true}`), dev harness only; remove the three
+  `pending()` lines. `src/jig/specDigest.test.ts` unchanged and green.
+
+**Waves**
+
+Four PRs: three VAM (free Actions), one Squrell-App (one billed run at W4). VAM waves are `lane: no`.
+One wave at a time.
+
+| Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | Local check (once before the push) | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | PP-1c.0 | none (B1 to B3 red, right reason) | none | Squrell-App (draft PR, stays open for W4) | Sonnet 5.5 low (three tests and placeholders in the 1b style) | ~100K tokens, 45 min | approval | `yarn tsc --noEmit`; `PAGE_FRAME_STRICT=1 npx playwright test --project='Desktop Web' e2e/page-frame.spec.ts -g blocks` (three fail at the step in the table); non-strict `E2E_SPECS` | none (draft) | [ ] | |
+| 1 | PP-1c.1 | results fixture; owner's lock | BK-R29, R30 | VAM | Sonnet 5.5 low (runs the trial as briefed: 60 short generations through Sonnet and Haiku subagents, Python checker, a results table) | ~250K tokens incl. the trial, 90 min | approval | `python3 -I proto/run_tests.py` (research copy); fixture totals checked by hand | docs-only if `plan.sh` treats `spec/` as docs, else fast tier, no `CI:` line | [ ] | |
+| 2 | PP-1c.2, 1c.3, 1c.4 | unit: vam-spec blocks (check) | BK-R3, R5, R7, R11, R17, R19, R24, R26, R31, R33 to R40, R42, R44, R46 to R58, R60, R62 to R65, R68, R69, R72 to R76, R79 to R92 | VAM | Sonnet 5.5 medium (new module of about 2k lines, a cargo feature across two crates, the tone list moved out of the orchestrator) | ~500K tokens, 240 min | 1 (lock) | `scripts/ci/local.sh --fast --base origin/feat/page-protocol` | `CI: tests=workspace` | [ ] | |
+| 3 | PP-1c.5, 1c.6, 1c.7 | unit: vam-spec blocks (render); golden fixtures | BK-R15, R16, R18, R20, R22, R26, R27, R32, R41, R43, R45, R59, R60, R61, R66, R67, R70, R71, R77, R78, R93, R94, R95 | VAM | Sonnet 5.5 medium (29 templates, SVG charts, locale formats; `vam_page::clean` stays the boundary on the output, so no high) | ~450K tokens, 210 min | 2 | `scripts/ci/local.sh --fast --base origin/feat/page-protocol` | `CI: tests=workspace` | [ ] | |
+| 4 | PP-1c.8 | B1, B2, B3 | BK-R20, R22, R59, R70, R71 (scenario side), R24 (app side) | Squrell-App (the W0 PR, marked ready) | Sonnet 5.5 low (copy three files, two harness options, remove `pending()`) | ~120K tokens, 60 min | 3 | `yarn tsc --noEmit`; `yarn test`; strict `-g blocks`, then the whole file strict; non-strict `E2E_SPECS` | `CI: e2e=a-blocks-card-shows-in-the-locked-frame-with-the-org-theme,a-blocks-page-stacks-in-a-narrow-frame,a-blocks-button-confirms-then-sends-its-action-from-the-frame unit=src/jig/specDigest.test.ts` | [ ] | |
+
+**Order and cost.** W0 → W1 (owner reads the trial and locks) → W2 → W3 → W4. No Opus wave: the
+compiler's output always passes through the 1b cleaner, which is the security boundary, and BK-R27
+fails the run on any cleaner error. About 1.4M tokens in all; one billed Squrell-App run.
+
+**Open questions** (each with a default)
+
+1. **Scenario count.** The spec names one scenario; the playbook asks for 3 to 8. Default: add B2
+   and B3 (gap G9, class A). If refused, the phase has B1 only and BK-R70 keeps its snapshot test.
+2. **One Squrell-App PR.** W0 cannot merge first without a second billed PR for the fixtures.
+   Default: W0 opens the PR as a draft with the strict-red output pasted, and W4 pushes the fixtures
+   to the same PR and marks it ready (one billed run). Alternative: W0 merges, W4 is a second PR.
+3. **Apply the trial's fixes before the lock?** The 8 Dec run met the bar exactly (85% / 100%) and
+   its one systematic failure has a known fix. Default: apply the fixes listed in PP-1c.1 and rerun
+   both models once, so the locked grammar is the one measured; lock if the rerun meets the bar.
+4. **Which locales `money`/`date` know** (no ICU in vam-spec). Default: a fixed table for `en de fr
+   es it nl pt sv da nb fi pl` (separators, symbol position, short month names); any other tag uses
+   its language part, then `en`. No new dependency.
+5. **How Html CSS is scoped.** Default: wrap the cleaned CSS in one nested rule under the block's
+   wrapper class (CSS nesting, supported by every webview 1a tested), re-serialised by lightningcss;
+   `:root`/`html`/`body` selectors inside are refused with `html_invalid`.
+6. **Where `blocks` compiles.** Default: `vam-spec` feature `blocks`, off by default, so the guest
+   build and the other 15 dependants do not pull html5ever and lightningcss.
+
+**Spec gaps and contradictions** (proposed; the spec is not edited here)
+
+- **G1 (class A)** BK-R32/BK-R26: `render(checked, snapshot, theme)` cannot list `Image` files in
+  `assets` (BK-R94) or call `vam_page::clean` (BK-R18) without the files, and `ago` needs a clock,
+  which BK-R26 forbids reading. Proposed: `render(checked, snapshot, theme, files: &dyn FileSource)`
+  with `theme.now`; datetimes shown in UTC (time zones are Later, grammar section 16).
+- **G2 (class A)** `theme` in BK-R32/R43 is the orchestrator's `Theme`, which `vam-spec` cannot
+  use. Proposed: `blocks::Theme { locale, currency, now }`, filled by the caller from the theme row;
+  the tone list moves to `vam-spec` (still one list).
+- **G3 (class A)** BK-R15 says "only `base.css` classes", but BK-R70 needs host CSS with container
+  queries. Proposed wording: "`base.css` classes and the host CSS in `VAM/spec/page/blocks/`",
+  emitted as the page's CSS.
+- **G4 (class A)** BK-R29 asks for a screenshot per task "before `blocks.rs` is written", when
+  nothing renders Blocks yet; and the 8 Dec run has no per-task HTML tokens. Proposed: screenshots
+  added to the fixture in W3 from `render`; HTML tokens from one Sonnet HTML answer per task.
+- **G5 (class A, note)** BK-R29/R30 do not say whether the 8 Dec run counts. Proposed: it is the
+  history row; the run after the fixes (question 3) is the one the lock reads.
+- **G9 (class A)** Proves lines: BK-R70 adds `a-blocks-page-stacks-in-a-narrow-frame`; BK-R22,
+  R59, R71 add `a-blocks-button-confirms-then-sends-its-action-from-the-frame`.
+- **Notes, no spec change:** grammar.md section 2 says neither schema nor snapshot only warns, the
+  spec refuses app pages (BK-R52): the spec wins, grammar.md gets a line. Design section 8 phase 3
+  lists "`page_publish` accepting `page.blocks`", which the spec gives to lane 2: the spec wins.
+  BK-R27's "generated programs" names no generator: a seeded generator in test code.
+
+**Coverage:** all 81 live BK-R ids are placed (W1: R29, R30; W2: check side; W3: render side; W4:
+scenario side of R20, R22, R59, R70, R71). None unplaced.
+
+**Phase close:** all waves merged into the lane; B1 to B3 `active` and strict-green; spec BK-R lines
+`met` with PR links and the G-rows in the spec changes table; release on the owner's word, with 1b.
