@@ -331,9 +331,14 @@ async fn get_asset(
     if let Ok(v) = HeaderValue::from_str(&content_type) {
         h.insert(header::CONTENT_TYPE, v);
     }
+    // A viewer's access is checked on every read (SL-R5), so their browser must not keep a copy.
     h.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, immutable"),
+        HeaderValue::from_static(if viewer {
+            "private, no-store"
+        } else {
+            "private, immutable"
+        }),
     );
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
