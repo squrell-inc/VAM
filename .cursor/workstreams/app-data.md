@@ -149,7 +149,8 @@ page-version GET) for waves 0b, 6 and 7 only. Both have approved specs and no co
 **Spec:** `spec/features/app-data/2-data-folder.md` (approved 2026-12-08, DF-R1 to DF-R31), design
 sections 2 to 6, 8 phase 5c and 9.
 **Plan:** approved 2026-12-08 10:41Z (coordinator, under Roshan's standing approval). Answers: Sonnet high for waves 1, 3, 4, 6 (Opus only after two stalls); main merges into feat/app-data need no owner word; open questions 3 to 5 as defaulted; class A flags accepted. DF-R15 change waits: settle with lane 4 at wave 4, then coordinator takes it to Roshan.
-**Status:** not started. VAM PR 343 (spike) closes when wave 1 opens (5b open question 1).
+**Status:** building. Merged into the lane: W0a PR 345, W1 PR 347, W2 PR 349, W3 PR 350 (2026-12-08). Group B waits for lanes 4 and 2a.
+**Follow-ups from reviews (minor, tracked):** (a) wave 4: abandon an in-flight checkpoint read when the session ends or the handler future is dropped (no Drop guard today), before the stop-time compose; (b) bound the guest's `guest_dial` while the frozen-section lock is held, so a hung dial can't block later sections; (c) early checkpoint failures (unreadable app-data.json, no thread scope, unavailable) write no `app_data_checkpoint_failed` event; (d) a fsync failure after the pointer rename reports ReadFailed though the pointer moved; (e) checkpoint lease bind needs a run, so app sessions without a run are refused (code 7) until wave 6.
 **Exit:** all nine scenarios below `active` and green (the firecracker one in the lane); every
 DF requirement `Proves` filled; docs note (DF-R27) merged.
 
@@ -197,7 +198,7 @@ crash and restart paths each need their own.
 
 Group A, buildable now (no lane 4 or 2a code):
 
-- [ ] `AD-5c.1` Storage: subtree read, limits, compose (DF-R20, DF-R11, DF-R12 read side, DF-R19
+- [x] `AD-5c.1` Storage: subtree read, limits, compose (DF-R20, DF-R11, DF-R12 read side, DF-R19
   storage side). Beside `compose_with_host_dir` (`crates/vam-storage/src/manifest.rs:237`). **From
   the spike:** cherry-pick `compose_with_subtrees`, `build_subtrees_from_image`,
   `build_subtrees_from_tree`, `checked_subtrees`, `under_any` and their four unit tests; rework
@@ -214,21 +215,21 @@ Group A, buildable now (no lane 4 or 2a code):
   rolls back unnamed folders; checkpoint deletions drop base files; names are plain relative
   paths; over entries and over bytes refuse without reading the rest; both backends; unreadable
   overlay falls back.
-- [ ] `AD-5c.2` Proto flag (DF-R6). `bool app_data = 5;` on `CommitTurnRequest`
+- [x] `AD-5c.2` Proto flag (DF-R6). `bool app_data = 5;` on `CommitTurnRequest`
   (`proto/vam/v1/vsock_rpc.proto:317-322`) with a comment ("data checkpoint: host reads only the
   session's data folders, no turn row, `round` ignored"). **From the spike:** the proto line and
   the `app_data: false` constructor edits (`crates/vam-runtime/src/pep.rs:214`,
   `turn_commit/tests.rs` `request()`). Acceptance: `cargo test -p vam-spec`; unit test "commit
   turn app_data decode" in `vam-orchestrator --lib turn_commit::tests`. A `proto/` change runs the
   workspace tests in CI.
-- [ ] `AD-5c.3` `app-data.json` (DF-R29 shape, DF-R9 order). Small module in `vam-storage`
+- [x] `AD-5c.3` `app-data.json` (DF-R29 shape, DF-R9 order). Small module in `vam-storage`
   (`app_data_state.rs`): `{dirs: [string], checkpoint: {manifest_hash, taken_at_ms} | null}` at
   `layout.session_dir(sid)/app-data.json` (`config.rs:74`), written by temp file, fsync, rename;
   read tolerates a missing file (no data folders) and ignores the temp file. The pointer is
   written only after `commit_manifest` has stored chunks and manifest. Ordering field: open
   question 4. Acceptance: `cargo test -p vam-storage --lib app_data_state::`: round trip; a
   crash before rename (temp left behind) reads the previous pointer.
-- [ ] `AD-5c.4` `dataFolder` rule and session-start read (DF-R1 rule, DF-R28, DF-R3, DF-R4,
+- [x] `AD-5c.4` `dataFolder` rule and session-start read (DF-R1 rule, DF-R28, DF-R3, DF-R4,
   DF-R5, DF-R29 write). New `crates/vam-orchestrator/src/app_data.rs`:
   `validate_data_folder(value) -> Result<normalised, reason>` (1 to 4 valid workspace names, no
   `..`, no leading `/`, no `.vam`, trailing slash dropped). The same function is called by lane
@@ -244,7 +245,7 @@ Group A, buildable now (no lane 4 or 2a code):
   `events.rs` (beside `:33`). Acceptance: `cargo test -p vam-orchestrator --lib app_data::`
   (rule, normalising, link, outside, `app-data.json` written at start); turns green
   `a-data-folder-outside-the-app-folder-is-not-kept`.
-- [ ] `AD-5c.5` Host checkpoint on `CommitTurn` with `app_data` (DF-R8, DF-R9, DF-R10, DF-R11,
+- [x] `AD-5c.5` Host checkpoint on `CommitTurn` with `app_data` (DF-R8, DF-R9, DF-R10, DF-R11,
   DF-R12, DF-R14 host side). `turn_commit.rs`: `TurnCommitter::checkpoint_data` (trait `:114`,
   `DirectoryTurnCommitter` `:168`, `ImageTurnCommitter` `:310`); in `handle_commit_turn` (`:890`)
   branch on `app_data` **before** the digest, round and recorder checks, so `round` is ignored and
@@ -266,7 +267,7 @@ Group A, buildable now (no lane 4 or 2a code):
   mark then commit answers the hash, no row, pointer moved; over entries leaves the pointer and
   emits the event; a slow committer (paused tokio time) answers within 5 s and its late result
   does not move the pointer; no dirs takes no checkpoint.
-- [ ] `AD-5c.6` Guest checkpoint call (DF-R7, DF-R30 library side). `vam-runtime`:
+- [x] `AD-5c.6` Guest checkpoint call (DF-R7, DF-R30 library side). `vam-runtime`:
   `checkpoint_app_data(lease)` = `freeze::around_frozen` (`freeze.rs:128`) around a `CommitTurn`
   with `app_data: true`. **From the spike:** `pep.rs` `request_data_checkpoint`, reworked (no ack id
   in `round`). Add one guest-wide lock taken by every frozen section, the turn commit at
