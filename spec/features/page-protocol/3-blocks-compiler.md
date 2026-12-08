@@ -66,12 +66,12 @@ Proves: unit tests vam-spec blocks::tests::caps::check (a_good_program_returns_t
 Status: met (VAM PR 358)
 
 **BK-R32** WHEN `vam_spec::blocks::render(checked, snapshot, theme, files)` is called THE SYSTEM SHALL return a `CleanPage` (format 1) built from that snapshot, where `theme` is a `blocks::Theme { locale, currency, now }` (vamd fills it from the node theme and its clock) and `files` is a read-only workspace file source given by the caller.
-Proves: Unproven: unit test vam-spec blocks render
-Status: pending
+Proves: unit test vam-spec blocks::tests::render::render_api (render_returns_a_clean_page_of_format_1_built_from_the_snapshot) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R26** WHEN `check` or `render` runs THE SYSTEM SHALL do no I/O of its own (files come only through the caller's file source, the time only from `theme.now`) and evaluate nothing as script.
-Proves: unit tests vam-spec blocks::tests::caps::pure (the_module_reads_no_file_network_process_environment_or_clock, a_check_needs_no_files_and_leaves_no_trace) (VAM PR 358)
-Status: pending (check side met (VAM PR 358); render side in W3)
+Proves: unit tests vam-spec blocks::tests::caps::pure (the_module_reads_no_file_network_process_environment_or_clock, a_check_needs_no_files_and_leaves_no_trace, the_render_files_are_scanned_and_the_only_time_is_theme_now); blocks::tests::render::pure_render (render_gives_the_same_page_for_the_same_inputs_and_reads_time_only_from_theme_now, a_failed_render_leaves_no_trace_either) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R3** WHEN a program is parsed THE SYSTEM SHALL accept only `name = Expr` statements and `#` comments, refusing any other line with `syntax`.
 Proves: unit tests vam-spec blocks::tests::syntax::parse (accepts_statements_and_comments, a_statement_may_span_lines_inside_brackets, refuses_any_other_line_with_syntax, the_first_syntax_error_stops_the_parse, no_root_is_refused, name_equals_null_is_not_a_statement_outside_a_patch) (VAM PR 358)
@@ -130,36 +130,36 @@ Proves: unit tests vam-spec blocks::tests::syntax::operators (arithmetic_ternary
 Status: met (VAM PR 358)
 
 **BK-R41** WHEN a painted component's `when:` condition is false at render THE SYSTEM SHALL leave the component out.
-Proves: Unproven: unit test vam-spec blocks when
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::when (a_false_condition_leaves_the_component_out, when_reads_the_row_in_tables_and_lists, a_hidden_child_leaves_no_trace_in_a_row) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R42** WHEN a `when:` comparison uses an ordering operator on a non-number, or sides of different known types, THE SYSTEM SHALL refuse it with `wrong_type`.
 Proves: unit tests vam-spec blocks::tests::usage::when_types (an_ordering_operator_on_a_non_number_is_refused, sides_of_different_known_types_are_refused, when_reads_item_inside_rows) (VAM PR 358)
 Status: met (VAM PR 358)
 
 **BK-R43** WHEN a format call (`money number percent date datetime ago`) is rendered THE SYSTEM SHALL format the value with the theme `locale` and `currency` (defaults `en`, `EUR`), a code in `money(v, "USD")` overriding the currency and `percent` reading a fraction; `date`, `datetime` and `ago` use UTC and `theme.now`.
-Depends on: 1b theme route fields `locale`, `currency`. Proves: Unproven: unit test vam-spec blocks formats
-Status: pending
+Depends on: 1b theme route fields `locale`, `currency`. Proves: unit tests vam-spec blocks::tests::render::formats (money_uses_the_theme_currency_and_a_code_overrides_it, number_and_percent_follow_the_locale_and_percent_reads_a_fraction, dates_and_ago_are_utc_from_theme_now, the_table_has_12_languages_and_falls_back_to_the_language_part_then_en, a_value_that_is_not_a_number_or_date_shows_a_dash_or_its_text) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R44** WHEN a string holds `{...}` THE SYSTEM SHALL allow only a path or a format call inside the braces and refuse anything else.
 Proves: unit tests vam-spec blocks::tests::syntax::interpolation (paths_and_format_calls_are_allowed_in_braces, anything_else_in_braces_is_refused, paths_in_braces_are_checked_against_the_schema) (VAM PR 358)
 Status: met (VAM PR 358)
 
 **BK-R77** WHEN an interpolated value is rendered THE SYSTEM SHALL write it as escaped text.
-Proves: Unproven: unit test vam-spec blocks interpolation
-Status: pending
+Proves: unit test vam-spec blocks::tests::render::interpolation (an_interpolated_value_is_written_as_escaped_text) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R78** WHEN a string holds `{{` or `}}` THE SYSTEM SHALL render each as a literal brace.
-Proves: Unproven: unit test vam-spec blocks interpolation
-Status: pending
+Proves: unit test vam-spec blocks::tests::render::interpolation (double_braces_render_as_literal_braces) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R16** WHEN a string literal holds markup outside `Html(...)` THE SYSTEM SHALL write it as escaped text.
-Proves: Unproven: unit test vam-spec blocks escaping
-Status: pending
+Proves: unit test vam-spec blocks::tests::render::escaping (markup_in_a_string_literal_is_written_as_text) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R45** WHEN a `tone` is a map such as `{paid: "success", _: "muted"}` THE SYSTEM SHALL pick the tone by the rendered value, `_` being the default.
-Proves: Unproven: unit test vam-spec blocks tone maps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::tone_maps (a_tone_map_picks_by_the_rendered_value_with_a_default, a_plain_tone_and_a_missing_one_are_written_as_tokens) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R46** WHEN a tone, size or gap is not one of its tokens (`tone`: neutral accent muted info success warning danger; `size`, `gap`: small medium large) THE SYSTEM SHALL refuse it with `bad_token` and the nearest token.
 Proves: unit tests vam-spec blocks::tests::usage::tokens (a_wrong_tone_size_or_gap_is_refused_with_the_nearest_token, every_token_is_accepted, a_tone_map_value_is_checked, the_catalog_tokens_match_the_tone_list) (VAM PR 358)
@@ -223,24 +223,24 @@ Proves: unit tests vam-spec blocks::tests::data::field_types (a_field_kind_that_
 Status: met (VAM PR 358)
 
 **BK-R22** WHEN a Form or Button has a valid action THE SYSTEM SHALL write `data-vam-action` on its form, with field names on the inputs and hidden inputs for `values`, as runtime 4.3 reads them.
-Depends on: 1b runtime and bridge v1. Proves: Unproven: unit test vam-spec blocks action markup; a-blocks-button-confirms-then-sends-its-action-from-the-frame
-Status: pending
+Depends on: 1b runtime and bridge v1. Proves: unit tests vam-spec blocks::tests::render::action_markup (a_form_writes_data_vam_action_field_names_and_hidden_values, a_button_is_a_one_button_form_and_table_actions_get_one_form_per_row, field_values_and_text_are_escaped); a-blocks-button-confirms-then-sends-its-action-from-the-frame
+Status: pending (unit side met (VAM PR 360); the scenario is W4)
 
 **BK-R59** WHEN a Form or Button has `confirm:` THE SYSTEM SHALL render a two-step HTML popover (`popovertarget`) holding the real submit, adding no runtime attribute.
-Proves: Unproven: unit test vam-spec blocks confirm popover; a-blocks-button-confirms-then-sends-its-action-from-the-frame
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::confirm_popover (confirm_is_a_two_step_popover_holding_the_real_submit, each_confirm_gets_its_own_popover_id); a-blocks-button-confirms-then-sends-its-action-from-the-frame
+Status: pending (unit side met (VAM PR 360); the scenario is W4)
 
 **BK-R17** WHEN a program has `Html(...)` THE SYSTEM SHALL pass its HTML and CSS through `vam_page::clean` and return its issues under that block's path.
 Proves: unit tests vam-spec blocks::tests::caps::html_block (a_clean_fragment_with_css_passes, cleaner_issues_come_back_under_the_blocks_path, cleaner_lines_are_mapped_back_into_the_program, outside_addresses_and_whole_documents_are_refused, a_workspace_image_in_html_is_read_from_the_callers_files) (VAM PR 358)
 Status: met (VAM PR 358)
 
 **BK-R60** WHEN an `Html` block is rendered THE SYSTEM SHALL insert it with no interpolation and refuse any `data-vam-action` inside it.
-Proves: unit tests vam-spec blocks::tests::caps::html_static (any_data_vam_action_inside_html_is_refused, data_braces_in_html_are_not_filled_and_say_so) (VAM PR 358)
-Status: pending (check side met (VAM PR 358); render side in W3)
+Proves: unit tests vam-spec blocks::tests::caps::html_static (any_data_vam_action_inside_html_is_refused, data_braces_in_html_are_not_filled_and_say_so); blocks::tests::render::html_blocks (html_is_inserted_with_no_interpolation, a_data_vam_action_inside_html_is_refused_at_render) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R61** WHEN an `Html` block has CSS THE SYSTEM SHALL scope that CSS to the block with one wrapper class.
-Proves: Unproven: unit test vam-spec blocks html scoped css
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::html_blocks (html_css_is_scoped_to_its_block_with_one_wrapper_class, a_style_in_html_that_the_cleaner_refuses_comes_back_as_an_error) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R62** WHEN `Html` text totals over 8 KiB in a card, or over 32 KiB in an app page (grammar.md section 12), THE SYSTEM SHALL refuse it with `too_many`.
 Proves: unit tests vam-spec blocks::tests::caps::html_cap (html_over_8_kib_in_a_card_is_too_many, html_totals_over_32_kib_in_an_app_page_are_too_many) (VAM PR 358)
@@ -307,16 +307,16 @@ Proves: unit tests vam-spec blocks::tests::caps::item_caps (a_children_list_is_c
 Status: met (VAM PR 358)
 
 **BK-R66** WHEN a Table or List is rendered THE SYSTEM SHALL paint at most `limit` rows (default 50, max 200) then "and N more".
-Proves: Unproven: unit test vam-spec blocks row limit
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::row_limit (a_table_or_list_paints_at_most_limit_rows_then_and_n_more, the_default_is_50_and_the_most_is_200, table_search_and_sort_map_to_the_runtime_attributes) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R93** WHEN a chart is rendered with over 200 points THE SYSTEM SHALL draw the first 200, drop the rest and note it.
-Proves: Unproven: unit test vam-spec blocks chart points
-Status: pending
+Proves: unit test vam-spec blocks::tests::render::charts (a_chart_over_200_points_draws_the_first_200_and_says_so) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R67** WHEN a path is missing or null at render THE SYSTEM SHALL show `—`, and a missing list SHALL show the `empty` text.
-Proves: Unproven: unit test vam-spec blocks nulls
-Status: pending
+Proves: unit test vam-spec blocks::tests::render::nulls (a_missing_or_null_path_shows_a_dash_and_a_missing_list_shows_the_empty_text) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R68** WHEN an issue is returned THE SYSTEM SHALL give `severity`, `code`, `path` (`JigError` style, `jig.rs:87`, positional props named), `line`, `col`, `message` and a concrete `fix`, as JSON and as the one-line text form of grammar.md section 15.
 Proves: unit tests vam-spec blocks::tests::caps::issue_format (an_issue_has_the_json_fields, the_text_form_is_one_line_per_issue, positional_arguments_are_named_by_their_prop_in_the_path, only_codes_of_the_error_model_exist) (VAM PR 358)
@@ -327,45 +327,45 @@ Proves: unit tests vam-spec blocks::tests::caps::issue_cap (more_than_20_issues_
 Status: met (VAM PR 358)
 
 **BK-R15** WHEN a program renders THE SYSTEM SHALL build the HTML only from host templates in `VAM/spec/page/blocks/` and style it only with `--vam-*` theme variables, `base.css` classes and the host CSS in `VAM/spec/page/blocks/`.
-Proves: Unproven: unit test vam-spec blocks template allowlist
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::template_allowlist (every_tag_and_class_in_the_output_comes_from_the_templates_and_host_css, the_everything_page_has_no_script_style_attribute_or_event_handler); blocks::tests::render::host_css (the_host_css_reads_theme_variables_and_never_sets_them) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R70** WHEN a frame is under 520 px wide THE SYSTEM SHALL have the host CSS stack Rows, put Grids in one column (two for all-Stat grids) and scroll Tables sideways, by container queries.
-Proves: Unproven: snapshot test vam-spec blocks host css; a-blocks-page-stacks-in-a-narrow-frame
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::host_css (the_narrow_rules_are_container_queries_under_520px); golden fixture app-narrow.page.json; a-blocks-page-stacks-in-a-narrow-frame
+Status: pending (unit side met (VAM PR 360); the scenario is W4)
 
 **BK-R71** WHEN `Tabs` renders THE SYSTEM SHALL draw it as `:checked` radios with no script.
-Proves: Unproven: unit test vam-spec blocks tabs; a-blocks-button-confirms-then-sends-its-action-from-the-frame
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::tabs (tabs_are_checked_radios_with_labels_and_panels_and_no_script); golden fixture app-actions.page.json; a-blocks-button-confirms-then-sends-its-action-from-the-frame
+Status: pending (unit side met (VAM PR 360); the scenario is W4)
 
 **BK-R19** WHEN `Image` names anything but a workspace file THE SYSTEM SHALL refuse it with `bad_asset`.
 Proves: unit tests vam-spec blocks::tests::usage::image (anything_but_a_workspace_file_is_bad_asset, a_relative_path_is_accepted_and_looked_up_in_the_callers_files) (VAM PR 358)
 Status: met (VAM PR 358)
 
 **BK-R94** WHEN `Image` names a workspace file THE SYSTEM SHALL list that file in the page's `assets`.
-Proves: Unproven: unit test vam-spec blocks image assets
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::image_assets (an_image_lists_its_workspace_file_in_assets, a_file_that_went_missing_after_the_check_is_bad_asset) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R72** WHEN `Link` has a URL other than `https:`, `mailto:` or a data path THE SYSTEM SHALL refuse it with `bad_url`.
-Proves: unit tests vam-spec blocks::tests::usage::link (only_https_and_mailto_or_a_data_path_are_accepted, a_url_that_is_not_a_string_is_wrong_type) (VAM PR 358)
+Proves: unit tests vam-spec blocks::tests::usage::link (only_https_and_mailto_or_a_data_path_are_accepted, a_url_that_is_not_a_string_is_wrong_type) (VAM PR 358); render side blocks::tests::render::link_markup (a_data_bound_value_that_is_not_https_or_mailto_is_refused_with_bad_url) (VAM PR 360)
 Status: met (VAM PR 358)
 
 **BK-R95** WHEN a valid `Link` is rendered THE SYSTEM SHALL write it as an anchor that the cleaner rewrites to `data-vam-href` (host confirm).
-Proves: Unproven: unit test vam-spec blocks link markup
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::link_markup (a_valid_link_is_an_anchor_the_cleaner_rewrites_to_data_vam_href, a_data_bound_https_or_mailto_value_is_a_link, a_missing_or_null_url_shows_the_label_as_text) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R20** WHEN a program has `BarChart`, `LineChart` or `PieChart` THE SYSTEM SHALL draw it on the server as inline SVG with no script and no outside `href`.
 Note: the card fixture for this scenario contains a chart.
-Proves: a-blocks-card-shows-in-the-locked-frame-with-the-org-theme
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::charts (a_bar_chart_is_inline_svg_with_one_rect_per_point_and_no_script_or_href, series_stacked_horizontal_and_negative_values_draw_one_rect_per_value, a_line_chart_draws_paths_dots_and_an_area_when_asked, a_pie_has_one_slice_per_positive_value_and_a_donut_is_thinner); golden fixture card-chart.page.json; a-blocks-card-shows-in-the-locked-frame-with-the-org-theme
+Status: pending (unit side met (VAM PR 360); the scenario is W4)
 
 **BK-R18** WHEN render output is ready THE SYSTEM SHALL run `vam_page::clean` on it and return the cleaner's `CleanPage`.
-Proves: Unproven: unit test vam-spec blocks output cleaned
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::output_cleaned (the_output_is_what_vam_page_clean_returns, a_page_the_cleaner_refuses_is_returned_as_issues_not_a_page) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R27** WHEN any accepted program's render output gets an error issue from `vam_page::clean` THE SYSTEM SHALL fail the test run.
-Proves: Unproven: unit test vam-spec blocks output passes cleaner, over the 20 trial programs and generated programs
-Status: pending
+Proves: unit tests vam-spec blocks::tests::render::corpus_render (every_trial_answer_renders_and_passes_the_cleaner, the 40 trial-out answers over sample data); blocks::tests::render::generated (five_hundred_generated_programs_render_with_no_cleaner_error) (VAM PR 360)
+Status: met (VAM PR 360)
 
 **BK-R73** WHEN `check` succeeds THE SYSTEM SHALL return `blocks::catalog_digest()` (SHA-256 of the catalog file, as `jig.rs:361`) with the checked program, for lane 2 to store per page version.
 Proves: unit tests vam-spec blocks::tests::caps::catalog_digest (it_is_the_sha256_of_the_catalog_file, a_successful_check_returns_it_with_the_checked_program, the_catalog_file_reads_as_29_components) (VAM PR 358)
@@ -402,3 +402,7 @@ card with a snapshot; the card contains a chart:
 | 2026-12-08 | BK-R83 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | depth is the component nesting depth with `Page` at level 1, references expanded; deeper than 16 is `too_deep`. |
 | 2026-12-08 | BK-R53 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | prototype test 23 (a Form on a card with no page.json) passed in the prototype; the spec refuses it with `unknown_action`, so the Rust parity test lists it as the one deliberate difference. |
 | 2026-12-08 | BK-R19 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | when the caller passes a file source, `Image` also checks the file exists (`bad_asset`); with none, only the path shape. |
+| 2026-12-08 | BK-R32, BK-R72 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 360 | `render` returns `Result<CleanPage, Vec<Issue>>`: a data-bound `Link` value that is not `https:` or `mailto:` (BK-R72 wording: refuse it with `bad_url`) refuses the whole render with `bad_url` and never reaches the page; a null or missing url shows the label as text. The cleaner's own errors come back as `html_invalid`, `bad_asset` or `too_many`. |
+| 2026-12-08 | BK-R43 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 360 | `datetime` shows UTC with a ` UTC` suffix; a value that is not a date shows its own text; a half rounds up (as `Intl`); `ago` shows minutes, hours and days up to 30 days, then the date; the host's own words (`and N more`, `Updated`, `Search`, `Cancel`, `N of M points`) are in the same 12-language table. |
+| 2026-12-08 | BK-R22, BK-R59, BK-R70, BK-R20 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 360 | Markup the Squrell-App scenarios read: `data-block="<Component>"` on every painted component, `data-tone` for tones, Page title as `h1`, tabs as `role=tab` labels over `:checked` radios with `role=tabpanel` panels, the confirm popover (Cancel plus the real submit, labelled as the button) inside the form; Toggle sends `false` through a hidden input of the same name. |
+| 2026-12-08 | BK-R61 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 360 | `@keyframes`, `@font-face`, `@property`, `@layer`, `@import`, `@namespace`, `@charset` and `@page` in an `Html` block's CSS cannot nest and stay outside the wrapper rule; the cleaner judges them. |
