@@ -159,25 +159,25 @@ Status: met (VAM PR 354, Squrell-App PR 78)
 **PP-R15** WHEN `PageFrame` renders THE SYSTEM SHALL use one sandbox constant `allow-scripts allow-forms
 allow-modals` with `referrerpolicy="no-referrer"`, and a test SHALL fail on `allow-same-origin`,
 `allow-top-navigation*`, `allow-popups*`, `allow-downloads`, `allow-pointer-lock` or any `allow=`.
-Proves: Unproven (unit test: Squrell-App pageframe sandbox flags)
-Status: pending
+Proves: unit test src/pageframe/sandbox.test.ts "sandbox flags" (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R16** WHEN the app builds the frame document THE SYSTEM SHALL put, in order, the frame CSP meta (design 4.5), `@font-face` rules, the layers, theme and `base.css`, locked items in `vam.locked`, page CSS, body and runtime.
-Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
-Status: pending
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme; src/pageframe/frameDocument.test.ts "order" (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R67** WHEN the app writes `@font-face` rules into the frame document THE SYSTEM SHALL write them as `data:` URLs and only for fonts named in the page's `fonts`.
-Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
-Status: pending
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme; frameDocument.test.ts "fonts only those named", "data URLs" (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R68** WHEN the app loads the frame document THE SYSTEM SHALL load it as a `blob:` URL (the method 1a chose).
 Depends on: 1a spike result (load method).
-Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
-Status: pending
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme; PageFrame.test.tsx "revokes its blob when it unmounts" (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R17** WHEN page CSS tries to override a locked logo or brand THE SYSTEM SHALL keep the locked value.
-Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
-Status: pending
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme; frameDocument.test.ts "locked layer" (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R18** WHEN a message reaches the app that is not from the frame window, not origin `"null"`, or
 fails the envelope, type, fields or rate of bridge v1 THE SYSTEM SHALL drop it with a console warning
@@ -208,8 +208,8 @@ Proves: an-action-in-a-read-only-page-is-refused-by-the-app
 Status: pending
 
 **PP-R21** WHEN no `ready` arrives within 3 s THE SYSTEM SHALL show the page `Static` with a reload banner.
-Proves: a-page-whose-runtime-does-not-start-shows-static
-Status: pending
+Proves: a-page-whose-runtime-does-not-start-shows-static; PageFrame.test.tsx "static after 3 s" (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R22** WHEN the theme changes or the user reloads while a page is open THE SYSTEM SHALL rebuild
 the document and send `init` with `restore {screen, scrollY}`.
@@ -271,8 +271,8 @@ Status: met (VAM PR 348)
 
 **PP-R32** WHEN the app loads THE SYSTEM SHALL use 12 bundled OFL WOFF2 Latin fonts from
 `public/fonts/`, Hanken Grotesk among them, and no Google Fonts link (`index.html:7-11`).
-Proves: Unproven (unit tests: Squrell-App bundled font file list and index.html)
-Status: pending
+Proves: bundledFonts.test.ts "public/fonts holds the 12 files fonts.json lists", "index.html has no Google Fonts link" (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R33** WHEN the web app is served THE SYSTEM SHALL send the enforced web CSP from design 4.5 with
 the runtime hash.
@@ -308,16 +308,16 @@ Depends on: 1a spike result (print). Proves: runtime.js jsdom test src/pageframe
 Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R41** WHEN the frame loads THE SYSTEM SHALL have the app fill `data-vam-logo` from the theme.
-Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
-Status: pending
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R42** WHEN a page is shown THE SYSTEM SHALL draw the logo in the label strip with the agent name and "Made by an agent".
-Proves: a-page-shows-in-the-locked-frame-with-the-org-theme
-Status: pending
+Proves: a-page-shows-in-the-locked-frame-with-the-org-theme (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R43** WHEN `format` is newer than the app THE SYSTEM SHALL show "Update the app to view this page".
-Proves: a-page-whose-runtime-does-not-start-shows-static
-Status: pending
+Proves: a-page-whose-runtime-does-not-start-shows-static; PageFrame.test.tsx "refused when format is newer" (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R44** WHEN a font PUT is not `wOF2` or its family is a bundled one THE SYSTEM SHALL answer 400.
 Proves: an-org-admin-uploads-a-brand-font-and-members-fetch-it
@@ -370,8 +370,8 @@ Proves: runtime.js jsdom tests src/pageframe/runtime.test.ts::"runtime.js ready 
 Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R55** WHEN a page uses a brand font deleted after publish THE SYSTEM SHALL show the fallback font stack with no error.
-Proves: Unproven (unit tests: Squrell-App pageframe font fallback)
-Status: pending
+Proves: PageFrame.test.tsx "font fallback" (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R56** WHEN the app sends `slide {n}` (`n` a 1-based slide number) to a frame showing a deck THE SYSTEM SHALL show slide `n`.
 Note: bridge v1 checks it like every message (PP-R18), rate 10/s (design 4.4). The runtime applies `slide {n}` to the page's `data-vam-screen` sections whenever it receives it; the app alone decides by page kind whether to send it, and there is no page-side deck marker.
@@ -384,20 +384,20 @@ Proves: runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js slides 
 Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R57** WHEN the app mounts a display-only card (a card with no actions) in chat or on the dashboard THE SYSTEM SHALL mount the cleaned page in tile mode, at a fixed size and with no runtime.
-Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
-Status: pending
+Proves: PageFrame.test.tsx tile mode tests (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R73** WHEN a frame is in tile mode THE SYSTEM SHALL expect no `ready` and never show the `Static` state or a reload banner.
-Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
-Status: pending
+Proves: PageFrame.test.tsx tile mode tests (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R74** WHEN the app mounts a card that has actions THE SYSTEM SHALL mount it with the runtime, as any other page.
 Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
 Status: pending
 
 **PP-R75** WHEN the theme changes while a tile-mode frame is shown THE SYSTEM SHALL rebuild its document and send it no message.
-Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
-Status: pending
+Proves: PageFrame.test.tsx tile mode "theme rebuild with no message" (Squrell-App PR 79)
+Status: met (Squrell-App PR 79)
 
 **PP-R76** WHEN a form in the frame is submitted THE SYSTEM SHALL have the runtime call `preventDefault` on it (WebView2 shows its blocked page after a blocked `form-action`; 1a).
 Proves: runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js form submit (PP-R76)" submit is prevented on every form, with or without an action (Squrell-App PR 78); the read-only action scenario an-action-in-a-read-only-page-is-refused-by-the-app runs with the app's validator in W5
