@@ -654,7 +654,7 @@ of `yarn test`.
   `"{...}"` with `{{`/`}}`), operators only inside `when:`, `root`/`Page`, duplicate names, unknown
   refs, cycles, depth 16, statement counts, string length. `Issue {severity, code, path, line, col,
   message, fix}` as JSON (serde) and the one-line text form; at most 20, errors before warnings, by
-  line, rest counted. `check(program, manifest, snapshot, opts) -> Result<Checked, Vec<Issue>>`,
+  line, rest counted. `check(program, manifest, snapshot, opts) -> Result<Checked, Failed { issues, omitted }>`,
   `opts.kind` card or app. Tests per spec Proves: `parse`, `root`, `duplicate_names`, `cycles`,
   `unknown_refs`, `lexer`, `arguments`, `values`, `no_state`, `operators`, `interpolation`,
   `no_indexing`, `app_caps`, `card_caps`, `item_caps` (string), `issue_format`, `issue_cap`, `pure`

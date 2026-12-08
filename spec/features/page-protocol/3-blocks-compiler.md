@@ -71,7 +71,7 @@ Status: pending
 
 **BK-R26** WHEN `check` or `render` runs THE SYSTEM SHALL do no I/O of its own (files come only through the caller's file source, the time only from `theme.now`) and evaluate nothing as script.
 Proves: unit tests vam-spec blocks::tests::caps::pure (the_module_reads_no_file_network_process_environment_or_clock, a_check_needs_no_files_and_leaves_no_trace) (VAM PR 358)
-Status: met (VAM PR 358)
+Status: pending (check side met (VAM PR 358); render side in W3)
 
 **BK-R3** WHEN a program is parsed THE SYSTEM SHALL accept only `name = Expr` statements and `#` comments, refusing any other line with `syntax`.
 Proves: unit tests vam-spec blocks::tests::syntax::parse (accepts_statements_and_comments, a_statement_may_span_lines_inside_brackets, refuses_any_other_line_with_syntax, the_first_syntax_error_stops_the_parse, no_root_is_refused, name_equals_null_is_not_a_statement_outside_a_patch) (VAM PR 358)
@@ -236,7 +236,7 @@ Status: met (VAM PR 358)
 
 **BK-R60** WHEN an `Html` block is rendered THE SYSTEM SHALL insert it with no interpolation and refuse any `data-vam-action` inside it.
 Proves: unit tests vam-spec blocks::tests::caps::html_static (any_data_vam_action_inside_html_is_refused, data_braces_in_html_are_not_filled_and_say_so) (VAM PR 358)
-Status: met (VAM PR 358)
+Status: pending (check side met (VAM PR 358); render side in W3)
 
 **BK-R61** WHEN an `Html` block has CSS THE SYSTEM SHALL scope that CSS to the block with one wrapper class.
 Proves: Unproven: unit test vam-spec blocks html scoped css
@@ -395,10 +395,10 @@ card with a snapshot; the card contains a chart:
 | 2026-12-08 | BK-R15 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | Host CSS from `spec/page/blocks/` allowed alongside base.css (BK-R70 needs it). |
 | 2026-12-08 | BK-R29, BK-R30 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | The 8 Dec trial run stays as history; the rerun after its fixes is the one the lock reads. Screenshots come with the renderer (W3); HTML token counts from one Sonnet HTML answer per task. |
 | 2026-12-08 | BK-R22, BK-R59, BK-R70, BK-R71 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | Two scenarios added (playbook asks 3 to 8): narrow-frame stacking and a confirmed button action. |
-| 2026-12-08 | BK-R72 | A | pending the coordinator | VAM PR 358 | `http:` is refused as in the locked reference.md and grammar.md (`url`: `https://` or `mailto:`); "or a path" is read as a data path (grammar type words). The prototype test 11 expects `bad_url` for `http://`. |
-| 2026-12-08 | BK-R52 | A | pending the coordinator | VAM PR 358 | the refusal carries `missing_prop` (grammar.md section 15 has no code for it), fix: add `schema` to page.json or commit snapshot.json. |
-| 2026-12-08 | BK-R69 | A | pending the coordinator | VAM PR 358 | the rest is counted in `Failed.omitted` (and `Checked.warnings_omitted`), so `check` returns `Result<Checked, Failed>` where `Failed { issues, omitted }` (the tracker said `Vec<Issue>`). |
-| 2026-12-08 | BK-R82, BK-R85 | A | pending the coordinator | VAM PR 358 | the painted count skips the two helpers `Tab` and `Col` (grammar.md section 12 counts components that paint). |
-| 2026-12-08 | BK-R83 | A | pending the coordinator | VAM PR 358 | depth is the component nesting depth with `Page` at level 1, references expanded; deeper than 16 is `too_deep`. |
-| 2026-12-08 | BK-R53 | A | pending the coordinator | VAM PR 358 | prototype test 23 (a Form on a card with no page.json) passed in the prototype; the spec refuses it with `unknown_action`, so the Rust parity test lists it as the one deliberate difference. |
-| 2026-12-08 | BK-R19 | A | pending the coordinator | VAM PR 358 | when the caller passes a file source, `Image` also checks the file exists (`bad_asset`); with none, only the path shape. |
+| 2026-12-08 | BK-R72 | A (locked reference.md overrides the wider spec text; raised to the coordinator 2026-12-08) | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | VAM PR 358 | `http:` is refused as in the locked reference.md and grammar.md (`url`: `https://` or `mailto:`); "or a path" is read as a data path (grammar type words). The prototype test 11 expects `bad_url` for `http://`. |
+| 2026-12-08 | BK-R52 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | the refusal carries `missing_prop` (grammar.md section 15 has no code for it), fix: add `schema` to page.json or commit snapshot.json. |
+| 2026-12-08 | BK-R69 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | the rest is counted in `Failed.omitted` (and `Checked.warnings_omitted`), so `check` returns `Result<Checked, Failed>` where `Failed { issues, omitted }` (the tracker said `Vec<Issue>`). |
+| 2026-12-08 | BK-R82, BK-R85 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | the painted count skips the two helpers `Tab` and `Col` (grammar.md section 12 counts components that paint). |
+| 2026-12-08 | BK-R83 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | depth is the component nesting depth with `Page` at level 1, references expanded; deeper than 16 is `too_deep`. |
+| 2026-12-08 | BK-R53 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | prototype test 23 (a Form on a card with no page.json) passed in the prototype; the spec refuses it with `unknown_action`, so the Rust parity test lists it as the one deliberate difference. |
+| 2026-12-08 | BK-R19 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | when the caller passes a file source, `Image` also checks the file exists (`bad_asset`); with none, only the path shape. |
