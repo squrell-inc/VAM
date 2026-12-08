@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: memory
-current_phase: M8
+current_phase: M9
 design_docs:
   - design/memory.md
   - design/memory-personal.md
@@ -1024,3 +1024,4 @@ Unproven until Roshan says so. Breakdown defaults below: pending approval.
 | 2026-12-07 | M5 closed: VAM #332 merged into the lane (53fc2c8), CI green incl. microVM lane; spec review all 21 met; spec verified. Deploy: guest runtime changed (rebuild runtime image). Tracked: S11 isolation mock rule could require `"facts":[]`; App-run thread proof is a matched-mock-rule proxy (substring match); receipt writes match the bare tool name `remember`. |
 | 2026-12-07 | M6 closed: VAM #334 merged into the lane (28a98b3), CI green incl. microVM lane; spec review all 20 met; spec verified. Deploy: guest runtime changed. M7-M9 specs approved by the coordinator for Roshan (no paid benchmark runs until he says so; label `vam.embedding_model`, broker `usage` key and per-call provider key shown to him before release). |
 | 2026-12-07 | M7 closed: VAM #335 merged into the lane (39c10fd), CI green; review clean; MBM-R1..R19 met, R20 (paid LoCoMo/LongMemEval-S runs, VAM vs mem0) waits for Roshan. Before the first paid run: pin dataset SHA-256s on first fetch, check the mem0ai pin and diff judge prompts against upstream. |
+| 2026-12-08 | M8 closed: VAM #336 merged into the lane (574eec9), CI green; review clean; MEI-R1..R19 met, R20 waits for paid runs. Tracked: log-absence tests are weak (thread-local subscriber), stamp-failure test reaches the shared-App branch first, duplicate `memory.ingested` on repeated terminal dispatch (harmless), a hung broker can add up to 5 s at run end. |
