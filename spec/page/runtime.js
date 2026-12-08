@@ -77,7 +77,7 @@
   const MAX_MESSAGE = 1024;
   const SIZE_INTERVAL = 34; // 30 per second
   const SCROLL_INTERVAL = 100; // 10 per second
-  const OPEN_DEDUPE = 1000; // the same url at most once a second
+  const OPEN_DEDUPE = 400; // a double click on the same url sends one open
   const ACTION_TIMEOUT = 30000;
   const HASH = /^[0-9a-f]{64}$/;
 
