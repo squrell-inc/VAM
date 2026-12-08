@@ -62,88 +62,88 @@ Depends on: BK-R29. Proves: Unproven: results fixture shows the bar met; owner r
 Status: met (VAM PR 356)
 
 **BK-R31** WHEN `vam_spec::blocks::check(program, manifest, snapshot, opts)` is called THE SYSTEM SHALL return a checked program with its warnings, or the issues found.
-Proves: Unproven: unit test vam-spec blocks check
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::check (a_good_program_returns_the_checked_program_with_its_warnings, a_bad_program_returns_the_issues_found, the_public_entry_reads_page_json_and_snapshot_json, the_same_program_gives_the_same_answer_every_time); blocks::tests::corpus (all_trial_answers_pass_check, trial_answers_pass_the_public_check_with_schema_in_page_json, every_proto_case_gives_the_same_verdict_and_codes) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R32** WHEN `vam_spec::blocks::render(checked, snapshot, theme, files)` is called THE SYSTEM SHALL return a `CleanPage` (format 1) built from that snapshot, where `theme` is a `blocks::Theme { locale, currency, now }` (vamd fills it from the node theme and its clock) and `files` is a read-only workspace file source given by the caller.
 Proves: Unproven: unit test vam-spec blocks render
 Status: pending
 
 **BK-R26** WHEN `check` or `render` runs THE SYSTEM SHALL do no I/O of its own (files come only through the caller's file source, the time only from `theme.now`) and evaluate nothing as script.
-Proves: Unproven: unit test vam-spec blocks pure
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::pure (the_module_reads_no_file_network_process_environment_or_clock, a_check_needs_no_files_and_leaves_no_trace) (VAM PR 358)
+Status: pending (check side met (VAM PR 358); render side in W3)
 
 **BK-R3** WHEN a program is parsed THE SYSTEM SHALL accept only `name = Expr` statements and `#` comments, refusing any other line with `syntax`.
-Proves: Unproven: unit test vam-spec blocks parse
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::parse (accepts_statements_and_comments, a_statement_may_span_lines_inside_brackets, refuses_any_other_line_with_syntax, the_first_syntax_error_stops_the_parse, no_root_is_refused, name_equals_null_is_not_a_statement_outside_a_patch) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R75** WHEN a program has no `root` statement THE SYSTEM SHALL refuse it with `no_root`.
-Proves: Unproven: unit test vam-spec blocks parse
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::parse (accepts_statements_and_comments, a_statement_may_span_lines_inside_brackets, refuses_any_other_line_with_syntax, the_first_syntax_error_stops_the_parse, no_root_is_refused, name_equals_null_is_not_a_statement_outside_a_patch) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R33** WHEN `root` is not a `Page` call THE SYSTEM SHALL refuse it with `root_not_page`.
-Proves: Unproven: unit test vam-spec blocks root
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::root (root_must_be_a_page_call, page_is_only_allowed_as_root) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R34** WHEN a name is defined twice THE SYSTEM SHALL refuse the program with `duplicate_name`.
-Proves: Unproven: unit test vam-spec blocks duplicate names
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::duplicate_names (a_name_defined_twice_is_refused) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R7** WHEN names refer to each other in a cycle THE SYSTEM SHALL refuse the program with `cycle`.
-Proves: Unproven: unit test vam-spec blocks cycles
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::cycles (names_that_refer_to_each_other_are_refused, a_name_that_refers_to_itself_is_refused, a_shared_name_is_not_a_cycle) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R76** WHEN a name is used but never defined THE SYSTEM SHALL refuse the program with `unknown_ref`.
-Proves: Unproven: unit test vam-spec blocks unknown refs
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::unknown_refs (a_name_used_but_never_defined_is_refused_with_the_nearest) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R35** WHEN a program breaks the lexical rules of grammar.md section 3 (single quotes, `;`, a missing comma, a bad escape, a name outside `[a-z][a-z0-9_]{0,39}`) THE SYSTEM SHALL refuse it at the first such error with a hint.
-Proves: Unproven: unit test vam-spec blocks lexer
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::lexer (single_quotes_are_refused_with_a_hint, semicolons_are_refused, a_missing_comma_is_refused, a_bad_escape_is_refused, an_unterminated_string_is_refused, a_name_outside_the_pattern_is_refused, dollar_at_and_single_ampersand_are_refused_with_hints) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R36** WHEN a call passes positional arguments THE SYSTEM SHALL accept them only for that component's required props in their fixed order, and refuse a positional after a named argument (`positional_after_named`, `too_many_args`).
-Proves: Unproven: unit test vam-spec blocks arguments
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::arguments (positional_arguments_fill_required_props_in_order, a_positional_after_a_named_argument_is_refused, too_many_positionals_are_refused_with_the_signature, an_optional_prop_cannot_be_positional, a_prop_given_twice_and_a_missing_prop_are_refused) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R37** WHEN a call names a component outside the 29 (Page, Section, Row, Column, Grid, Tabs, Tab, Heading, Text, Stat, Badge, Progress, KeyValue, Image, Link, Table, Col, List, BarChart, LineChart, PieChart, Form, Input, Number, Select, Date, Toggle, Button, Html) THE SYSTEM SHALL refuse it with `unknown_component` and the nearest name.
-Proves: Unproven: unit test vam-spec blocks components
-Status: pending
+Proves: unit tests vam-spec blocks::tests::usage::components (the_29_names_are_the_catalog, an_unknown_component_is_refused_with_the_nearest_name, known_aliases_are_named) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R11** WHEN a call has an unknown prop or a prop of the wrong type THE SYSTEM SHALL refuse it, never drop it.
-Proves: Unproven: unit test vam-spec blocks props
-Status: pending
+Proves: unit tests vam-spec blocks::tests::usage::props (an_unknown_prop_is_refused_never_dropped, a_prop_of_the_wrong_type_is_refused, a_chart_with_a_wrong_names_count_is_refused, a_stat_tone_is_one_plain_tone_never_a_map, span_is_only_for_a_direct_child_of_grid) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R38** WHEN a component is placed where grammar.md section 8 forbids it (Tab outside Tabs, Col outside Table columns, a field outside a Form, Button or Form inside a Form, a Table, List or chart inside a row template) THE SYSTEM SHALL refuse it with `not_allowed_here`.
-Proves: Unproven: unit test vam-spec blocks placement
-Status: pending
+Proves: unit tests vam-spec blocks::tests::usage::placement (tab_outside_tabs_is_refused, col_outside_table_columns_is_refused, a_field_outside_a_form_is_refused, button_or_form_inside_a_form_is_refused, a_table_list_or_chart_inside_a_row_template_is_refused, a_table_cell_is_a_value_or_badge_link_progress_text, tabs_hold_only_tab) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R39** WHEN a value is parsed THE SYSTEM SHALL accept only literals, lists, maps, component calls, references, `data.`/`item.` paths, the six format calls and `"{...}"` interpolation, and refuse anything else.
-Proves: Unproven: unit test vam-spec blocks values
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::values (literals_lists_maps_paths_and_formats_are_accepted, anything_else_is_refused, a_list_read_as_a_value_is_refused, a_children_list_holds_components) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R5** WHEN a program uses `$state` or any `$` name THE SYSTEM SHALL refuse it.
-Proves: Unproven: unit test vam-spec blocks no state
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::no_state (dollar_names_are_refused) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R40** WHEN an operator, ternary or arithmetic appears outside `when:` THE SYSTEM SHALL refuse it with `operator_not_allowed` and the fix "put it in the snapshot".
-Proves: Unproven: unit test vam-spec blocks operators
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::operators (arithmetic_ternary_and_comparison_outside_when_are_refused, operators_are_allowed_in_when, arithmetic_inside_when_is_refused) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R41** WHEN a painted component's `when:` condition is false at render THE SYSTEM SHALL leave the component out.
 Proves: Unproven: unit test vam-spec blocks when
 Status: pending
 
 **BK-R42** WHEN a `when:` comparison uses an ordering operator on a non-number, or sides of different known types, THE SYSTEM SHALL refuse it with `wrong_type`.
-Proves: Unproven: unit test vam-spec blocks when types
-Status: pending
+Proves: unit tests vam-spec blocks::tests::usage::when_types (an_ordering_operator_on_a_non_number_is_refused, sides_of_different_known_types_are_refused, when_reads_item_inside_rows) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R43** WHEN a format call (`money number percent date datetime ago`) is rendered THE SYSTEM SHALL format the value with the theme `locale` and `currency` (defaults `en`, `EUR`), a code in `money(v, "USD")` overriding the currency and `percent` reading a fraction; `date`, `datetime` and `ago` use UTC and `theme.now`.
 Depends on: 1b theme route fields `locale`, `currency`. Proves: Unproven: unit test vam-spec blocks formats
 Status: pending
 
 **BK-R44** WHEN a string holds `{...}` THE SYSTEM SHALL allow only a path or a format call inside the braces and refuse anything else.
-Proves: Unproven: unit test vam-spec blocks interpolation
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::interpolation (paths_and_format_calls_are_allowed_in_braces, anything_else_in_braces_is_refused, paths_in_braces_are_checked_against_the_schema) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R77** WHEN an interpolated value is rendered THE SYSTEM SHALL write it as escaped text.
 Proves: Unproven: unit test vam-spec blocks interpolation
@@ -162,65 +162,65 @@ Proves: Unproven: unit test vam-spec blocks tone maps
 Status: pending
 
 **BK-R46** WHEN a tone, size or gap is not one of its tokens (`tone`: neutral accent muted info success warning danger; `size`, `gap`: small medium large) THE SYSTEM SHALL refuse it with `bad_token` and the nearest token.
-Proves: Unproven: unit test vam-spec blocks tokens
-Status: pending
+Proves: unit tests vam-spec blocks::tests::usage::tokens (a_wrong_tone_size_or_gap_is_refused_with_the_nearest_token, every_token_is_accepted, a_tone_map_value_is_checked, the_catalog_tokens_match_the_tone_list) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R47** WHEN a colour-like prop (`color`, `style`, `class`, width, font) is used THE SYSTEM SHALL refuse it with `unknown_prop` and a fix naming the token to use.
-Proves: Unproven: unit test vam-spec blocks colour props
-Status: pending
+Proves: unit tests vam-spec blocks::tests::usage::colour_props (colour_like_props_are_unknown_prop_with_the_token_fix) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R48** WHEN `item` or `item.path` is used outside a Table's columns and actions, a List template or a chart's fields THE SYSTEM SHALL refuse it with `item_outside_rows`.
-Proves: Unproven: unit test vam-spec blocks item scope
-Status: pending
+Proves: unit tests vam-spec blocks::tests::usage::item_scope (item_outside_rows_is_refused, item_is_allowed_in_columns_actions_templates_and_chart_fields, the_same_statement_used_outside_rows_is_refused_there, a_missing_item_field_names_the_nearest_and_the_fields) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R49** WHEN a path indexes a list THE SYSTEM SHALL refuse it with `syntax` and the `[0]` hint.
-Proves: Unproven: unit test vam-spec blocks no indexing
-Status: pending
+Proves: unit tests vam-spec blocks::tests::syntax::no_indexing (indexing_a_list_is_syntax_with_the_zero_hint) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R79** WHEN a row template reads rows inside rows THE SYSTEM SHALL refuse it with `nested_rows`.
-Proves: Unproven: unit test vam-spec blocks nested rows
-Status: pending
+Proves: unit tests vam-spec blocks::tests::usage::nested_rows (rows_inside_rows_are_refused, a_list_must_come_from_a_data_path) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R50** WHEN `page.json` has a `schema` THE SYSTEM SHALL check every `data.*` and `item.*` path against it, refusing a missing field with `bad_path`, the nearest name and the field list, and a list read as a value with `wrong_type`.
-Proves: Unproven: unit test vam-spec blocks schema paths
-Status: pending
+Proves: unit tests vam-spec blocks::tests::data::schema_paths (a_missing_field_is_bad_path_with_the_nearest_and_the_field_list, a_list_read_as_a_value_is_wrong_type, rows_must_be_a_list, the_schema_comes_from_page_json_first, format_calls_check_their_argument_types) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R51** WHEN `page.json` has no `schema` and a `snapshot.json` is passed THE SYSTEM SHALL infer the shape from the snapshot and check paths against it.
-Proves: Unproven: unit test vam-spec blocks inferred schema
-Status: pending
+Proves: unit tests vam-spec blocks::tests::data::inferred_schema (the_shape_is_read_from_the_snapshot_and_paths_are_checked, inference_merges_rows_and_widens_integers, a_list_with_no_sample_rows_is_unchecked_not_refused) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R52** WHEN an app page has neither a `schema` nor a `snapshot.json` THE SYSTEM SHALL refuse it.
-Proves: Unproven: unit test vam-spec blocks schema required
-Status: pending
+Proves: unit tests vam-spec blocks::tests::data::schema_required (an_app_page_with_neither_schema_nor_snapshot_is_refused, a_card_with_neither_is_accepted_with_the_unchecked_warning) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R80** WHEN a card has neither a `schema` nor a `snapshot.json` THE SYSTEM SHALL accept it with the warning `unchecked`.
-Proves: Unproven: unit test vam-spec blocks schema required
-Status: pending
+Proves: unit tests vam-spec blocks::tests::data::schema_required (an_app_page_with_neither_schema_nor_snapshot_is_refused, a_card_with_neither_is_accepted_with_the_unchecked_warning) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R53** WHEN a card has no actions THE SYSTEM SHALL accept it without `page.json`, taking the format from the `.blocks` extension; a card with a Form or Button and no `page.json` SHALL be refused with `unknown_action`.
-Proves: Unproven: unit test vam-spec blocks card manifest
-Status: pending
+Proves: unit tests vam-spec blocks::tests::data::card_manifest (a_card_with_no_actions_needs_no_page_json, a_card_with_a_form_or_button_and_no_page_json_is_unknown_action) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R54** WHEN `page.json` is given THE SYSTEM SHALL require `format: "blocks/1"` and refuse any other or missing id with `unsupported_format`.
-Proves: Unproven: unit test vam-spec blocks format id
-Status: pending
+Proves: unit tests vam-spec blocks::tests::data::format_id (page_json_must_say_blocks_1) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R55** WHEN a Form or Button names an action that is in neither `page.json` `actions` nor `page.json` `effects` THE SYSTEM SHALL refuse it with `unknown_action` and the nearest name.
 Note: `effects` are lane 6 outside-effect actions; until lane 6 ships, lane 4 refuses a non-empty `effects` map at publish, so here they are only further action names. BK-R56 to BK-R58 check fields against the named entry wherever it is.
-Proves: Unproven: unit test vam-spec blocks action names
-Status: pending
+Proves: unit tests vam-spec blocks::tests::data::action_names (an_unknown_action_is_refused_with_the_nearest_name, an_action_in_effects_is_a_valid_name, an_unused_action_is_a_warning) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R56** WHEN a field or `values` key is not an input of its action, or is sent twice, THE SYSTEM SHALL refuse it (`field_not_in_action`, `duplicate_field`).
-Proves: Unproven: unit test vam-spec blocks action fields
-Status: pending
+Proves: unit tests vam-spec blocks::tests::data::action_fields (a_field_that_is_not_an_input_is_refused, an_input_sent_twice_is_refused, a_required_input_without_required_true_is_a_warning) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R57** WHEN a `required` action input is sent by no field or `values` entry THE SYSTEM SHALL refuse it with `missing_field` and the exact fix, for example `add values: {id: item.id}`.
-Proves: Unproven: unit test vam-spec blocks missing field
-Status: pending
+Proves: unit tests vam-spec blocks::tests::data::missing_field (a_required_input_sent_by_nothing_is_refused_with_the_exact_fix) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R58** WHEN a field kind, a `values` literal or path, or a Select literal option does not match the input's type or `enum` THE SYSTEM SHALL refuse it with `field_type`.
-Proves: Unproven: unit test vam-spec blocks field types
-Status: pending
+Proves: unit tests vam-spec blocks::tests::data::field_types (a_field_kind_that_does_not_match_the_input_type_is_refused, values_literals_and_paths_are_type_checked, a_select_with_literal_options_stays_inside_the_enum, a_select_may_read_value_label_rows) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R22** WHEN a Form or Button has a valid action THE SYSTEM SHALL write `data-vam-action` on its form, with field names on the inputs and hidden inputs for `values`, as runtime 4.3 reads them.
 Depends on: 1b runtime and bridge v1. Proves: Unproven: unit test vam-spec blocks action markup; a-blocks-button-confirms-then-sends-its-action-from-the-frame
@@ -231,80 +231,80 @@ Proves: Unproven: unit test vam-spec blocks confirm popover; a-blocks-button-con
 Status: pending
 
 **BK-R17** WHEN a program has `Html(...)` THE SYSTEM SHALL pass its HTML and CSS through `vam_page::clean` and return its issues under that block's path.
-Proves: Unproven: unit test vam-spec blocks html block
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::html_block (a_clean_fragment_with_css_passes, cleaner_issues_come_back_under_the_blocks_path, cleaner_lines_are_mapped_back_into_the_program, outside_addresses_and_whole_documents_are_refused, a_workspace_image_in_html_is_read_from_the_callers_files) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R60** WHEN an `Html` block is rendered THE SYSTEM SHALL insert it with no interpolation and refuse any `data-vam-action` inside it.
-Proves: Unproven: unit test vam-spec blocks html static
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::html_static (any_data_vam_action_inside_html_is_refused, data_braces_in_html_are_not_filled_and_say_so) (VAM PR 358)
+Status: pending (check side met (VAM PR 358); render side in W3)
 
 **BK-R61** WHEN an `Html` block has CSS THE SYSTEM SHALL scope that CSS to the block with one wrapper class.
 Proves: Unproven: unit test vam-spec blocks html scoped css
 Status: pending
 
 **BK-R62** WHEN `Html` text totals over 8 KiB in a card, or over 32 KiB in an app page (grammar.md section 12), THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks html cap
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::html_cap (html_over_8_kib_in_a_card_is_too_many, html_totals_over_32_kib_in_an_app_page_are_too_many) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R63** WHEN an app page's `page.blocks` is over 64 KiB THE SYSTEM SHALL refuse it with `too_many` before parsing.
-Proves: Unproven: unit test vam-spec blocks app caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::app_caps (a_page_over_64_kib_is_too_many_before_parsing, over_400_statements_is_too_many, over_2000_painted_components_is_too_many_with_references_expanded, deeply_shared_references_cannot_blow_up_the_check, nesting_deeper_than_16_is_too_deep, hostile_bracket_nesting_is_refused_not_overflowed) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R81** WHEN an app page has over 400 statements THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks app caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::app_caps (a_page_over_64_kib_is_too_many_before_parsing, over_400_statements_is_too_many, over_2000_painted_components_is_too_many_with_references_expanded, deeply_shared_references_cannot_blow_up_the_check, nesting_deeper_than_16_is_too_deep, hostile_bracket_nesting_is_refused_not_overflowed) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R82** WHEN an app page paints over 2 000 components (static count, references expanded) THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks app caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::app_caps (a_page_over_64_kib_is_too_many_before_parsing, over_400_statements_is_too_many, over_2000_painted_components_is_too_many_with_references_expanded, deeply_shared_references_cannot_blow_up_the_check, nesting_deeper_than_16_is_too_deep, hostile_bracket_nesting_is_refused_not_overflowed) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R83** WHEN an app page or a card nests deeper than 16 THE SYSTEM SHALL refuse it with `too_deep`.
-Proves: Unproven: unit test vam-spec blocks app caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::app_caps (a_page_over_64_kib_is_too_many_before_parsing, over_400_statements_is_too_many, over_2000_painted_components_is_too_many_with_references_expanded, deeply_shared_references_cannot_blow_up_the_check, nesting_deeper_than_16_is_too_deep, hostile_bracket_nesting_is_refused_not_overflowed) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R64** WHEN a card's `page.blocks` is over 16 KiB THE SYSTEM SHALL refuse it with `too_many` before parsing.
-Proves: Unproven: unit test vam-spec blocks card caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::card_caps (a_page_over_16_kib_is_too_many_before_parsing, over_80_statements_is_too_many, over_400_painted_components_is_too_many, nesting_deeper_than_16_is_too_deep) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R84** WHEN a card has over 80 statements THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks card caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::card_caps (a_page_over_16_kib_is_too_many_before_parsing, over_80_statements_is_too_many, over_400_painted_components_is_too_many, nesting_deeper_than_16_is_too_deep) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R85** WHEN a card paints over 400 components (static count, references expanded) THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks card caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::card_caps (a_page_over_16_kib_is_too_many_before_parsing, over_80_statements_is_too_many, over_400_painted_components_is_too_many, nesting_deeper_than_16_is_too_deep) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R65** WHEN one children list has over 60 items in an app page, or over 40 in a card, THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks item caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::item_caps (a_children_list_is_capped_at_60_in_an_app_and_40_in_a_card, one_string_over_2000_chars_is_too_many, a_table_over_12_columns_is_too_many, a_table_over_3_row_actions_is_too_many, a_form_over_32_fields_is_too_many, tabs_over_8_are_too_many, a_chart_over_6_series_is_too_many, page_json_over_32_actions_in_an_app_or_8_in_a_card_is_too_many) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R86** WHEN one string is over 2 000 chars THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks item caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::item_caps (a_children_list_is_capped_at_60_in_an_app_and_40_in_a_card, one_string_over_2000_chars_is_too_many, a_table_over_12_columns_is_too_many, a_table_over_3_row_actions_is_too_many, a_form_over_32_fields_is_too_many, tabs_over_8_are_too_many, a_chart_over_6_series_is_too_many, page_json_over_32_actions_in_an_app_or_8_in_a_card_is_too_many) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R87** WHEN a Table has over 12 columns THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks item caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::item_caps (a_children_list_is_capped_at_60_in_an_app_and_40_in_a_card, one_string_over_2000_chars_is_too_many, a_table_over_12_columns_is_too_many, a_table_over_3_row_actions_is_too_many, a_form_over_32_fields_is_too_many, tabs_over_8_are_too_many, a_chart_over_6_series_is_too_many, page_json_over_32_actions_in_an_app_or_8_in_a_card_is_too_many) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R88** WHEN a Table has over 3 row actions THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks item caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::item_caps (a_children_list_is_capped_at_60_in_an_app_and_40_in_a_card, one_string_over_2000_chars_is_too_many, a_table_over_12_columns_is_too_many, a_table_over_3_row_actions_is_too_many, a_form_over_32_fields_is_too_many, tabs_over_8_are_too_many, a_chart_over_6_series_is_too_many, page_json_over_32_actions_in_an_app_or_8_in_a_card_is_too_many) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R89** WHEN a Form has over 32 fields THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks item caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::item_caps (a_children_list_is_capped_at_60_in_an_app_and_40_in_a_card, one_string_over_2000_chars_is_too_many, a_table_over_12_columns_is_too_many, a_table_over_3_row_actions_is_too_many, a_form_over_32_fields_is_too_many, tabs_over_8_are_too_many, a_chart_over_6_series_is_too_many, page_json_over_32_actions_in_an_app_or_8_in_a_card_is_too_many) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R90** WHEN a Tabs has over 8 tabs THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks item caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::item_caps (a_children_list_is_capped_at_60_in_an_app_and_40_in_a_card, one_string_over_2000_chars_is_too_many, a_table_over_12_columns_is_too_many, a_table_over_3_row_actions_is_too_many, a_form_over_32_fields_is_too_many, tabs_over_8_are_too_many, a_chart_over_6_series_is_too_many, page_json_over_32_actions_in_an_app_or_8_in_a_card_is_too_many) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R91** WHEN a chart has over 6 series THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks item caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::item_caps (a_children_list_is_capped_at_60_in_an_app_and_40_in_a_card, one_string_over_2000_chars_is_too_many, a_table_over_12_columns_is_too_many, a_table_over_3_row_actions_is_too_many, a_form_over_32_fields_is_too_many, tabs_over_8_are_too_many, a_chart_over_6_series_is_too_many, page_json_over_32_actions_in_an_app_or_8_in_a_card_is_too_many) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R92** WHEN `page.json` has over 32 actions for an app page, or over 8 for a card, THE SYSTEM SHALL refuse it with `too_many`.
-Proves: Unproven: unit test vam-spec blocks item caps
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::item_caps (a_children_list_is_capped_at_60_in_an_app_and_40_in_a_card, one_string_over_2000_chars_is_too_many, a_table_over_12_columns_is_too_many, a_table_over_3_row_actions_is_too_many, a_form_over_32_fields_is_too_many, tabs_over_8_are_too_many, a_chart_over_6_series_is_too_many, page_json_over_32_actions_in_an_app_or_8_in_a_card_is_too_many) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R66** WHEN a Table or List is rendered THE SYSTEM SHALL paint at most `limit` rows (default 50, max 200) then "and N more".
 Proves: Unproven: unit test vam-spec blocks row limit
@@ -319,12 +319,12 @@ Proves: Unproven: unit test vam-spec blocks nulls
 Status: pending
 
 **BK-R68** WHEN an issue is returned THE SYSTEM SHALL give `severity`, `code`, `path` (`JigError` style, `jig.rs:87`, positional props named), `line`, `col`, `message` and a concrete `fix`, as JSON and as the one-line text form of grammar.md section 15.
-Proves: Unproven: unit test vam-spec blocks issue format
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::issue_format (an_issue_has_the_json_fields, the_text_form_is_one_line_per_issue, positional_arguments_are_named_by_their_prop_in_the_path, only_codes_of_the_error_model_exist) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R69** WHEN a round has more than 20 issues THE SYSTEM SHALL return the first 20, errors before warnings and by line, and count the rest; warnings SHALL never block.
-Proves: Unproven: unit test vam-spec blocks issue cap
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::issue_cap (more_than_20_issues_return_the_first_20_and_count_the_rest, errors_come_before_warnings_and_warnings_never_block) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R15** WHEN a program renders THE SYSTEM SHALL build the HTML only from host templates in `VAM/spec/page/blocks/` and style it only with `--vam-*` theme variables, `base.css` classes and the host CSS in `VAM/spec/page/blocks/`.
 Proves: Unproven: unit test vam-spec blocks template allowlist
@@ -339,16 +339,16 @@ Proves: Unproven: unit test vam-spec blocks tabs; a-blocks-button-confirms-then-
 Status: pending
 
 **BK-R19** WHEN `Image` names anything but a workspace file THE SYSTEM SHALL refuse it with `bad_asset`.
-Proves: Unproven: unit test vam-spec blocks image
-Status: pending
+Proves: unit tests vam-spec blocks::tests::usage::image (anything_but_a_workspace_file_is_bad_asset, a_relative_path_is_accepted_and_looked_up_in_the_callers_files) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R94** WHEN `Image` names a workspace file THE SYSTEM SHALL list that file in the page's `assets`.
 Proves: Unproven: unit test vam-spec blocks image assets
 Status: pending
 
-**BK-R72** WHEN `Link` has a URL other than `https:`, `http:`, `mailto:` or a path THE SYSTEM SHALL refuse it with `bad_url`.
-Proves: Unproven: unit test vam-spec blocks link
-Status: pending
+**BK-R72** WHEN `Link` has a URL other than `https:`, `mailto:` or a data path THE SYSTEM SHALL refuse it with `bad_url`.
+Proves: unit tests vam-spec blocks::tests::usage::link (only_https_and_mailto_or_a_data_path_are_accepted, a_url_that_is_not_a_string_is_wrong_type) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R95** WHEN a valid `Link` is rendered THE SYSTEM SHALL write it as an anchor that the cleaner rewrites to `data-vam-href` (host confirm).
 Proves: Unproven: unit test vam-spec blocks link markup
@@ -368,16 +368,16 @@ Proves: Unproven: unit test vam-spec blocks output passes cleaner, over the 20 t
 Status: pending
 
 **BK-R73** WHEN `check` succeeds THE SYSTEM SHALL return `blocks::catalog_digest()` (SHA-256 of the catalog file, as `jig.rs:361`) with the checked program, for lane 2 to store per page version.
-Proves: Unproven: unit test vam-spec blocks catalog digest
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::catalog_digest (it_is_the_sha256_of_the_catalog_file, a_successful_check_returns_it_with_the_checked_program, the_catalog_file_reads_as_29_components) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R74** WHEN the catalog changes within `blocks/1` THE SYSTEM SHALL fail a test if any component, prop, positional slot, default or token is removed, renamed or reordered (additive only).
-Proves: Unproven: unit test vam-spec blocks catalog additive
-Status: pending
+Proves: unit tests vam-spec blocks::tests::caps::catalog_additive (nothing_in_the_frozen_copy_is_removed_renamed_or_reordered, the_test_notices_removed_renamed_reordered_and_changed_entries) (VAM PR 358)
+Status: met (VAM PR 358)
 
 **BK-R24** WHEN this phase lands THE SYSTEM SHALL leave the Jig catalog, IR and digest unchanged.
-Proves: Unproven: existing unit tests vam-spec jig catalog digest; Squrell-App specDigest
-Status: pending
+Proves: existing unit tests vam-spec jig::tests (digest_is_stable_and_printed, embedded_files_are_in_sync_with_the_disk) and blocks::tests::caps::jig_unchanged::blocks_leaves_the_jig_digest_alone (VAM PR 358); Squrell-App specDigest (W4)
+Status: met (VAM PR 358)
 
 ## Scenarios to add (pending)
 
@@ -395,3 +395,10 @@ card with a snapshot; the card contains a chart:
 | 2026-12-08 | BK-R15 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | Host CSS from `spec/page/blocks/` allowed alongside base.css (BK-R70 needs it). |
 | 2026-12-08 | BK-R29, BK-R30 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | The 8 Dec trial run stays as history; the rerun after its fixes is the one the lock reads. Screenshots come with the renderer (W3); HTML token counts from one Sonnet HTML answer per task. |
 | 2026-12-08 | BK-R22, BK-R59, BK-R70, BK-R71 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | (none, docs) | Two scenarios added (playbook asks 3 to 8): narrow-frame stacking and a confirmed button action. |
+| 2026-12-08 | BK-R72 | A (locked reference.md overrides the wider spec text; raised to the coordinator 2026-12-08) | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | VAM PR 358 | `http:` is refused as in the locked reference.md and grammar.md (`url`: `https://` or `mailto:`); "or a path" is read as a data path (grammar type words). The prototype test 11 expects `bad_url` for `http://`. |
+| 2026-12-08 | BK-R52 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | the refusal carries `missing_prop` (grammar.md section 15 has no code for it), fix: add `schema` to page.json or commit snapshot.json. |
+| 2026-12-08 | BK-R69 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | the rest is counted in `Failed.omitted` (and `Checked.warnings_omitted`), so `check` returns `Result<Checked, Failed>` where `Failed { issues, omitted }` (the tracker said `Vec<Issue>`). |
+| 2026-12-08 | BK-R82, BK-R85 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | the painted count skips the two helpers `Tab` and `Col` (grammar.md section 12 counts components that paint). |
+| 2026-12-08 | BK-R83 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | depth is the component nesting depth with `Page` at level 1, references expanded; deeper than 16 is `too_deep`. |
+| 2026-12-08 | BK-R53 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | prototype test 23 (a Form on a card with no page.json) passed in the prototype; the spec refuses it with `unknown_action`, so the Rust parity test lists it as the one deliberate difference. |
+| 2026-12-08 | BK-R19 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (1c plan approved in advance, 18:32Z) | VAM PR 358 | when the caller passes a file source, `Image` also checks the file exists (`bad_asset`); with none, only the path shape. |

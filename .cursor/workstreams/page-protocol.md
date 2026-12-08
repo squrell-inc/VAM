@@ -645,7 +645,7 @@ of `yarn test`.
   `tokens/measure.py`), a screenshot column filled in W3 (gap G4), totals against the bar, and the
   8 Dec run as history. Lock note: the owner reads it and writes "lock blocks/1" in the PR before
   merge; if the bar fails, change names and argument style and rerun (BK-R30) before W2.
-- [ ] **PP-1c.2** (W2, VAM; BK-R31, R26, R3, R75, R33, R34, R7, R76, R35, R36, R37, R39, R5, R40,
+- [x] **PP-1c.2** (W2, VAM; BK-R31, R26, R3, R75, R33, R34, R7, R76, R35, R36, R37, R39, R5, R40,
   R44, R49, R83, R63, R64, R81, R84, R86, R68, R69): `crates/vam-spec/src/blocks/` (mod, `lex.rs`,
   `parse.rs`, `model.rs`, `issue.rs`) behind feature `blocks`. Byte caps before parsing (64 / 16
   KiB by kind), lexer (double quotes, `"""` strings, escapes, names `[a-z][a-z0-9_]{0,39}`, commas
@@ -654,13 +654,13 @@ of `yarn test`.
   `"{...}"` with `{{`/`}}`), operators only inside `when:`, `root`/`Page`, duplicate names, unknown
   refs, cycles, depth 16, statement counts, string length. `Issue {severity, code, path, line, col,
   message, fix}` as JSON (serde) and the one-line text form; at most 20, errors before warnings, by
-  line, rest counted. `check(program, manifest, snapshot, opts) -> Result<Checked, Vec<Issue>>`,
+  line, rest counted. `check(program, manifest, snapshot, opts) -> Result<Checked, Failed { issues, omitted }>`,
   `opts.kind` card or app. Tests per spec Proves: `parse`, `root`, `duplicate_names`, `cycles`,
   `unknown_refs`, `lexer`, `arguments`, `values`, `no_state`, `operators`, `interpolation`,
   `no_indexing`, `app_caps`, `card_caps`, `item_caps` (string), `issue_format`, `issue_cap`, `pure`
   (no `std::fs`/`std::net`/`std::process` in the module, grep test, and no clock read). The 19 proto
   test programs are ported as fixtures with their expected codes.
-- [ ] **PP-1c.3** (W2, VAM; BK-R11, R37, R38, R42, R46, R47, R48, R79, R50, R51, R52, R80, R53, R54,
+- [x] **PP-1c.3** (W2, VAM; BK-R11, R37, R38, R42, R46, R47, R48, R79, R50, R51, R52, R80, R53, R54,
   R55, R56, R57, R58, R19, R72, R82, R85, R65, R87, R88, R89, R90, R91, R92, R73, R74, R24):
   `spec/page/blocks/catalog.json` (29 components, positional slots in order, named props with type,
   default and range, placement rules, tokens, aliases `Card`→`Section`, `Metric`→`Stat`), generated
@@ -681,7 +681,7 @@ of `yarn test`.
   `inferred_schema`, `schema_required`, `card_manifest`, `format_id`, `action_names`,
   `action_fields`, `missing_field`, `field_types`, `image`, `link`, `item_caps`, `catalog_digest`,
   `catalog_additive`); Jig tests and `catalog_digest` unchanged.
-- [ ] **PP-1c.4** (W2, VAM; BK-R17, R60, R62): `Html` at check: wrap the fragment in a document,
+- [x] **PP-1c.4** (W2, VAM; BK-R17, R60, R62): `Html` at check: wrap the fragment in a document,
   `vam_page::clean` through an in-memory `FileSource` (workspace files for its images come from the
   caller's source), cleaner issues re-pathed under the block (`/stmt/html`, code `html_invalid` plus
   the cleaner's kind), any `data-vam-action` (or other `data-vam-*` runtime hook) refused, `Html`

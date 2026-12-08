@@ -11,6 +11,8 @@ description = "Compiled Protocol Buffers for VAM (Virtual Agentic Machine) schem
 default = ["client", "server"]
 client = ["dep:tonic", "dep:tonic-prost"]
 server = ["dep:tonic", "dep:tonic-prost"]
+# Blocks checker (`blocks/1`): pulls vam-page (html5ever, lightningcss), so it stays off for the guest build.
+blocks = ["dep:vam-page"]
 
 [dependencies]
 prost = "0.14"
@@ -24,6 +26,7 @@ serde = { version = "1.0", features = ["derive"] }
 sha2.workspace = true
 thiserror.workspace = true
 url = "2.5"
+vam-page = { path = "../vam-page", optional = true }
 
 [build-dependencies]
 tonic-prost-build = "0.14"
@@ -33,3 +36,4 @@ protoc-bin-vendored = "3.0.0"
 [dev-dependencies]
 serde_yaml = "0.9"
 tempfile = "3.8"
+vam-spec = { path = ".", features = ["blocks"] }
