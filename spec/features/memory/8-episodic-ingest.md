@@ -96,7 +96,7 @@ Status: pending
 state, result and receipt unchanged and log no message text; a second call of
 `dispatch_on_complete_for_terminal` for the same run sends the same key (MEI-R12).
 Proves: Unit: vam-orchestrator::memory_ingest::{a_broker_failure_changes_nothing_in_the_run, a_slow_broker_is_cut_at_5_s}
-Status: pending
+Status: met
 
 **MEI-R6** WHEN vamd has called `ingest` THE SYSTEM SHALL append outbox event
 `vam.v1.memory.ingested` `{broker_id, outcome}` to the run, `outcome` being `ingested` (answer
