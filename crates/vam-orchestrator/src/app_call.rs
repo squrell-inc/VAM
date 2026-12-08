@@ -48,9 +48,10 @@ pub const RETRY_AFTER_SECS: u64 = 10;
 const REPLAY_WAIT_EXTRA: Duration = Duration::from_secs(120);
 /// How long the host waits for the guest past the handler's own limit.
 const GUEST_GRACE: Duration = Duration::from_secs(10);
-/// The most stdout the guest returns: one vsock frame carries 64 KiB, so 56 KiB for the output
-/// (`vam_runtime::app_handler::MAX_STDOUT_BYTES`, checked by a test below).
-pub const MAX_STDOUT_BYTES: u64 = 56 * 1024;
+/// The most stdout the guest returns, 256 KiB (AP-R15, AP-R27); more is 413 `output_too_large`.
+/// A response over one 64 KiB vsock frame comes back chunked (`driver::run_app_handler_over`).
+/// Equals `vam_runtime::app_handler::MAX_STDOUT_BYTES` (checked by a test below).
+pub const MAX_STDOUT_BYTES: u64 = 256 * 1024;
 /// How long a call waits for a run that has ended to let go of the Space.
 const RUN_LET_GO: Duration = Duration::from_secs(15);
 
@@ -656,7 +657,7 @@ pub fn handler_stdin(call_id: &str, action: &str, input: &Map<String, Value>) ->
 }
 
 /// Builds the `RunAppHandler` request: argv from the pinned manifest, cwd the app folder, the
-/// timeout, the output cap (one vsock frame is 64 KiB, so the guest's 56 KiB) and the snapshot.
+/// timeout, the output cap (256 KiB) and the snapshot.
 pub fn handler_request(
     ctx: &CallContext,
     workspace_root: &std::path::Path,
@@ -1094,7 +1095,7 @@ mod tests {
         assert_eq!(req.cwd, "/mnt/drive9/workspace/apps/counter");
         assert_eq!(req.snapshot_path, "snapshot.json");
         assert_eq!(req.timeout.as_ref().unwrap().seconds, 3);
-        assert_eq!(req.max_output_bytes, 56 * 1024);
+        assert_eq!(req.max_output_bytes, 256 * 1024);
         let stdin: Value = serde_json::from_slice(&req.stdin).unwrap();
         assert_eq!(stdin["v"], 1);
         assert_eq!(stdin["action"], "add");

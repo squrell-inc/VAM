@@ -626,7 +626,8 @@ where
             }
             "RunAppHandler" => {
                 let req = RunAppHandlerRequest::decode(&*env.payload).map_err(|e| e.to_string())?;
-                // The answer is one frame: an error envelope, or the response.
+                // The answer is an error envelope or the response. One frame when it fits;
+                // otherwise a chunked stream the host reassembles (up to 256 KiB of stdout).
                 let (payload, error) = match vam_runtime::app_handler::run_app_handler(&req).await {
                     Ok(resp) => (resp.encode_to_vec(), None),
                     Err(e) => (
@@ -639,19 +640,6 @@ where
                         }),
                     ),
                 };
-                let (payload, error) = if payload.len() + 64 > vam_vsock::frame::MAX_PAYLOAD_SIZE {
-                    (
-                        Vec::new(),
-                        Some(ErrorStatus {
-                            code: 13, // INTERNAL
-                            message: "RunAppHandler response exceeds one frame".to_string(),
-                            details: Vec::new(),
-                            retryable: false,
-                        }),
-                    )
-                } else {
-                    (payload, error)
-                };
                 let env_out = VsockEnvelope {
                     method: "RunAppHandlerResponse".to_string(),
                     correlation_id: env.correlation_id,
@@ -659,15 +647,26 @@ where
                     error,
                     trace_context: None,
                 };
-                let frame_out = Frame {
-                    frame_type: FrameType::ControlGrpc,
-                    correlation_id: env.correlation_id,
-                    payload: Bytes::from(env_out.encode_to_vec()),
+                let env_bytes = env_out.encode_to_vec();
+                let frames = if env_bytes.len() <= vam_vsock::frame::MAX_PAYLOAD_SIZE {
+                    vec![Frame {
+                        frame_type: FrameType::ControlGrpc,
+                        correlation_id: env.correlation_id,
+                        payload: Bytes::from(env_bytes),
+                    }]
+                } else {
+                    vam_vsock::frame::split_payload(
+                        &env_bytes,
+                        env.correlation_id,
+                        vam_runtime::app_handler::RESPONSE_STREAM_FRAME,
+                    )
                 };
-                frame_out
-                    .write_to(&mut stream)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                for frame_out in frames {
+                    frame_out
+                        .write_to(&mut stream)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
             }
             "ExecuteTask" => {
                 let req = ExecuteTaskRequest::decode(&*env.payload).map_err(|e| e.to_string())?;

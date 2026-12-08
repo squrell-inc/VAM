@@ -1186,10 +1186,6 @@ fn value_to_json(v: &prost_types::Value) -> Option<serde_json::Value> {
     }
 }
 
-/// The `RLIMIT_NPROC` to apply to a tool process, or `None` when the build must not
-/// apply one. A `process-guest` build runs the guest as a host process, where the
-/// limit counts every thread of that host UID; default and VM builds keep it.
-#[cfg(target_os = "linux")]
 /// Per-process limits a guest subprocess gets (S2).
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
@@ -1241,6 +1237,10 @@ pub(crate) fn apply_rlimits(l: &ChildLimits) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The `RLIMIT_NPROC` to apply to a tool process, or `None` when the build must not
+/// apply one. A `process-guest` build runs the guest as a host process, where the
+/// limit counts every thread of that host UID; default and VM builds keep it.
+#[cfg(target_os = "linux")]
 fn nproc_limit(max_procs: u64) -> Option<libc::rlimit> {
     if cfg!(feature = "process-guest") {
         None

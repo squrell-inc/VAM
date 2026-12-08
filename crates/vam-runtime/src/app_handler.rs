@@ -7,10 +7,14 @@
 //!
 //! - **No proxy variables and no `VAM_SECRET_*` or placeholder variables.** The environment is
 //!   exactly `PATH`, `HOME`, `LANG`, `TMPDIR`.
-//! - **No network.** A Landlock network rule (ABI 4) denies TCP connect and bind on every port,
-//!   which includes the guest's loopback egress proxy. A kernel without ABI 4 refuses the call
-//!   with [`AppHandlerError::MachineUnavailable`]; nothing runs. (ABI 4 does not cover UDP or
-//!   `AF_UNIX`; the guest has no route out, and the proxy and brokers are TCP.)
+//! - **No network.** Two layers. A Landlock network rule (ABI 4) denies TCP connect and bind on
+//!   every port. ABI 4 covers nothing else, so a seccomp-bpf filter ([`crate::seccomp`]) also
+//!   makes `socket(2)` fail with `EACCES` for every family (`AF_UNIX`, which reaches the guest
+//!   egress proxy's socket in `/tmp`, `AF_VSOCK`, UDP, raw, netlink) and `socketpair(2)` for
+//!   every family but `AF_UNIX`, which language runtimes need to talk to their own children.
+//!   A kernel without Landlock ABI 4 or seccomp refuses the call with
+//!   [`AppHandlerError::MachineUnavailable`]; nothing runs, and a filter that fails to load
+//!   in the child does the same.
 //! - **No inherited descriptors.** Every descriptor above 2 is marked close-on-exec before exec,
 //!   so the handler never sees the vsock connection, the telemetry stream or a secret file.
 //! - **The guest, not the handler, writes the snapshot.** On exit 0 with `{"ok": true, "state":
@@ -39,10 +43,18 @@ use vam_spec::v1::{ResourceUsage, RunAppHandlerRequest, RunAppHandlerResponse};
 pub const MACHINE_UNAVAILABLE: &str = "machine_unavailable";
 /// How much of stderr the response carries (the last bytes).
 pub const STDERR_TAIL_BYTES: usize = 4096;
-/// Largest stdout the guest returns. One vsock frame carries at most 64 KiB, and the whole
-/// response (stdout, the stderr tail, a few fields) travels in one, so a larger request value
-/// is clamped to this.
-pub const MAX_STDOUT_BYTES: usize = 56 * 1024;
+/// Largest stdout the guest returns (AP-R15, AP-R27); a larger request value is clamped to
+/// this. One vsock frame carries at most 64 KiB, so a response that does not fit one frame
+/// travels as a chunked stream (see [`RESPONSE_STREAM_FRAME`]).
+pub const MAX_STDOUT_BYTES: usize = 256 * 1024;
+/// Largest encoded `RunAppHandler` response envelope: the stdout cap, the stderr tail and the
+/// other fields with room to spare. The host refuses a longer chunked answer.
+pub const MAX_RESPONSE_BYTES: usize = MAX_STDOUT_BYTES + 32 * 1024;
+/// The frame type of a chunked `RunAppHandler` response. A response whose envelope fits one
+/// frame is a single `ControlGrpc` frame, as for every other method. A larger one is sent as
+/// `vam_vsock::frame::split_payload` chunks of the encoded envelope in `Stdout` frames (the
+/// connection carries one call, so the type is unambiguous) that the host reassembles.
+pub const RESPONSE_STREAM_FRAME: vam_vsock::frame::FrameType = vam_vsock::frame::FrameType::Stdout;
 /// Wall-clock limit when the request names none.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest wall-clock limit the guest accepts.
@@ -59,6 +71,10 @@ const HANDLER_TMPDIR: &str = "/tmp";
 /// Names of the variables a handler's environment holds. Tests compare against this.
 pub const HANDLER_ENV_NAMES: [&str; 4] = ["PATH", "HOME", "LANG", "TMPDIR"];
 
+/// The errno a `pre_exec` closure returns when the network confinement could not be applied.
+/// `exec` never fails with it, so the parent can tell it from a spawn failure.
+const NO_CONFINEMENT_ERRNO: i32 = libc::ENOSYS;
+
 #[cfg(target_os = "linux")]
 const GUEST_UID: u32 = 1000;
 #[cfg(target_os = "linux")]
@@ -68,7 +84,8 @@ const GUEST_GID: u32 = 100;
 /// bad output) are not errors here: they are fields of the response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppHandlerError {
-    /// The kernel lacks the Landlock network rule (ABI 4). Nothing ran.
+    /// The kernel lacks the Landlock network rule (ABI 4) or seccomp, or neither could be
+    /// applied to the handler. Nothing ran.
     MachineUnavailable(String),
     /// The request is malformed: empty argv, cwd outside the workspace, bad snapshot path.
     InvalidArgument(String),
@@ -96,9 +113,11 @@ impl AppHandlerError {
     }
 }
 
-/// Whether this guest can deny a process TCP connect.
+/// Whether this guest can deny a process the network: Landlock ABI 4 and seccomp.
 pub fn network_deny_available() -> bool {
-    cfg!(target_os = "linux") && crate::landlock::tcp_deny_supported()
+    cfg!(target_os = "linux")
+        && crate::landlock::tcp_deny_supported()
+        && crate::seccomp::supported()
 }
 
 /// Runs one handler for the workspace this guest is configured with.
@@ -134,7 +153,7 @@ pub async fn run_app_handler_in(
     // 2. Fail closed when the kernel cannot deny TCP: before spawning anything.
     if !network_deny_available() {
         return Err(AppHandlerError::MachineUnavailable(
-            "the guest kernel lacks Landlock ABI 4, so a handler cannot be denied network access"
+            "the guest kernel lacks Landlock ABI 4 or seccomp, so a handler cannot be denied network access"
                 .into(),
         ));
     }
@@ -515,9 +534,11 @@ async fn spawn_and_capture(
             max_files: 256,
             max_fsize: 100 * 1024 * 1024,
         };
-        // SAFETY: the closure allocates nothing and reads no env: the policy is prepared
-        // above, and everything it calls is a raw syscall or `apply_*` (documented
-        // pre_exec-safe).
+        // Built before the fork: the closure must not allocate.
+        let socket_filter = crate::seccomp::SocketFilter::new();
+        // SAFETY: the closure allocates nothing and reads no env: the policy and the filter
+        // are prepared above, and everything it calls is a raw syscall or `apply_*`
+        // (documented pre_exec-safe).
         unsafe {
             cmd.pre_exec(move || {
                 libc::setsid();
@@ -531,11 +552,15 @@ async fn spawn_and_capture(
                     4u32, /* CLOEXEC */
                 );
                 crate::exec::apply_rlimits(&limits)?;
-                // Fail closed: no network, or no handler.
-                if !crate::landlock::apply_landlock_sandbox_deny_tcp(&policy)? {
-                    return Err(std::io::Error::other(
-                        "Landlock network rule not applied (ABI 4 required)",
-                    ));
+                // Fail closed: no network, or no handler. A failure here reaches the parent
+                // as `ENOSYS` (`NO_CONFINEMENT_ERRNO`), which it reports as machine_unavailable.
+                match crate::landlock::apply_landlock_sandbox_deny_tcp(&policy) {
+                    Ok(true) => {}
+                    _ => return Err(std::io::Error::from_raw_os_error(NO_CONFINEMENT_ERRNO)),
+                }
+                // Landlock ABI 4 covers TCP only: no socket of any kind from here on.
+                if socket_filter.install().is_err() {
+                    return Err(std::io::Error::from_raw_os_error(NO_CONFINEMENT_ERRNO));
                 }
                 if libc::getuid() == 0 {
                     libc::setgroups(0, std::ptr::null());
@@ -559,9 +584,16 @@ async fn spawn_and_capture(
     }
 
     let started = Instant::now();
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| AppHandlerError::Internal(format!("failed to spawn handler: {e}")))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.raw_os_error() == Some(NO_CONFINEMENT_ERRNO) {
+            AppHandlerError::MachineUnavailable(
+                "the handler's network confinement (Landlock rule or seccomp filter) could not be applied"
+                    .into(),
+            )
+        } else {
+            AppHandlerError::Internal(format!("failed to spawn handler: {e}"))
+        }
+    })?;
     let pgid = child.id().unwrap_or(0);
 
     // stdin: written from its own task so a handler that never reads cannot stall the guest;
@@ -774,14 +806,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tcp_connect_is_denied_and_a_listener_is_reachable_without_the_rule() {
+    async fn tcp_connect_is_denied_and_a_listener_is_reachable_without_the_confinement() {
         let w = ws();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        // The listener works for an ordinary client, so a failure below is the rule.
+        // The listener works for an ordinary client, so a failure below is the confinement
+        // (seccomp refuses the socket; Landlock would refuse the connect behind it).
         std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let code = format!(
-            "import socket,sys\ns=socket.socket()\ntry:\n s.connect(('127.0.0.1',{port}))\nexcept OSError as e:\n print(e.errno)\n sys.exit(3)\nprint('connected')"
+            "import socket,sys\ntry:\n s=socket.socket()\n s.connect(('127.0.0.1',{port}))\nexcept OSError as e:\n print(e.errno)\n sys.exit(3)\nprint('connected')"
         );
         let Some(out) = run(&w, &request(&w, &["python3", "-c", &code])).await else {
             return;
@@ -793,18 +826,136 @@ mod tests {
             text(&out.stdout),
             text(&out.stderr_tail)
         );
-        // EACCES: Landlock refused it, the network did not.
+        // EACCES: the confinement refused it, the network did not.
         assert_eq!(text(&out.stdout).trim(), libc::EACCES.to_string());
     }
 
     #[tokio::test]
     async fn tcp_bind_is_denied_too() {
         let w = ws();
-        let code = "import socket,sys\ns=socket.socket()\ntry:\n s.bind(('127.0.0.1',0))\nexcept OSError as e:\n sys.exit(3)\nprint('bound')";
+        let code = "import socket,sys\ntry:\n s=socket.socket()\n s.bind(('127.0.0.1',0))\nexcept OSError as e:\n sys.exit(3)\nprint('bound')";
         let Some(out) = run(&w, &request(&w, &["python3", "-c", code])).await else {
             return;
         };
         assert_eq!(out.exit_code, 3, "{}", text(&out.stdout));
+    }
+
+    /// Runs `code` under python3 as a handler and returns its stdout lines.
+    async fn python_lines(w: &Ws, code: &str) -> Option<Vec<String>> {
+        let out = run(w, &request(w, &["python3", "-c", code])).await?;
+        assert_eq!(
+            out.exit_code,
+            0,
+            "{} {}",
+            text(&out.stdout),
+            text(&out.stderr_tail)
+        );
+        Some(text(&out.stdout).lines().map(str::to_string).collect())
+    }
+
+    #[tokio::test]
+    async fn a_handler_cannot_create_any_socket_but_a_unix_socketpair_works() {
+        let w = ws();
+        // Every family a handler could use to reach the guest proxy (AF_UNIX), the host
+        // (AF_VSOCK 40), or the network (INET, INET6, UDP, raw, netlink 16, packet 17).
+        let code = r#"
+import socket, errno
+for name, fam, typ in [('unix', 1, 1), ('unix_dgram', 1, 2), ('tcp', 2, 1), ('udp', 2, 2),
+                       ('raw', 2, 3), ('tcp6', 10, 1), ('udp6', 10, 2), ('vsock', 40, 1),
+                       ('netlink', 16, 3), ('packet', 17, 3)]:
+    try:
+        socket.socket(fam, typ).close()
+        print(name, 'created')
+    except OSError as e:
+        print(name, errno.errorcode[e.errno])
+a, b = socket.socketpair(socket.AF_UNIX)
+a.sendall(b'hi')
+print('pair', b.recv(2).decode())
+try:
+    socket.socketpair(socket.AF_INET)
+    print('inet_pair created')
+except OSError as e:
+    print('inet_pair', errno.errorcode[e.errno])
+"#;
+        let Some(lines) = python_lines(&w, code).await else {
+            return;
+        };
+        let want = [
+            "unix EACCES",
+            "unix_dgram EACCES",
+            "tcp EACCES",
+            "udp EACCES",
+            "raw EACCES",
+            "tcp6 EACCES",
+            "udp6 EACCES",
+            "vsock EACCES",
+            "netlink EACCES",
+            "packet EACCES",
+            "pair hi",
+            // An unsupported family fails with some error; never "created".
+        ];
+        assert_eq!(&lines[..want.len()], want, "{lines:?}");
+        assert!(
+            lines[want.len()].starts_with("inet_pair ") && !lines[want.len()].contains("created")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handler_cannot_connect_to_a_unix_socket_in_tmp() {
+        let w = ws();
+        // Stands in for the guest egress proxy's /tmp/vam-egress.sock (mode 0666).
+        let sock = w.root.join("proxy.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o666)).unwrap();
+        // The socket works for an ordinary client, so a failure below is the filter.
+        std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        let code = format!(
+            "import socket\ntry:\n s=socket.socket(socket.AF_UNIX)\n s.connect({:?})\n print('connected')\nexcept OSError as e:\n print('denied',e.errno)\n",
+            sock.to_string_lossy()
+        );
+        let Some(lines) = python_lines(&w, &code).await else {
+            return;
+        };
+        assert_eq!(lines, vec![format!("denied {}", libc::EACCES)]);
+        drop(listener);
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[tokio::test]
+    async fn a_handler_cannot_use_io_uring() {
+        let w = ws();
+        let code = format!(
+            "import ctypes\nl=ctypes.CDLL(None,use_errno=True)\nr=l.syscall({},1,ctypes.create_string_buffer(120))\nprint(r,ctypes.get_errno())\n",
+            libc::SYS_io_uring_setup
+        );
+        let Some(lines) = python_lines(&w, &code).await else {
+            return;
+        };
+        assert_eq!(lines, vec![format!("-1 {}", libc::EACCES)]);
+    }
+
+    #[tokio::test]
+    async fn node_and_shell_handlers_still_run() {
+        let w = ws();
+        let Some(out) = run(&w, &request(&w, &["sh", "-c", "echo ok | cat"])).await else {
+            return;
+        };
+        assert_eq!(out.exit_code, 0, "{}", text(&out.stderr_tail));
+        assert_eq!(text(&out.stdout).trim(), "ok");
+        if std::path::Path::new("/opt/node22/bin/node").exists() {
+            let mut req = request(
+                &w,
+                &[
+                    "/opt/node22/bin/node",
+                    "-e",
+                    "require('child_process').execSync('true');console.log('node ok')",
+                ],
+            );
+            req.max_output_bytes = 1000;
+            let out = run(&w, &req).await.unwrap();
+            assert_eq!(out.exit_code, 0, "{}", text(&out.stderr_tail));
+            assert_eq!(text(&out.stdout).trim(), "node ok");
+        }
     }
 
     #[tokio::test]

@@ -8,7 +8,7 @@ use vam_spec::v1::{
     ExecuteTaskRequest, ExecuteTaskResponse, ExecutionLease, PromptAction, RunAppHandlerRequest,
     RunAppHandlerResponse, ShutdownRequest, ShutdownResponse, TaskOutcome, VsockEnvelope,
 };
-use vam_vsock::frame::{Frame, FrameType};
+use vam_vsock::frame::{Frame, FrameType, MessageReassembler};
 use vam_vsock::host_dial;
 
 /// Connects to the guest agent at vsock_uds_path port 52, sends an ExecuteTaskRequest,
@@ -239,6 +239,12 @@ pub enum AppHandlerCallError {
 const APP_HANDLER_MACHINE_UNAVAILABLE: &str = "machine_unavailable";
 /// `VamErrorCode::UNAVAILABLE`.
 const VAM_CODE_UNAVAILABLE: i32 = 14;
+/// The frame type of a chunked `RunAppHandler` response
+/// (`vam_runtime::app_handler::RESPONSE_STREAM_FRAME`, checked by a test below).
+const RESPONSE_STREAM_FRAME: FrameType = FrameType::Stdout;
+/// The longest encoded response envelope the host reassembles
+/// (`vam_runtime::app_handler::MAX_RESPONSE_BYTES`, checked by a test below).
+const MAX_RESPONSE_BYTES: usize = 288 * 1024;
 
 /// Dials guest port 52 at `vsock_uds_path`, sends `RunAppHandler` and waits up to `wait` for
 /// the answer. The caller sets `wait` a little above the request's own timeout. No retry: a
@@ -257,7 +263,8 @@ pub async fn run_app_handler_on_guest<P: AsRef<Path>>(
     run_app_handler_over(&mut stream, req, wait).await
 }
 
-/// The `RunAppHandler` exchange over an open guest connection: one frame out, one back.
+/// The `RunAppHandler` exchange over an open guest connection: one frame out, one back (or a
+/// chunked stream when the response is over one 64 KiB frame; the stdout cap is 256 KiB).
 pub async fn run_app_handler_over<S>(
     stream: &mut S,
     req: &RunAppHandlerRequest,
@@ -284,7 +291,33 @@ where
         .await
         .map_err(|e| AppHandlerCallError::Transport(format!("Failed to write frame: {e}")))?;
 
-    let frame_in = match tokio::time::timeout(wait, Frame::read_from(stream)).await {
+    // One `ControlGrpc` frame, or (a response over one frame) `Stdout` chunks of the encoded
+    // envelope up to the end-of-message chunk. The wait covers the whole answer.
+    let read = async {
+        let first = Frame::read_from(stream).await?;
+        if first.frame_type != RESPONSE_STREAM_FRAME {
+            return Ok(first);
+        }
+        let mut reassembler = MessageReassembler::new(MAX_RESPONSE_BYTES);
+        let mut frame = first;
+        loop {
+            if frame.frame_type != RESPONSE_STREAM_FRAME || frame.correlation_id != CORRELATION_ID {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "unexpected frame inside a chunked response",
+                ));
+            }
+            if let Some(whole) = reassembler.handle_frame(&frame)? {
+                return Ok(Frame {
+                    frame_type: FrameType::ControlGrpc,
+                    correlation_id: CORRELATION_ID,
+                    payload: whole,
+                });
+            }
+            frame = Frame::read_from(stream).await?;
+        }
+    };
+    let frame_in = match tokio::time::timeout(wait, read).await {
         Ok(Ok(f)) => f,
         Ok(Err(e)) => {
             return Err(AppHandlerCallError::Transport(format!(
@@ -1014,6 +1047,67 @@ mod app_handler_client_tests {
             .unwrap();
         assert_eq!(got, resp);
         assert_eq!(g.await.unwrap(), request());
+    }
+
+    /// A guest that answers with the envelope split into chunks, as the real guest does for a
+    /// response over one frame.
+    async fn chunked_guest(mut guest: tokio::io::DuplexStream, resp: RunAppHandlerResponse) {
+        let frame = Frame::read_from(&mut guest).await.unwrap();
+        let out = VsockEnvelope {
+            method: "RunAppHandlerResponse".into(),
+            correlation_id: frame.correlation_id,
+            payload: resp.encode_to_vec(),
+            error: None,
+            trace_context: None,
+        };
+        let frames = vam_vsock::frame::split_payload(
+            &out.encode_to_vec(),
+            frame.correlation_id,
+            vam_runtime::app_handler::RESPONSE_STREAM_FRAME,
+        );
+        assert!(frames.len() > 1, "the test needs a multi-frame answer");
+        for f in frames {
+            f.write_to(&mut guest).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_response_over_one_frame_comes_back_chunked_up_to_256_kib_of_stdout() {
+        assert_eq!(
+            RESPONSE_STREAM_FRAME,
+            vam_runtime::app_handler::RESPONSE_STREAM_FRAME
+        );
+        assert_eq!(
+            MAX_RESPONSE_BYTES,
+            vam_runtime::app_handler::MAX_RESPONSE_BYTES
+        );
+        let (mut host, guest) = tokio::io::duplex(1 << 16);
+        let resp = RunAppHandlerResponse {
+            stdout: vec![b'x'; 256 * 1024],
+            stderr_tail: vec![b'e'; 4096],
+            ..Default::default()
+        };
+        let g = tokio::spawn(chunked_guest(guest, resp.clone()));
+        let got = run_app_handler_over(&mut host, &request(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(got, resp);
+        g.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_chunked_response_over_the_ceiling_is_refused() {
+        let (mut host, guest) = tokio::io::duplex(1 << 16);
+        let resp = RunAppHandlerResponse {
+            stdout: vec![b'x'; MAX_RESPONSE_BYTES + 1],
+            ..Default::default()
+        };
+        let g = tokio::spawn(chunked_guest(guest, resp));
+        let err = run_app_handler_over(&mut host, &request(), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppHandlerCallError::Transport(_)), "{err:?}");
+        g.abort();
     }
 
     #[tokio::test]

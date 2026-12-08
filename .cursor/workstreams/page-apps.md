@@ -244,11 +244,11 @@ Sketches (the W0 agent writes the YAML and Playwright; a build wave may not edit
   `e2e/page-apps.spec.ts` with the 4 titles, `pending()` unless `PAGE_APPS_STRICT=1`;
   `e2e/fixtures/pageAppsMock.ts` (page GET for an app, call route answers, templates, copy); added to
   `E2E_SPECS`. Check: `yarn tsc --noEmit`; strict run fails all 4 at the step in the table.
-- [ ] **AP-4.1** (W1; AP-R7, R46, R47) Schema at start: `page_app_calls` (design section 3 columns
+- [x] **AP-4.1** (W1; AP-R7, R46, R47) Schema at start: `page_app_calls` (design section 3 columns
   plus `kind` with `app_call`; `page_id`, `session_id`, `version` nullable for other kinds;
   UNIQUE `(page_id, user_id, idempotency_key)`), `sessions.origin` (NOT NULL DEFAULT `'run'`, CHECK),
   `pages.template_scope` (NULL or `'org'`). Tests: the three migrations, run twice.
-- [ ] **AP-4.2** (W1; AP-R1, R2, R3, R4, R5, R6) `page_publish` kind `app` (guest enum gets `app`):
+- [x] **AP-4.2** (W1; AP-R1, R2, R3, R4, R5, R6) `page_publish` kind `app` (guest enum gets `app`):
   read `page.json` from the newest commit, check every design section 3 rule with a JSON pointer
   (`manifest_invalid`); non-empty `effects` `effects_not_supported`; `blocks::check` with kind App,
   the manifest and the snapshot (unknown action names and no schema or snapshot are refused); pin the
@@ -312,7 +312,7 @@ W0 draft, marked ready for SA), one billed run, at most one re-run. Push once, f
 | Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | Local check | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 0 | AP-4.0, 4.0b | none (20 red, right reason) | none | VAM PR + Squrell-App draft | Sonnet 5.5 low (scenarios, fixtures, one small runner step) | ~200K tokens, 90 min | approval | `cargo run -p vam-e2e -- check`; `scripts/e2e/run.sh --scenarios <14>`; App `yarn tsc --noEmit` | VAM `CI: scenarios=<the 14 process> lane=yes` (pending; `lane=yes` lists the 2 firecracker); App draft, no run | [ ] | |
-| 1 | AP-4.1, 4.2 | 2 | R1 to R7, R46, R47 | VAM | Sonnet 5.5 medium (three schema changes, publish path, guest enum) | ~400K, 180 min | 0 | `scripts/ci/local.sh --fast --base origin/feat/page-apps`; `--scenarios an-app-manifest-that-breaks-the-rules-is-not-published` | `CI: scenarios=an-app-manifest-that-breaks-the-rules-is-not-published lane=yes` | [ ] | |
+| 1 | AP-4.1, 4.2 | 2 | R1 to R7, R46, R47 | VAM | Sonnet 5.5 medium (three schema changes, publish path, guest enum) | ~400K, 180 min | 0 | `scripts/ci/local.sh --fast --base origin/feat/page-apps`; `--scenarios an-app-manifest-that-breaks-the-rules-is-not-published` | `CI: scenarios=an-app-manifest-that-breaks-the-rules-is-not-published lane=yes` | [x] | local branch w3-local (W1 commit) |
 | 2 | AP-4.3 | unit only | R28, R29, R30 | VAM | Sonnet 5.5 high (guest exec, env scrub, Landlock network rule) | ~300K, 150 min | 0 | `scripts/ci/local.sh --fast --base origin/feat/page-apps` | `CI: tests=workspace lane=yes` (proto change forces workspace) | [x] | local branch w2-local; unit tests only (R28-R30 stay pending: their Proves are W3 scenarios) |
 | 3 | AP-4.4, 4.5 | 1, 3, 4, 5, 7, 8, 15 | R8 to R14, R18 to R20, R22, R23, R27, R31 to R33, R48 to R50 | VAM | Sonnet 5.5 high (owner and scope checks, idempotent replay under concurrency, session boot with no egress) | ~650K, 300 min | 1, 2 | `local.sh --fast`; `--scenarios` the 6 process ones | `CI: scenarios=an-owner-presses-an-app-button-and-the-data-changes,an-app-call-with-bad-input-is-refused-and-recorded,an-app-call-by-someone-other-than-the-owner-is-refused,an-app-call-repeated-with-the-same-key-returns-the-stored-reply,an-app-handler-that-fails-returns-its-error-and-no-state,an-app-handler-that-runs-too-long-is-stopped lane=yes` | [x] | local branch w3-local; 6 process scenarios green locally (run through `vam-e2e` directly: `run.sh` stops at its bun guard); firecracker scenario 15 active, first run in CI's microVM lane |
 | 4 | AP-4.6, 4.7 | 6, 9, 10, 11, 16 | R15 to R17, R21, R24 to R26, R34 | VAM | Sonnet 5.5 high (per-Space queue, run start and idle end racing a call) | ~450K, 210 min | 3 | `local.sh --fast`; `--scenarios` the 4 process ones plus 1 | `CI: scenarios=app-calls-over-the-queue-are-refused-as-busy,an-app-call-during-a-live-run-uses-that-runs-machine,a-run-start-ends-the-idle-app-machine-first,an-idle-app-machine-ends-and-the-workspace-is-committed,an-owner-presses-an-app-button-and-the-data-changes lane=yes` | [ ] | |
