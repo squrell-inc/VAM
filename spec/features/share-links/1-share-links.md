@@ -57,26 +57,26 @@ Readers see the current version, read only, under a banner naming the owner and 
 
 **SL-R1** WHEN vamd starts THE SYSTEM SHALL add `pages.audience` (default `owner`), `pages.audience_updated_at`, `page_audience_users` and `page_reads` as in design section 3.
 Proves: Unproven: vam-orchestrator share tables
-Status: pending
+Status: met
 
 **SL-R2** WHEN anyone other than the owner reads `GET /v1/pages/{id}` THE SYSTEM SHALL allow it only if `audience = users` and the caller is in `page_audience_users`, or `audience = org`, `orgSharing` is on and the caller is an active user.
 Proves: a-page-shared-with-named-people-reads-for-them-only
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **SL-R3** WHEN a reader fails the check, or the page owner is deactivated, THE SYSTEM SHALL answer 404 with the same body as a missing page.
 Proves: a-page-shared-with-named-people-reads-for-them-only
 Contract: GET /v1/pages/{id}, 404
-Status: pending
+Status: met
 
 **SL-R4** WHEN anyone other than the owner reads `GET /v1/pages/{id}/assets/{*path}` THE SYSTEM SHALL apply the same check, answering 404 on failure.
 Proves: a-removed-reader-gets-not-found-on-the-next-read
 Contract: GET /v1/pages/{id}/assets/{*path}, 200, 404
-Status: pending
+Status: met
 
 **SL-R5** WHEN the check runs THE SYSTEM SHALL use the audience as stored at that moment, caching nothing, so a change applies on the next page or asset read.
 Proves: a-removed-reader-gets-not-found-on-the-next-read
-Status: pending
+Status: met
 
 **SL-R6** WHEN `orgSharing` is off THE SYSTEM SHALL treat a page with `audience = org` as `owner` on reads, keeping the stored value.
 Proves: turning-org-sharing-off-hides-org-pages
@@ -85,12 +85,12 @@ Status: pending
 **SL-R7** WHEN a deactivated user, an App key, a seeded `operator` or `local` row or a `marketplace:` row reads a shared page THE SYSTEM SHALL answer 404.
 Proves: an-org-page-reads-for-every-active-member
 Contract: GET /v1/pages/{id}, 404
-Status: pending
+Status: met
 
 **SL-R8** WHEN a page read succeeds THE SYSTEM SHALL return `viewerMode` as `owner` for the owner and `viewer` for anyone else.
 Proves: a-page-shared-with-named-people-reads-for-them-only
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **SL-R9** WHEN the owner reads `GET /v1/pages/{id}` THE SYSTEM SHALL add `audience` and `shareUrl`, built as `<appUrl>/p/<pageId>` from the node's `appUrl` (`node_notify.rs:45`), or null when no `appUrl` is set.
 Proves: the-owner-shares-a-page-from-the-share-dialog; Unproven: vam-orchestrator owner page read adds audience and shareUrl
@@ -100,29 +100,29 @@ Status: pending
 **SL-R10** WHEN a viewer reads a page THE SYSTEM SHALL leave out `spaceId`, `path`, `refresh`, `cleanReport`, `audience`, `shareUrl` and any run id.
 Proves: a-page-shared-with-named-people-reads-for-them-only; Unproven: vam-orchestrator viewer page read leaves out owner fields
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **SL-R11** WHEN a viewer asks for a `?version=` other than the current one, on the page or an asset, THE SYSTEM SHALL answer 404.
 Proves: Unproven: vam-orchestrator viewer old version 404
 Contract: GET /v1/pages/{id}, 404
-Status: pending
+Status: met
 
 **SL-R12** WHEN anyone other than the owner calls `GET /v1/pages/{id}/versions` or `DELETE /v1/pages/{id}` THE SYSTEM SHALL keep answering 404 as in 2a.
 Proves: a-viewer-cannot-see-or-change-the-audience
 Contract: GET /v1/pages/{id}/versions, 404
-Status: pending
+Status: met
 
 **SL-R13** WHEN a non-owner's page read (not an asset read) is allowed THE SYSTEM SHALL upsert one `page_reads` row per reader per page per UTC day, setting `version`, `count`, `first_at` and `last_at`.
 Proves: the-owner-sees-who-opened-a-shared-page
-Status: pending
+Status: met
 
 **SL-R39** WHEN anyone other than the owner reads a page or asset THE SYSTEM SHALL count the read against the existing per-user API rate limit.
 Proves: Unproven: vam-orchestrator shared page reads count toward the user rate limit
-Status: pending
+Status: met
 
 **SL-R14** WHEN the read log write fails THE SYSTEM SHALL still answer the read and log the failure.
 Proves: Unproven: vam-orchestrator read log failure does not fail read
-Status: pending
+Status: met
 
 **SL-R15** WHEN the daily sweep runs THE SYSTEM SHALL delete `page_reads` rows older than 90 days.
 Proves: Unproven: vam-orchestrator read log sweep
@@ -136,21 +136,21 @@ Status: pending
 **SL-R17** WHEN the owner sends `GET /v1/pages/{id}/audience` THE SYSTEM SHALL return `{audience, users:[Person], orgSharing, shareUrl, readers}`, readers from the last 90 days, newest first, at most 200.
 Proves: the-owner-sees-who-opened-a-shared-page
 Contract: GET /v1/pages/{id}/audience, 200
-Status: pending
+Status: met
 
 **SL-R18** WHEN anyone other than the owner calls `GET` or `PUT /v1/pages/{id}/audience` THE SYSTEM SHALL answer 404.
 Proves: a-viewer-cannot-see-or-change-the-audience
 Contract: GET /v1/pages/{id}/audience, 404; PUT /v1/pages/{id}/audience, 404
-Status: pending
+Status: met
 
 **SL-R19** WHEN the owner sends `PUT /v1/pages/{id}/audience` with a valid body THE SYSTEM SHALL store it, set `audience_updated_at`, and return the same body as GET, with no run receipt entry.
 Proves: a-page-shared-with-named-people-reads-for-them-only
 Contract: PUT /v1/pages/{id}/audience, 200
-Status: pending
+Status: met
 
 **SL-R20** WHEN the PUT sets `audience` to `owner` or `org` THE SYSTEM SHALL delete the page's `page_audience_users` rows.
 Proves: an-org-page-reads-for-every-active-member
-Status: pending
+Status: met
 
 **SL-R21** WHEN the PUT has an unknown audience, or `users` without 1 to 50 `userIds`, or a `userId` that is unknown, deactivated, the owner's own, seeded `operator`/`local` or `marketplace:`, THE SYSTEM SHALL answer 400 `audience_invalid` and change nothing.
 Proves: a-bad-audience-is-refused
@@ -160,7 +160,7 @@ Status: pending
 **SL-R38** WHEN the owner sends `PUT /v1/pages/{id}/audience` and a stored named user has since been deactivated THE SYSTEM SHALL drop that user's `page_audience_users` row.
 Proves: Unproven: vam-orchestrator audience put drops deactivated users
 Contract: PUT /v1/pages/{id}/audience, 200
-Status: pending
+Status: met
 
 **SL-R22** WHEN the PUT sets `audience = org` while `orgSharing` is off THE SYSTEM SHALL answer 403 `org_sharing_off`.
 Proves: turning-org-sharing-off-hides-org-pages
@@ -234,7 +234,7 @@ Status: pending
 **SL-R37** WHEN anyone sends `GET /v1/pages` THE SYSTEM SHALL list only the caller's own pages, never pages shared with them.
 Proves: a-viewer-cannot-see-or-change-the-audience
 Contract: GET /v1/pages, 200
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
@@ -257,3 +257,7 @@ Squrell-App `e2e/share-links.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-08 | SL-R7 | A | coordinator 2026-12-08 21:05Z | W1 | A deactivated user and an App key never reach the handler: a deactivated user's keys are revoked and refused at authentication (403 `API key has been revoked`, not 401; `keys.rs`), an App key is refused by the allowlist (403, `api/auth.rs`). `page_share::page_access` also refuses both, with the seeded `operator`/`local` and `marketplace:` rows; unit tests prove it. The org scenario proves the 404 with the seeded `operator` reading a member's org page. |
+| 2026-12-08 | SL-R10 | A | coordinator 2026-12-08 21:05Z | W1 | `GET /v1/pages/{id}` returns no `refresh` or `cleanReport` today, so there is nothing to drop. The viewer response leaves out `page.spaceId`, `page.path`, `audience`, `shareUrl` and every run id, and `version.clean.warnings` (the cleaner warnings) becomes `[]`. |
+| 2026-12-08 | SL-R39 | A | coordinator 2026-12-08 21:05Z | W1 | The existing limiter is per key, not per user: `key_layer` already charges every authenticated read to its key's bucket. No new code; a test proves a viewer's page reads are refused with 429 once the reader's bucket is spent. |
+| 2026-12-08 | SL-R30 | A | coordinator 2026-12-08 21:05Z | W1 | Wording, App side (W3): a viewer frame keeps `ready`, `size`, `scroll` and `open`; it drops `action` with a log and no reply (today `readOnly` replies "Actions are not available here"). `print` and `theme` are host-to-frame messages. |

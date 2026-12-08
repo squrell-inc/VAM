@@ -1025,7 +1025,7 @@ export interface paths {
         /**
          * List the caller's pages
          * @description The pages the caller owns, most recently updated first. Another member's page is never
-         *     listed. Filter by `spaceId` and `kind`. Scope `runs:write`; an App key is refused (403).
+         *     listed, and neither is a page shared with the caller. Filter by `spaceId` and `kind`. Scope `runs:write`; an App key is refused (403).
          *
          */
         get: {
@@ -1098,8 +1098,17 @@ export interface paths {
          * Read a page and one version
          * @description The page and its current version, or `?version=n`. `html` is the stored clean document;
          *     `clean` is the cleaner's page (css, body, fonts, actions, assets) that the frame mounts.
-         *     Read from the content store: no VM runs. A page the caller does not own is 404, as a
-         *     missing one is. Scope `runs:write`.
+         *     Read from the content store: no VM runs. Scope `runs:write`.
+         *
+         *     The owner reads any version and gets `viewerMode: owner` with `audience` and `shareUrl`
+         *     (`<appUrl>/p/<pageId>` from the node's `appUrl`, or null when none is set). Anyone else
+         *     reads only when the owner's audience lets them in: `audience` `users` and the caller is
+         *     named, or `org`, the node's `orgSharing` is on and the caller is an active user. They get
+         *     `viewerMode: viewer`, only the current version, and no `spaceId`, `path`, `audience`,
+         *     `shareUrl` or run id; `clean.warnings` is empty. A reader the check refuses, an
+         *     inactive owner and a missing page all answer the same 404. The audience is read fresh
+         *     on every call. A viewer's page read is counted once per reader per UTC day (assets are
+         *     not), shown to the owner on `GET /v1/pages/{id}/audience`.
          *
          */
         get: {
@@ -1145,7 +1154,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description No such page or version, or the caller does not own it. */
+                /** @description No such page or version, the caller is outside its audience, or a viewer asked for a version other than the current one. */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -1286,7 +1295,9 @@ export interface paths {
         /**
          * Fetch a page asset
          * @description The bytes of one asset of the current version, or of `?version=n`, with an allow-listed
-         *     `Content-Type` and `Cache-Control: private, immutable`. Scope `runs:write`.
+         *     `Content-Type` and `Cache-Control: private, immutable`. Scope `runs:write`. The owner and
+         *     the page's audience read it (the same check as `GET /v1/pages/{id}`, on every call); a
+         *     viewer gets only the current version.
          *
          */
         get: {
@@ -1342,7 +1353,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description No such page, version or asset, or the caller does not own it. */
+                /** @description No such page, version or asset, the caller is outside the audience, or a viewer asked for a version other than the current one. */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -1359,6 +1370,134 @@ export interface paths {
             };
         };
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/audience": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read who a page is shared with
+         * @description Owner only. The audience (`owner`, `users` or `org`), the named people, the node's
+         *     `orgSharing` switch, the share link and who opened the page in the last 90 days (one
+         *     entry per reader, most recent first, at most 200). Anyone else, and a missing page, is
+         *     404. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The audience. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageAudience"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set who a page is shared with
+         * @description Owner only. Stores the audience and answers the same body as `GET`. `owner` and `org`
+         *     delete the page's named people; `users` replaces them with `userIds` (1 to 50, an
+         *     active user each, never the owner, the seeded `operator` or `local`, or a `marketplace:`
+         *     row). A stored name deactivated since is dropped. It changes nothing on a run receipt.
+         *     Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutPageAudienceRequest"];
+                };
+            };
+            responses: {
+                /** @description The audience as stored. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageAudience"];
+                    };
+                };
+                /** @description `audience_invalid`: an unknown audience, `users` without 1 to 50 `userIds`, or an id that is unknown, deactivated, the owner's own, a seeded row or a `marketplace:` row. Nothing is changed. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
         post?: never;
         delete?: never;
         options?: never;
@@ -13915,9 +14054,10 @@ export interface components {
             title: string;
             /** @enum {string|null} */
             size?: "s" | "m" | "l" | null;
-            spaceId: string;
-            /** @description The workspace path it was published from. */
-            path: string;
+            /** @description The owner's Space. Left out when a viewer reads the page. */
+            spaceId?: string;
+            /** @description The workspace path it was published from. Left out when a viewer reads the page. */
+            path?: string;
             agent: {
                 urn?: string;
                 name?: string;
@@ -13933,6 +14073,18 @@ export interface components {
             updatedAt: string;
         };
         PageRead: {
+            /**
+             * @description `owner` for the page's owner, `viewer` for anyone else the audience lets in.
+             * @enum {string}
+             */
+            viewerMode: "owner" | "viewer";
+            /**
+             * @description Owner only; absent for a viewer.
+             * @enum {string}
+             */
+            audience?: "owner" | "users" | "org";
+            /** @description Owner only: `<appUrl>/p/<pageId>` from the node's `appUrl`, null when none is set. Absent for a viewer. */
+            shareUrl?: string | null;
             page: components["schemas"]["Page"];
             version: {
                 version: number;
@@ -13950,6 +14102,34 @@ export interface components {
                     sha256: string;
                 }[];
             };
+        };
+        PageAudience: {
+            /** @enum {string} */
+            audience: "owner" | "users" | "org";
+            /** @description The active people the page is shared with by name (empty unless `audience` is `users`). */
+            users: components["schemas"]["Person"][];
+            /** @description The node switch. While it is off an `org` page reads as `owner`. */
+            orgSharing: boolean;
+            shareUrl: string | null;
+            /** @description Who opened the page in the last 90 days, one entry per reader, most recent first. */
+            readers: {
+                userId: string;
+                displayName: string;
+                /** Format: date-time */
+                firstAt: string;
+                /** Format: date-time */
+                lastAt: string;
+                /** @description Page reads in the window. */
+                count: number;
+                /** @description The version read last. */
+                version: number;
+            }[];
+        };
+        PutPageAudienceRequest: {
+            /** @enum {string} */
+            audience: "owner" | "users" | "org";
+            /** @description Required for `users`; ignored for `owner` and `org`. */
+            userIds?: string[];
         };
         ThemeFont: {
             name: string;
