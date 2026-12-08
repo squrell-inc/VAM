@@ -3,7 +3,8 @@ feature: Model records
 code: MR
 lane: model-registry (branch feat/model-registry)
 phase: MR1
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 verified_at: 2026-12-07  # waves #324, #327, #331; spec reviews 22/22 met
 approved_by: coordinator for Roshan (owner), 2026-12-07, fast-track; routes approved by Roshan 2026-12-07
 design: design/model-registry.md (§2 How it works, §3 Data, §4 Interfaces, §5 Safety, §6 Failure paths, §8 MR1, §9 answers 1, 2 and 4)

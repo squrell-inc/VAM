@@ -1,0 +1,36 @@
+{
+  "name": "vam.request",
+  "doc": "A request card: a person asked a colleague through their assistant. Shown by the host in the asking thread when the request is stored, and again at each state change; a later card with the same card_id (the request id) updates it in place. `direction` is `sent` for the asker and `received` for the colleague. The card carries the colleague's label and username and a short excerpt of the message, never user ids. Display only: no action, no result. The host writes it; `show` cannot display it.",
+  "inputSchema": {
+    "type": "object",
+    "required": ["label", "username", "excerpt", "state", "direction", "requestId", "card_id"],
+    "additionalProperties": false,
+    "properties": {
+      "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "username": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "excerpt": { "type": "string", "maxLength": 400 },
+      "state": { "type": "string", "enum": ["open", "replied", "declined", "expired", "closed"] },
+      "direction": { "type": "string", "enum": ["sent", "received"] },
+      "requestId": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "card_id": { "type": "string", "minLength": 1, "maxLength": 200 }
+    }
+  },
+  "resultSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "ir": {
+    "version": 1,
+    "catalog": "vam/1",
+    "jig": "vam.request",
+    "root": "root",
+    "nodes": {
+      "root": { "type": "Stack", "props": { "gap": "small" }, "children": ["head", "excerpt"] },
+      "head": { "type": "Stack", "props": { "direction": "horizontal", "gap": "small" }, "children": ["person", "state"] },
+      "person": { "type": "Text", "props": { "text": { "$data": "/label" }, "emphasis": "strong" } },
+      "state": { "type": "Badge", "props": { "text": { "$data": "/state" }, "tone": "info" } },
+      "excerpt": { "type": "Text", "props": { "text": { "$data": "/excerpt" }, "tone": "neutral" } }
+    }
+  }
+}

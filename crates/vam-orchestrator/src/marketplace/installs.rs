@@ -308,6 +308,65 @@ impl SqliteWorkflowStore {
         Ok(())
     }
 
+    fn owners_for<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> Result<HashMap<String, vam_spec::v1::Person>, OrchestratorError> {
+        let c = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        Ok(crate::users::persons_on(&c, ids))
+    }
+
+    /// Fills `owner` on agent records whose owner is a user row (not a marketplace owner).
+    pub fn attach_agent_owners(
+        &self,
+        records: &mut [vam_spec::v1::AgentRecord],
+    ) -> Result<(), OrchestratorError> {
+        let map = self.owners_for(records.iter().map(|r| r.owner_user_id.as_str()))?;
+        for r in records.iter_mut() {
+            r.owner = map.get(r.owner_user_id.as_str()).cloned();
+        }
+        Ok(())
+    }
+
+    /// Fills `owner` on playbook records.
+    pub fn attach_playbook_owners(
+        &self,
+        records: &mut [vam_spec::v1::PlaybookRecord],
+    ) -> Result<(), OrchestratorError> {
+        let map = self.owners_for(records.iter().map(|r| r.owner_user_id.as_str()))?;
+        for r in records.iter_mut() {
+            r.owner = map.get(r.owner_user_id.as_str()).cloned();
+        }
+        Ok(())
+    }
+
+    /// Fills `owner` on skill records.
+    pub fn attach_skill_owners(
+        &self,
+        records: &mut [vam_spec::v1::SkillRecord],
+    ) -> Result<(), OrchestratorError> {
+        let map = self.owners_for(records.iter().map(|r| r.owner_user_id.as_str()))?;
+        for r in records.iter_mut() {
+            r.owner = map.get(r.owner_user_id.as_str()).cloned();
+        }
+        Ok(())
+    }
+
+    /// Fills `owner` on skill package records.
+    pub fn attach_skill_package_owners(
+        &self,
+        records: &mut [vam_spec::v1::SkillPackageRecord],
+    ) -> Result<(), OrchestratorError> {
+        let map = self.owners_for(records.iter().map(|r| r.owner_user_id.as_str()))?;
+        for r in records.iter_mut() {
+            r.owner = map.get(r.owner_user_id.as_str()).cloned();
+        }
+        Ok(())
+    }
+
     fn origins_for(
         &self,
         kind: &str,

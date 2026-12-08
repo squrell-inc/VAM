@@ -1398,6 +1398,22 @@ async fn handle_create_session(
             if crate::delegation::session_opted_in(&store_catalog, &session_id_catalog) {
                 builtins.push(crate::delegation::catalog_entry());
             }
+            // `ask_person`: only for an agent whose policy names `builtin:ask_person` with
+            // exactly `ask` (an allow, a default or a wildcard never offers it).
+            if crate::ask_person::session_opted_in(&store_catalog, &session_id_catalog) {
+                builtins.push(crate::ask_person::catalog_entry());
+            }
+            // `request_reply` / `request_decline`: each only for an agent whose policy names its
+            // own `builtin:` target with exactly `ask`.
+            for tool in [
+                crate::request_reply::Tool::Reply,
+                crate::request_reply::Tool::Decline,
+            ] {
+                if crate::request_reply::session_opted_in(&store_catalog, &session_id_catalog, tool)
+                {
+                    builtins.push(crate::request_reply::catalog_entry(tool));
+                }
+            }
             // Hosted tools come from the SQLite overlay; filter skill-seeded hosted:
             // entries to avoid merge collisions with list_hsp_catalog_entries.
             let skills: Vec<_> = catalog_cache_seed

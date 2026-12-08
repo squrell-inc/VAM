@@ -540,6 +540,9 @@ fn admins_json(admins: &[AdminEntry]) -> Value {
             out.insert("userId".into(), json!(admin.user_id));
             if let Some(name) = &admin.username {
                 out.insert("username".into(), json!(name));
+                if let Some(label) = &admin.label {
+                    out.insert("label".into(), json!(label));
+                }
             }
             out.insert("addedBy".into(), json!(admin.added_by));
             out.insert("addedAt".into(), json!(rfc3339(admin.added_at)));
@@ -804,6 +807,9 @@ pub(crate) fn request_json(view: &AccessView) -> Value {
     out.insert("userId".into(), json!(row.user_id));
     if let Some(username) = &view.username {
         out.insert("username".into(), json!(username));
+        if let Some(label) = &view.label {
+            out.insert("label".into(), json!(label));
+        }
     }
     out.insert("state".into(), json!(row.state.as_str()));
     if let Some(message) = row.message.as_deref().filter(|m| !m.is_empty()) {
@@ -932,6 +938,7 @@ mod tests {
             },
             agent_display_name: Some("Gated".into()),
             username: Some("member".into()),
+            label: Some("Member M".into()),
         };
         let request = request_json(&view);
         parse::<v1::AccessRequest>("vam.v1.AccessRequest", &request);
@@ -978,6 +985,7 @@ mod tests {
         let admins = admins_json(&[AdminEntry {
             user_id: "u1".into(),
             username: Some("pub".into()),
+            label: Some("Pub P".into()),
             added_by: "u0".into(),
             added_at: 1_700_000_000,
             deactivated: true,
@@ -1005,5 +1013,51 @@ mod tests {
             "vam.v1.PutAgentAdminsRequest",
             &json!({ "userIds": ["u1", "u2"] }),
         );
+    }
+
+    #[test]
+    fn requests_and_admins_carry_the_label() {
+        use crate::agent_access::{access_view_on, list_admins_on, replace_admins_on, AccessRow};
+        let store = crate::workflow::SqliteWorkflowStore::in_memory().expect("store");
+        store.initialize_catalog_schema().expect("schema");
+        store.create_user("u9", "ada").expect("user");
+        store.create_user("adm", "adm").expect("adm");
+        let urn = "urn:vam:agent:local.vam.dev/acme/gated";
+        let row = || AccessRow {
+            request_id: "acr_1".into(),
+            urn: urn.into(),
+            user_id: "u9".into(),
+            state: RequestState::Pending,
+            message: None,
+            requested_at: 1,
+            decided_by: None,
+            decided_at: None,
+            reason: None,
+        };
+        let read = |store: &crate::workflow::SqliteWorkflowStore| {
+            store.with_access_connection(|c| {
+                replace_admins_on(c, urn, &["u9".to_string()], "adm").ok();
+                let req = request_json(&access_view_on(c, row(), false));
+                let adm = admins_json(&list_admins_on(c, urn).unwrap());
+                Ok((req, adm))
+            })
+        };
+        store.set_display_name("u9", Some("Ada L")).unwrap();
+        let (req, adm) = read(&store).unwrap();
+        assert_eq!(req["label"], "Ada L");
+        assert_eq!(req["username"], "ada");
+        assert_eq!(adm["admins"][0]["label"], "Ada L");
+        store.set_display_name("u9", None).unwrap();
+        let (req, adm) = read(&store).unwrap();
+        assert_eq!(req["label"], "ada");
+        assert_eq!(adm["admins"][0]["label"], "ada");
+        // No user row: neither username nor label.
+        let ghost = store.with_access_connection(|c| {
+            let mut r = row();
+            r.user_id = "ghost".into();
+            Ok(request_json(&access_view_on(c, r, false)))
+        });
+        let ghost = ghost.unwrap();
+        assert!(ghost.get("username").is_none() && ghost.get("label").is_none());
     }
 }

@@ -185,11 +185,11 @@ pub fn mount_pseudo_filesystems() -> Result<(), String> {
         libc::chown(c"/home/guest".as_ptr(), 1000, 100);
         if !golden_bake && std::path::Path::new("/mnt/drive9").exists() {
             libc::chown(c"/mnt/drive9".as_ptr(), 1000, 100);
-            libc::chown(c"/mnt/drive9/workspace".as_ptr(), 1000, 100);
-            libc::chown(c"/mnt/drive9/tools".as_ptr(), 1000, 100);
-            // NOTE: /mnt/drive9/skills is intentionally NOT chowned to 1000:100 (kept root-owned / read-only)
-            libc::chown(c"/mnt/drive9/checkpoints".as_ptr(), 1000, 100);
         }
+    }
+    if !golden_bake && std::path::Path::new("/mnt/drive9").exists() {
+        // NOTE: /mnt/drive9/skills is intentionally NOT handed over (kept root-owned / read-only)
+        hand_over_drive9_data();
     }
 
     // Flush the mount-time mkdir/chown to the data drive (harmless when nothing
@@ -434,6 +434,107 @@ fn blk_ioctl(dev: &str, request: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// The agent user the Drive9 data drive is handed to (guest `uid:gid`, see `/etc/passwd`).
+#[cfg(target_os = "linux")]
+const AGENT_UID: u32 = 1000;
+#[cfg(target_os = "linux")]
+const AGENT_GID: u32 = 100;
+
+/// Hands the writable Drive9 trees to the agent user: every entry under
+/// `/mnt/drive9/{workspace,tools,checkpoints}` that is not already 1000:100, except a top-level
+/// workspace `.vam` and everything under it. `/mnt/drive9/skills` is never touched. Used by the
+/// boot mount and by `remount_drive9_after_snapshot`.
+#[cfg(target_os = "linux")]
+fn hand_over_drive9_data() {
+    hand_over_drive9_under(std::path::Path::new("/mnt/drive9"), AGENT_UID, AGENT_GID);
+}
+
+#[cfg(target_os = "linux")]
+fn hand_over_drive9_under(drive: &std::path::Path, uid: u32, gid: u32) {
+    let mut report = |path: &std::path::Path, err: &io::Error| {
+        eprintln!("[guest-agent] hand-over: {}: {}", path.display(), err);
+    };
+    for (dir, skip_vam) in [
+        ("workspace", true),
+        ("tools", false),
+        ("checkpoints", false),
+    ] {
+        hand_over_tree(
+            &drive.join(dir),
+            skip_vam,
+            uid,
+            gid,
+            &mut |path| lchown_path(path, uid, gid),
+            &mut report,
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn lchown_path(path: &std::path::Path, uid: u32, gid: u32) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: `c` is a valid NUL-terminated path for the duration of the call.
+    if unsafe { libc::lchown(c.as_ptr(), uid, gid) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Walks `root` (itself included) with `symlink_metadata`, never following a link and never
+/// descending into a symlinked directory. `chown` runs only on entries not already `uid:gid`.
+/// With `skip_vam`, a top-level `<root>/.vam` and its whole tree are left alone. A failing
+/// `chown`, `symlink_metadata` or `read_dir` is passed to `report` and the walk continues.
+#[cfg(target_os = "linux")]
+fn hand_over_tree(
+    root: &std::path::Path,
+    skip_vam: bool,
+    uid: u32,
+    gid: u32,
+    chown: &mut dyn FnMut(&std::path::Path) -> io::Result<()>,
+    report: &mut dyn FnMut(&std::path::Path, &io::Error),
+) {
+    use std::os::unix::fs::MetadataExt;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) => {
+                report(&path, &e);
+                continue;
+            }
+        };
+        if meta.uid() != uid || meta.gid() != gid {
+            if let Err(e) = chown(&path) {
+                report(&path, &e);
+            }
+        }
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        let entries = match std::fs::read_dir(&path) {
+            Ok(rd) => rd,
+            Err(e) => {
+                report(&path, &e);
+                continue;
+            }
+        };
+        for entry in entries {
+            match entry {
+                Ok(entry) => {
+                    if skip_vam && path == root && entry.file_name() == ".vam" {
+                        continue;
+                    }
+                    stack.push(entry.path());
+                }
+                Err(e) => report(&path, &e),
+            }
+        }
+    }
+}
+
 /// After a golden restore `/dev/vdb` is the session image, patched in under a
 /// guest that never mounted the bake disk (see `vam_golden_bake=1` in
 /// `mount_pseudo_filesystems`). The umounts are no-ops in that case; they only
@@ -457,10 +558,8 @@ pub fn remount_drive9_after_snapshot() {
         let _ = std::fs::create_dir_all("/mnt/drive9/checkpoints");
         unsafe {
             libc::chown(c"/mnt/drive9".as_ptr(), 1000, 100);
-            libc::chown(c"/mnt/drive9/workspace".as_ptr(), 1000, 100);
-            libc::chown(c"/mnt/drive9/tools".as_ptr(), 1000, 100);
-            libc::chown(c"/mnt/drive9/checkpoints".as_ptr(), 1000, 100);
         }
+        hand_over_drive9_data();
     }
 }
 
@@ -763,6 +862,202 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    mod hand_over {
+        use super::super::*;
+        use std::os::unix::fs::{symlink, MetadataExt};
+        use std::path::Path;
+
+        fn is_root() -> bool {
+            unsafe { libc::geteuid() == 0 }
+        }
+
+        fn owner(p: &Path) -> (u32, u32) {
+            let m = std::fs::symlink_metadata(p).unwrap();
+            (m.uid(), m.gid())
+        }
+
+        fn real_chown(p: &Path) -> io::Result<()> {
+            lchown_path(p, 1000, 100)
+        }
+
+        fn run(root: &Path, skip_vam: bool) -> Vec<String> {
+            let mut errs = Vec::new();
+            hand_over_tree(root, skip_vam, 1000, 100, &mut real_chown, &mut |p, e| {
+                errs.push(format!("{}: {e}", p.display()))
+            });
+            errs
+        }
+
+        #[test]
+        fn links_stay_links_and_outside_target_keeps_owner() {
+            if !is_root() {
+                eprintln!("skip: needs root");
+                return;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let outside = tmp.path().join("outside");
+            std::fs::create_dir(&outside).unwrap();
+            let secret = outside.join("secret.txt");
+            std::fs::write(&secret, b"x").unwrap();
+            let before = owner(&secret);
+            assert_ne!(before, (1000, 100));
+            let ws = tmp.path().join("workspace");
+            std::fs::create_dir(&ws).unwrap();
+            symlink(&secret, ws.join("link-file")).unwrap();
+            symlink("/nonexistent/dangling", ws.join("dangling")).unwrap();
+            symlink(&outside, ws.join("link-dir")).unwrap();
+            let errs = run(&ws, true);
+            assert!(errs.is_empty(), "{errs:?}");
+            assert_eq!(owner(&secret), before);
+            assert_eq!(owner(&outside), before);
+            assert_eq!(owner(&ws.join("link-file")), (1000, 100));
+            assert_eq!(owner(&ws.join("dangling")), (1000, 100));
+            assert_eq!(owner(&ws.join("link-dir")), (1000, 100));
+        }
+
+        #[test]
+        fn top_level_vam_is_skipped_but_nested_vam_is_handed_over() {
+            if !is_root() {
+                eprintln!("skip: needs root");
+                return;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let ws = tmp.path().join("workspace");
+            std::fs::create_dir_all(ws.join(".vam/threads")).unwrap();
+            std::fs::write(ws.join(".vam/workspace.json"), b"{}").unwrap();
+            std::fs::create_dir_all(ws.join("sub/.vam")).unwrap();
+            std::fs::write(ws.join("sub/.vam/note.txt"), b"n").unwrap();
+            std::fs::write(ws.join("a.txt"), b"a").unwrap();
+            let vam_before = owner(&ws.join(".vam"));
+            let errs = run(&ws, true);
+            assert!(errs.is_empty(), "{errs:?}");
+            assert_eq!(owner(&ws.join(".vam")), vam_before);
+            assert_eq!(owner(&ws.join(".vam/threads")), vam_before);
+            assert_eq!(owner(&ws.join(".vam/workspace.json")), vam_before);
+            assert_eq!(owner(&ws), (1000, 100));
+            assert_eq!(owner(&ws.join("a.txt")), (1000, 100));
+            assert_eq!(owner(&ws.join("sub/.vam")), (1000, 100));
+            assert_eq!(owner(&ws.join("sub/.vam/note.txt")), (1000, 100));
+        }
+
+        #[test]
+        fn drive_hand_over_covers_tools_and_checkpoints_and_leaves_skills() {
+            if !is_root() {
+                eprintln!("skip: needs root");
+                return;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let d = tmp.path();
+            for dir in ["workspace/.vam", "tools/t1", "checkpoints/c1", "skills/s1"] {
+                std::fs::create_dir_all(d.join(dir)).unwrap();
+            }
+            std::fs::write(d.join("tools/t1/run.sh"), b"#!/bin/sh").unwrap();
+            std::fs::write(d.join("checkpoints/c1/state"), b"s").unwrap();
+            std::fs::write(d.join("skills/s1/SKILLS.md"), b"s").unwrap();
+            std::fs::write(d.join("workspace/.vam/workspace.json"), b"{}").unwrap();
+            let skills_before = owner(&d.join("skills/s1/SKILLS.md"));
+            let skills_dir_before = owner(&d.join("skills"));
+            let vam_before = owner(&d.join("workspace/.vam"));
+            hand_over_drive9_under(d, 1000, 100);
+            for p in [
+                "tools",
+                "tools/t1",
+                "tools/t1/run.sh",
+                "checkpoints",
+                "checkpoints/c1",
+                "checkpoints/c1/state",
+                "workspace",
+            ] {
+                assert_eq!(owner(&d.join(p)), (1000, 100), "{p}");
+            }
+            assert_eq!(owner(&d.join("skills")), skills_dir_before);
+            assert_eq!(owner(&d.join("skills/s1/SKILLS.md")), skills_before);
+            assert_eq!(owner(&d.join("skills/s1")), skills_before);
+            assert_eq!(owner(&d.join("workspace/.vam")), vam_before);
+            assert_eq!(owner(&d.join("workspace/.vam/workspace.json")), vam_before);
+        }
+
+        #[test]
+        fn already_owned_entries_are_not_touched_again() {
+            let tmp = tempfile::tempdir().unwrap();
+            let ws = tmp.path().join("workspace");
+            std::fs::create_dir_all(ws.join("d")).unwrap();
+            std::fs::write(ws.join("d/f.txt"), b"f").unwrap();
+            let me = owner(&ws);
+            let mut touched = Vec::new();
+            hand_over_tree(
+                &ws,
+                true,
+                me.0,
+                me.1,
+                &mut |p| {
+                    touched.push(p.to_path_buf());
+                    Ok(())
+                },
+                &mut |_, _| {},
+            );
+            assert!(touched.is_empty(), "{touched:?}");
+            // And with a different target, every entry is visited exactly once.
+            let mut touched = Vec::new();
+            hand_over_tree(
+                &ws,
+                true,
+                me.0 + 1,
+                me.1,
+                &mut |p| {
+                    touched.push(p.to_path_buf());
+                    Ok(())
+                },
+                &mut |_, _| {},
+            );
+            assert_eq!(touched.len(), 3, "{touched:?}");
+        }
+
+        #[test]
+        fn a_failing_entry_is_reported_and_the_walk_continues() {
+            let tmp = tempfile::tempdir().unwrap();
+            let ws = tmp.path().join("workspace");
+            std::fs::create_dir_all(ws.join("a")).unwrap();
+            std::fs::write(ws.join("a/bad.txt"), b"b").unwrap();
+            std::fs::write(ws.join("a/good.txt"), b"g").unwrap();
+            let me = owner(&ws);
+            let mut seen = Vec::new();
+            let mut errs = Vec::new();
+            hand_over_tree(
+                &ws,
+                true,
+                me.0 + 1,
+                me.1,
+                &mut |p| {
+                    seen.push(p.to_path_buf());
+                    if p.ends_with("bad.txt") {
+                        Err(io::Error::from_raw_os_error(libc::EPERM))
+                    } else {
+                        Ok(())
+                    }
+                },
+                &mut |p, e| errs.push(format!("{}: {e}", p.display())),
+            );
+            assert_eq!(errs.len(), 1, "{errs:?}");
+            assert!(errs[0].contains("bad.txt"), "{errs:?}");
+            assert!(seen.iter().any(|p| p.ends_with("good.txt")));
+            assert_eq!(seen.len(), 4, "{seen:?}");
+            // A root that cannot be read is reported too, never a panic.
+            let mut errs = Vec::new();
+            hand_over_tree(
+                &tmp.path().join("missing"),
+                true,
+                1000,
+                100,
+                &mut |_| Ok(()),
+                &mut |p, e| errs.push(format!("{}: {e}", p.display())),
+            );
+            assert_eq!(errs.len(), 1);
+            assert!(errs[0].contains("missing"));
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

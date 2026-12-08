@@ -51,7 +51,8 @@ fn registry_loads() {
             "vam.gate_default",
             "vam.playbook_start",
             "vam.progress",
-            "vam.question"
+            "vam.question",
+            "vam.request"
         ]
     );
 }
@@ -744,4 +745,46 @@ fn delegation_builtin_is_display_only() {
         "spaceId": "spc_1", "threadId": "thr_1", "card_id": "run-1"});
     assert!(check_data("vam.delegation", &bad).is_err());
     assert!(check_data("vam.delegation", &json!({"agent": "Helper"})).is_err());
+}
+
+#[test]
+fn request_builtin_is_display_only() {
+    let b = builtin("vam.request").unwrap();
+    // Closed catalog only, no action anywhere, an empty result.
+    assert_eq!(kinds(check_ir(&b.ir())), vec![]);
+    let ir = serde_json::to_string(&b.ir()).unwrap();
+    assert!(!ir.contains("\"action\""), "{ir}");
+    assert!(!ir.contains("Button"), "{ir}");
+    assert_eq!(
+        b.result_schema()
+            .get("properties")
+            .and_then(|p| p.as_object())
+            .map(|p| p.len()),
+        Some(0)
+    );
+    // Host-only: `show` cannot display it.
+    assert!(!crate::outbox::SHOW_JIGS.contains(&"vam.request"));
+    // Every state and both directions fit; the card holds no user id field.
+    for state in ["open", "replied", "declined", "expired", "closed"] {
+        for direction in ["sent", "received"] {
+            let data = json!({"label": "Ada Rao", "username": "ada", "excerpt": "Please send the figures",
+                "state": state, "direction": direction, "requestId": "rq_1", "card_id": "rq_1"});
+            assert!(
+                check_data("vam.request", &data).is_ok(),
+                "{state} {direction}"
+            );
+        }
+    }
+    let ok = json!({"label": "Ada", "username": "ada", "excerpt": "x", "state": "open",
+        "direction": "sent", "requestId": "rq_1", "card_id": "rq_1"});
+    let mut with_id = ok.clone();
+    with_id["userId"] = json!("usr_x");
+    assert!(check_data("vam.request", &with_id).is_err());
+    let mut bad_state = ok.clone();
+    bad_state["state"] = json!("paused");
+    assert!(check_data("vam.request", &bad_state).is_err());
+    let mut bad_direction = ok.clone();
+    bad_direction["direction"] = json!("sideways");
+    assert!(check_data("vam.request", &bad_direction).is_err());
+    assert!(check_data("vam.request", &json!({"label": "Ada"})).is_err());
 }

@@ -53,6 +53,8 @@ async fn run_react_loop(
     let mut invalid_streak: (String, u32) = (String::new(), 0);
     // The agents `delegate_run` offers this task (a hint in its schema; the host decides).
     crate::skills::set_delegate_agents(crate::skills::delegate_agents_from_inputs(inputs));
+    // The people tagged in the first message (a hint in `ask_person`'s schema; the host decides).
+    crate::skills::set_mentioned_people(crate::skills::mentioned_people_from_inputs(inputs));
     // The memory kinds the host offers this task (`memory_kinds`; absent means `run`).
     crate::memory::set_task_kinds(crate::memory::kinds_from_inputs(inputs));
     let hitl_denied = parse_hitl_denied_inputs(inputs);

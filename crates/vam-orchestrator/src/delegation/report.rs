@@ -109,7 +109,7 @@ pub fn report_message(f: &ReportFacts) -> String {
 }
 
 /// An attribute value: host text only, still escaped so no value can end the tag.
-fn attr(text: &str) -> String {
+pub(crate) fn attr(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('"', "&quot;")
         .replace('<', "&lt;")
@@ -117,7 +117,7 @@ fn attr(text: &str) -> String {
 }
 
 /// One line: control characters (newlines included) become spaces.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
@@ -788,6 +788,7 @@ fn enqueue_report_on(
             thread_ref: row.parent_thread_id.clone(),
             workspace_id: row.parent_space_id.clone(),
             queued_spec_json: Some(queued_spec_json),
+            mentions: None,
         },
         report_run_id,
     )
@@ -1248,6 +1249,13 @@ pub fn agent_authors<'a>(
         let Ok(Some(source)) = store.run_source(run) else {
             continue;
         };
+        if source.starts_with(crate::requests::REQUEST_SOURCE_PREFIX) {
+            // A reply report reads as written by the colleague who answered (AC-R54).
+            if let Some(author) = crate::requests::reply_author(store, &source) {
+                out.insert(seq, author);
+            }
+            continue;
+        }
         if let Some(child) = source.strip_prefix(REPORT_SOURCE_PREFIX) {
             // Every agent whose report the run holds, in the order the reports joined; a run
             // that holds none by `report_run_id` reads as its oldest child's agent.

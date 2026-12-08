@@ -28,6 +28,7 @@ pub mod notifications;
 pub mod org_secrets_admin;
 mod outcomes;
 mod paging;
+pub mod people;
 mod permissions;
 mod permissions_migrate;
 pub mod publish_grant;
@@ -138,6 +139,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/me", get(me::get_me))
         .route("/v1/me/password", post(me::change_my_password))
         .route("/v1/me/primary-agent", put(me::put_my_primary_agent))
+        .route("/v1/me/display-name", put(me::put_my_display_name))
+        .route("/v1/people", get(people::list_people))
         .route("/v1/keys", post(create_key).get(list_keys))
         .route("/v1/keys/{id}", delete(revoke_key))
         .route("/v1/users", users_admin::users_collection_route())
@@ -148,6 +151,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/users/{id}/password",
             users_admin::reset_user_password_route(),
+        )
+        .route(
+            "/v1/users/{id}/display-name",
+            users_admin::user_display_name_route(),
         )
         .route(
             "/v1/users/{id}/publish-grant",
@@ -741,6 +748,9 @@ async fn get_agent_wildcard(
     state
         .store
         .attach_agent_origins(std::slice::from_mut(&mut record))?;
+    state
+        .store
+        .attach_agent_owners(std::slice::from_mut(&mut record))?;
     let resp = GetAgentResponse {
         spec: record.spec,
         owner_user_id: record.owner_user_id,
@@ -749,6 +759,7 @@ async fn get_agent_wildcard(
         tier: record.tier,
         read_only: record.read_only,
         origin: record.origin,
+        owner: record.owner,
     };
     let (code, json) = json_response("vam.v1.GetAgentResponse", &resp)?;
     Ok(json_http_response(code, json))
@@ -891,6 +902,7 @@ async fn list_agents(
         .store
         .list_agent_records_visible(auth.owner_user_id(), auth.has_users_admin())?;
     state.store.attach_agent_origins(&mut records)?;
+    state.store.attach_agent_owners(&mut records)?;
     let specs = records.iter().filter_map(|row| row.spec.clone()).collect();
     let resp = ListAgentsResponse {
         specs,
@@ -988,6 +1000,7 @@ async fn list_skills(
     };
     let mut records: Vec<_> = rows.into_iter().map(|(record, _)| record).collect();
     state.store.attach_skill_origins(&mut records)?;
+    state.store.attach_skill_owners(&mut records)?;
     let resp = vam_spec::v1::ListSkillsResponse {
         records,
         pagination: Some(vam_spec::v1::PaginationResponse {
@@ -1021,6 +1034,7 @@ async fn list_playbooks(
         .store
         .list_playbook_records_visible(auth.owner_user_id())?;
     state.store.attach_playbook_origins(&mut records)?;
+    state.store.attach_playbook_owners(&mut records)?;
     let specs = records
         .iter()
         .filter_map(|record| record.spec.clone())
@@ -1565,8 +1579,21 @@ async fn create_run(
     };
     state.pdp.authorize(&auth, "CreateRun", start_scope)?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
-    let req: CreateRunRequest = parse_json_body("vam.v1.CreateRunRequest", &body)?;
+    let mut req: CreateRunRequest = parse_json_body("vam.v1.CreateRunRequest", &body)?;
     let caller = run_start::RunCaller::from_auth(&auth, request_surface(&headers));
+    // Tags are checked once, before a run starts or a message is queued or steered (AC-R22,
+    // AC-R23); what passes is stored de-duplicated.
+    let tagged = run_start::check_mentions(
+        &state.store,
+        &caller,
+        &req.mentions,
+        crate::mentions::max_mentions(),
+    )
+    .map_err(ApiError::from)?;
+    req.mentions = tagged
+        .into_iter()
+        .map(|user_id| vam_spec::v1::Mention { user_id })
+        .collect();
     let opts = run_start::StartOpts {
         skip_if_busy: false,
         idempotency_key: idempotency,

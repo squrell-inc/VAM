@@ -18,6 +18,7 @@ path = "src/bin/vam-runtime.rs"
 process-guest = ["vam-vsock/process-guest"]
 
 [dependencies]
+base64 = "0.22"
 bytes = "1.5"
 ed25519-dalek.workspace = true
 libc = "0.2"

@@ -432,6 +432,7 @@ fn agent_record_from_listing(listing: CatalogListingRow) -> Result<AgentRecord, 
         catalog_tier: listing.catalog_tier,
         version: Some(listing.version),
         origin: None,
+        owner: None,
     })
 }
 
@@ -910,6 +911,9 @@ impl SqliteWorkflowStore {
         // the grant credential that fired it.
         let _ = connection.execute("ALTER TABLE runs ADD COLUMN source TEXT", []);
         let _ = connection.execute("ALTER TABLE runs ADD COLUMN credential_id TEXT", []);
+        // The people tagged in the message that started this task: a JSON array of user ids, NULL
+        // for none (ask-colleague AC-R24). Nullable, added at start.
+        let _ = connection.execute("ALTER TABLE runs ADD COLUMN mentions TEXT", []);
         Ok(())
     }
 
@@ -1284,6 +1288,7 @@ impl SqliteWorkflowStore {
                 catalog_tier: listing.catalog_tier,
                 version: Some(listing.version),
                 origin: None,
+                owner: None,
             })
         })
         .collect()
@@ -1458,6 +1463,7 @@ impl SqliteWorkflowStore {
                     catalog_tier: listing.catalog_tier,
                     version: Some(listing.version),
                     origin: None,
+                    owner: None,
                     source: key.source_name().to_string(),
                 },
                 key,
@@ -3731,5 +3737,42 @@ permit (
         assert_eq!(policy.len(), 1);
         assert_eq!(policy[0].note, "policy first");
         assert_eq!(policy[0].released_by, "alice");
+    }
+
+    #[test]
+    fn records_carry_the_owner_person_except_marketplace_installs() {
+        use vam_spec::v1::AgentRecord;
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        store.create_user("u7", "pub").expect("user");
+        store.set_display_name("u7", Some("Pat P")).unwrap();
+        {
+            let c = store.connection.lock().unwrap();
+            c.execute(
+                "INSERT INTO users (user_id, username, tenant_id, created_at, role, deactivated_at)
+                 VALUES ('marketplace:m1', 'marketplace:m1', 'marketplace:m1', 1, 'member', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let rec = |owner: &str| AgentRecord {
+            owner_user_id: owner.into(),
+            ..Default::default()
+        };
+        let mut records = vec![rec("u7"), rec(""), rec("marketplace:m1"), rec("nobody")];
+        store.attach_agent_owners(&mut records).unwrap();
+        let p = records[0].owner.clone().expect("user owner");
+        assert_eq!(
+            (p.user_id.as_str(), p.label.as_str(), p.username.as_str()),
+            ("u7", "Pat P", "pub")
+        );
+        assert_eq!(
+            records[1].owner.as_ref().map(|p| p.user_id.as_str()),
+            Some("local")
+        );
+        assert!(records[2].owner.is_none());
+        assert!(records[3].owner.is_none());
+        store.set_display_name("u7", None).unwrap();
+        store.attach_agent_owners(&mut records).unwrap();
+        assert_eq!(records[0].owner.as_ref().unwrap().label, "pub");
     }
 }

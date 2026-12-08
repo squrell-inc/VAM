@@ -1,0 +1,34 @@
+id: an-org-admin-names-a-user-and-creates-one-with-a-name
+title: An org admin names a user and creates one with a name
+description: >
+  An org admin creates a user with a display name and names a member. The users list shows both names. A member cannot name anyone, an unknown id and a marketplace owner row are not found, the operator row is refused, and a put without an Idempotency-Key is refused. A create with a bad name makes no user, and a create whose username equals an existing display name is refused.
+tags: [members, permissions]
+needs: process
+given:
+  - { piece: org-administrator, as: oadm }
+  - { piece: org-member, as: member }
+  - marketplace-access
+  - { piece: org-admin, as: admin }
+when:
+  - identity-request: { as: oadm, credential: key, method: post, path: /v1/users, status: 200, body: { username: "{member.username}.named", password: "e2e-display-name-password-0123456789", role: member, displayName: "Ada Created e2e" }, fields: { user.displayName: "Ada Created e2e" }, remember: { field: user.userId, as: created } }
+  - identity-request: { as: oadm, credential: key, method: put, path: "/v1/users/{member.userId}/display-name", status: 200, body: { displayName: "named.member.e2e" }, fields: { user.displayName: "named.member.e2e" } }
+then:
+  - identity-request: { as: oadm, credential: key, path: /v1/users, status: 200, fields: { "users.userId={{created}}.displayName": "Ada Created e2e", "users.userId={member.userId}.displayName": "named.member.e2e" } }
+  - identity-request: { as: member, credential: key, method: put, path: "/v1/users/{member.userId}/display-name", status: 403, body: { displayName: "Member Self e2e" } }
+  - identity-request: { as: oadm, credential: key, method: put, path: /v1/users/usr_unknown_e2e/display-name, status: 404, body: { displayName: "Nobody e2e" } }
+  - marketplace-add: { piece: marketplace-access, as: admin }
+  - marketplace-refresh: { marketplace: marketplace-access, as: admin }
+  - marketplace-install: { marketplace: marketplace-access, listing: open-notes, as: admin }
+  - identity-request: { as: admin, credential: key, path: "/v1/agents/urn%3Avam%3Aagent%3Aaccess.community.example%2Fcommunity%2Fopen-helper", status: 200, fields: { ownerUserId: { matches: "^marketplace:" } }, remember: { field: ownerUserId, as: mktowner } }
+  - identity-request: { as: oadm, credential: key, method: put, path: "/v1/users/{{mktowner}}/display-name", status: 404, body: { displayName: "Market Owner e2e" } }
+  - identity-request: { as: oadm, credential: key, method: put, path: /v1/users/operator/display-name, status: 403, body: { displayName: "Operator e2e" } }
+  - identity-request: { as: oadm, credential: key, method: put, path: "/v1/users/{member.userId}/display-name", status: 400, idempotencyKey: false, body: { displayName: "No Key e2e" } }
+  - identity-request: { as: oadm, credential: key, method: post, path: /v1/users, status: 400, body: { username: "{member.username}.bad", password: "e2e-display-name-password-0123456789", role: member, displayName: "Bad\tName" }, contains: "display_name_invalid:" }
+  - identity-request: { as: oadm, credential: key, path: /v1/users, status: 200, lacks: "{member.username}.bad" }
+  # Q5: a new username equal to an existing display name (letter case ignored). A fixed literal is safe on a reused node: this create is always refused.
+  - identity-request: { as: oadm, credential: key, method: post, path: /v1/users, status: 409, body: { username: "Named.Member.E2E", password: "e2e-display-name-password-0123456789", role: member }, contains: "username_matches_display_name:" }
+guards:
+  - vam:crates/vam-orchestrator/src/users.rs
+  - vam:crates/vam-orchestrator/src/api/users_admin.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+status: active

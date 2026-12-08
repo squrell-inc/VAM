@@ -1,0 +1,68 @@
+id: a-denied-reply-leaves-the-request-open
+title: A denied reply leaves the request open and tells the asker nothing
+tags: [members, delegation, approval, notifications]
+needs: process
+description: >
+  The colleague denies the reply card. The request stays open, her request notification stays open, and the asker has no notification and no report run.
+given:
+  - { piece: org-member, as: asker }
+  - { piece: org-member-email, as: ada }
+  - { piece: agent-that-asks-colleagues, as: asks }
+  - { piece: agent-that-answers-colleagues, as: answers }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:answers}}" } }
+  - chat: { text: "e2e-step:ask Ask {ada.username} to send me the Q3 figures", agent: asks, as: asker, mentions: ["{ada.userId}"] }
+  - expect: { approval: pending, tool: ask_person }
+  - approve: { as: asker }
+  - expect: { run: succeeded }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.threadId, as: rq_thread } }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.spaceId, as: rq_space } }
+  - chat: { text: "e2e-step:ada Please answer the request", agent: answers, as: ada, thread: { id: "{{rq_thread}}", space: "{{rq_space}}" } }
+  - expect: { approval: pending, tool: request_reply, fields: { approvalMessage: { contains: "Reply to " } } }
+  - deny: { as: ada }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 1, thread-info: { fields: { request.state: open } } }
+  - expect: { notifications: { kind: request.received, as: ada, state: open, count: 1 } }
+  - expect: { notifications: { kind: request.replied, as: asker, absent: true } }
+  - expect: { notifications: { kind: request.declined, as: asker, absent: true } }
+  - expect: { of: 0, runs: { count: 1 } }
+guards:
+  - vam:crates/vam-orchestrator/src/requests.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/inbox_store.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/notifications.rs
+  - vam:crates/vam-orchestrator/src/delegation/report.rs
+mock:
+  - when: { step: ask, toolName: ask_person }
+    reply: { text: "Asked." }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { step: ada, toolName: request_reply }
+    reply: { text: "Done." }
+  - when: { step: ada, lastRole: user, contains: "has already executed" }
+    reply: { text: "Done." }
+  - when: { step: ada, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not sent." }
+  - when: { step: ada, stepStart: true }
+    reply:
+      toolCall:
+        name: request_reply
+        args: { text: "Q3 figures attached in the next message: revenue 4.2M." }
+status: active

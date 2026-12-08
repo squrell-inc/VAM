@@ -47,6 +47,7 @@ const HOST_INPUT_FIELDS: &[&str] = &[
     PLAYBOOK_STATUS_FIELD,
     crate::playbook_activation::ATTACHED_PLAYBOOKS_FIELD,
     crate::delegation::AGENTS_FIELD,
+    crate::mentions::MENTIONED_PEOPLE_FIELD,
     crate::memory_tool::KINDS_FIELD,
     crate::hook_context::FIELD,
 ];

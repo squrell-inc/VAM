@@ -1,0 +1,17 @@
+piece: agent-that-asks-colleagues
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Assistant that asks tagged colleagues
+    description: Assistant offered run and ask_person (every request asks the person first)
+    role: Tester
+    systemInstructions: Ask the tagged person with ask_person when asked, then end the turn. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:run", decision: allow }
+          - { target: "builtin:ask_person", decision: ask }

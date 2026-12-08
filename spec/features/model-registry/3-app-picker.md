@@ -4,7 +4,8 @@ code: MR
 lane: model-registry (branch feat/model-registry in VAM and Squrell-App)
 phase: MR3
 title: Model picker shows records
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 verified_at: 2026-12-07  # Squrell-App #72 (unit tests with the spec's names; mocked e2e green)
 approved_by: coordinator for Roshan (owner), 2026-12-07, fast-track
 design: design/model-registry.md (§4 "App" paragraph, §7 Squrell-App row, §8 MR3)

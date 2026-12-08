@@ -936,6 +936,38 @@ impl Engine {
     }
 
     pub(super) fn expect_runs(&mut self, x: &RunsExpect) -> Result<(), Fail> {
+        // No run was started in this scenario (every start was refused): `count` then counts the
+        // runs the scenario's own members list, of any agent. Only `count` makes sense there.
+        if self.ctx.runs.is_empty() && x.latest.is_none() {
+            if let Some(want) = x.count {
+                let keys: Vec<String> = self.ctx.identities.values().map(|k| k.0.clone()).collect();
+                let mut n = 0;
+                for key in &keys {
+                    let r = self
+                        .api
+                        .get_as(Some(key), "/v1/runs?pageSize=1000")
+                        .map_err(conn)?;
+                    // A member the scenario deactivated has a revoked key and no runs to list.
+                    if r.status == 401 || r.status == 403 {
+                        continue;
+                    }
+                    if !r.ok() {
+                        return Err(product(
+                            "the runs are listed",
+                            format!("GET /v1/runs -> {} {}", r.status, r.body),
+                        ));
+                    }
+                    n += r.json()["statuses"].as_array().map_or(0, Vec::len);
+                }
+                if n != want {
+                    return Err(product(
+                        format!("{want} run(s) listed for the scenario's members"),
+                        format!("{n} run(s) listed"),
+                    ));
+                }
+                return Ok(());
+            }
+        }
         let i = self.last_run()?;
         let key = self.run_key(i);
         if let Some(want) = x.count {

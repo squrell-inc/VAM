@@ -3,7 +3,8 @@ feature: Model records
 code: MR
 lane: model-registry (branch feat/model-registry)
 phase: MR2
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 verified_at: 2026-12-07  # PR #333; spec review 9/9 met
 approved_by: coordinator for Roshan (owner), 2026-12-07, fast-track; route approved by Roshan 2026-12-07
 design: design/model-registry.md (§3 Data, run_models columns; §4 Interfaces, model-usage row and CLI; §5; §6 last row; §8 MR2; §9 answer 3)

@@ -41,6 +41,12 @@ const PLAYBOOK_CONTROL_TOOLS: &[&str] = &[
     // A host tool with no skill: without this it would get no target. Classified as
     // `builtin:delegate_run` (PA-R202).
     crate::delegation::TOOL,
+    // A host tool with no skill, classified as `builtin:ask_person` (offered on an exact `ask`).
+    crate::ask_person::TOOL,
+    // Host tools with no skill, classified as `builtin:request_reply` and
+    // `builtin:request_decline` (each offered on its own exact `ask` rule).
+    crate::request_reply::REPLY_TOOL,
+    crate::request_reply::DECLINE_TOOL,
 ];
 
 /// Where a session tool comes from.
@@ -139,6 +145,7 @@ impl SessionToolTarget {
                 DEFAULT_DENY_RULE,
                 NOTIFICATIONS_OPT_IN_RULE,
                 DELEGATE_OPT_IN_RULE,
+                ASK_PERSON_OPT_IN_RULE,
             ]
             .iter()
             .any(|rule| label_rule_is(&self.agent_label, rule))
@@ -313,6 +320,31 @@ pub fn targets_for_agent(
                         provenance.agent_origin.clone(),
                     );
                 }
+                // Opt-in only: `ask_person` is offered only when a rule names this exact tool
+                // with `ask`; an allow, a default or a wildcard never offers it.
+                if classified.kind == SourceKind::Builtin
+                    && entry.tool_name == crate::ask_person::TOOL
+                    && !crate::ask_person::offers(Some(permissions))
+                {
+                    scoped.agent = ScopeLabel::new(
+                        ScopeRule::Deny,
+                        ASK_PERSON_OPT_IN_RULE,
+                        provenance.agent_origin.clone(),
+                    );
+                }
+                // Opt-in only, each on its own rule: `request_reply` and `request_decline` are
+                // offered only when a rule names that exact tool with `ask`.
+                if classified.kind == SourceKind::Builtin {
+                    if let Some(tool) = crate::request_reply::Tool::from_name(&entry.tool_name) {
+                        if !crate::request_reply::offers(tool, Some(permissions)) {
+                            scoped.agent = ScopeLabel::new(
+                                ScopeRule::Deny,
+                                ASK_PERSON_OPT_IN_RULE,
+                                provenance.agent_origin.clone(),
+                            );
+                        }
+                    }
+                }
                 scoped
             }
             Err(err) => {
@@ -339,6 +371,7 @@ pub fn targets_for_agent(
 const DEFAULT_DENY_RULE: &str = "tools:* default deny";
 const NOTIFICATIONS_OPT_IN_RULE: &str = "opt-in tool (needs an explicit allow rule)";
 const DELEGATE_OPT_IN_RULE: &str = "opt-in tool (needs an explicit allow or ask rule)";
+const ASK_PERSON_OPT_IN_RULE: &str = "opt-in tool (needs an explicit ask rule)";
 const OUTBOX_DEFAULT_RULE: &str = "conversation tool (host default)";
 
 /// `post_message` and `show` stay with an agent that never named them (AR-3.9, Q10),
@@ -1035,6 +1068,46 @@ mod tests {
             by_name(&rows, "notifications_list").agent_rule,
             ScopeRule::Allow
         );
+    }
+
+    #[test]
+    fn ask_person_is_a_builtin_target_offered_only_by_an_exact_ask_rule() {
+        let cat = [crate::ask_person::catalog_entry()];
+        for permissions in [deny_by_default(), defaults()] {
+            let (rows, skipped) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+            assert!(skipped.is_empty(), "{skipped:?}");
+            let row = by_name(&rows, "ask_person");
+            assert_eq!(row.target, "builtin:ask_person");
+            assert_eq!(row.source_kind, SourceKind::Builtin);
+            assert_eq!(row.agent_rule, ScopeRule::Deny);
+            assert!(row.agent_deny_is_default(), "{}", row.agent_label);
+        }
+        for (decision, want) in [
+            (PermissionDecision::Ask, ScopeRule::Ask),
+            // An allow never offers it: the row stays a deny.
+            (PermissionDecision::Allow, ScopeRule::Deny),
+            (PermissionDecision::Deny, ScopeRule::Deny),
+        ] {
+            let mut permissions = deny_by_default();
+            permissions.tools.as_mut().unwrap().rules = vec![PermissionRule {
+                target: "builtin:ask_person".to_string(),
+                decision: decision as i32,
+            }];
+            let (rows, _) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+            assert_eq!(
+                by_name(&rows, "ask_person").agent_rule,
+                want,
+                "{decision:?}"
+            );
+        }
+        // A wildcard allow does not opt in.
+        let mut permissions = deny_by_default();
+        permissions.tools.as_mut().unwrap().rules = vec![PermissionRule {
+            target: "tools:*".to_string(),
+            decision: PermissionDecision::Allow as i32,
+        }];
+        let (rows, _) = targets_for_agent(Some(&permissions), &draft(), &cat, &[]);
+        assert_eq!(by_name(&rows, "ask_person").agent_rule, ScopeRule::Deny);
     }
 
     #[test]

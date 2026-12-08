@@ -671,10 +671,21 @@ impl Default for ThreadSel {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// `{ id: latest }` reads the id from the thread list; `{ id: "{{var}}", space: "{{var}}" }`
+/// writes into a thread the scenario remembered (one vamd opened, such as a request thread).
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThreadById {
-    pub id: Latest,
+    pub id: ThreadIdSel,
+    /// With an `id` that is not `latest`: the Space id, usually a remembered `{{var}}`.
+    pub space: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ThreadIdSel {
+    Latest(Latest),
+    Remembered(String),
 }
 
 /// A chat message: a bare string, or the full form.
@@ -729,6 +740,10 @@ pub struct ChatFull {
     pub app: Option<String>,
     /// With `app`: the Space id, usually a remembered `{{var}}`.
     pub space: Option<String>,
+    /// People tagged in this message: `{<alias>.userId}` placeholders or literal user ids,
+    /// sent as `mentions: [{userId}]` on `POST /v1/runs`.
+    #[serde(default)]
+    pub mentions: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -746,6 +761,18 @@ impl Chat {
         match self {
             Chat::Text(_) => None,
             Chat::Full(f) => f.agent.as_deref(),
+        }
+    }
+    pub fn thread_sel(&self) -> Option<&ThreadSel> {
+        match self {
+            Chat::Text(_) => None,
+            Chat::Full(f) => Some(&f.thread),
+        }
+    }
+    pub fn mentions(&self) -> &[String] {
+        match self {
+            Chat::Text(_) => &[],
+            Chat::Full(f) => &f.mentions,
         }
     }
     /// Whether the step waits for the run to end or park (`wait: false` does not).
@@ -1279,9 +1306,28 @@ mod harness_tests {
             thread("chat: { text: hi, thread: { name: \"my notes\" } }"),
             ThreadSel::Label(l) if l.name == "my notes"
         ));
-        for bad in ["thread: forever", "thread: { id: other }"] {
+        for bad in ["thread: forever", "thread: { id: [1] }"] {
             assert!(serde_yaml::from_str::<Step>(&format!("chat: {{ text: hi, {bad} }}")).is_err());
         }
+    }
+
+    #[test]
+    fn thread_by_remembered_id_parses() {
+        let Step::Chat(Chat::Full(f)) = serde_yaml::from_str::<Step>(
+            "chat: { text: hi, thread: { id: '{{rq_thread}}', space: '{{rq_space}}' } }",
+        )
+        .unwrap() else {
+            panic!("a full chat")
+        };
+        let ThreadSel::ById(by) = f.thread else {
+            panic!("an id")
+        };
+        assert!(matches!(by.id, ThreadIdSel::Remembered(ref s) if s == "{{rq_thread}}"));
+        assert_eq!(by.space.as_deref(), Some("{{rq_space}}"));
+        assert!(
+            serde_yaml::from_str::<Step>("chat: { text: hi, thread: { id: x, other: 1 } }")
+                .is_err()
+        );
     }
 
     #[test]

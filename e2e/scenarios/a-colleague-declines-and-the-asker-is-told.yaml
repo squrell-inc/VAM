@@ -1,0 +1,86 @@
+id: a-colleague-declines-and-the-asker-is-told
+title: A colleague declines and the asker is told; a later reply is refused
+tags: [members, delegation, approval, notifications]
+needs: process
+description: >
+  The colleague's assistant calls request_decline with a reason. After she allows it the asker gets one request.declined notification that attaches the reason and one report task with outcome declined. A later request_reply in that thread is refused as request_closed and shows no card.
+given:
+  - { piece: org-member, as: asker }
+  - { piece: org-member-email, as: ada }
+  - { piece: agent-that-asks-colleagues, as: asks }
+  - { piece: agent-that-answers-colleagues, as: answers }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:answers}}" } }
+  - chat: { text: "e2e-step:ask Ask {ada.username} to send me the Q3 figures", agent: asks, as: asker, mentions: ["{ada.userId}"] }
+  - expect: { approval: pending, tool: ask_person }
+  - approve: { as: asker }
+  - expect: { run: succeeded }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.threadId, as: rq_thread } }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.spaceId, as: rq_space } }
+  - chat: { text: "e2e-step:ada Please answer the request", agent: answers, as: ada, thread: { id: "{{rq_thread}}", space: "{{rq_space}}" } }
+  - expect: { approval: pending, tool: request_decline, fields: { alwaysOffered: false, approvalMessage: { contains: "Decline the request from" } } }
+  - expect: { approval: pending, tool: request_decline, fields: { approvalMessage: { contains: "@{asker.username}" } } }
+  - expect: { approval: pending, tool: request_decline, fields: { approvalMessage: { contains: "Not something I can share." } } }
+  - approve: { as: ada }
+  - expect: { run: succeeded }
+then:
+  - expect: { notifications: { kind: request.declined, as: asker, count: 1 } }
+  - notification-mark: { action: get, kind: request.declined, of: asker, as: asker, contains: "Not something I can share." }
+  - wait-run: { agent: asks, as: asker }
+  - expect: { run: succeeded }
+  - expect: { of: 2, thread-records: { kind: message, role: user, contains: "outcome=\"declined\"", min: 1, max: 1, fields: { message.role: user } } }
+  - chat: { text: "e2e-step:ada2 Please answer the request", agent: answers, as: ada, thread: { id: "{{rq_thread}}", space: "{{rq_space}}" } }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: request_closed } }
+guards:
+  - vam:crates/vam-orchestrator/src/requests.rs
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/notifications.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/inbox_store.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/api/notifications.rs
+  - vam:crates/vam-orchestrator/src/delegation/report.rs
+mock:
+  - when: { step: ask, toolName: ask_person }
+    reply: { text: "Asked." }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the Q3 figures by Friday."
+  - when: { contains: "<vam:reply" }
+    reply: { text: "Ada has answered." }
+  - when: { step: ada, toolName: request_decline }
+    reply: { text: "Done." }
+  - when: { step: ada, lastRole: user, contains: "has already executed" }
+    reply: { text: "Done." }
+  - when: { step: ada, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not sent." }
+  - when: { step: ada, stepStart: true }
+    reply:
+      toolCall:
+        name: request_decline
+        args: { reason: "Not something I can share." }
+  - when: { step: ada2, toolName: request_reply }
+    reply: { text: "Done." }
+  - when: { step: ada2, lastRole: user, contains: "has already executed" }
+    reply: { text: "Done." }
+  - when: { step: ada2, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not sent." }
+  - when: { step: ada2, stepStart: true }
+    reply:
+      toolCall:
+        name: request_reply
+        args: { text: "Too late." }
+status: active

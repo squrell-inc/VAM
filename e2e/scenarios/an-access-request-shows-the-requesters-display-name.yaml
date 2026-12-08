@@ -1,0 +1,27 @@
+id: an-access-request-shows-the-requesters-display-name
+title: An access request shows the requester's display name
+description: >
+  The member has a display name and asks for an agent that needs approval. The agent's admin reads the request with the member's user id, username and a label equal to the display name. After the member clears the name, the same read shows the username as the label.
+tags: [members, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-publisher, as: pub }
+  - { piece: org-member, as: member }
+  - agent-inline-probe
+when:
+  - put-draft: { piece: agent-inline-probe, as: pub, status: 200 }
+  - identity-request: { as: pub, credential: key, method: post, path: "/v1/agents/{{urn:agent-inline-probe:pub}}/release", status: 200, body: { version: { major: 1, minor: 0, patch: 0 } } }
+  - identity-request: { as: pub, credential: key, method: put, path: "/v1/agents/{{urn:agent-inline-probe:pub}}/access-policy", status: 200, body: { visibility: org, mode: approval } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "Member Asks e2e" }, fields: { user.displayName: "Member Asks e2e" } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/agents/{{urn:agent-inline-probe:pub}}/access", status: 202, body: { message: "please" } }
+  # The publisher administers only this agent, so index 0 is this request.
+  - identity-request: { as: pub, credential: key, path: /v1/access-requests, status: 200, fields: { requests.0.userId: "{member.userId}", requests.0.username: "{member.username}", requests.0.label: "Member Asks e2e" } }
+then:
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "" } }
+  - identity-request: { as: pub, credential: key, path: /v1/access-requests, status: 200, fields: { requests.0.label: "{member.username}" } }
+guards:
+  - vam:crates/vam-orchestrator/src/users.rs
+  - vam:crates/vam-orchestrator/src/api/agent_access.rs
+  - vam:crates/vam-orchestrator/src/api/me.rs
+status: active
