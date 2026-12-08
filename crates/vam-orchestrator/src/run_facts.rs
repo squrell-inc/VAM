@@ -111,6 +111,21 @@ pub struct RunImageFact {
     pub clamped: bool,
 }
 
+/// One served call's usage, as `record_model_usage` takes it.
+#[derive(Debug, Clone, Copy)]
+pub struct ModelUsage<'a> {
+    pub run_id: &'a str,
+    /// The record that priced the call; empty when none did.
+    pub model_id: &'a str,
+    pub model: &'a str,
+    pub provider: &'a str,
+    pub endpoint_host: &'a str,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    /// Micro-USD; a negative value counts as 0.
+    pub cost_micro: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunModelFact {
     pub model: String,
@@ -275,6 +290,19 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         ",
     )?;
     add_column_if_missing(connection, "run_decisions", "constraint_rule", "TEXT")?;
+    // Cost and the pricing record's id; rows from before read as unpriced (MR-R23).
+    add_column_if_missing(
+        connection,
+        "run_models",
+        "cost_micro",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(
+        connection,
+        "run_models",
+        "model_id",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
     for (name, ty) in [
         ("broker_id", "TEXT"),
         ("grant_id", "TEXT"),
@@ -456,16 +484,9 @@ impl SqliteWorkflowStore {
         Ok(())
     }
 
-    /// Counts one served inference call against the model that served it.
-    pub fn record_model_call(
-        &self,
-        run_id: &str,
-        model: &str,
-        provider: &str,
-        endpoint_host: &str,
-        prompt_tokens: i64,
-        completion_tokens: i64,
-    ) -> Result<(), OrchestratorError> {
+    /// Counts one served call against the model that served it and adds its cost (MR-R24,
+    /// MR-R25). The one write every host-side usage writer goes through.
+    pub fn record_model_usage(&self, usage: &ModelUsage<'_>) -> Result<(), OrchestratorError> {
         let now = crate::catalog::unix_timestamp();
         let connection = self
             .connection
@@ -474,21 +495,26 @@ impl SqliteWorkflowStore {
         connection.execute(
             "INSERT INTO run_models
                (run_id, model, provider, endpoint_host, calls, prompt_tokens,
-                completion_tokens, first_at, last_at)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7)
+                completion_tokens, first_at, last_at, cost_micro, model_id)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7, ?8, ?9)
              ON CONFLICT (run_id, model, provider, endpoint_host) DO UPDATE SET
                calls = calls + 1,
                prompt_tokens = prompt_tokens + excluded.prompt_tokens,
                completion_tokens = completion_tokens + excluded.completion_tokens,
+               cost_micro = cost_micro + excluded.cost_micro,
+               model_id = CASE WHEN excluded.model_id <> '' THEN excluded.model_id
+                               ELSE model_id END,
                last_at = excluded.last_at",
             params![
-                run_id,
-                model,
-                provider,
-                endpoint_host,
-                prompt_tokens.max(0),
-                completion_tokens.max(0),
-                now
+                usage.run_id,
+                usage.model,
+                usage.provider,
+                usage.endpoint_host,
+                usage.prompt_tokens.max(0),
+                usage.completion_tokens.max(0),
+                now,
+                usage.cost_micro.max(0),
+                usage.model_id
             ],
         )?;
         Ok(())
@@ -1175,38 +1201,108 @@ mod run_facts {
         assert!(fact.jailer);
     }
 
+    fn usage<'a>(run: &'a str, model: &'a str, p: i64, c: i64, cost: i64) -> ModelUsage<'a> {
+        ModelUsage {
+            run_id: run,
+            model_id: "",
+            model,
+            provider: "p",
+            endpoint_host: "api.example.com",
+            prompt_tokens: p,
+            completion_tokens: c,
+            cost_micro: cost,
+        }
+    }
+
+    #[test]
+    fn run_models_gains_cost_and_model_id() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE run_models (run_id TEXT NOT NULL, model TEXT NOT NULL,
+                   provider TEXT NOT NULL, endpoint_host TEXT NOT NULL, calls INTEGER NOT NULL,
+                   prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
+                   first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+                   PRIMARY KEY (run_id, model, provider, endpoint_host));
+                 INSERT INTO run_models VALUES ('r', 'm', 'p', 'h', 2, 3, 4, 5, 6);",
+            )
+            .unwrap();
+        for _ in 0..2 {
+            add_column_if_missing(
+                &connection,
+                "run_models",
+                "cost_micro",
+                "INTEGER NOT NULL DEFAULT 0",
+            )
+            .unwrap();
+            add_column_if_missing(
+                &connection,
+                "run_models",
+                "model_id",
+                "TEXT NOT NULL DEFAULT ''",
+            )
+            .unwrap();
+        }
+        let (cost, id): (i64, String) = connection
+            .query_row("SELECT cost_micro, model_id FROM run_models", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((cost, id.as_str()), (0, ""));
+        // The real schema adds the same columns.
+        let fresh = store();
+        let present: i64 = fresh
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('run_models')
+                 WHERE name IN ('cost_micro', 'model_id')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(present, 2);
+    }
+
+    #[test]
+    fn any_host_writer_records_usage_through_one_call() {
+        let store = store();
+        let run = "urn:vam:run:local.vam.dev/acme/r8";
+        let mut u = usage(run, "a", 10, 5, 120);
+        u.model_id = "rec-a";
+        store.record_model_usage(&u).unwrap();
+        // A negative cost counts as 0; an empty id keeps the one already saved.
+        u.model_id = "";
+        u.cost_micro = -5;
+        store.record_model_usage(&u).unwrap();
+        u.cost_micro = 30;
+        store.record_model_usage(&u).unwrap();
+        let (cost, id): (i64, String) = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT cost_micro, model_id FROM run_models WHERE run_id = ?1",
+                [run],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((cost, id.as_str()), (150, "rec-a"));
+        assert_eq!(store.run_facts(run).unwrap().models[0].calls, 3);
+    }
+
     #[test]
     fn models_count_calls_and_a_fallback_is_its_own_row() {
         let store = store();
         store
-            .record_model_call(
-                "urn:vam:run:local.vam.dev/acme/r7",
-                "a",
-                "p",
-                "api.example.com",
-                10,
-                5,
-            )
+            .record_model_usage(&usage("urn:vam:run:local.vam.dev/acme/r7", "a", 10, 5, 0))
             .unwrap();
         store
-            .record_model_call(
-                "urn:vam:run:local.vam.dev/acme/r7",
-                "a",
-                "p",
-                "api.example.com",
-                1,
-                2,
-            )
+            .record_model_usage(&usage("urn:vam:run:local.vam.dev/acme/r7", "a", 1, 2, 0))
             .unwrap();
         store
-            .record_model_call(
-                "urn:vam:run:local.vam.dev/acme/r7",
-                "b",
-                "p",
-                "api.example.com",
-                3,
-                4,
-            )
+            .record_model_usage(&usage("urn:vam:run:local.vam.dev/acme/r7", "b", 3, 4, 0))
             .unwrap();
         let models = store
             .run_facts("urn:vam:run:local.vam.dev/acme/r7")

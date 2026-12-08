@@ -1,0 +1,24 @@
+id: a-disabled-model-is-refused-at-run-start
+title: A disabled model is refused at run start
+description: >
+  Admin disables mock-model; chat naming it is refused as disabled on this node, and chat naming none is refused as the default being disabled.
+tags: [chat, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-plain
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-model, status: 200, body: { provider: mock, modelName: mock-model, inputModalities: [text], outputModalities: [text], contextWindow: 8000, prices: { inputMicro: 0, outputMicro: 0, cacheReadMicro: 0, cacheWriteMicro: 0 }, enabled: false } }
+  - chat: { text: "e2e-step:hi Say hi", model: mock-model, refused: true }
+then:
+  - expect: { refused: true, contains: "disabled on this node" }
+  - chat: { text: "e2e-step:hi Say hi", model: none, refused: true }
+  - expect: { refused: true, contains: "default model 'mock-model' is disabled" }
+guards:
+  - vam:crates/vam-orchestrator/src/model_records.rs
+  - vam:crates/vam-orchestrator/src/api/models.rs
+  - vam:crates/vam-orchestrator/src/allowed_models.rs
+mock:
+  - when: { step: hi }
+    reply: { text: hi }
+status: active
