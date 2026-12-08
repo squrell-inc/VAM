@@ -1,0 +1,11 @@
+piece: agent-that-keeps-a-ledger
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Ledger Keeper
+    description: Keeps the ledger of payments and answers questions about it
+    role: Ledger keeper
+    systemInstructions: Answer questions about the ledger. Finish with task_complete.
+    allowAnyPlaybook: true

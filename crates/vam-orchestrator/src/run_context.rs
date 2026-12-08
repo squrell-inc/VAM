@@ -47,6 +47,7 @@ const HOST_INPUT_FIELDS: &[&str] = &[
     PLAYBOOK_STATUS_FIELD,
     crate::playbook_activation::ATTACHED_PLAYBOOKS_FIELD,
     crate::delegation::AGENTS_FIELD,
+    crate::memory_tool::KINDS_FIELD,
 ];
 
 /// Run-input string with the task model's context window in tokens (host-owned).

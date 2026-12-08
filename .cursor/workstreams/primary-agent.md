@@ -655,7 +655,7 @@ receipts and restart `receipt-verifies-offline-and-fails-on-tamper`, `old-receip
   list: a host-written run input (as `attached_playbooks`), up to 20 agents the person may use, most
   recently used first, the run's own left out. Until PA-3.4, the host branch answers a typed
   "not available yet" error after Allow, so nothing starts. Unit test
-  `vam-orchestrator::delegation::agent_list_leaves_out_the_caller_and_stops_at_20`. Turns green D2.
+  `vam-orchestrator::delegation::agent_list_leaves_out_the_caller_and_stops_at_max_agents`. Turns green D2.
 - [x] **PA-3.4** (W2; PA-R203 to R209, decision 13): the host branch of `delegate_run` in
   `host_tools.rs` calling `delegation.rs`; after Allow, read from the leased run, never the args:
   `runs.source` not NULL → `delegate_not_from_person:` (R204), a shared App run → the same code
