@@ -191,6 +191,8 @@ section; no release (1a ships with 1b's lane release).
 
 ### Phase 1b — Page protocol
 
+**1b CLOSED 2026-12-08.** Waves W0 to W6 merged: VAM #346, #348, #353, #354, #355; Squrell-App #77, #78, #79, #80, #81. Spec `2-page-protocol.md` verified (PP-R11 at the release cargo deny gate; macOS print sheet checked with the owner at /release). Desktop check: Windows and Linux green in CI (stub vamd, signed in), macOS frame Ready with 0 violations on the owner's Mac. Owner-approved class B change: no `frame-ancestors`, `X-Frame-Options: DENY` on web (d3c29cf). Follow-up outside the lane: the desktop update check's S3 CORS refuses `tauri://localhost`.
+
 **Goal:** vamd checks an agent's HTML page and returns a clean page or typed issues; org admins set
 the theme and brand fonts through six new routes; the app shows a clean page in the locked frame
 with our runtime, the org theme and bundled fonts, talks to it only through bridge v1, and enforces
