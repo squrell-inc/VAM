@@ -93,6 +93,8 @@ pub mod outbox;
 pub mod outcomes;
 pub mod owner;
 #[cfg(test)]
+mod page_actions_spike;
+#[cfg(test)]
 mod paging_store_tests;
 pub mod password;
 pub mod pep_capture;
