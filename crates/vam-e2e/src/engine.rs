@@ -317,6 +317,8 @@ pub struct Engine {
     /// A step wrote `/v1/node/theme` or a font under it; the teardown puts the default theme
     /// back and deletes the uploaded fonts.
     node_theme_touched: bool,
+    /// A step wrote `/v1/node/sharing`; the teardown puts org sharing back on.
+    node_sharing_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
@@ -353,6 +355,7 @@ impl Engine {
             node_primary_touched: false,
             node_records_touched: false,
             node_theme_touched: false,
+            node_sharing_touched: false,
             node_gateway_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
             model_provider: None,
@@ -903,6 +906,28 @@ impl Engine {
         }
     }
 
+    /// Puts org sharing back on (bootstrap key) so a switch a scenario turned off does not outlive
+    /// it. A missing route (404 or 405) is ignored: the node has no sharing setting yet.
+    fn cleanup_node_sharing(&mut self) {
+        if !std::mem::take(&mut self.node_sharing_touched) {
+            return;
+        }
+        match self
+            .api
+            .put("/v1/node/sharing", &json!({ "orgSharing": true }))
+        {
+            Ok(r) if r.ok() || matches!(r.status, 404 | 405) => {}
+            Ok(r) => eprintln!(
+                "vam-e2e: cleanup: node org sharing could not be switched back on ({} {})",
+                r.status,
+                self.scrub(&r.body.chars().take(200).collect::<String>())
+            ),
+            Err(_) => {
+                eprintln!("vam-e2e: cleanup: node org sharing could not be switched back on (no answer)")
+            }
+        }
+    }
+
     /// Puts the VAM default theme back (bootstrap key) and deletes the uploaded fonts, so a theme
     /// or font a scenario wrote does not outlive it. The theme goes first: a font a theme token
     /// names cannot be deleted. A 404 or 405 (route missing) is ignored.
@@ -979,6 +1004,7 @@ impl Engine {
         self.cleanup_node_primary();
         self.cleanup_node_records();
         self.cleanup_node_theme();
+        self.cleanup_node_sharing();
         self.cleanup_marketplaces();
         // The connection's credentials and host must not reach a later scenario's session.
         for id in std::mem::take(&mut self.ctx.mcp_connections) {
