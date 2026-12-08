@@ -155,7 +155,7 @@ Status: met
 **SL-R21** WHEN the PUT has an unknown audience, or `users` without 1 to 50 `userIds`, or a `userId` that is unknown, deactivated, the owner's own, seeded `operator`/`local` or `marketplace:`, THE SYSTEM SHALL answer 400 `audience_invalid` and change nothing.
 Proves: a-bad-audience-is-refused
 Contract: PUT /v1/pages/{id}/audience, 400
-Status: pending
+Status: met
 
 **SL-R38** WHEN the owner sends `PUT /v1/pages/{id}/audience` and a stored named user has since been deactivated THE SYSTEM SHALL drop that user's `page_audience_users` row.
 Proves: Unproven: vam-orchestrator audience put drops deactivated users

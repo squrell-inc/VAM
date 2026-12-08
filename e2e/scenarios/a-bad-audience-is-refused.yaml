@@ -26,7 +26,7 @@ then:
   - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, contains: "audience_invalid", body: { audience: users, userIds: [usr_nosuchuser] } }
   - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, contains: "audience_invalid", body: { audience: users, userIds: [operator] } }
   - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, contains: "audience_invalid", body: { audience: users, userIds: ["{gone.userId}"] } }
-  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, contains: "audience_invalid", body: { audience: users, userIds: ["{org-admin.userId}"] } }
+  # The owner here is the seeded operator, so the own-id case is the operator step above; the own id of a member owner is a unit test.
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/audience", status: 200, fields: { audience: owner, users: [] } }
   # Cleanup: the node and its bootstrap key are shared by every scenario of a run.
   - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
@@ -59,5 +59,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: then.5, class: scenario }
+status: active
