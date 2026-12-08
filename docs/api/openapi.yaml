@@ -701,6 +701,7 @@ paths:
         delete the page's named people; `users` replaces them with `userIds` (1 to 50, an
         active user each, never the owner, the seeded `operator` or `local`, or a `marketplace:`
         row). A stored name deactivated since is dropped. It changes nothing on a run receipt.
+        `org` is refused with 403 `org_sharing_off` while the node's `orgSharing` switch is off.
         Scope `runs:write`; an App key is refused (403).
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -717,8 +718,46 @@ paths:
               schema: { $ref: "#/components/schemas/PageAudience" }
         "400": { description: "`audience_invalid`: an unknown audience, `users` without 1 to 50 `userIds`, or an id that is unknown, deactivated, the owner's own, a seeded row or a `marketplace:` row. Nothing is changed." }
         "401": { description: Missing or invalid bearer token. }
-        "403": { description: "Missing `runs:write`, or an App key." }
+        "403": { description: "Missing `runs:write`, an App key, or `org_sharing_off`: `audience` is `org` while the node's `orgSharing` switch is off (the message starts `org_sharing_off`). Nothing is changed." }
         "404": { description: "No such page, or the caller does not own it." }
+
+  /v1/node/sharing:
+    get:
+      summary: Read the node's sharing switch
+      description: |
+        `orgSharing`, true until an org admin turns it off. While it is off a page shared with
+        the whole org reads as owner only and `PUT /v1/pages/{id}/audience` refuses `org`
+        (403 `org_sharing_off`); stored audiences are kept. Requires `users:admin`; an App key
+        is refused (403).
+      responses:
+        "200":
+          description: The switch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodeSharing" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `users:admin`, or an App key." }
+    put:
+      summary: Set the node's sharing switch
+      description: |
+        Stores `orgSharing` and answers as GET does. Requires `users:admin`. The body is exactly
+        `{orgSharing: bool}`. Idempotency-Key is required. An App key is refused (403).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NodeSharing" }
+      responses:
+        "200":
+          description: The switch as stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodeSharing" }
+        "400": { description: "The body is not JSON, or is not exactly `{orgSharing: bool}`, or the Idempotency-Key is missing. Nothing is changed." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `users:admin`, or an App key." }
 
   /v1/node/theme:
     get:
@@ -10526,6 +10565,12 @@ components:
               lastAt: { type: string, format: date-time }
               count: { type: integer, description: Page reads in the window. }
               version: { type: integer, description: The version read last. }
+    NodeSharing:
+      type: object
+      required: [orgSharing]
+      additionalProperties: false
+      properties:
+        orgSharing: { type: boolean, description: "Whether a page may be shared with the whole org. On by default." }
     PutPageAudienceRequest:
       type: object
       required: [audience]

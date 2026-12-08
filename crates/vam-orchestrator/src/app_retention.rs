@@ -342,6 +342,17 @@ pub(crate) fn erase_space_rows(
         "DELETE FROM notifications WHERE space_id = ?1",
         params![space_id],
     )?;
+    // Share links (SL-R16, erase half): who may read the Space's pages and who did. By subquery
+    // on `pages.space_id`, so it holds whether or not the page rows themselves are erased here.
+    conn.execute(
+        "DELETE FROM page_audience_users
+         WHERE page_id IN (SELECT page_id FROM pages WHERE space_id = ?1)",
+        params![space_id],
+    )?;
+    conn.execute(
+        "DELETE FROM page_reads WHERE page_id IN (SELECT page_id FROM pages WHERE space_id = ?1)",
+        params![space_id],
+    )?;
     conn.execute("DELETE FROM threads WHERE space_id = ?1", params![space_id])?;
     conn.execute(
         "DELETE FROM space_create_keys WHERE space_id = ?1",
@@ -400,5 +411,66 @@ mod tests {
             Retention::from_stored(Some("not json"), true),
             Retention::IdleTtl(MAX_IDLE_TTL_SECS)
         );
+    }
+
+    /// SL-R16 (erase half): erasing a Space deletes the audience and read rows of its pages
+    /// and leaves another Space's pages alone.
+    #[test]
+    fn vam_orchestrator_space_erase_removes_audience_and_reads() {
+        use crate::pages::NewVersion;
+        use crate::workflow::SqliteWorkflowStore;
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let mut ids = Vec::new();
+        for space in ["sp_gone", "sp_kept"] {
+            let page = store
+                .publish_page_version(&NewVersion {
+                    owner_user_id: "local",
+                    space_id: space,
+                    path: "a.html",
+                    kind: "document",
+                    title: "A",
+                    size: None,
+                    refresh_note: None,
+                    agent_urn: "urn:vam:agent:x",
+                    agent_version: "1.0.0",
+                    thread_id: "th_1",
+                    manifest_hash: "h",
+                    source_manifest: None,
+                    run_id: "run-1",
+                    call_id: "call-1",
+                    bytes_total: 1,
+                    asset_count: 0,
+                    clean_report: "[]",
+                })
+                .unwrap();
+            ids.push(page.page_id);
+        }
+        let conn = store.connection.lock().unwrap();
+        for id in &ids {
+            conn.execute(
+                "INSERT INTO page_audience_users (page_id, user_id, added_at) VALUES (?1, 'u1', 1)",
+                params![id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO page_reads (page_id, reader_user_id, day, version, count, first_at, last_at)
+                 VALUES (?1, 'u1', '2026-12-08', 1, 1, 1, 1)",
+                params![id],
+            )
+            .unwrap();
+        }
+        erase_space_rows(&conn, "sp_gone").unwrap();
+        let count = |table: &str, id: &str| -> i64 {
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE page_id = ?1"),
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(count("page_audience_users", &ids[0]), 0);
+        assert_eq!(count("page_reads", &ids[0]), 0);
+        assert_eq!(count("page_audience_users", &ids[1]), 1);
+        assert_eq!(count("page_reads", &ids[1]), 1);
     }
 }

@@ -606,6 +606,9 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         ("DELETE", "/v1/pages/pg_x".into()),
         ("GET", "/v1/pages/pg_x/audience".into()),
         ("PUT", "/v1/pages/pg_x/audience".into()),
+        // SL-R26: nor are the node's sharing routes.
+        ("GET", "/v1/node/sharing".into()),
+        ("PUT", "/v1/node/sharing".into()),
         ("GET", "/v1/agents".into()),
         ("GET", "/v1/apps".into()),
         ("POST", "/v1/apps".into()),
@@ -656,6 +659,33 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
     assert_eq!(s, StatusCode::OK);
     let (s, ..) = call(&k.w, "GET", "/v1/keys", &k.w.dev, None, "").await;
     assert_eq!(s, StatusCode::OK);
+}
+
+/// SL-R26: an App key is refused on all four share routes, by the allowlist before any handler,
+/// so even a page that does not exist answers 403 and never the handler's 404 or 400.
+#[tokio::test]
+async fn vam_orchestrator_app_key_refused_on_share_routes() {
+    let k = keyed();
+    for (method, uri) in [
+        ("GET", "/v1/pages/pg_x/audience"),
+        ("PUT", "/v1/pages/pg_x/audience"),
+        ("GET", "/v1/node/sharing"),
+        ("PUT", "/v1/node/sharing"),
+    ] {
+        let (s, text) = send(
+            &k.w,
+            method,
+            uri,
+            &k.secret,
+            &[("Idempotency-Key", "x")],
+            r#"{"audience":"org","orgSharing":false}"#,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}: {text}");
+        assert!(text.contains(REFUSAL), "{method} {uri}: {text}");
+    }
+    // Nothing was written: org sharing is still on.
+    assert!(k.w.store.node_org_sharing().unwrap());
 }
 
 #[tokio::test]

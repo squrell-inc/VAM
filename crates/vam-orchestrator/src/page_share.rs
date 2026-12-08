@@ -273,6 +273,16 @@ impl SqliteWorkflowStore {
         }
     }
 
+    /// SL-R15: deletes read log rows whose UTC day is older than 90 days; returns how many.
+    /// A row of the day exactly 90 days back stays, matching the 90-day readers list.
+    pub fn prune_page_reads(&self, now: i64) -> Result<usize, OrchestratorError> {
+        let connection = self.pages_conn()?;
+        Ok(connection.execute(
+            "DELETE FROM page_reads WHERE day < ?1",
+            params![utc_day(now - READERS_DAYS * DAY_SECS)],
+        )?)
+    }
+
     /// Who opened the page in the last 90 days, one row per reader (their days added up), most
     /// recent first, at most 200.
     pub fn list_page_readers(
@@ -465,6 +475,35 @@ mod tests {
         // Older than 90 days drops out of the list.
         let later = day1 + 92 * DAY_SECS;
         assert!(store.list_page_readers(&id, later).unwrap().is_empty());
+    }
+
+    /// SL-R15: the sweep deletes read rows older than 90 days and keeps the rest.
+    #[test]
+    fn vam_orchestrator_read_log_sweep() {
+        let store = store_with(&["alice", "bob"]);
+        let id = publish(&store, "alice");
+        let now = 1_796_688_000 + 100 * DAY_SECS + 50; // 100 days after 2026-12-08
+        for ago in [0, 89, 90, 91, 99] {
+            store
+                .record_page_read(&id, "bob", 1, now - ago * DAY_SECS)
+                .unwrap();
+        }
+        let days = |store: &SqliteWorkflowStore| -> i64 {
+            store
+                .pages_conn()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM page_reads", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(days(&store), 5);
+        // Days 91 and 99 ago go; 0, 89 and the 90th day (the edge) stay.
+        assert_eq!(store.prune_page_reads(now).unwrap(), 2);
+        assert_eq!(days(&store), 3);
+        // Nothing left to delete, and an empty log is fine.
+        assert_eq!(store.prune_page_reads(now).unwrap(), 0);
+        // Later the older rows go too.
+        assert_eq!(store.prune_page_reads(now + 365 * DAY_SECS).unwrap(), 3);
+        assert_eq!(days(&store), 0);
     }
 
     /// SL-R14: a read log write that fails is logged and nothing else; the check still answers.

@@ -469,6 +469,13 @@ async fn put_audience(
     // The owner gate comes before the body is read: a stranger learns nothing from a 400.
     let page = owned(&state, &auth, &id)?;
     let (audience, ids) = parse_audience(&body)?;
+    // SL-R22: the switch is off, so the whole org cannot be chosen. A stored `org` stays as is.
+    if audience == "org" && !state.store.node_org_sharing()? {
+        return Err(OrchestratorError::PermissionDenied(
+            "org_sharing_off: whole-org sharing is switched off for this node".to_string(),
+        )
+        .into());
+    }
     if let Some(problem) = state
         .store
         .audience_user_problem(&page.owner_user_id, &ids)?

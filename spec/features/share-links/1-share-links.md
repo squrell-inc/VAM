@@ -80,7 +80,7 @@ Status: met
 
 **SL-R6** WHEN `orgSharing` is off THE SYSTEM SHALL treat a page with `audience = org` as `owner` on reads, keeping the stored value.
 Proves: turning-org-sharing-off-hides-org-pages
-Status: pending
+Status: met
 
 **SL-R7** WHEN a deactivated user, an App key, a seeded `operator` or `local` row or a `marketplace:` row reads a shared page THE SYSTEM SHALL answer 404.
 Proves: an-org-page-reads-for-every-active-member
@@ -126,12 +126,12 @@ Status: met
 
 **SL-R15** WHEN the daily sweep runs THE SYSTEM SHALL delete `page_reads` rows older than 90 days.
 Proves: Unproven: vam-orchestrator read log sweep
-Status: pending
+Status: met
 
 **SL-R16** WHEN a page is deleted or its App Space is erased THE SYSTEM SHALL delete its `page_audience_users` and `page_reads` rows.
 Proves: Unproven: vam-orchestrator page delete removes audience and reads
 Contract: DELETE /v1/pages/{id}, 204
-Status: pending
+Status: met
 
 **SL-R17** WHEN the owner sends `GET /v1/pages/{id}/audience` THE SYSTEM SHALL return `{audience, users:[Person], orgSharing, shareUrl, readers}`, readers from the last 90 days, newest first, at most 200.
 Proves: the-owner-sees-who-opened-a-shared-page
@@ -165,27 +165,27 @@ Status: met
 **SL-R22** WHEN the PUT sets `audience = org` while `orgSharing` is off THE SYSTEM SHALL answer 403 `org_sharing_off`.
 Proves: turning-org-sharing-off-hides-org-pages
 Contract: PUT /v1/pages/{id}/audience, 403
-Status: pending
+Status: met
 
 **SL-R23** WHEN a `users:admin` caller sends `GET /v1/node/sharing` THE SYSTEM SHALL return `{orgSharing}`, true by default; without `users:admin` 403.
 Proves: turning-org-sharing-off-hides-org-pages
 Contract: GET /v1/node/sharing, 200, 403
-Status: pending
+Status: met
 
 **SL-R24** WHEN a `users:admin` caller sends `PUT /v1/node/sharing` with `{orgSharing}` and an `Idempotency-Key` THE SYSTEM SHALL store it like the notify settings and return `{orgSharing}`.
 Proves: turning-org-sharing-off-hides-org-pages
 Contract: PUT /v1/node/sharing, 200
-Status: pending
+Status: met
 
 **SL-R25** WHEN `PUT /v1/node/sharing` has a bad body THE SYSTEM SHALL answer 400, and without `users:admin` 403.
 Proves: Unproven: vam-orchestrator node sharing put errors
 Contract: PUT /v1/node/sharing, 400, 403
-Status: pending
+Status: met
 
 **SL-R26** WHEN an App key calls any new route THE SYSTEM SHALL answer 403 from the existing allowlist (`api/auth.rs:290`); scope is `runs:write`.
 Proves: Unproven: vam-orchestrator app key refused on share routes
 Contract: GET /v1/pages/{id}/audience, 403
-Status: pending
+Status: met
 
 **SL-R27** WHEN the app routes are built THE SYSTEM SHALL add `/p/:pageId` to `src/routes/AppRoutes.tsx` inside the signed-in layout, so an unsigned reader logs in and comes back (`AppRoutes.tsx:134-147`).
 Proves: an-unsigned-reader-signs-in-and-lands-on-the-page

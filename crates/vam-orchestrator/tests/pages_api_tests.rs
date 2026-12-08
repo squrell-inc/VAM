@@ -279,18 +279,29 @@ async fn send_json(
     secret: &str,
     body: &str,
 ) -> (StatusCode, serde_json::Value, String) {
+    send_json_with(w, method, uri, secret, &[], body).await
+}
+
+async fn send_json_with(
+    w: &World,
+    method: &str,
+    uri: &str,
+    secret: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (StatusCode, serde_json::Value, String) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {secret}"))
+        .header("content-type", "application/json");
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
     let resp = w
         .app
         .clone()
-        .oneshot(
-            Request::builder()
-                .method(method)
-                .uri(uri)
-                .header("authorization", format!("Bearer {secret}"))
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
+        .oneshot(req.body(Body::from(body.to_string())).unwrap())
         .await
         .unwrap();
     let status = resp.status();
@@ -645,4 +656,141 @@ async fn the_owner_sees_who_opened_the_page() {
     assert_eq!(send(&w, "GET", &page, &carol).await.0, StatusCode::OK);
     let (_, v, _) = get_json(&w, &format!("{page}/audience"), &alice).await;
     assert_eq!(v["readers"].as_array().unwrap().len(), 2);
+}
+
+/// An org admin's key: the default scopes of the role carry `users:admin`.
+fn admin_key(w: &World, user: &str) -> String {
+    let _ = w
+        .store
+        .create_user_with_role(user, user, UserRole::OrgAdmin);
+    let secret = mint_api_key_secret();
+    let scopes: Vec<String> = vam_orchestrator::keys::default_scopes_for_role(UserRole::OrgAdmin);
+    w.store
+        .create_api_key_owned(
+            &format!("key-{user}"),
+            user,
+            &secret,
+            &format!("User::\"{user}\""),
+            &scopes,
+            user,
+        )
+        .unwrap();
+    secret
+}
+
+const IDEM: &[(&str, &str)] = &[("Idempotency-Key", "k-1")];
+
+/// SL-R23, SL-R24: an admin reads the switch (on by default), sets it, and reads it back.
+#[tokio::test]
+async fn an_admin_reads_and_sets_the_node_sharing_switch() {
+    let w = world();
+    let admin = admin_key(&w, "ada");
+    let (s, v, text) = get_json(&w, "/v1/node/sharing", &admin).await;
+    assert_eq!(s, StatusCode::OK, "{text}");
+    assert_eq!(v, serde_json::json!({ "orgSharing": true }));
+    let (s, v, text) = send_json_with(
+        &w,
+        "PUT",
+        "/v1/node/sharing",
+        &admin,
+        IDEM,
+        r#"{"orgSharing":false}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{text}");
+    assert_eq!(v, serde_json::json!({ "orgSharing": false }));
+    assert!(!w.store.node_org_sharing().unwrap());
+    let (_, v, _) = get_json(&w, "/v1/node/sharing", &admin).await;
+    assert_eq!(v, serde_json::json!({ "orgSharing": false }));
+    let (s, v, _) = send_json_with(
+        &w,
+        "PUT",
+        "/v1/node/sharing",
+        &admin,
+        IDEM,
+        r#"{"orgSharing":true}"#,
+    )
+    .await;
+    assert_eq!(
+        (s, v),
+        (StatusCode::OK, serde_json::json!({ "orgSharing": true }))
+    );
+}
+
+/// SL-R25: a bad body is a 400 and writes nothing; a missing `Idempotency-Key` is refused; a
+/// member without `users:admin` is 403 on GET and PUT and nothing changes.
+#[tokio::test]
+async fn vam_orchestrator_node_sharing_put_errors() {
+    let w = world();
+    let admin = admin_key(&w, "ada");
+    let member = key(&w, "mia", MEMBER_SCOPES);
+    let uri = "/v1/node/sharing";
+    for bad in [
+        "",
+        "not json",
+        "[]",
+        "{}",
+        r#"{"orgSharing":"no"}"#,
+        r#"{"orgSharing":null}"#,
+        r#"{"orgSharing":false,"extra":1}"#,
+    ] {
+        let (s, _, text) = send_json_with(&w, "PUT", uri, &admin, IDEM, bad).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {text}");
+    }
+    assert!(
+        w.store.node_org_sharing().unwrap(),
+        "a refused body writes nothing"
+    );
+    let (s, _, text) = send_json(&w, "PUT", uri, &admin, r#"{"orgSharing":false}"#).await;
+    assert_ne!(s, StatusCode::OK, "no Idempotency-Key: {text}");
+    assert!(w.store.node_org_sharing().unwrap());
+    // No `users:admin`: 403 before the body or the key is looked at.
+    let (s, _, _) = send_json_with(&w, "PUT", uri, &member, IDEM, r#"{"orgSharing":false}"#).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = send_json_with(&w, "PUT", uri, &member, IDEM, "garbage").await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = get_json(&w, uri, &member).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(w.store.node_org_sharing().unwrap());
+}
+
+/// SL-R6, SL-R22: with the switch off an `org` page reads as owner only for others, choosing
+/// `org` is 403 `org_sharing_off`, other audiences still work, and switching back on restores
+/// the stored audience.
+#[tokio::test]
+async fn org_sharing_off_hides_org_pages_and_refuses_choosing_org() {
+    let w = world();
+    let alice = key(&w, "alice", MEMBER_SCOPES);
+    let bob = key(&w, "bob", MEMBER_SCOPES);
+    let id = publish(&w, "alice", PNG1);
+    let aud = format!("/v1/pages/{id}/audience");
+    let page = format!("/v1/pages/{id}");
+    let (s, ..) = send_json(&w, "PUT", &aud, &alice, r#"{"audience":"org"}"#).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(send(&w, "GET", &page, &bob).await.0, StatusCode::OK);
+    w.store.put_node_org_sharing(false).unwrap();
+    assert_eq!(send(&w, "GET", &page, &bob).await.0, StatusCode::NOT_FOUND);
+    // The owner still reads it and the stored value is kept.
+    let (s, v, _) = get_json(&w, &aud, &alice).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (v["audience"].clone(), v["orgSharing"].clone()),
+        ("org".into(), false.into())
+    );
+    let (s, v, text) = send_json(&w, "PUT", &aud, &alice, r#"{"audience":"org"}"#).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{text}");
+    assert_eq!(v["code"], "PermissionDenied");
+    assert!(text.contains("org_sharing_off"), "{text}");
+    // A bad body is still a 400 first; named people and owner still work.
+    let (s, ..) = send_json(&w, "PUT", &aud, &alice, r#"{"audience":"everyone"}"#).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    share_with(&w, &alice, &id, &["bob"]).await;
+    assert_eq!(send(&w, "GET", &page, &bob).await.0, StatusCode::OK);
+    let (s, ..) = send_json(&w, "PUT", &aud, &alice, r#"{"audience":"owner"}"#).await;
+    assert_eq!(s, StatusCode::OK);
+    // Back on: org can be chosen again.
+    w.store.put_node_org_sharing(true).unwrap();
+    let (s, ..) = send_json(&w, "PUT", &aud, &alice, r#"{"audience":"org"}"#).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(send(&w, "GET", &page, &bob).await.0, StatusCode::OK);
 }
