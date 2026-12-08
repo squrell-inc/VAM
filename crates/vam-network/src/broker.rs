@@ -555,7 +555,7 @@ impl BrokerGate {
                     return Err(Denial {
                         error: GateError::Denied(denied_by_rule_message(
                             shown_host,
-                            &rule,
+                            &shown(rule.clone(), host, shown_host),
                             owner_can_allow,
                         )),
                         rule,
@@ -572,10 +572,19 @@ impl BrokerGate {
         for addr in &addrs {
             let ip = addr.ip();
             if pinned_override.is_none() && self.destination_ip_denied(&ip) {
-                let err = format!(
-                    "Egress target IP '{}' is in the Protected Destination Deny Set",
-                    ip
-                );
+                // An address resolved from a substituted host (or the host itself, when the
+                // secret is an IP literal) is secret material: name the shown host instead.
+                let err = if host == shown_host {
+                    format!(
+                        "Egress target IP '{}' is in the Protected Destination Deny Set",
+                        ip
+                    )
+                } else {
+                    format!(
+                        "Egress target IP for host '{}' is in the Protected Destination Deny Set",
+                        shown_host
+                    )
+                };
                 egress_trace(format!("SSRF Protection Blocked: {}", err));
                 return Err(Denial {
                     error: GateError::Denied(err),
@@ -594,7 +603,11 @@ impl BrokerGate {
                 rule: "name resolution".to_string(),
             });
         };
-        egress_trace(format!("Resolved IP {} -> {}", shown_host, pinned_ip));
+        if host == shown_host {
+            egress_trace(format!("Resolved IP {} -> {}", host, pinned_ip));
+        } else {
+            egress_trace(format!("Resolved IP {} -> (hidden)", shown_host));
+        }
 
         let snapshot = self.policy_container.load();
         let rule = match &self.authorizer {
@@ -614,7 +627,13 @@ impl BrokerGate {
                     rule,
                     owner_can_allow,
                 } => {
-                    let reason = denied_by_rule_message(shown_host, &rule, owner_can_allow);
+                    // A rule can name the host itself; the guest sees the shown form, the
+                    // decision event keeps the rule as written (owner-side audit).
+                    let reason = denied_by_rule_message(
+                        shown_host,
+                        &shown(rule.clone(), host, shown_host),
+                        owner_can_allow,
+                    );
                     egress_trace(format!("Policy Check Failed: {}", reason));
                     return Err(Denial {
                         error: GateError::Denied(reason),
@@ -3484,6 +3503,18 @@ mod tests {
         }
     }
 
+    /// Denies with a rule that names the host it was asked about.
+    struct DenyNamingTheHost;
+
+    impl EgressAuthorizer for DenyNamingTheHost {
+        fn authorize(&self, host: &str) -> EgressAuthorization {
+            EgressAuthorization::Deny {
+                rule: format!("agent rule deny {host}"),
+                owner_can_allow: false,
+            }
+        }
+    }
+
     fn es_query_binding(placeholder: &str, secret_ref: &str) -> SecretBinding {
         SecretBinding {
             binding_id: secret_ref.to_string(),
@@ -3532,10 +3563,12 @@ mod tests {
             provider.insert("jira", &format!("https://{ES_JIRA_TENANT}.atlassian.net"));
             provider.insert("bad", ES_BAD_SECRET);
             provider.insert("h", ES_H_SECRET);
+            provider.insert("ip", "https://127.77.31.1");
             let bindings = Arc::new(Mutex::new(vec![
                 es_query_binding("vamsec_q", "q"),
                 es_query_binding("vamsec_jira_base_url", "jira"),
                 es_query_binding("vamsec_bad", "bad"),
+                es_query_binding("vamsec_ip", "ip"),
                 SecretBinding {
                     binding_id: "h".to_string(),
                     placeholder: "vamsec_h".to_string(),
@@ -3564,7 +3597,7 @@ mod tests {
     }
 
     fn assert_no_secret(label: &str, text: &str) {
-        for secret in [ES_Q_SECRET, ES_JIRA_TENANT, "7731"] {
+        for secret in [ES_Q_SECRET, ES_JIRA_TENANT, "7731", "77.31"] {
             assert!(
                 !text.contains(secret),
                 "{label}: text holds secret material {secret:?}: {text}"
@@ -3687,6 +3720,31 @@ mod tests {
                     ..Default::default()
                 },
                 get_request("https://vamsec_q.example.com/x", None),
+            ),
+            (
+                "rule names the host",
+                EsGate {
+                    authorizer: Some(Arc::new(DenyNamingTheHost)),
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com/x", None),
+            ),
+            (
+                "rule names the host after dns failure",
+                EsGate {
+                    authorizer: Some(Arc::new(DenyNamingTheHost)),
+                    resolver: failing_dns(),
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com/x", None),
+            ),
+            (
+                "ip literal secret hits the ip floor",
+                EsGate {
+                    exempt_ip_deny: false,
+                    ..Default::default()
+                },
+                get_request("vamsec_ip/x", None),
             ),
             (
                 "port allowlist",
