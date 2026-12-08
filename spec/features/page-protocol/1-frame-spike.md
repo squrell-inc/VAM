@@ -4,7 +4,8 @@ code: PF
 lane: feat/page-protocol
 phase: 1a
 title: Frame spike and first hardening
-status: verified
+status: shipped
+shipped_at: 2026-12-08
 approved_by: coordinator for Roshan (standing approval 2026-12-08 07:23Z)
 approved_at: 2026-12-08T07:48Z
 design: design/page-protocol.md on feat/page-protocol (sections 2, 4.5, 5, 6, 8 phase 1, 9 questions 8 and 12); https://claude.ai/artifact/KjXr2mSX9pQkEBcAa2793c

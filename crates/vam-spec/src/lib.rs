@@ -4,6 +4,8 @@ pub mod v1 {
 
 pub mod apt_index;
 pub mod args_digest;
+#[cfg(feature = "blocks")]
+pub mod blocks;
 pub mod build_info;
 pub mod call_check;
 pub mod compaction;
