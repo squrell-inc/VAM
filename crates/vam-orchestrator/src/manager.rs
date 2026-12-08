@@ -1195,6 +1195,7 @@ async fn handle_create_session(
     let storage_profile_id_clone2 = storage_profile_id.clone();
     let timer_materialize = timer.clone();
     let workspace_manager_materialize = workspace_manager.clone();
+    let store_app_data = store.clone();
     let seed_label = seed_label(&store, &session_id, &workspace_id);
     let seed_dir_for_materialize = resolve_seed_dir(&seed_label);
 
@@ -1330,6 +1331,24 @@ async fn handle_create_session(
                 })?;
 
             merge_shared(&timer_materialize, materialize_steps);
+
+            // The data folders HEAD's page.json files name, read once, under the workspace
+            // lease `materialize` took (DF-R3, DF-R5). Later code reads `app-data.json`.
+            // A failed read keeps no data folder (normal rollback, as before 5c) and
+            // does not fail the session start.
+            match crate::app_data::start_app_data(
+                &workspace_manager_materialize,
+                &workspace_id_clone2,
+                &session_id_clone2,
+            ) {
+                Ok(refused) => {
+                    crate::app_data::emit_refused(&store_app_data, &session_id_clone2, &refused)
+                }
+                Err(e) => tracing::warn!(
+                    session = %session_id_clone2,
+                    "app data folders not read at session start: {e}"
+                ),
+            }
 
             Ok(workspace_manager_materialize
                 .layout()

@@ -1073,6 +1073,18 @@ impl WorkspaceManager {
         self.manifest_manager.commit_manifest(&manifest)
     }
 
+    /// HEAD's manifest, if the workspace has one (AD-5c.4 reads the app
+    /// manifests' `dataFolder` from it at session start).
+    pub fn head_manifest(&self, workspace_id: &str) -> Result<Option<MerkleManifest>, Drive9Error> {
+        match self.manifest_manager.read_head(workspace_id)? {
+            Some(head) => self
+                .manifest_manager
+                .get_manifest(workspace_id, &head)
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// The files hash of a committed manifest (see
     /// [`MerkleManifest::files_hash`]).
     pub fn manifest_files_hash(
