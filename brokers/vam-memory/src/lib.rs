@@ -3,12 +3,13 @@
 //! Runs as its own process and talks to `vamd` over HSP. It keeps what a person told an agent as an
 //! append-only event log per tenant (`store`), checked by locked rules in code (`gate`) and the
 //! node's rules file (`rules`). `remember` saves, forgets, pins and unpins; `recall` is a keyword
-//! search only vamd calls; `ingest` keeps a person's own message as an episode, also only vamd.
+//! search (with the org's embedding model, a hybrid of keyword and vector search) only vamd calls; `ingest` keeps a person's own message as an episode, also only vamd.
 
 pub mod brief;
 pub mod broker;
 pub mod cli;
 pub mod clock;
+pub mod embed;
 pub mod error;
 pub mod gate;
 #[cfg(feature = "bench")]
@@ -25,6 +26,7 @@ pub mod store;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod tools;
+pub mod usage;
 
 pub use broker::MemoryBroker;
 pub use error::{MemoryError, ToolError};

@@ -1,16 +1,26 @@
 piece: memory-broker-embedding
 kind: broker
-# The memory-broker piece with the mock embedding model (record `mock-embed`, 64 dims): the four flags, and the
-# manifest they add (binding for vault row `mock/api-key`, `requiredSecrets` on each tool, label
-# `vam.embedding_model`). The memory broker (`vam-memory-broker`, named by $VAM_E2E_MEMORY_BROKER) on a short socket path,
-# registered under its fixed id with the manifest the design gives. `recall` and `ingest` are named in the
-# `vam.host_only` label, so vamd never offers it to a model. Cleanup removes the registration, so
-# the tools do not reach later scenarios.
+# The memory broker as `memory-broker` runs it, installed with the `mock` embedding model: the
+# four embedding flags `vam node init --embedding-model mock-embed` writes into the env file. The
+# `mock` provider embeds in process (no network) from a fixed word-to-concept table and needs a key
+# present, so the `mock-embedding-key` piece seeds the vault row `mock/api-key` the binding names.
+# The manifest is the binary's `manifest` output for these flags (MEB-R2): the optional
+# `embedding-api-key` binding, `requiredSecrets` on every tool and the label `vam.embedding_model`
+# that vamd reads. Cleanup removes the registration.
 bin: VAM_E2E_MEMORY_BROKER
-# W0: the binary does not know the four flags yet, so it would not start; W1 appends
-# `"--embedding-model-id", "mock-embed", "--embedding-model", "mock-embed", "--embedding-provider", "mock", "--embedding-dims", "64"`
-# to `args` (and adds this piece to the manifest equality test).
-args: ["--socket", "{{socket}}", "--state-dir", "{{dir}}/state"]
+args:
+  - "--socket"
+  - "{{socket}}"
+  - "--state-dir"
+  - "{{dir}}/state"
+  - "--embedding-model-id"
+  - "mock-embed"
+  - "--embedding-model"
+  - "mock-embed"
+  - "--embedding-provider"
+  - "mock"
+  - "--embedding-dims"
+  - "64"
 body:
   manifest:
     brokerId: vam.memory
@@ -27,7 +37,9 @@ body:
         sideEffect: SIDE_EFFECT_CLASS_MUTABLE_LOCAL
         effect: { class: EFFECT_CLASS_IDEMPOTENT }
         requiredSecrets: [embedding-api-key]
-      - { toolName: recall, sideEffect: SIDE_EFFECT_CLASS_READ_ONLY, requiredSecrets: [embedding-api-key] }
+      - toolName: recall
+        sideEffect: SIDE_EFFECT_CLASS_READ_ONLY
+        requiredSecrets: [embedding-api-key]
       - toolName: ingest
         sideEffect: SIDE_EFFECT_CLASS_MUTABLE_LOCAL
         effect: { class: EFFECT_CLASS_IDEMPOTENT }

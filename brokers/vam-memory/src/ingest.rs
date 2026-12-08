@@ -11,6 +11,7 @@
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 
+use crate::embed::{self, Embedding};
 use crate::error::ToolError;
 use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
@@ -81,8 +82,18 @@ fn parse(args: &Value, now: DateTime<Utc>) -> Result<(String, DateTime<Utc>), To
     Ok((text, said_at))
 }
 
-/// Run one `ingest` call. `Ok` is the answer text `Ingested f_<ULID>`.
+/// Run one `ingest` call with no embedder. `Ok` is the answer text `Ingested f_<ULID>`.
 pub fn ingest(store: &Store, rules: &Rules, call: &IngestCall<'_>) -> Result<String, ToolError> {
+    ingest_with(store, rules, call, None)
+}
+
+/// Run one `ingest` call; a new episode is embedded after it commits (MEB-R8, MEB-R9).
+pub fn ingest_with(
+    store: &Store,
+    rules: &Rules,
+    call: &IngestCall<'_>,
+    embedding: Option<&Embedding<'_>>,
+) -> Result<String, ToolError> {
     let caller = call.caller;
     locked_gate(caller)?;
     if !rules.episode_memory {
@@ -118,6 +129,9 @@ pub fn ingest(store: &Store, rules: &Rules, call: &IngestCall<'_>) -> Result<Str
         (!caller.thread.is_empty()).then_some(caller.thread.as_str()),
         key,
     )?;
+    if let Some(e) = embedding {
+        embed::embed_saved(store, tenant, &scope, e, &id, &text);
+    }
     Ok(format!("Ingested {id}"))
 }
 

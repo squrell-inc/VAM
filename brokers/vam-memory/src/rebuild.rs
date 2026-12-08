@@ -302,4 +302,78 @@ mod tests {
             serde_json::from_str(events[0].detail.as_deref().unwrap()).unwrap();
         assert_eq!(detail["source"], "said");
     }
+
+    #[test]
+    fn rebuild_keeps_matching_vectors_and_never_embeds() {
+        use crate::store::{VectorIndex, VectorRow};
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let live = s.save_fact("acme", &new_fact("alpha tea", false)).unwrap();
+        let changed = s
+            .save_fact("acme", &new_fact("beta coffee", false))
+            .unwrap();
+        let purged = s.save_fact("acme", &new_fact("gamma milk", false)).unwrap();
+        let gone = s
+            .save_fact("acme", &new_fact("delta juice", false))
+            .unwrap();
+        let row = |f: &crate::store::Fact, sha: &str| VectorRow {
+            fact_id: f.id.clone(),
+            scope_key: f.scope_key.clone(),
+            record_id: "m1".into(),
+            dims: 2,
+            text_sha256: sha.into(),
+            at: "2026-01-01T00:00:00.000Z".into(),
+            vector: vec![0.6, 0.8],
+        };
+        let sha = |t: &str| crate::store::sha256_hex(t);
+        s.upsert(
+            "acme",
+            &[
+                row(&live, &sha("alpha tea")),
+                row(&changed, "not-the-hash-of-its-text"),
+                row(&purged, &sha("gamma milk")),
+                row(&gone, &sha("delta juice")),
+            ],
+        )
+        .unwrap();
+        // One fact is forgotten (its vectors went with it); one is purged (its text row is gone).
+        s.retire("acme", &gone.id, "forgotten").unwrap();
+        s.with_conn("acme", |c| {
+            c.execute("DELETE FROM fact_texts WHERE fact_id = ?1", [&purged.id])?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        // `rebuild` takes no embedder: nothing can be sent.
+        assert_eq!(rebuild(d.path(), clock.now()).unwrap(), 1);
+        let (s, _) = store(d.path());
+        assert_eq!(
+            s.vector_count("acme", &live.id),
+            1,
+            "a live fact with a matching hash stays"
+        );
+        assert_eq!(
+            s.vector_count("acme", &changed.id),
+            0,
+            "a changed text drops its vector"
+        );
+        assert_eq!(
+            s.vector_count("acme", &purged.id),
+            0,
+            "a purged fact drops its vector"
+        );
+        assert_eq!(s.vector_count("acme", &gone.id), 0);
+        // The vector that stayed is still found; the dropped fact is pending again.
+        let near = s
+            .nearest("acme", &live.scope_key, "m1", 2, &[0.6, 0.8], 10, 0.3)
+            .unwrap();
+        assert_eq!(near.len(), 1);
+        let pending: Vec<String> = s
+            .pending("acme", &live.scope_key, "m1", 2, 32)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.fact_id)
+            .collect();
+        assert_eq!(pending, vec![changed.id.clone()]);
+    }
 }

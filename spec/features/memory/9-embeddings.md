@@ -84,7 +84,7 @@ Status: pending
 dimensions outside 1 to 4096 THE SYSTEM SHALL exit non-zero before it listens and log which flag is
 wrong.
 Proves: Unit: vam-memory::serve::bad_embedding_flags_stop_the_broker_before_it_listens
-Status: pending
+Status: met
 
 ### The key, per call
 
@@ -108,7 +108,7 @@ Status: pending
 **MEB-R6** WHEN the broker receives a key THE SYSTEM SHALL use it only for embedding requests in that
 call, keep it in no file, table, log or later task, and redact it from every error and log line.
 Proves: Unit: vam-memory::embed::{the_key_is_never_stored_or_logged, provider_errors_are_redacted}
-Status: pending
+Status: met
 
 ### Embedding
 
@@ -118,7 +118,7 @@ network), allow at most 2 seconds for it, and accept the answer only when it has
 each of exactly the configured dimensions with finite numbers; it L2-normalises accepted vectors. Any
 other outcome is a failure of that request: nothing is stored from it.
 Proves: Unit: vam-memory::embed::{request_shape_is_openai_compatible, wrong_count_or_dims_is_a_failure, a_slow_provider_times_out_at_two_seconds}
-Status: pending
+Status: met
 
 **MEB-R8** WHEN a call with a key saves a new live text (a `remember` save, or an M8 episode) THE
 SYSTEM SHALL first commit the save exactly as M4 and M8 do, then embed the text in the same call and
@@ -132,20 +132,20 @@ of that scope key, oldest first, to the call's one embedding request (together w
 MEB-R12's query), so facts saved before M9 or during an outage are backfilled; the broker runs no
 background embedding job.
 Proves: Unit: vam-memory::embed::{pending_texts_ride_along_up_to_32, backfill_stays_in_the_callers_scope_key}
-Status: pending
+Status: met
 
-**MEB-R10** WHEN the broker stores or searches vectors THE SYSTEM SHALL keep them in a `sqlite-vec`
-table in the tenant's own file, each row with the fact id, scope key, record id, dimensions, the
+**MEB-R10** WHEN the broker stores or searches vectors THE SYSTEM SHALL keep them in a vector table
+(`fact_vectors`, behind the `VectorIndex` trait; `sqlite-vec` is deferred, see Spec changes) in the tenant's own file, each row with the fact id, scope key, record id, dimensions, the
 SHA-256 of the embedded text and the time; search reads only rows of the configured record id and
 dimensions, and a live text whose only vectors belong to another record counts as pending.
 Proves: Unit: vam-memory::store::{vectors_live_in_the_tenant_file, another_models_vectors_are_never_searched}
-Status: pending
+Status: met
 
 **MEB-R11** WHEN a fact or episode retires (forget, replaced, unused) or is purged (its `fact_texts` row gone,
 MEI-R17) THE SYSTEM SHALL delete its vectors in the same transaction (a purged one at rebuild); WHEN `vam-memory-broker rebuild` runs THE SYSTEM SHALL keep vectors whose fact is
 live and whose text hash matches, drop the rest, and call no embedder.
 Proves: Unit: vam-memory::store::retiring_a_fact_deletes_its_vectors, vam-memory::rebuild::rebuild_keeps_matching_vectors_and_never_embeds
-Status: pending
+Status: met
 
 ### Hybrid recall
 
@@ -163,7 +163,7 @@ Status: pending
 nearest-neighbour search, so a vector of another person, agent, Space or tenant is never a candidate
 and never pushes a fact of this scope out of the top 50.
 Proves: Unit: vam-memory::recall::the_scope_filter_runs_before_the_vector_search
-Status: pending
+Status: met
 
 **MEB-R14** WHEN the broker has no embedding flags, the call has no key, the query embedding fails or
 times out, or the scope key has no vector of the configured record THE SYSTEM SHALL answer `recall`
@@ -176,7 +176,7 @@ Status: pending
 `recall` query text (no ids, scope keys, categories or dates), and never write text, query, vector or
 key to its log (extends MB-R21).
 Proves: Unit: vam-memory::embed::only_text_leaves_the_broker
-Status: pending
+Status: met
 
 ### Usage in the model records view
 
@@ -185,7 +185,7 @@ array to the call's output, one entry `{"input_tokens": n}` per request sent (n 
 `usage.prompt_tokens`, 0 when absent or when the request failed after sending), on success and on
 fallback alike; a call that sent none has no `usage` key.
 Proves: Unit: vam-memory::broker::{usage_lists_one_entry_per_request, no_request_no_usage_key}
-Status: pending
+Status: met
 
 **MEB-R17** WHEN vamd receives a `vam.memory` output with `usage` THE SYSTEM SHALL remove it before
 the output is checked (`valid_recall_answer`, or M8's `Ingested f_` check, MEI-R6) or shown to the model, and for each entry call
@@ -304,6 +304,9 @@ the 0.30 cut-off and RRF k from M7 results.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-08 | MEB-R10, build note "sqlite-vec" | A/B | coordinator informed (Roshan's Q9 named sqlite-vec first) | W1 | sqlite-vec deferred behind `VectorIndex`; brute force first cut: vectors are little-endian f32 BLOBs in `fact_vectors` (migration 4), cosine in Rust over the scope key's rows only. The crate is not in the lock or the registry offline and adds a release-target and licence risk; a later `VectorIndex` impl swaps it in. Cost O(rows x dims) per recall. |
+| 2026-12-08 | MEB-R2, MEB-R18 | A | W1 default (tracker open question 2) | W1 | `mock` gets the same binding shape with vault key `mock/api-key` and no egress, so a key is present for the mock embedder (it ignores the value). |
+| 2026-12-08 | MEB-R2 | A | W1 default (tracker open question 3) | W1 | The manifest's egress domain is the provider URL's host (`api.openai.com`, `openrouter.ai`, `ai-gateway.vercel.sh`); the full URL stays in the broker's provider table. |
 
 ## Open questions (each with a recommended answer)
 

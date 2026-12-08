@@ -4622,6 +4622,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "prost-types",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4636,6 +4637,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ulid",
+ "vam-inference",
+ "vam-security",
  "vam-spec",
 ]
 
