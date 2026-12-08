@@ -3,24 +3,51 @@
 //! table of hostile inputs.
 
 use super::*;
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 const PNG_BYTES: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 const WOFF2_BYTES: &[u8] = b"wOF2\0\x01\0\0";
 
+/// An in-memory workspace that, like `page_clean.rs`, refuses a file over the cap asked for, and
+/// counts reads per path.
 #[derive(Default)]
-struct Files(HashMap<String, Vec<u8>>);
+struct Files {
+    files: HashMap<String, Vec<u8>>,
+    /// Files the source knows only by size (too large to hold in the test).
+    sizes: HashMap<String, u64>,
+    reads: RefCell<HashMap<String, usize>>,
+}
 
 impl Files {
     fn with(mut self, path: &str, bytes: &[u8]) -> Self {
-        self.0.insert(path.to_string(), bytes.to_vec());
+        self.files.insert(path.to_string(), bytes.to_vec());
         self
+    }
+
+    fn with_size(mut self, path: &str, bytes: u64) -> Self {
+        self.sizes.insert(path.to_string(), bytes);
+        self
+    }
+
+    fn reads(&self, path: &str) -> usize {
+        self.reads.borrow().get(path).copied().unwrap_or(0)
     }
 }
 
 impl FileSource for Files {
-    fn read(&self, path: &str) -> Option<Vec<u8>> {
-        self.0.get(path).cloned()
+    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        *self.reads.borrow_mut().entry(path.to_string()).or_default() += 1;
+        if let Some(&bytes) = self.sizes.get(path) {
+            return Err(ReadError::TooLarge { bytes });
+        }
+        match self.files.get(path) {
+            Some(b) if b.len() > max_bytes => Err(ReadError::TooLarge {
+                bytes: b.len() as u64,
+            }),
+            Some(b) => Ok(b.clone()),
+            None => Err(ReadError::Missing),
+        }
     }
 }
 
@@ -771,6 +798,50 @@ mod caps {
             IssueKind::AssetTooLarge,
         );
     }
+
+    #[test]
+    fn a_file_the_source_finds_too_large_is_too_large_not_missing() {
+        // The source refuses each file over the cap the cleaner asks for, without reading it.
+        let e = clean(
+            "index.html",
+            &Files::default().with_size("index.html", 600 * 1024),
+            &CleanOptions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].kind, IssueKind::TooLarge);
+        assert!(e[0].message.contains("614400 bytes"), "{}", e[0].message);
+        let files = page("<link rel=stylesheet href=a.css><img alt=a src=a.png>")
+            .with_size("a.css", 200 * 1024)
+            .with_size("a.png", 6 * 1024 * 1024);
+        let kinds = kinds_of(&files);
+        assert_eq!(
+            kinds,
+            vec![IssueKind::TooLarge, IssueKind::AssetTooLarge],
+            "{kinds:?}"
+        );
+    }
+
+    #[test]
+    fn each_path_is_read_once_and_every_issue_is_kept() {
+        let html = format!(
+            "{}{}<style>{}</style><link rel=stylesheet href=gone.css><link rel=stylesheet href=gone.css>",
+            "<img alt=a src=gone.png>".repeat(30),
+            "<img alt=a src=notes.png>".repeat(30),
+            "a{background:url(gone.png)}".repeat(30),
+        );
+        let files = page(&html)
+            .with("notes.png", b"plain text")
+            .with_size("huge.png", 9 * 1024 * 1024);
+        let issues = errors(&files);
+        assert_eq!(files.reads("gone.png"), 1);
+        assert_eq!(files.reads("notes.png"), 1);
+        assert_eq!(files.reads("gone.css"), 1);
+        let count = |k| issues.iter().filter(|i| i.kind == k).count();
+        // PP-R1: all issues are returned, one per use.
+        assert_eq!(count(IssueKind::AssetMissing), 30 + 30 + 2);
+        assert_eq!(count(IssueKind::AssetType), 30);
+    }
 }
 
 mod warnings {
@@ -1226,6 +1297,85 @@ mod css {
         let p = ok("<style>rect{clip-path: url(#c); fill: url(#g)} a{background: linear-gradient(red, blue)}</style><p>x</p>");
         assert!(p.css.contains("url(\"#c\")"));
     }
+    #[test]
+    fn vam_cascade_layers_are_reserved_layer() {
+        // PP-R78: a page layer named vam or vam.* could outrank vam.locked (PP-R17).
+        for css in [
+            "@layer vam { a { color: red !important } }",
+            "@layer vam.locked { a { color: red } }",
+            "@layer VAM { a { color: red } }",
+            "@LAYER Vam.Locked { a { color: red } }",
+            "@layer v\\61m { a { color: red } }",
+            "@layer \\76 am { a { color: red } }",
+            "@l\\61yer vam { a { color: red } }",
+            "@layer  vam . locked { a { color: red } }",
+            "@layer /* x */ vam/**/.locked { a { color: red } }",
+            "@layer vam;",
+            "@layer vam\\.locked;",
+            "@layer x, vam;",
+            "@layer x,vam.locked { }",
+            "@media screen { @layer vam { a { color: red } } }",
+            "@import url(x.css) layer(vam);",
+            "@import 'x.css' layer( VAM.locked );",
+        ] {
+            refused(&format!("<style>{css}</style>"), IssueKind::ReservedLayer);
+        }
+        refused_files(
+            &page("<link rel=stylesheet href=a.css>").with("a.css", b"@layer vam{a{color:red}}"),
+            IssueKind::ReservedLayer,
+        );
+        let p = ok("<style>@layer base, vamp, x.vam; @layer base { a { color: red } } @layer vampire { b { color: blue } }</style><p>x</p>");
+        assert!(p.css.contains("@layer base"), "{}", p.css);
+    }
+
+    #[test]
+    fn attr_is_refused() {
+        // attr() can build a URL from an attribute: image-set(attr(data-x type(<url>)) 1x).
+        for html in [
+            "<style>a{background-image:image-set(attr(data-x type(<url>)) 1x)}</style>",
+            "<style>a::after{content:attr(title)}</style>",
+            "<style>a{width:ATTR(data-w px)}</style>",
+            "<style>a{width:\\61ttr(data-w px)}</style>",
+            "<style>a{--x: calc(1px + attr(data-w px))}</style>",
+            "<svg><rect fill=\"attr(data-f type(&lt;color&gt;))\"/></svg>",
+            "<p style=\"background-image:image-set(attr(data-x type(&lt;url&gt;)) 1x)\" data-x=\"https://evil.example/a.png\">x</p>",
+        ] {
+            refused(html, IssueKind::CssParse);
+        }
+        refused_files(
+            &page("<link rel=stylesheet href=a.css>")
+                .with("a.css", b"a::after{content:attr(title)}"),
+            IssueKind::CssParse,
+        );
+        let e = errors(&page("<style>a::after{content:attr(title)}</style>"));
+        assert!(e.iter().any(|i| i.message.contains("`attr()`")), "{e:?}");
+    }
+
+    #[test]
+    fn css_nesting_is_capped_before_parsing() {
+        let open = |n: usize, o: &str| o.repeat(n);
+        // 32 blocks deep is fine; 33 is TooDeep.
+        ok(&format!(
+            "<style>{}a{{color:red}}{}</style>",
+            open(31, "@media all{"),
+            open(31, "}")
+        ));
+        refused(
+            &format!(
+                "<style>{}a{{color:red}}{}</style>",
+                open(32, "@media all{"),
+                open(32, "}")
+            ),
+            IssueKind::TooDeep,
+        );
+        // Braces in strings, comments and escapes are not blocks.
+        ok(&format!(
+            "<style>a::after{{content:\"{}\"}} /* {} */ .b\\{{{{}}{}</style><p>x</p>",
+            open(100, "{"),
+            open(100, "{"),
+            "b{color:red}"
+        ));
+    }
 }
 
 mod reserved {
@@ -1416,6 +1566,83 @@ mod hostile {
             "<meta",
         ] {
             assert!(!out.contains(bad), "{bad} in {out}");
+        }
+    }
+
+    /// Deep CSS overflowed the parser's stack and aborted the process (`catch_unwind` cannot
+    /// catch that). Each case runs on a 2 MiB thread, the tokio blocking-pool default.
+    #[test]
+    fn deep_css_is_refused_without_overflowing_a_small_stack() {
+        let cases: Vec<(&str, Files)> = vec![
+            (
+                "rules",
+                page(&format!("<style>{}</style>", "a{".repeat(1000) + "}")),
+            ),
+            (
+                "nested rules closed",
+                page(&format!(
+                    "<style>{}{}</style>",
+                    "a{".repeat(1000),
+                    "}".repeat(1000)
+                )),
+            ),
+            (
+                "@media",
+                page(&format!("<style>{}</style>", "@media x{".repeat(1000))),
+            ),
+            (
+                "@supports",
+                page(&format!(
+                    "<style>{}</style>",
+                    "@supports (a:b){".repeat(1000)
+                )),
+            ),
+            (
+                "parentheses",
+                page(&format!("<style>a{{width:{}}}</style>", "(".repeat(5000))),
+            ),
+            (
+                "functions",
+                page(&format!(
+                    "<style>a{{width:{}1px</style>",
+                    "calc(".repeat(5000)
+                )),
+            ),
+            (
+                "custom property",
+                page(&format!("<style>a{{--x:{}}}</style>", "[".repeat(5000))),
+            ),
+            (
+                "style attribute",
+                page(&format!(
+                    "<p style=\"width:{}1px\">x</p>",
+                    "calc(".repeat(5000)
+                )),
+            ),
+            (
+                "linked file",
+                page("<link rel=stylesheet href=a.css>")
+                    .with("a.css", "a{".repeat(5000).as_bytes()),
+            ),
+            // A bad url() swallows a quote, so the braces after it are real blocks.
+            (
+                "bad url",
+                page(&format!(
+                    "<style>a{{background:url(a\"){}</style>",
+                    "{".repeat(5000)
+                )),
+            ),
+        ];
+        for (name, files) in cases {
+            let handle = std::thread::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn(move || kinds_of(&files))
+                .unwrap();
+            let kinds = handle.join().unwrap();
+            assert!(
+                kinds.contains(&IssueKind::TooDeep),
+                "{name}: expected TooDeep, got {kinds:?}"
+            );
         }
     }
 

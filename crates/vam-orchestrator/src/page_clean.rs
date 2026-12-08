@@ -2,18 +2,24 @@
 //! `page-protocol.md` 4.2, PP-R10).
 //!
 //! The cleaner is pure; this module gives it the workspace files and runs it in
-//! `spawn_blocking` with a 2 s budget and `catch_unwind`. A panic or a timeout is logged and
+//! `spawn_blocking`, on its own thread with an 8 MiB stack, with a 2 s budget and `catch_unwind`. A panic or a timeout is logged and
 //! answers `page check failed, try again`; issues answer `invalid page: ` and the list. Nothing is
 //! stored here: lane 2's `page_publish` calls it and stores the clean page.
 
+use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
 
-use vam_page::{CleanOptions, CleanPage, FileSource, PageIssue, INVALID_PAGE_PREFIX};
+use vam_page::{CleanOptions, CleanPage, FileSource, PageIssue, ReadError, INVALID_PAGE_PREFIX};
 use vam_storage::{read_workspace_file_from_head, Drive9Error, Drive9Layout};
 
 /// How long one page check may run.
 pub const CHECK_BUDGET: Duration = Duration::from_secs(2);
+
+/// The stack of the thread the cleaner runs on. The cleaner caps CSS and HTML nesting before
+/// any recursive step; this is a second layer, since a stack overflow aborts the whole process
+/// and `catch_unwind` cannot catch it.
+pub const CHECK_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 /// The answer when the check panics or runs out of time.
 pub const CHECK_FAILED: &str = "page check failed, try again";
@@ -37,22 +43,26 @@ fn join_issues(issues: &[PageIssue]) -> String {
         .join("\n")
 }
 
-/// Workspace files at the committed head, each read with a size cap.
+/// Workspace files at the committed head, each read with the cap the cleaner asks for.
 struct HeadFiles {
     layout: Drive9Layout,
     workspace_id: String,
-    max_bytes: u64,
 }
 
 impl FileSource for HeadFiles {
-    fn read(&self, path: &str) -> Option<Vec<u8>> {
-        match read_workspace_file_from_head(&self.layout, &self.workspace_id, path, self.max_bytes)
-        {
-            Ok(bytes) => Some(bytes),
-            Err(Drive9Error::NotFound(_)) => None,
+    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        match read_workspace_file_from_head(
+            &self.layout,
+            &self.workspace_id,
+            path,
+            max_bytes as u64,
+        ) {
+            Ok(bytes) => Ok(bytes),
+            Err(Drive9Error::FileTooLarge { size, .. }) => Err(ReadError::TooLarge { bytes: size }),
+            Err(Drive9Error::NotFound(_)) => Err(ReadError::Missing),
             Err(e) => {
                 tracing::debug!(path, error = %e, "page check: file not read");
-                None
+                Err(ReadError::Missing)
             }
         }
     }
@@ -68,7 +78,6 @@ pub async fn clean_from_head(
     let files = HeadFiles {
         layout,
         workspace_id: workspace_id.to_string(),
-        max_bytes: opts.limits.largest_file() as u64,
     };
     let entry = entry.to_string();
     run_guarded(CHECK_BUDGET, move || vam_page::clean(&entry, &files, &opts)).await
@@ -79,7 +88,17 @@ async fn run_guarded<F>(budget: Duration, check: F) -> Result<CleanPage, PageChe
 where
     F: FnOnce() -> Result<CleanPage, Vec<PageIssue>> + Send + 'static,
 {
-    let task = tokio::task::spawn_blocking(move || catch_unwind(AssertUnwindSafe(check)));
+    let task = tokio::task::spawn_blocking(move || -> Result<_, Box<dyn Any + Send>> {
+        let worker = std::thread::Builder::new()
+            .name("vam-page-check".to_string())
+            .stack_size(CHECK_STACK_BYTES)
+            .spawn(move || catch_unwind(AssertUnwindSafe(check)));
+        match worker {
+            // A join error is a panic `catch_unwind` did not catch; treat it the same.
+            Ok(handle) => handle.join().unwrap_or_else(Err),
+            Err(e) => Err(Box::new(format!("page check thread not started: {e}"))),
+        }
+    });
     match tokio::time::timeout(budget, task).await {
         Ok(Ok(Ok(Ok(page)))) => Ok(page),
         Ok(Ok(Ok(Err(issues)))) => Err(PageCheckError::Invalid(issues)),
@@ -194,6 +213,82 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.to_string().starts_with(INVALID_PAGE_PREFIX));
+    }
+
+    #[tokio::test]
+    async fn files_over_the_caps_are_too_large_not_missing() {
+        // PP-R8 through the file source: a file over the cap the cleaner asks for comes back as
+        // too large, not missing.
+        let mut big_png = PNG.to_vec();
+        big_png.resize(5 * 1024 * 1024 + 1, 0);
+        let (_dir, layout) = workspace(&[
+            ("workspace/p/index.html", b"<img alt=a src=big.png>"),
+            ("workspace/p/big.png", &big_png),
+            ("workspace/q/index.html", &vec![b' '; 512 * 1024 + 1]),
+        ]);
+        let issues = |err: PageCheckError| match err {
+            PageCheckError::Invalid(issues) => issues,
+            other => panic!("expected issues, got {other:?}"),
+        };
+        let err = clean_from_head(
+            layout.clone(),
+            "ws-page",
+            "workspace/p/index.html",
+            CleanOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        let found = issues(err);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, IssueKind::AssetTooLarge);
+        let err = clean_from_head(
+            layout,
+            "ws-page",
+            "workspace/q/index.html",
+            CleanOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        let found = issues(err);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, IssueKind::TooLarge);
+    }
+
+    #[tokio::test]
+    async fn deep_css_is_an_issue_not_an_abort() {
+        let html = format!("<style>{}</style>", "@media x{".repeat(1000));
+        let (_dir, layout) = workspace(&[("workspace/p/index.html", html.as_bytes())]);
+        let err = clean_from_head(
+            layout,
+            "ws-page",
+            "workspace/p/index.html",
+            CleanOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        let PageCheckError::Invalid(issues) = &err else {
+            panic!("expected issues, got {err:?}");
+        };
+        assert_eq!(issues[0].kind, IssueKind::TooDeep);
+    }
+
+    #[tokio::test]
+    async fn the_check_runs_on_a_large_stack() {
+        // About 3 MiB of frames: past the 2 MiB blocking-pool default, inside the 8 MiB stack.
+        fn deep(n: u32) -> u64 {
+            let frame = std::hint::black_box([n as u8; 64 * 1024]);
+            if n == 0 {
+                return u64::from(frame[0]);
+            }
+            u64::from(frame[1]) + std::hint::black_box(deep(n - 1))
+        }
+        let result = run_guarded(CHECK_BUDGET, || {
+            assert_eq!(std::thread::current().name(), Some("vam-page-check"));
+            std::hint::black_box(deep(48));
+            Err(Vec::new())
+        })
+        .await;
+        assert!(matches!(result, Err(PageCheckError::Invalid(ref v)) if v.is_empty()));
     }
 
     #[tokio::test]

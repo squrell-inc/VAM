@@ -5,6 +5,11 @@
 //! their page-relative path, and printed back from the parsed tree. A second pass tokenises the
 //! source and refuses any URL the visitor did not judge, so a value lightningcss keeps in a form
 //! the visitor does not reach still cannot load anything.
+//!
+//! Before any of that, a token pre-pass ([`prescan`]) refuses CSS nested deeper than
+//! [`NESTING_CAP`] (the parser recurses per block, and a stack overflow aborts the process rather
+//! than panicking), cascade layers named `vam` or `vam.*` (PP-R78: they would outrank
+//! `vam.locked`, PP-R17) and `attr()` (it can build a URL from an attribute, PP-R6).
 
 use crate::asset::{At, UrlUse};
 use crate::issue::{IssueKind, PageIssue};
@@ -66,6 +71,9 @@ pub(crate) fn sheets(cx: &mut Cx<'_>, chunks: &[CssChunk]) -> String {
 }
 
 fn sheet(cx: &mut Cx<'_>, chunk: &CssChunk) -> Option<String> {
+    if !prescan(cx, &chunk.text, &chunk.file, chunk.line) {
+        return None;
+    }
     let options = ParserOptions {
         filename: chunk.file.clone(),
         error_recovery: false,
@@ -136,6 +144,9 @@ pub(crate) fn style_attr(
     ref_dir: &str,
     use_: UrlUse,
 ) -> Option<String> {
+    if !prescan(cx, value, file, line) {
+        return None;
+    }
     let options = ParserOptions {
         filename: file.to_string(),
         error_recovery: false,
@@ -189,9 +200,153 @@ fn css_issue(kind: IssueKind, file: &str, line: u32, col: u32, message: &str) ->
         IssueKind::CssImport => {
             "put the CSS in the page or link a local .css file with <link rel=\"stylesheet\">"
         }
+        IssueKind::TooDeep => {
+            "flatten the CSS: fewer rules, blocks and functions inside one another"
+        }
+        IssueKind::ReservedLayer => {
+            "name the layer something other than `vam`, or leave the CSS unlayered"
+        }
         _ => "fix the CSS so it parses, without the refused feature",
     };
     PageIssue::new(kind, file, line, message, fix).at_col(col)
+}
+
+/// How deep CSS blocks (`{}`, `()`, `[]` and functions) may sit inside one another.
+pub(crate) const NESTING_CAP: usize = 32;
+
+/// What the pre-pass found, as (0-based line, column) positions.
+#[derive(Default)]
+struct Prescan {
+    too_deep: Option<(u32, u32)>,
+    vam_layers: Vec<(u32, u32)>,
+    attr: Vec<(u32, u32)>,
+}
+
+/// The token pre-pass, run on every piece of page CSS before it is parsed. Returns false (with the
+/// issues recorded) when the CSS is refused.
+///
+/// It tokenises with cssparser, the tokenizer lightningcss parses with, so strings, comments,
+/// escapes and `url()` split exactly as the parse will see them. It enters a block only while it
+/// is at most [`NESTING_CAP`] deep, so its own recursion is bounded; a block it does not enter is
+/// skipped by cssparser without recursion.
+fn prescan(cx: &mut Cx<'_>, text: &str, file: &str, line: u32) -> bool {
+    let mut found = Prescan::default();
+    let mut input = cssparser::ParserInput::new(text);
+    let mut parser = cssparser::Parser::new(&mut input);
+    prescan_level(&mut parser, 0, &mut found);
+    let issue = |kind, (line0, col): (u32, u32), message: String| {
+        css_issue(kind, file, line + line0, col, &message)
+    };
+    if let Some(at) = found.too_deep {
+        cx.report(issue(
+            IssueKind::TooDeep,
+            at,
+            format!("CSS blocks are nested more than {NESTING_CAP} deep"),
+        ));
+        return false;
+    }
+    let refused = !found.vam_layers.is_empty() || !found.attr.is_empty();
+    for at in found.vam_layers {
+        cx.report(issue(
+            IssueKind::ReservedLayer,
+            at,
+            "the `vam` cascade layer belongs to the theme and the locked rules".to_string(),
+        ));
+    }
+    for at in found.attr {
+        cx.report(issue(
+            IssueKind::CssParse,
+            at,
+            "`attr()` is not allowed".to_string(),
+        ));
+    }
+    !refused
+}
+
+fn prescan_level<'i>(parser: &mut cssparser::Parser<'i, '_>, depth: usize, found: &mut Prescan) {
+    // In an `@layer` prelude: whether the next identifier starts a layer name.
+    let mut layer_name_start: Option<bool> = None;
+    loop {
+        if found.too_deep.is_some() {
+            return;
+        }
+        let loc = parser.current_source_location();
+        let at = (loc.line, loc.column);
+        let token = match parser.next_including_whitespace_and_comments() {
+            Ok(t) => t.clone(),
+            Err(_) => return,
+        };
+        use cssparser::Token as T;
+        let mut opens_layer_fn = false;
+        match &token {
+            T::WhiteSpace(_) | T::Comment(_) => continue,
+            T::AtKeyword(name) => {
+                layer_name_start = name.eq_ignore_ascii_case("layer").then_some(true);
+            }
+            T::Ident(name) => {
+                if layer_name_start == Some(true) && is_vam_layer(name) {
+                    found.vam_layers.push(at);
+                }
+                if layer_name_start.is_some() {
+                    layer_name_start = Some(false);
+                }
+            }
+            T::Comma if layer_name_start.is_some() => layer_name_start = Some(true),
+            T::Semicolon => layer_name_start = None,
+            T::Function(name) => {
+                if name.eq_ignore_ascii_case("attr") {
+                    found.attr.push(at);
+                }
+                opens_layer_fn = name.eq_ignore_ascii_case("layer");
+            }
+            _ => {}
+        }
+        let opens = matches!(
+            token,
+            T::Function(_) | T::ParenthesisBlock | T::SquareBracketBlock | T::CurlyBracketBlock
+        );
+        if matches!(token, T::CurlyBracketBlock) {
+            layer_name_start = None;
+        }
+        if !opens {
+            continue;
+        }
+        if depth >= NESTING_CAP {
+            found.too_deep = Some(at);
+            return;
+        }
+        let _ = parser.parse_nested_block(|p| {
+            if opens_layer_fn {
+                layer_fn(p, depth + 1, found);
+            } else {
+                prescan_level(p, depth + 1, found);
+            }
+            Ok::<(), cssparser::ParseError<'i, ()>>(())
+        });
+    }
+}
+
+/// A layer name's first identifier that names `vam`. An identifier holding an escaped `.`
+/// (`vam\.x`) is a different, single-part name in a browser; it is refused too, to be safe.
+fn is_vam_layer(ident: &str) -> bool {
+    ident.eq_ignore_ascii_case("vam")
+        || ident
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("vam."))
+}
+
+/// The inside of `layer(...)`: its first identifier is a layer name.
+fn layer_fn<'i>(parser: &mut cssparser::Parser<'i, '_>, depth: usize, found: &mut Prescan) {
+    let state = parser.state();
+    parser.skip_whitespace();
+    let loc = parser.current_source_location();
+    if let Ok(cssparser::Token::Ident(name)) = parser.next() {
+        if is_vam_layer(name) {
+            found.vam_layers.push((loc.line, loc.column));
+        }
+    }
+    parser.reset(&state);
+    prescan_level(parser, depth, found);
 }
 
 fn contains_style_end(css: &str) -> bool {

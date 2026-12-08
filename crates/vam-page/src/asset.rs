@@ -3,7 +3,7 @@
 
 use crate::issue::{IssueKind, PageIssue};
 use crate::url::{browser_view, classify, resolve, PathError, UrlKind};
-use crate::{html, sink, Asset, Cx};
+use crate::{html, sink, Asset, Cx, ReadError};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 
@@ -26,6 +26,21 @@ pub(crate) enum UrlUse {
     Font,
     /// A `url()` inside an SVG image file: only `#id`, so an image never loads another file.
     SvgFile,
+}
+
+/// Why an asset file was refused once it was looked up, kept so a later use of the same path is
+/// refused without reading the file again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refused {
+    Missing,
+    /// Its size and the cap it is over.
+    TooLarge(u64, usize),
+    /// Not one of the allowed types by its first bytes.
+    NotAType,
+    /// An allowed type, but not for the use it was first found in.
+    Type(&'static str),
+    /// An SVG image that failed the SVG rules.
+    Svg,
 }
 
 /// Where a URL was written, for the issue.
@@ -273,38 +288,13 @@ impl<'a> Cx<'a> {
             return None;
         }
         let ws = self.ws_path(&path);
-        let Some(bytes) = self.files.read(&ws) else {
-            self.report(at.issue(
-                IssueKind::AssetMissing,
-                format!("`{ws}` is not in the workspace, or is too large to read"),
-                FIX_LOCAL,
-            ));
-            return None;
-        };
-        let Some(mime) = sniff(&bytes) else {
-            self.report(at.issue(
-                IssueKind::AssetType,
-                format!("`{ws}` is not PNG, JPEG, WebP, GIF, AVIF, SVG or WOFF2 (checked by its first bytes)"),
-                "convert it to one of those types",
-            ));
-            return None;
-        };
-        if !fits(use_, mime) {
-            self.report(at.issue(IssueKind::AssetType, wrong_type(use_, mime), FIX_LOCAL));
-            return None;
-        }
-        let cap = if mime == WOFF2 {
-            self.limits.font_bytes
-        } else {
-            self.limits.image_bytes
-        };
-        if bytes.len() > cap {
-            self.report(at.issue(
-                IssueKind::AssetTooLarge,
-                format!("`{ws}` is {} bytes, over the {cap} byte cap", bytes.len()),
-                "make the file smaller",
-            ));
-            return None;
+        if let Some(&refused) = self.refused_assets.get(&path) {
+            // Read once already and refused: say so again here without reading it again. A file
+            // of the wrong type for its first use may still fit this one, so that one is re-read.
+            if !matches!(refused, Refused::Type(mime) if fits(use_, mime)) {
+                self.report_refused(&ws, refused, use_, at);
+                return None;
+            }
         }
         if self.assets.len() >= self.limits.assets {
             if !self.assets_capped {
@@ -317,6 +307,31 @@ impl<'a> Cx<'a> {
                 ));
             }
             return None;
+        }
+        let max = self.limits.asset_bytes();
+        let bytes = match self.read(&ws, max) {
+            Ok(b) => b,
+            Err(ReadError::Missing) => {
+                return self.refuse_asset(path, &ws, Refused::Missing, use_, at);
+            }
+            Err(ReadError::TooLarge { bytes }) => {
+                return self.refuse_asset(path, &ws, Refused::TooLarge(bytes, max), use_, at);
+            }
+        };
+        let Some(mime) = sniff(&bytes) else {
+            return self.refuse_asset(path, &ws, Refused::NotAType, use_, at);
+        };
+        if !fits(use_, mime) {
+            return self.refuse_asset(path, &ws, Refused::Type(mime), use_, at);
+        }
+        let cap = if mime == WOFF2 {
+            self.limits.font_bytes
+        } else {
+            self.limits.image_bytes
+        };
+        if bytes.len() > cap {
+            let refused = Refused::TooLarge(bytes.len() as u64, cap);
+            return self.refuse_asset(path, &ws, refused, use_, at);
         }
         if self.asset_total + bytes.len() > self.limits.asset_total_bytes {
             if !self.assets_capped {
@@ -331,6 +346,7 @@ impl<'a> Cx<'a> {
             return None;
         }
         if mime == SVG && !self.check_svg_file(&bytes, &ws, 1) {
+            self.refused_assets.insert(path, Refused::Svg);
             return None;
         }
         self.asset_total += bytes.len();
@@ -341,6 +357,46 @@ impl<'a> Cx<'a> {
             bytes: bytes.len() as u64,
         });
         Some(path)
+    }
+
+    fn refuse_asset(
+        &mut self,
+        path: String,
+        ws: &str,
+        refused: Refused,
+        use_: UrlUse,
+        at: &At<'_>,
+    ) -> Option<String> {
+        self.report_refused(ws, refused, use_, at);
+        self.refused_assets.insert(path, refused);
+        None
+    }
+
+    fn report_refused(&mut self, ws: &str, refused: Refused, use_: UrlUse, at: &At<'_>) {
+        let issue = match refused {
+            Refused::Missing => at.issue(
+                IssueKind::AssetMissing,
+                format!("`{ws}` is not in the workspace"),
+                FIX_LOCAL,
+            ),
+            Refused::TooLarge(bytes, cap) => at.issue(
+                IssueKind::AssetTooLarge,
+                format!("`{ws}` is {bytes} bytes, over the {cap} byte cap"),
+                "make the file smaller",
+            ),
+            Refused::NotAType => at.issue(
+                IssueKind::AssetType,
+                format!("`{ws}` is not PNG, JPEG, WebP, GIF, AVIF, SVG or WOFF2 (checked by its first bytes)"),
+                "convert it to one of those types",
+            ),
+            Refused::Type(mime) => at.issue(IssueKind::AssetType, wrong_type(use_, mime), FIX_LOCAL),
+            Refused::Svg => at.issue(
+                IssueKind::AssetType,
+                format!("the SVG image `{ws}` was refused; see its issues"),
+                "save a plain SVG with one svg element and no scripts or external references",
+            ),
+        };
+        self.report(issue);
     }
 
     /// Cleans an SVG image with the SVG rules (design 4.1). Its bytes are stored as written, so

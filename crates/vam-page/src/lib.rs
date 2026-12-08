@@ -18,6 +18,7 @@ mod url;
 
 pub use issue::{IssueKind, PageIssue, Severity};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Every page issue list handed back to an agent starts with this text.
 pub const INVALID_PAGE_PREFIX: &str = "invalid page: ";
@@ -25,11 +26,21 @@ pub const INVALID_PAGE_PREFIX: &str = "invalid page: ";
 /// The page format this cleaner writes.
 pub const FORMAT: u32 = 1;
 
+/// Why a [`FileSource`] gave no bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadError {
+    /// The file does not exist, or the source will not read it.
+    Missing,
+    /// The file is over the `max_bytes` the cleaner asked for; `bytes` is its size.
+    TooLarge { bytes: u64 },
+}
+
 /// Where the cleaner reads the page's files. Paths are workspace paths: the entry as given to
 /// [`clean`], and other files joined onto the entry's folder.
 pub trait FileSource {
-    /// The file's bytes, or `None` when it does not exist (or the source will not read it).
-    fn read(&self, path: &str) -> Option<Vec<u8>>;
+    /// The file's bytes. A file over `max_bytes` should be refused with
+    /// [`ReadError::TooLarge`] without reading it; the cleaner checks the length again anyway.
+    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError>;
 }
 
 /// Caps from design 4.1. A caller may pass smaller caps; larger ones are lowered to the default.
@@ -91,13 +102,10 @@ impl Limits {
         }
     }
 
-    /// The largest single file the cleaner may read (for a [`FileSource`]'s read cap).
-    pub fn largest_file(&self) -> usize {
-        let l = self.effective();
-        l.html_bytes
-            .max(l.css_bytes)
-            .max(l.image_bytes)
-            .max(l.font_bytes)
+    /// The largest single image or font file: the read cap for an asset, whose type is known only
+    /// once it is read.
+    pub(crate) fn asset_bytes(&self) -> usize {
+        self.image_bytes.max(self.font_bytes)
     }
 }
 
@@ -172,9 +180,30 @@ pub(crate) struct Cx<'a> {
     pub(crate) allowed_fonts: Vec<String>,
     pub(crate) actions: Vec<String>,
     pub(crate) chromium_warned: Vec<String>,
+    /// Reads that failed, by workspace path, so each distinct path is read at most once.
+    pub(crate) failed_reads: HashMap<String, ReadError>,
+    /// Asset files read once and refused, by page-relative path: the refusal, reported again at
+    /// each later use without reading the file again.
+    pub(crate) refused_assets: HashMap<String, asset::Refused>,
 }
 
 impl<'a> Cx<'a> {
+    /// Reads a workspace file through the source, at most once per path when the read fails.
+    pub(crate) fn read(&mut self, ws: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        match self.failed_reads.get(ws) {
+            Some(ReadError::Missing) => return Err(ReadError::Missing),
+            Some(&ReadError::TooLarge { bytes }) if bytes > max_bytes as u64 => {
+                return Err(ReadError::TooLarge { bytes })
+            }
+            _ => {}
+        }
+        let result = self.files.read(ws, max_bytes);
+        if let Err(e) = result {
+            self.failed_reads.insert(ws.to_string(), e);
+        }
+        result
+    }
+
     pub(crate) fn report(&mut self, issue: PageIssue) {
         if issue.kind.is_warning() {
             self.warnings.push(issue);

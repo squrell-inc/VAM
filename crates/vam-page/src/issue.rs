@@ -24,6 +24,7 @@ pub enum IssueKind {
     CssImport,
     CssParse,
     ReservedVariable,
+    ReservedLayer,
     ReservedAttribute,
     BadActionName,
     // Warnings.
@@ -56,6 +57,7 @@ impl IssueKind {
             IssueKind::CssImport => "CssImport",
             IssueKind::CssParse => "CssParse",
             IssueKind::ReservedVariable => "ReservedVariable",
+            IssueKind::ReservedLayer => "ReservedLayer",
             IssueKind::ReservedAttribute => "ReservedAttribute",
             IssueKind::BadActionName => "BadActionName",
             IssueKind::MissingAlt => "MissingAlt",

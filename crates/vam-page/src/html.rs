@@ -11,7 +11,7 @@ use crate::rules::{
 };
 use crate::sink::{self, Parsed};
 use crate::url::{browser_view, classify, dir_of, resolve, PathError, UrlKind};
-use crate::{CleanOptions, CleanPage, Cx, FileSource, FORMAT};
+use crate::{CleanOptions, CleanPage, Cx, FileSource, ReadError, FORMAT};
 use html5ever::{ns, Attribute, QualName};
 use markup5ever_rcdom::{Handle, NodeData};
 
@@ -37,27 +37,33 @@ pub(crate) fn clean_page(
             )])
         }
     };
-    let Some(bytes) = files.read(&entry_path) else {
-        return Err(vec![PageIssue::new(
-            IssueKind::AssetMissing,
-            &entry_path,
-            1,
-            format!("`{entry_path}` is not in the workspace, or is too large to read"),
-            "write the page's HTML file first",
-        )]);
-    };
-    if bytes.len() > limits.html_bytes {
-        return Err(vec![PageIssue::new(
+    let html_too_large = |size: u64| {
+        vec![PageIssue::new(
             IssueKind::TooLarge,
             &entry_path,
             1,
             format!(
-                "the HTML file is {} bytes, over the {} byte cap",
-                bytes.len(),
+                "the HTML file is {size} bytes, over the {} byte cap",
                 limits.html_bytes
             ),
             "split the page or move content out of it",
-        )]);
+        )]
+    };
+    let bytes = match files.read(&entry_path, limits.html_bytes) {
+        Ok(b) => b,
+        Err(ReadError::Missing) => {
+            return Err(vec![PageIssue::new(
+                IssueKind::AssetMissing,
+                &entry_path,
+                1,
+                format!("`{entry_path}` is not in the workspace"),
+                "write the page's HTML file first",
+            )])
+        }
+        Err(ReadError::TooLarge { bytes }) => return Err(html_too_large(bytes)),
+    };
+    if bytes.len() > limits.html_bytes {
+        return Err(html_too_large(bytes.len() as u64));
     }
     let text = match utf8(&bytes, &entry_path) {
         Ok(t) => t,
@@ -78,6 +84,8 @@ pub(crate) fn clean_page(
         allowed_fonts: opts.allowed_fonts.clone(),
         actions: Vec::new(),
         chromium_warned: Vec::new(),
+        failed_reads: Default::default(),
+        refused_assets: Default::default(),
     };
     let parsed = sink::parse(text, &limits);
     if let Some((kind, line)) = parsed.stopped {
@@ -589,15 +597,28 @@ impl<'w, 'a> Walker<'w, 'a> {
             );
             return;
         }
-        let ws = self.cx.ws_path(&path);
-        let Some(bytes) = self.cx.files.read(&ws) else {
-            self.issue(
-                IssueKind::AssetMissing,
-                line,
-                format!("`{ws}` is not in the workspace, or is too large to read"),
-                "write the stylesheet first",
-            );
+        if self.css_too_large {
+            // Already refused for size; reading more CSS cannot change the answer.
             return;
+        }
+        let ws = self.cx.ws_path(&path);
+        let room = self.cx.limits.css_bytes.saturating_sub(self.css_bytes);
+        let bytes = match self.cx.read(&ws, room) {
+            Ok(b) => b,
+            Err(ReadError::Missing) => {
+                self.issue(
+                    IssueKind::AssetMissing,
+                    line,
+                    format!("`{ws}` is not in the workspace"),
+                    "write the stylesheet first",
+                );
+                return;
+            }
+            Err(ReadError::TooLarge { bytes }) => {
+                let n = usize::try_from(bytes).unwrap_or(usize::MAX);
+                self.add_css_bytes(n.max(room.saturating_add(1)), line);
+                return;
+            }
         };
         if !self.add_css_bytes(bytes.len(), line) {
             return;
@@ -615,7 +636,7 @@ impl<'w, 'a> Walker<'w, 'a> {
 
     /// Counts CSS bytes toward the cap before any CSS is parsed; false once over it.
     fn add_css_bytes(&mut self, n: usize, line: u32) -> bool {
-        self.css_bytes += n;
+        self.css_bytes = self.css_bytes.saturating_add(n);
         if self.css_bytes > self.cx.limits.css_bytes {
             if !self.css_too_large {
                 self.css_too_large = true;
@@ -1052,6 +1073,15 @@ impl<'w, 'a> Walker<'w, 'a> {
             return false;
         }
         let lower = value.to_ascii_lowercase();
+        if css_valued && lower.contains("attr(") {
+            self.issue(
+                IssueKind::CssParse,
+                line,
+                format!("`{name}` may not use `attr()`"),
+                "write the value itself",
+            );
+            return false;
+        }
         let mut rest = lower.as_str();
         while let Some(i) = rest.find("url(") {
             let after = rest[i + 4..].trim_start_matches(|c: char| c.is_ascii_whitespace());
