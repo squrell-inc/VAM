@@ -645,6 +645,12 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   them: at least N answered 429, every 429 carries `Retry-After` in seconds, and after sleeping that
   long one request with the same key is answered 2xx. A failure lists the counts by status. Use a
   second identity so no other scenario's key is throttled.
+  `flood` also takes `method` (`post`, `put`, `delete`, `patch`; `get` by default) and `body`
+  (a YAML mapping sent as JSON; strings take the usual placeholders, and `path` takes `{{remembered}}`
+  words). A write goes out with a fresh `Idempotency-Key` per request, so the requests never replay
+  one another. `expect: { flood: { answers: [{ status: 200, count: 5 }, { status: 429, errorCode: app_busy, count: 1 }] } }`
+  checks exact counts of answers by status and, when given, the body's `errorCode` (else `code`).
+- `sleep: { secs: 12 }` waits 1 to 60 seconds, for a timer on the node such as an idle sweep.
 - `GET /v1/approvals` is read page by page (`pagination.nextPageToken` as `pageToken`) when a
   node pages it.
 

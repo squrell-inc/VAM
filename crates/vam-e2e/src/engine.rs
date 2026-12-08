@@ -2954,6 +2954,10 @@ impl Engine {
             Step::StartPlaybook(sp) => self.start_playbook(sp, s),
             Step::StopSession(r) => self.stop_session(r.agent.as_deref()),
             Step::RestartVamd(_) => self.restart_vamd(),
+            Step::Sleep(w) => {
+                std::thread::sleep(Duration::from_secs(w.secs));
+                Ok(())
+            }
             Step::Expect(e) => self.expect(e),
             Step::VerifyReceipt(v) => self.verify_receipt(v),
             Step::Send(m) => self.send(m, &s.id),
@@ -3567,6 +3571,10 @@ struct FloodSeen {
     /// `Retry-After` of every 429, as sent (None when the header was missing).
     retry_after: Vec<Option<String>>,
     reasons: std::collections::BTreeSet<String>,
+    /// Answers by (status, `errorCode`); the code is empty when the body names none.
+    by_code: std::collections::BTreeMap<(u16, String), u32>,
+    /// `GET`, or the method the step sent.
+    method: String,
 }
 
 impl FloodSeen {
@@ -3588,7 +3596,7 @@ impl FloodSeen {
                 )
             })
             .collect();
-        format!("GET {}: {}", self.path, parts.join(", "))
+        format!("{} {}: {}", self.method, self.path, parts.join(", "))
     }
 }
 
@@ -3992,17 +4000,37 @@ impl Engine {
     /// came back; `expect: { flood }` judges it.
     fn flood(&mut self, f: &crate::scenario::Flood) -> Result<(), Fail> {
         let key = self.key_of(f.as_.as_deref())?;
+        let method = f.method.as_deref().unwrap_or("get").to_ascii_uppercase();
+        let path = self.expand_draft_urns(&self.expand(&f.path, true)?, true)?;
+        let body =
+            match &f.body {
+                Some(b) => Some(serde_json::to_value(self.expand_value(b)?).map_err(|e| {
+                    Fail::new(Class::Scenario, "flood body", format!("not JSON: {e}"))
+                })?),
+                None => None,
+            };
         let answers = self
             .api
-            .flood_get(key.as_deref(), &f.path, f.count)
+            .flood_send(
+                key.as_deref(),
+                reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET),
+                &path,
+                body.as_ref(),
+                f.count,
+            )
             .map_err(conn)?;
         let mut seen = FloodSeen {
-            path: f.path.clone(),
+            path: path.clone(),
+            method: method.clone(),
             key: key.map(Secret),
             ..Default::default()
         };
         for a in &answers {
             *seen.by_status.entry(a.status).or_default() += 1;
+            *seen
+                .by_code
+                .entry((a.status, a.error_code.clone()))
+                .or_default() += 1;
             if a.status == 429 {
                 seen.retry_after.push(a.retry_after.clone());
             }
@@ -4014,7 +4042,7 @@ impl Engine {
         if silent as usize == answers.len() && !answers.is_empty() {
             return Err(Fail::new(
                 Class::Env,
-                format!("vamd answers GET {}", f.path),
+                format!("vamd answers {method} {path}"),
                 "no request was answered".to_string(),
             ));
         }
@@ -4033,6 +4061,9 @@ impl Engine {
                 x.retry_after
                     .as_ref()
                     .map(|_| "429 carries Retry-After".to_string()),
+                x.answers
+                    .as_ref()
+                    .map(|a| format!("{} answer counts match", a.len())),
                 x.recovers
                     .filter(|r| *r)
                     .map(|_| "answered again after Retry-After".to_string()),
@@ -4099,6 +4130,41 @@ impl Engine {
                         seen.counts()
                     ),
                 ));
+            }
+        }
+        if let Some(want) = &x.answers {
+            for w in want {
+                let got: u32 = seen
+                    .by_code
+                    .iter()
+                    .filter(|((st, code), _)| {
+                        *st == w.status && w.error_code.as_ref().is_none_or(|c| c == code)
+                    })
+                    .map(|(_, n)| *n)
+                    .sum();
+                if got != w.count {
+                    let code = w
+                        .error_code
+                        .as_ref()
+                        .map(|c| format!(" {c}"))
+                        .unwrap_or_default();
+                    let seen_codes: Vec<String> = seen
+                        .by_code
+                        .iter()
+                        .map(|((st, c), n)| format!("{n} x {st} {c}"))
+                        .collect();
+                    return Err(Fail::new(
+                        Class::Product,
+                        what,
+                        format!(
+                            "{got} answered {}{code}, wanted {}; {} ({})",
+                            w.status,
+                            w.count,
+                            seen.counts(),
+                            seen_codes.join(", ")
+                        ),
+                    ));
+                }
             }
         }
         if x.recovers == Some(true) {

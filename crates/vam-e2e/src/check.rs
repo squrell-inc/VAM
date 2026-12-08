@@ -772,11 +772,17 @@ fn check_scenario(
                     }
                 }
                 if let Some(x) = &e.flood {
-                    if x.rate_limited.is_none() && x.retry_after.is_none() && x.recovers.is_none() {
+                    if x.rate_limited.is_none()
+                        && x.retry_after.is_none()
+                        && x.recovers.is_none()
+                        && x.answers.is_none()
+                    {
                         errors.push(CheckError::new(
                             p,
                             "expect",
-                            format!("{pos}: `flood` needs rateLimited, retryAfter or recovers"),
+                            format!(
+                                "{pos}: `flood` needs rateLimited, retryAfter, recovers or answers"
+                            ),
                         ));
                     }
                     if x.retry_after.as_deref().is_some_and(|v| v != "present") {
@@ -1613,8 +1619,33 @@ fn check_scenario(
                     ));
                 }
             }
+            Step::Sleep(w) => {
+                if w.secs == 0 || w.secs > 60 {
+                    errors.push(CheckError::new(
+                        p,
+                        "sleep",
+                        format!("{pos}: `sleep` needs secs from 1 to 60"),
+                    ));
+                }
+            }
             Step::Flood(f) => {
                 refer_org(errors, p, &pos, &org_aliases, f.as_.as_deref());
+                let method_ok = f.method.as_deref().is_none_or(|m| {
+                    ["get", "post", "put", "delete", "patch"]
+                        .contains(&m.to_ascii_lowercase().as_str())
+                });
+                if !method_ok
+                    || (f.body.is_some()
+                        && f.method
+                            .as_deref()
+                            .is_none_or(|m| m.eq_ignore_ascii_case("get")))
+                {
+                    errors.push(CheckError::new(
+                        p,
+                        "flood",
+                        format!("{pos}: `flood` method is get, post, put, delete or patch, and `body` needs a write method"),
+                    ));
+                }
                 if f.count == 0 || !f.path.starts_with('/') {
                     errors.push(CheckError::new(
                         p,
