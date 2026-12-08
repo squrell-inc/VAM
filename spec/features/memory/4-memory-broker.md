@@ -4,7 +4,8 @@ code: MB
 lane: memory
 phase: M4
 title: Memory broker and rules (event log)
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 verified_on: 2026-12-07 (VAM #328, a7ba726)
 approved_by: coordinator on Roshan's behalf (standing fast-track rules, 2026-12-07), open questions 2, 4, 7, 8, 9 as recommended
 approved_on: 2026-12-07

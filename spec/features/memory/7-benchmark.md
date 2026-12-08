@@ -4,7 +4,8 @@ code: MBM
 lane: memory
 phase: M7
 title: Memory benchmark harness (keyword baseline)
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 verified_on: 2026-12-07 (VAM #335, 39c10fd); MBM-R20 unproven until Roshan approves the paid runs
 approved_by: coordinator for Roshan (standing rules, 2026-12-07 22:41Z); no paid benchmark runs until Roshan says so
 depends_on: [M4, M5]

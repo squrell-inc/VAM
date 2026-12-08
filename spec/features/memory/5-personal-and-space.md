@@ -4,7 +4,8 @@ code: MS
 lane: memory
 phase: M5
 title: Personal and Space kinds
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 verified_on: 2026-12-07 (VAM #332, 53fc2c8)
 approved_by: coordinator on Roshan's behalf (standing fast-track rules, 2026-12-07)
 approved_on: 2026-12-07

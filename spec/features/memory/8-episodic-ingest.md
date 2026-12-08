@@ -4,7 +4,8 @@ code: MEI
 lane: memory
 phase: M8
 title: Episodic ingest
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 verified_on: 2026-12-08 (VAM #336, 574eec9); MEI-R20 unproven until Roshan approves the paid runs
 approved_by: coordinator for Roshan (standing rules, 2026-12-07 22:41Z); no paid benchmark runs until Roshan says so
 depends_on: [M4, M5, M6, M7]

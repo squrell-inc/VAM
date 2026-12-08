@@ -4,7 +4,8 @@ code: MEB
 lane: memory
 phase: M9
 title: Embeddings from model records and hybrid recall
-status: verified
+status: shipped
+shipped_on: 2026-12-08 (release PR to main)
 verified_on: 2026-12-08 (VAM #337, 06f4fd4); MEB-R20 unproven until Roshan approves the paid runs
 approved_by: coordinator for Roshan (standing rules, 2026-12-07 22:41Z); no paid benchmark runs until Roshan says so
 depends_on: [M4, M5, M7 (benchmark baseline), M8 (soft; see Dependencies), model records MR1 and MR2 merged into feat/memory]
