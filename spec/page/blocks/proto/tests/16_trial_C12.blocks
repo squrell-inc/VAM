@@ -1,0 +1,6 @@
+# expect: ok
+# args: --kind card --schema tests/trial_C12.schema.json 
+root = Page("Who is out", [tabs])
+tabs = Tabs([Tab("Today", [today]), Tab("This week", [week])])
+today = Table(data.today, [Col("Name", item.name), Col("Reason", Badge(item.reason, tone: {sick: "warning", leave: "info", travel: "muted"})), Col("Back", date(item.back_on))], empty: "Everyone is in")
+week = Table(data.this_week, [Col("Name", item.name), Col("Reason", item.reason), Col("Back", date(item.back_on))], empty: "Everyone is in")

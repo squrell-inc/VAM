@@ -1,0 +1,53 @@
+{
+ "v": 1,
+ "format": "blocks/1",
+ "page": "page.blocks",
+ "handler": {
+  "command": [
+   "python3",
+   "handler.py"
+  ],
+  "timeoutSecs": 10
+ },
+ "actions": {
+  "create_ticket": {
+   "input": {
+    "subject": {
+     "type": "string",
+     "required": true,
+     "maxLength": 200
+    },
+    "priority": {
+     "type": "string",
+     "required": true,
+     "enum": [
+      "low",
+      "normal",
+      "urgent"
+     ]
+    },
+    "description": {
+     "type": "string",
+     "maxLength": 4000
+    }
+   }
+  },
+  "assign_to_me": {
+   "input": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "close_ticket": {
+   "input": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  }
+ },
+ "snapshot": "snapshot.json"
+}

@@ -1,0 +1,14 @@
+root = Page("Reading list", [count, add, list])
+count = Stat("Finished this year", data.finished_this_year)
+add = Form("add_book", [
+  Input("title", "Title", required: true),
+  Input("author", "Author"),
+], submit: "Add book")
+list = Table(data.books, [
+  Col("Title", item.title),
+  Col("Author", item.author),
+  Col("Status", Badge(item.status, tone: {to_read: "muted", reading: "info", finished: "success"})),
+], actions: [
+  Button("Start", "set_status", values: {id: item.id, status: "reading"}, when: item.status == "to_read"),
+  Button("Finished", "set_status", values: {id: item.id, status: "finished"}, when: item.status == "reading"),
+], empty: "No books yet")

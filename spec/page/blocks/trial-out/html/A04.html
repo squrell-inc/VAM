@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Stock movements</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px;max-width:720px}
+h1{font-size:20px}h2{font-size:16px}
+form.add{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+label{display:flex;flex-direction:column;font-size:12px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:6px;border-top:1px solid #eee}
+.badge{font-size:12px;padding:1px 6px;border-radius:4px;background:#fef3c7;color:#b45309}
+</style></head><body>
+<h1>Stock movements</h1>
+<h2>Record movement</h2>
+<form class="add" data-vam-action="record_movement">
+<label>Product<select name="sku"><option value="CAB-102">USB-C cable</option><option value="LMP-220">Desk lamp</option><option value="NTB-005">Notebook A5</option></select></label>
+<label>Quantity<input name="qty" type="number" min="1" required></label>
+<label>Direction<select name="direction"><option value="in">In</option><option value="out">Out</option></select></label>
+<label>Date<input name="date" type="date" required></label>
+<button>Record</button></form>
+<h2>Stock levels</h2>
+<table>
+<tr><th>SKU</th><th>Name</th><th>On hand</th><th></th></tr>
+<tr><td>CAB-102</td><td>USB-C cable</td><td>4</td><td><span class="badge">low stock</span></td></tr>
+<tr><td>LMP-220</td><td>Desk lamp</td><td>35</td><td></td></tr>
+<tr><td>NTB-005</td><td>Notebook A5</td><td>120</td><td></td></tr>
+</table>
+<h2>Last movements</h2>
+<table>
+<tr><th>Date</th><th>SKU</th><th>Qty</th><th>Direction</th></tr>
+<tr><td>2026-12-07</td><td>CAB-102</td><td>20</td><td>out</td></tr>
+<tr><td>2026-12-05</td><td>LMP-220</td><td>40</td><td>in</td></tr>
+<tr><td>2026-12-02</td><td>NTB-005</td><td>10</td><td>out</td></tr>
+</table>
+</body></html>

@@ -84,6 +84,7 @@ pub mod model_records;
 pub mod model_usage;
 pub mod node_base;
 pub mod node_notify;
+pub mod node_theme;
 pub mod notification_prefs;
 pub mod notifications;
 pub mod notifications_tool;
@@ -92,6 +93,9 @@ pub mod notify_gateway;
 pub mod outbox;
 pub mod outcomes;
 pub mod owner;
+pub mod page_clean;
+pub mod page_publish;
+pub mod pages;
 #[cfg(test)]
 mod paging_store_tests;
 pub mod password;

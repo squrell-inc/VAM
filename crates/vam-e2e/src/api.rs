@@ -21,6 +21,14 @@ impl Reply {
     }
 }
 
+/// A reply read as raw bytes with its headers (names lower-cased), for routes that answer binary.
+#[derive(Debug, Clone)]
+pub struct RawReply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub bytes: Vec<u8>,
+}
+
 /// The transport failed (connection refused, timeout): vamd is not there.
 #[derive(Debug, Clone)]
 pub struct ConnError(pub String);
@@ -199,6 +207,51 @@ impl Api {
         let status = resp.status().as_u16();
         let body = resp.text().map_err(|e| ConnError(e.to_string()))?;
         Ok(Reply { status, body })
+    }
+
+    /// One request with a raw body (`Content-Type` as given) and the answer as bytes with headers.
+    pub fn call_raw(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        content_type: Option<&str>,
+        bearer: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> Result<RawReply, ConnError> {
+        let mut rb = self
+            .client()?
+            .request(method, format!("{}{path}", self.base));
+        if let Some(b) = bearer {
+            rb = rb.header("Authorization", format!("Bearer {b}"));
+        }
+        if let Some(k) = idempotency_key {
+            rb = rb.header("Idempotency-Key", k);
+        }
+        if let Some(c) = content_type {
+            rb = rb.header("Content-Type", c);
+        }
+        if let Some(b) = body {
+            rb = rb.body(b);
+        }
+        let resp = rb.send().map_err(|e| ConnError(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let headers = resp
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_ascii_lowercase(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        let bytes = resp.bytes().map_err(|e| ConnError(e.to_string()))?.to_vec();
+        Ok(RawReply {
+            status,
+            headers,
+            bytes,
+        })
     }
 
     pub fn get(&self, path: &str) -> Result<Reply, ConnError> {

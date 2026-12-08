@@ -1,0 +1,48 @@
+{
+ "v": 1,
+ "format": "blocks/1",
+ "page": "page.blocks",
+ "handler": {
+  "command": [
+   "python3",
+   "handler.py"
+  ],
+  "timeoutSecs": 10
+ },
+ "actions": {
+  "add_contact": {
+   "input": {
+    "name": {
+     "type": "string",
+     "required": true
+    },
+    "email": {
+     "type": "string",
+     "required": true
+    },
+    "company": {
+     "type": "string"
+    },
+    "stage": {
+     "type": "string",
+     "required": true,
+     "enum": [
+      "Lead",
+      "Qualified",
+      "Won",
+      "Lost"
+     ]
+    }
+   }
+  },
+  "mark_won": {
+   "input": {
+    "id": {
+     "type": "integer",
+     "required": true
+    }
+   }
+  }
+ },
+ "snapshot": "snapshot.json"
+}

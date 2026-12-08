@@ -1,0 +1,13 @@
+root = Page(data.project, [info, done, risks_section])
+info = Column([
+  KeyValue("Owner", data.owner),
+  KeyValue("Phase", data.phase),
+  KeyValue("Due", date(data.due)),
+])
+done = Progress(data.percent_done, label: "Done")
+risks_section = Section("Open risks", [risks])
+risks = List(data.risks, risk_row, empty: "No open risks")
+risk_row = Row([
+  Text(item.title),
+  Badge(item.severity, tone: {high: "danger", medium: "warning", low: "muted"}),
+], align: "between")

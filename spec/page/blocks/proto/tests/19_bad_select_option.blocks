@@ -1,0 +1,4 @@
+# expect: field_type
+# args: --manifest tests/trial_A08.page.json --schema tests/trial_A08.schema.json
+root = Page("Triage", [f])
+f = Form("create_ticket", [Input("subject", "Subject", required: true), Select("priority", "Priority", ["low", "high"], required: true)])

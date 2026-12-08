@@ -1,0 +1,3 @@
+# expect: ok
+# args: --kind card --schema tests/fixes.schema.json
+root = Page("Sales for {data.name}", [Text("hi")], subtitle: "{data.done} done")

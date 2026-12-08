@@ -110,6 +110,7 @@ ids, agent URNs, states and digests, never a message or a reply.
 | The report run (brings the answer back to the asker) | `requestReply` | `{requestId, outcome, repliedRunId}`; `outcome` is `replied`, `declined`, `expired` or `closed`; `repliedRunId` is left out for `expired` and `closed`. The two runs are linked by run id, not by digest |
 | The child run | `requestDelegate` | `{parentRunId, agentUrn}`: the run that asked and its agent (the asker) |
 | The report run | `requestReports` | `[{childRunId, receiptDigest}]`, one per child the run reports, in the order the children ended; `receiptDigest` is left out when the child had no receipt |
+| A run that published pages | `pages` | `{lines: [{callId, pageId, version, manifestHash}]}`, one per `page_publish` call that stored a version, oldest first; absent when the run published none |
 
 ## The harness line
 

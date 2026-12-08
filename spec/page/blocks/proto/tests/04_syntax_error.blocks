@@ -1,0 +1,5 @@
+# expect: syntax
+# args:
+root = Page("Broken", [a, b]
+a = Text("hello")
+b = Text("world")

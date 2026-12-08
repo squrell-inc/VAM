@@ -598,6 +598,12 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         ("POST", "/v1/keys".into()),
         ("DELETE", key_uri.clone()),
         ("GET", "/v1/spaces".into()),
+        // PG-R49: no allowlist row, so every page route is refused by default.
+        ("GET", "/v1/pages".into()),
+        ("GET", "/v1/pages/pg_x".into()),
+        ("GET", "/v1/pages/pg_x/versions".into()),
+        ("GET", "/v1/pages/pg_x/assets/a.png".into()),
+        ("DELETE", "/v1/pages/pg_x".into()),
         ("GET", "/v1/agents".into()),
         ("GET", "/v1/apps".into()),
         ("POST", "/v1/apps".into()),

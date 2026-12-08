@@ -1,0 +1,15 @@
+root = Page("Who is out", [tabs])
+tabs = Tabs([
+  Tab("Today", [today]),
+  Tab("This week", [week]),
+])
+today = Table(data.today, [
+  Col("Name", item.name),
+  Col("Reason", Badge(item.reason, tone: {leave: "info", sick: "warning", travel: "accent", _: "muted"})),
+  Col("Back on", date(item.back_on)),
+], empty: "Nobody is out today")
+week = Table(data.this_week, [
+  Col("Name", item.name),
+  Col("Reason", Badge(item.reason, tone: {leave: "info", sick: "warning", travel: "accent", _: "muted"})),
+  Col("Back on", date(item.back_on)),
+], empty: "Nobody is out this week")
