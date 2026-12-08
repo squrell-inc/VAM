@@ -89,17 +89,17 @@ go into `E2E_SPECS`. So there is no Wave 0. `lane: no` for both waves (no VM pat
 
 **Items**
 
-- [ ] **PF-1a.1** (W1; PF-R8): `src-tauri/tauri.conf.json:13` to `"withGlobalTauri": false`. Test
+- [x] **PF-1a.1** (W1; PF-R8): `src-tauri/tauri.conf.json:13` to `"withGlobalTauri": false`. Test
   first: `src/config/tauriConfig.test.ts::the desktop app ships with the Tauri global off` reads the
   JSON and fails on `true`. No other file changes (no code reads `window.__TAURI__.`).
-- [ ] **PF-1a.2** (W1; PF-R9): `nginx.conf` sends `Content-Security-Policy-Report-Only` with the
+- [x] **PF-1a.2** (W1; PF-R9): `nginx.conf` sends `Content-Security-Policy-Report-Only` with the
   4.5 web policy minus the runtime hash: `default-src 'self'; script-src 'self'; style-src 'self'
   'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'
   https:; frame-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`, in every
   location that serves the app (see the gotcha above). New step in `pr-tests.yml` ("nginx CSP
   header"), placed before Playwright: `docker run` of `nginx:1.27-alpine` with the config and a stub
   `index.html` and asset, `nginx -t`, then the four curls. Fails before (no header), passes after.
-- [ ] **PF-1a.3** (W2; PF-R1 to R6): harness under `spike/frame/` (out of the production Vite
+- [x] **PF-1a.3** (W2; PF-R1 to R6): harness under `spike/frame/` (out of the production Vite
   build): `harness.html` with its own CSP meta holding the hash of one test script; the test page
   built as a string with `#id` links, `:target`, `popover`, `details name`, `:has()`, a `data:` WOFF2
   font, a form, an IPC probe (`__TAURI_INTERNALS__`, `__TAURI__`, `window.parent` globals, `fetch` to
@@ -110,18 +110,18 @@ go into `E2E_SPECS`. So there is no Wave 0. `lane: no` for both waves (no VM pat
   an HTML file, because Tauri adds hashes of inline scripts in bundled HTML to its CSP and would
   spoil the PF-R6 "other script is blocked" probe. Chromium dry-run spec
   `e2e/frame-spike.spike.ts` (not in `E2E_SPECS`).
-- [ ] **PF-1a.4** (W2; PF-R4, R5, R7, R11): cargo feature `frame-spike` in `src-tauri`: opens the
+- [x] **PF-1a.4** (W2; PF-R4, R5, R7, R11): cargo feature `frame-spike` in `src-tauri`: opens the
   harness window; command `frame_spike_report(json)` writes the file and exits; an init script on the
   main window records CSP violations, desktop detection and one IPC call for 10 s, then reports;
   `print()` runs last, after the report is written, so a blocking dialog cannot lose results.
   `src-tauri/frame-spike.conf.json` (trial desktop CSP: web policy with a test runtime hash, plus
   `ipc: http://ipc.localhost` in `connect-src`; global off). `package.json` script `spike:frame`.
   `cargo test` for the command's file writing, run locally and pasted.
-- [ ] **PF-1a.5** (W2; PF-R1 to R7, R11): `.github/workflows/frame-spike.yml`, dispatch only, matrix
+- [x] **PF-1a.5** (W2; PF-R1 to R7, R11): `.github/workflows/frame-spike.yml`, dispatch only, matrix
   as above, `macos` input default `false`, 30 min timeout per job, artifacts kept 7 days.
-- [ ] **PF-1a.6** (W2; PF-R10): `e2e/csp-report-only.spike.ts` as in the table; the violation list
+- [x] **PF-1a.6** (W2; PF-R10): `e2e/csp-report-only.spike.ts` as in the table; the violation list
   (expected at least the two Google Fonts hosts) goes into the PR body.
-- [ ] **PF-1a.7** (W2; all): results table in the spike PR body, one column per webview, rows PF-R1
+- [x] **PF-1a.7** (W2; all): results table in the spike PR body, one column per webview, rows PF-R1
   to R7 and R11, links to the run artifacts and the owner's JSON; names `blob:` or `srcdoc` for 1b;
   names the print fallback where `print()` does nothing (if it is a Tauri print command, it goes to
   the owner as design question 8, not built here); copies findings for 1b into the tracker.
@@ -136,7 +136,7 @@ agent at most twice (one first run, one after a batched fix), never per commit.
 | Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | Local check (once before the push) | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | PF-1a.1, 1a.2 | config test, nginx header step | PF-R8, PF-R9 | Squrell-App | Sonnet 5.5 low (one config line, one nginx header, one CI step in an existing workflow) | ~100K tokens, 45 min | approval | `yarn tsc --noEmit`; `yarn test`; the nginx step's script under Docker if available, else `nginx -t` in CI only | `CI: unit=src/config/tauriConfig.test.ts::the desktop app ships with the Tauri global off step=nginx CSP header` | [x] merged | Squrell-App #75 |
-| 2 | PF-1a.3 to 1a.7 | results table complete | PF-R1 to R7, PF-R10, PF-R11 | Squrell-App | Sonnet 5.5 medium (Rust feature, TS harness, a new three-OS workflow; probes on a security boundary the plan cannot fully specify) | ~300K tokens, 150 min plus the owner's Mac run | 1 (needs the global off and the header) | `yarn tsc --noEmit`; `yarn test`; `npx playwright test e2e/frame-spike.spike.ts e2e/csp-report-only.spike.ts --project='Desktop Web'`; `cargo test --manifest-path src-tauri/Cargo.toml --features frame-spike frame_spike` (local, pasted) | `CI: spike=frame-spike.yml dispatch (windows, ubuntu; macos only on the owner's word) e2e=frame-spike.spike.ts,csp-report-only.spike.ts (run by name, not in E2E_SPECS)` | [ ] | |
+| 2 | PF-1a.3 to 1a.7 | results table complete | PF-R1 to R7, PF-R10, PF-R11 | Squrell-App | Sonnet 5.5 medium (Rust feature, TS harness, a new three-OS workflow; probes on a security boundary the plan cannot fully specify) | ~300K tokens, 150 min plus the owner's Mac run | 1 (needs the global off and the header) | `yarn tsc --noEmit`; `yarn test`; `npx playwright test e2e/frame-spike.spike.ts e2e/csp-report-only.spike.ts --project='Desktop Web'`; `cargo test --manifest-path src-tauri/Cargo.toml --features frame-spike frame_spike` (local, pasted) | `CI: spike=frame-spike.yml dispatch (windows, ubuntu; macos only on the owner's word) e2e=frame-spike.spike.ts,csp-report-only.spike.ts (run by name, not in E2E_SPECS)` | [x] merged | Squrell-App #76 |
 
 **Order and cost.** W1 → W2. Two Squrell-App PRs, two PR CI runs, one or two desktop dispatches
 (about 45 billed minutes each without macOS), and one owner session on his Mac. Paid macOS runner
@@ -172,3 +172,19 @@ open a thread, open a connector page; note anything that breaks under the trial 
 **Phase close:** both PRs merged into the lane; spec PF-R lines set to `met` with the PR links;
 findings for 1b (load method, print fallback, violation list, trial CSP breaks) copied into 1b's
 section; no release (1a ships with 1b's lane release).
+
+**1a CLOSED 2026-12-08** (Squrell-App #75, #76; spec verified). Findings for 1b:
+- Load method: `blob:` (PP-R68). No webview follows native `#id` links in the frame; srcdoc goes to
+  WebView2's blocked page when one is clicked. runtime.js handles `#id` clicks itself (PP-R39).
+- Forms: WebView2 shows its blocked page after a blocked `form-action` (blob and srcdoc), so
+  runtime.js must `preventDefault` every submit (proposed new 1b requirement).
+- Print: frame `print()` opens a dialog on Windows and Linux; on macOS it does nothing. Tauri print
+  command needed on macOS (design question 8; proposed new 1b requirement).
+- IPC: sandbox, frame CSP and Tauri's invoke key hold on all three. WebView2 runs Tauri init scripts
+  in every frame (`__TAURI_INTERNALS__.plugins`, `window.ipc`, `chrome.webview` visible), so the
+  frame keeps `connect-src 'none'` and never gets `allow-same-origin`.
+- CSP: only the Google Fonts link breaks (web and desktop). Signed-in views under the enforced
+  desktop CSP were not proven on a built app: PP-R50's desktop check covers them.
+- Keep `.gitattributes` LF for hashed scripts (Windows autocrlf changed the CSP hash).
+- Seen in the owner's dev smoke, not frame or CSP findings: `Failed to fetch runs` / `Failed to create
+  run` warnings while the reply still arrives; duplicate React key on the thread list.

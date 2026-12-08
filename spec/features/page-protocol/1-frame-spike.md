@@ -4,7 +4,7 @@ code: PF
 lane: feat/page-protocol
 phase: 1a
 title: Frame spike and first hardening
-status: approved
+status: verified
 approved_by: coordinator for Roshan (standing approval 2026-12-08 07:23Z)
 approved_at: 2026-12-08T07:48Z
 design: design/page-protocol.md on feat/page-protocol (sections 2, 4.5, 5, 6, 8 phase 1, 9 questions 8 and 12); https://claude.ai/artifact/KjXr2mSX9pQkEBcAa2793c
@@ -49,41 +49,41 @@ report-only so a release in the field shows what would break.
 `srcdoc` THE SYSTEM SHALL record, per webview, whether `#id` links and `:target` resolve inside the
 frame, and name the load method 1b uses.
 Proves: Unproven (spike results table in the spike PR body; needs three real desktop webviews)
-Status: pending
+Status: met (Squrell-App PR 76)
 
 **PF-R2** WHEN the test page runs in the chosen frame in each webview THE SYSTEM SHALL record
 whether `popover`, `details name`, `:has()` and a `data:` WOFF2 font work.
-Proves: Unproven (spike results table)
-Status: pending
+Proves: spike results table, Squrell-App PR 76
+Status: met (Squrell-App PR 76)
 
 **PF-R3** WHEN a form in the frame is submitted under `allow-forms` and `form-action 'none'` THE
 SYSTEM SHALL record, per webview, that the `submit` event reaches the frame script and that no
 request is sent and the frame does not navigate.
-Proves: Unproven (spike results table)
-Status: pending
+Proves: spike results table, Squrell-App PR 76
+Status: met (Squrell-App PR 76)
 
 **PF-R4** WHEN the frame calls `print()` THE SYSTEM SHALL record per webview whether a print
 dialog opens, and where it does not, name the fallback the spike recommends.
-Proves: Unproven (spike results table; a Tauri command fallback goes to the owner, design question 8)
-Status: pending
+Proves: spike results table, Squrell-App PR 76 (macOS: no dialog; fallback Tauri print command, design question 8)
+Status: met (Squrell-App PR 76)
 
 **PF-R5** WHEN a script in the frame tries to reach Tauri IPC (`__TAURI_INTERNALS__`, `__TAURI__`,
 `window.parent` globals, `http://ipc.localhost`) THE SYSTEM SHALL record, per webview, that every
 attempt fails.
-Proves: Unproven (spike results table)
-Status: pending
+Proves: spike results table, Squrell-App PR 76
+Status: met (Squrell-App PR 76)
 
 **PF-R6** WHEN the parent page has a CSP whose `script-src` holds `'sha256-<runtime>'` THE SYSTEM
 SHALL record, per webview, that the blob frame inherits it: an inline script with that hash runs
 and any other inline script is blocked.
-Proves: Unproven (spike results table)
-Status: pending
+Proves: spike results table, Squrell-App PR 76
+Status: met (Squrell-App PR 76)
 
 **PF-R7** WHEN the desktop app runs with the desktop CSP from design 4.5 (web policy plus
 `ipc: http://ipc.localhost` in `connect-src`) set as a trial build THE SYSTEM SHALL record, per
 webview, any view or call that breaks, because Tauri has no report-only mode.
-Proves: Unproven (spike results table; the policy is not shipped until 1b)
-Status: pending
+Proves: spike results table, Squrell-App PR 76 (the policy is not shipped until 1b)
+Status: met (Squrell-App PR 76)
 
 **PF-R8** WHEN the desktop app is built THE SYSTEM SHALL have `withGlobalTauri: false` in
 `src-tauri/tauri.conf.json` (`:13`).
@@ -92,8 +92,8 @@ Status: met (Squrell-App PR 75)
 
 **PF-R11** WHEN the desktop app runs with the global off THE SYSTEM SHALL still sign in, open a
 thread and open a connector page on each webview.
-Proves: Unproven (desktop smoke run on each webview, recorded in the results table)
-Status: pending
+Proves: results table, Squrell-App PR 76 (Windows and Linux at boot level; full flow by the owner on macOS)
+Status: met (Squrell-App PR 76)
 
 **PF-R9** WHEN the web app is served by `nginx.conf` THE SYSTEM SHALL send
 `Content-Security-Policy-Report-Only` with the web policy from design 4.5, without the runtime
@@ -103,10 +103,13 @@ Status: met (Squrell-App PR 75)
 
 **PF-R10** WHEN the spike PR is opened THE SYSTEM SHALL list every report-only violation seen in a
 normal web session (sign-in, threads, connectors, Jig cards) so 1b can fix them before enforcing.
-Proves: Unproven (list in the spike PR body)
-Status: pending
+Proves: list in Squrell-App PR 76 body
+Status: met (Squrell-App PR 76)
 
 ## Spec changes
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-08 | PF-R3 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | Squrell-App #76 | Read as "record per webview whether the frame stays put". WebView2 shows its blocked page after a blocked form-action (blob and srcdoc); 1b's runtime must preventDefault every submit. |
+| 2026-12-08 | PF-R7, PF-R11 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | Squrell-App #76 | Proof method: CI cannot sign in to a node, so Windows and Linux are proven at boot level (global off, desktop detected, IPC answered, sign-in renders, trial CSP); the signed-in flow (sign in, thread, connector page) was run by the owner on macOS. Signed-in views under the enforced desktop CSP are re-checked on a built app in 1b. |
+| 2026-12-08 | PF-R4 | A | Roshan approved the design recommendations 2026-12-08 09:05Z | Squrell-App #76 | macOS print() does nothing in the frame (two runs). Fallback: a Tauri print command for the frame document, built in 1b (design question 8). |
