@@ -148,7 +148,7 @@ route, app sessions, template copy) and lane 2a (`feat/artifacts-dashboard`: `pa
 page-version GET) for waves 0b, 6 and 7 only. Both have approved specs and no code yet.
 **Spec:** `spec/features/app-data/2-data-folder.md` (approved 2026-12-08, DF-R1 to DF-R31), design
 sections 2 to 6, 8 phase 5c and 9.
-**Plan:** breakdown drafted 2026-12-08, not approved.
+**Plan:** approved 2026-12-08 10:41Z (coordinator, under Roshan's standing approval). Answers: Sonnet high for waves 1, 3, 4, 6 (Opus only after two stalls); main merges into feat/app-data need no owner word; open questions 3 to 5 as defaulted; class A flags accepted. DF-R15 change waits: settle with lane 4 at wave 4, then coordinator takes it to Roshan.
 **Status:** not started. VAM PR 343 (spike) closes when wave 1 opens (5b open question 1).
 **Exit:** all nine scenarios below `active` and green (the firecracker one in the lane); every
 DF requirement `Proves` filled; docs note (DF-R27) merged.
