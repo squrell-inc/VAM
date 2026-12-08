@@ -976,7 +976,7 @@ impl<'w, 'a> Walker<'w, 'a> {
                 IssueKind::ReservedAttribute,
                 line,
                 format!("`{name}` is reserved and not one of the data-vam-* attributes (design 4.3)"),
-                "use data-vam-screen, -go, -toggle, -sort, -filter, -href, -action or -logo, or another data-* name",
+                "use data-vam-screen, -go, -toggle, -sort, -filter, -href, -action, -logo or -message, or another data-* name",
             );
             return None;
         }

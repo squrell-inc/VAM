@@ -64,6 +64,7 @@ pub(crate) const RESERVED_DATA_ATTRS: &[&str] = &[
     "data-vam-href",
     "data-vam-action",
     "data-vam-logo",
+    "data-vam-message",
 ];
 
 /// HTML elements kept, each with its own attributes on top of [`GLOBAL_ATTRS`]. `href` on `a` and

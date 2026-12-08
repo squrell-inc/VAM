@@ -1,0 +1,414 @@
+/* VAM page runtime, bridge v1 (design 4.3 and 4.4). ES2020, no build step, inline in the frame.
+ *
+ * The page is untrusted HTML: it can give any element any `id` or `name`, so this file never reads
+ * `form.elements`, `form.action`, `document.body`, `document.currentScript` or any other property
+ * that page markup can shadow by `id` or `name`, and it reaches no global except through `window`.
+ * Everything it needs is captured once, at boot, from `window` and the prototypes, and used with
+ * `call` semantics so a clobbering `<input name="querySelectorAll">` does nothing.
+ * It reads only `data-vam-*` attributes and ids named by them.
+ */
+(function () {
+  'use strict';
+  const W = window;
+  const D = W.document;
+  const { Element, Node, Document, Event, EventTarget, FormData, TextEncoder, ResizeObserver, JSON, Math, Array, Object, Map, WeakMap, Number, Date,
+    HTMLTableCellElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, DOMTokenList } = W;
+  const PARENT = W.parent;
+  const setTimer = W.setTimeout.bind(W);
+  const clearTimer = W.clearTimeout.bind(W);
+  const subtle = W.crypto && W.crypto.subtle;
+  const randomBytes = (n) => W.crypto.getRandomValues(new W.Uint8Array(n));
+  const uuid = () => {
+    if (W.crypto.randomUUID) return W.crypto.randomUUID();
+    const b = randomBytes(16);
+    b[6] = (b[6] & 15) | 64;
+    b[8] = (b[8] & 63) | 128;
+    const h = Array.prototype.map.call(b, (x) => (x + 256).toString(16).slice(1)).join('');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  };
+  const printWindow = W.print.bind(W);
+
+  const uncurry = Function.prototype.bind.bind(Function.prototype.call);
+  const get = (proto, name) => uncurry(Object.getOwnPropertyDescriptor(proto, name).get);
+  const set = (proto, name) => uncurry(Object.getOwnPropertyDescriptor(proto, name).set);
+  const getAttr = uncurry(Element.prototype.getAttribute);
+  const setAttr = uncurry(Element.prototype.setAttribute);
+  const rmAttr = uncurry(Element.prototype.removeAttribute);
+  const hasAttr = uncurry(Element.prototype.hasAttribute);
+  const closest = uncurry(Element.prototype.closest);
+  const qsa = uncurry(Element.prototype.querySelectorAll);
+  const qs = uncurry(Element.prototype.querySelector);
+  const rect = uncurry(Element.prototype.getBoundingClientRect);
+  const scrollTo = uncurry(Element.prototype.scrollIntoView);
+  const append = uncurry(Node.prototype.appendChild);
+  const dQsa = uncurry(Document.prototype.querySelectorAll);
+  const dQs = uncurry(Document.prototype.querySelector);
+  const byId = uncurry(Document.prototype.getElementById);
+  const preventDefault = uncurry(Event.prototype.preventDefault);
+  const listen = uncurry(EventTarget.prototype.addEventListener);
+  const unlisten = uncurry(EventTarget.prototype.removeEventListener);
+  const nodeType = get(Node.prototype, 'nodeType');
+  const textOf = get(Node.prototype, 'textContent');
+  const setText = set(Node.prototype, 'textContent');
+  const children = get(Element.prototype, 'children');
+  const localName = get(Element.prototype, 'localName');
+  const classList = get(Element.prototype, 'classList');
+  const addClass = uncurry(DOMTokenList.prototype.add);
+  const removeClass = uncurry(DOMTokenList.prototype.remove);
+  const cellIndex = get(HTMLTableCellElement.prototype, 'cellIndex');
+  const root = get(Document.prototype, 'documentElement')(D);
+  const script = get(Document.prototype, 'currentScript')(D);
+  const slice = uncurry(Array.prototype.slice);
+  const list = (nodes) => slice(nodes);
+  const isEl = (n) => !!n && nodeType(n) === 1;
+  const inputValue = get(HTMLInputElement.prototype, 'value');
+  const setInputValue = set(HTMLInputElement.prototype, 'value');
+  const checked = get(HTMLInputElement.prototype, 'checked');
+  const setChecked = set(HTMLInputElement.prototype, 'checked');
+  const areaValue = get(HTMLTextAreaElement.prototype, 'value');
+  const setAreaValue = set(HTMLTextAreaElement.prototype, 'value');
+  const selectValue = get(HTMLSelectElement.prototype, 'value');
+  const setSelectValue = set(HTMLSelectElement.prototype, 'value');
+
+  const MIN_HEIGHT = 40;
+  const MAX_HEIGHT = 20000;
+  const MAX_VALUES_BYTES = 16384;
+  const MAX_URL = 2048;
+  const MAX_MESSAGE = 1024;
+  const SIZE_INTERVAL = 34; // 30 per second
+  const SCROLL_INTERVAL = 100; // 10 per second
+  const OPEN_DEDUPE = 1000; // the same url at most once a second
+  const ACTION_TIMEOUT = 30000;
+  const HASH = /^[0-9a-f]{64}$/;
+
+  const view = { mode: 'fixed', readOnly: false, screen: null, inited: false };
+  const pending = new Map();
+  const sorts = new WeakMap();
+  const filtered = new WeakMap();
+
+  function send(type, fields) {
+    const message = Object.assign({ vam: 'bridge', v: 1, type }, fields);
+    PARENT.postMessage(message, '*');
+  }
+  const attr = (el, name) => getAttr(el, name);
+  const hide = (el) => setAttr(el, 'hidden', '');
+  const show = (el) => rmAttr(el, 'hidden');
+  const isHidden = (el) => hasAttr(el, 'hidden');
+  const scrollY = () => Math.max(0, Math.round(Number(W.scrollY) || 0));
+
+  /* Screens (PP-R13) */
+  const screens = () => list(dQsa(D, '[data-vam-screen]'));
+  function showScreen(name) {
+    const all = screens();
+    if (!all.some((s) => attr(s, 'data-vam-screen') === name)) return false;
+    all.forEach((s) => (attr(s, 'data-vam-screen') === name ? show(s) : hide(s)));
+    view.screen = name;
+    return true;
+  }
+
+  /* Toggle (PP-R13) */
+  function syncToggle(button) {
+    const target = byId(D, attr(button, 'data-vam-toggle'));
+    if (target) setAttr(button, 'aria-expanded', isHidden(target) ? 'false' : 'true');
+  }
+  function toggle(button) {
+    const target = byId(D, attr(button, 'data-vam-toggle'));
+    if (!target) return;
+    if (isHidden(target)) show(target);
+    else hide(target);
+    syncToggle(button);
+  }
+
+  /* Sort (PP-R13): number when every cell is one, else text; same header again reverses. */
+  const NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i;
+  const numberOf = (text) => {
+    const s = text.trim().replace(/[\s,$€£%]/g, '');
+    return NUMBER.test(s) ? Number(s) : NaN;
+  };
+  function sortTable(table, th) {
+    const index = cellIndex(th);
+    const last = sorts.get(table);
+    const dir = last && last.index === index && last.dir === 'asc' ? 'desc' : 'asc';
+    sorts.set(table, { index, dir });
+    list(qsa(table, 'tbody')).forEach((body) => {
+      const rows = list(children(body)).filter((r) => localName(r) === 'tr');
+      const keyed = rows.map((row) => {
+        const cell = children(row)[index];
+        return { row, text: cell ? textOf(cell).trim() : '' };
+      });
+      const numeric = keyed.length > 0 && keyed.every((k) => !Number.isNaN(numberOf(k.text)));
+      keyed.sort((a, b) => {
+        const c = numeric ? numberOf(a.text) - numberOf(b.text) : a.text.localeCompare(b.text, undefined, { numeric: true, sensitivity: 'base' });
+        return dir === 'asc' ? c : -c;
+      });
+      keyed.forEach((k) => append(body, k.row));
+    });
+    list(qsa(table, 'th')).forEach((h) => rmAttr(h, 'aria-sort'));
+    setAttr(th, 'aria-sort', dir === 'asc' ? 'ascending' : 'descending');
+  }
+
+  /* Filter (PP-R13): rows or children of #id whose text lacks the input text get `hidden`. */
+  function applyFilter(input) {
+    const container = byId(D, attr(input, 'data-vam-filter'));
+    if (!container) return;
+    const needle = inputValue(input).trim().toLowerCase();
+    let rows = list(qsa(container, 'tbody > tr'));
+    if (rows.length === 0) rows = list(children(container));
+    (filtered.get(input) || []).forEach((r) => show(r));
+    const hidden = rows.filter((r) => needle !== '' && !textOf(r).toLowerCase().includes(needle));
+    hidden.forEach((r) => hide(r));
+    filtered.set(input, hidden);
+  }
+
+  /* Auto height (PP-R14) */
+  let lastHeight = -1;
+  let lastSent = 0;
+  let sizeTimer = 0;
+  function measure() {
+    const h = Math.ceil(rect(root).height);
+    return Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, Number.isFinite(h) ? h : MIN_HEIGHT));
+  }
+  function sendSize() {
+    sizeTimer = 0;
+    const height = measure();
+    if (height === lastHeight) return;
+    const wait = lastSent + SIZE_INTERVAL - Date.now();
+    if (wait > 0) {
+      if (!sizeTimer) sizeTimer = setTimer(sendSize, wait);
+      return;
+    }
+    lastHeight = height;
+    lastSent = Date.now();
+    send('size', { height });
+  }
+  function watchSize() {
+    if (ResizeObserver) new ResizeObserver(sendSize).observe(root);
+    listen(W, 'resize', sendSize, false);
+    sendSize();
+  }
+
+  /* scroll is 10/s: the latest y wins and goes out when the interval has passed */
+  let lastScroll = 0;
+  let scrollTimer = 0;
+  let scrollNext = 0;
+  function flushScroll() {
+    scrollTimer = 0;
+    lastScroll = Date.now();
+    send('scroll', { y: scrollNext });
+  }
+  function sendScroll(y) {
+    scrollNext = y;
+    if (scrollTimer) return;
+    const wait = lastScroll + SCROLL_INTERVAL - Date.now();
+    if (wait > 0) scrollTimer = setTimer(flushScroll, wait);
+    else flushScroll();
+  }
+  const opened = new Map();
+
+  /* Links: `#id` is handled here (no webview follows it in the frame, 1a), `data-vam-href` asks the app */
+  function hashLink(link) {
+    let id = attr(link, 'href').slice(1);
+    try { id = decodeURIComponent(id); } catch (e) { /* keep the raw id */ }
+    const target = id === '' ? null : byId(D, id);
+    if (id !== '' && !target) return;
+    if (view.mode === 'auto') sendScroll(target ? Math.max(0, Math.round(rect(target).top + scrollY())) : 0);
+    else if (target) scrollTo(target, { block: 'start' });
+    else W.scrollTo(0, 0);
+  }
+
+  /* Actions (design 4.3): disable while pending, on error restore the fields and show the message */
+  const CONTROLS = 'input,select,textarea,button';
+  const readControl = (c) => {
+    const n = localName(c);
+    return n === 'input' ? { value: inputValue(c), checked: checked(c) } : n === 'textarea' ? { value: areaValue(c) } : n === 'select' ? { value: selectValue(c) } : {};
+  };
+  const writeControl = (c, s) => {
+    try {
+      const n = localName(c);
+      if (n === 'input') {
+        if ((attr(c, 'type') || '').toLowerCase() === 'file') return; // a script may not set a file input
+        setInputValue(c, s.value);
+        setChecked(c, s.checked);
+      } else if (n === 'textarea') setAreaValue(c, s.value);
+      else if (n === 'select') setSelectValue(c, s.value);
+    } catch (e) { /* one control failing must not stop the rest */ }
+  };
+  const messageEl = (el) => {
+    const form = closest(el, 'form');
+    return (form && qs(form, '[data-vam-message]')) || dQs(D, '[data-vam-message]');
+  };
+  function formValues(form) {
+    const values = Object.create(null);
+    new FormData(form).forEach((v, k) => { if (typeof v === 'string') values[k] = v; });
+    return values;
+  }
+  function startAction(el, form) {
+    const name = attr(el, 'data-vam-action');
+    let values = Object.create(null);
+    if (form) values = formValues(form);
+    else if (hasAttr(el, 'name')) values[attr(el, 'name')] = attr(el, 'value') || '';
+    const scope = form || el;
+    const msg = messageEl(el);
+    if (new TextEncoder().encode(JSON.stringify(values)).length > MAX_VALUES_BYTES) {
+      if (msg) setText(msg, 'There is too much data to send.');
+      return;
+    }
+    const targets = form ? list(qsa(form, CONTROLS)) : [el];
+    const snapshot = targets.map((c) => [c, readControl(c)]);
+    const disabled = targets.filter((c) => !hasAttr(c, 'disabled'));
+    const clickId = uuid();
+    disabled.forEach((c) => setAttr(c, 'disabled', ''));
+    const timer = setTimer(() => expireAction(clickId), ACTION_TIMEOUT);
+    pending.set(clickId, { scope, snapshot, disabled, msg, timer });
+    send('action', { name, values, clickId, state: { screen: view.screen, scrollY: scrollY() } });
+  }
+  /* The design names no state or message for a missing result: clear the entry and re-enable. */
+  function expireAction(clickId) {
+    const p = pending.get(clickId);
+    if (!p) return;
+    pending.delete(clickId);
+    p.disabled.forEach((c) => rmAttr(c, 'disabled'));
+  }
+  function finishAction(m) {
+    const p = pending.get(m.clickId);
+    if (!p) return;
+    pending.delete(m.clickId);
+    clearTimer(p.timer);
+    p.disabled.forEach((c) => rmAttr(c, 'disabled'));
+    if (!m.ok) p.snapshot.forEach((s) => writeControl(s[0], s[1]));
+    if (p.msg) setText(p.msg, typeof m.message === 'string' ? m.message : '');
+  }
+
+  /* Print (PP-R40): all screens, details open, print(); then put the page back */
+  let printing = false;
+  function print() {
+    if (printing) return;
+    printing = true;
+    const hiddenScreens = screens().filter(isHidden);
+    const closed = list(dQsa(D, 'details')).filter((d) => !hasAttr(d, 'open'));
+    let timer = 0;
+    const restore = () => {
+      if (!printing) return;
+      printing = false;
+      clearTimer(timer);
+      listenOff();
+      removeClass(classList(root), 'vam-print');
+      hiddenScreens.forEach(hide);
+      closed.forEach((d) => rmAttr(d, 'open'));
+    };
+    const onAfter = () => restore();
+    const listenOff = () => unlisten(W, 'afterprint', onAfter, false);
+    addClass(classList(root), 'vam-print');
+    hiddenScreens.forEach(show);
+    closed.forEach((d) => setAttr(d, 'open', ''));
+    listen(W, 'afterprint', onAfter, false);
+    try {
+      printWindow();
+      timer = setTimer(restore, 5000);
+    } catch (e) {
+      restore();
+    }
+  }
+
+  /* Messages from the app (only from window.parent) */
+  const obj = (v) => !!v && typeof v === 'object';
+  function init(m) {
+    if (view.inited || (m.mode !== 'auto' && m.mode !== 'fixed') || typeof m.readOnly !== 'boolean') return;
+    view.inited = true;
+    view.mode = m.mode;
+    view.readOnly = m.readOnly;
+    const r = m.restore;
+    if (obj(r)) {
+      if (typeof r.screen === 'string') showScreen(r.screen);
+      if (typeof r.scrollY === 'number' && r.scrollY >= 0) W.scrollTo(0, r.scrollY);
+    }
+    if (view.mode === 'auto') watchSize();
+  }
+  function slide(m) {
+    // Whether to send `slide` is the app's call by page kind; the runtime just applies it.
+    if (!Number.isInteger(m.n) || m.n < 1) return;
+    const slides = screens();
+    if (m.n <= slides.length) showScreen(attr(slides[m.n - 1], 'data-vam-screen'));
+  }
+  function onMessage(e) {
+    const m = e.data;
+    if (e.source !== PARENT || !obj(m) || m.vam !== 'bridge' || m.v !== 1) return;
+    if (m.type === 'init') init(m);
+    else if (m.type === 'print') print();
+    else if (m.type === 'slide') slide(m);
+    else if (m.type === 'result' && typeof m.clickId === 'string' && typeof m.ok === 'boolean'
+      && (m.message === undefined || (typeof m.message === 'string' && m.message.length <= MAX_MESSAGE))) finishAction(m);
+  }
+
+  /* Events from the page */
+  function onClick(e) {
+    const t = e.target;
+    if (!isEl(t)) return;
+    const el = closest(t, '[data-vam-go],[data-vam-toggle],button[data-vam-action],[data-vam-href],a[href],th');
+    if (!el) return;
+    if (hasAttr(el, 'data-vam-go')) { preventDefault(e); showScreen(attr(el, 'data-vam-go')); }
+    else if (hasAttr(el, 'data-vam-toggle')) { preventDefault(e); toggle(el); }
+    else if (hasAttr(el, 'data-vam-action')) { preventDefault(e); if (!hasAttr(el, 'disabled')) startAction(el, null); }
+    else if (hasAttr(el, 'data-vam-href')) {
+      preventDefault(e);
+      const url = attr(el, 'data-vam-href');
+      if (url && url.length <= MAX_URL) {
+        const now = Date.now();
+        const last = opened.get(url);
+        if (last === undefined || now - last >= OPEN_DEDUPE) {
+          opened.set(url, now);
+          send('open', { url });
+        }
+      }
+    } else if (localName(el) === 'a') {
+      preventDefault(e);
+      if (attr(el, 'href').charAt(0) === '#') hashLink(el);
+    } else if (!closest(el, 'tbody')) {
+      const table = closest(el, '[data-vam-sort]');
+      if (table) sortTable(table, el);
+    }
+  }
+  function onSubmit(e) {
+    const form = e.target;
+    // PP-R76: a blocked form-action would otherwise blank the frame in WebView2. A dialog form
+    // does not navigate and must keep closing its dialog.
+    const sub = e.submitter;
+    const method = ((isEl(sub) && hasAttr(sub, 'formmethod') ? attr(sub, 'formmethod') : isEl(form) ? attr(form, 'method') : '') || '').toLowerCase();
+    if (method !== 'dialog') preventDefault(e);
+    if (isEl(form) && localName(form) === 'form' && hasAttr(form, 'data-vam-action')) startAction(form, form);
+  }
+  function onInput(e) {
+    const t = e.target;
+    if (isEl(t) && hasAttr(t, 'data-vam-filter')) applyFilter(t);
+  }
+  function onKey(e) {
+    const t = e.target;
+    if ((e.key === 'Enter' || e.key === ' ') && isEl(t) && localName(t) === 'th' && closest(t, '[data-vam-sort]') && !closest(t, 'tbody')) {
+      preventDefault(e);
+      sortTable(closest(t, '[data-vam-sort]'), t);
+    }
+  }
+
+  /* ready carries the sha256 of this file's own text (PP-R54); without crypto.subtle the app writes it
+     into <meta name="vam-runtime"> and it is echoed. */
+  async function ownHash() {
+    if (subtle && script) {
+      const bytes = new TextEncoder().encode(textOf(script));
+      const digest = new Uint8Array(await subtle.digest('SHA-256', bytes));
+      return list(digest).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    const meta = dQs(D, 'meta[name="vam-runtime"]');
+    return meta ? attr(meta, 'content') || '' : '';
+  }
+
+  listen(W, 'message', onMessage, false);
+  listen(D, 'click', onClick, true);
+  listen(D, 'submit', onSubmit, true);
+  listen(D, 'input', onInput, true);
+  listen(D, 'keydown', onKey, true);
+  const all = screens();
+  if (all.length > 0) showScreen(attr(all[0], 'data-vam-screen'));
+  list(dQsa(D, '[data-vam-toggle]')).forEach(syncToggle);
+  list(dQsa(D, '[data-vam-sort] th')).forEach((th) => { if (!closest(th, 'tbody')) setAttr(th, 'tabindex', '0'); });
+  ownHash().then((runtime) => { if (typeof runtime === 'string' && HASH.test(runtime)) send('ready', { runtime }); }, () => {});
+})();
