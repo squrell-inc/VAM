@@ -27,9 +27,14 @@ struct World {
     store: Arc<SqliteWorkflowStore>,
     layout: vam_storage::Drive9Layout,
     _dir: tempfile::TempDir,
+    // Held for the test's life: the Drive9 root is a process-wide env var.
+    _root_lock: std::sync::MutexGuard<'static, ()>,
 }
 
+static ROOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn world() -> World {
+    let root_lock = ROOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     // The routes read the node's Drive9 root; one test binary, one root.
     std::env::set_var("VAM_DRIVE9_ROOT", dir.path());
@@ -56,6 +61,7 @@ fn world() -> World {
         store,
         layout: vam_orchestrator::manager::drive9_layout(),
         _dir: dir,
+        _root_lock: root_lock,
     }
 }
 
