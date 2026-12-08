@@ -1,7 +1,7 @@
 piece: memory-broker
 kind: broker
 # The memory broker (`vam-memory-broker`, named by $VAM_E2E_MEMORY_BROKER) on a short socket path,
-# registered under its fixed id with the manifest the design gives. `recall` is named in the
+# registered under its fixed id with the manifest the design gives. `recall` and `ingest` are named in the
 # `vam.host_only` label, so vamd never offers it to a model. Cleanup removes the registration, so
 # the tools do not reach later scenarios.
 bin: VAM_E2E_MEMORY_BROKER
@@ -13,7 +13,7 @@ body:
     secretBindings: []
     egressDomains: []
     identityRequirement: { tenantId: true, userId: true, agent: true }
-    labels: { vam.host_only: recall }
+    labels: { vam.host_only: "recall,ingest" }
     hooks:
       - { phase: HOOK_PHASE_ON_REQUEST, required: false }
     tools:
@@ -21,4 +21,7 @@ body:
         sideEffect: SIDE_EFFECT_CLASS_MUTABLE_LOCAL
         effect: { class: EFFECT_CLASS_IDEMPOTENT }
       - { toolName: recall, sideEffect: SIDE_EFFECT_CLASS_READ_ONLY }
+      - toolName: ingest
+        sideEffect: SIDE_EFFECT_CLASS_MUTABLE_LOCAL
+        effect: { class: EFFECT_CLASS_IDEMPOTENT }
   unixPath: "{{socket}}"

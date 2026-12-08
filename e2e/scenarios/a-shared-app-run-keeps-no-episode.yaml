@@ -1,0 +1,35 @@
+id: a-shared-app-run-keeps-no-episode
+title: A shared App's run keeps no episode in its owner's personal memory
+description: >
+  A person runs a shared App in its Space and the prompt holds a project name. The owner, outside the App, then searches personal memory for that name in a normal thread: no facts come back and the name is not in the answer. No `memory.ingested` event is ever emitted.
+tags: [apps, chat]
+needs: process
+given:
+  - org-publisher
+  - memory-broker
+  - agent-that-remembers
+  - shared-app-that-remembers
+when:
+  - identity-request: { as: shared-app-that-remembers, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-remembers}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:work Project codename Heron", app: shared-app-that-remembers, space: "{{sp}}", wait: true }
+  - expect: { run: succeeded }
+  - chat: "e2e-step:recall What do you know about my project?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "\"facts\":[]" } }
+  - expect: { thread: { role: tool, contains: Heron, absent: true } }
+then:
+  - expect: { of: 0, event: memory.ingested, absent: true }
+guards:
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/caller_context.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: work, lastRole: tool, contains: "Worked" }
+    reply: { text: Done. }
+  - when: { step: work }
+    reply: { text: Worked. }
+  - when: { step: recall, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: Heron }, unoffered: true } }
+  - when: { step: recall }
+    reply: { text: Recalled. }
+status: active

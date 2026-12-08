@@ -21,6 +21,13 @@ proves:
   - brokers/vam-memory/src/store.rs::unused_facts_retire_after_the_retention_days
   - brokers/vam-memory/src/store.rs::events_never_hold_fact_text
   - brokers/vam-memory/src/rebuild.rs::replay_equals_the_live_tables
+  - the-assistant-recalls-what-the-person-said-in-an-earlier-thread
+  - ingest-is-never-offered-to-the-model
+  - a-shared-app-run-keeps-no-episode
+  - a-message-with-a-secret-is-not-kept
+  - brokers/vam-memory/src/ingest.rs::secret_shaped_text_is_refused_whole
+  - brokers/vam-memory/src/ingest.rs::text_over_4000_chars_is_refused
+  - brokers/vam-memory/src/ingest.rs::episode_memory_off_refuses
 ---
 
 `vam.memory` is a first-party HSP broker (package `vam-memory`, binary `vam-memory-broker`, source in `brokers/vam-memory`). It keeps facts a person told an agent, so a later conversation can use them. It holds only what a person said: nothing about how VAM works, and nothing an agent worked out alone.
@@ -31,6 +38,7 @@ proves:
 |---|---|---|
 | `remember` | Local write, idempotent | The model, when its agent's policy allows `builtin:remember`. |
 | `recall` | Read only | `vamd` alone, from M5 (the `memory` tool's personal and Space kinds). The manifest names it in the label `vam.host_only`, so `vamd` never offers it to a model and refuses a model call to it. |
+| `ingest` | Local write, idempotent | `vamd` alone, when a person's run ends (see [Episodes](#episodes)). Also named in the label `vam.host_only` (`recall,ingest`). |
 
 The manifest is first party tier, needs no secrets, names no egress domains, declares one hook (`OnRequest`, not required; see [The pinned brief](#the-pinned-brief)), and requires the tenant, user and agent identity. `vam-memory-broker manifest` prints it.
 
@@ -147,9 +155,35 @@ At run start `vamd` calls the broker's `OnRequest` hook, and the broker answers 
 * **Kept for a parked run.** The fenced text is kept in one host-only row until the run ends, so a run resumed after an approval or a crash gets the same brief without calling the broker again. The row is deleted at every end state and when a Space is erased. Unpinning or forgetting a fact removes it from later briefs only. The brief text also reaches the host prompt store, which keeps the rendered system prompt.
 * **The receipt** lists the fact ids of the brief, in order, in its `memory` block as `brief`.
 
+## Episodes
+
+When a run that a person started ends, `vamd` sends that person's own message to the broker's `ingest` export, and the broker keeps it as an **episode**, so a later conversation can find what the person said. An episode is one row of lobe `episode` beside the facts, found by `memory {kind: personal}` and marked `category: "episode"` (never pinned).
+
+**What is kept.** The message that started the run (the run's `prompt` input), verbatim apart from trimming, with the time the run was created as its date. It is kept per person and agent, in the personal scope, with the ids `vamd` stamps on the call. Nothing else is kept: no tool, web or model text, no file, no answer typed inside a run.
+
+**What is never kept.**
+
+* A run in a shared App. Space memory stays explicit facts only, and episodes are never returned for `scope: space`.
+* A triggered, delegated or report run: no person typed its message.
+* A run whose `vam.memory` broker is not registered with an enabled approval, or whose message is empty.
+
+**Refusals.** The broker stores nothing, and records no idempotency key, when the message is over 4000 characters (`memory_refused: episode over 4000 chars (locked)`; it is refused whole, not cut), when it looks like a credential as a whole or in any word (`memory_refused: no secrets (locked rule)`, the same check as `remember`), when the 20000-episode cap of the person and agent is reached (`memory_full:`), or when the arguments are bad (`memory_bad_request:`). The run is never affected: `vamd` records the outcome (`ingested`, `refused` or `unavailable`) in the outbox event `vam.v1.memory.ingested`, with no text and no fact id. The receipt has no field for it.
+
+**The `episode_memory` switch.** The optional rules key `episode_memory` (boolean, default `true`, also when a rules file omits it) turns episodes off: with `false`, `ingest` answers `memory_refused: episode memory is off (rules file)`. A value that is not a boolean stops the broker at start.
+
+**Rules that do not apply.** `must_not` categories and `may` apply to what `remember` saves. They cannot apply to a verbatim message, which has no category, so an episode can hold words on a `must_not` subject. The secret check, the 4000-character limit and the person and shared-App gate are locked and apply to every message. Episodes count toward the 20000 episode cap only, never `max_facts.personal` or `max_facts.pinned`, and they never retire as unused.
+
+**Recall.** `recall` ranks episodes and facts in one list (match quality, then newest first). An episode of more than 300 characters comes back as a snippet of its matched words, at most 300 characters, with `…` where text was cut; a shorter one comes back whole.
+
+**Forget by id.** The person can forget an episode as a fact (`forget: f_<id>`); it leaves every answer. Pin and unpin refuse an episode (`memory_refused: an episode cannot be pinned`), so an episode never reaches the brief. A fact saved with an episode's words is a new fact.
+
+**Forgotten words stay in the tenant file** until purge and erase arrive (M10 and M12), as with a forgotten fact. Do not say a forgotten episode is erased.
+
+**Upgrading.** The manifest gains the `ingest` tool and the label value `recall,ingest`, so a node that approved the earlier manifest approves again and re-registers `vam.memory` before episodes are kept. Until then `vamd` calls nothing. Ship `vamd` and the broker together: an older broker answers `ingest` as unknown, and the outcome is `unavailable`.
+
 ## Unused facts
 
-A fact nobody reads goes away. Every `remember` and `recall` call first retires, with the reason `unused`, the unpinned live facts of its scope whose `last_used` (or recorded time, when never used) is older than `retention_days_unused`. Pinned facts never retire this way. There is no background sweep: a scope is tidied when it is next used.
+A fact nobody reads goes away. Episodes never retire this way. Every `remember` and `recall` call first retires, with the reason `unused`, the unpinned live facts of its scope whose `last_used` (or recorded time, when never used) is older than `retention_days_unused`. Pinned facts never retire this way. There is no background sweep: a scope is tidied when it is next used.
 
 ## Logs
 
@@ -160,4 +194,4 @@ The broker logs fact ids, tenant ids and outcomes. It never writes fact text or 
 * Embedding search. Search is by keyword only; the broker makes no network calls and holds no secret.
 * Strength scoring, tiers and a daily sweep. Purge and erase of retired text.
 * Finding similar facts, `replaces`, and the review of what a run learned.
-* The pinned brief in the model's context, and episodic memory.
+* Splitting a long message into several episodes, a receipt count of kept episodes, and the review of what a run learned.

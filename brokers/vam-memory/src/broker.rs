@@ -15,6 +15,7 @@ use vam_spec::v1::{
 use crate::brief::{self, Brief};
 use crate::error::ToolError;
 use crate::gate::Caller;
+use crate::ingest::{self, IngestCall};
 use crate::recall::{self, RecallCall};
 use crate::remember::{self, RememberCall};
 use crate::rules::Rules;
@@ -79,6 +80,17 @@ impl MemoryBroker {
                     args: &args,
                 },
             ),
+            tools::INGEST => ingest::ingest(
+                &inner.store,
+                &inner.rules,
+                &IngestCall {
+                    caller: &caller,
+                    args: &args,
+                    run_id: &req.run_id,
+                    idempotency_key: &req.idempotency_key,
+                },
+            )
+            .map(|answer| json!({ "result": answer })),
             _ => Err(ToolError::bad_request("unknown tool")),
         }
     }
@@ -302,7 +314,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_tools_answers_both() {
+    async fn list_tools_answers_all_three() {
         let (b, _d) = broker();
         let r = b
             .list_tools(tonic::Request::new(ListToolsRequest::default()))
@@ -310,7 +322,7 @@ mod tests {
             .unwrap()
             .into_inner();
         let names: Vec<_> = r.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["remember", "recall"]);
+        assert_eq!(names, ["remember", "recall", "ingest"]);
         assert!(r.tools[0].description.contains("Allowed categories"));
     }
 
@@ -348,6 +360,50 @@ mod tests {
         let e = again.error.unwrap();
         assert!(e.message.starts_with("memory_not_found:"));
         assert_eq!(e.code, VamErrorCode::NotFound as i32);
+    }
+
+    #[tokio::test]
+    async fn ingest_then_recall_over_invoke() {
+        let (b, _d) = broker();
+        let mut req = request(
+            "ingest",
+            json!({"text": "My sister Mia paints watercolours", "said_at": "2025-12-30T10:00:00Z"}),
+            "",
+        );
+        req.idempotency_key = "ingest:run1".into();
+        let first = invoke(&b, req.clone()).await;
+        let said = text(&first);
+        assert!(said.starts_with("Ingested f_"), "{said}");
+        // A retry answers the stored result and stores nothing more.
+        assert_eq!(text(&invoke(&b, req).await), said);
+        let found = invoke(
+            &b,
+            request(
+                "recall",
+                json!({"scope": "personal", "query": "Mia paints"}),
+                "",
+            ),
+        )
+        .await;
+        let out = struct_to_json(found.output.as_ref().unwrap());
+        assert_eq!(out["facts"].as_array().unwrap().len(), 1);
+        assert_eq!(out["facts"][0]["category"], "episode");
+        assert_eq!(out["facts"][0]["text"], "My sister Mia paints watercolours");
+        // A run started by a trigger keeps nothing.
+        let refused = invoke(
+            &b,
+            request(
+                "ingest",
+                json!({"text": "hello", "said_at": "2025-12-30T10:00:00Z"}),
+                "broker:vam.schedule",
+            ),
+        )
+        .await;
+        assert!(refused
+            .error
+            .unwrap()
+            .message
+            .starts_with("memory_scope_refused:"));
     }
 
     #[tokio::test]

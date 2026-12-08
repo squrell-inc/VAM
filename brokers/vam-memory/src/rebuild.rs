@@ -123,6 +123,117 @@ mod tests {
         );
     }
 
+    fn episode(s: &crate::store::Store, text: &str, said_at: &str) -> String {
+        s.insert_episode(
+            "acme",
+            &personal(),
+            text,
+            said_at.parse().unwrap(),
+            Some("run1"),
+            Some("th1"),
+            Some("ingest:run1"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn replay_restores_episodes() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let a = episode(&s, "My sister Mia paints", "2025-06-01T08:00:00Z");
+        clock.advance(Duration::hours(1));
+        let b = episode(&s, "I moved to Lisbon", "2025-12-30T08:00:00+02:00");
+        s.save_fact("acme", &new_fact("likes tea", false)).unwrap();
+        s.retire("acme", &b, "forgotten").unwrap();
+        let before = snapshot(&s);
+        drop(s);
+        assert_eq!(rebuild(d.path(), clock.now()).unwrap(), 1);
+        let (s, _) = store(d.path());
+        assert_eq!(snapshot(&s), before);
+        let f = s.get("acme", &a).unwrap().unwrap();
+        assert_eq!(
+            (f.category.as_str(), f.lobe.as_str(), f.source.as_str()),
+            ("episode", "episode", "said")
+        );
+        assert_eq!(f.valid_from, "2025-06-01T08:00:00.000Z");
+        assert_eq!(f.run_id.as_deref(), Some("run1"));
+        assert_eq!(s.count_live_episodes("acme", &personal()).unwrap(), 1);
+        assert_eq!(s.search("acme", &personal(), "Mia", 5).unwrap()[0].id, a);
+        assert!(s
+            .search("acme", &personal(), "Lisbon", 5)
+            .unwrap()
+            .is_empty());
+        // The idempotency row is not derived: a retry still answers.
+        assert_eq!(
+            s.idempotent_result("acme", &personal().key(), "ingest:run1")
+                .unwrap()
+                .unwrap(),
+            format!("Ingested {a}")
+        );
+    }
+
+    #[cfg(feature = "bench")]
+    #[test]
+    fn replay_restores_imported_episodes() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let id = s
+            .import_turn(
+                "acme",
+                "u1",
+                "vam:agent:a1",
+                "Caroline: I adopted a dog",
+                "2023-05-08T13:56:00.000Z",
+            )
+            .unwrap();
+        let before = snapshot(&s);
+        drop(s);
+        rebuild(d.path(), clock.now()).unwrap();
+        let (s, _) = store(d.path());
+        assert_eq!(snapshot(&s), before);
+        let f = s.get("acme", &id).unwrap().unwrap();
+        assert_eq!(
+            (f.lobe.as_str(), f.category.as_str(), f.source.as_str()),
+            ("episode", "episode", "import")
+        );
+        assert_eq!(f.valid_from, "2023-05-08T13:56:00.000Z");
+        assert_eq!(s.search("acme", &personal(), "dog", 5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_episode_without_its_text_row_is_purged() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let gone = episode(&s, "quokka marmalade", "2025-12-30T08:00:00Z");
+        let kept = s
+            .insert_episode(
+                "acme",
+                &personal(),
+                "wombat jam",
+                "2025-12-30T09:00:00Z".parse().unwrap(),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        s.with_conn("acme", |c| {
+            c.execute("DELETE FROM fact_texts WHERE fact_id = ?1", [&gone])?;
+            Ok(())
+        })
+        .unwrap();
+        drop(s);
+        rebuild(d.path(), clock.now()).unwrap();
+        let (s, _) = store(d.path());
+        assert!(s.get("acme", &gone).unwrap().is_none());
+        assert!(s
+            .search("acme", &personal(), "quokka", 5)
+            .unwrap()
+            .is_empty());
+        assert_eq!(s.get("acme", &kept).unwrap().unwrap().text, "wombat jam");
+        // The event stays: the log is append-only, only the words are gone.
+        assert_eq!(s.events("acme").unwrap().len(), 2);
+    }
+
     #[test]
     fn refused_while_the_broker_runs() {
         let d = tempfile::tempdir().unwrap();

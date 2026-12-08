@@ -1,13 +1,13 @@
 //! The broker's manifest, as the operator registers it with `PUT /v1/hosted/brokers` (MB-R1).
 
-/// The manifest body. `recall` is host-only: vamd hides it from the model (MB-R17).
+/// The manifest body. `recall` and `ingest` are host-only: vamd hides them from the model (MB-R17, MEI-R1).
 pub const MANIFEST_JSON: &str = r#"{
   "brokerId": "vam.memory",
   "trustTier": "TRUST_TIER_FIRST_PARTY",
   "secretBindings": [],
   "egressDomains": [],
   "identityRequirement": { "tenantId": true, "userId": true, "agent": true },
-  "labels": { "vam.host_only": "recall" },
+  "labels": { "vam.host_only": "recall,ingest" },
   "hooks": [{ "phase": "HOOK_PHASE_ON_REQUEST", "required": false }],
   "tools": [
     {
@@ -15,7 +15,12 @@ pub const MANIFEST_JSON: &str = r#"{
       "sideEffect": "SIDE_EFFECT_CLASS_MUTABLE_LOCAL",
       "effect": { "class": "EFFECT_CLASS_IDEMPOTENT" }
     },
-    { "toolName": "recall", "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY" }
+    { "toolName": "recall", "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY" },
+    {
+      "toolName": "ingest",
+      "sideEffect": "SIDE_EFFECT_CLASS_MUTABLE_LOCAL",
+      "effect": { "class": "EFFECT_CLASS_IDEMPOTENT" }
+    }
   ]
 }"#;
 
@@ -40,6 +45,22 @@ mod tests {
             let piece: serde_json::Value = serde_yaml::from_str(&yaml).expect("piece yaml");
             assert_eq!(piece["body"]["manifest"], manifest(), "{name}");
         }
+    }
+
+    #[test]
+    fn ingest_is_host_only() {
+        let m = manifest();
+        assert_eq!(m["labels"]["vam.host_only"], "recall,ingest");
+        let names: Vec<&str> = m["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["toolName"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["remember", "recall", "ingest"]);
+        let ingest = &m["tools"][2];
+        assert_eq!(ingest["sideEffect"], "SIDE_EFFECT_CLASS_MUTABLE_LOCAL");
+        assert_eq!(ingest["effect"]["class"], "EFFECT_CLASS_IDEMPOTENT");
     }
 
     #[test]
