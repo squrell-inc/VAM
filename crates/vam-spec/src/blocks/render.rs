@@ -1212,6 +1212,10 @@ impl<'a> R<'a> {
             f.as_ref()
                 .and_then(|p| get_path(row, p))
                 .and_then(format::as_number)
+                // Hostile numbers (NaN, Inf, near f64::MAX) would break the axis maths: drop the
+                // non-finite ones and bound the rest.
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(-1e15, 1e15))
         };
         let cell = |row: &Value, f: &Option<Vec<String>>| -> String {
             match f.as_ref().and_then(|p| get_path(row, p)) {
@@ -1801,6 +1805,11 @@ fn split_rules(css: &str) -> Vec<String> {
                 cur.push(b[i]);
                 i += 1;
             }
+            continue;
+        }
+        if c == '}' && depth == 0 {
+            // A stray closing brace would close the scoping wrapper early: drop it.
+            i += 1;
             continue;
         }
         cur.push(c);

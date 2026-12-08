@@ -688,7 +688,7 @@ of `yarn test`.
   totals over 8 / 32 KiB refused `too_many`. Feature `blocks` adds the optional `vam-page` dep;
   `vam-orchestrator` enables it (`cargo tree -e features` pasted to show `vam-runtime` does not pull
   `vam-page`). Tests: `html_block`, `html_static` (check side), `html_cap`.
-- [x] **PP-1c.5** (W3, VAM; BK-R32, R26, R15, R70, R71, R41, R45, R16, R77, R78, R67, R66):
+- [ ] **PP-1c.5** (unit side done in VAM PR 360; scenarios in W4) (W3, VAM; BK-R32, R26, R15, R70, R71, R41, R45, R16, R77, R78, R67, R66):
   `blocks/render.rs`: `render(checked, snapshot, theme, files) -> Result<CleanPage, Vec<Issue>>`
   (gap G1, G2). HTML only from host templates in `spec/page/blocks/templates/` (one small template
   per component, `include_str!`, filled by an escaping writer, no template engine) and host CSS
@@ -701,14 +701,14 @@ of `yarn test`.
   map to the runtime's `data-vam-sort`/`data-vam-filter`. Tests: `render`, `template_allowlist`
   (every tag and class in output comes from the templates), `host_css` (snapshot), `tabs`, `when`,
   `tone_maps`, `escaping`, `interpolation`, `nulls`, `row_limit`, `pure` (render side).
-- [x] **PP-1c.6** (W3, VAM; BK-R43, R20, R93): `blocks/format.rs`: `money number percent date
+- [ ] **PP-1c.6** (unit side done in VAM PR 360; scenarios in W4) (W3, VAM; BK-R43, R20, R93): `blocks/format.rs`: `money number percent date
   datetime ago` with theme `locale` and `currency` (defaults `en`/`EUR`), `money(v, "USD")`,
   `percent` reads a fraction, a fixed separator and month-name table (question 4), `ago` from
   `theme.now`, datetimes in UTC (gap G1). `blocks/svg.rs`: BarChart (stacked, horizontal),
   LineChart (area), PieChart (donut) as inline SVG with `--vam-*` fills, axis labels thinned, at most
   6 series, the first 200 points then a "200 of N points" note, no script, no `href` but `#id`.
   Tests: `formats`, `chart_points`, chart SVG cases (each passes `vam_page::clean`).
-- [x] **PP-1c.7** (W3, VAM; BK-R22, R59, R60, R61, R94, R95, R18, R27): Form and Button markup
+- [ ] **PP-1c.7** (unit side done in VAM PR 360; scenarios in W4) (W3, VAM; BK-R22, R59, R60, R61, R94, R95, R18, R27): Form and Button markup
   (`<form data-vam-action>`, field names on inputs, hidden inputs for `values`, submit, the
   `[data-vam-message]` slot, one form per row in Table actions); `confirm:` as a `popover` div with
   a `popovertarget` opener and the real submit inside, no runtime attribute; `Html` inserted with no

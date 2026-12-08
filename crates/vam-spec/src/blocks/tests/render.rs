@@ -537,6 +537,30 @@ mod charts {
         b[i..b.find("</svg>").unwrap() + 6].to_string()
     }
 
+    /// BK-R20: hostile numbers (near f64::MAX, mixed signs) draw a chart instead of panicking.
+    #[test]
+    fn extreme_values_do_not_panic_any_chart() {
+        let d = json!({"rows": [
+            {"m": "a", "a": 1e308, "b": -1e308},
+            {"m": "b", "a": -1.7e308, "b": 1.7e308},
+            {"m": "c", "a": 0.0, "b": 5e-324}
+        ]});
+        for src in [
+            "root = Page(\"T\", [LineChart(data.rows, \"m\", [\"a\", \"b\"], area: true)])\n",
+            "root = Page(\"T\", [BarChart(data.rows, \"m\", [\"a\", \"b\"], stacked: true)])\n",
+            "root = Page(\"T\", [BarChart(data.rows, \"m\", \"a\", horizontal: true)])\n",
+            "root = Page(\"T\", [PieChart(data.rows, \"m\", \"a\")])\n",
+        ] {
+            let p = ok(src, &d);
+            assert!(p.body.contains("<svg"), "{src}");
+            assert!(
+                !p.body.contains("NaN") && !p.body.contains("inf"),
+                "{src}: {}",
+                p.body
+            );
+        }
+    }
+
     /// BK-R20: server-drawn inline SVG, no script, no outside href.
     #[test]
     fn a_bar_chart_is_inline_svg_with_one_rect_per_point_and_no_script_or_href() {
@@ -1050,6 +1074,29 @@ mod html_blocks {
         assert!(e[0].message.contains("data-vam"));
         let c = bypass("root = Page(\"T\", [Html(\"\"\"<p DATA-VAM-GO=\"x\">y</p>\"\"\")])\n");
         assert!(render(&c, &data(), &theme(), &Files::default()).is_err());
+    }
+
+    /// BK-R61: a stray closing brace cannot close the wrapper and leak a page-wide rule.
+    #[test]
+    fn a_stray_closing_brace_cannot_escape_the_wrapper() {
+        let c = bypass("root = Page(\"T\", [Html(\"\"\"<p>x</p><style>p{color:red}} body{background:red} .z{</style>\"\"\")])\n");
+        if let Ok(p) = render(&c, &data(), &theme(), &Files::default()) {
+            let top: String = {
+                // Text outside every block: what is left after removing the wrapped rules.
+                let i = p.css.find(".vam-b-html-1").expect("scoped");
+                p.css[i..].to_string()
+            };
+            assert!(
+                !top.contains("}body") && !top.contains("} body"),
+                "{}",
+                p.css
+            );
+            assert!(
+                !p.css.lines().any(|l| l.trim_start().starts_with("body")),
+                "{}",
+                p.css
+            );
+        }
     }
 
     /// BK-R61

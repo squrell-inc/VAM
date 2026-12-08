@@ -326,7 +326,7 @@ pub(crate) fn line(c: &Chart<'_>, area: bool) -> String {
             o.push_str(&text_at(px(ci), y1 + 16.0, "middle", &clip(cat, 10)));
         }
     }
-    let base = sy(0.0f64.clamp(tmin, tmax));
+    let base = sy(0.0f64.max(tmin).min(tmax)); // never panics, even on a NaN axis
     for (si, s) in c.series.iter().enumerate() {
         // Contiguous runs of present values.
         let mut runs: Vec<Vec<(usize, f64)>> = Vec::new();
