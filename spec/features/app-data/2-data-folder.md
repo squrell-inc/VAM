@@ -173,8 +173,8 @@ Contract: POST /v1/page-templates/{pageId}/copy, 200
 Status: pending
 
 **DF-R27** WHEN the operator docs are built THE SYSTEM SHALL say in `docs/src/content/docs/security/secrets-proxy.md` to set `VAMD_SECRETS_MASTER_KEY` from the secret manager in production, that the fallback key file sits beside the state database (`secrets.rs:1474-1522`, replacing the stale `:1150-1182`), and that app data is not encrypted by it.
-Proves: Unproven (docs build and review)
-Status: pending
+Proves: docs/src/content/docs/security/secrets-proxy.md (vault section), docs build and review
+Status: met
 
 ## Scenarios to add (pending)
 

@@ -299,7 +299,7 @@ Group A, buildable now (no lane 4 or 2a code):
   tree's `app-data.json` when one exists; with a running run it takes the AD-5c.7 path. No
   `app-data.json` or a null checkpoint: unchanged. Acceptance: `cargo test -p vam-orchestrator
   --lib session_end::` dead-tree tests for the three cases; regression scenarios in the CI line.
-- [ ] `AD-5c.9` Docs (DF-R27). `docs/src/content/docs/security/secrets-proxy.md:35`: production
+- [x] `AD-5c.9` Docs (DF-R27). `docs/src/content/docs/security/secrets-proxy.md:35`: production
   note (`VAMD_SECRETS_MASTER_KEY` from the secret manager), key file beside the state database
   citing `secrets.rs:1474-1522` instead of `:1150-1182`, app data not encrypted by this key.
   Also the three events in `telemetry/event-catalog.md` and the two limits in the settings table
