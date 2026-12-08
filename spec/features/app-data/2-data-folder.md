@@ -1,0 +1,197 @@
+---
+feature: app-data
+code: DF
+lane: feat/app-data
+phase: 5c
+title: App data folder
+status: approved
+approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
+approved_at: 2026-12-08T09:50Z
+design: design/pages-app-data.md on feat/app-data (sections 2, 3, 4.1 to 4.3, 5, 6, 8 phase 5c, 9); https://claude.ai/artifact/TFPTxXfP69ZgMpBLJkVqxn
+tracker: https://claude.ai/artifact/CF1jcYoZCJuyuKh6TQWMMB
+owner_approval: Roshan 2026-12-08 09:05Z (all design recommendations)
+repos:
+  - VAM           # manifest entry, app_data checkpoint, compose on stop and crash, snapshot fields, docs note
+new_routes: []
+changed_routes:
+  - POST /v1/pages/{pageId}/calls             # reply gains `durable`
+  - POST /v1/page-templates/{pageId}/copy     # data folder created empty, snapshot fields null
+  - GET /v1/pages/{id}                        # app page with no live session renders from `snapshot_manifest`
+depends_on_specs:
+  - 5b result = go
+  - app-data-1-checkpoint-spike.md (5b): kill test and timings; this spec builds only after its go.
+  - page-apps-1-page-apps.md (4): `page.json`, `dataFolder` slot, call route, `RunAppHandler`, template copy, server render.
+  - artifacts-dashboard-1-store-viewer.md (2a): `pages` record and page-version GET.
+locked_decisions_relied_on:
+  - Declared data folders keep their newest frozen copy when the rest of the workspace rolls back, deviating from decision 12; approved 8 Dec 09:05Z on condition of the 5b go.
+  - Only a frozen image is trusted; "a copy of a filesystem nobody froze is not a commit" (`crates/vam-runtime/src/freeze.rs`).
+  - A stop, a guest crash and a vamd restart with a running run end as `Disposition::Stopped` (`session_end.rs:11-15`, `:1164-1168`).
+  - Design answers 1, 3, 5 to 9: exempt one data folder; writes outside it follow normal rollback; `app_data` flag on `CommitTurnRequest`; `durable` on lane 4's reply; `snapshot_manifest` and `snapshot_at` on lane 2's page; snapshot kept in the data folder; checkpointed data stays after a stop.
+---
+
+# 5c: App data folder
+
+Notes: line numbers are VAM `193165b`. The design names the entry `data.dir` in `app.json`; lane 4's
+manifest is now `page.json` with a `dataFolder` slot, so this spec writes the entry there. The 5a leak
+fix and external databases are not here.
+
+## Intent
+
+An app's data folder survives a stop, a guest crash and a vamd restart. After each app call the guest
+freezes and vamd keeps a copy of only the data folder; on a stop or crash, HEAD is the last turn commit
+with the data folder replaced by that copy. The call reply says whether the data is durable.
+
+## Out of scope
+
+- URL secret leak fix (5a); the spike itself (5b); external database connectors (Later).
+- Full workspace commit after a write burst, fork rules, encryption of app data at rest (Later).
+- New tables, routes, connector types, built-in tools or bridge messages (none in the design).
+
+## Requirements
+
+**DF-R1** WHEN `page_publish` checks an app `page.json` with `dataFolder` THE SYSTEM SHALL accept it only as a relative folder path (such as `data/`, trailing slash optional) of 1 to 4 valid workspace names relative to the app folder, with no `..`, no leading `/`, no `.vam` and no link, else `manifest_invalid` at `/dataFolder`.
+Proves: Unproven (unit tests: vam-orchestrator app manifest dataFolder)
+Status: pending
+
+**DF-R28** WHEN vamd reads a valid `dataFolder` value THE SYSTEM SHALL normalise it without the trailing slash, so `data/` and `data` name the same folder.
+Proves: Unproven (unit tests: vam-orchestrator app manifest dataFolder normalised)
+Status: pending
+
+**DF-R2** WHEN an app `page.json` names both `dataFolder` and `snapshot` and the snapshot is not inside the data folder THE SYSTEM SHALL answer `manifest_invalid` at `/snapshot`.
+Proves: Unproven (unit tests: vam-orchestrator app manifest snapshot in data folder)
+Status: pending
+
+**DF-R3** WHEN a session starts THE SYSTEM SHALL read the `dataFolder` entries of the app manifests in HEAD as the session's data folders.
+Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
+Status: pending
+
+**DF-R29** WHEN the session's data folders are read at start THE SYSTEM SHALL write `{dirs, checkpoint: null}` to `drive9/sessions/<sid>/app-data.json` by atomic rename.
+Proves: Unproven (unit tests: vam-orchestrator app-data.json written at session start)
+Status: pending
+
+**DF-R4** WHEN a `dataFolder` in HEAD resolves outside its app folder THE SYSTEM SHALL leave it out of `dirs` and write event `vam.v1.workspace.app_data_dir_refused`.
+Proves: a-data-folder-outside-the-app-folder-is-not-kept
+Status: pending
+
+**DF-R5** WHEN a manifest is edited during a session to add or change a `dataFolder` THE SYSTEM SHALL keep the set read at session start until the next session.
+Proves: a-data-folder-named-mid-session-is-not-kept
+Status: pending
+
+**DF-R6** WHEN the vsock proto is built THE SYSTEM SHALL have `CommitTurnRequest` field `bool app_data = 5` (`proto/vam/v1/vsock_rpc.proto:317-322`).
+Proves: Unproven (unit tests: vam-orchestrator commit turn app_data decode)
+Status: pending
+
+**DF-R7** WHEN a `RunAppHandler` call has run a handler THE SYSTEM SHALL have the guest `syncfs` and freeze through the existing freeze guard, never overlapping a turn commit.
+Proves: an-app-call-reply-says-durable-after-the-checkpoint
+Status: pending
+
+**DF-R30** WHEN the guest has frozen after a handler run THE SYSTEM SHALL have it send `CommitTurn` with `app_data` true, in an app session or a run's session.
+Proves: an-app-call-reply-says-durable-after-the-checkpoint
+Status: pending
+
+**DF-R8** WHEN vamd gets `CommitTurn` with `app_data` true THE SYSTEM SHALL read only the session's data folders from the frozen image into chunks, answer `manifest_hash` = the subtree manifest, write no turn commit row and ignore `round`.
+Proves: an-app-call-reply-says-durable-after-the-checkpoint
+Status: pending
+
+**DF-R9** WHEN a checkpoint's chunks are stored THE SYSTEM SHALL then update `checkpoint {manifest_hash, taken_at_ms}` in `app-data.json` by atomic rename, so a host crash before it keeps the previous pointer.
+Proves: Unproven (unit tests: vam-orchestrator app-data pointer written after chunks)
+Status: pending
+
+**DF-R10** WHEN an `app_data` commit arrives with no handler run since the last checkpoint THE SYSTEM SHALL refuse it with `FailedPrecondition`.
+Proves: Unproven (unit tests: vam-orchestrator app_data commit without call)
+Status: pending
+
+**DF-R11** WHEN the session is a process guest (directory backend) THE SYSTEM SHALL copy the data folders from the session tree instead of the image.
+Proves: an-app-call-reply-says-durable-after-the-checkpoint
+Status: pending
+
+**DF-R12** WHEN a data folder is over `VAMD_APP_DATA_MAX_BYTES` (256 MiB) or `VAMD_APP_DATA_MAX_ENTRIES` (10,000), the read passes 5 s, or the read fails THE SYSTEM SHALL thaw at once, keep the previous checkpoint and write event `vam.v1.workspace.app_data_checkpoint_failed`.
+Proves: a-data-folder-over-its-limit-is-not-durable
+Status: pending
+
+**DF-R13** WHEN an app call finishes THE SYSTEM SHALL return `durable` true in the call reply if the checkpoint after it succeeded, and false otherwise, the result still returned.
+Proves: an-app-call-reply-says-durable-after-the-checkpoint; a-data-folder-over-its-limit-is-not-durable
+Contract: POST /v1/pages/{pageId}/calls, 200
+Status: pending
+
+**DF-R14** WHEN the session has no data folders THE SYSTEM SHALL take no checkpoint and return `durable` false.
+Proves: Unproven (unit tests: vam-orchestrator app call durable without data folder)
+Status: pending
+
+**DF-R15** WHEN a session ends `Stopped` (stop, guest crash, vamd restart with a running run) THE SYSTEM SHALL make HEAD the last turn commit plus host `.vam/`, with each data folder replaced by the newer of its checkpoint and the base's copy.
+Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back; app-data-survives-a-guest-crash-from-its-last-checkpoint
+Status: pending
+
+**DF-R31** WHEN a `Stopped` end keeps a data folder from its checkpoint THE SYSTEM SHALL write event `vam.v1.workspace.app_data_kept`.
+Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
+Status: pending
+
+**DF-R16** WHEN vamd restarts and finds a dead tree with no running run THE SYSTEM SHALL commit it live as today but replace each data folder by its checkpoint from `app-data.json` when one exists.
+Proves: a-vamd-restart-keeps-app-data-from-its-last-checkpoint
+Status: pending
+
+**DF-R17** WHEN a session ends cleanly (run done, idle, park, app idle end) THE SYSTEM SHALL commit the live tree, data folders included, as today.
+Proves: an-app-call-reply-says-durable-after-the-checkpoint
+Status: pending
+
+**DF-R18** WHEN a session ends `Stopped` THE SYSTEM SHALL roll back files written outside the data folders, by the handler or by tools, to the last turn commit.
+Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
+Status: pending
+
+**DF-R19** WHEN a checkpoint subtree cannot be read at the end THE SYSTEM SHALL use the base's data folder, write an event and finish the end.
+Proves: Unproven (unit tests: vam-storage compose with unreadable subtree)
+Status: pending
+
+**DF-R20** WHEN storage composes an end THE SYSTEM SHALL offer `WorkspaceManager::checkpoint_data(session, dirs)` and `compose_with_subtrees(base, overlay, dirs)` beside `compose_with_host_dir` (`workspace.rs:1504`).
+Proves: Unproven (unit tests: vam-storage checkpoint_data and compose_with_subtrees)
+Status: pending
+
+**DF-R21** WHEN a stop summary is written into the conversation THE SYSTEM SHALL list the kept data folders and the checkpoint time and leave them out of the rolled-back list.
+Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
+Status: pending
+
+**DF-R22** WHEN vamd starts THE SYSTEM SHALL add `snapshot_manifest` TEXT NULL and `snapshot_at` INTEGER NULL (ms) to `pages`.
+Proves: Unproven (unit tests: vam-orchestrator pages snapshot columns)
+Status: pending
+
+**DF-R23** WHEN HEAD moves at the end of a session in a Space with app pages THE SYSTEM SHALL read each app's snapshot file from the new HEAD and, if it is a JSON object within lane 4's 1 MiB cap, set `snapshot_manifest` and `snapshot_at`.
+Proves: a-bad-later-snapshot-keeps-the-last-good-one
+Status: pending
+
+**DF-R24** WHEN the snapshot file is missing, not JSON or over the cap at that point THE SYSTEM SHALL keep the last good `snapshot_manifest` and `snapshot_at`.
+Proves: a-bad-later-snapshot-keeps-the-last-good-one
+Status: pending
+
+**DF-R25** WHEN lane 2's page-version GET renders an app page with no live session and `snapshot_manifest` is set THE SYSTEM SHALL read the snapshot from `snapshot_manifest`.
+Proves: a-bad-later-snapshot-keeps-the-last-good-one
+Contract: GET /v1/pages/{id}, 200
+Status: pending
+
+**DF-R26** WHEN a template is copied THE SYSTEM SHALL create the copy's data folder empty, drop every file under it, and start the copy's `snapshot_manifest` and `snapshot_at` null.
+Proves: a-template-copy-starts-with-an-empty-data-folder
+Contract: POST /v1/page-templates/{pageId}/copy, 200
+Status: pending
+
+**DF-R27** WHEN the operator docs are built THE SYSTEM SHALL say in `docs/src/content/docs/security/secrets-proxy.md` to set `VAMD_SECRETS_MASTER_KEY` from the secret manager in production, that the fallback key file sits beside the state database (`secrets.rs:1474-1522`, replacing the stale `:1150-1182`), and that app data is not encrypted by it.
+Proves: Unproven (docs build and review)
+Status: pending
+
+## Scenarios to add (pending)
+
+VAM `e2e/scenarios/` (process):
+- `app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back`
+- `an-app-call-reply-says-durable-after-the-checkpoint`
+- `a-data-folder-over-its-limit-is-not-durable`
+- `a-data-folder-outside-the-app-folder-is-not-kept`
+- `a-data-folder-named-mid-session-is-not-kept`
+- `a-vamd-restart-keeps-app-data-from-its-last-checkpoint`
+- `a-template-copy-starts-with-an-empty-data-folder`
+- `a-bad-later-snapshot-keeps-the-last-good-one`
+
+VAM `e2e/scenarios/` (firecracker):
+- `app-data-survives-a-guest-crash-from-its-last-checkpoint`
+
+## Spec changes
+
+| date | requirement | class | approved by | PR | note |
+|---|---|---|---|---|---|
