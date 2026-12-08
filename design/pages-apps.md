@@ -195,10 +195,9 @@ Same frame and `VsockEnvelope` as `ExecuteTask` on guest port 52 (`driver.rs` di
 - Guest reuses `exec.rs` subprocess code (uid 1000, `env_clear`, rlimits, Landlock, process-group kill on timeout) with two differences from `ExecuteTool`: **no proxy variables and no `VAM_SECRET_*` or placeholder variables**, and argv comes from the manifest, not the skills registry.
 - On exit 0 with `ok: true` and a `state` object, the guest writes `state` to `snapshot_path` (temp file + rename).
 
-### 4.3 Read the snapshot: `GET /v1/pages/{pageId}/snapshot`
+### 4.3 Read the snapshot
 
-Owner (and later lane 3 viewers). Response `{ "state": {…}, "asOf": "…", "source": "committed" | "live" }`.
-No VM: vamd reads the snapshot file from the workspace HEAD. If a session is live for the owner, vamd reads the file through the guest's in-process `read_file` builtin (no boot) so it is fresh. 404 `no_snapshot` when absent (page shows its empty state).
+Withdrawn (Blocks research, 8 Dec): no snapshot route. vamd reads the snapshot file itself when it renders the page for lane 2's page-version GET: from the workspace HEAD with no VM, or through the guest's in-process `read_file` builtin when a session is live for the owner, so it is fresh. With no snapshot the page shows its empty state.
 
 ### 4.4 Templates
 
@@ -219,15 +218,15 @@ Copy = new Space for the caller (same `agentUrn`, `created_via = 'api'`), the ap
 - cwd = app folder. Writes anywhere in the workspace are allowed (inside is free); only the data folder survives a stop (lane 5).
 - No network, no secrets, no model, no tools. Time limit from `timeoutSecs`. Limits per process as `exec.rs` (30 s CPU, 1 GiB, 64 processes).
 
-### 4.6 Bridge v1 messages needed (lane 1 defines them)
+### 4.6 Showing new data (server render) and bridge messages
+
+Changed by the Blocks research (approved 8 Dec 09:05Z). The runtime does **not** fill the page from state. After each action, and at open, Squrell-App reads lane 2's page-version GET; vamd renders the Blocks page with the newest snapshot and the app rebuilds the frame with `restore` (lane 1 §4.4), keeping the screen and scroll position. No new route.
 
 - Frame to app: **action** (`name`, `values`, `tickId`).
-- App to frame: **action result** (`tickId`, `state`, `message`), **action error** (`tickId`, `code`, `message`), **state** (`state`, `asOf`, on open).
-- Runtime must support: show a tick at once on press, roll it back on action error, and fill the page from `state`. All text from a handler is plain text, never HTML.
-
-### 4.7 Built-in tools
-
-None new. `page_publish` (lane 2) gains the kind `app` check above (side effect: same class as lane 2).
+- App to frame: **action result** (`tickId`, `message`), **action error** (`tickId`, `code`, `message`).
+- Runtime: show a tick at once on press and roll it back on action error. All handler text is plain text, never HTML.
+- vamd converts form string values to the manifest types (`"17"` to `17`) before its input check.
+- `page.json` gains an optional `schema` (shape of `snapshot.json`); if absent the shape is inferred from `snapshot.json`. At least one must exist at publish.
 
 ## 5. Permissions and safety
 
@@ -273,7 +272,7 @@ None new. `page_publish` (lane 2) gains the kind `app` check above (side effect:
 
 ## 8. Phases
 
-1. **Page apps**: call route, `RunAppHandler`, app sessions with idle end, snapshot route, page error display and tick rollback, then template routes and "Use this" / "Change this" in Squrell-App. Size M. Depends on lane 1 (bridge v1, runtime state), lane 2 (page/version records), lane 5 (data folder).
+1. **Page apps**: call route, `RunAppHandler`, app sessions with idle end, server render after each call, page error display and tick rollback, then template routes and "Use this" / "Change this" in Squrell-App. Size M. Depends on lane 1 (bridge v1, runtime state), lane 2 (page/version records), lane 5 (data folder).
 
 One phase: templates are small (S) and need the call path to be useful; building them last in the same spec keeps one review.
 
@@ -286,7 +285,7 @@ One phase: templates are small (S) and need the call path to be useful; building
 5. How long may a machine idle after the last call? Recommended: 300 s, node setting `VAMD_APP_IDLE_SECS`.
 6. Add the template routes, with templates shared inside the org only? **Your choice (open).** Recommended: yes; marketplace later.
 7. If an agent run is live in the same Space, do calls go into that session? Recommended: yes.
-8. Snapshot route `GET /v1/pages/{id}/snapshot`. **Your choice (open), found in design.** Recommended: yes; lane 2's pinned assets go stale after the first call.
+8. Snapshot route `GET /v1/pages/{id}/snapshot`. Withdrawn: replaced by server render through lane 2's page-version GET (Blocks research, 8 Dec).
 9. New column `sessions.origin` and table `page_app_calls`. **Your choice (open), found in design** (the column). Recommended: yes.
 10. Run start while an app session is live: end it first or adopt it? **Your choice (open), found in design.** Recommended: end and commit first; adopt later.
 11. Which agent does a template copy use? Recommended: the template's `agentUrn`; refuse if the copier may not run it.
