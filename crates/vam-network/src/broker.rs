@@ -274,6 +274,8 @@ struct PreparedCall {
     secret_bound: bool,
     /// A journaled write the caller must commit before sending (CN-4.7).
     ticket: Option<Box<dyn crate::connection::WriteTicket>>,
+    /// The host traces name: the guest's form when a URL-site secret changed it (ES-R4).
+    shown_host: String,
 }
 
 /// A refused destination and the rule that refused it.
@@ -420,7 +422,7 @@ impl BrokerGate {
                 cap,
                 current + req_len
             );
-            eprintln!("[egress:trace] Quota Error: {}", err);
+            egress_trace(format!("Quota Error: {}", err));
             return Err(VamNetworkError::EgressForbidden { reason: err });
         }
         Ok(())
@@ -428,28 +430,38 @@ impl BrokerGate {
 
     fn phase1(&self, req: &mut EgressRequest) -> Result<SecretInjectionPlan, VamNetworkError> {
         let bindings = self.bindings();
+        // The URL as the guest sent it: after phase 1 it may hold a URL-site secret (ES-R4).
+        let raw_url = req.url.clone();
         match phase1_substitute_url_secrets(req, &bindings, &*self.secret_provider) {
             Ok(plan) => {
-                eprintln!("[egress:trace] Secret Injection Phase 1 URL: {}", req.url);
+                egress_trace(format!("Secret Injection Phase 1 URL: {}", raw_url));
                 Ok(plan)
             }
             Err(err) => {
-                eprintln!("[egress:trace] Secret Injection Phase 1 Error: {}", err);
+                egress_trace(format!("Secret Injection Phase 1 Error: {}", err));
                 Err(err)
             }
         }
     }
 
+    /// `shown_host` replaces `host` in the refusal (ES-R3).
     fn phase2(
         &self,
         req: &mut EgressRequest,
         host: &str,
+        shown_host: &str,
         plan: &SecretInjectionPlan,
     ) -> Result<(), VamNetworkError> {
         let bindings = self.bindings();
         if let Err(err) = phase2_inject_secrets(req, &bindings, &*self.secret_provider, host, plan)
         {
-            eprintln!("[egress:trace] Secret Injection Phase 2 Error: {}", err);
+            let err = match err {
+                VamNetworkError::EgressForbidden { reason } => VamNetworkError::EgressForbidden {
+                    reason: shown(reason, host, shown_host),
+                },
+                other => other,
+            };
+            egress_trace(format!("Secret Injection Phase 2 Error: {}", err));
             return Err(err);
         }
         Ok(())
@@ -472,7 +484,13 @@ impl BrokerGate {
         crate::policy::is_ip_denied(ip)
     }
 
-    async fn lookup_host(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, GateError> {
+    /// `shown_host` names the host in messages (ES-R3); `host` is the one resolved.
+    async fn lookup_host(
+        &self,
+        host: &str,
+        shown_host: &str,
+        port: u16,
+    ) -> Result<Vec<SocketAddr>, GateError> {
         if let Some(ip) = parse_ip_literal(host) {
             return Ok(vec![SocketAddr::new(ip, port)]);
         }
@@ -482,13 +500,17 @@ impl BrokerGate {
             .await
             .map_err(|err| GateError::Internal(format!("resolver task failed: {err}")))?
             .map_err(|err| {
-                let message = format!("Failed to resolve host '{}': {}", host, err);
-                eprintln!("[egress:trace] DNS Resolution Error: {}", message);
+                let message = shown(
+                    format!("Failed to resolve host '{}': {}", shown_host, err),
+                    host,
+                    shown_host,
+                );
+                egress_trace(format!("DNS Resolution Error: {}", message));
                 GateError::Resolution(message)
             })?;
         if addrs.is_empty() {
-            let message = format!("No IP addresses found for host '{}'", host);
-            eprintln!("[egress:trace] DNS No IP Found: {}", message);
+            let message = format!("No IP addresses found for host '{}'", shown_host);
+            egress_trace(format!("DNS No IP Found: {}", message));
             return Err(GateError::Resolution(message));
         }
         Ok(addrs)
@@ -496,13 +518,17 @@ impl BrokerGate {
 
     /// DNS, platform IP floor, host decision, port check. Returns the pinned
     /// address and the rule that allowed it, or the refusal and its rule.
+    ///
+    /// `shown_host` is the host every message names: the host as the guest wrote it when a
+    /// URL-site secret was substituted into it (ES-R3), else `host`. Every check uses `host`.
     async fn check_destination_inner(
         &self,
         host: &str,
+        shown_host: &str,
         port: u16,
         scheme: &str,
     ) -> Result<(GateDecision, String), Denial> {
-        eprintln!("[egress:trace] Resolving host {}:{}...", host, port);
+        egress_trace(format!("Resolving host {}:{}...", shown_host, port));
         let fixture = self.fixture_addr_for(host);
         // TEST ONLY: the one redirected host is pinned to its loopback server. The authorizer
         // and the port check below still decide; only DNS and the IP floor are skipped.
@@ -513,7 +539,7 @@ impl BrokerGate {
         let pinned_override = fixture.or(redirected);
         let lookup = match pinned_override {
             Some(addr) => Ok(vec![addr]),
-            None => self.lookup_host(host, port).await,
+            None => self.lookup_host(host, shown_host, port).await,
         };
         let addrs = match lookup {
             Ok(addrs) => addrs,
@@ -528,7 +554,7 @@ impl BrokerGate {
                 {
                     return Err(Denial {
                         error: GateError::Denied(denied_by_rule_message(
-                            host,
+                            shown_host,
                             &rule,
                             owner_can_allow,
                         )),
@@ -550,7 +576,7 @@ impl BrokerGate {
                     "Egress target IP '{}' is in the Protected Destination Deny Set",
                     ip
                 );
-                eprintln!("[egress:trace] SSRF Protection Blocked: {}", err);
+                egress_trace(format!("SSRF Protection Blocked: {}", err));
                 return Err(Denial {
                     error: GateError::Denied(err),
                     rule: PLATFORM_IP_FLOOR_RULE.to_string(),
@@ -561,21 +587,22 @@ impl BrokerGate {
             }
         }
         let Some(pinned_ip) = pinned_ip else {
-            let message = format!("No IP addresses found for host '{}'", host);
-            eprintln!("[egress:trace] DNS No IP Found: {}", message);
+            let message = format!("No IP addresses found for host '{}'", shown_host);
+            egress_trace(format!("DNS No IP Found: {}", message));
             return Err(Denial {
                 error: GateError::Resolution(message),
                 rule: "name resolution".to_string(),
             });
         };
-        eprintln!("[egress:trace] Resolved IP {} -> {}", host, pinned_ip);
+        egress_trace(format!("Resolved IP {} -> {}", shown_host, pinned_ip));
 
         let snapshot = self.policy_container.load();
         let rule = match &self.authorizer {
             Some(authorizer) => match authorizer.authorize(&normalize_host(host)) {
                 EgressAuthorization::Allow { rule } => {
                     if let Decision::Deny(reason) = allow_port(&snapshot, host, port) {
-                        eprintln!("[egress:trace] Port Check Failed: {}", reason);
+                        let reason = shown(reason, host, shown_host);
+                        egress_trace(format!("Port Check Failed: {}", reason));
                         return Err(Denial {
                             error: GateError::Denied(reason),
                             rule: PORT_ALLOWLIST_RULE.to_string(),
@@ -587,8 +614,8 @@ impl BrokerGate {
                     rule,
                     owner_can_allow,
                 } => {
-                    let reason = denied_by_rule_message(host, &rule, owner_can_allow);
-                    eprintln!("[egress:trace] Policy Check Failed: {}", reason);
+                    let reason = denied_by_rule_message(shown_host, &rule, owner_can_allow);
+                    egress_trace(format!("Policy Check Failed: {}", reason));
                     return Err(Denial {
                         error: GateError::Denied(reason),
                         rule,
@@ -597,7 +624,8 @@ impl BrokerGate {
             },
             None => {
                 if let Decision::Deny(reason) = allow_destination(&snapshot, host, port) {
-                    eprintln!("[egress:trace] Policy Check Failed: {}", reason);
+                    let reason = shown(reason, host, shown_host);
+                    egress_trace(format!("Policy Check Failed: {}", reason));
                     return Err(Denial {
                         error: GateError::Denied(reason),
                         rule: String::new(),
@@ -666,32 +694,31 @@ impl BrokerGate {
         let req_len = (req.url.len() + req.body.len()) as u64;
         self.enforce_quota(req_len)?;
 
-        eprintln!(
-            "[egress:trace] Incoming Guest Egress {} {}",
-            req.method, req.url
-        );
+        egress_trace(format!("Incoming Guest Egress {} {}", req.method, req.url));
 
         let plan = self.phase1(&mut req)?;
-        let url = reqwest::Url::parse(&req.url).map_err(|err| {
-            let message = format!(
-                "Invalid effective URL after secret injection '{}': {}",
-                req.url, err
-            );
-            eprintln!("[egress:trace] Effective URL Parse Error: {}", message);
-            VamNetworkError::EgressForbidden { reason: message }
+        // Phase 1 already checked both URLs; these refusals stay fixed text, with no URL (ES-R2).
+        let url = reqwest::Url::parse(&req.url).map_err(|_| {
+            egress_trace("Effective URL Parse Error".to_string());
+            VamNetworkError::EgressForbidden {
+                reason: "Invalid URL after secret substitution".to_string(),
+            }
         })?;
         let host = url
             .host_str()
             .ok_or_else(|| {
-                eprintln!(
-                    "[egress:trace] Effective URL must specify a host: {}",
-                    req.url
-                );
+                egress_trace("Effective URL must specify a host".to_string());
                 VamNetworkError::EgressForbidden {
                     reason: "Effective URL must specify a host".to_string(),
                 }
             })?
             .to_string();
+        // The host messages and traces name (ES-R3): the guest's own form once a URL-site
+        // secret was substituted, which may have changed the host.
+        let shown_host = match (&plan.display_host, plan.url_substituted.is_empty()) {
+            (Some(display), false) => display.clone(),
+            _ => host.clone(),
+        };
         let port = url.port_or_known_default().unwrap_or(443);
         let scheme = url.scheme().to_string();
         {
@@ -712,7 +739,10 @@ impl BrokerGate {
             None => None,
         };
 
-        let (decision, rule) = match self.check_destination_inner(&host, port, &scheme).await {
+        let (decision, rule) = match self
+            .check_destination_inner(&host, &shown_host, port, &scheme)
+            .await
+        {
             Ok(allowed) => allowed,
             Err(denial) => {
                 return Err(EgressFailure {
@@ -730,7 +760,7 @@ impl BrokerGate {
             ticket = source.reserve_write(grant).await?;
             source.attach(grant, &mut req.headers).await?;
         }
-        self.phase2(&mut req, &host, &plan)?;
+        self.phase2(&mut req, &host, &shown_host, &plan)?;
         // Bound by destination, not by this request: see `PreparedEgress::secret_bound`.
         // A connection token counts the same way: this request carries one (`grant`), or the
         // destination is one a connection binding is pinned to (an upstream can echo a token it
@@ -750,6 +780,7 @@ impl BrokerGate {
             rule,
             secret_bound,
             ticket,
+            shown_host,
         })
     }
 }
@@ -767,7 +798,7 @@ impl EgressGate for BrokerGate {
         } else {
             GateMode::Terminate
         };
-        match self.check_destination_inner(host, port, scheme).await {
+        match self.check_destination_inner(host, host, port, scheme).await {
             Ok((decision, rule)) => {
                 self.notify_decision(host, port, "ALLOW", decision.mode, &rule);
                 Ok(decision)
@@ -822,7 +853,7 @@ impl EgressGate for BrokerGate {
         loop {
             let next = current.saturating_add(n);
             if cap > 0 && next > cap {
-                eprintln!("[egress:trace] Quota Error: limit={cap}, attempted={next}");
+                egress_trace(format!("Quota Error: limit={cap}, attempted={next}"));
                 return Err(GateError::QuotaExceeded);
             }
             match self.total_egress_bytes.compare_exchange_weak(
@@ -1069,6 +1100,7 @@ impl EgressBrokerServer {
             decision,
             rule,
             mut ticket,
+            shown_host,
             ..
         } = self.gate.prepare_with_decision(req).await?;
 
@@ -1096,12 +1128,12 @@ impl EgressBrokerServer {
         }
 
         let policy_generation = self.gate.policy_container.load().policy_generation;
-        eprintln!(
-            "[egress:trace] Policy Allowed Dispatching outbound {} to https://{}:{}",
+        egress_trace(format!(
+            "Policy Allowed Dispatching outbound {} to https://{}:{}",
             req.method,
-            host,
+            shown_host,
             decision.addr.port()
-        );
+        ));
         if let Some(ref cb) = self.gate.decision_callback {
             cb(
                 host,
@@ -1139,16 +1171,19 @@ impl EgressBrokerServer {
         let resp = builder
             .send()
             .await
-            .map_err(|err| VamNetworkError::Internal(format!("Outbound HTTP failed: {}", err)))?;
+            // reqwest names the URL in its error, and the URL holds any URL-site secret (ES-R5).
+            .map_err(|err| {
+                VamNetworkError::Internal(format!("Outbound HTTP failed: {}", err.without_url()))
+            })?;
 
         let status_code = resp.status().as_u16();
         if let Some(ticket) = ticket.as_mut() {
             ticket.answered(status_code);
         }
-        eprintln!(
-            "[egress:trace] Outbound HTTP Response Status: {}, Body pending",
+        egress_trace(format!(
+            "Outbound HTTP Response Status: {}, Body pending",
             status_code
-        );
+        ));
         let mut headers = HashMap::new();
         for (key, value) in resp.headers() {
             if let Ok(val) = value.to_str() {
@@ -1159,7 +1194,10 @@ impl EgressBrokerServer {
             .bytes()
             .await
             .map_err(|err| {
-                VamNetworkError::Internal(format!("Failed to read response body: {}", err))
+                VamNetworkError::Internal(format!(
+                    "Failed to read response body: {}",
+                    err.without_url()
+                ))
             })?
             .to_vec();
 
@@ -1297,6 +1335,16 @@ fn denied_by_rule_message(host: &str, rule: &str, owner_can_allow: bool) -> Stri
     message
 }
 
+/// `message` with `host` swapped for `shown_host`. A URL-site secret can be part of the real
+/// host, so a message that names it must name the guest's form instead (ES-R3).
+fn shown(message: String, host: &str, shown_host: &str) -> String {
+    if host.is_empty() || host == shown_host {
+        message
+    } else {
+        message.replace(host, shown_host)
+    }
+}
+
 /// Rule recorded when the platform IP floor refuses a resolved address.
 const PLATFORM_IP_FLOOR_RULE: &str = "platform ip floor";
 /// Rule recorded when the host is allowed but the port is not.
@@ -1352,8 +1400,34 @@ fn net_err_to_gate(err: VamNetworkError) -> GateError {
     }
 }
 
+/// One `[egress:trace]` line on stderr. Never pass it a URL after phase 1 or a host taken from
+/// one: a URL-site secret would be in it (ES-R4). Tests read the lines back.
+fn egress_trace(line: String) {
+    eprintln!("[egress:trace] {line}");
+    #[cfg(test)]
+    trace_capture::record(line);
+}
+
+#[cfg(test)]
+mod trace_capture {
+    use std::sync::Mutex;
+
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(super) fn record(line: String) {
+        if let Ok(mut lines) = LINES.lock() {
+            lines.push(line);
+        }
+    }
+
+    pub(super) fn lines() -> Vec<String> {
+        LINES.lock().map(|lines| lines.clone()).unwrap_or_default()
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
+    use super::trace_capture::lines as trace_lines;
     use super::*;
     use std::net::IpAddr;
     use std::time::Duration;
@@ -3390,5 +3464,287 @@ mod tests {
         // A multi-byte host is cut on a character boundary.
         let wide = denied_by_rule_message(&"é".repeat(200), "agent rule internet:*", true);
         assert!(wide.len() <= GUEST_REASON_CAP && wide.ends_with(OWNER_CAN_ALLOW_PHRASE));
+    }
+
+    // ---- ES1: URL secrets never leak into errors or logs ----
+
+    const ES_Q_SECRET: &str = "es-q-secret-7731";
+    const ES_JIRA_TENANT: &str = "es-tenant-7731";
+    const ES_BAD_SECRET: &str = "bad host 7731";
+    const ES_H_SECRET: &str = "es-h-secret-7731";
+
+    struct DenyEveryHost;
+
+    impl EgressAuthorizer for DenyEveryHost {
+        fn authorize(&self, _host: &str) -> EgressAuthorization {
+            EgressAuthorization::Deny {
+                rule: "es-deny".to_string(),
+                owner_can_allow: true,
+            }
+        }
+    }
+
+    fn es_query_binding(placeholder: &str, secret_ref: &str) -> SecretBinding {
+        SecretBinding {
+            binding_id: secret_ref.to_string(),
+            placeholder: placeholder.to_string(),
+            secret_ref: secret_ref.to_string(),
+            allowed_destinations: vec!["*".to_string()],
+            inject_at: Some(vam_spec::v1::InjectionSite {
+                r#type: vam_spec::v1::InjectionSiteType::InjectionSiteQueryParam as i32,
+                key: String::new(),
+            }),
+        }
+    }
+
+    struct EsGate {
+        authorizer: Option<Arc<dyn EgressAuthorizer>>,
+        resolver: Arc<dyn HostResolver>,
+        domains: Vec<String>,
+        ports: (u32, u32),
+        exempt_ip_deny: bool,
+    }
+
+    impl Default for EsGate {
+        fn default() -> Self {
+            Self {
+                authorizer: Some(Arc::new(AllowEveryHost)),
+                resolver: Arc::new(Loopback),
+                domains: vec!["*".to_string()],
+                ports: (443, 443),
+                exempt_ip_deny: true,
+            }
+        }
+    }
+
+    impl EsGate {
+        fn build(self) -> BrokerGate {
+            let snapshot = direct_snapshot(
+                self.domains,
+                vec![AllowedPortRange {
+                    from_port: self.ports.0,
+                    to_port: self.ports.1,
+                    protocol: "tcp".to_string(),
+                }],
+            );
+            let provider = Arc::new(crate::secrets::InMemorySecretProvider::new());
+            provider.insert("q", ES_Q_SECRET);
+            provider.insert("jira", &format!("https://{ES_JIRA_TENANT}.atlassian.net"));
+            provider.insert("bad", ES_BAD_SECRET);
+            provider.insert("h", ES_H_SECRET);
+            let bindings = Arc::new(Mutex::new(vec![
+                es_query_binding("vamsec_q", "q"),
+                es_query_binding("vamsec_jira_base_url", "jira"),
+                es_query_binding("vamsec_bad", "bad"),
+                SecretBinding {
+                    binding_id: "h".to_string(),
+                    placeholder: "vamsec_h".to_string(),
+                    secret_ref: "h".to_string(),
+                    allowed_destinations: vec!["safe.example".to_string()],
+                    inject_at: Some(vam_spec::v1::InjectionSite {
+                        r#type: vam_spec::v1::InjectionSiteType::InjectionSiteHeader as i32,
+                        key: "Authorization".to_string(),
+                    }),
+                },
+            ]));
+            let mut gate = BrokerGate::new(
+                Arc::new(ActivePolicyContainer::new(snapshot)),
+                provider,
+                bindings,
+            )
+            .with_resolver(self.resolver);
+            if let Some(authorizer) = self.authorizer {
+                gate = gate.with_authorizer(authorizer);
+            }
+            if self.exempt_ip_deny {
+                gate = gate.with_ip_deny_exemption();
+            }
+            gate
+        }
+    }
+
+    fn assert_no_secret(label: &str, text: &str) {
+        for secret in [ES_Q_SECRET, ES_JIRA_TENANT, "7731"] {
+            assert!(
+                !text.contains(secret),
+                "{label}: text holds secret material {secret:?}: {text}"
+            );
+        }
+    }
+
+    fn assert_traces_clean() {
+        for line in trace_lines() {
+            assert_no_secret("trace", &line);
+        }
+        let _ = ES_BAD_SECRET;
+        let _ = ES_H_SECRET;
+    }
+
+    // ES-R3
+    #[tokio::test]
+    async fn placeholder_host_denied_by_policy_names_the_placeholder() {
+        let gate = EsGate {
+            authorizer: Some(Arc::new(DenyEveryHost)),
+            ..Default::default()
+        }
+        .build();
+        let err = gate
+            .prepare_request(get_request("https://vamsec_q.example.com/path", None))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("vamsec_q.example.com"), "{err}");
+        assert_no_secret("denial", &err);
+        assert_traces_clean();
+    }
+
+    // ES-R3
+    #[tokio::test]
+    async fn jira_base_url_to_a_denied_tenant_names_the_placeholder() {
+        let gate = EsGate {
+            authorizer: Some(Arc::new(DenyEveryHost)),
+            ..Default::default()
+        }
+        .build();
+        let err = gate
+            .prepare_request(get_request("vamsec_jira_base_url/rest/api/3/search", None))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("vamsec_jira_base_url"), "{err}");
+        assert_no_secret("denial", &err);
+        assert_traces_clean();
+    }
+
+    // ES-R7: the happy paths still substitute.
+    #[tokio::test]
+    async fn allowed_url_secrets_still_substitute() {
+        let gate = EsGate::default().build();
+        let jira = gate
+            .prepare_request(get_request("vamsec_jira_base_url/rest/api/3/search", None))
+            .await
+            .unwrap();
+        assert_eq!(
+            jira.request.url,
+            format!("https://{ES_JIRA_TENANT}.atlassian.net/rest/api/3/search")
+        );
+        let query = gate
+            .prepare_request(get_request("https://api.example.com/v1?key=vamsec_q", None))
+            .await
+            .unwrap();
+        assert_eq!(
+            query.request.url,
+            format!("https://api.example.com/v1?key={ES_Q_SECRET}")
+        );
+        assert_traces_clean();
+    }
+
+    // ES-R1..R6: every refusal path, one table.
+    #[tokio::test]
+    async fn every_refusal_path_keeps_the_secret_out() {
+        let failing_dns =
+            || -> Arc<dyn HostResolver> { Arc::new(FixedResolver { answers: vec![] }) };
+        let rows: Vec<(&str, EsGate, EgressRequest)> = vec![
+            (
+                "placeholder inside brackets",
+                EsGate::default(),
+                get_request("https://[vamsec_q]/x", None),
+            ),
+            (
+                "secret breaks the url",
+                EsGate::default(),
+                get_request("https://vamsec_bad.example.com/x", None),
+            ),
+            (
+                "authorizer denies",
+                EsGate {
+                    authorizer: Some(Arc::new(DenyEveryHost)),
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com/x", None),
+            ),
+            (
+                "authorizer denies after dns failure",
+                EsGate {
+                    authorizer: Some(Arc::new(DenyEveryHost)),
+                    resolver: failing_dns(),
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com/x", None),
+            ),
+            (
+                "dns failure",
+                EsGate {
+                    resolver: failing_dns(),
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com/x", None),
+            ),
+            (
+                "ip floor",
+                EsGate {
+                    exempt_ip_deny: false,
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com/x", None),
+            ),
+            (
+                "port allowlist",
+                EsGate::default(),
+                get_request("https://vamsec_q.example.com:8443/x", None),
+            ),
+            (
+                "policy denies host, no authorizer",
+                EsGate {
+                    authorizer: None,
+                    domains: vec!["other.example".to_string()],
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com/x", None),
+            ),
+            (
+                "policy denies port, no authorizer",
+                EsGate {
+                    authorizer: None,
+                    ..Default::default()
+                },
+                get_request("https://vamsec_q.example.com:8443/x", None),
+            ),
+            (
+                "plain http",
+                EsGate::default(),
+                get_request("http://vamsec_q.example.com/x", None),
+            ),
+            (
+                "header secret to the substituted host",
+                EsGate::default(),
+                get_request("https://vamsec_q.example.com/x", Some("Bearer vamsec_h")),
+            ),
+        ];
+        for (label, gate, request) in rows {
+            let gate = gate.build();
+            let err = gate.prepare_request(request).await;
+            let err = match err {
+                Ok(_) => panic!("{label}: expected a refusal"),
+                Err(err) => err.to_string(),
+            };
+            assert_no_secret(label, &err);
+        }
+
+        // Port 54: the outbound request fails to connect (nothing listens on port 1).
+        let gate = EsGate {
+            ports: (1, 65535),
+            ..Default::default()
+        }
+        .build();
+        let server = EgressBrokerServer::shared(Arc::new(gate));
+        let failure = server
+            .handle_egress(get_request("https://ok.example:1/x?key=vamsec_q", None))
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert_no_secret("connect failure", &failure.error.to_string());
+
+        assert_traces_clean();
     }
 }
