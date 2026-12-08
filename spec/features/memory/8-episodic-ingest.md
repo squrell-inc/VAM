@@ -4,7 +4,8 @@ code: MEI
 lane: memory
 phase: M8
 title: Episodic ingest
-status: approved
+status: verified
+verified_on: 2026-12-08 (VAM #336, 574eec9); MEI-R20 unproven until Roshan approves the paid runs
 approved_by: coordinator for Roshan (standing rules, 2026-12-07 22:41Z); no paid benchmark runs until Roshan says so
 depends_on: [M4, M5, M6, M7]
 design: design/memory-broker.md (Decisions Q1; §3.1 Ingest API, Normalizer, Index; §3.2 lobe `episode`; §3.5; §4 "Text is kept apart from the log", Erase; §6 M8 row, item 3; §7 Q1, Q7) and design/memory-personal.md (sections 5 to 8); memory-broker.md wins where they differ

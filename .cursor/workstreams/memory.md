@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: memory
-current_phase: M8
+current_phase: M9
 design_docs:
   - design/memory.md
   - design/memory-personal.md
@@ -1230,3 +1230,4 @@ below: pending approval.
 | 2026-12-07 | M6 closed: VAM #334 merged into the lane (28a98b3), CI green incl. microVM lane; spec review all 20 met; spec verified. Deploy: guest runtime changed. M7-M9 specs approved by the coordinator for Roshan (no paid benchmark runs until he says so; label `vam.embedding_model`, broker `usage` key and per-call provider key shown to him before release). |
 | 2026-12-07 | M7 closed: VAM #335 merged into the lane (39c10fd), CI green; review clean; MBM-R1..R19 met, R20 (paid LoCoMo/LongMemEval-S runs, VAM vs mem0) waits for Roshan. Before the first paid run: pin dataset SHA-256s on first fetch, check the mem0ai pin and diff judge prompts against upstream. |
 | 2026-12-07 | M9 W2 built (MEB-9.2, vamd only): `memory_embedding.rs` (label read, key withheld for an unusable record, `usage` strip and record priced from the labelled record only, caps 33 entries and 1M tokens each); `caller_context::resolve_secrets_skipping_refused` for the optional `embedding-api-key` of `vam.memory` only (MEB-R4); wired into `host_tools::invoke_hosted_tool` and `memory_tool::answer_recall` (now takes the vault). Unit-proven only, so MEB-R4, R5, R17 stay `pending` until E1, E2 are green in W3. Green: `memory_embedding`, `memory_tool`, `caller_context` lib tests, `hsp_memory_embedding`, `hsp_hooks`; S7, S10, S15 and the W2 CI scenarios pass; clippy and fmt clean. |
+| 2026-12-08 | M8 closed: VAM #336 merged into the lane (574eec9), CI green; review clean; MEI-R1..R19 met, R20 waits for paid runs. Tracked: log-absence tests are weak (thread-local subscriber), stamp-failure test reaches the shared-App branch first, duplicate `memory.ingested` on repeated terminal dispatch (harmless), a hung broker can add up to 5 s at run end. |
