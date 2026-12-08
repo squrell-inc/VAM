@@ -88,7 +88,7 @@ Status: pending
 **PF-R8** WHEN the desktop app is built THE SYSTEM SHALL have `withGlobalTauri: false` in
 `src-tauri/tauri.conf.json` (`:13`).
 Proves: Unproven (config line, checked in the wave PR diff; a unit test reading the config is fine)
-Status: pending
+Status: met (Squrell-App PR 75)
 
 **PF-R11** WHEN the desktop app runs with the global off THE SYSTEM SHALL still sign in, open a
 thread and open a connector page on each webview.
@@ -99,7 +99,7 @@ Status: pending
 `Content-Security-Policy-Report-Only` with the web policy from design 4.5, without the runtime
 hash, which 1b adds when `runtime.js` exists.
 Proves: Unproven (CI step: `nginx -t` on the config, then a curl of `/` through nginx that checks the header is present and is report-only; Playwright runs on the Vite server, not nginx)
-Status: pending
+Status: met (Squrell-App PR 75)
 
 **PF-R10** WHEN the spike PR is opened THE SYSTEM SHALL list every report-only violation seen in a
 normal web session (sign-in, threads, connectors, Jig cards) so 1b can fix them before enforcing.
