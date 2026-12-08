@@ -229,7 +229,7 @@ Status: pending
 Proves: Unproven (unit tests: vam-orchestrator page_app_calls failed on restart)
 Status: pending
 
-**AP-R35** WHEN lane 2's page-version GET returns an app page THE SYSTEM SHALL render it with the snapshot from the workspace HEAD (unless a data folder is declared (DF), in which case the snapshot lives in it) with no VM, or through the guest `read_file` builtin when a session is live, and with its empty state when there is none.
+**AP-R35** WHEN lane 2's page-version GET returns an app page THE SYSTEM SHALL render it with the snapshot from the workspace HEAD (unless a data folder is declared (DF), in which case the snapshot lives in it) with no VM, or, while a session is live, with the `state` of the newest successful call on that page (from `page_app_calls`), and with its empty state when there is none.
 Proves: an-app-page-opens-with-its-newest-data-and-no-machine
 Contract: GET /v1/pages/{id}, 200
 Status: pending
@@ -315,3 +315,8 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-08 | AP-R35 | A | coordinator 21:08Z | W0 | Live-session render uses the newest successful call's `state`, not a guest file read (no new vsock method; G5 dropped). Known gap, follow-up: a live agent run that edits the snapshot file shows older data until it commits. |
+| 2026-12-08 | AP-R32, AP-R38 | B | coordinator 21:07Z (extra field on an approved route) | W0 | The 422 `handler_exit` / `handler_bad_output` body adds `stderrTail` so the app can show "Details" (G3). |
+| 2026-12-08 | AP-R40 | B | coordinator 21:07Z (extra field on an approved route) | W0 | An app version's `GET /v1/pages/{id}` adds `version.files: [{path, bytes}]` for the share dialog (G4). |
+| 2026-12-08 | AP-R18, AP-R20 | A | coordinator 21:07Z (plan) | W0 | Gate refusals store their answer and replay; a call with no key gets a row with a NULL key; "recorded" is proved by replay (G1, G2). |
+| 2026-12-08 | AP-R37, AP-R1 | A | coordinator 21:07Z (plan) | W0 | The tick is lane 1's pressed state and rollback (G6); for kind `app`, `path` names `page.json` and lane 2's caps count every pinned file (G7). Template routes use scope `runs:write` (copy `sessions:write`). |
