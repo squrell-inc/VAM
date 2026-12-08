@@ -467,10 +467,20 @@ impl ManifestManager {
         let mut files = Vec::new();
         let mut usage = DataUsage::default();
         for dir in checked_subtrees(dirs)? {
-            let path = tree.join(&dir);
-            let plain = fs::symlink_metadata(&path)
-                .map(|m| m.file_type().is_dir())
-                .unwrap_or(false);
+            // Every component must be a real directory: a guest could plant a
+            // symlink at `apps/` (not only at the last name) to point the walk
+            // outside the tree.
+            let mut path = tree.to_path_buf();
+            let mut plain = true;
+            for part in dir.split('/') {
+                path.push(part);
+                plain = fs::symlink_metadata(&path)
+                    .map(|m| m.file_type().is_dir())
+                    .unwrap_or(false);
+                if !plain {
+                    break;
+                }
+            }
             if plain {
                 self.collect_limited(tree, &path, limits, &mut usage, &mut files)?;
             }
@@ -515,7 +525,7 @@ impl ManifestManager {
                         limit: limits.max_bytes,
                     });
                 }
-                let file_bytes = fs::read(&path).map_err(Drive9Error::Io)?;
+                let file_bytes = read_no_follow_bounded(&path, metadata.len())?;
                 let mut chunks = Vec::new();
                 for payload in chunk_bytes(&file_bytes) {
                     chunks.push(self.chunk_store.put_chunk(&payload)?);
@@ -687,6 +697,33 @@ fn under_any(path: &str, dirs: &[String]) -> bool {
         path.strip_prefix(d.as_str())
             .is_some_and(|r| r.starts_with('/'))
     })
+}
+
+/// Reads a data-folder file without following a symlink swapped in after the
+/// walk saw a plain file, and never more than the size the walk checked: a file
+/// that changed size since is refused rather than read past the limit.
+fn read_no_follow_bounded(path: &Path, len: u64) -> Result<Vec<u8>, DataCheckpointError> {
+    use std::io::Read;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path).map_err(Drive9Error::Io)?;
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(len.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(Drive9Error::Io)?;
+    if bytes.len() as u64 != len {
+        return Err(Drive9Error::Io(std::io::Error::other(format!(
+            "{} changed size while it was read",
+            path.display()
+        )))
+        .into());
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -899,6 +936,33 @@ mod tests {
             .compose_with_subtrees("w", Some(&base), &mf(&[]), &["data/".to_string()], None)
             .unwrap();
         assert!(out.manifest.files.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tree_subtrees_never_follow_a_symlink_on_the_way_to_the_folder() {
+        let d = tempdir().unwrap();
+        let m = manager(d.path());
+        let ws = d.path().join("ws");
+        let outside = d.path().join("outside");
+        fs::create_dir_all(outside.join("data")).unwrap();
+        fs::write(outside.join("data/secret"), "s").unwrap();
+        fs::create_dir_all(&ws).unwrap();
+        // `apps` is a link out of the tree; `apps/data` resolves to a real dir.
+        std::os::unix::fs::symlink(&outside, ws.join("apps")).unwrap();
+        // A plain file swapped for a link after the walk is not read either.
+        fs::create_dir_all(ws.join("data")).unwrap();
+        std::os::unix::fs::symlink(outside.join("data/secret"), ws.join("data/link")).unwrap();
+        let (out, _) = m
+            .build_subtrees_from_tree(
+                "w",
+                &ws,
+                &["apps/data".to_string(), "data".to_string()],
+                &LIMITS,
+            )
+            .unwrap();
+        assert!(out.files.is_empty(), "{:?}", out.files);
+        assert!(read_no_follow_bounded(&ws.join("data/link"), 1).is_err());
     }
 
     #[test]
