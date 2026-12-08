@@ -29,21 +29,15 @@ guards:
   - vam:crates/vam-runtime/src/skills.rs
   - vam:crates/vam-spec/src/blocks
 mock:
-  - when: { step: write-blocks }
+  - when: { step: write-blocks, stepStart: true }
     reply:
       toolCall:
         name: write_file
         args:
           path: cards/sales/page.blocks
           content: |
-            {
-              "version": 1,
-              "blocks": [
-                { "type": "heading", "text": "Sales" },
-                { "type": "text", "text": "{{ snapshot.headline }}" }
-              ]
-            }
-  - when: { step: write-snapshot }
+            root = Page("Sales", [Text(data.headline), BarChart(data.rows, "region", "total")])
+  - when: { step: write-snapshot, stepStart: true }
     reply:
       toolCall:
         name: write_file
@@ -58,13 +52,12 @@ mock:
               ],
               "headline": "Sales total 7407"
             }
-  - when: { step: publish-card }
+  - when: { step: publish-card, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: cards/sales/page.blocks, kind: card, title: Sales, size: m } } }
-  - when: { step: publish-quiet }
+  - when: { step: publish-quiet, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: cards/sales/page.blocks, kind: card, title: Sales, size: m, show: false } } }
-  - when: { afterTool: write_file }
+  - when: { toolName: write_file }
     reply: { text: Written. }
-  - when: { afterTool: page_publish }
+  - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active

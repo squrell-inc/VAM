@@ -23,16 +23,27 @@ const PNG1: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-one";
 const PNG2: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-two";
 
 struct World {
+    /// The tests share one root and the same picture bytes (chunks are named by content), so one
+    /// world runs at a time.
+    _serial: std::sync::MutexGuard<'static, ()>,
+    /// This world's own Space: manifests are named by content, and the root is shared.
+    space: String,
     app: axum::Router,
     store: Arc<SqliteWorkflowStore>,
     layout: vam_storage::Drive9Layout,
-    _dir: tempfile::TempDir,
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
-    // The routes read the node's Drive9 root; one test binary, one root.
-    std::env::set_var("VAM_DRIVE9_ROOT", dir.path());
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // The routes read the node's Drive9 root; one test binary, one root, set once (tests run in
+    // parallel, and a second `set_var` would move the root under a running one).
+    static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("VAM_DRIVE9_ROOT", dir.path());
+        dir
+    });
     let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
     let vault = SecretsVault::for_tests(store.clone());
     let vmm_factory: VmmFactory = Arc::new(|_vm_id, _guest_cid| Box::new(MockVmm::new()));
@@ -51,11 +62,17 @@ fn world() -> World {
         ready: Arc::new(AtomicBool::new(true)),
         e2e_mock_scripts: false,
     };
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let space = format!(
+        "sp_pages_{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     World {
+        _serial: serial,
+        space,
         app: api::router(state),
         store,
         layout: vam_orchestrator::manager::drive9_layout(),
-        _dir: dir,
     }
 }
 
@@ -121,7 +138,7 @@ fn publish(w: &World, owner: &str, png: &[u8]) -> String {
     };
     let stored = store_page(
         &w.layout,
-        "sp_pages",
+        &w.space,
         &page,
         &[("chart.png".into(), png.to_vec())],
     )
@@ -129,7 +146,7 @@ fn publish(w: &World, owner: &str, png: &[u8]) -> String {
     w.store
         .publish_page_version(&NewVersion {
             owner_user_id: owner,
-            space_id: "sp_pages",
+            space_id: &w.space,
             path: "report.html",
             kind: "document",
             title: "Report",
