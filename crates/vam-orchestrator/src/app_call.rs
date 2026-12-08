@@ -126,7 +126,7 @@ pub async fn handle(job: CallJob) -> Reply {
                                 stderr_tail: None,
                                 session_id: None,
                                 cold_start: false,
-                                release_key: true,
+                                release_key: false,
                             },
                             &reply,
                         );
@@ -270,14 +270,6 @@ async fn run_new(job: &CallJob, call_id: &str) -> Reply {
 /// is the answer (AP-R11 to AP-R14).
 async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     let page = &job.page;
-    if page.kind != "app" {
-        return Err(Reply::error(
-            404,
-            "NotFound",
-            "not_an_app",
-            "this page is not an app",
-        ));
-    }
     let owner = page.owner_user_id.clone();
     if crate::owner::resolved_owner(&job.caller) != owner {
         return Err(Reply::error(
@@ -285,6 +277,14 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
             "PermissionDenied",
             "owner_only",
             "only the owner of the Space can call its app",
+        ));
+    }
+    if page.kind != "app" {
+        return Err(Reply::error(
+            404,
+            "NotFound",
+            "not_an_app",
+            "this page is not an app",
         ));
     }
     let space = match job.store.get_space(&owner, &page.space_id) {
@@ -460,7 +460,7 @@ fn finish_capacity(
             stderr_tail: None,
             session_id,
             cold_start,
-            release_key: true,
+            release_key: false,
         },
         &reply,
     );
@@ -773,7 +773,7 @@ impl Verdict {
 
     fn capacity(reply: Reply) -> Self {
         Self {
-            release_key: true,
+            release_key: false,
             ..Self::failed(status::FAILED, reply)
         }
     }
@@ -1117,9 +1117,9 @@ mod tests {
     }
 
     #[test]
-    fn a_capacity_refusal_frees_the_key_and_a_handler_failure_keeps_it() {
+    fn no_failure_after_the_gate_frees_the_key() {
         let cap = Verdict::capacity(machine_unavailable("x"));
-        assert!(cap.release_key);
+        assert!(!cap.release_key);
         let v = interpret(&ctx(), false, &resp(3, ""));
         assert!(!v.release_key);
     }

@@ -442,10 +442,10 @@ async fn a_node_at_its_cap_answers_503_node_full_and_starts_nothing() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status, "failed");
     assert_eq!(rows[0].error_code.as_deref(), Some("node_full"));
-    // A "try later" frees its key: the retry runs again (and meets the cap again).
+    // Errors after the gate replay (AP-R18): the same key gets the stored answer, no new row.
     let (s, _, _) = call(&w, &alice, &page, Some("n1"), json!({"action": "ping"})).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(w.store.app_calls_for_page(&page).unwrap().len(), 2);
+    assert_eq!(w.store.app_calls_for_page(&page).unwrap().len(), 1);
 }
 
 #[tokio::test]

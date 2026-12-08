@@ -73,17 +73,24 @@ mod imp {
                 /* 1 */ jump(BPF_JEQ_K, AUDIT_ARCH, 1, 0),
                 /* 2 */ stmt(BPF_RET_K, RET_KILL_PROCESS),
                 /* 3 */ stmt(BPF_LD_W_ABS, OFF_NR),
-                /* 4 */ jump(BPF_JSET_K, X32_BIT, 8, 0), // -> 13
-                /* 5 */ jump(BPF_JEQ_K, libc::SYS_socket as u32, 7, 0), // -> 13
-                /* 6 */ jump(BPF_JEQ_K, libc::SYS_io_uring_setup as u32, 6, 0),
-                /* 7 */ jump(BPF_JEQ_K, libc::SYS_io_uring_enter as u32, 5, 0),
-                /* 8 */ jump(BPF_JEQ_K, libc::SYS_io_uring_register as u32, 4, 0),
-                /* 9 */ jump(BPF_JEQ_K, libc::SYS_socketpair as u32, 1, 0), // -> 11
-                /* 10 */ stmt(BPF_RET_K, RET_ALLOW),
-                /* 11 */ stmt(BPF_LD_W_ABS, OFF_ARG0),
-                /* 12 */ jump(BPF_JEQ_K, libc::AF_UNIX as u32, 1, 0), // -> 14
-                /* 13 */ stmt(BPF_RET_K, deny),
+                /* 4 */ jump(BPF_JSET_K, X32_BIT, 12, 0), // -> 17
+                /* 5 */ jump(BPF_JEQ_K, libc::SYS_socket as u32, 11, 0), // -> 17
+                /* 6 */ jump(BPF_JEQ_K, libc::SYS_io_uring_setup as u32, 10, 0),
+                /* 7 */ jump(BPF_JEQ_K, libc::SYS_io_uring_enter as u32, 9, 0),
+                /* 8 */ jump(BPF_JEQ_K, libc::SYS_io_uring_register as u32, 8, 0),
+                // No reaching into another process of the same uid (a live run's processes
+                // hold connected proxy sockets): ptrace, process_vm_*, pidfd_getfd.
+                /* 9 */
+                jump(BPF_JEQ_K, libc::SYS_ptrace as u32, 7, 0),
+                /* 10 */ jump(BPF_JEQ_K, libc::SYS_process_vm_readv as u32, 6, 0),
+                /* 11 */ jump(BPF_JEQ_K, libc::SYS_process_vm_writev as u32, 5, 0),
+                /* 12 */ jump(BPF_JEQ_K, libc::SYS_pidfd_getfd as u32, 4, 0),
+                /* 13 */ jump(BPF_JEQ_K, libc::SYS_socketpair as u32, 1, 0), // -> 15
                 /* 14 */ stmt(BPF_RET_K, RET_ALLOW),
+                /* 15 */ stmt(BPF_LD_W_ABS, OFF_ARG0),
+                /* 16 */ jump(BPF_JEQ_K, libc::AF_UNIX as u32, 1, 0), // -> 18
+                /* 17 */ stmt(BPF_RET_K, deny),
+                /* 18 */ stmt(BPF_RET_K, RET_ALLOW),
             ];
             Self { prog }
         }

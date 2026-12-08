@@ -1070,7 +1070,8 @@ pub async fn spawn_session_brokers(
     let app_session = store
         .session_origin(&session_id)
         .map(|origin| origin == "app")
-        .unwrap_or(false);
+        // Fail closed: a session whose origin cannot be read gets no egress grant.
+        .unwrap_or(true);
     tokio::spawn(async move {
         let egress_bindings = if app_session {
             Vec::new()

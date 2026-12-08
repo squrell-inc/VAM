@@ -934,6 +934,24 @@ except OSError as e:
         assert_eq!(lines, vec![format!("-1 {}", libc::EACCES)]);
     }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[tokio::test]
+    async fn a_handler_cannot_reach_into_another_process() {
+        let w = ws();
+        // ptrace(PTRACE_ATTACH, 1), process_vm_readv(1, ...), pidfd_getfd(0, 0, 0).
+        let code = format!(
+            "import ctypes\nl=ctypes.CDLL(None,use_errno=True)\nfor n,a in (({},(16,1,0,0)),({},(1,0,0,0,0,0)),({},(0,0,0)),({},(1,0,0,0,0,0))):\n    r=l.syscall(n,*a)\n    print(r,ctypes.get_errno())\n",
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_readv,
+            libc::SYS_pidfd_getfd,
+            libc::SYS_process_vm_writev
+        );
+        let Some(lines) = python_lines(&w, &code).await else {
+            return;
+        };
+        assert_eq!(lines, vec![format!("-1 {}", libc::EACCES); 4]);
+    }
+
     #[tokio::test]
     async fn node_and_shell_handlers_still_run() {
         let w = ws();

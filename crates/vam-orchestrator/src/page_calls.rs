@@ -182,6 +182,9 @@ impl CallRow {
     }
 }
 
+/// Longest action name kept on a call row.
+const MAX_ACTION_CHARS: usize = 128;
+
 const CALL_COLUMNS: &str = "call_id, page_id, version, space_id, session_id, user_id, action, \
      idempotency_key, input_sha256, input_bytes, status, error_code, exit_code, response_json, \
      stderr_tail, cold_start, created_at, finished_at";
@@ -274,6 +277,8 @@ impl SqliteWorkflowStore {
             }
         }
         let call_id = crate::spaces::mint_id(CALL_PREFIX);
+        // The row is written before the gate: keep an unchecked action name small.
+        let action: String = call.action.chars().take(MAX_ACTION_CHARS).collect();
         conn.execute(
             "INSERT INTO page_app_calls (call_id, kind, page_id, version, space_id, user_id, \
              action, idempotency_key, input_sha256, input_bytes, status, cold_start, created_at) \
@@ -285,7 +290,7 @@ impl SqliteWorkflowStore {
                 call.version,
                 call.space_id,
                 call.user_id,
-                call.action,
+                action,
                 call.key,
                 call.input_sha256,
                 call.input_bytes,
