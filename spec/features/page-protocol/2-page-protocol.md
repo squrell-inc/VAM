@@ -374,12 +374,13 @@ Proves: Unproven (unit tests: Squrell-App pageframe font fallback)
 Status: pending
 
 **PP-R56** WHEN the app sends `slide {n}` (`n` a 1-based slide number) to a frame showing a deck THE SYSTEM SHALL show slide `n`.
-Note: bridge v1 checks it like every message (PP-R18), rate 10/s (design 4.4).
-Proves: runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js slides (PP-R56, PP-R72)" go to slide n shows the nth slide of a deck (Squrell-App PR 78)
+Note: bridge v1 checks it like every message (PP-R18), rate 10/s (design 4.4). The runtime applies `slide {n}` to the page's `data-vam-screen` sections whenever it receives it; the app alone decides by page kind whether to send it, and there is no page-side deck marker.
+Proves: runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js slides (PP-R56, PP-R72)" go to slide n shows the nth screen (Squrell-App PR 78)
 Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R72** WHEN a frame that is not a deck receives `slide` THE SYSTEM SHALL ignore it.
-Proves: runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js slides (PP-R56, PP-R72)" slide is ignored outside decks (Squrell-App PR 78)
+Note: the app does not send `slide` to a page that is not a deck (its page kind); the runtime itself ignores a `slide` whose `n` has no screen.
+Proves: runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js slides (PP-R56, PP-R72)" slide is ignored when n is out of range or not a positive integer (Squrell-App PR 78)
 Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R57** WHEN the app mounts a display-only card (a card with no actions) in chat or on the dashboard THE SYSTEM SHALL mount the cleaned page in tile mode, at a fixed size and with no runtime.
@@ -442,3 +443,5 @@ Squrell-App `e2e/page-frame.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-08 | PP-R49 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | Proof folded into the font scenario so the phase has eight scenarios (playbook cap). |
 | 2026-12-08 | PP-R78 (new) | B | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (decision 14:37Z) | VAM #353 | Cleaner refuses page CSS layers named vam / vam.* so page CSS cannot override vam.locked (PP-R17). |
 | 2026-12-08 | PP-R6 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | VAM #353 | Cleaner also refuses CSS `attr()` anywhere in page CSS (`CssParse`): it can build a URL, e.g. `image-set(attr(data-x type(<url>)) 1x)`. |
+| 2026-12-08 | PP-R56 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | VAM #354 | Decks are told apart by page kind in the app, which alone sends slide; no page-side deck marker. |
+| 2026-12-08 | PP-R7 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z | VAM #354 | data-vam-message added to the cleaner's reserved data attributes as design 4.3 lists. |

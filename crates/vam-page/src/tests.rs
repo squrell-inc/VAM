@@ -1390,6 +1390,13 @@ mod reserved {
     }
 
     #[test]
+    fn data_vam_message_is_kept() {
+        let body = "<form data-vam-action=\"a.b\"><button>go</button><p data-vam-message=\"\"></p></form><p data-vam-message=\"\"></p>";
+        let p = ok(&doc(body));
+        assert_eq!(p.body, body);
+    }
+
+    #[test]
     fn other_data_vam_attributes_are_reserved_attribute() {
         refused("<p data-vam-run=\"x\">x</p>", IssueKind::ReservedAttribute);
         refused("<p data-vam-=\"x\">x</p>", IssueKind::ReservedAttribute);

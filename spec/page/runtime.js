@@ -1,8 +1,9 @@
 /* VAM page runtime, bridge v1 (design 4.3 and 4.4). ES2020, no build step, inline in the frame.
  *
  * The page is untrusted HTML: it can give any element any `id` or `name`, so this file never reads
- * `form.elements`, `form.action`, `document.body`, `document.currentScript` or any named property or
- * bare global. Everything it needs is captured once, at boot, from the prototypes, and used with
+ * `form.elements`, `form.action`, `document.body`, `document.currentScript` or any other property
+ * that page markup can shadow by `id` or `name`, and it reaches no global except through `window`.
+ * Everything it needs is captured once, at boot, from `window` and the prototypes, and used with
  * `call` semantics so a clobbering `<input name="querySelectorAll">` does nothing.
  * It reads only `data-vam-*` attributes and ids named by them.
  */
@@ -75,6 +76,10 @@
   const MAX_URL = 2048;
   const MAX_MESSAGE = 1024;
   const SIZE_INTERVAL = 34; // 30 per second
+  const SCROLL_INTERVAL = 100; // 10 per second
+  const OPEN_DEDUPE = 1000; // the same url at most once a second
+  const ACTION_TIMEOUT = 30000;
+  const HASH = /^[0-9a-f]{64}$/;
 
   const view = { mode: 'fixed', readOnly: false, screen: null, inited: false };
   const pending = new Map();
@@ -182,13 +187,31 @@
     sendSize();
   }
 
+  /* scroll is 10/s: the latest y wins and goes out when the interval has passed */
+  let lastScroll = 0;
+  let scrollTimer = 0;
+  let scrollNext = 0;
+  function flushScroll() {
+    scrollTimer = 0;
+    lastScroll = Date.now();
+    send('scroll', { y: scrollNext });
+  }
+  function sendScroll(y) {
+    scrollNext = y;
+    if (scrollTimer) return;
+    const wait = lastScroll + SCROLL_INTERVAL - Date.now();
+    if (wait > 0) scrollTimer = setTimer(flushScroll, wait);
+    else flushScroll();
+  }
+  const opened = new Map();
+
   /* Links: `#id` is handled here (no webview follows it in the frame, 1a), `data-vam-href` asks the app */
   function hashLink(link) {
     let id = attr(link, 'href').slice(1);
     try { id = decodeURIComponent(id); } catch (e) { /* keep the raw id */ }
     const target = id === '' ? null : byId(D, id);
     if (id !== '' && !target) return;
-    if (view.mode === 'auto') send('scroll', { y: target ? Math.max(0, Math.round(rect(target).top + scrollY())) : 0 });
+    if (view.mode === 'auto') sendScroll(target ? Math.max(0, Math.round(rect(target).top + scrollY())) : 0);
     else if (target) scrollTo(target, { block: 'start' });
     else W.scrollTo(0, 0);
   }
@@ -200,10 +223,15 @@
     return n === 'input' ? { value: inputValue(c), checked: checked(c) } : n === 'textarea' ? { value: areaValue(c) } : n === 'select' ? { value: selectValue(c) } : {};
   };
   const writeControl = (c, s) => {
-    const n = localName(c);
-    if (n === 'input') { setInputValue(c, s.value); setChecked(c, s.checked); }
-    else if (n === 'textarea') setAreaValue(c, s.value);
-    else if (n === 'select') setSelectValue(c, s.value);
+    try {
+      const n = localName(c);
+      if (n === 'input') {
+        if ((attr(c, 'type') || '').toLowerCase() === 'file') return; // a script may not set a file input
+        setInputValue(c, s.value);
+        setChecked(c, s.checked);
+      } else if (n === 'textarea') setAreaValue(c, s.value);
+      else if (n === 'select') setSelectValue(c, s.value);
+    } catch (e) { /* one control failing must not stop the rest */ }
   };
   const messageEl = (el) => {
     const form = closest(el, 'form');
@@ -230,13 +258,22 @@
     const disabled = targets.filter((c) => !hasAttr(c, 'disabled'));
     const clickId = uuid();
     disabled.forEach((c) => setAttr(c, 'disabled', ''));
-    pending.set(clickId, { scope, snapshot, disabled, msg });
+    const timer = setTimer(() => expireAction(clickId), ACTION_TIMEOUT);
+    pending.set(clickId, { scope, snapshot, disabled, msg, timer });
     send('action', { name, values, clickId, state: { screen: view.screen, scrollY: scrollY() } });
+  }
+  /* The design names no state or message for a missing result: clear the entry and re-enable. */
+  function expireAction(clickId) {
+    const p = pending.get(clickId);
+    if (!p) return;
+    pending.delete(clickId);
+    p.disabled.forEach((c) => rmAttr(c, 'disabled'));
   }
   function finishAction(m) {
     const p = pending.get(m.clickId);
     if (!p) return;
     pending.delete(m.clickId);
+    clearTimer(p.timer);
     p.disabled.forEach((c) => rmAttr(c, 'disabled'));
     if (!m.ok) p.snapshot.forEach((s) => writeControl(s[0], s[1]));
     if (p.msg) setText(p.msg, typeof m.message === 'string' ? m.message : '');
@@ -288,9 +325,9 @@
     if (view.mode === 'auto') watchSize();
   }
   function slide(m) {
-    const deck = dQs(D, '[data-deck]');
-    if (!deck || !Number.isInteger(m.n) || m.n < 1) return;
-    const slides = list(qsa(deck, '[data-vam-screen]'));
+    // Whether to send `slide` is the app's call by page kind; the runtime just applies it.
+    if (!Number.isInteger(m.n) || m.n < 1) return;
+    const slides = screens();
     if (m.n <= slides.length) showScreen(attr(slides[m.n - 1], 'data-vam-screen'));
   }
   function onMessage(e) {
@@ -315,7 +352,14 @@
     else if (hasAttr(el, 'data-vam-href')) {
       preventDefault(e);
       const url = attr(el, 'data-vam-href');
-      if (url && url.length <= MAX_URL) send('open', { url });
+      if (url && url.length <= MAX_URL) {
+        const now = Date.now();
+        const last = opened.get(url);
+        if (last === undefined || now - last >= OPEN_DEDUPE) {
+          opened.set(url, now);
+          send('open', { url });
+        }
+      }
     } else if (localName(el) === 'a') {
       preventDefault(e);
       if (attr(el, 'href').charAt(0) === '#') hashLink(el);
@@ -325,8 +369,12 @@
     }
   }
   function onSubmit(e) {
-    preventDefault(e); // PP-R76: a blocked form-action would otherwise blank the frame in WebView2
     const form = e.target;
+    // PP-R76: a blocked form-action would otherwise blank the frame in WebView2. A dialog form
+    // does not navigate and must keep closing its dialog.
+    const sub = e.submitter;
+    const method = ((isEl(sub) && hasAttr(sub, 'formmethod') ? attr(sub, 'formmethod') : isEl(form) ? attr(form, 'method') : '') || '').toLowerCase();
+    if (method !== 'dialog') preventDefault(e);
     if (isEl(form) && localName(form) === 'form' && hasAttr(form, 'data-vam-action')) startAction(form, form);
   }
   function onInput(e) {
@@ -350,7 +398,7 @@
       return list(digest).map((b) => b.toString(16).padStart(2, '0')).join('');
     }
     const meta = dQs(D, 'meta[name="vam-runtime"]');
-    return meta ? attr(meta, 'content') : '';
+    return meta ? attr(meta, 'content') || '' : '';
   }
 
   listen(W, 'message', onMessage, false);
@@ -362,5 +410,5 @@
   if (all.length > 0) showScreen(attr(all[0], 'data-vam-screen'));
   list(dQsa(D, '[data-vam-toggle]')).forEach(syncToggle);
   list(dQsa(D, '[data-vam-sort] th')).forEach((th) => { if (!closest(th, 'tbody')) setAttr(th, 'tabindex', '0'); });
-  ownHash().then((runtime) => send('ready', { runtime }), () => {});
+  ownHash().then((runtime) => { if (typeof runtime === 'string' && HASH.test(runtime)) send('ready', { runtime }); }, () => {});
 })();
