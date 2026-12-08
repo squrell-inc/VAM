@@ -605,6 +605,22 @@ impl SqliteWorkflowStore {
             }) {
                 return Ok(same.clone());
             }
+            // Replacing a font under a new family must not orphan a theme token that names the
+            // old family (the same rule as DELETE, PP-R49).
+            if let Some(old) = existing.as_ref().filter(|e| e.family != family) {
+                let (theme, _) = read_theme(&conn)?;
+                if let Some((token, _)) = theme
+                    .tokens
+                    .entries()
+                    .into_iter()
+                    .find(|(n, v)| FONT_TOKENS.contains(n) && *v == old.family)
+                {
+                    return Err(OrchestratorError::Conflict(format!(
+                        "font `{name}` is in use: theme token `{token}` names `{}`",
+                        old.family
+                    )));
+                }
+            }
             if existing.is_none() && read_fonts(&conn)?.len() >= MAX_FONTS {
                 return Err(OrchestratorError::Conflict(format!(
                     "the node holds {MAX_FONTS} brand fonts already; delete one first"
@@ -1210,6 +1226,7 @@ mod tests {
         assert_eq!(bytes, WOFF2);
         assert_eq!(h["etag"].to_str().unwrap(), format!("\"{digest}\""));
         assert_eq!(h["content-type"], "font/woff2");
+        assert_eq!(h["x-content-type-options"], "nosniff");
         let (st, _, _) = send(
             &w,
             "GET",
@@ -1248,6 +1265,11 @@ mod tests {
         assert_eq!(st, StatusCode::CONFLICT);
         assert_eq!(json_of(&b)["code"], "AlreadyExists");
         assert_eq!(w.store.list_theme_fonts().unwrap().len(), 1);
+        // Replacing it under another family would orphan the token too (PP-R49).
+        let renamed = font_path("acme-regular", "Other Sans", "400", "normal");
+        let (st, _, _) = send(&w, "PUT", &renamed, &w.admin, Some("k2"), WOFF2.to_vec()).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(w.store.list_theme_fonts().unwrap()[0].family, "Acme Sans");
         send(
             &w,
             "PUT",
