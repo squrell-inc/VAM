@@ -75,7 +75,7 @@ Status: met
 
 **DF-R5** WHEN a manifest is edited during a session to add or change a `dataFolder` THE SYSTEM SHALL keep the set read at session start until the next session.
 Proves: app_data::tests::app_data_set_is_fixed_after_start_until_the_next_session (vam-orchestrator; the scenario a-data-folder-named-mid-session-is-not-kept joins it in wave 6)
-Status: met
+Status: pending
 
 **DF-R6** WHEN the vsock proto is built THE SYSTEM SHALL have `CommitTurnRequest` field `bool app_data = 5` (`proto/vam/v1/vsock_rpc.proto:317-322`).
 Proves: turn_commit::tests::commit_turn_app_data_decode (vam-orchestrator)

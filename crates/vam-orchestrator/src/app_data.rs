@@ -120,7 +120,12 @@ pub fn head_data_dirs(
         if is_link(file) || file.size_bytes > MAX_PAGE_JSON_BYTES {
             continue;
         }
-        let data = read(file)?;
+        // An unreadable page.json names no data folder: that folder then follows
+        // the normal rollback, which is today's behaviour, rather than failing the start.
+        let Ok(data) = read(file) else {
+            tracing::warn!(path = %file.path, "page.json unreadable at session start; no data folder taken from it");
+            continue;
+        };
         if data.len() as u64 > MAX_PAGE_JSON_BYTES {
             continue;
         }

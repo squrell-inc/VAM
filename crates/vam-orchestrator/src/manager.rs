@@ -1334,13 +1334,21 @@ async fn handle_create_session(
 
             // The data folders HEAD's page.json files name, read once, under the workspace
             // lease `materialize` took (DF-R3, DF-R5). Later code reads `app-data.json`.
-            let refused = crate::app_data::start_app_data(
+            // A failed read keeps no data folder (normal rollback, as before 5c) and
+            // does not fail the session start.
+            match crate::app_data::start_app_data(
                 &workspace_manager_materialize,
                 &workspace_id_clone2,
                 &session_id_clone2,
-            )
-            .map_err(|e| OrchestratorError::Core(format!("App data read failed: {}", e)))?;
-            crate::app_data::emit_refused(&store_app_data, &session_id_clone2, &refused);
+            ) {
+                Ok(refused) => {
+                    crate::app_data::emit_refused(&store_app_data, &session_id_clone2, &refused)
+                }
+                Err(e) => tracing::warn!(
+                    session = %session_id_clone2,
+                    "app data folders not read at session start: {e}"
+                ),
+            }
 
             Ok(workspace_manager_materialize
                 .layout()
