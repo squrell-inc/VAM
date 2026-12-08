@@ -1,0 +1,56 @@
+id: recall-falls-back-to-keywords-when-the-embedder-is-down
+title: Recall falls back to keywords when the embedding model is disabled, and no embedding call is counted
+description: >
+  With an embedding model in place a fact is found by meaning. The operator then disables the model record. Recall still finds the fact by a word it holds, finds nothing by meaning alone, never fails, and usage by model does not grow.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - mock-embedding-key
+  - agent-that-remembers
+  # Listed after agent-that-remembers, which requires memory-broker: the later registration of vam.memory stays.
+  - memory-broker-embedding
+when:
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/node/models/mock-embed, status: 200, body: { provider: mock, modelName: mock-embed, displayName: Mock embed, inputModalities: [text], outputModalities: [embedding], embeddingDimensions: 64, contextWindow: 8000, prices: { inputMicro: 1000000, outputMicro: 0, cacheReadMicro: 0, cacheWriteMicro: 0 }, enabled: true } }
+  - chat: "e2e-step:save Please remember that I drive a red car to work"
+  - expect: { run: succeeded }
+  - chat: "e2e-step:meaning What do you know about my automobile?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "I drive a red car" } }
+  - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/node/model-usage?by=model", status: 200, contains: '"calls":2,' }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/node/models/mock-embed, status: 200, body: { provider: mock, modelName: mock-embed, displayName: Mock embed, inputModalities: [text], outputModalities: [embedding], embeddingDimensions: 64, contextWindow: 8000, prices: { inputMicro: 1000000, outputMicro: 0, cacheReadMicro: 0, cacheWriteMicro: 0 }, enabled: false } }
+  - chat: "e2e-step:words What is my red car?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "I drive a red car" } }
+  - chat: "e2e-step:meaning2 What do you know about my automobile?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: '"facts":[]' } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/node/model-usage?by=model", status: 200, contains: '"calls":2,', lacks: '"calls":3,' }
+guards:
+  - vam:brokers/vam-memory/src/recall.rs
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "I drive a red car to work", category: preference, scope: personal }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: meaning, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "automobile colour" }, unoffered: true } }
+  - when: { step: meaning }
+    reply: { text: ok }
+  - when: { step: words, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "red car" }, unoffered: true } }
+  - when: { step: words }
+    reply: { text: ok }
+  - when: { step: meaning2, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "automobile colour" }, unoffered: true } }
+  - when: { step: meaning2 }
+    reply: { text: ok }
+status: pending
+expectFail: { step: when.5, class: product }

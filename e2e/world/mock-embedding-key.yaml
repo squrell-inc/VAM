@@ -1,0 +1,9 @@
+piece: mock-embedding-key
+kind: secret
+# The vault row `mock/api-key` the memory broker's `embedding-api-key` binding names for the `mock`
+# embedding provider. Any value; the mock embedder only needs a key to be present. The harness has no
+# fixed-id secret without a destination, so the row is pinned to a host nothing reaches (W1/W3 adjust
+# when `mock` gets its binding).
+egress:
+  bindingId: mock/api-key
+  allowedDestinations: [embeddings.mock.e2e.test]

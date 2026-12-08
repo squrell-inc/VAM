@@ -1,0 +1,39 @@
+id: node-init-installs-the-memory-broker-with-an-embedding-model
+title: node init installs the memory broker with an embedding model and refuses one that is not an embedding model
+description: >
+  With an embedding model record in place, `vam node init --broker memory --embedding-model mock-embed` writes the four embedding flags into the broker's argument file and registers a manifest that names the model. A second run naming a record that makes no embedding exits non-zero and leaves the argument file and the registration as they were.
+tags: [release]
+needs: process
+given:
+  - org-admin
+when:
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/node/models/mock-embed, status: 200, body: { provider: mock, modelName: mock-embed, displayName: Mock embed, inputModalities: [text], outputModalities: [embedding], embeddingDimensions: 64, contextWindow: 8000, prices: { inputMicro: 1000000, outputMicro: 0, cacheReadMicro: 0, cacheWriteMicro: 0 }, enabled: true } }
+  - cli:
+      args: [node, init, --root, "{{root}}", --no-systemd, --broker, memory, --embedding-model, mock-embed, --vamd, "{{vamd}}"]
+      root: { from: node-init/ready }
+      cwd: root
+      copyCli: bin/vam
+      copyBins: [vam-memory-broker]
+      cleanupBrokers: [vam.memory]
+      as: org-admin
+      exit: ok
+      contains: ["done broker vam.memory: registered"]
+      files:
+        etc/vam/broker-memory.env: { contains: "--embedding-dims" }
+  - identity-request: { as: org-admin, credential: key, method: get, path: /v1/hosted/brokers/vam.memory, status: 200, contains: vam.embedding_model }
+  - cli:
+      args: [node, init, --root, "{{root}}", --no-systemd, --broker, memory, --embedding-model, mock-model, --vamd, "{{vamd}}"]
+      root: { same: true }
+      exec: bin/vam
+      cwd: root
+      cleanupBrokers: [vam.memory]
+      as: org-admin
+      exit: fail
+      files:
+        etc/vam/broker-memory.env: { unchanged: true }
+  - identity-request: { as: org-admin, credential: key, method: get, path: /v1/hosted/brokers/vam.memory, status: 200, contains: mock-embed }
+guards:
+  - vam:crates/vam-cli/src/cmd/node.rs
+  - vam:crates/vam-cli/src/cmd/node_broker.rs
+status: pending
+expectFail: { step: when.1, class: product }
