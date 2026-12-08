@@ -163,6 +163,33 @@ async fn get_page(
     let row = version_row(&state, &page, version)?;
     let layout = crate::manager::drive9_layout();
     let (space, hash) = (page.space_id.clone(), row.manifest_hash.clone());
+    if page.kind == "app" {
+        // An app version holds its pinned files, no html: the server render is a later wave's.
+        let files = tokio::task::spawn_blocking(move || {
+            page_publish::read_app_files(&layout, &space, &hash)
+        })
+        .await
+        .map_err(|_| OrchestratorError::StorageUnavailable)?
+        .map_err(|e| {
+            tracing::warn!("page {id} version {version} not readable: {e}");
+            OrchestratorError::StorageUnavailable
+        })?;
+        return Ok(json_http_response(
+            StatusCode::OK,
+            json!({
+                "page": page_json(&state, &page),
+                "version": {
+                    "version": row.version,
+                    "createdAt": rfc3339(row.created_at),
+                    "files": files
+                        .iter()
+                        .map(|(path, bytes)| json!({ "path": path, "bytes": bytes }))
+                        .collect::<Vec<_>>(),
+                },
+            })
+            .to_string(),
+        ));
+    }
     let stored =
         tokio::task::spawn_blocking(move || page_publish::read_version(&layout, &space, &hash))
             .await
@@ -235,6 +262,9 @@ async fn get_asset(
     ensure_ready(&state, false)?;
     state.pdp.authorize(&auth, "GetPageAsset", SCOPE)?;
     let page = owned(&state, &auth, &id)?;
+    if page.kind == "app" {
+        return Err(missing());
+    }
     let version = version_query(&extra, page.current_version)?;
     let row = version_row(&state, &page, version)?;
     let layout = crate::manager::drive9_layout();

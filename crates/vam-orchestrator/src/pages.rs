@@ -55,7 +55,39 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             PRIMARY KEY (page_id, version)
         );
         CREATE INDEX IF NOT EXISTS idx_page_versions_run ON page_versions(run_id, created_at);
+        -- The one shared call-record table (AP-R7). This lane writes kind `app_call`; later lanes
+        -- add kinds and nullable columns. Only vamd writes it.
+        CREATE TABLE IF NOT EXISTS page_app_calls (
+            call_id TEXT PRIMARY KEY NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'app_call',
+            page_id TEXT,
+            version INTEGER,
+            space_id TEXT NOT NULL,
+            session_id TEXT,
+            user_id TEXT NOT NULL,
+            action TEXT,
+            idempotency_key TEXT,
+            input_sha256 TEXT,
+            input_bytes INTEGER,
+            status TEXT NOT NULL,
+            error_code TEXT,
+            exit_code INTEGER,
+            response_json TEXT,
+            stderr_tail TEXT,
+            cold_start INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            finished_at INTEGER,
+            UNIQUE (page_id, user_id, idempotency_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_page_app_calls_space ON page_app_calls(space_id, created_at);
         ",
+    )?;
+    // AP-R47: NULL or 'org'. Added in place so a database made before this lane upgrades.
+    crate::spaces::add_column_if_missing(
+        connection,
+        "pages",
+        "template_scope",
+        "TEXT CHECK (template_scope IS NULL OR template_scope = 'org')",
     )?;
     Ok(())
 }
@@ -645,5 +677,141 @@ mod tests {
         assert!(store.get_page("local", &p.page_id).unwrap().is_none());
         assert!(store.list_page_versions(&p.page_id).unwrap().is_empty());
         assert!(store.delete_page("local", &p.page_id).unwrap().is_none());
+    }
+
+    fn columns(conn: &Connection, table: &str) -> Vec<(String, String, i64, Option<String>)> {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('{table}')"
+            ))
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|c| c.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn page_app_calls_migration_is_the_shared_call_table_and_runs_twice() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let conn = store.pages_conn().unwrap();
+        initialize_schema(&conn).unwrap();
+        let cols = columns(&conn, "page_app_calls");
+        let get = |n: &str| {
+            cols.iter()
+                .find(|c| c.0 == n)
+                .unwrap_or_else(|| panic!("{n}"))
+        };
+        for want in [
+            "call_id",
+            "kind",
+            "page_id",
+            "version",
+            "space_id",
+            "session_id",
+            "user_id",
+            "action",
+            "idempotency_key",
+            "input_sha256",
+            "input_bytes",
+            "status",
+            "error_code",
+            "exit_code",
+            "response_json",
+            "stderr_tail",
+            "cold_start",
+            "created_at",
+            "finished_at",
+        ] {
+            get(want);
+        }
+        // Nullable for kinds other than app_call; `kind` defaults to the one this lane writes.
+        for nullable in ["page_id", "version", "session_id", "idempotency_key"] {
+            assert_eq!(get(nullable).2, 0, "{nullable} must be nullable");
+        }
+        assert_eq!(get("kind").3.as_deref(), Some("'app_call'"));
+        conn.execute(
+            "INSERT INTO page_app_calls (call_id, kind, space_id, user_id, status, created_at)
+             VALUES ('c1', 'other', 'sp', 'u', 'ok', 1)",
+            [],
+        )
+        .unwrap();
+        // One key per page and user.
+        let insert = |id: &str| {
+            conn.execute(
+                "INSERT INTO page_app_calls (call_id, page_id, space_id, user_id, idempotency_key,
+                    status, created_at) VALUES (?1, 'pg', 'sp', 'u', 'k', 'ok', 1)",
+                [id],
+            )
+        };
+        insert("c2").unwrap();
+        assert!(insert("c3").is_err());
+    }
+
+    #[test]
+    fn sessions_origin_migration_defaults_to_run_and_runs_twice() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let conn = store.pages_conn().unwrap();
+        crate::session::initialize_session_schema(&conn).unwrap();
+        let origin = columns(&conn, "sessions")
+            .into_iter()
+            .find(|c| c.0 == "origin")
+            .unwrap();
+        assert_eq!(origin.2, 1);
+        assert_eq!(origin.3.as_deref(), Some("'run'"));
+        let insert = |id: &str, origin: Option<&str>| {
+            conn.execute(
+                "INSERT INTO sessions (session_id, desired_state, observed_state, vm_id,
+                    workspace_id, storage_profile_id, created_at, updated_at, origin)
+                 VALUES (?1, 'RUNNING', 'RUNNING', ?1, 'w', 'p', 0, 0, COALESCE(?2, 'run'))",
+                params![id, origin],
+            )
+        };
+        insert("s1", None).unwrap();
+        insert("s2", Some("app")).unwrap();
+        assert!(insert("s3", Some("other")).is_err());
+        let got: String = conn
+            .query_row(
+                "SELECT origin FROM sessions WHERE session_id = 's1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(got, "run");
+    }
+
+    #[test]
+    fn pages_template_scope_migration_is_null_or_org_and_upgrades_an_old_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        // A database made before this lane: the `pages` table without the column.
+        conn.execute_batch(
+            "CREATE TABLE pages (
+                page_id TEXT PRIMARY KEY NOT NULL, owner_user_id TEXT NOT NULL,
+                space_id TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+                size TEXT, refresh_note TEXT, agent_urn TEXT NOT NULL DEFAULT '',
+                agent_version TEXT NOT NULL DEFAULT '', origin_thread_id TEXT NOT NULL DEFAULT '',
+                refresh_thread_id TEXT, current_version INTEGER NOT NULL,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                seq INTEGER NOT NULL DEFAULT 0, UNIQUE (space_id, path));",
+        )
+        .unwrap();
+        initialize_schema(&conn).unwrap();
+        initialize_schema(&conn).unwrap();
+        let col = columns(&conn, "pages")
+            .into_iter()
+            .find(|c| c.0 == "template_scope")
+            .unwrap();
+        assert_eq!(col.2, 0);
+        let insert = |id: &str, scope: Option<&str>| {
+            conn.execute(
+                "INSERT INTO pages (page_id, owner_user_id, space_id, path, kind, title,
+                    current_version, created_at, updated_at, template_scope)
+                 VALUES (?1, 'u', 's', ?1, 'app', 't', 1, 0, 0, ?2)",
+                params![id, scope],
+            )
+        };
+        insert("a", None).unwrap();
+        insert("b", Some("org")).unwrap();
+        assert!(insert("c", Some("public")).is_err());
     }
 }

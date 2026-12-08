@@ -58,24 +58,24 @@ and the app shows the re-rendered page. The owner can share the app as an org te
 
 **AP-R1** WHEN `page_publish` is called with kind `app` THE SYSTEM SHALL read `page.json` from the app folder and accept it only if it matches design section 3 (`v` 1, `format` `blocks/1`, `page`, `handler`, `actions`, `snapshot`, `dataFolder`, `effects`, `schema`).
 Proves: an-app-manifest-that-breaks-the-rules-is-not-published
-Status: pending
+Status: met
 
 **AP-R2** WHEN a manifest field breaks a rule THE SYSTEM SHALL answer `manifest_invalid` with a JSON pointer and store nothing.
 Proves: an-app-manifest-that-breaks-the-rules-is-not-published
-Status: pending
+Status: met
 
 **AP-R3** WHEN the manifest's `effects` map is not empty THE SYSTEM SHALL answer `effects_not_supported` and store nothing.
 Proves: Unproven (unit tests: vam-orchestrator app manifest effects)
 Note: superseded in 6c by OA-R1.
-Status: pending
+Status: met
 
 **AP-R4** WHEN the Blocks page uses an action name in a `Form` or `Button` that is in neither `actions` nor `effects` THE SYSTEM SHALL answer `manifest_invalid` naming the action (a non-empty `effects` is still refused by AP-R3 until lane 6).
 Proves: an-app-manifest-that-breaks-the-rules-is-not-published
-Status: pending
+Status: met
 
 **AP-R5** WHEN an app manifest has neither `schema` nor a readable `snapshot` file THE SYSTEM SHALL refuse the publish.
 Proves: Unproven (unit tests: vam-orchestrator app manifest schema or snapshot)
-Status: pending
+Status: met
 
 **AP-R6** WHEN an app page is published THE SYSTEM SHALL pin the app folder's files in the version, leaving out the `dataFolder` and the `snapshot` file.
 Proves: an-owner-marks-an-app-as-an-org-template-and-a-member-copies-it
@@ -83,15 +83,15 @@ Status: pending
 
 **AP-R7** WHEN vamd starts THE SYSTEM SHALL create `page_app_calls` as the one shared call-record table of design section 3 with a `kind` column (this phase writes `app_call`) and with `page_id`, `session_id` and `version` nullable for kinds other than `app_call`, so later lanes add only nullable columns and kinds.
 Proves: Unproven (unit tests: vam-orchestrator page_app_calls migration)
-Status: pending
+Status: met
 
 **AP-R46** WHEN vamd starts THE SYSTEM SHALL add `sessions.origin` (NOT NULL DEFAULT `'run'`, CHECK `run`/`app`).
 Proves: Unproven (unit tests: vam-orchestrator sessions origin migration)
-Status: pending
+Status: met
 
 **AP-R47** WHEN vamd starts THE SYSTEM SHALL add `pages.template_scope` (NULL or `'org'`).
 Proves: Unproven (unit tests: vam-orchestrator pages template_scope migration)
-Status: pending
+Status: met
 
 **AP-R8** WHEN the Space owner sends `POST /v1/pages/{pageId}/calls` with an `Idempotency-Key` and valid input THE SYSTEM SHALL run the handler and answer 200 `{callId, status, result, state, coldStart, durationMs}`.
 Proves: an-owner-presses-an-app-button-and-the-data-changes

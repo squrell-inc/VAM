@@ -1097,6 +1097,13 @@ pub fn initialize_session_schema(connection: &Connection) -> Result<(), Orchestr
         CREATE INDEX IF NOT EXISTS idx_session_resource_sess ON session_resource_usage(session_id);
         "
     )?;
+    // AP-R46: who started the session. Added in place so an older database upgrades.
+    crate::spaces::add_column_if_missing(
+        connection,
+        "sessions",
+        "origin",
+        "TEXT NOT NULL DEFAULT 'run' CHECK (origin IN ('run', 'app'))",
+    )?;
     Ok(())
 }
 
