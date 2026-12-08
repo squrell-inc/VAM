@@ -302,3 +302,4 @@ Squrell-App `e2e/dashboard.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-08 | DB-R34 | B | coordinator for Roshan 22:21Z (matches his 18:47Z note: the dashboard keeps the left sidebar and app chrome) | none (docs) | add a "Dashboard" entry in the left sidebar that goes to `/dashboard`; the dashboard's "open" for a page opens the page side panel (2a PG-R32) on its origin thread |
