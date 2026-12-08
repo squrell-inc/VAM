@@ -356,6 +356,9 @@ struct SessionGate {
     outcome: Option<CheckpointOutcome>,
     /// Reads that finished after their call had been abandoned (their result was dropped).
     late_reads: u64,
+    /// The session's end has taken the pointer as it is (AD-5c.7): no call may begin or move it
+    /// any more.
+    sealed: bool,
 }
 
 impl Default for SessionGate {
@@ -366,6 +369,7 @@ impl Default for SessionGate {
             phase: Phase::Idle,
             outcome: None,
             late_reads: 0,
+            sealed: false,
         }
     }
 }
@@ -408,7 +412,7 @@ impl AppDataGate {
     /// checkpoint.
     pub fn begin(&self, session_id: &str) -> Option<Ticket> {
         self.with(session_id, |g| {
-            if !g.handler_ran {
+            if !g.handler_ran || g.sealed {
                 return None;
             }
             g.handler_ran = false;
@@ -424,7 +428,7 @@ impl AppDataGate {
     /// abandoned (or superseded) meanwhile: its result is dropped and the pointer stays.
     pub fn claim_write(&self, session_id: &str, ticket: Ticket) -> bool {
         self.with(session_id, |g| {
-            if g.phase == Phase::Reading(ticket.generation) {
+            if !g.sealed && g.phase == Phase::Reading(ticket.generation) {
                 g.phase = Phase::Writing(ticket.generation);
                 true
             } else {
@@ -445,6 +449,59 @@ impl AppDataGate {
                 false
             }
         })
+    }
+
+    /// The pointer write of this call is over (stored or failed): the end may now read the
+    /// pointer. Called by the blocking read itself, so it holds even when the handler future
+    /// that waits for it has been dropped.
+    pub fn write_done(&self, session_id: &str, ticket: Ticket) {
+        self.with(session_id, |g| {
+            if g.phase == Phase::Writing(ticket.generation) {
+                g.phase = Phase::Idle;
+            }
+        });
+    }
+
+    /// The handler future of this call was dropped (the guest's connection went away, the
+    /// session ended) before the call was over: abandon its read, so a read still running on
+    /// its blocking thread can never move the pointer. A call that has claimed the write is left
+    /// to finish it ([`write_done`](Self::write_done)).
+    fn abandon_dropped(&self, session_id: &str, ticket: Ticket) {
+        self.with(session_id, |g| {
+            if g.phase == Phase::Reading(ticket.generation) {
+                g.phase = Phase::Idle;
+                g.outcome = Some(CheckpointOutcome::NotDurable(NotDurable::ReadFailed));
+            }
+        });
+    }
+
+    /// The session's end takes the pointer (AD-5c.7): an in-flight read is abandoned (its late
+    /// result is dropped, the pointer stays as it is), a pointer write that has already begun is
+    /// waited for (it is short, bounded by `wait`), and no further call may begin or move the
+    /// pointer. After this returns, `app-data.json` can be read once and trusted. Blocking.
+    /// Returns whether a read was abandoned.
+    pub fn seal(&self, session_id: &str, wait: Duration) -> bool {
+        let abandoned = self.with(session_id, |g| {
+            g.sealed = true;
+            if matches!(g.phase, Phase::Reading(_)) {
+                g.phase = Phase::Idle;
+                true
+            } else {
+                false
+            }
+        });
+        let started = std::time::Instant::now();
+        while self.with(session_id, |g| matches!(g.phase, Phase::Writing(_))) {
+            if started.elapsed() >= wait {
+                tracing::warn!(
+                    session = session_id,
+                    "a data checkpoint pointer write was still running at the end"
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        abandoned
     }
 
     /// The call is over (its answer is decided).
@@ -476,9 +533,39 @@ impl AppDataGate {
     }
 }
 
+/// Abandons the call's read when the handler future is dropped before the call is over. After
+/// `finish` (or `claim_write`) it finds nothing to abandon and does nothing.
+struct CallGuard<'a> {
+    gate: &'a AppDataGate,
+    session_id: &'a str,
+    ticket: Ticket,
+}
+
+impl Drop for CallGuard<'_> {
+    fn drop(&mut self) {
+        self.gate.abandon_dropped(self.session_id, self.ticket);
+    }
+}
+
 /// Payload of `vam.v1.workspace.app_data_checkpoint_failed`.
 pub fn checkpoint_failed_payload(reason: NotDurable, dirs: &[String]) -> serde_json::Value {
     serde_json::json!({"reason": reason.as_str(), "dirs": dirs})
+}
+
+/// Payload of `app_data_checkpoint_failed` at the end of a session (DF-R19): the stop-time
+/// compose could not read the folder's checkpoint and used the base's copy.
+pub fn end_failed_payload(dirs: &[String]) -> serde_json::Value {
+    serde_json::json!({
+        "reason": NotDurable::ReadFailed.as_str(),
+        "dirs": dirs,
+        "phase": "end",
+    })
+}
+
+/// Payload of `vam.v1.workspace.app_data_kept` (DF-R31): a `Stopped` end kept this data folder
+/// from its checkpoint.
+pub fn kept_payload(dir: &str, checkpoint_at_ms: u64) -> serde_json::Value {
+    serde_json::json!({"dir": dir, "checkpointAt": checkpoint_at_ms})
 }
 
 fn now_ms() -> u64 {
@@ -522,6 +609,13 @@ pub(crate) async fn handle_app_data_commit(
     };
     // From here the call has a ticket; every way out records an outcome.
     let end = |outcome: CheckpointOutcome| gate.finish(session_id, ticket, outcome);
+    // If this future is dropped from here on (the connection went away, the session ended), the
+    // read that may still be running on its blocking thread must not move the pointer.
+    let _abandon_on_drop = CallGuard {
+        gate,
+        session_id,
+        ticket,
+    };
 
     let dirs = match committer.app_data_dirs(session_id) {
         Ok(dirs) => dirs,
@@ -591,7 +685,11 @@ pub(crate) async fn handle_app_data_commit(
                 taken_at_ms: now_ms(),
                 turn_round,
             };
-            match committer.record_data_checkpoint(&request.workspace_id, &session, checkpoint) {
+            let recorded =
+                committer.record_data_checkpoint(&request.workspace_id, &session, checkpoint);
+            // The end waits for a write that has begun; say it is over even if nobody awaits us.
+            store.app_data.write_done(&session, ticket);
+            match recorded {
                 Ok(()) => Attempt::Stored {
                     manifest_hash: stored.manifest_hash,
                 },
@@ -1046,6 +1144,51 @@ mod checkpoint_tests {
         // The mark is taken: one handler run, one checkpoint.
         assert!(!gate.handler_ran(S));
         assert!(gate.begin(S).is_none());
+    }
+
+    #[test]
+    fn the_end_abandons_a_read_in_flight_and_closes_the_gate() {
+        let gate = AppDataGate::default();
+        gate.mark_handler_ran("s");
+        let ticket = gate.begin("s").expect("begins");
+        assert!(
+            gate.seal("s", Duration::from_millis(10)),
+            "a read was abandoned"
+        );
+        assert!(!gate.claim_write("s", ticket), "its late result is dropped");
+        assert_eq!(gate.late_reads("s"), 1);
+        gate.mark_handler_ran("s");
+        assert!(
+            gate.begin("s").is_none(),
+            "no call begins after the end read the pointer"
+        );
+        // Sealing again is harmless and abandons nothing.
+        assert!(!gate.seal("s", Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn the_end_waits_for_a_pointer_write_that_has_begun() {
+        let gate = Arc::new(AppDataGate::default());
+        gate.mark_handler_ran("s");
+        let ticket = gate.begin("s").expect("begins");
+        assert!(gate.claim_write("s", ticket));
+        let writer = {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(80));
+                gate.write_done("s", ticket);
+            })
+        };
+        let started = std::time::Instant::now();
+        assert!(
+            !gate.seal("s", Duration::from_secs(5)),
+            "nothing to abandon, the write is theirs"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(60),
+            "it waited for the write"
+        );
+        writer.join().expect("writer");
     }
 
     #[test]

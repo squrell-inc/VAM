@@ -149,8 +149,8 @@ page-version GET) for waves 0b, 6 and 7 only. Both have approved specs and no co
 **Spec:** `spec/features/app-data/2-data-folder.md` (approved 2026-12-08, DF-R1 to DF-R31), design
 sections 2 to 6, 8 phase 5c and 9.
 **Plan:** approved 2026-12-08 10:41Z (coordinator, under Roshan's standing approval). Answers: Sonnet high for waves 1, 3, 4, 6 (Opus only after two stalls); main merges into feat/app-data need no owner word; open questions 3 to 5 as defaulted; class A flags accepted. DF-R15 change waits: settle with lane 4 at wave 4, then coordinator takes it to Roshan.
-**Status:** building. Merged into the lane: W0a PR 345, W1 PR 347, W2 PR 349, W3 PR 350 (2026-12-08). Group B waits for lanes 4 and 2a.
-**Follow-ups from reviews (minor, tracked):** (a) wave 4: abandon an in-flight checkpoint read when the session ends or the handler future is dropped (no Drop guard today), before the stop-time compose; (b) bound the guest's `guest_dial` while the frozen-section lock is held, so a hung dial can't block later sections; (c) early checkpoint failures (unreadable app-data.json, no thread scope, unavailable) write no `app_data_checkpoint_failed` event; (d) a fsync failure after the pointer rename reports ReadFailed though the pointer moved; (e) checkpoint lease bind needs a run, so app sessions without a run are refused (code 7) until wave 6.
+**Status:** building. Merged into the lane: W0a PR 345, W1 PR 347, W2 PR 349, W3 PR 350 (2026-12-08). W4 (AD-5c.7, AD-5c.8) built on `claude/project-thread-r2rq2v`, awaiting merge. Group B waits for lanes 4 and 2a.
+**Follow-ups from reviews (minor, tracked):** (a) done in wave 4: `CallGuard` abandons an in-flight checkpoint read when the handler future is dropped, and `AppDataGate::seal` (called by `plan_end` for a `Stopped` end, before `app-data.json` is read) abandons a read in flight, waits for a pointer write that has begun and refuses later calls; (b) bound the guest's `guest_dial` while the frozen-section lock is held, so a hung dial can't block later sections; (c) early checkpoint failures (unreadable app-data.json, no thread scope, unavailable) write no `app_data_checkpoint_failed` event; (d) a fsync failure after the pointer rename reports ReadFailed though the pointer moved; (e) checkpoint lease bind needs a run, so app sessions without a run are refused (code 7) until wave 6.
 **Exit:** all nine scenarios below `active` and green (the firecracker one in the lane); every
 DF requirement `Proves` filled; docs note (DF-R27) merged.
 
@@ -276,7 +276,7 @@ Group A, buildable now (no lane 4 or 2a code):
   AD-5c.10. Acceptance: `cargo test -p vam-runtime --lib freeze::` and `--lib pep::` with the fake
   freezer: sync, freeze, request, thaw in order; freeze failure sends nothing; refusal still
   thaws; two frozen sections never overlap.
-- [ ] `AD-5c.7` Stopped end: compose, events, stop summary (DF-R15, DF-R18, DF-R19, DF-R21,
+- [x] `AD-5c.7` Stopped end: compose, events, stop summary (DF-R15, DF-R18, DF-R19, DF-R21,
   DF-R31; DF-R17 regression). `session_end.rs` `plan_end` (`:642`): for `Disposition::Stopped`
   read `app-data.json`; per folder, keep the checkpoint when it is newer than the base turn commit
   (`resolve_stop_base` `turn_commit.rs:354`; ordering, open question 4), else the base's copy.
@@ -293,7 +293,7 @@ Group A, buildable now (no lane 4 or 2a code):
   falls back and finishes; summary lists the kept folder and not in `dropped`; a live end with a
   pointer commits the live data. `cargo test -p vam-storage --lib workspace::` for the
   `prepare_end` overlay.
-- [ ] `AD-5c.8` vamd restart recovery (DF-R16; DF-R15 for a restart with a running run).
+- [x] `AD-5c.8` vamd restart recovery (DF-R16; DF-R15 for a restart with a running run).
   `settle_dead_trees` (`session_end.rs:1106`, disposition `:1165`): a dead tree with no running
   run is committed live as today, but each data folder is replaced by its checkpoint from the dead
   tree's `app-data.json` when one exists; with a running run it takes the AD-5c.7 path. No

@@ -474,13 +474,17 @@ impl ThreadRecorder {
     /// The files the task leaves (their hash, the base they come from, and what
     /// the end commit drops): written as a `commit` record in the batch of the
     /// task's end, before the files are composed into HEAD.
+    ///
+    /// `kept_data` lists the data folders a stop kept from their checkpoint (DF-R21) as
+    /// `kept_data: [{dir, checkpoint_at_ms}]`; the key is left out when there are none.
     pub fn set_end_commit(
         &self,
         files_hash: &str,
         base: &str,
         dropped: &vam_storage::DroppedSummary,
+        kept_data: &[crate::session_end::KeptData],
     ) {
-        let body = json!({
+        let mut body = json!({
             "files_hash": files_hash,
             "base": base,
             "dropped_count": dropped.count,
@@ -490,6 +494,12 @@ impl ThreadRecorder {
                 .map(|e| json!({"path": e.path, "size": e.size}))
                 .collect::<Vec<_>>(),
         });
+        if !kept_data.is_empty() {
+            body["kept_data"] = json!(kept_data
+                .iter()
+                .map(|k| json!({"dir": k.dir, "checkpoint_at_ms": k.checkpoint_at_ms}))
+                .collect::<Vec<_>>());
+        }
         if let Ok(mut slot) = self.end_commit.lock() {
             *slot = Some(body);
         }
