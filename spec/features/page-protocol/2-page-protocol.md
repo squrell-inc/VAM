@@ -182,30 +182,30 @@ Status: met (Squrell-App PR 79)
 **PP-R18** WHEN a message reaches the app that is not from the frame window, not origin `"null"`, or
 fails the envelope, type, fields or rate of bridge v1 THE SYSTEM SHALL drop it with a console warning
 and count it, and after 100 drops stop listening (`Stopped`); the runtime accepts only `window.parent`.
-Proves: a-bad-bridge-message-is-dropped-and-a-flood-stops-the-frame
-Status: pending
+Proves: a-bad-bridge-message-is-dropped-and-a-flood-stops-the-frame; bridge.test.ts (validator, rates, stop after 100) and PageFrame.test.tsx "bridge guard in the frame" (Squrell-App PR 80)
+Status: met (Squrell-App PR 80)
 
 **PP-R19** WHEN the frame sends `open` with an http, https or mailto URL of at most 2 048 chars THE SYSTEM SHALL draw a confirm outside the frame.
-Proves: a-link-in-a-page-opens-only-after-the-app-confirms
-Status: pending
+Proves: a-link-in-a-page-opens-only-after-the-app-confirms; LinkConfirm.test.tsx "shows the address in a modal dialog drawn outside the render root" (Squrell-App PR 80)
+Status: met (Squrell-App PR 80)
 
 **PP-R69** WHEN the open-link confirm is showing THE SYSTEM SHALL make the frame `inert`.
-Proves: a-link-in-a-page-opens-only-after-the-app-confirms
-Status: pending
+Proves: a-link-in-a-page-opens-only-after-the-app-confirms; PageFrame.test.tsx "link out" (Squrell-App PR 80)
+Status: met (Squrell-App PR 80)
 
 **PP-R70** WHEN the open-link confirm appears THE SYSTEM SHALL arm its buttons only after 0.5 s.
-Proves: a-link-in-a-page-opens-only-after-the-app-confirms
-Status: pending
+Proves: a-link-in-a-page-opens-only-after-the-app-confirms; LinkConfirm.test.tsx "arms after 0.5 s" (Squrell-App PR 80)
+Status: met (Squrell-App PR 80)
 
 **PP-R71** WHEN the user answers the open-link confirm THE SYSTEM SHALL open the URL only if they confirmed.
-Proves: a-link-in-a-page-opens-only-after-the-app-confirms
-Status: pending
+Proves: a-link-in-a-page-opens-only-after-the-app-confirms; LinkConfirm.test.tsx "opens only on confirm" (Squrell-App PR 80). Runtime double-click dedupe 400 ms (VAM PR 355)
+Status: met (Squrell-App PR 80)
 
 **PP-R20** WHEN the frame sends `action` and the frame is `readOnly` or has no `onAction` THE SYSTEM
 SHALL answer `result {clickId, ok: false, message: "Actions are not available here"}`, and the runtime
 SHALL restore the fields and write the message as text into `[data-vam-message]`.
-Proves: an-action-in-a-read-only-page-is-refused-by-the-app
-Status: pending
+Proves: an-action-in-a-read-only-page-is-refused-by-the-app; PageFrame.test.tsx "read-only action refused" and "no onAction" (Squrell-App PR 80)
+Status: met (Squrell-App PR 80)
 
 **PP-R21** WHEN no `ready` arrives within 3 s THE SYSTEM SHALL show the page `Static` with a reload banner.
 Proves: a-page-whose-runtime-does-not-start-shows-static; PageFrame.test.tsx "static after 3 s" (Squrell-App PR 79)
@@ -213,8 +213,8 @@ Status: met (Squrell-App PR 79)
 
 **PP-R22** WHEN the theme changes or the user reloads while a page is open THE SYSTEM SHALL rebuild
 the document and send `init` with `restore {screen, scrollY}`.
-Proves: Unproven: runtime side built, runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js restore" shows the restored screen and scroll position from init (Squrell-App PR 78); the rebuild and the `init` send are PageFrame's (1b W4)
-Status: pending
+Proves: PageFrame.test.tsx "rebuild with restore" and "restore from the runtime's messages" (Squrell-App PR 80); runtime.test.ts "runtime.js restore" (Squrell-App PR 78)
+Status: met (Squrell-App PR 80)
 
 **PP-R23** WHEN vamd starts THE SYSTEM SHALL create `node_theme` (single row) and `node_theme_fonts`
 as in design section 3, as `node_notify_settings` does (`node_notify.rs:151-162`).
@@ -392,8 +392,8 @@ Proves: PageFrame.test.tsx tile mode tests (Squrell-App PR 79)
 Status: met (Squrell-App PR 79)
 
 **PP-R74** WHEN the app mounts a card that has actions THE SYSTEM SHALL mount it with the runtime, as any other page.
-Proves: Unproven (unit tests: Squrell-App pageframe tile mode)
-Status: pending
+Proves: PageFrame.test.tsx "non-tile path: the document carries the runtime script" and "an action with a handler" (Squrell-App PR 80)
+Status: met (Squrell-App PR 80)
 
 **PP-R75** WHEN the theme changes while a tile-mode frame is shown THE SYSTEM SHALL rebuild its document and send it no message.
 Proves: PageFrame.test.tsx tile mode "theme rebuild with no message" (Squrell-App PR 79)
