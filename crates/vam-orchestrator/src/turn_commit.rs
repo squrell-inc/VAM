@@ -438,6 +438,22 @@ pub fn resolve_stop_base(
     session_id: &str,
     workspace_id: &str,
 ) -> Result<Option<String>, vam_storage::Drive9Error> {
+    Ok(
+        resolve_stop_base_round(store, workspaces, run_id, session_id, workspace_id)?
+            .map(|(hash, _round)| hash),
+    )
+}
+
+/// [`resolve_stop_base`] with the round of the commit it settled on, which orders the base
+/// against a data checkpoint (DF-R9: the base is newer only when its round is higher than the
+/// checkpoint's `turn_round`).
+pub fn resolve_stop_base_round(
+    store: &SqliteWorkflowStore,
+    workspaces: &vam_storage::WorkspaceManager,
+    run_id: &str,
+    session_id: &str,
+    workspace_id: &str,
+) -> Result<Option<(String, u32)>, vam_storage::Drive9Error> {
     loop {
         let Some(row) = store
             .last_complete_turn_commit(run_id, session_id)
@@ -446,14 +462,14 @@ pub fn resolve_stop_base(
             return Ok(None);
         };
         let Some(round) = parse_image_token(&row.manifest_hash) else {
-            return Ok(Some(row.manifest_hash));
+            return Ok(Some((row.manifest_hash, row.round)));
         };
         match workspaces.resolve_turn_copy(session_id, workspace_id, round) {
             Ok(hash) => {
                 if let Err(e) = store.resolve_turn_commit_manifest(run_id, round, &hash) {
                     tracing::warn!("resolved manifest of {run_id}#{round} not stored: {e}");
                 }
-                return Ok(Some(hash));
+                return Ok(Some((hash, round)));
             }
             Err(vam_storage::Drive9Error::ImageCorrupt(why)) => {
                 tracing::error!(

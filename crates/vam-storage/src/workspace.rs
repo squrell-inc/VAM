@@ -143,6 +143,16 @@ pub enum EndBase {
     TurnCommit(Option<String>),
 }
 
+/// A stored data checkpoint to lay over an end commit's files (AD-5c.7, AD-5c.8): each of
+/// `dirs` is replaced by the checkpoint's copy of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataOverlay {
+    /// The manifest `checkpoint_data` stored.
+    pub manifest_hash: String,
+    /// The data folders (manifest paths) to take from it.
+    pub dirs: Vec<String>,
+}
+
 /// An entry of the live tree that an end commit does not hold.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DroppedEntry {
@@ -174,8 +184,15 @@ pub struct PreparedEnd {
     /// not be read: the reclaim then lists them again).
     pub rolled_back: Option<Vec<(String, u64)>>,
     /// Whether the end re-installs the golden template from the live image. A
-    /// stop does not: the live image holds the work that was rolled back.
+    /// stop does not: the live image holds the work that was rolled back. Nor does
+    /// an end that laid a data checkpoint over the live files.
     pub refresh_template: bool,
+    /// The data folders of a [`DataOverlay`] that `base_manifest` holds from the
+    /// checkpoint. Their files are left out of `dropped` and `rolled_back`.
+    pub data_kept: Vec<String>,
+    /// The data folders of the overlay whose checkpoint could not be read; they
+    /// keep the base's copy.
+    pub data_fell_back: Vec<String>,
     /// Milliseconds the scan of the live view took (the stop timing line).
     pub scan_ms: u128,
 }
@@ -1295,6 +1312,23 @@ impl WorkspaceManager {
         workspace_id: &str,
         base: EndBase,
     ) -> Result<PreparedEnd, Drive9Error> {
+        self.prepare_end_with_data(session_id, workspace_id, base, None)
+    }
+
+    /// [`prepare_end`](Self::prepare_end) with a data checkpoint laid over the base: the
+    /// files outside `overlay.dirs` are the base's, each data folder is the checkpoint's
+    /// (DF-R15, DF-R16). `base_manifest` and `files_hash` are those composed files, so what the
+    /// conversation records is what HEAD will hold. A checkpoint that cannot be read (its
+    /// manifest or a chunk is missing) never fails the end: that folder keeps the base's copy
+    /// and is listed in `data_fell_back` (DF-R19). Files under the kept folders are left out
+    /// of `dropped` and `rolled_back`.
+    pub fn prepare_end_with_data(
+        &self,
+        session_id: &str,
+        workspace_id: &str,
+        base: EndBase,
+        overlay: Option<&DataOverlay>,
+    ) -> Result<PreparedEnd, Drive9Error> {
         let session_dir = self.layout.session_dir(session_id);
         let materialized = session_dir.join("materialized");
         let image_path = self.layout.session_image_path(session_id);
@@ -1318,7 +1352,7 @@ impl WorkspaceManager {
                     workspace_id,
                     self.image_io.as_ref(),
                     &image_path,
-                    head,
+                    head.clone(),
                     &ImageLimits::from_env(),
                 )?;
                 let hash = self.manifest_manager.commit_manifest(&manifest)?;
@@ -1328,19 +1362,62 @@ impl WorkspaceManager {
                 let manifest = self.manifest_manager.build_from_dir_excluding(
                     workspace_id,
                     &materialized,
-                    head,
+                    head.clone(),
                     &[VAM_DIR],
                 )?;
                 let hash = self.manifest_manager.commit_manifest(&manifest)?;
                 (Some(hash), Some(manifest))
             }
-            EndBase::TurnCommit(chosen) => match chosen.or(head) {
+            EndBase::TurnCommit(chosen) => match chosen.or(head.clone()) {
                 Some(hash) => {
                     let manifest = self.manifest_manager.get_manifest(workspace_id, &hash)?;
                     (Some(hash), Some(manifest))
                 }
                 None => (None, None),
             },
+        };
+        let (mut data_kept, mut data_fell_back) = (Vec::new(), Vec::new());
+        let (base_manifest, manifest) = match overlay {
+            Some(overlay) if !overlay.dirs.is_empty() => {
+                let composed = self
+                    .manifest_manager
+                    .get_manifest(workspace_id, &overlay.manifest_hash)
+                    .and_then(|checkpoint| {
+                        self.manifest_manager.compose_with_subtrees(
+                            workspace_id,
+                            manifest.as_ref(),
+                            &checkpoint,
+                            &overlay.dirs,
+                            head.clone(),
+                        )
+                    });
+                match composed {
+                    Ok(compose) => {
+                        data_fell_back = compose.fell_back;
+                        data_kept = overlay
+                            .dirs
+                            .iter()
+                            .filter(|d| !data_fell_back.contains(d))
+                            .cloned()
+                            .collect();
+                        if data_kept.is_empty() {
+                            (base_manifest, manifest)
+                        } else {
+                            let hash = self.manifest_manager.commit_manifest(&compose.manifest)?;
+                            (Some(hash), Some(compose.manifest))
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            session = session_id,
+                            "the data checkpoint could not be laid over the end commit: {e}"
+                        );
+                        data_fell_back = overlay.dirs.clone();
+                        (base_manifest, manifest)
+                    }
+                }
+            }
+            _ => (base_manifest, manifest),
         };
         let files_hash = manifest
             .as_ref()
@@ -1368,6 +1445,17 @@ impl WorkspaceManager {
         } else {
             Some(listing_of_tree(&materialized))
         };
+        // The kept data folders are not rolled back: their files stay out of both lists.
+        let listing = listing.map(|mut listing| {
+            listing.retain(|e| {
+                !data_kept.iter().any(|d| {
+                    e.rel
+                        .strip_prefix(d.as_str())
+                        .is_some_and(|r| r.starts_with('/'))
+                })
+            });
+            listing
+        });
         let (dropped, rolled_back) = match listing.as_ref() {
             Some(listing) => (
                 dropped_entries(listing, manifest.as_ref()),
@@ -1380,7 +1468,9 @@ impl WorkspaceManager {
             files_hash,
             dropped,
             rolled_back,
-            refresh_template: !stopped,
+            refresh_template: !stopped && data_kept.is_empty(),
+            data_kept,
+            data_fell_back,
             scan_ms: scan_started.elapsed().as_millis(),
         })
     }
@@ -2947,6 +3037,207 @@ mod directory_backend_tests {
             .unwrap();
         assert_eq!(none.base_manifest, None);
         assert_eq!(none.files_hash, MerkleManifest::empty_files_hash());
+        m.discard("s1", "ws").unwrap();
+    }
+
+    fn data_limits() -> DataLimits {
+        DataLimits {
+            max_bytes: 1024 * 1024,
+            max_entries: 100,
+        }
+    }
+
+    fn put(mat: &Path, rel: &str, body: &[u8]) {
+        let path = mat.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+
+    fn files_of(m: &WorkspaceManager, hash: &str) -> Vec<String> {
+        m.manifest_manager
+            .get_manifest("ws", hash)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .filter(|p| {
+                !matches!(
+                    p.as_str(),
+                    "SKILLS.md" | "workspace/.vam/SYSTEM.md" | "workspace/PLAN.md"
+                )
+            })
+            .collect()
+    }
+
+    /// A turn commit with a data folder and another file, then newer data in the folder (a
+    /// checkpoint) and more work after it.
+    fn stop_rig(m: &WorkspaceManager) -> (String, String) {
+        let mat = m.layout().session_dir("s1").join("materialized");
+        put(&mat, "workspace/app/data/old.txt", b"old");
+        put(&mat, "workspace/app/data/keep.txt", b"v1");
+        put(&mat, "workspace/notes.txt", b"turn");
+        let turn = m.snapshot_tree_manifest("s1", "ws").unwrap();
+        fs::remove_file(mat.join("workspace/app/data/old.txt")).unwrap();
+        put(&mat, "workspace/app/data/keep.txt", b"v2-checkpointed");
+        put(&mat, "workspace/app/data/new.txt", b"new");
+        let ck = m
+            .checkpoint_data(
+                "s1",
+                "ws",
+                &["workspace/app/data".to_string()],
+                &data_limits(),
+            )
+            .unwrap();
+        // Work after the checkpoint: a data file and a file outside.
+        put(&mat, "workspace/app/data/late.txt", b"late");
+        put(&mat, "workspace/notes.txt", b"turn-then-more");
+        put(&mat, "workspace/other.txt", b"outside");
+        (turn, ck.manifest_hash)
+    }
+
+    #[test]
+    fn a_stop_with_a_data_overlay_composes_the_checkpoint_and_rolls_back_the_rest() {
+        let d = tempdir().unwrap();
+        let (m, _) = dir_manager_with_session(d.path());
+        let (turn, ck) = stop_rig(&m);
+        let overlay = DataOverlay {
+            manifest_hash: ck,
+            dirs: vec!["workspace/app/data".into()],
+        };
+        let prepared = m
+            .prepare_end_with_data(
+                "s1",
+                "ws",
+                EndBase::TurnCommit(Some(turn.clone())),
+                Some(&overlay),
+            )
+            .unwrap();
+        assert_eq!(prepared.data_kept, vec!["workspace/app/data".to_string()]);
+        assert!(prepared.data_fell_back.is_empty());
+        assert!(!prepared.refresh_template);
+        let composed = prepared.base_manifest.clone().unwrap();
+        assert_ne!(composed, turn);
+        assert_eq!(
+            files_of(&m, &composed),
+            vec![
+                "workspace/app/data/keep.txt",
+                "workspace/app/data/new.txt",
+                "workspace/notes.txt"
+            ]
+        );
+        // The hash the conversation records is the composed files'.
+        let manifest = m.manifest_manager.get_manifest("ws", &composed).unwrap();
+        assert_eq!(prepared.files_hash, manifest.files_hash());
+        // Neither list names a kept folder's files; the files outside are rolled back.
+        let rolled: Vec<String> = prepared
+            .rolled_back
+            .clone()
+            .unwrap()
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        assert_eq!(rolled, vec!["workspace/notes.txt", "workspace/other.txt"]);
+        let dropped: Vec<&str> = prepared
+            .dropped
+            .entries
+            .iter()
+            .map(|e| e.path.as_str())
+            .collect();
+        assert_eq!(dropped, vec!["workspace/notes.txt", "workspace/other.txt"]);
+        // HEAD holds exactly those files.
+        let head = m.finish_end("s1", "ws", &prepared).unwrap();
+        let head_files: Vec<String> = files_of(&m, &head)
+            .into_iter()
+            .filter(|p| !p.starts_with(".vam/"))
+            .collect();
+        assert_eq!(head_files, files_of(&m, &composed));
+        m.discard("s1", "ws").unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_data_checkpoint_keeps_the_base_copy_and_never_fails_the_end() {
+        let d = tempdir().unwrap();
+        let (m, _) = dir_manager_with_session(d.path());
+        let (turn, ck) = stop_rig(&m);
+        // A manifest that is not stored, then one whose chunk is gone.
+        let gone = DataOverlay {
+            manifest_hash: "0".repeat(64),
+            dirs: vec!["workspace/app/data".into()],
+        };
+        let prepared = m
+            .prepare_end_with_data(
+                "s1",
+                "ws",
+                EndBase::TurnCommit(Some(turn.clone())),
+                Some(&gone),
+            )
+            .unwrap();
+        assert_eq!(prepared.base_manifest.as_deref(), Some(turn.as_str()));
+        assert_eq!(
+            prepared.data_fell_back,
+            vec!["workspace/app/data".to_string()]
+        );
+        assert!(prepared.data_kept.is_empty());
+
+        let manifest = m.manifest_manager.get_manifest("ws", &ck).unwrap();
+        let chunk = &manifest.files[0].chunks[0];
+        fs::remove_file(m.layout().chunk_path(chunk)).unwrap();
+        let broken = DataOverlay {
+            manifest_hash: ck,
+            dirs: vec!["workspace/app/data".into()],
+        };
+        let prepared = m
+            .prepare_end_with_data(
+                "s1",
+                "ws",
+                EndBase::TurnCommit(Some(turn.clone())),
+                Some(&broken),
+            )
+            .unwrap();
+        assert_eq!(prepared.base_manifest.as_deref(), Some(turn.as_str()));
+        assert_eq!(
+            prepared.data_fell_back,
+            vec!["workspace/app/data".to_string()]
+        );
+        // A fallen-back folder is rolled back like any other (its files are listed).
+        let rolled = prepared.rolled_back.unwrap();
+        assert!(
+            rolled
+                .iter()
+                .any(|(p, _)| p == "workspace/app/data/late.txt"),
+            "{rolled:?}"
+        );
+        m.discard("s1", "ws").unwrap();
+    }
+
+    #[test]
+    fn a_live_end_with_a_data_overlay_commits_the_live_tree_with_the_folder_replaced() {
+        let d = tempdir().unwrap();
+        let (m, _) = dir_manager_with_session(d.path());
+        let (_turn, ck) = stop_rig(&m);
+        let overlay = DataOverlay {
+            manifest_hash: ck,
+            dirs: vec!["workspace/app/data".into()],
+        };
+        let prepared = m
+            .prepare_end_with_data("s1", "ws", EndBase::Live, Some(&overlay))
+            .unwrap();
+        let composed = prepared.base_manifest.clone().unwrap();
+        assert_eq!(
+            files_of(&m, &composed),
+            vec![
+                "workspace/app/data/keep.txt",
+                "workspace/app/data/new.txt",
+                "workspace/notes.txt",
+                "workspace/other.txt"
+            ],
+            "the live files outside the folder, the checkpoint's folder"
+        );
+        assert!(!prepared.refresh_template);
+        // No overlay: the live tree as it is.
+        let plain = m.prepare_end("s1", "ws", EndBase::Live).unwrap();
+        assert!(files_of(&m, plain.base_manifest.as_deref().unwrap())
+            .contains(&"workspace/app/data/late.txt".to_string()));
         m.discard("s1", "ws").unwrap();
     }
 

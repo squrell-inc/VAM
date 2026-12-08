@@ -119,35 +119,35 @@ Proves: Unproven (unit tests: vam-orchestrator app call durable without data fol
 Status: pending
 
 **DF-R15** WHEN a session ends `Stopped` (stop, guest crash, vamd restart with a running run) THE SYSTEM SHALL make HEAD the last turn commit plus host `.vam/`, with each data folder replaced by the newer of its checkpoint and the base's copy.
-Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back; app-data-survives-a-guest-crash-from-its-last-checkpoint
+Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back; app-data-survives-a-guest-crash-from-its-last-checkpoint; unit tests (host side; no real call makes a checkpoint until lane 4's wiring in wave 6, and an app session with no run is the open owner question): session_end::app_data_end_tests::a_stop_keeps_the_checkpointed_folder_and_rolls_back_the_rest; session_end::app_data_end_tests::a_newer_turn_commit_wins_over_the_checkpoint; session_end::app_data_end_tests::a_restart_with_a_running_run_ends_stopped_keeping_the_checkpointed_folder; session_end::ext4_stop_tests::an_ext4_stop_keeps_the_checkpointed_data_folder_and_rolls_back_the_rest; workspace::directory_backend_tests::a_stop_with_a_data_overlay_composes_the_checkpoint_and_rolls_back_the_rest (vam-orchestrator, vam-storage)
 Status: pending
 
 **DF-R31** WHEN a `Stopped` end keeps a data folder from its checkpoint THE SYSTEM SHALL write event `vam.v1.workspace.app_data_kept`.
-Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
+Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back; unit tests (event and summary, host side; the scenario needs lane 4's call): session_end::app_data_end_tests::a_stop_keeps_the_checkpointed_folder_and_rolls_back_the_rest; session_end::app_data_end_tests::a_restart_with_a_running_run_ends_stopped_keeping_the_checkpointed_folder (vam-orchestrator)
 Status: pending
 
 **DF-R16** WHEN vamd restarts and finds a dead tree with no running run THE SYSTEM SHALL commit it live as today but replace each data folder by its checkpoint from `app-data.json` when one exists.
-Proves: a-vamd-restart-keeps-app-data-from-its-last-checkpoint
-Status: pending
+Proves: session_end::app_data_end_tests::a_restart_commits_a_dead_tree_live_with_each_data_folder_from_its_checkpoint; session_end::app_data_end_tests::a_restart_with_no_checkpoint_commits_the_dead_tree_unchanged; workspace::directory_backend_tests::a_live_end_with_a_data_overlay_commits_the_live_tree_with_the_folder_replaced (vam-orchestrator, vam-storage; they drive `settle_dead_trees`, the function a restart calls, with a real `app-data.json`; the scenario a-vamd-restart-keeps-app-data-from-its-last-checkpoint adds the real call in wave 6)
+Status: met
 
 **DF-R17** WHEN a session ends cleanly (run done, idle, park, app idle end) THE SYSTEM SHALL commit the live tree, data folders included, as today.
-Proves: an-app-call-reply-says-durable-after-the-checkpoint
-Status: pending
+Proves: session_end::app_data_end_tests::a_live_end_with_a_pointer_commits_the_live_data; session_end::app_data_end_tests::a_restart_with_no_checkpoint_commits_the_dead_tree_unchanged (vam-orchestrator; every clean end is `Disposition::Live`, which takes no data overlay; the scenario an-app-call-reply-says-durable-after-the-checkpoint adds the app idle end in wave 6)
+Status: met
 
 **DF-R18** WHEN a session ends `Stopped` THE SYSTEM SHALL roll back files written outside the data folders, by the handler or by tools, to the last turn commit.
-Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
+Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back; unit tests (host side; the scenario needs lane 4's call): session_end::app_data_end_tests::a_stop_keeps_the_checkpointed_folder_and_rolls_back_the_rest; session_end::ext4_stop_tests::an_ext4_stop_keeps_the_checkpointed_data_folder_and_rolls_back_the_rest (vam-orchestrator)
 Status: pending
 
 **DF-R19** WHEN a checkpoint subtree cannot be read at the end THE SYSTEM SHALL use the base's data folder, write an event and finish the end.
-Proves: unit tests (storage side only, the event and the end in wave 4): manifest::tests::compose_with_unreadable_subtree_falls_back_to_the_base_folder
-Status: pending
+Proves: manifest::tests::compose_with_unreadable_subtree_falls_back_to_the_base_folder (vam-storage); workspace::directory_backend_tests::an_unreadable_data_checkpoint_keeps_the_base_copy_and_never_fails_the_end (vam-storage); session_end::app_data_end_tests::an_unreadable_checkpoint_falls_back_to_the_base_and_the_end_finishes; session_end::app_data_end_tests::an_unreadable_app_data_json_uses_the_base_and_never_blocks_the_end; session_end::app_data_end_tests::a_restart_with_an_unreadable_checkpoint_commits_the_live_folder_and_raises_the_event (vam-orchestrator; the event is `app_data_checkpoint_failed` with `phase: "end"`)
+Status: met
 
 **DF-R20** WHEN storage composes an end THE SYSTEM SHALL offer `WorkspaceManager::checkpoint_data(session, dirs)` and `compose_with_subtrees(base, overlay, dirs)` beside `compose_with_host_dir` (`manifest.rs:237`).
 Proves: workspace::ext4_image_tests::checkpoint_data_reads_only_the_data_folders_from_the_session_image; workspace::ext4_image_tests::checkpoint_data_copies_the_data_folders_from_the_session_tree_on_the_directory_backend; manifest::tests::subtree_swap_keeps_outside_paths_and_rolls_back_unnamed_folders; manifest::tests::subtree_swap_drops_base_files_the_checkpoint_deleted; manifest::tests::subtree_names_must_be_plain_relative_paths
 Status: met
 
 **DF-R21** WHEN a stop summary is written into the conversation THE SYSTEM SHALL list the kept data folders and the checkpoint time and leave them out of the rolled-back list.
-Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back
+Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back; unit tests (host side; the scenario needs lane 4's call): session_end::app_data_end_tests::a_stop_keeps_the_checkpointed_folder_and_rolls_back_the_rest; thread_recorder::tests::the_end_commit_record_lists_the_kept_data_folders_only_when_there_are_some; workspace::directory_backend_tests::a_stop_with_a_data_overlay_composes_the_checkpoint_and_rolls_back_the_rest
 Status: pending
 
 **DF-R22** WHEN vamd starts THE SYSTEM SHALL add `snapshot_manifest` TEXT NULL and `snapshot_at` INTEGER NULL (ms) to `pages`.

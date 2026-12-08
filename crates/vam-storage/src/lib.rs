@@ -70,7 +70,7 @@ pub use vam_dir::{
 pub use workspace::{
     open_workspace_manager, open_workspace_manager_with, read_workspace_lock_holder,
     release_workspace_lock, skills_digest, skills_digest_from_dir, with_skills_writable,
-    DataCheckpoint, Drive9Backend, DroppedEntry, DroppedSummary, EndBase, PreparedEnd,
+    DataCheckpoint, DataOverlay, Drive9Backend, DroppedEntry, DroppedSummary, EndBase, PreparedEnd,
     ReclaimReport, WorkspaceManager, ROLLED_BACK_KEEP_CAP_BYTES,
 };
 pub use workspace_read::{

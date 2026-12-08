@@ -542,6 +542,48 @@ async fn nothing_is_recorded_after_task_end() {
 }
 
 #[tokio::test]
+async fn the_end_commit_record_lists_the_kept_data_folders_only_when_there_are_some() {
+    let f = fixture();
+    let dropped = vam_storage::DroppedSummary::default();
+    let kept = vec![crate::session_end::KeptData {
+        dir: "workspace/app/data".into(),
+        checkpoint_at_ms: 1_700_000_000_123,
+    }];
+    f.recorder
+        .record_task_start("p", "m", "d", false, None)
+        .await;
+    f.recorder
+        .set_end_commit(&"f".repeat(64), "turn_commit", &dropped, &kept);
+    f.recorder.record_stop().await.unwrap();
+    let commit = f
+        .records()
+        .into_iter()
+        .find(|r| r.kind == "commit")
+        .and_then(|r| r.body)
+        .expect("a commit record");
+    assert_eq!(commit["files_hash"], "f".repeat(64));
+    assert_eq!(
+        commit["kept_data"],
+        serde_json::json!([{"dir": "workspace/app/data", "checkpoint_at_ms": 1_700_000_000_123u64}])
+    );
+
+    let g = fixture();
+    g.recorder
+        .record_task_start("p", "m", "d", false, None)
+        .await;
+    g.recorder
+        .set_end_commit(&"e".repeat(64), "live", &dropped, &[]);
+    g.recorder.record_stop().await.unwrap();
+    let commit = g
+        .records()
+        .into_iter()
+        .find(|r| r.kind == "commit")
+        .and_then(|r| r.body)
+        .expect("a commit record");
+    assert!(commit.get("kept_data").is_none(), "{commit}");
+}
+
+#[tokio::test]
 async fn a_path_shaped_thread_ref_cannot_escape() {
     for bad in ["../../evil", "a/b", "..", ".", "x\\y"] {
         let f = fixture();

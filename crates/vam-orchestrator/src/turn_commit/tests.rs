@@ -1401,6 +1401,46 @@ mod app_data_commit {
         assert!(fake.recorded().is_empty(), "the pointer did not move");
     }
 
+    /// The handler future is dropped while its read is still running (the connection went away,
+    /// the session ended): the read's late result can never move the pointer.
+    #[tokio::test]
+    async fn a_dropped_call_abandons_its_read_and_the_late_result_does_not_move_the_pointer() {
+        let store = store_with_session();
+        let (release, wait) = std::sync::mpsc::channel();
+        let fake = Arc::new(DataFake {
+            dirs: vec!["workspace/app/data".into()],
+            result: stored,
+            release: Some(Mutex::new(wait)),
+            reads: AtomicUsize::new(0),
+            recorded: Mutex::new(vec![]),
+        });
+        store.app_data.mark_handler_ran(SESSION);
+        let asked = tokio::spawn({
+            let (store, fake) = (store.clone(), fake.clone());
+            async move { checkpoint(&store, fake, 1).await }
+        });
+        while fake.reads() == 0 {
+            tokio::task::yield_now().await;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // Drop the future mid-read.
+        asked.abort();
+        assert!(asked.await.expect_err("aborted").is_cancelled());
+        release.send(()).unwrap();
+        for _ in 0..500 {
+            if store.app_data.late_reads(SESSION) == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(store.app_data.late_reads(SESSION), 1, "the late read ended");
+        assert!(fake.recorded().is_empty(), "the pointer did not move");
+        assert_eq!(
+            store.app_data.outcome(SESSION),
+            Some(CheckpointOutcome::NotDurable(NotDurable::ReadFailed))
+        );
+    }
+
     // The real directory backend: the dirs come from app-data.json, the data folders are read
     // from the session tree, and the pointer in app-data.json moves.
     #[tokio::test]
