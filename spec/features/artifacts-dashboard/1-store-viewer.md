@@ -4,7 +4,8 @@ code: PG
 lane: feat/artifacts-dashboard
 phase: 2a
 title: Pages store and viewer
-status: approved
+status: verified
+verified_at: 2026-12-09 (all requirements met except PG-R47, which waits on lane 4 kind `app`)
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-artifacts-dashboard.md on feat/artifacts-dashboard (sections 2, 3 pages and page_versions, 4 less pins, 5, 6, 8 phase 1, 9); scope https://claude.ai/artifact/PbQ5RYeWmLjGpPbu3YfmuK
@@ -58,15 +59,15 @@ Status: met
 **PG-R2** WHEN `page_publish` names a file not in the newest turn commit, or that copy cannot be read,
 THE SYSTEM SHALL answer `page_not_saved` (with the reason) and store nothing.
 Proves: a-page-written-in-the-same-step-is-not-saved
-Note: unit test page_publish::tests::a_file_not_in_the_newest_commit_is_not_saved_and_stores_nothing proves the behaviour. The scenario stays pending: the mock script engine makes one tool call per reply, so a write and a publish never share a round, and the commit of the write round is complete before the next round runs (open question for the coordinator).
-Status: pending
+Note: unit test page_publish::tests::a_file_not_in_the_newest_commit_is_not_saved_and_stores_nothing also proves it. The e2e mock now takes `alsoToolCalls` (a second call in the same reply), so the write and the publish share one round.
+Status: met
 
 **PG-R3** WHEN `path` leaves the workspace or is not a file THE SYSTEM SHALL answer `page_not_found_in_workspace`.
 Proves: Unit tests: page_publish::tests::the_path_is_normalised_and_cannot_leave_the_workspace; a_file_not_in_the_newest_commit_is_not_saved_and_stores_nothing (a folder)
 Status: met
 
 **PG-R4** WHEN `kind` is `app` or unknown THE SYSTEM SHALL answer `kind_not_supported`.
-Proves: Unit tests: page_publish::tests::app_and_unknown_kinds_are_not_supported_and_card_waits
+Proves: Unit tests: page_publish::tests::app_and_unknown_kinds_are_not_supported_and_a_card_is_accepted
 Status: met
 
 **PG-R5** WHEN `title` is not 1 to 120 chars THE SYSTEM SHALL refuse the call with a tool error naming the field.
@@ -74,20 +75,20 @@ Proves: Unit tests: page_publish::tests::bad_fields_are_tool_errors_naming_the_f
 Status: met
 
 **PG-R6** WHEN a run makes an 11th publish within a minute THE SYSTEM SHALL answer `rate_limited`.
-Proves: Unproven (unit tests: vam-orchestrator page_publish rate)
-Status: pending
+Proves: Unit tests: page_publish::tests::rate_ten_publishes_a_minute_per_run; rate_the_eleventh_publish_in_a_minute_answers_rate_limited_and_stores_nothing
+Status: met
 
 **PG-R7** WHEN `page_publish` reads files for a document or deck THE SYSTEM SHALL read only the entry HTML file and the assets it names.
 Proves: an-agent-publishes-a-document-and-the-owner-reads-it-back
 Status: met
 
 **PG-R44** WHEN `page_publish` reads files for a Blocks page THE SYSTEM SHALL read only `page.blocks`, `page.json` if present, the snapshot file named in `page.json` (for a card with none named, `snapshot.json` beside `page.blocks` if present) and the assets it names.
-Proves: an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page
-Status: pending
+Proves: an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page; unit tests: page_publish::tests::blocks_reads_only_the_listed_files, blocks_reads_the_card_from_an_image_copy (microVM)
+Status: met
 
 **PG-R8** WHEN `kind` is `card` THE SYSTEM SHALL compile `path` with the lane 1 Blocks compiler.
 Proves: an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page
-Status: pending
+Status: met
 
 **PG-R9** WHEN `kind` is `document` or `deck` THE SYSTEM SHALL check the HTML with the lane 1 cleaner.
 Proves: an-agent-publishes-a-document-and-the-owner-reads-it-back
@@ -102,8 +103,8 @@ Proves: a-refused-page-is-not-stored
 Status: met
 
 **PG-R12** WHEN a version would have over 40 assets or 20 MiB, or a Space a 201st page, THE SYSTEM SHALL refuse it (`too_large`).
-Proves: Unproven (unit tests: vam-orchestrator page_publish caps)
-Status: pending
+Proves: Unit tests: page_publish::tests::caps_a_version_over_forty_assets_or_twenty_mib_is_too_large; caps_a_space_holds_two_hundred_pages
+Status: met
 
 **PG-R13** WHEN a document or deck passes THE SYSTEM SHALL write the clean HTML as `index.html` and the assets as chunks in the shared content store.
 Proves: an-agent-publishes-a-document-and-the-owner-reads-it-back
@@ -112,11 +113,11 @@ Status: met
 **PG-R45** WHEN a Blocks page passes THE SYSTEM SHALL store `page.blocks`, `page.json` if present, the snapshot file read under PG-R44 and the named assets as chunks in the shared content store, and store no pre-rendered HTML.
 Note: for kind `app` (lane 4) AP-R6 leaves the snapshot file out of the version; PG-R47 covers its render.
 Proves: an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page
-Status: pending
+Status: met
 
 **PG-R14** WHEN vamd starts THE SYSTEM SHALL delete any page manifest with no row (the manifest is written first).
-Proves: Unproven (unit tests: vam-orchestrator orphan page manifest)
-Status: pending
+Proves: Unit tests: page_publish::tests::orphan_a_page_manifest_with_no_row_is_deleted_at_start
+Status: met
 
 **PG-R15** WHEN vamd starts THE SYSTEM SHALL create `pages` and `page_versions` as in design section 3.
 Proves: Unit tests: pages::tests::pages_tables_exist_with_the_design_columns
@@ -132,8 +133,8 @@ Proves: publishing-the-same-path-again-adds-a-version
 Status: met
 
 **PG-R18** WHEN a page has more than 20 versions THE SYSTEM SHALL drop the oldest row and delete its manifest file.
-Proves: Unproven (unit tests: vam-orchestrator page version prune)
-Status: pending
+Proves: Unit tests: pages::tests::past_twenty_versions_the_oldest_row_goes_and_its_number_is_not_reused; page_publish::tests::prune_past_twenty_versions_drops_the_oldest_row_and_its_manifest_file
+Status: met
 
 **PG-R19** WHEN a version is added THE SYSTEM SHALL store `manifest_hash`, `source_manifest`, `run_id`,
 `call_id`, `bytes_total`, `asset_count` and `clean_report`.
@@ -147,7 +148,7 @@ Status: met
 
 **PG-R21** WHEN a publish succeeds with `show` true THE SYSTEM SHALL append an `outbox.card` event
 `{source: "page", pageId, version, kind, title, size, card_id: "page:<pageId>"}`; with `show` false, none.
-Proves: an-agent-publishes-a-document-and-the-owner-reads-it-back (card with show true); unit tests: page_publish::tests::a_publish_stores_rows_a_manifest_a_receipt_line_and_one_card (show true and false). The Blocks scenario (W4) adds kind card.
+Proves: an-agent-publishes-a-document-and-the-owner-reads-it-back (card with show true); unit tests: page_publish::tests::a_publish_stores_rows_a_manifest_a_receipt_line_and_one_card (show true and false). The Blocks scenario (W4) adds kind card (card event with kind card and size m; show false adds none): an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page; unit tests: page_publish::tests::blocks_a_card_stores_its_sources_and_no_html_and_the_get_renders_it, blocks_a_version_renders_from_its_own_snapshot.
 Status: met
 
 **PG-R22** WHEN the owner sends `GET /v1/pages` THE SYSTEM SHALL list their pages newest first, filtered by `spaceId` and `kind`, paged; bad query 400.
@@ -164,7 +165,7 @@ Status: met
 **PG-R46** WHEN `GET /v1/pages/{id}` returns a Blocks card version THE SYSTEM SHALL render its `html` with lane 1's renderer from the snapshot stored in that version.
 Proves: an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **PG-R47** WHEN `GET /v1/pages/{id}` returns an app page version THE SYSTEM SHALL render its `html` with lane 1's renderer from the newest snapshot, as lane 4 (spec page-apps-1-page-apps.md, AP) defines it.
 Depends on: lane 4 (kind `app`).
@@ -208,26 +209,26 @@ Proves: Unit tests: tests/pages_api_tests.rs a_key_without_runs_write_is_refused
 Status: met
 
 **PG-R28** WHEN retention erases an App Space (`app_retention.rs:362`) THE SYSTEM SHALL delete its pages and versions.
-Proves: Unproven (unit tests: vam-orchestrator app erase removes pages)
-Status: pending
+Proves: Unit tests: pages::tests::app_erase_removes_the_spaces_pages_and_versions_only
+Status: met
 
 **PG-R29** WHEN the page side panel (PG-R32) opens a document or deck THE SYSTEM SHALL fetch HTML and assets with
 the user's token and turn assets into `data:` URLs.
 Proves: a-document-opens-in-the-viewer-and-prints; a-deck-opens-in-the-viewer
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R30** WHEN the user presses Print in the page side panel THE SYSTEM SHALL send bridge `print` so the page prints with its own `@media print`.
 Depends on: 1a spike result (print). Proves: a-document-opens-in-the-viewer-and-prints
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R31** WHEN chat gets a card event of kind `card` THE SYSTEM SHALL show a `PageCard` in a frame of
 the page's size (S, M or L), in lane 1 tile mode (no runtime) when the card has no actions (PP-R57).
 Proves: a-published-card-shows-in-chat-in-a-fixed-frame
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R32** WHEN chat gets a card event of kind `document` or `deck` THE SYSTEM SHALL show an Open tile; WHEN the user clicks an Open tile or a page card in chat THE SYSTEM SHALL open the page in a side panel beside the chat (resizable, closable, the chat stays usable) and put `?page=<pageId>` in the URL. `/pages/:pageId` is only a deep link that renders the same panel content full width inside the signed-in layout, with the left sidebar kept.
 Proves: a-document-opens-in-the-viewer-and-prints
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R33** WHEN `size` is given on a non-card THE SYSTEM SHALL refuse the call with a tool error naming the field.
 Proves: Unit tests: page_publish::tests::bad_fields_are_tool_errors_naming_the_field
@@ -238,8 +239,8 @@ Proves: Unit tests: page_publish::tests::bad_fields_are_tool_errors_naming_the_f
 Status: met
 
 **PG-R35** WHEN `page_publish` reads the entry file and its assets THE SYSTEM SHALL read from the directory on the process backend and through `walk_ext4_image` with an `only` list on microVMs.
-Proves: Unproven (unit tests: vam-orchestrator page read only list on an image)
-Status: pending
+Proves: Unit tests: page_publish::tests::a_page_read_only_list_on_an_image_reads_only_the_listed_files; a_page_on_an_image_that_cannot_be_published_is_not_saved_and_stores_nothing; vam-storage image_read::tests::a_memory_reader_reads_only_the_listed_files_under_its_caps
+Status: met
 
 **PG-R36** WHEN a page passes THE SYSTEM SHALL write one page manifest in the Space's manifest folder and no page bytes in SQLite.
 Proves: an-agent-publishes-a-document-and-the-owner-reads-it-back; unit tests: page_publish::tests::a_stored_page_manifest_parses_for_the_sweep_and_reads_back
@@ -247,25 +248,25 @@ Status: met
 
 **PG-R37** WHEN the page side panel opens a document or deck THE SYSTEM SHALL mount the lane 1 frame with the runtime and auto height.
 Proves: a-document-opens-in-the-viewer-and-prints; a-deck-opens-in-the-viewer
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R51** WHEN the user picks a slide in the side panel's deck view (go to slide) THE SYSTEM SHALL send bridge `slide {n}` to the frame (PP-R56).
 Proves: a-deck-opens-in-the-viewer
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R38** WHEN chat gets a card event whose `card_id` it already shows THE SYSTEM SHALL update that `PageCard` in place.
 Proves: a-published-card-shows-in-chat-in-a-fixed-frame
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
 **PG-R39** WHEN a page is published in an App Space THE SYSTEM SHALL set the page owner to the App owner.
-Proves: Unproven (unit tests: vam-orchestrator page owner on app space)
-Status: pending
+Proves: Unit tests: page_publish::tests::owner_on_an_app_space_is_the_app_owner; pages::tests::two_owners_never_share_a_space_id (a Space has one owner, so a publish into an existing page needs no owner check)
+Status: met
 
 **PG-R40** WHEN a page version is pruned while the viewer has it open THE SYSTEM SHALL keep showing what the app already loaded, and show the current version on the next load.
 Proves: Unproven (Squrell-App unit tests: pages viewer keeps loaded version after prune)
-Status: pending
+Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
-## Scenarios to add (pending)
+## Scenarios (all active)
 
 VAM `e2e/scenarios/` (process):
 - `an-agent-publishes-a-document-and-the-owner-reads-it-back`
@@ -288,3 +289,4 @@ Squrell-App `e2e/pages.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-08 | PG-R29, PG-R30, PG-R32, PG-R37, PG-R51 | B | coordinator for Roshan (his message 18:47Z: open pages in a side panel beside the chat, like Claude, never replacing the app) | none (docs) | viewer becomes a side panel beside the chat; `/pages/:pageId` stays as a deep link inside the signed-in layout; 2b DB-R52 "open" uses the same panel; no route or data change |
 | 2026-12-08 | PG-R23 | A | coordinator for Roshan (18:56Z) | this PR | `GET /v1/pages/{id}` returns `version.clean` (the lane 1 CleanPage) beside `html`, and the page manifest stores `clean.json` beside `index.html`: PageFrame takes a CleanPage, not an HTML string (workstream question 1) |
 | 2026-12-08 | PG-R22 | A | W1 agent, within the approved route set | this PR | the `pages` table carries an internal `seq` column (not in the design list) so the list is exactly newest first and paged by a one-number cursor; no field or route change |
+| 2026-12-08 | PG-R44, PG-R45, PG-R46 | A | W4 agent, within the approved workstream defaults (question 5) | this PR | a Blocks version's manifest holds `blocks/page.blocks`, `blocks/page.json`, `blocks/snapshot.json` (whatever name `page.json` gave it) and `assets/<path>`; the catalog digest is kept in `clean_report` as `{catalogDigest, warnings}` for a card (an array for a document); publish runs `check` and a trial render with the default theme (refusals are `page_refused`), GET re-checks the stored sources (the checker is pure) and renders with the node theme and the clock; `version.clean` is the rendered CleanPage |

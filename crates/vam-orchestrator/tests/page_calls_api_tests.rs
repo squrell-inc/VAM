@@ -152,6 +152,7 @@ fn seed_app(w: &World, agent: Option<&str>) -> String {
             ("page.blocks".into(), b"root = Page(\"C\", [])".to_vec()),
             ("handler.py".into(), b"print('{}')".to_vec()),
         ],
+        3,
     )
     .unwrap();
     publish(

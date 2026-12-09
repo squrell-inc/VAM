@@ -1,0 +1,8 @@
+# Golden app page for scenario B3 (a-blocks-button-confirms-then-sends-its-action-from-the-frame):
+# Tabs with 2 tabs; a Button with confirm: and values: {id: data.id}.
+root = Page("Order {data.id}", [tabs])
+tabs = Tabs([
+  Tab("First", [Text("First tab: order for {data.customer}"), KeyValue("Total", money(data.total))]),
+  Tab("Second", [Text("Second tab: approve this order"), approve]),
+])
+approve = Button("Approve", "approve", values: {id: data.id}, confirm: "Approve order {data.id}?")

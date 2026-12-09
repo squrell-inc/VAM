@@ -1,0 +1,22 @@
+# Golden app page for scenario B2 (a-blocks-page-stacks-in-a-narrow-frame):
+# a Row of 3 Texts, a Grid of 4 Stats, a 6-column Table.
+root = Page("Orders overview", [row, grid, table])
+row = Row([
+  Text("First column of the row"),
+  Text("Second column of the row"),
+  Text("Third column of the row"),
+])
+grid = Grid([
+  Stat("Open", data.open),
+  Stat("Late", data.late),
+  Stat("Done", data.done),
+  Stat("Total", data.total),
+], cols: 4)
+table = Table(data.orders, [
+  Col("Order", item.id),
+  Col("Customer", item.customer),
+  Col("Placed", date(item.placed)),
+  Col("Status", Badge(item.status, tone: {shipped: "success", late: "danger", _: "muted"})),
+  Col("Amount", money(item.amount), align: "end"),
+  Col("Notes", item.notes),
+])

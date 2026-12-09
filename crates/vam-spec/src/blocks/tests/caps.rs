@@ -717,7 +717,22 @@ mod pure {
             }
             n += 1;
         }
-        assert!(n >= 8, "found {n} files");
+        assert!(n >= 12, "found {n} files");
+    }
+
+    /// BK-R26, render side: `render.rs`, `format.rs`, `svg.rs` and `template.rs` are among the
+    /// files the scan above reads, and `ago` takes its time from the theme only.
+    #[test]
+    fn the_render_files_are_scanned_and_the_only_time_is_theme_now() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/blocks");
+        for f in ["render.rs", "format.rs", "svg.rs", "template.rs"] {
+            let text = fs::read_to_string(dir.join(f)).unwrap();
+            for banned in ["::now(", "UNIX_EPOCH", "chrono", "std::time"] {
+                assert!(!text.contains(banned), "{f} uses {banned}");
+            }
+        }
+        let render = fs::read_to_string(dir.join("render.rs")).unwrap();
+        assert!(render.contains("self.now"));
     }
 
     #[test]

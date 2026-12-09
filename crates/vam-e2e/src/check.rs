@@ -1348,13 +1348,50 @@ fn check_scenario(
                     }
                 }
                 if let Some(r) = &x.remember {
-                    if r.field.trim().is_empty() || r.as_.trim().is_empty() {
+                    let blank =
+                        |v: &Option<String>| v.as_deref().is_some_and(|t| t.trim().is_empty());
+                    if r.as_.trim().is_empty()
+                        || blank(&r.field)
+                        || blank(&r.header)
+                        || r.field.is_some() == r.header.is_some()
+                    {
                         errors.push(CheckError::new(
                             p,
                             "identity-request",
-                            format!("{pos}: `remember` needs a `field` and an `as`"),
+                            format!("{pos}: `remember` needs an `as` and exactly one of `field` or `header`"),
                         ));
                     }
+                    if let Some(h) = &r.header {
+                        if *h != h.to_ascii_lowercase() {
+                            errors.push(CheckError::new(
+                                p,
+                                "identity-request",
+                                format!("{pos}: `remember.header` is a lower-case header name"),
+                            ));
+                        }
+                    }
+                }
+                for (name, value) in x.request_headers.iter().flatten() {
+                    let lower = name.to_ascii_lowercase();
+                    if name.is_empty()
+                        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                        || [
+                            "authorization",
+                            "idempotency-key",
+                            "content-type",
+                            "content-length",
+                            "host",
+                        ]
+                        .contains(&lower.as_str())
+                        || value.is_empty()
+                    {
+                        errors.push(CheckError::new(
+                            p,
+                            "identity-request",
+                            format!("{pos}: `requestHeaders` `{name}` needs a header name (letters, digits, `-`; not Authorization, Idempotency-Key or Content-Type) and a value"),
+                        ));
+                    }
+                    refer_placeholders(errors, p, &pos, &org_aliases, value);
                 }
                 if x.idempotency_key == Some(crate::engine::identity::IdempotencyKey::Omit(true)) {
                     errors.push(CheckError::new(
