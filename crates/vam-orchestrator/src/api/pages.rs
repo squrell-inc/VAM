@@ -276,6 +276,7 @@ fn asset_list(stored: &page_publish::StoredVersion) -> Vec<Value> {
 /// or an agent run's) the `state` of the newest successful call on the page wins, as the guest's
 /// files are not read; otherwise, and when no call state is kept, the snapshot file at the
 /// workspace HEAD. With neither, the page draws its empty state.
+/// With no live session and a kept `snapshot_manifest`, that stored snapshot is the data (DF-R25).
 pub(crate) fn app_data(
     state: &AppState,
     page: &crate::pages::PageRow,
@@ -290,7 +291,11 @@ pub(crate) fn app_data(
     } else {
         None
     };
-    Ok(page_publish::AppData::pick(live, call_state))
+    Ok(page_publish::AppData::pick(
+        live,
+        call_state,
+        page.snapshot_manifest.as_deref(),
+    ))
 }
 
 async fn list_versions(

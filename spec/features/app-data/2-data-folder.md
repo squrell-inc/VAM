@@ -151,24 +151,24 @@ Proves: app-data-survives-a-stop-while-the-rest-of-the-turn-rolls-back; unit tes
 Status: pending
 
 **DF-R22** WHEN vamd starts THE SYSTEM SHALL add `snapshot_manifest` TEXT NULL and `snapshot_at` INTEGER NULL (ms) to `pages`.
-Proves: Unproven (unit tests: vam-orchestrator pages snapshot columns)
-Status: pending
+Proves: unit tests: vam-orchestrator `pages::tests::pages_snapshot_columns_are_nullable_and_upgrade_an_old_table`
+Status: met
 
 **DF-R23** WHEN HEAD moves at the end of a session in a Space with app pages THE SYSTEM SHALL read each app's snapshot file from the new HEAD and, if it is a JSON object within lane 4's 1 MiB cap, set `snapshot_manifest` and `snapshot_at`.
-Proves: a-bad-later-snapshot-keeps-the-last-good-one
+Proves: a-bad-later-snapshot-keeps-the-last-good-one; unit test: vam-orchestrator `page_publish::tests::app_snapshot_refresh_a_good_object_sets_both_fields`
 Status: pending
 
 **DF-R24** WHEN the snapshot file is missing, not JSON or over the cap at that point THE SYSTEM SHALL keep the last good `snapshot_manifest` and `snapshot_at`.
-Proves: a-bad-later-snapshot-keeps-the-last-good-one
+Proves: a-bad-later-snapshot-keeps-the-last-good-one; unit test: vam-orchestrator `page_publish::tests::app_snapshot_refresh_a_bad_later_snapshot_keeps_the_last_good_one`
 Status: pending
 
 **DF-R25** WHEN lane 2's page-version GET renders an app page with no live session and `snapshot_manifest` is set THE SYSTEM SHALL read the snapshot from `snapshot_manifest`.
-Proves: a-bad-later-snapshot-keeps-the-last-good-one
+Proves: a-bad-later-snapshot-keeps-the-last-good-one; unit test: vam-orchestrator `page_publish::tests::app_snapshot_stored_is_drawn_with_no_live_session_in_place_of_head`
 Contract: GET /v1/pages/{id}, 200
 Status: pending
 
 **DF-R26** WHEN a template is copied THE SYSTEM SHALL create the copy's data folder empty, drop every file under it, and start the copy's `snapshot_manifest` and `snapshot_at` null.
-Proves: a-template-copy-starts-with-an-empty-data-folder
+Proves: a-template-copy-starts-with-an-empty-data-folder; unit test: vam-orchestrator `page_publish::tests::template_copy_starts_with_no_data_file_and_null_snapshot_fields`
 Contract: POST /v1/page-templates/{pageId}/copy, 200
 Status: pending
 

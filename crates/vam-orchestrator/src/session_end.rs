@@ -993,6 +993,23 @@ pub fn settle_with_plan(
     match committed {
         Ok(hash) => {
             let _ = store.update_active_manifest_hash(session_id, &hash);
+            // DF-R23: a refresh failure never fails the end.
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            if let Err(e) = crate::page_publish::refresh_app_snapshots(
+                store,
+                wm.layout(),
+                workspace_id,
+                &hash,
+                now_ms,
+            ) {
+                tracing::warn!(
+                    session = session_id,
+                    "app snapshot refresh failed (the last good ones stay): {e}"
+                );
+            }
             if stopped_rollback && !run_id.is_empty() {
                 let _ = store.fail_pending_turn_commits(
                     &run_id,

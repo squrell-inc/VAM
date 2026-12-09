@@ -317,14 +317,14 @@ Group B, after lanes 4 and 2a are on `feat/app-data`:
   session whose guest dies ends `Stopped` (open question 8). `storage/turn-commits.md`: one
   paragraph on data checkpoints. Acceptance: unit tests named in DF-R1, DF-R2, DF-R28, DF-R14;
   turns green the six lane 4 scenarios above, the firecracker one in the lane.
-- [ ] `AD-5c.11` Snapshot fields (DF-R22, DF-R23, DF-R24, DF-R25). Migration on lane 2a's `pages`:
+- [x] `AD-5c.11` Snapshot fields (DF-R22, DF-R23, DF-R24, DF-R25). Migration on lane 2a's `pages`:
   `snapshot_manifest TEXT NULL`, `snapshot_at INTEGER NULL`. After HEAD moves at a session end in
   a Space with app pages, read each app's snapshot file from the new HEAD; set both fields only
   for a JSON object within lane 4's 1 MiB cap, else keep the last good values. Lane 2a's page GET
   renders an app page with no live session from `snapshot_manifest` when set. Acceptance: unit
   tests "pages snapshot columns" and the refresh cases; turns green
   `a-bad-later-snapshot-keeps-the-last-good-one`.
-- [ ] `AD-5c.12` Template copy (DF-R26). Lane 4's copy writes no file under the copy's data
+- [x] `AD-5c.12` Template copy (DF-R26). Lane 4's copy writes no file under the copy's data
   folder and starts both snapshot fields null. Acceptance: unit test on the copy's fields; turns
   green `a-template-copy-starts-with-an-empty-data-folder` (open question 7).
 
