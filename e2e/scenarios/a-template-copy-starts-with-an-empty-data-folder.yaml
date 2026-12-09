@@ -127,7 +127,7 @@ mock:
         args:
           path: apps/counter/page.blocks
           content: |
-            root = Page("Counter", [Text(data.headline), Form("row", [Number("n", "N", required: true)]), Button("Many", "many")])
+            root = Page("Counter", [Text(data.headline), Form("row", [Number("n", "N", required: true)]), Button("Many", "many", values: {n: 1})])
   - when: { step: write-handler, stepStart: true }
     reply:
       toolCall:
