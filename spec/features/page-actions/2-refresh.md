@@ -19,12 +19,15 @@ new_routes:
   - DELETE /v1/pins/{pin_id}/stored-call
 changed_routes:
   - POST /v1/pins/{pin_id}/refresh   # lane 2b route; one route chooses stored call (200) or agent run (2b, 202)
-  - GET /v1/pins                     # a tool card pin with a stored call shows its last stored result
+  - GET /v1/pins                     # a tool card pin with a stored call shows its last stored result; a data card pin's toolCard carries template, data, page (SR-R47)
+changed_events:
+  - outbox.card                      # additive: built-in data card for read host-tool results (SR-R43): template "vam.data", page; no jig or ir. Same event, same pin routes; no new route.
 depends_on_specs:
   - 6a result = go (else fallback per spike note), 2b
   - page-actions-1-policy-spike.md (6a, code PS): host session policy check, or the fallback the spike note names.
   - artifacts-dashboard-2-dashboard.md (2b, code DB): pins, tool card pins with stored arguments, agent-run refresh on the same route.
   - page-apps-1-page-apps.md (lane 4, code AP): shared call-record table `page_app_calls` (AP-R7) that gains kind `stored_refresh` (SR-R31).
+  - page-protocol-3-blocks-compiler.md (1c, code BK, shipped): `vam_spec::blocks::check` and `render` for the one built-in data card template (SR-R43); reaches this lane through `feat/artifacts-dashboard`. Squrell-App `PageFrame` (1b) shows its page.
 locked_decisions_relied_on:
   - Design question 1: vamd re-runs a stored read-only call with no session, agreed once at pin.
   - Design question 4: floor 5 minutes between vendor calls per pin, a node setting, for every trigger.
@@ -34,6 +37,7 @@ locked_decisions_relied_on:
   - Design question 8: the timer runs in the app while the dashboard is open, not in vamd.
   - Design question 10: lane 2's `POST /v1/pins/{pin_id}/refresh` is shared; one route chooses stored call or agent run.
   - MCP tools are write (class 3) until the connection owner confirms `readOnlyHint` (`mcp_registry.rs:1714`, `:2030-2035`); broker exports carry `side_effect`.
+  - Owner decision 2026-12-09 03:50Z: read host-tool results get one built-in generic data card written as a Blocks template; Jig cards stay exactly as they are, none moves to Blocks.
   - The call is host-side: `invoke_mcp_tool` (`host_tools.rs:2221-2257`) and `invoke_admitted` (`hsp_registry.rs:324`, refuses web-labelled brokers).
 ---
 
@@ -54,6 +58,7 @@ model, under a 5-minute floor and an hourly cap. Every refresh leaves a record.
 - Outside-effect actions (6c). Guest REST connectors (Microsoft 365 style) (Later).
 - A server-side timer or push channel; viewer refresh with the viewer's own connection; a refresh history route (Later).
 - What shared viewers see (lane 3: the owner's last data).
+- Data card extras (Later, follow-ups): per-tool or connection-owner card choice, charts or column picking, cards for guest REST connectors and builtins, moving Jig cards to Blocks.
 
 ## Requirements
 
@@ -244,9 +249,39 @@ Status: pending
 Proves: a-stopped-card-says-why-and-asks-for-consent-again
 Status: pending
 
+**SR-R43** WHEN a call of a read host tool (an MCP tool whose connection owner confirmed `readOnlyHint`, class 1, or a broker export whose `side_effect` is read) succeeds in a run and the tool declares no skill `show` card THE SYSTEM SHALL append, where `attach_show_card` runs (`host_tools.rs:624`, `thread_recorder.rs:943`), one `outbox.card` event `{source: "tool", template: "vam.data", tool, callId, skill, data, page}` with no `jig` or `ir`, where `page` is the one built-in Blocks template `spec/page/blocks/builtin/data-card.blocks` rendered by `vam_spec::blocks::render` from `data` with the node theme, under the same first-sight and rate rules as skill cards and not gated on `human.jig`.
+Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine (MCP tool); a-refresh-inside-the-floor-returns-the-cached-data (broker export); unit test vam-orchestrator data card template passes blocks check
+Status: pending
+
+**SR-R44** WHEN a data card is built from a JSON result THE SYSTEM SHALL shape `data` as `{title, fields, columns, rows, total}`: `title` the tool label; `fields` up to 20 top-level scalar fields as label and text value; `rows` the result itself if it is a list, else its first list of objects, at most 50 rows; `columns` the first 6 keys of the first row; every value as text of at most 200 characters (nested values as compact JSON); `total` the row count before the cut; and keep shaped `data` within 16 KiB by dropping rows, setting `trimmed {path, total, kept}` as for skill cards.
+Proves: Unproven (unit test: vam-orchestrator data card shape and caps)
+Status: pending
+
+**SR-R45** WHEN the result is not JSON, or is JSON with no scalar field and no list of objects, THE SYSTEM SHALL put its first 2000 characters in `data.text` and render that text alone; WHEN the result text is over the skill card source cap (`MAX_TRIM_SOURCE_BYTES`) THE SYSTEM SHALL emit `card.skipped` reason `result_too_large` instead.
+Proves: Unproven (unit test: vam-orchestrator data card text fallback and too large)
+Status: pending
+
+**SR-R46** WHEN the host tool is not read class, is a guest REST connector or builtin, or declares a skill `show` card THE SYSTEM SHALL emit no data card; a `show` card SHALL be attached exactly as today, and no Jig card changes.
+Proves: a-stored-call-whose-tool-turns-to-write-stops-and-says-why (a call after the turn to write shows no new card); unit test vam-orchestrator data card not for write tools and skill cards unchanged
+Status: pending
+
+**SR-R47** WHEN the owner pins a data card (`{kind: "tool_card", runId, callId}`) THE SYSTEM SHALL store it as DB-R6 does, and `GET /v1/pins` SHALL return its `toolCard` with `template`, `data` and `page` read from the stored event instead of `jig` and `ir`.
+Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine
+Contract: GET /v1/pins, 200
+Status: pending
+
+**SR-R48** WHEN a stored-call refresh answers with data (SR-R14), or `GET /v1/pins` returns a stored result (SR-R32), for a data card pin THE SYSTEM SHALL shape `last_result_json` by SR-R44 and SR-R45 and return the template rendered from it as `page` beside `data`.
+Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine; a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
+Contract: POST /v1/pins/{pin_id}/refresh, 200; GET /v1/pins, 200
+Status: pending
+
+**SR-R49** WHEN a tool card in chat or on a tile has `template: "vam.data"` THE SYSTEM SHALL have the app show its `page` in the locked page frame (`PageFrame`, 1b) under the usual tool card host strip, and redraw it from the answer's `page` on `refreshed` or `fresh`.
+Proves: a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
+Status: pending
+
 ## Scenarios to add (pending)
 
-VAM `e2e/scenarios/` (process, connector and broker mocked):
+VAM `e2e/scenarios/` (process, connector and broker mocked). Data card proofs folded in: scenario 1 pins a data card from a read MCP tool, scenario 2's card comes from a read broker export, scenario 3 checks no new card after the turn to write; the app test's tile is a data card.
 - `a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine`
 - `a-refresh-inside-the-floor-returns-the-cached-data`
 - `a-stored-call-whose-tool-turns-to-write-stops-and-says-why`
@@ -264,3 +299,4 @@ Squrell-App `e2e/stored-call-refresh.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-09 | SR-R43 to SR-R49 (new) | B | Roshan 2026-12-09 03:50Z (via coordinator) | (none, docs) | Host tools made no tool cards, so no host-tool result could be pinned and 6b had nothing to refresh. Added one built-in generic data card for read host-tool results, a Blocks template on the existing `outbox.card` event and pin routes (no new route); Jig cards unchanged. Extras listed as follow-ups in Out of scope. |
