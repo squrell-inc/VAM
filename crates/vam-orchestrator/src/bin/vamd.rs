@@ -707,6 +707,12 @@ async fn main() {
         Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
         Err(e) => tracing::warn!("[vamd] hook context sweep failed: {e}"),
     }
+    // Pins left `running` by a refresh whose run is missing or ended while vamd was down.
+    match store.fail_orphan_refreshes() {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("[vamd] marked {n} stuck pin refresh(es) failed"),
+        Err(e) => tracing::warn!("[vamd] pin refresh sweep failed: {e}"),
+    }
     #[cfg(feature = "process-guest")]
     if let Some(mode) = &process_mode {
         let n = vam_orchestrator::process_mode::sweep_known_sessions(&store, mode);
@@ -1072,6 +1078,17 @@ async fn main() {
                 Ok(0) => {}
                 Ok(pruned) => tracing::info!("[vamd] pruned {} notification(s)", pruned),
                 Err(e) => tracing::error!("[vamd] notification prune error: {}", e),
+            }
+            // Share links (SL-R15): the read log keeps 90 days. An indexed delete on `day`.
+            match store_sweeper.prune_page_reads(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0),
+            ) {
+                Ok(0) => {}
+                Ok(pruned) => tracing::info!("[vamd] pruned {} page read log row(s)", pruned),
+                Err(e) => tracing::error!("[vamd] page read log prune error: {}", e),
             }
             match sweep_active_duration(&store_sweeper, &manager_sweeper, &sweeper_layout).await {
                 Ok(0) => {}

@@ -697,6 +697,7 @@ impl SqliteWorkflowStore {
             crate::denial_fix::migrate_fix_requests(&connection)?;
             crate::contacts::initialize_schema(&connection)?;
             crate::node_notify::initialize_schema(&connection)?;
+            crate::node_sharing::initialize_schema(&connection)?;
             crate::node_theme::initialize_schema(&connection)?;
             crate::connectors::initialize_schema(&connection)?;
             crate::connector_client::initialize_schema(&connection)?;

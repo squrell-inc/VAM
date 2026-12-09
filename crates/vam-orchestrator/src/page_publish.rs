@@ -943,6 +943,11 @@ pub async fn run(
         })
         .map_err(|_| typed("page_not_saved: the page could not be recorded"))?;
 
+    // A card refresh run that publishes the pin's page settles the pin (DB-R29).
+    if let Err(e) = store.mark_pin_refreshed(run_id, &published.page_id) {
+        tracing::warn!("pins: {run_id}: refresh not settled: {e}");
+    }
+
     // Past 20 versions the oldest rows are gone: delete a manifest file only when no version
     // still names it (identical content shares one file).
     for hash in &published.pruned {

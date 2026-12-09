@@ -25,12 +25,16 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/pins", get(list_pins).post(create_pin))
         .route("/v1/pins/order", put(set_order))
         .route(
+            "/v1/pins/{id}/refresh",
+            axum::routing::post(super::pin_refresh::refresh_pin),
+        )
+        .route(
             "/v1/pins/{id}",
             axum::routing::patch(patch_pin).delete(delete_pin),
         )
 }
 
-fn missing() -> ApiError {
+pub(crate) fn missing() -> ApiError {
     OrchestratorError::NotFound("pin not found".into()).into()
 }
 
@@ -39,7 +43,7 @@ fn bad(msg: &str) -> ApiError {
 }
 
 /// A refusal whose body `code` is the host's own word (`already_pinned`, `order_mismatch`).
-fn typed(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn typed(status: StatusCode, code: &str, message: &str) -> Response {
     json_http_response(
         status,
         json!({ "code": code, "message": format!("{code}: {message}"), "retryable": false })
@@ -147,29 +151,10 @@ async fn logged_arguments(
     run_id: &str,
     call_id: &str,
 ) -> (String, Option<String>) {
-    let scope = state
-        .store
-        .get_run_spec_context(run_id)
-        .ok()
-        .and_then(|(_, session, _)| session)
-        .and_then(|s| {
-            crate::run_checkpoint::thread_scope_for_session(&state.store, &s, run_id).ok()
-        });
-    let Some((space, thread)) = scope else {
-        return (String::new(), None);
-    };
-    let plan = match super::threads::live_plan(state, &space) {
-        Ok(p) => p,
-        Err(_) => return (space, None),
-    };
-    let (ws, th) = (space.clone(), thread);
-    let loaded = tokio::task::spawn_blocking(move || super::threads::load_thread(plan, ws, th))
+    let (store, run, call) = (state.store.clone(), run_id.to_string(), call_id.to_string());
+    tokio::task::spawn_blocking(move || crate::pins::logged_arguments(&store, &run, &call))
         .await
-        .ok()
-        .and_then(|r| r.ok())
-        .flatten();
-    let args = loaded.and_then(|l| crate::pins::tool_arguments(&l.records, call_id));
-    (space, args)
+        .unwrap_or_default()
 }
 
 async fn create_pin(

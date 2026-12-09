@@ -1,0 +1,62 @@
+# Proves: SL-R21
+id: a-bad-audience-is-refused
+title: A bad audience is refused
+description: >
+  The owner sends audiences that name nobody, name an unknown, operator, deactivated or own user id, or are not an audience at all. Each is 400 audience_invalid and the page stays owner only.
+tags: [members]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages
+  - { piece: org-member, as: gone }
+when:
+  - chat: { text: "e2e-step:write-html Write the report" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-png Write the chart", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish the report", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: pageId } }
+  - identity-request: { as: org-admin, credential: key, path: /v1/pages, status: 200, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/users/{gone.userId}/deactivate", status: 200 }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, contains: "audience_invalid", body: { audience: everyone } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, contains: "audience_invalid", body: { audience: users } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, contains: "audience_invalid", body: { audience: users, userIds: [] } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, contains: "audience_invalid", body: { audience: users, userIds: [usr_nosuchuser] } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, contains: "audience_invalid", body: { audience: users, userIds: [operator] } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, contains: "audience_invalid", body: { audience: users, userIds: ["{gone.userId}"] } }
+  # The owner here is the seeded operator, so the own-id case is the operator step above; the own id of a member owner is a unit test.
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/audience", status: 200, fields: { audience: owner, users: [] } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-orchestrator/src/pages.rs
+  - vam:crates/vam-orchestrator/src/page_share.rs
+  - vam:crates/vam-orchestrator/src/api/node_sharing.rs
+mock:
+  - when: { step: write-html, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: report.html
+          content: |
+            <!doctype html>
+            <html lang="en"><head><title>Q3 report</title>
+            <style>body{font-family:sans-serif}@media print{.noprint{display:none}}</style>
+            </head>
+            <body><h1>Q3 report</h1><img src="chart.png" alt="Revenue chart"><p class="noprint">Draft</p></body></html>
+  - when: { step: write-png, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args: { path: chart.png, content_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" }
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: report.html, kind: document, title: "Q3 report" } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

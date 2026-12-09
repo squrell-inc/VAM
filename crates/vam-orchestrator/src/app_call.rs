@@ -1166,6 +1166,7 @@ mod tests {
                 updated_at: 0,
                 seq: 0,
                 template_scope: None,
+                audience: "owner".into(),
                 snapshot_manifest: None,
                 snapshot_at: None,
             },

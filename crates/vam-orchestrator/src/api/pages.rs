@@ -1,10 +1,18 @@
 //! The page routes (PG-R22 to PG-R27, PG-R48 to PG-R50): list, read, versions, assets and delete
 //! for the pages `page_publish` stored. Scope `runs:write`; an App key is refused by the
-//! allowlist before it gets here; a page the caller does not own is 404, exactly as a missing
-//! one. The template routes (AP-R39, AP-R41) are in the same scope. Reads come from the page manifest in the content store: no VM runs.
+//! allowlist before it gets here; a page the caller may not reach is 404, exactly as a missing
+//! one. The template routes (AP-R39, AP-R41) are in the same scope. Reads come from the page
+//! manifest in the content store: no VM runs.
+//!
+//! Share links (SL-R2 to SL-R21): a page and its assets are read by the owner or, through
+//! `page_share::page_access`, by the audience the owner set. A viewer gets a trimmed body and only
+//! the current version. The versions list, delete, the template routes and the audience routes are
+//! owner only. A page of kind `app` is read by its owner only: a viewer gets 404 (the app is drawn
+//! from the owner's call data, and its calls are the owner's).
 
 use std::collections::HashMap;
 
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -19,6 +27,7 @@ use crate::api::paging::{self, PageQuery};
 use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::error::OrchestratorError;
 use crate::page_publish;
+use crate::page_share::{self, Access, Caller};
 use crate::pages::{PageFilter, PageRow, VersionRow};
 
 const SCOPE: &str = "runs:write";
@@ -32,6 +41,10 @@ pub fn routes() -> Router<AppState> {
             put(put_template).delete(delete_template),
         )
         .route("/v1/pages/{id}/versions", get(list_versions))
+        .route(
+            "/v1/pages/{id}/audience",
+            get(get_audience).put(put_audience),
+        )
         .route("/v1/pages/{id}/assets/{*path}", get(get_asset))
 }
 
@@ -85,6 +98,34 @@ fn owned(state: &AppState, auth: &AuthContext, id: &str) -> Result<PageRow, ApiE
         .store
         .get_page(auth.owner_user_id(), id)?
         .ok_or_else(missing)
+}
+
+/// The page and how the caller may read it: as the owner or, through the audience, as a viewer.
+/// Every refusal is the missing-page 404. Read fresh on each call (SL-R5).
+fn reach(state: &AppState, auth: &AuthContext, id: &str) -> Result<Access, ApiError> {
+    let caller = Caller {
+        user_id: auth.owner_user_id(),
+        app_key: auth.app_key().is_some(),
+    };
+    page_share::page_access(&state.store, &caller, id)?.ok_or_else(missing)
+}
+
+/// `<appUrl>/p/<pageId>` from the node's `appUrl` (`node_notify.rs`), or null when none is set.
+fn share_url(state: &AppState, page_id: &str) -> Result<Option<String>, ApiError> {
+    let (settings, _) = state.store.node_notify_settings()?;
+    Ok(settings
+        .app_url
+        .map(|u| format!("{}/p/{page_id}", u.trim_end_matches('/'))))
+}
+
+/// A viewer's page: no Space and no path (SL-R10).
+fn viewer_page_json(state: &AppState, row: &PageRow) -> Value {
+    let mut page = page_json(state, row);
+    if let Some(o) = page.as_object_mut() {
+        o.remove("spaceId");
+        o.remove("path");
+    }
+    page
 }
 
 /// `?version=n`: absent is the current version; a non-number is 400.
@@ -165,8 +206,15 @@ async fn get_page(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, false)?;
     state.pdp.authorize(&auth, "GetPage", SCOPE)?;
-    let page = owned(&state, &auth, &id)?;
+    let (page, viewer) = match reach(&state, &auth, &id)? {
+        Access::Owner(page) => (page, false),
+        Access::Viewer(page) => (page, true),
+    };
     let version = version_query(&extra, page.current_version)?;
+    // A viewer reads the current version only (SL-R11).
+    if viewer && version != page.current_version {
+        return Err(missing());
+    }
     let row = version_row(&state, &page, version)?;
     let layout = crate::manager::drive9_layout();
     let (space, hash) = (page.space_id.clone(), row.manifest_hash.clone());
@@ -185,7 +233,12 @@ async fn get_page(
             )
         })
         .unwrap_or_default();
-    if page.kind == "app" {
+    let is_app = page.kind == "app";
+    // A page of kind app is the owner's: a viewer gets the missing-page 404.
+    if is_app && viewer {
+        return Err(missing());
+    }
+    let (stored, files) = if is_app {
         // An app is drawn from its pinned page.blocks with the newest data (AP-R35, PG-R47); a
         // page open starts no machine.
         let data = app_data(&state, &page)?;
@@ -215,46 +268,53 @@ async fn get_page(
             tracing::warn!("page {id} version {version} not drawn: {e}");
             OrchestratorError::StorageUnavailable
         })?;
-        return Ok(json_http_response(
-            StatusCode::OK,
-            json!({
-                "page": page_json(&state, &page),
-                "version": {
-                    "version": row.version,
-                    "createdAt": rfc3339(row.created_at),
-                    "html": stored.html,
-                    "clean": stored.clean,
-                    "assets": asset_list(&stored),
-                    "files": files
-                        .iter()
-                        .map(|(path, bytes)| json!({ "path": path, "bytes": bytes }))
-                        .collect::<Vec<_>>(),
-                },
-            })
-            .to_string(),
-        ));
-    }
-    let stored = page_publish::read_version_guarded(layout, space, hash, theme)
-        .await
-        .map_err(|_| OrchestratorError::StorageUnavailable)?
-        .map_err(|e| {
-            tracing::warn!("page {id} version {version} not readable: {e}");
-            OrchestratorError::StorageUnavailable
-        })?;
-    Ok(json_http_response(
-        StatusCode::OK,
+        (stored, Some(files))
+    } else {
+        let stored = page_publish::read_version_guarded(layout, space, hash, theme)
+            .await
+            .map_err(|_| OrchestratorError::StorageUnavailable)?
+            .map_err(|e| {
+                tracing::warn!("page {id} version {version} not readable: {e}");
+                OrchestratorError::StorageUnavailable
+            })?;
+        (stored, None)
+    };
+    let assets = asset_list(&stored);
+    let mut clean = stored.clean;
+    let mut body = if viewer {
+        // The cleaner's warnings are the owner's to see (SL-R10).
+        if let Some(o) = clean.as_object_mut() {
+            o.insert("warnings".into(), json!([]));
+        }
+        state.store.log_page_read(
+            &page.page_id,
+            crate::owner::resolved_owner(auth.owner_user_id()),
+            version,
+        );
+        json!({ "viewerMode": "viewer", "page": viewer_page_json(&state, &page) })
+    } else {
         json!({
+            "viewerMode": "owner",
             "page": page_json(&state, &page),
-            "version": {
-                "version": row.version,
-                "createdAt": rfc3339(row.created_at),
-                "html": stored.html,
-                "clean": stored.clean,
-                "assets": asset_list(&stored),
-            },
+            "audience": page.audience,
+            "shareUrl": share_url(&state, &page.page_id)?,
         })
-        .to_string(),
-    ))
+    };
+    body["version"] = json!({
+        "version": row.version,
+        "createdAt": rfc3339(row.created_at),
+        "html": stored.html,
+        "clean": clean,
+        "assets": assets,
+    });
+    if let Some(files) = files {
+        body["version"]["files"] = files
+            .iter()
+            .map(|(path, bytes)| json!({ "path": path, "bytes": bytes }))
+            .collect::<Vec<_>>()
+            .into();
+    }
+    Ok(json_http_response(StatusCode::OK, body.to_string()))
 }
 
 fn asset_list(stored: &page_publish::StoredVersion) -> Vec<Value> {
@@ -333,11 +393,18 @@ async fn get_asset(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, false)?;
     state.pdp.authorize(&auth, "GetPageAsset", SCOPE)?;
-    let page = owned(&state, &auth, &id)?;
+    let (page, viewer) = match reach(&state, &auth, &id)? {
+        Access::Owner(page) => (page, false),
+        Access::Viewer(page) => (page, true),
+    };
+    // An app page has no assets route (the files of an app version are in the page body).
     if page.kind == "app" {
         return Err(missing());
     }
     let version = version_query(&extra, page.current_version)?;
+    if viewer && version != page.current_version {
+        return Err(missing());
+    }
     let row = version_row(&state, &page, version)?;
     let layout = crate::manager::drive9_layout();
     let (space, hash) = (page.space_id.clone(), row.manifest_hash.clone());
@@ -365,9 +432,14 @@ async fn get_asset(
     if let Ok(v) = HeaderValue::from_str(&content_type) {
         h.insert(header::CONTENT_TYPE, v);
     }
+    // A viewer's access is checked on every read (SL-R5), so their browser must not keep a copy.
     h.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, immutable"),
+        HeaderValue::from_static(if viewer {
+            "private, no-store"
+        } else {
+            "private, immutable"
+        }),
     );
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -464,4 +536,131 @@ async fn delete_template(
     }
     state.store.set_template_scope(&page.page_id, None)?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// The audience of a page as the audience routes answer it (SL-R17).
+fn audience_body(state: &AppState, page: &PageRow) -> Result<Value, ApiError> {
+    let users: Vec<Value> = {
+        let mut people = state.store.page_audience_people(&page.page_id)?;
+        let label = |p: &page_share::AudiencePerson| {
+            p.display_name
+                .clone()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| p.username.clone())
+        };
+        people.sort_by_key(|p| (label(p).to_lowercase(), p.username.to_lowercase()));
+        people
+            .iter()
+            .map(|p| json!({ "userId": p.user_id, "label": label(p), "username": p.username }))
+            .collect()
+    };
+    let now = page_share::now_secs();
+    let readers: Vec<Value> = state
+        .store
+        .list_page_readers(&page.page_id, now)?
+        .iter()
+        .map(|r| {
+            json!({
+                "userId": r.user_id,
+                "displayName": r.display_name,
+                "firstAt": rfc3339(r.first_at),
+                "lastAt": rfc3339(r.last_at),
+                "count": r.count,
+                "version": r.version,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "audience": page.audience,
+        "users": users,
+        "orgSharing": state.store.node_org_sharing()?,
+        "shareUrl": share_url(state, &page.page_id)?,
+        "readers": readers,
+    }))
+}
+
+fn audience_invalid(msg: &str) -> ApiError {
+    bad(&format!("audience_invalid: {msg}"))
+}
+
+async fn get_audience(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "GetPageAudience", SCOPE)?;
+    let page = owned(&state, &auth, &id)?;
+    Ok(json_http_response(
+        StatusCode::OK,
+        audience_body(&state, &page)?.to_string(),
+    ))
+}
+
+/// The audience and named ids a PUT body asks for, or why it is refused (SL-R21).
+fn parse_audience(body: &[u8]) -> Result<(String, Vec<String>), ApiError> {
+    let v: Value = serde_json::from_slice(body)
+        .map_err(|_| audience_invalid("the body must be a JSON object"))?;
+    let audience = v
+        .get("audience")
+        .and_then(Value::as_str)
+        .filter(|a| page_share::AUDIENCES.contains(a))
+        .ok_or_else(|| audience_invalid("audience must be owner, users or org"))?;
+    let mut ids: Vec<String> = Vec::new();
+    if audience == "users" {
+        let listed = v
+            .get("userIds")
+            .and_then(Value::as_array)
+            .ok_or_else(|| audience_invalid("userIds is required for users"))?;
+        // Bounded before the walk, so a huge list costs nothing.
+        if listed.is_empty() || listed.len() > page_share::MAX_AUDIENCE_USERS {
+            return Err(audience_invalid("userIds must hold 1 to 50 people"));
+        }
+        for id in listed {
+            let id = id
+                .as_str()
+                .ok_or_else(|| audience_invalid("userIds must be strings"))?;
+            if !ids.iter().any(|seen| seen == id) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    Ok((audience.to_string(), ids))
+}
+
+async fn put_audience(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "PutPageAudience", SCOPE)?;
+    // The owner gate comes before the body is read: a stranger learns nothing from a 400.
+    let page = owned(&state, &auth, &id)?;
+    let (audience, ids) = parse_audience(&body)?;
+    // SL-R22: the switch is off, so the whole org cannot be chosen. A stored `org` stays as is.
+    if audience == "org" && !state.store.node_org_sharing()? {
+        return Err(OrchestratorError::PermissionDenied(
+            "org_sharing_off: whole-org sharing is switched off for this node".to_string(),
+        )
+        .into());
+    }
+    if let Some(problem) = state
+        .store
+        .audience_user_problem(&page.owner_user_id, &ids)?
+    {
+        return Err(audience_invalid(&problem));
+    }
+    if !state
+        .store
+        .set_page_audience(&page.owner_user_id, &page.page_id, &audience, &ids)?
+    {
+        return Err(missing());
+    }
+    let page = owned(&state, &auth, &id)?;
+    Ok(json_http_response(
+        StatusCode::OK,
+        audience_body(&state, &page)?.to_string(),
+    ))
 }

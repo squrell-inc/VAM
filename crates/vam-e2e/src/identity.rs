@@ -970,6 +970,9 @@ impl Engine {
         if x.path.starts_with("/v1/node/theme") && write {
             self.node_theme_touched = true;
         }
+        if x.path.starts_with("/v1/node/sharing") && write {
+            self.node_sharing_touched = true;
+        }
         let idem = match (&x.idempotency_key, write) {
             (Some(IdempotencyKey::Omit(_)), true) => None,
             (Some(IdempotencyKey::Fixed(k)), true) => {

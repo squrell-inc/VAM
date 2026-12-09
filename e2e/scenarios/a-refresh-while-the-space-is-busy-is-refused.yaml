@@ -56,13 +56,16 @@ mock:
     reply: { text: done }
   - when: { step: slow, stepStart: true }
     reply: { toolCall: { name: run, args: { command: "sleep 8" } } }
+  - when: { step: slow }
+    reply: { text: done }
   - when: { step: refresh, toolName: run }
     reply: { text: done }
   - when: { step: refresh, stepStart: true }
     reply: { toolCall: { name: run, args: { command: "echo refreshing" } } }
+  - when: { step: refresh }
+    reply: { text: done }
   - when: { toolName: write_file }
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active
