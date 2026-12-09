@@ -1025,6 +1025,17 @@ async fn main() {
                 Ok(pruned) => tracing::info!("[vamd] pruned {} notification(s)", pruned),
                 Err(e) => tracing::error!("[vamd] notification prune error: {}", e),
             }
+            // Share links (SL-R15): the read log keeps 90 days. An indexed delete on `day`.
+            match store_sweeper.prune_page_reads(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0),
+            ) {
+                Ok(0) => {}
+                Ok(pruned) => tracing::info!("[vamd] pruned {} page read log row(s)", pruned),
+                Err(e) => tracing::error!("[vamd] page read log prune error: {}", e),
+            }
             match sweep_active_duration(&store_sweeper, &manager_sweeper, &sweeper_layout).await {
                 Ok(0) => {}
                 Ok(expired) => {
