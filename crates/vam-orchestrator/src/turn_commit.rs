@@ -1019,21 +1019,30 @@ pub async fn handle_commit_turn(
     session_id: &str,
     request: &CommitTurnRequest,
 ) -> CommitTurnResponse {
-    let bound = match bind_checkpoint_lease(store, session_id, request.lease.as_ref()) {
-        Ok(bound) => bound,
-        Err((code, message)) => return refusal(code, message),
-    };
     // A data checkpoint (DF-R8): not a turn commit. It runs before the digest, round and
-    // recorder checks, writes no `turn_commits` row and ignores `round`.
+    // recorder checks, writes no `turn_commits` row and ignores `round`. It alone accepts an app
+    // session's lease (no run); every turn commit below needs a run's lease.
     if request.app_data {
+        let run_id = match crate::run_checkpoint::bind_data_checkpoint_lease(
+            store,
+            session_id,
+            request.lease.as_ref(),
+        ) {
+            Ok(run_id) => run_id,
+            Err((code, message)) => return refusal(code, message),
+        };
         return crate::app_data::handle_app_data_commit(
             store,
             committer,
             session_id,
-            &bound.run_id,
+            run_id.as_deref(),
         )
         .await;
     }
+    let bound = match bind_checkpoint_lease(store, session_id, request.lease.as_ref()) {
+        Ok(bound) => bound,
+        Err((code, message)) => return refusal(code, message),
+    };
     let digest = match request.checkpoint_digest.as_ref() {
         Some(d) if d.algorithm == 1 && !d.hex_hash.is_empty() => d.hex_hash.clone(),
         _ => return refusal(3, "checkpoint digest (SHA-256) is required"),

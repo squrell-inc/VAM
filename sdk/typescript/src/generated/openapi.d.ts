@@ -14802,6 +14802,8 @@ export interface components {
             /** @description True when this call started the app's machine. */
             coldStart: boolean;
             durationMs: number;
+            /** @description True only when the app's data folder was checkpointed after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the checkpoint failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does. */
+            durable: boolean;
         };
         AppCallError: {
             code: string;

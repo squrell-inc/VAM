@@ -547,6 +547,22 @@ impl Drop for CallGuard<'_> {
     }
 }
 
+/// Writes `vam.v1.workspace.app_data_checkpoint_failed` on `run_id`.
+pub fn emit_checkpoint_failed(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    reason: NotDurable,
+    dirs: &[String],
+) {
+    if let Err(e) = store.append_outbox_event(
+        run_id,
+        TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED,
+        &checkpoint_failed_payload(reason, dirs).to_string(),
+    ) {
+        tracing::error!("failed to emit {TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED}: {e}");
+    }
+}
+
 /// Payload of `vam.v1.workspace.app_data_checkpoint_failed`.
 pub fn checkpoint_failed_payload(reason: NotDurable, dirs: &[String]) -> serde_json::Value {
     serde_json::json!({"reason": reason.as_str(), "dirs": dirs})
@@ -583,7 +599,9 @@ enum Attempt {
 
 /// `CommitTurn` with `app_data` (DF-R8, DF-R10, DF-R12, DF-R14): the answer to the guest, which
 /// is frozen until it arrives. Writes no turn commit row and ignores `round`. The lease is
-/// already bound to `run_id`.
+/// already bound: to `run_id` for a run's session, to no run for an app session (`None`), whose
+/// failures write no event (an event belongs to a run; the call path writes it, see
+/// `app_call::after_successful_call`).
 ///
 /// * No handler ran since the last checkpoint: refused with code 9.
 /// * No data folders: nothing is read; refused with code 9 `no_data_folders` and recorded as
@@ -598,7 +616,7 @@ pub(crate) async fn handle_app_data_commit(
     store: &Arc<SqliteWorkflowStore>,
     committer: &Arc<dyn TurnCommitter>,
     session_id: &str,
-    run_id: &str,
+    run_id: Option<&str>,
 ) -> CommitTurnResponse {
     if store.session_ends.stop_requested(session_id) {
         return refusal(9, "the task is being stopped");
@@ -633,19 +651,18 @@ pub(crate) async fn handle_app_data_commit(
         end(CheckpointOutcome::NotDurable(NotDurable::NoDataFolders));
         return refusal(9, NotDurable::NoDataFolders.as_str());
     }
-    let workspace_id =
-        match crate::run_checkpoint::thread_scope_for_session(store, session_id, run_id) {
-            Ok((workspace_id, _)) => workspace_id,
-            Err(err) => {
-                tracing::error!("data checkpoint of session {session_id}: {err}");
-                end(CheckpointOutcome::NotDurable(NotDurable::ReadFailed));
-                return refusal(13, "app_data_checkpoint_failed: read_failed");
-            }
-        };
+    let workspace_id = match store.session_workspace_id(session_id) {
+        Ok(workspace_id) => workspace_id,
+        Err(err) => {
+            tracing::error!("data checkpoint of session {session_id}: {err}");
+            end(CheckpointOutcome::NotDurable(NotDurable::ReadFailed));
+            return refusal(13, "app_data_checkpoint_failed: read_failed");
+        }
+    };
     // The newest turn commit round of the run, any state: a commit still waiting for its
     // boundary was snapshotted before this checkpoint (frozen sections never overlap), so a
     // checkpoint at its round is newer than it (DF-R9).
-    let turn_round = store.max_turn_commit_round(run_id).unwrap_or(0);
+    let turn_round = run_id.map_or(0, |run| store.max_turn_commit_round(run).unwrap_or(0));
     let request = DataCheckpointRequest {
         workspace_id: workspace_id.clone(),
         session_id: session_id.to_string(),
@@ -727,12 +744,8 @@ pub(crate) async fn handle_app_data_commit(
         }
         Attempt::Failed(reason) => {
             end(CheckpointOutcome::NotDurable(reason));
-            if let Err(e) = store.append_outbox_event(
-                run_id,
-                TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED,
-                &checkpoint_failed_payload(reason, &dirs).to_string(),
-            ) {
-                tracing::error!("failed to emit {TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED}: {e}");
+            if let Some(run_id) = run_id {
+                emit_checkpoint_failed(store, run_id, reason, &dirs);
             }
             let (code, message) = match reason {
                 NotDurable::OverBytes | NotDurable::OverEntries => (8, reason.as_str()),

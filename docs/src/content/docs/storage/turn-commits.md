@@ -36,6 +36,10 @@ The host keeps the newest complete copy and at most two copies waiting for their
 
 Limits: one commit per round, at most 256 per run, never more than the model requests the host recorded, and none once the session is stopping or sealed. A commit that cannot be stored fails with `storage_commit_failed` and the host emits `vam.v1.workspace.commit_failed` (see [Failed commits](#4-failed-commits-and-kept)).
 
+### 1b. Data checkpoints
+
+A page app may name a `dataFolder` in its `page.json` (the folder it keeps its data in, a relative path of one to four names inside the app folder, with its snapshot file inside it). Rolling that folder back with the rest of a stopped turn would lose what the app's users saved, so it follows a different rule. After each app call that ran a handler, the guest freezes the workspace as for a turn commit and sends `CommitTurn` with `app_data` set, in a run's session or in an app session. The host reads **only** the data folders (the set it read from HEAD at session start, never what a `page.json` says later) from the frozen copy, stores them, and then moves the session's pointer in `app-data.json`. It writes no turn commit and ignores `round`. A folder over `VAMD_APP_DATA_MAX_BYTES` (256 MiB) or `VAMD_APP_DATA_MAX_ENTRIES` (10,000), or a read that passes 5 s, is not stored: the guest thaws at once, the previous checkpoint stays and `vam.v1.workspace.app_data_checkpoint_failed` is written. The call's reply says `durable: true` only when this checkpoint succeeded, from the host's own record, and `false` otherwise (an app with no data folder always answers `false`). A stop, or a restart with a running run, then composes HEAD from the last turn commit with each data folder replaced by its checkpoint when the checkpoint is newer than that commit; every other file the turn wrote is rolled back as in [the stop rule](#2-the-stop-rule). A clean end commits the live tree, data folders included, and a dead tree with no running run found at restart is committed as it is with each data folder replaced by its checkpoint.
+
 ---
 
 ## 2. The stop rule

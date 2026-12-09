@@ -2442,7 +2442,7 @@ mod tests {
                 "add": { "input": { "by": { "type": "integer", "required": true } } },
                 "fail": { "input": {} }
             },
-            "snapshot": "snapshot.json", "dataFolder": "data/",
+            "snapshot": "data/snapshot.json", "dataFolder": "data/",
             "schema": { "type": "object", "properties": {
                 "count": { "type": "integer" }, "headline": { "type": "string" } } }
         })
@@ -2498,7 +2498,7 @@ mod tests {
             &app_manifest(),
             APP_PAGE,
             &[
-                ("apps/c/snapshot.json", br#"{"count":1,"headline":"x"}"#),
+                ("apps/c/data/snapshot.json", br#"{"count":1,"headline":"x"}"#),
                 ("apps/c/data/rows.json", b"[]"),
                 ("apps/c/lib/util.py", b"x = 1"),
                 ("other/file.txt", b"not in the app"),
@@ -2574,12 +2574,12 @@ mod tests {
         let (_, out) = publish_app(
             &m,
             APP_PAGE,
-            &[("apps/c/snapshot.json", br#"{"count":0,"headline":"h"}"#)],
+            &[("apps/c/data/snapshot.json", br#"{"count":0,"headline":"h"}"#)],
         )
         .await;
         out.unwrap();
         // A snapshot that is not JSON is refused.
-        let (_, out) = publish_app(&m, APP_PAGE, &[("apps/c/snapshot.json", b"nope")]).await;
+        let (_, out) = publish_app(&m, APP_PAGE, &[("apps/c/data/snapshot.json", b"nope")]).await;
         assert!(text_of(out).starts_with("manifest_invalid: /snapshot"));
     }
 
@@ -2776,7 +2776,7 @@ mod tests {
             ("apps/c/page.json", manifest.as_bytes()),
             ("apps/c/page.blocks", APP_PAGE.as_bytes()),
             ("apps/c/handler.py", b"print('{}')"),
-            ("apps/c/snapshot.json", br#"{"count":1,"headline":"x"}"#),
+            ("apps/c/data/snapshot.json", br#"{"count":1,"headline":"x"}"#),
             ("apps/c/data/rows.json", b"[]"),
             ("apps/c/lib/util.py", b"x = 1"),
             ("other/file.txt", b"not in the app"),
@@ -2806,11 +2806,11 @@ mod tests {
         assert_eq!(
             read,
             vec![
+                "apps/c/data/snapshot.json",
                 "apps/c/handler.py",
                 "apps/c/lib/util.py",
                 "apps/c/page.blocks",
                 "apps/c/page.json",
-                "apps/c/snapshot.json",
             ]
         );
 

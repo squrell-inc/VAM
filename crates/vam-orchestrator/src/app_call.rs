@@ -14,8 +14,9 @@
 //!
 //! The gate also holds the input cap (64 KiB, 413) and the rate limit (30 a minute per user per
 //! page, burst 10, 429), both before the input check (AP-R15, AP-R16). Lane 5c extends
-//! [`after_successful_call`] (checkpoint after each call, the manifest's `durable` flag) and
-//! reads `dataFolder` from [`CallContext::manifest`].
+//! [`after_successful_call`]: `forward` allows the guest's data checkpoint
+//! (`AppDataGate::mark_handler_ran`) before it dials, and the hook turns vamd's record of that
+//! checkpoint into the reply's `durable`.
 //!
 //! A call that finds a run live in the Space goes into that run's session and is listed on the
 //! run's receipt ([`receipt_lines`], AP-R24). A run start and the idle sweep end an app session
@@ -794,6 +795,10 @@ pub fn handler_request(
 async fn forward(job: &CallJob, ctx: &CallContext, target: &Target) -> Reply {
     let store = &job.store;
     let req = handler_request(ctx, &guest_workspace_root(&target.session_id));
+    // The guest checkpoints the data folders after the handler, before it answers (DF-R7,
+    // DF-R30). vamd allows that one checkpoint now, and forgets the previous call's outcome, so
+    // the outcome read after the answer is this call's (DF-R10, DF-R13).
+    store.app_data.mark_handler_ran(&target.session_id);
     let vsock = vam_core::jail::vsock_uds_path(&target.vm_id);
     let wait = Duration::from_secs(ctx.manifest.timeout_secs) + GUEST_GRACE;
     // A dial that fails sent nothing, so it may be tried again while the guest settles.
@@ -812,10 +817,13 @@ async fn forward(job: &CallJob, ctx: &CallContext, target: &Target) -> Reply {
     let mut reply = verdict.reply;
     let mut final_status = verdict.status;
     if let Some(ok) = verdict.ok {
-        // Still inside the Space's turn: lane 5c's checkpoint runs here.
-        if let Err(refusal) = after_successful_call(ctx, target, &ok).await {
-            reply = refusal;
-            final_status = status::FAILED;
+        // Still inside the Space's turn: the checkpoint after this call has been decided.
+        match after_successful_call(store, ctx, target, &ok).await {
+            Ok(durable) => reply = reply.with("durable", Value::Bool(durable)),
+            Err(refusal) => {
+                reply = refusal;
+                final_status = status::FAILED;
+            }
         }
     }
     end(
@@ -890,14 +898,59 @@ pub fn receipt_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Value> {
 pub const RECEIPT_NOTE: &str = "app call by owner, reported by the guest";
 
 /// The one function that runs after a handler returned `ok: true` and before the answer is
-/// stored, inside the Space's turn. Today it does nothing. Lane 5c adds the checkpoint after
-/// each call and the `durable` flag here; an `Err` becomes the call's answer and `failed`.
+/// stored, inside the Space's turn. It reads vamd's own record of the data checkpoint the guest
+/// took after this call (DF-R13, DF-R14) and returns the reply's `durable`: true only when the
+/// checkpoint moved the pointer, false for any other outcome, no data folder and no record
+/// included. The guest's word is never used. An `Err` becomes the call's answer and `failed`.
 pub async fn after_successful_call(
-    _ctx: &CallContext,
-    _target: &Target,
+    store: &SqliteWorkflowStore,
+    ctx: &CallContext,
+    target: &Target,
     _ok: &CallOk,
-) -> Result<(), Reply> {
-    Ok(())
+) -> Result<bool, Reply> {
+    let outcome = store.app_data.outcome(&target.session_id);
+    let durable = outcome
+        .as_ref()
+        .is_some_and(crate::app_data::CheckpointOutcome::durable);
+    if let Some(crate::app_data::CheckpointOutcome::NotDurable(reason)) = outcome {
+        write_failed_event_without_a_run(store, ctx, target, reason);
+    }
+    Ok(durable)
+}
+
+/// `app_data_checkpoint_failed` for an app session, which has no run to carry it: the commit
+/// handler wrote none. The event goes on the run that published the version the call ran
+/// against, so the owner can find it with that run's events.
+fn write_failed_event_without_a_run(
+    store: &SqliteWorkflowStore,
+    ctx: &CallContext,
+    target: &Target,
+    reason: crate::app_data::NotDurable,
+) {
+    use crate::app_data::NotDurable;
+    if !matches!(
+        reason,
+        NotDurable::OverBytes
+            | NotDurable::OverEntries
+            | NotDurable::Timeout
+            | NotDurable::ReadFailed
+    ) {
+        return;
+    }
+    if !matches!(store.find_run_id_for_session(&target.session_id), Ok(None)) {
+        return;
+    }
+    let Ok(Some(version)) = store.get_page_version(&ctx.page.page_id, ctx.page.current_version)
+    else {
+        return;
+    };
+    let dirs = vam_storage::app_data_state::read_app_data_state(
+        &crate::manager::drive9_layout(),
+        &target.session_id,
+    )
+    .map(|state| state.dirs)
+    .unwrap_or_default();
+    crate::app_data::emit_checkpoint_failed(store, &version.run_id, reason, &dirs);
 }
 
 // ---- the handler's answer -------------------------------------------------------------------
@@ -1356,5 +1409,139 @@ mod tests {
         assert_eq!(r.http_status, 429);
         assert_eq!(r.error_code(), Some("app_busy"));
         assert_eq!(r.retry_after, Some(RETRY_AFTER_SECS));
+    }
+
+    // ---- the checkpoint after a call (DF-R13, DF-R14) -------------------------------------
+
+    use crate::app_data::{CheckpointOutcome, NotDurable};
+
+    fn target() -> Target {
+        Target {
+            session_id: "sess-app-1".into(),
+            vm_id: "vm-1".into(),
+            cold_start: false,
+        }
+    }
+
+    fn ok() -> CallOk {
+        CallOk {
+            result: json!({}),
+            state: None,
+        }
+    }
+
+    async fn durable_after(
+        store: &SqliteWorkflowStore,
+        outcome: Option<CheckpointOutcome>,
+    ) -> bool {
+        store.app_data.mark_handler_ran("sess-app-1");
+        if let Some(outcome) = outcome {
+            let ticket = store.app_data.begin("sess-app-1").expect("ticket");
+            store.app_data.finish("sess-app-1", ticket, outcome);
+        }
+        after_successful_call(store, &ctx(), &target(), &ok())
+            .await
+            .expect("hook")
+    }
+
+    #[tokio::test]
+    async fn the_reply_is_durable_only_when_vamds_own_record_says_the_checkpoint_succeeded() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        assert!(
+            durable_after(
+                &store,
+                Some(CheckpointOutcome::Durable {
+                    manifest_hash: "m".into()
+                })
+            )
+            .await
+        );
+        for outcome in [
+            NotDurable::OverEntries,
+            NotDurable::OverBytes,
+            NotDurable::Timeout,
+            NotDurable::ReadFailed,
+            NotDurable::Unavailable,
+        ] {
+            assert!(
+                !durable_after(&store, Some(CheckpointOutcome::NotDurable(outcome))).await,
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_app_call_with_no_data_folder_is_not_durable() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        assert!(
+            !durable_after(
+                &store,
+                Some(CheckpointOutcome::NotDurable(NotDurable::NoDataFolders))
+            )
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_the_guest_never_checkpointed_is_not_durable_and_never_reads_the_previous_one() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        assert!(
+            durable_after(
+                &store,
+                Some(CheckpointOutcome::Durable {
+                    manifest_hash: "m".into()
+                })
+            )
+            .await
+        );
+        // The next call marks a handler run, and the guest says nothing: no record.
+        assert!(!durable_after(&store, None).await);
+    }
+
+    #[tokio::test]
+    async fn an_over_limit_call_in_an_app_session_writes_its_event_on_the_publishing_run() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let mut c = ctx();
+        let published = store
+            .publish_page_version(&crate::pages::NewVersion {
+                owner_user_id: "u",
+                space_id: "sp_1",
+                path: "apps/counter/page.json",
+                kind: "app",
+                title: "Counter",
+                size: None,
+                refresh_note: None,
+                agent_urn: "urn:vam:agent:x",
+                agent_version: "1",
+                thread_id: "th",
+                manifest_hash: "mh",
+                source_manifest: None,
+                run_id: "run-publisher",
+                call_id: "call-1",
+                bytes_total: 1,
+                asset_count: 0,
+                clean_report: "[]",
+            })
+            .unwrap();
+        c.page.page_id = published.page_id;
+        c.page.current_version = published.version;
+        store.app_data.mark_handler_ran("sess-app-1");
+        let ticket = store.app_data.begin("sess-app-1").unwrap();
+        store.app_data.finish(
+            "sess-app-1",
+            ticket,
+            CheckpointOutcome::NotDurable(NotDurable::OverEntries),
+        );
+        let durable = after_successful_call(&store, &c, &target(), &ok())
+            .await
+            .unwrap();
+        assert!(!durable);
+        let events = store.read_outbox_for_run("run-publisher", 0).unwrap();
+        let failed: Vec<_> = events
+            .iter()
+            .filter(|e| e.event_type == crate::events::TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED)
+            .collect();
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].payload.contains("over_entries"));
     }
 }

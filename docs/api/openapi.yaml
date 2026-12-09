@@ -10804,7 +10804,7 @@ components:
           description: The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check.
     AppCallResult:
       type: object
-      required: [callId, status, result, coldStart, durationMs]
+      required: [callId, status, result, coldStart, durationMs, durable]
       properties:
         callId: { type: string, description: "`pc_` and 26 characters." }
         status: { type: string, enum: [ok] }
@@ -10818,6 +10818,9 @@ components:
           description: The handler's `state`, when it returned one.
         coldStart: { type: boolean, description: True when this call started the app's machine. }
         durationMs: { type: integer }
+        durable:
+          type: boolean
+          description: True only when the app's data folder was checkpointed after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the checkpoint failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does.
     AppCallError:
       type: object
       required: [code, message, retryable, errorCode]

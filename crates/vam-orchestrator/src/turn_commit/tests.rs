@@ -1502,4 +1502,183 @@ mod app_data_commit {
         assert_eq!(files, ["workspace/app/data/a.txt"]);
         assert!(store.turn_commit_row(RUN, 99).unwrap().is_none());
     }
+
+    const APP_SESSION: &str = "sess-app-tc";
+
+    /// A store with an app session (`origin = 'app'`, no run) and, beside it, the run's session.
+    fn store_with_app_session() -> Arc<SqliteWorkflowStore> {
+        let store = store_with_session();
+        {
+            let connection = store.connection.lock().expect("lock");
+            connection
+                .execute(
+                    "INSERT INTO sessions (session_id, desired_state, observed_state, vm_id,
+                        workspace_id, storage_profile_id, created_at, updated_at, origin)
+                     VALUES (?1, 'RUNNING', 'RUNNING', 'vm-app', 'ws-a', 'profile', 0, 0, 'app')",
+                    [APP_SESSION],
+                )
+                .expect("app session");
+        }
+        store
+    }
+
+    fn app_session_lease() -> vam_spec::v1::ExecutionLease {
+        vam_spec::v1::ExecutionLease {
+            run_id: None,
+            lifecycle_generation: 1,
+            ..Default::default()
+        }
+    }
+
+    async fn app_checkpoint(
+        store: &Arc<SqliteWorkflowStore>,
+        committer: Arc<dyn TurnCommitter>,
+        session: &str,
+        lease: Option<vam_spec::v1::ExecutionLease>,
+        app_data: bool,
+    ) -> CommitTurnResponse {
+        let mut req = app_request(0);
+        req.lease = lease;
+        req.app_data = app_data;
+        if !app_data {
+            req.checkpoint_digest = Some(vam_spec::v1::Digest {
+                algorithm: 1,
+                hex_hash: digest("ab"),
+            });
+            req.round = 1;
+        }
+        commit(store, &committer, &heads(None), session, &req).await
+    }
+
+    #[tokio::test]
+    async fn an_app_session_lease_with_no_run_is_accepted_for_a_data_checkpoint() {
+        let store = store_with_app_session();
+        let fake = DataFake::new(&["workspace/app/data"], stored);
+        store.app_data.mark_handler_ran(APP_SESSION);
+        let reply = app_checkpoint(
+            &store,
+            fake.clone(),
+            APP_SESSION,
+            Some(app_session_lease()),
+            true,
+        )
+        .await;
+        assert!(reply.accepted, "{:?}", reply.error);
+        let recorded = fake.recorded();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].1, APP_SESSION);
+        assert_eq!(
+            recorded[0].2.turn_round, 0,
+            "no run, no turn commit to order against"
+        );
+        assert_eq!(
+            store.app_data.outcome(APP_SESSION),
+            Some(CheckpointOutcome::Durable {
+                manifest_hash: "subtree-manifest".into()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_app_session_checkpoint_is_not_durable_and_writes_no_event() {
+        let store = store_with_app_session();
+        let fake = DataFake::new(&["workspace/app/data"], || {
+            Err(DataCheckpointError::OverEntries { limit: 3 })
+        });
+        store.app_data.mark_handler_ran(APP_SESSION);
+        let reply = app_checkpoint(
+            &store,
+            fake.clone(),
+            APP_SESSION,
+            Some(app_session_lease()),
+            true,
+        )
+        .await;
+        assert!(!reply.accepted);
+        assert!(fake.recorded().is_empty(), "the pointer stays");
+        assert_eq!(
+            store.app_data.outcome(APP_SESSION),
+            Some(CheckpointOutcome::NotDurable(NotDurable::OverEntries))
+        );
+        assert!(
+            failed_events(&store).is_empty(),
+            "an event belongs to a run"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_app_session_lease_is_refused_for_everything_but_a_data_checkpoint() {
+        let store = store_with_app_session();
+        let fake = DataFake::new(&["workspace/app/data"], stored);
+        // A turn commit (app_data false) needs a run's lease.
+        let reply = app_checkpoint(
+            &store,
+            fake.clone(),
+            APP_SESSION,
+            Some(app_session_lease()),
+            false,
+        )
+        .await;
+        assert!(!reply.accepted);
+        assert_eq!(
+            reply.error.expect("refused").code,
+            3,
+            "lease run_id is required"
+        );
+        assert!(store.turn_commit_row(RUN, 1).unwrap().is_none());
+        assert_eq!(store.count_turn_commits(RUN).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_lease_with_no_run_is_refused_for_a_session_that_has_a_run_or_is_not_an_app() {
+        let store = store_with_app_session();
+        let fake = DataFake::new(&["workspace/app/data"], stored);
+        // The run's session: its own run must be named.
+        store.app_data.mark_handler_ran(SESSION);
+        let reply = app_checkpoint(
+            &store,
+            fake.clone(),
+            SESSION,
+            Some(app_session_lease()),
+            true,
+        )
+        .await;
+        assert!(!reply.accepted);
+        assert_eq!(reply.error.expect("refused").code, 3);
+        // No lease at all.
+        store.app_data.mark_handler_ran(APP_SESSION);
+        let reply = app_checkpoint(&store, fake.clone(), APP_SESSION, None, true).await;
+        assert_eq!(reply.error.expect("refused").code, 3);
+        // A lease that names another run is still refused.
+        let other = lease_for("urn:vam:run:local.vam.dev/acme/other");
+        let reply = app_checkpoint(&store, fake.clone(), APP_SESSION, Some(other), true).await;
+        assert_eq!(reply.error.expect("refused").code, 7);
+        // A session row that is not an app session (no run yet, origin run) is refused.
+        {
+            let connection = store.connection.lock().expect("lock");
+            connection
+                .execute(
+                    "INSERT INTO sessions (session_id, desired_state, observed_state, vm_id,
+                        workspace_id, storage_profile_id, created_at, updated_at)
+                     VALUES ('sess-plain', 'RUNNING', 'RUNNING', 'vm-p', 'ws-a', 'profile', 0, 0)",
+                    [],
+                )
+                .unwrap();
+        }
+        let reply = app_checkpoint(
+            &store,
+            fake.clone(),
+            "sess-plain",
+            Some(app_session_lease()),
+            true,
+        )
+        .await;
+        assert_eq!(reply.error.expect("refused").code, 7);
+        assert_eq!(fake.reads(), 0);
+        // A zero generation is refused too.
+        let mut zero = app_session_lease();
+        zero.lifecycle_generation = 0;
+        let reply = app_checkpoint(&store, fake.clone(), APP_SESSION, Some(zero), true).await;
+        assert_eq!(reply.error.expect("refused").code, 3);
+    }
 }
