@@ -19,12 +19,43 @@ pub async fn run_react_agent_loop(
     run_react_agent_loop_with_trace(lease, prompt, inputs, None).await
 }
 
+/// The lease of the run's prompt task while its loop runs in this guest. An app call that joins
+/// the run's session reads it (see [`active_run_lease`]) to send its data checkpoint under the
+/// run's own lease (DF-R30).
+static ACTIVE_RUN_LEASE: std::sync::Mutex<Option<ExecutionLease>> = std::sync::Mutex::new(None);
+
+/// The lease of the prompt task running now, `None` when no run's loop is active (an app
+/// session: nothing but app calls runs).
+pub fn active_run_lease() -> Option<ExecutionLease> {
+    ACTIVE_RUN_LEASE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+}
+
+/// Holds [`ACTIVE_RUN_LEASE`] for the length of the loop, however it ends.
+struct ActiveLeaseGuard;
+
+impl ActiveLeaseGuard {
+    fn set(lease: &ExecutionLease) -> Self {
+        *ACTIVE_RUN_LEASE.lock().unwrap_or_else(|p| p.into_inner()) = Some(lease.clone());
+        Self
+    }
+}
+
+impl Drop for ActiveLeaseGuard {
+    fn drop(&mut self) {
+        *ACTIVE_RUN_LEASE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
 pub async fn run_react_agent_loop_with_trace(
     lease: &ExecutionLease,
     prompt: &PromptAction,
     inputs: Option<&Struct>,
     trace_context: Option<&vam_spec::v1::TraceContext>,
 ) -> Result<TaskOutcome, String> {
+    let _active = ActiveLeaseGuard::set(lease);
     let mut inbox = crate::inbox::InboxCursor::default();
     let outcome = run_react_loop(lease, prompt, inputs, trace_context, &mut inbox).await;
     // Every way out of the loop passes here: a steer applied to the conversation is

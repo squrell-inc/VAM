@@ -149,7 +149,10 @@ fn seed_app(w: &World, agent: Option<&str>) -> String {
         &space.space_id,
         &[
             ("page.json".into(), MANIFEST.as_bytes().to_vec()),
-            ("page.blocks".into(), b"root = Page(\"C\", [])".to_vec()),
+            (
+                "page.blocks".into(),
+                b"root = Page(\"C\", [Text(\"Hello\")])".to_vec(),
+            ),
             ("handler.py".into(), b"print('{}')".to_vec()),
         ],
         3,

@@ -1805,6 +1805,328 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the caller's dashboard pins
+         * @description The caller's pins in board order. The response carries an `ETag` (SHA-256 of the body);
+         *     a repeat with a matching `If-None-Match` is 304 with no body. A tool card pin's card is
+         *     read from the run's stored card event; when the run or event is gone `toolCard` is
+         *     absent. Timestamps are unix seconds. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "If-None-Match"?: string;
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The pins. */
+                200: {
+                    headers: {
+                        /** @description Changes whenever any pin or the page or card it shows changes. */
+                        ETag?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            pins: components["schemas"]["Pin"][];
+                        };
+                    };
+                };
+                /** @description The `If-None-Match` tag is current; no body. */
+                304: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        /**
+         * Pin a page, a skill tool card or the Inbox
+         * @description `{kind: "page", pageId}`, `{kind: "tool_card", runId, callId}` or `{kind: "inbox"}`, with an
+         *     optional `size`. A page pin takes the page's size, else `m`; a tool card pin `m`; the Inbox
+         *     `s`; the request's `size` wins. The pin goes after the caller's last pin. A tool card pin
+         *     copies the call's arguments from the run's thread log. Scope `runs:write`.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PinCreate"];
+                };
+            };
+            responses: {
+                /** @description The pin. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Pin"];
+                    };
+                };
+                /** @description Unknown `kind`, bad `size` or a missing field. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description A page or run the caller does not own, or a `callId` with no stored card event. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `already_pinned`: the page or the Inbox is already pinned. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pins/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the board order
+         * @description `{pinIds}` must name every one of the caller's pins exactly once; the first is position 0.
+         *     Anything else is 400 `order_mismatch` and nothing changes. Scope `runs:write`.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        pinIds: string[];
+                    };
+                };
+            };
+            responses: {
+                /** @description Stored. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `order_mismatch`, or a body that is not a list of ids. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pins/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Unpin
+         * @description Drops the pin; the page or card it showed is untouched. Scope `runs:write`.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Unpinned. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        /**
+         * Resize a pin
+         * @description `{size}` of `s`, `m` or `l`. Scope `runs:write`.
+         */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        size: "s" | "m" | "l";
+                    };
+                };
+            };
+            responses: {
+                /** @description The pin. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Pin"];
+                    };
+                };
+                /** @description `size` is not s, m or l. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        trace?: never;
+    };
     "/v1/node/theme": {
         parameters: {
             query?: never;
@@ -14366,6 +14688,8 @@ export interface components {
                 displayName?: string;
             };
             currentVersion: number;
+            /** @description The thread the page was first published from; empty when unknown. */
+            originThreadId?: string;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -14383,6 +14707,57 @@ export interface components {
             agentUrn: string;
             /** Format: date-time */
             updatedAt: string;
+        };
+        PinCreate: {
+            /** @enum {string} */
+            kind: "page" | "tool_card" | "inbox";
+            /** @description Kind `page`. */
+            pageId?: string;
+            /** @description Kind `tool_card`: the run that posted the card. */
+            runId?: string;
+            /** @description Kind `tool_card`: the card event's call id. */
+            callId?: string;
+            /** @enum {string} */
+            size?: "s" | "m" | "l";
+        };
+        Pin: {
+            /** @description `pn_` and 26 characters. */
+            pinId: string;
+            /** @enum {string} */
+            kind: "page" | "tool_card" | "inbox";
+            /** @enum {string} */
+            size: "s" | "m" | "l";
+            position: number;
+            /** @description Unix seconds. */
+            pinnedAt: number;
+            /** @description Unix seconds: the last refresh, else the page's update, else the pin. */
+            updatedAt: number;
+            refresh: {
+                /** @enum {string} */
+                state: "idle" | "running" | "failed";
+                runId?: string | null;
+                error?: string | null;
+                /** @description Unix seconds. */
+                refreshedAt?: number | null;
+            };
+            /** @description Kind `page`. Same fields as `Page`, but `createdAt` and `updatedAt` are unix seconds. */
+            page?: components["schemas"]["Page"];
+            /** @description Kind `tool_card`; absent when the run or its card event is gone. */
+            toolCard?: {
+                tool: string;
+                skill?: string;
+                jig: string;
+                ir: {
+                    [key: string]: unknown;
+                };
+                data: {
+                    [key: string]: unknown;
+                };
+                runId: string;
+                callId: string;
+                /** @description Unix seconds. */
+                createdAt: number;
+            };
         };
         PageRead: {
             page: components["schemas"]["Page"];
@@ -14427,6 +14802,8 @@ export interface components {
             /** @description True when this call started the app's machine. */
             coldStart: boolean;
             durationMs: number;
+            /** @description True only when the app's data folder was checkpointed after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the checkpoint failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does. */
+            durable: boolean;
         };
         AppCallError: {
             code: string;

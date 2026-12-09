@@ -307,7 +307,7 @@ Group A, buildable now (no lane 4 or 2a code):
 
 Group B, after lanes 4 and 2a are on `feat/app-data`:
 
-- [ ] `AD-5c.10` Lane 4 wiring (DF-R7, DF-R30 trigger; DF-R10 mark; DF-R13, DF-R14 reply; DF-R1,
+- [x] `AD-5c.10` Lane 4 wiring (DF-R7, DF-R30 trigger; DF-R10 mark; DF-R13, DF-R14 reply; DF-R1,
   DF-R2, DF-R28 in the publish check). vamd's call path calls `mark_handler_ran` when it forwards
   `RunAppHandler` and puts `durable` in the 200 reply from the AD-5c.5 record (OpenAPI too). The
   guest's `RunAppHandler` calls `checkpoint_app_data` after a handler has run, in an app session

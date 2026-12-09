@@ -256,6 +256,41 @@ pub(crate) fn bind_checkpoint_lease(
     })
 }
 
+/// The lease of a data checkpoint (`CommitTurn` with `app_data`, DF-R30): `Some(run id)` for a
+/// run's session, bound exactly like [`bind_checkpoint_lease`]; `None` for an app session, which
+/// has no run. An app session's lease names no run, and is accepted only when the host's own
+/// rows say the session is an app session with no run: the session is the connection's, never
+/// the request's, so the lease grants nothing beyond a data checkpoint of that session. Every
+/// other `CommitTurn` keeps [`bind_checkpoint_lease`].
+pub(crate) fn bind_data_checkpoint_lease(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    lease: Option<&ExecutionLease>,
+) -> Result<Option<String>, (i32, String)> {
+    let names_a_run = lease
+        .and_then(|l| l.run_id.as_ref())
+        .is_some_and(|id| !id.urn.is_empty());
+    if names_a_run {
+        return bind_checkpoint_lease(store, session_id, lease).map(|bound| Some(bound.run_id));
+    }
+    let Some(lease) = lease else {
+        return Err((3, "lease is required".into()));
+    };
+    if lease.lifecycle_generation <= 0 {
+        return Err((3, "lifecycle_generation must be positive".into()));
+    }
+    match store.find_run_id_for_session(session_id) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Err((3, "lease run_id is required".into())),
+        Err(err) => return Err((13, err.to_string())),
+    }
+    match store.session_origin(session_id) {
+        Ok(origin) if origin == "app" => Ok(None),
+        Ok(_) => Err((7, "session has no run".into())),
+        Err(err) => Err((13, err.to_string())),
+    }
+}
+
 fn require_sha256(digest: Option<&vam_spec::v1::Digest>) -> Result<&str, (i32, String)> {
     let Some(digest) = digest else {
         return Err((3, "checkpoint digest is required".into()));
@@ -394,6 +429,26 @@ impl SqliteWorkflowStore {
 struct RunCheckpointStored {
     digest: String,
     size: u64,
+}
+
+impl SqliteWorkflowStore {
+    /// The workspace a session holds.
+    pub fn session_workspace_id(&self, session_id: &str) -> Result<String, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let workspace_id: Option<String> = connection
+            .query_row(
+                "SELECT workspace_id FROM sessions WHERE session_id = ?1",
+                [session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        workspace_id
+            .filter(|w| !w.is_empty())
+            .ok_or_else(|| OrchestratorError::InvalidContract("session has no workspace".into()))
+    }
 }
 
 /// The `(workspace_id, thread_ref)` this session's run writes to. Derived on the

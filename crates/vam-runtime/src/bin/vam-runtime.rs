@@ -628,18 +628,19 @@ where
                 let req = RunAppHandlerRequest::decode(&*env.payload).map_err(|e| e.to_string())?;
                 // The answer is an error envelope or the response. One frame when it fits;
                 // otherwise a chunked stream the host reassembles (up to 256 KiB of stdout).
-                let (payload, error) = match vam_runtime::app_handler::run_app_handler(&req).await {
-                    Ok(resp) => (resp.encode_to_vec(), None),
-                    Err(e) => (
-                        Vec::new(),
-                        Some(ErrorStatus {
-                            code: e.code(),
-                            message: e.to_string(),
-                            details: Vec::new(),
-                            retryable: false,
-                        }),
-                    ),
-                };
+                let (payload, error) =
+                    match vam_runtime::app_handler::run_app_handler_checkpointed(&req).await {
+                        Ok(resp) => (resp.encode_to_vec(), None),
+                        Err(e) => (
+                            Vec::new(),
+                            Some(ErrorStatus {
+                                code: e.code(),
+                                message: e.to_string(),
+                                details: Vec::new(),
+                                retryable: false,
+                            }),
+                        ),
+                    };
                 let env_out = VsockEnvelope {
                     method: "RunAppHandlerResponse".to_string(),
                     correlation_id: env.correlation_id,

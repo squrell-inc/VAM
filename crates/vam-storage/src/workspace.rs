@@ -747,10 +747,18 @@ impl WorkspaceManager {
                 // Pin the chunks for this session
                 self.cache_manager.pin_chunks(&file.chunks)?;
 
-                // Clone/link from the cache to the session's materialized folder
-                self.cache_manager
-                    .clone_file(&cached_file_path, &file_path)
-                    .map_err(|e| e.at("materialize.clone_cache_file", &file_path))?;
+                // Clone/link from the cache to the session's materialized folder. On the
+                // directory backend the guest writes this folder in place (`fs::write`
+                // truncates the inode), so a hardlink would let one session rewrite the
+                // shared cache file and every later session that materializes the same
+                // content: reflink or copy there, never a hardlink.
+                let cloned = if self.backend == Drive9Backend::Directory {
+                    self.cache_manager
+                        .clone_image(&cached_file_path, &file_path)
+                } else {
+                    self.cache_manager.clone_file(&cached_file_path, &file_path)
+                };
+                cloned.map_err(|e| e.at("materialize.clone_cache_file", &file_path))?;
 
                 // Apply permissions
                 #[cfg(unix)]
@@ -2702,6 +2710,32 @@ mod directory_backend_tests {
         assert_eq!(Drive9Backend::default(), Drive9Backend::Ext4Image);
         let m = open_workspace_manager(d.path()).unwrap();
         assert_eq!(m.backend(), Drive9Backend::Ext4Image);
+    }
+
+    #[test]
+    fn an_in_place_write_in_one_session_never_reaches_another_workspace_with_the_same_file() {
+        let d = tempdir().unwrap();
+        let m = manager(d.path(), Drive9Backend::Directory);
+        let profile = StorageProfile::small_for_test();
+        // Two workspaces commit a file with the same bytes, so they share one cache file.
+        for (s, ws) in [("s1", "ws-a"), ("s2", "ws-b")] {
+            let mat = m.materialize(s, ws, &profile, None, None, None).unwrap();
+            fs::write(mat.join("workspace/page.json"), b"same").unwrap();
+            m.commit_and_release(s, ws).unwrap();
+        }
+        // A session of ws-a rewrites the file in place, as the guest's write_file does.
+        let mat = m
+            .materialize("s3", "ws-a", &profile, None, None, None)
+            .unwrap();
+        fs::write(mat.join("workspace/page.json"), b"other").unwrap();
+        // ws-b still materializes its own bytes.
+        let mat_b = m
+            .materialize("s4", "ws-b", &profile, None, None, None)
+            .unwrap();
+        assert_eq!(
+            fs::read(mat_b.join("workspace/page.json")).unwrap(),
+            b"same"
+        );
     }
 
     #[test]

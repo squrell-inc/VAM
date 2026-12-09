@@ -58,81 +58,81 @@ Withdrawn: DB-R7 (design 3 caps `args_json` at 16 KiB but states no 400)
 
 **DB-R1** WHEN vamd starts THE SYSTEM SHALL create the `pins` table as in design section 3.
 Proves: Unproven: vam-orchestrator pins table
-Status: pending
+Status: met (VAM 2b W1: unit test pins::tests::pins_table_exists_with_the_design_columns_and_checks)
 
 **DB-R2** WHEN the owner sends `POST /v1/pins` with `{kind: "page", pageId}` THE SYSTEM SHALL add a pin with a `pn_` id and the caller as `user_id`, with 201.
 Proves: pinning-a-page-puts-it-on-the-dashboard-list
 Contract: POST /v1/pins, 201
-Status: pending
+Status: met (VAM 2b W1: scenario pinning-a-page-puts-it-on-the-dashboard-list)
 
 **DB-R47** WHEN a page pin is added THE SYSTEM SHALL give it the page's size unless the request gives `size`.
 Proves: pinning-a-page-puts-it-on-the-dashboard-list
-Status: pending
+Status: met (VAM 2b W1: scenario pinning-a-page-puts-it-on-the-dashboard-list)
 
 **DB-R48** WHEN a pin is added THE SYSTEM SHALL give it the next `position` after the caller's last pin.
 Proves: pinning-a-page-puts-it-on-the-dashboard-list
-Status: pending
+Status: met (VAM 2b W1: scenario pinning-a-page-puts-it-on-the-dashboard-list)
 
 **DB-R3** WHEN the caller pins a page they already pinned, or adds a second `inbox` pin, THE SYSTEM SHALL answer 409 `already_pinned`.
 Proves: pinning-the-same-page-twice-is-refused
 Contract: POST /v1/pins, 409
-Status: pending
+Status: met (VAM 2b W1: scenario pinning-the-same-page-twice-is-refused)
 
 **DB-R4** WHEN `POST /v1/pins` names a page or run the caller does not own, or a `callId` with no stored card event, THE SYSTEM SHALL answer 404.
 Proves: pinning-the-same-page-twice-is-refused
 Contract: POST /v1/pins, 404
-Status: pending
+Status: met (VAM 2b W1: scenario pinning-the-same-page-twice-is-refused)
 
 **DB-R5** WHEN `POST /v1/pins` has an unknown `kind`, a bad `size` or missing fields THE SYSTEM SHALL answer 400.
 Proves: Unproven: vam-orchestrator pin create validation
 Contract: POST /v1/pins, 400
-Status: pending
+Status: met (VAM 2b W1: unit test pins::tests::create_validation_refuses_unknown_kind_bad_size_and_missing_fields)
 
 **DB-R6** WHEN the owner pins `{kind: "tool_card", runId, callId}` THE SYSTEM SHALL store `run_id`, `call_id`, `tool`, `skill` and the run's `space_id`, and copy `args_json` from the thread log `ToolUse.arguments` for that `callId` (`thread_log.rs:235`).
 Proves: a-skill-tool-card-is-pinned-with-its-arguments
-Status: pending
+Status: met (VAM 2b W1: scenario a-skill-tool-card-is-pinned-with-its-arguments)
 
 **DB-R8** WHEN the caller sends `GET /v1/pins` THE SYSTEM SHALL return their pins in `position` order as `Pin` (design 4) with an `ETag`.
 Proves: pinning-a-page-puts-it-on-the-dashboard-list
 Contract: GET /v1/pins, 200
-Status: pending
+Status: met (VAM 2b W1: scenario pinning-a-page-puts-it-on-the-dashboard-list)
 
 **DB-R9** WHEN `GET /v1/pins` carries an `If-None-Match` equal to the current `ETag` THE SYSTEM SHALL answer 304 with no body.
 Proves: refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version
 Contract: GET /v1/pins, 304
-Status: pending
+Status: met (VAM 2b W1: unit test api::pins::tests::the_etag_is_the_sha256_of_the_body_and_a_matching_tag_hits; the end-to-end 304 step is in the W2 refresh scenario)
 
 **DB-R10** WHEN `GET /v1/pins` builds a tool card pin THE SYSTEM SHALL read `jig`, `ir` and `data` from the stored `outbox.card` event (`workflow.rs:3134`), storing no IR or data in `pins`.
 Proves: a-skill-tool-card-is-pinned-with-its-arguments
-Status: pending
+Status: met (VAM 2b W1: scenario a-skill-tool-card-is-pinned-with-its-arguments)
 
 **DB-R11** WHEN a tool card pin's run or card event no longer exists THE SYSTEM SHALL return the pin with `toolCard` absent.
 Proves: Unproven: vam-orchestrator pin list tool card gone
-Status: pending
+Status: met (VAM 2b W1: unit test pins::tests::a_tool_card_reads_from_the_stored_event_and_is_none_once_it_is_gone)
 
 **DB-R12** WHEN the owner sends `PATCH /v1/pins/{pin_id}` with `{size}` of `s`, `m` or `l` THE SYSTEM SHALL save it and return the `Pin`; another value 400; a pin not theirs 404.
 Proves: the-dashboard-shows-pinned-tiles-in-their-sizes
 Contract: PATCH /v1/pins/{pin_id}, 200, 400, 404
-Status: pending
+Status: met (VAM 2b W1: unit test pins::tests::size_and_delete_are_the_owners_only (non-owner None gives 404); size check in api/pins.rs patch_pin; App key 403 in tests/apps_api.rs sweep)
 
 **DB-R13** WHEN the owner sends `PUT /v1/pins/order` naming every one of their pins once THE SYSTEM SHALL store that order with 204; any other list 400 `order_mismatch`.
 Proves: reordering-pins-needs-every-pin-once
 Contract: PUT /v1/pins/order, 204, 400
-Status: pending
+Status: met (VAM 2b W1: scenario reordering-pins-needs-every-pin-once)
 
 **DB-R14** WHEN the owner sends `DELETE /v1/pins/{pin_id}` THE SYSTEM SHALL drop the pin with 204 and leave the page untouched; a pin not theirs 404.
 Proves: unpinning-leaves-the-page
 Contract: DELETE /v1/pins/{pin_id}, 204, 404
-Status: pending
+Status: met (VAM 2b W1: scenario unpinning-leaves-the-page)
 
 **DB-R15** WHEN a page is deleted (`DELETE /v1/pages/{id}`) THE SYSTEM SHALL drop every pin of that page.
 Proves: Unproven: vam-orchestrator page delete drops pins
 Contract: DELETE /v1/pages/{id}, 204
-Status: pending
+Status: met (VAM 2b W1: unit test pins::tests::deleting_a_page_drops_its_pins_and_only_those)
 
 **DB-R16** WHEN retention erases an App Space (`app_retention.rs:362`) THE SYSTEM SHALL delete the pins of its pages and the tool card pins whose `space_id` is that Space.
 Proves: Unproven: vam-orchestrator app erase removes pins
-Status: pending
+Status: met (VAM 2b W1: unit test pins::tests::app_erase_removes_pins_of_its_pages_and_tool_cards_in_it)
 
 **DB-R17** WHEN the owner sends `POST /v1/pins/{pin_id}/refresh` for a page or tool card pin that passes the checks THE SYSTEM SHALL start an agent run with `runs.source = 'card_refresh:<pinId>'` and answer 202 `{runId}`.
 Note: 6b (page-actions-2-refresh.md, SR) extends this route to 200 for a stored-call refresh.
@@ -303,3 +303,4 @@ Squrell-App `e2e/dashboard.spec.ts`, Desktop Web, vamd mocked:
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-08 | DB-R34 | B | coordinator for Roshan 22:21Z (matches his 18:47Z note: the dashboard keeps the left sidebar and app chrome) | none (docs) | add a "Dashboard" entry in the left sidebar that goes to `/dashboard`; the dashboard's "open" for a page opens the page side panel (2a PG-R32) on its origin thread |
+| 2026-12-09 | Page JSON | A | coordinator (approved default, Roshan thread) | 2b W1 | `Page` takes `originThreadId` (from `pages.origin_thread_id`) so the dashboard's "open in chat" (DB-R52) opens the page's origin thread with the page side panel; documented in OpenAPI `Page` |
