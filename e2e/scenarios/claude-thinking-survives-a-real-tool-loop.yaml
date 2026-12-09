@@ -1,0 +1,44 @@
+# Proves: HB-R40
+id: claude-thinking-survives-a-real-tool-loop
+title: Claude's thinking survives a real tool loop with nothing dropped (paid check)
+description: >
+  The real-model check for HB3, run once by hand on claude-haiku-5-5 with
+  `--firecracker --bench --real --model claude-haiku-5-5 -k 1`. One chat asks for two saved notes,
+  so the second request sends the first reply back with its thinking. A trial passes when both
+  tools ran, the run kept its thinking (reasoning mode keep) and no response reported a
+  thinking_dropped entry. On the mock it runs the same path through the test script.
+tags: [chat]
+needs: process
+model:
+  task: claude-thinking-replay
+  version: 0.0.0-lane
+  k: 1
+mockWire: anthropic
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:loop Think about a short name for a project, save it to name.txt with write_file, then read name.txt back with read_file and tell me what it says."
+  - expect: { event: tool.completed, tool: read_file }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: name.txt, present: true } }
+  - expect: { event: inference.completed, fields: { data.reasoningMode: keep } }
+  - expect: { event: inference.completed, fields: { data.adapterNotes.0: { contains: thinking_dropped } }, absent: true }
+guards:
+  - vam:crates/vam-inference/src/claude_wire.rs
+  - vam:crates/vam-inference/src/provider.rs
+mock:
+  - when: { step: loop, stepStart: true }
+    reply:
+      thinking: { signature: sig-loop-1 }
+      toolCall: { name: write_file, args: { path: name.txt, content: Lumen } }
+  - when: { step: loop, toolName: write_file, replayedThinking: sig-loop-1 }
+    reply:
+      thinking: { signature: sig-loop-2 }
+      toolCall: { name: read_file, args: { path: name.txt } }
+  - when: { step: loop, toolName: read_file, replayedThinking: sig-loop-2 }
+    reply: { text: "It says Lumen." }
+  - when: { step: loop }
+    reply: { text: "thinking was not sent back" }
+status: active

@@ -61,6 +61,8 @@ pub struct WirePlan {
 pub struct WireOptions {
     pub plan: WirePlan,
     pub reattach: Vec<(usize, String)>,
+    /// The Anthropic path's options and host-only reply slot (HB3). `None` on every other path.
+    pub claude: Option<crate::claude_wire::ClaudeWire>,
 }
 
 pub fn plan_wire(entry: &ModelCatalogEntry, adapter: &Adapter, has_tools: bool) -> WirePlan {

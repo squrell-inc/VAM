@@ -21,6 +21,15 @@ proves:
   - crates/vam-inference/src/provider.rs::vercel_gateway_auto_sets_provider_options
   - named-profile-prints-on-the-receipt-with-its-own-digest
   - model-task-runs-k-trials-on-the-mock
+  - claude-thinking-is-replayed-on-the-next-request
+  - claude-thinking-never-reaches-the-guest
+  - a-claude-reply-too-large-to-keep-is-noted-and-the-run-goes-on
+  - dropped-claude-thinking-is-counted-on-the-event
+  - claude-effort-is-sent-only-when-the-run-sets-it
+  - claude-thinking-off-is-noted-and-still-replayed
+  - crates/vam-inference/src/provider.rs::stored_reply_is_sent_verbatim_instead_of_rebuilt
+  - crates/vam-inference/src/provider.rs::binding_field_and_header_go_together
+  - crates/vam-inference/src/provider.rs::binding_rejection_retries_once_without_it
 ---
 
 The guest never holds a model key. It sends the request over vsock port 53 (`crates/vam-runtime/src/agent.rs:82`,
@@ -109,15 +118,65 @@ provider sends both system messages as they are, with its own marking rule. Prov
 `two_people_send_the_same_static_block`, `moving_mark_sits_before_the_recitation_note` and
 `openai_body_keeps_both_system_messages`, and by the scenario `the-pinned-brief-rides-in-the-second-system-message`.
 
+## Claude thinking
+
+Claude 5.5 thinks by default. On the Anthropic path (catalog provider `anthropic`; Claude through a gateway is
+unchanged) the host keeps that thinking between tool calls, as the Messages API requires
+(`crates/vam-inference/src/claude_wire.rs`):
+
+- The provider reads every content block of the reply by type (thinking with its signature, redacted thinking,
+  text, tool use; unknown types are skipped). The guest still gets only the text and the calls, byte for byte as
+  before.
+- The broker stores each finished reply on the host, in memory, per session: at most 32 replies of at most
+  64 KiB each, the oldest out first. It finds a reply again by the digest of its text and calls or by a call id.
+- The next request sends a stored reply that holds thinking back unchanged in place of the rebuilt assistant
+  message. A stored reply without thinking is rebuilt as before. No cache mark ever sits on a thinking block.
+- Every such request sends `thinking: {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior":
+  "drop_block"}}` together with the header `anthropic-beta: thinking-binding-controls-2026-08-01`, never one
+  without the other, and never `thinking.display`, so the thinking text stays omitted. VAM's own history edits
+  (resume, starting a playbook, compaction and clearing) are planned changes: the API drops the thinking they make
+  stale instead of failing the request, and says so in `input_transformations`.
+- `adapter.effort` `low`, `medium` or `high` goes as `output_config.effort`; `default` sends nothing.
+- `adapter.thinking` does not change the Claude path: replay is API conformance, so every replaying request
+  records `reasoningMode` `keep`. `off` cannot be honoured there and is noted.
+- A model that falls back to another Claude model sends the stored blocks unchanged; the API drops the ones that
+  model cannot read and counts them.
+- An endpoint that answers 400 naming the beta header, `block_binding` or `thinking` gets one retry with none of
+  them and no replayed blocks. That is remembered for the provider and model until vamd restarts (logged once),
+  and that model's replies are no longer stored.
+
+Thinking text, signatures and redacted data never reach the guest, the thread log, a receipt, an event or a log
+line. `inference.completed` carries only `reasoningBytes` (the bytes of the stored thinking blocks, signatures
+included) and these notes in `adapterNotes`:
+
+| Note | When |
+|---|---|
+| `reasoning_missing:n` | n assistant messages with tool calls had no stored reply (vamd restarted, store full, reply too large) and were rebuilt |
+| `reply_too_large` | this reply's stored form was over 64 KiB and was not kept |
+| `thinking_dropped:n` | the response reported n `thinking_dropped` entries (other entry types are ignored; after a mid-stream fallback the final `message_delta` count wins) |
+| `thinking_binding_downgraded` | the endpoint rejected the binding fields and the request was retried without them |
+| `thinking_off_unsupported` | the run set `adapter.thinking: off` |
+| `effort_unsupported` | the run set an effort other than `default`, `low`, `medium` or `high` |
+
+Proved by the scenarios `claude-thinking-is-replayed-on-the-next-request`, `claude-thinking-never-reaches-the-guest`,
+`a-claude-reply-too-large-to-keep-is-noted-and-the-run-goes-on`, `dropped-claude-thinking-is-counted-on-the-event`,
+`claude-effort-is-sent-only-when-the-run-sets-it` and `claude-thinking-off-is-noted-and-still-replayed` (on a test
+script served on the Anthropic path), and by the unit tests on recorded streams and bodies in `provider.rs` and
+`claude_wire.rs`. The real check on `claude-haiku-5-5` is `claude-thinking-survives-a-real-tool-loop`, run by hand.
+
 ## The mock model
 
 A node started for tests reads scripted replies from `VAMD_E2E_MOCK_SCRIPTS`
 (`crates/vam-orchestrator/src/process_mode.rs:27`, `crates/vam-inference/src/mock_script.rs`). A script rule matches
 on the `e2e-step:<label>` in the user text and replies with text or a tool call. Every process-mode scenario uses it.
+A script with `wire: anthropic` (a scenario's `mockWire: anthropic`) is served on the Anthropic path, so the Claude
+thinking steps above run on the mock: its replies can carry a thinking block, a redacted block and
+`input_transformations`, and its rules can ask which thinking signature a request sends back and which effort.
 The benchmark runner can run on it; a mock result proves the runner, not a model
 ([Benchmark results](/runtime/benchmark-results/)).
 
 ## Not proved
 
-- The Anthropic and OpenAI providers against the live APIs: no test calls them.
+- The Anthropic and OpenAI providers against the live APIs: no test calls them. Claude thinking replay against
+  the live API is checked by hand once (`claude-thinking-survives-a-real-tool-loop`).
 - The adapter behaviour of each open-weight model: only the profile name on the receipt is proved.

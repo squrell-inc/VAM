@@ -44,6 +44,8 @@ pub struct Scenario {
     /// Inline mock rules, kept raw. `check` loads them as `vam_inference` mock rules.
     #[serde(default)]
     pub mock: Vec<serde_yaml::Value>,
+    /// `mockWire: anthropic`: the scenario's mock script is served on the Anthropic path (HB3).
+    pub mock_wire: Option<String>,
     /// A benchmark task: `vam-e2e run --bench` runs this scenario k times (H-0.9).
     pub model: Option<ModelBlock>,
     pub status: Status,

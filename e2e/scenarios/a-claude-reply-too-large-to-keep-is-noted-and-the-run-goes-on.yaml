@@ -1,0 +1,31 @@
+# Proves: HB-R29, HB-R31
+id: a-claude-reply-too-large-to-keep-is-noted-and-the-run-goes-on
+title: A Claude reply too large to keep is noted, the next request notes the missing thinking, and the run finishes
+description: >
+  On the Anthropic path the first reply carries a thinking block over 64 KiB and a write_file
+  call. It is not stored: its inference event notes reply_too_large. The next request rebuilds
+  that assistant message and notes reasoning_missing:1, and the run succeeds.
+tags: [chat]
+needs: process
+mockWire: anthropic
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:big Save the note"
+  - expect: { event: tool.completed, tool: write_file }
+then:
+  - expect: { run: succeeded }
+  - expect: { event: inference.completed, fields: { data.adapterNotes.0: reply_too_large } }
+  - expect: { event: inference.completed, fields: { data.adapterNotes.0: "reasoning_missing:1" } }
+guards:
+  - vam:crates/vam-inference/src/claude_wire.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  - when: { step: big, stepStart: true }
+    reply:
+      thinking: { signature: sig-big, fillerBytes: 70000 }
+      toolCall: { name: write_file, args: { path: note.txt, content: kept } }
+  - when: { step: big }
+    reply: { text: done }
+status: active

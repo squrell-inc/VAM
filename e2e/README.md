@@ -586,6 +586,12 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   other uses keep their meaning. A failure lists the value of each thread.
 - A scenario may carry a `description`. A `needs: process` scenario needs a `mock:` block only
   when a step sends a model message (`chat`, `start-playbook`).
+- `mockWire: anthropic` serves the scenario's `mock:` script on the Anthropic path (HB3): the broker builds the
+  run's Claude options, stores each reply's blocks and replays them. Its replies may add `thinking: { text,
+  signature, fillerBytes }`, `redactedThinking: <data>` and `inputTransformations: [ ... ]`; its rules may add
+  `replayedThinking: <signature>` (the request sends back a thinking block with that signature) and `effort:
+  <value>` (the request sends that `output_config.effort`; `default` holds when it sends none). Without
+  `mockWire` both conditions never hold. See `crates/vam-inference/src/mock_script.rs`.
 
 ## Skill packages and held images (run-level fixtures)
 

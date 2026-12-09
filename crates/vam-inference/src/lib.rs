@@ -2,6 +2,7 @@ pub mod broker;
 pub mod budget;
 pub mod cache;
 pub mod catalog;
+pub mod claude_wire;
 pub mod error;
 pub mod mock_script;
 pub mod provider;

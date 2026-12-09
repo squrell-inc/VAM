@@ -45,3 +45,4 @@ sets:
       - mock-chat-reply
       - fresh-trial-isolation
       - thinking-tool-call
+      - claude-thinking-replay
