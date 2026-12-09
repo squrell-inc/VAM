@@ -79,7 +79,7 @@ Status: met
 
 **AP-R6** WHEN an app page is published THE SYSTEM SHALL pin the app folder's files in the version, leaving out the `dataFolder` and the `snapshot` file.
 Proves: an-owner-marks-an-app-as-an-org-template-and-a-member-copies-it
-Status: pending
+Status: met
 
 **AP-R7** WHEN vamd starts THE SYSTEM SHALL create `page_app_calls` as the one shared call-record table of design section 3 with a `kind` column (this phase writes `app_call`) and with `page_id`, `session_id` and `version` nullable for kinds other than `app_call`, so later lanes add only nullable columns and kinds.
 Proves: Unproven (unit tests: vam-orchestrator page_app_calls migration)
@@ -249,7 +249,7 @@ Status: pending
 **AP-R39** WHEN the page owner sends `PUT /v1/pages/{pageId}/template` with `{scope: "org"}` THE SYSTEM SHALL set `template_scope` and return the page with `templateScope`; not owner 403 `owner_only`; not an app 422 `not_an_app`.
 Proves: an-owner-marks-an-app-as-an-org-template-and-a-member-copies-it
 Contract: PUT /v1/pages/{pageId}/template, 200, 403, 404, 422
-Status: pending
+Status: met
 
 **AP-R40** WHEN the owner marks a template THE SYSTEM SHALL have Squrell-App show the list of files that will be shared before it sends the PUT.
 Proves: an-owner-sees-the-files-a-template-will-share
@@ -258,22 +258,22 @@ Status: pending
 **AP-R41** WHEN the owner or a `users:admin` caller sends `DELETE /v1/pages/{pageId}/template` THE SYSTEM SHALL clear `template_scope` with 204.
 Proves: Unproven (unit tests: vam-orchestrator template delete)
 Contract: DELETE /v1/pages/{pageId}/template, 204, 404
-Status: pending
+Status: met
 
 **AP-R42** WHEN a user on the node sends `GET /v1/page-templates` THE SYSTEM SHALL list org templates `{pageId, title, ownerName, agentUrn, updatedAt}` with paging.
 Proves: an-owner-marks-an-app-as-an-org-template-and-a-member-copies-it
 Contract: GET /v1/page-templates, 200
-Status: pending
+Status: met
 
 **AP-R43** WHEN a user who may run the template's agent sends `POST /v1/page-templates/{pageId}/copy` with an `Idempotency-Key` THE SYSTEM SHALL make a new Space for them with the template's `agentUrn` (`created_via = 'api'`), write the pinned version's app files as the first commit with no data folder files and no snapshot, publish the copy, and return `{spaceId, pageId}`.
 Proves: an-owner-marks-an-app-as-an-org-template-and-a-member-copies-it
 Contract: POST /v1/page-templates/{pageId}/copy, 200
-Status: pending
+Status: met
 
 **AP-R44** WHEN the copier may not run the template's agent THE SYSTEM SHALL answer 404 `agent_not_runnable` and make nothing.
 Proves: a-member-who-may-not-run-the-agent-cannot-copy-the-template
 Contract: POST /v1/page-templates/{pageId}/copy, 404
-Status: pending
+Status: met
 
 **AP-R45** WHEN a user presses "Use this copy" on a template THE SYSTEM SHALL have Squrell-App copy it and open the new app with empty data.
 Proves: a-member-uses-a-template-and-asks-for-a-change

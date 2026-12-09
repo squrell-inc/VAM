@@ -31,7 +31,7 @@ use vam_storage::{
 };
 
 use crate::page_clean::{guarded, CHECK_BUDGET, CHECK_FAILED};
-use crate::pages::{NewVersion, MAX_PAGES_PER_SPACE};
+use crate::pages::{NewVersion, Published, MAX_PAGES_PER_SPACE};
 use crate::session::ToolCatalogEntry;
 use crate::workflow::SqliteWorkflowStore;
 
@@ -662,6 +662,92 @@ pub fn read_app_file(
 ) -> Result<Option<Vec<u8>>, String> {
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     read_file(&ChunkStore::new(layout.clone()), &manifest, path)
+}
+
+/// What a template copy needs (AP-R43).
+pub struct CopyRequest<'a> {
+    /// The template page (an app page).
+    pub template: &'a crate::pages::PageRow,
+    /// The manifest of the template's pinned version.
+    pub manifest_hash: &'a str,
+    /// The caller, who owns the new Space and page.
+    pub owner: &'a str,
+    pub space_id: &'a str,
+}
+
+/// Copies a template into a new Space: the pinned version's app files become the Space's first
+/// commit (workspace HEAD; the pin holds no data folder file and no snapshot), then the copy is
+/// published as an app page of the caller's. The version has no run and no chat card. The files
+/// were checked when the template was published, so they are stored as they are.
+pub fn publish_copy(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    req: &CopyRequest<'_>,
+) -> Result<Published, PublishError> {
+    let failed = |what: &str, e: String| typed(format!("page_not_saved: {what} ({e})"));
+    let template = req.template;
+    let manifest = load_manifest(layout, &template.space_id, req.manifest_hash)
+        .map_err(|e| failed("the template could not be read", e))?;
+    let chunks = ChunkStore::new(layout.clone());
+    let root = root_of(&template.path);
+    let mut files: Vec<(String, Vec<u8>)> = Vec::with_capacity(manifest.files.len());
+    for file in &manifest.files {
+        let bytes = read_file(&chunks, &manifest, &file.path)
+            .map_err(|e| failed("the template could not be read", e))?
+            .unwrap_or_default();
+        files.push((file.path.clone(), bytes));
+    }
+
+    // The first commit: the files at the template's own path in the new workspace.
+    let mut head = MerkleManifest::new(req.space_id.to_string(), None);
+    for (rel, bytes) in &files {
+        let mut hashes = Vec::new();
+        for payload in chunk_bytes(bytes) {
+            hashes.push(
+                chunks
+                    .put_chunk(&payload)
+                    .map_err(|e| failed("the files could not be stored", e.to_string()))?,
+            );
+        }
+        head.files.push(ManifestFile {
+            path: format!("workspace/{root}{rel}"),
+            size_bytes: bytes.len() as u64,
+            mode_permissions: 0o100644,
+            chunks: hashes,
+        });
+    }
+    head.files.sort_by(|a, b| a.path.cmp(&b.path));
+    let manager = ManifestManager::new(layout.clone(), chunks);
+    let head_hash = manager
+        .commit_manifest(&head)
+        .map_err(|e| failed("the first commit could not be written", e.to_string()))?;
+    manager
+        .write_head(req.space_id, &head_hash)
+        .map_err(|e| failed("the first commit could not be written", e.to_string()))?;
+
+    let stored = store_files(layout, req.space_id, &files, files.len() as i64)
+        .map_err(|e| failed("the page could not be stored", e))?;
+    store
+        .publish_page_version(&NewVersion {
+            owner_user_id: req.owner,
+            space_id: req.space_id,
+            path: &template.path,
+            kind: "app",
+            title: &template.title,
+            size: None,
+            refresh_note: None,
+            agent_urn: &template.agent_urn,
+            agent_version: &template.agent_version,
+            thread_id: "",
+            manifest_hash: &stored.manifest_hash,
+            source_manifest: Some(&head_hash),
+            run_id: "",
+            call_id: "",
+            bytes_total: stored.bytes_total,
+            asset_count: stored.asset_count,
+            clean_report: "[]",
+        })
+        .map_err(|_| failed("the page could not be recorded", String::new()))
 }
 
 /// Where the run's files and identity come from.

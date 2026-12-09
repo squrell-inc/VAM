@@ -25,7 +25,7 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/v1/pages/{id}/calls", post(post_call))
 }
 
-fn reply_response(reply: Reply) -> Response {
+pub(super) fn reply_response(reply: Reply) -> Response {
     let status =
         StatusCode::from_u16(reply.http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut resp = json_http_response(status, reply.body.to_string());

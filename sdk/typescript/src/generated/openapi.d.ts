@@ -1206,6 +1206,296 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pages/{id}/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Share an app page as an org template
+         * @description Body `{"scope": "org"}`. Only the page owner may (403 `owner_only`); the page must be an
+         *     app (422 `not_an_app`). Returns the page with `templateScope`. Scope `runs:write`; an App
+         *     key is refused (403). Error bodies carry `errorCode`.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        scope: "org";
+                    };
+                };
+            };
+            responses: {
+                /** @description The page, with `templateScope` `org`. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Page"];
+                    };
+                };
+                /** @description `scope` is not `org`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key; `owner_only`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `not_an_app`: only an app page can be a template. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        /**
+         * Stop sharing an app page as a template
+         * @description The owner or a `users:admin` caller clears `templateScope`. Anyone else reads a missing
+         *     page (404). Copies already made are unaffected. Scope `runs:write`.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Cleared. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, or the caller is neither its owner nor `users:admin`. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/page-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the org templates
+         * @description The app pages their owners share as org templates, most recently updated first. Any user
+         *     on the node may list. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    pageSize?: number;
+                    pageToken?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The templates. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            templates: components["schemas"]["PageTemplate"][];
+                            pagination: {
+                                nextPageToken?: string;
+                            };
+                        };
+                    };
+                };
+                /** @description A bad pageSize or pageToken. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/page-templates/{id}/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copy an org template
+         * @description Makes a new Space for the caller with the template's agent (`created_via` `api`), writes
+         *     the template's pinned app files as the Space's first commit (no data folder file, no
+         *     snapshot), and publishes the copy as an app page the caller owns. The new version has no
+         *     run and posts no chat card. Only a user who may run the template's agent can copy: others
+         *     get 404 `agent_not_runnable` and nothing is made. `Idempotency-Key` is required: a retry
+         *     with the same key returns the same `{spaceId, pageId}`. Body `{"label": "..."}` names the
+         *     Space (default: the template's title). Scope `sessions:write`; an App key is refused (403).
+         *     Error bodies carry `errorCode`.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "Idempotency-Key": string;
+                };
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        label?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description The new Space and page. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            spaceId: string;
+                            pageId: string;
+                        };
+                    };
+                };
+                /** @description A missing `Idempotency-Key`, or a bad label. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `sessions:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `page_not_found` (no such template) or `agent_not_runnable`. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pages/{id}/versions": {
         parameters: {
             query?: never;
@@ -14078,6 +14368,19 @@ export interface components {
             currentVersion: number;
             /** Format: date-time */
             createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /**
+             * @description `org` when the owner shares the app as an org template, else null.
+             * @enum {string|null}
+             */
+            templateScope?: "org" | null;
+        };
+        PageTemplate: {
+            pageId: string;
+            title: string;
+            ownerName: string;
+            agentUrn: string;
             /** Format: date-time */
             updatedAt: string;
         };

@@ -117,11 +117,13 @@ pub struct PageRow {
     pub created_at: i64,
     pub updated_at: i64,
     pub seq: i64,
+    /// `None` or `Some("org")` (AP-R39).
+    pub template_scope: Option<String>,
 }
 
 const PAGE_COLUMNS: &str = "page_id, owner_user_id, space_id, path, kind, title, size, \
      refresh_note, agent_urn, agent_version, origin_thread_id, current_version, created_at, \
-     updated_at, seq";
+     updated_at, seq, template_scope";
 
 fn page_from_row(r: &Row<'_>) -> rusqlite::Result<PageRow> {
     Ok(PageRow {
@@ -140,6 +142,7 @@ fn page_from_row(r: &Row<'_>) -> rusqlite::Result<PageRow> {
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
         seq: r.get(14)?,
+        template_scope: r.get(15)?,
     })
 }
 
@@ -402,6 +405,41 @@ impl SqliteWorkflowStore {
                 page_from_row,
             )
             .optional()?)
+    }
+
+    /// Sets (`Some("org")`) or clears the page's template scope; `false` when no such page.
+    pub fn set_template_scope(
+        &self,
+        page_id: &str,
+        scope: Option<&str>,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let n = conn.execute(
+            "UPDATE pages SET template_scope = ?2 WHERE page_id = ?1",
+            params![page_id, scope],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The org templates (app pages with `template_scope = 'org'`), most recently updated first;
+    /// `after` is the `seq` of the last row of the previous page.
+    pub fn list_templates(
+        &self,
+        after: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<PageRow>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {PAGE_COLUMNS} FROM pages
+             WHERE template_scope = 'org' AND kind = 'app'
+               AND (?1 IS NULL OR seq < ?1)
+             ORDER BY seq DESC
+             LIMIT ?2"
+        ))?;
+        let rows = stmt
+            .query_map(params![after, limit as i64], page_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// The owner's pages, most recently updated first; `limit` rows.

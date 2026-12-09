@@ -1,14 +1,14 @@
 //! The page routes (PG-R22 to PG-R27, PG-R48 to PG-R50): list, read, versions, assets and delete
 //! for the pages `page_publish` stored. Scope `runs:write`; an App key is refused by the
 //! allowlist before it gets here; a page the caller does not own is 404, exactly as a missing
-//! one. Reads come from the page manifest in the content store: no VM runs.
+//! one. The template routes (AP-R39, AP-R41) are in the same scope. Reads come from the page manifest in the content store: no VM runs.
 
 use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use axum::Router;
 use serde_json::{json, Value};
 use vam_spec::v1::VamErrorCode;
@@ -27,6 +27,10 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/pages", get(list_pages))
         .route("/v1/pages/{id}", get(get_page).delete(delete_page))
+        .route(
+            "/v1/pages/{id}/template",
+            put(put_template).delete(delete_template),
+        )
         .route("/v1/pages/{id}/versions", get(list_versions))
         .route("/v1/pages/{id}/assets/{*path}", get(get_asset))
 }
@@ -69,6 +73,7 @@ fn page_json(state: &AppState, row: &PageRow) -> Value {
         "currentVersion": row.current_version,
         "createdAt": rfc3339(row.created_at),
         "updatedAt": rfc3339(row.updated_at),
+        "templateScope": row.template_scope,
     })
 }
 
@@ -336,5 +341,74 @@ async fn delete_page(
             page_publish::delete_manifest(&layout, &space, &hash);
         }
     }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn refuse(status: u16, vam_code: &str, error_code: &str, message: &str) -> Response {
+    crate::api::page_calls::reply_response(crate::page_calls::Reply::error(
+        status, vam_code, error_code, message,
+    ))
+}
+
+/// `PUT /v1/pages/{id}/template {scope: "org"}` (AP-R39): the owner shares an app page as an org
+/// template. Another member's page is 403 `owner_only`, a page that is not an app 422
+/// `not_an_app`. The same call twice leaves the same page.
+async fn put_template(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "PutPageTemplate", SCOPE)?;
+    let value: Value = serde_json::from_str(&body).map_err(|_| bad("the body must be JSON"))?;
+    if value.get("scope").and_then(Value::as_str) != Some("org") {
+        return Err(bad("scope must be \"org\""));
+    }
+    let Some(page) = state.store.get_page_any_owner(&id)? else {
+        return Err(missing());
+    };
+    if crate::owner::resolved_owner(&page.owner_user_id)
+        != crate::owner::resolved_owner(auth.owner_user_id())
+    {
+        return Ok(refuse(
+            403,
+            "PermissionDenied",
+            "owner_only",
+            "only the owner of the page can make it a template",
+        ));
+    }
+    if page.kind != "app" {
+        return Ok(refuse(
+            422,
+            "InvalidArgument",
+            "not_an_app",
+            "only an app page can be a template",
+        ));
+    }
+    state.store.set_template_scope(&page.page_id, Some("org"))?;
+    let page = state.store.get_page_any_owner(&id)?.ok_or_else(missing)?;
+    Ok(json_http_response(
+        StatusCode::OK,
+        page_json(&state, &page).to_string(),
+    ))
+}
+
+/// `DELETE /v1/pages/{id}/template` (AP-R41): the owner or a `users:admin` caller stops sharing
+/// the page. Anyone else, and a missing page, is 404. A page that is no template is 204 too.
+async fn delete_template(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "DeletePageTemplate", SCOPE)?;
+    let page = state.store.get_page_any_owner(&id)?.ok_or_else(missing)?;
+    let is_owner = crate::owner::resolved_owner(&page.owner_user_id)
+        == crate::owner::resolved_owner(auth.owner_user_id());
+    if !is_owner && !auth.has_users_admin() {
+        return Err(missing());
+    }
+    state.store.set_template_scope(&page.page_id, None)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

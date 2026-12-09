@@ -1109,6 +1109,7 @@ mod tests {
                 created_at: 0,
                 updated_at: 0,
                 seq: 0,
+                template_scope: None,
             },
             space_id: "sp_1".into(),
             owner: "u".into(),

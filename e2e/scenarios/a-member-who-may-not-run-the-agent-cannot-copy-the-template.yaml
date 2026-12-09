@@ -23,7 +23,7 @@ then:
   - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/template", status: 200, body: { scope: org } }
   - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-that-builds-apps}}/access-policy", status: 200, body: { visibility: restricted, mode: approval } }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/page-templates/{{pg}}/copy", status: 404, idempotencyKey: cp2, body: { label: My counter }, fields: { errorCode: agent_not_runnable } }
-  - identity-request: { as: org-member, credential: key, path: /v1/spaces, status: 200, fields: { spaces: [] } }
+  - identity-request: { as: org-member, credential: key, path: /v1/spaces, status: 200, fields: { spaces: { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/page_publish.rs
   - vam:crates/vam-orchestrator/src/api/pages.rs
@@ -169,5 +169,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
