@@ -1,0 +1,55 @@
+# Proves: PG-R7, PG-R9, PG-R13, PG-R16, PG-R20, PG-R21, PG-R23, PG-R25, PG-R36
+id: an-agent-publishes-a-document-and-the-owner-reads-it-back
+title: An agent publishes a document and the owner reads it back from the store
+description: >
+  A run writes report.html (one picture and a print style) and chart.png, then a later round calls page_publish on it. The tool result names the page and version 1, the run carries an outbox.card event from the page source, the owner lists the page and reads its html and asset list with no VM, the asset route returns the picture bytes with an allow-listed type and a private immutable cache header, and the receipt lists the call with the page id, version and manifest hash.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages
+when:
+  - chat: "e2e-step:write-html Write the report"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-png Write the chart", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish the report", thread: continue }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: pageId } }
+  - expect: { event: outbox.card, fields: { data.source: page, data.kind: document, data.title: Q3 report } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=document", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: document, pages.0.title: Q3 report } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.title: Q3 report, version.version: 1, version.html: { present: true }, version.assets.0.path: chart.png } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/assets/chart.png", status: 200, headers: { content-type: image/png, cache-control: "private, immutable" }, bodySha256: c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77 }
+  - expect: { receipt: { fields: { receipt.pages.lines.0.pageId: "{{pg}}", receipt.pages.lines.0.version: 1, receipt.pages.lines.0.manifestHash: { present: true } } } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run, and the page list is the owner's own.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-runtime/src/skills.rs
+mock:
+  - when: { step: write-html, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: report.html
+          content: |
+            <!doctype html>
+            <html lang="en"><head><title>Q3 report</title>
+            <style>body{font-family:sans-serif}@media print{.noprint{display:none}}</style>
+            </head>
+            <body><h1>Q3 report</h1><img src="chart.png" alt="Revenue chart"><p class="noprint">Draft</p></body></html>
+  - when: { step: write-png, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args: { path: chart.png, content_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" }
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: report.html, kind: document, title: "Q3 report" } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

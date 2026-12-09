@@ -1015,6 +1015,787 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the caller's pages
+         * @description The pages the caller owns, most recently updated first. Another member's page is never
+         *     listed. Filter by `spaceId` and `kind`. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    spaceId?: string;
+                    kind?: "card" | "document" | "deck" | "app";
+                    pageSize?: number;
+                    pageToken?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The pages. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            pages: components["schemas"]["Page"][];
+                            pagination: {
+                                nextPageToken?: string;
+                            };
+                        };
+                    };
+                };
+                /** @description A bad kind, pageSize or pageToken. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a page and one version
+         * @description The page and its current version, or `?version=n`. `html` is the stored clean document;
+         *     `clean` is the cleaner's page (css, body, fonts, actions, assets) that the frame mounts.
+         *     Read from the content store: no VM runs. A page the caller does not own is 404, as a
+         *     missing one is. Scope `runs:write`.
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    version?: number;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The page and the version. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageRead"];
+                    };
+                };
+                /** @description `version` is not a whole number from 1. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page or version, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        /**
+         * Delete a page
+         * @description Drops the page, all its versions and their manifest files. Scope `runs:write`.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a page's versions
+         * @description Newest first. Scope `runs:write`.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The versions. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            versions: {
+                                version: number;
+                                /** Format: date-time */
+                                createdAt: string;
+                                runId: string;
+                                bytesTotal: number;
+                            }[];
+                        };
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/assets/{path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch a page asset
+         * @description The bytes of one asset of the current version, or of `?version=n`, with an allow-listed
+         *     `Content-Type` and `Cache-Control: private, immutable`. Scope `runs:write`.
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    version?: number;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                    /** @description The asset path as the page names it. */
+                    path: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The asset. */
+                200: {
+                    headers: {
+                        /** @description `private, immutable`. */
+                        "Cache-Control"?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "image/png": string;
+                        "image/jpeg": string;
+                        "image/webp": string;
+                        "image/gif": string;
+                        "image/avif": string;
+                        "image/svg+xml": string;
+                        "font/woff2": string;
+                    };
+                };
+                /** @description `version` is not a whole number from 1. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, version or asset, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The stored asset is of a type pages may not serve. */
+                415: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the caller's dashboard pins
+         * @description The caller's pins in board order. The response carries an `ETag` (SHA-256 of the body);
+         *     a repeat with a matching `If-None-Match` is 304 with no body. A tool card pin's card is
+         *     read from the run's stored card event; when the run or event is gone `toolCard` is
+         *     absent. Timestamps are unix seconds. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "If-None-Match"?: string;
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The pins. */
+                200: {
+                    headers: {
+                        /** @description Changes whenever any pin or the page or card it shows changes. */
+                        ETag?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            pins: components["schemas"]["Pin"][];
+                        };
+                    };
+                };
+                /** @description The `If-None-Match` tag is current; no body. */
+                304: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        /**
+         * Pin a page, a skill tool card or the Inbox
+         * @description `{kind: "page", pageId}`, `{kind: "tool_card", runId, callId}` or `{kind: "inbox"}`, with an
+         *     optional `size`. A page pin takes the page's size, else `m`; a tool card pin `m`; the Inbox
+         *     `s`; the request's `size` wins. The pin goes after the caller's last pin. A tool card pin
+         *     copies the call's arguments from the run's thread log. Scope `runs:write`.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PinCreate"];
+                };
+            };
+            responses: {
+                /** @description The pin. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Pin"];
+                    };
+                };
+                /** @description Unknown `kind`, bad `size` or a missing field. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description A page or run the caller does not own, or a `callId` with no stored card event. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `already_pinned`: the page or the Inbox is already pinned. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pins/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the board order
+         * @description `{pinIds}` must name every one of the caller's pins exactly once; the first is position 0.
+         *     Anything else is 400 `order_mismatch` and nothing changes. Scope `runs:write`.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        pinIds: string[];
+                    };
+                };
+            };
+            responses: {
+                /** @description Stored. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `order_mismatch`, or a body that is not a list of ids. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pins/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Unpin
+         * @description Drops the pin; the page or card it showed is untouched. Scope `runs:write`.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Unpinned. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        /**
+         * Resize a pin
+         * @description `{size}` of `s`, `m` or `l`. Scope `runs:write`.
+         */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        size: "s" | "m" | "l";
+                    };
+                };
+            };
+            responses: {
+                /** @description The pin. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Pin"];
+                    };
+                };
+                /** @description `size` is not s, m or l. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        trace?: never;
+    };
+    "/v1/pins/{id}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh a pinned card
+         * @description Starts a short agent run (`runs.source` `card_refresh:<pinId>`, at most 5 minutes) as the
+         *     pin's owner, and answers at once. A page pin runs the page's agent in its Space on the
+         *     page's refresh thread and republishes the same path; a tool card pin runs the pinned
+         *     run's agent in the pin's Space on a new thread and posts a new card from the same tool.
+         *     The pin shows `refresh.state` `running` until the run ends: `idle` with `refreshedAt`
+         *     when it published (or posted a new card), `failed` with a short `refresh.error` when it
+         *     failed, was stopped or ended without either. Scope `runs:write`.
+         *
+         *     Checks, in order: the pin is the caller's (404), it is not the Inbox (422), the
+         *     `Idempotency-Key` was not seen for this pin (it returns the first `{runId}`), the pin is
+         *     not already running (409), the per-card hourly cap (429), then the Space is free (409).
+         *     Every refusal starts nothing. `Idempotency-Key` is optional; without one each call is a
+         *     new attempt. If the owner may no longer use the agent the answer is the start refusal
+         *     (403 `agent_access_required`, or 404 for a hidden agent) and the pin is `failed` with
+         *     "agent no longer available".
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "Idempotency-Key"?: string;
+                };
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The refresh run started (or the first run of a repeated key). */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            runId: string;
+                        };
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, an App key, or `agent_access_required`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it (or the agent is hidden). */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `code` is `space_busy` (another run is live in the Space) or `refresh_running` (this pin is already refreshing). */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PinError"];
+                    };
+                };
+                /** @description `not_refreshable`: the Inbox tile has nothing to refresh. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `code` is `refresh_cap`: the pin has `VAMD_CARD_REFRESH_PER_HOUR` (default 4) refresh runs in the last hour. */
+                429: {
+                    headers: {
+                        /** @description Seconds until a refresh may start. */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PinError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/node/theme": {
         parameters: {
             query?: never;
@@ -13555,6 +14336,109 @@ export interface components {
             bundledFonts: string[];
             /** @description Unix seconds; absent for the VAM default. */
             updatedAt?: number;
+        };
+        Page: {
+            /** @description `pg_` and 26 characters. */
+            pageId: string;
+            /** @enum {string} */
+            kind: "card" | "document" | "deck" | "app";
+            title: string;
+            /** @enum {string|null} */
+            size?: "s" | "m" | "l" | null;
+            spaceId: string;
+            /** @description The workspace path it was published from. */
+            path: string;
+            agent: {
+                urn?: string;
+                name?: string;
+            };
+            owner: {
+                userId?: string;
+                displayName?: string;
+            };
+            currentVersion: number;
+            /** @description The thread the page was first published from; empty when unknown. */
+            originThreadId?: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        PinCreate: {
+            /** @enum {string} */
+            kind: "page" | "tool_card" | "inbox";
+            /** @description Kind `page`. */
+            pageId?: string;
+            /** @description Kind `tool_card`: the run that posted the card. */
+            runId?: string;
+            /** @description Kind `tool_card`: the card event's call id. */
+            callId?: string;
+            /** @enum {string} */
+            size?: "s" | "m" | "l";
+        };
+        PinError: {
+            /** @description `space_busy`, `refresh_running` or `refresh_cap`. */
+            code: string;
+            message: string;
+            retryable?: boolean;
+        };
+        Pin: {
+            /** @description `pn_` and 26 characters. */
+            pinId: string;
+            /** @enum {string} */
+            kind: "page" | "tool_card" | "inbox";
+            /** @enum {string} */
+            size: "s" | "m" | "l";
+            position: number;
+            /** @description Unix seconds. */
+            pinnedAt: number;
+            /** @description Unix seconds: the last refresh, else the page's update, else the pin. */
+            updatedAt: number;
+            refresh: {
+                /** @enum {string} */
+                state: "idle" | "running" | "failed";
+                runId?: string | null;
+                error?: string | null;
+                /** @description Unix seconds. */
+                refreshedAt?: number | null;
+            };
+            /** @description Kind `page`. Same fields as `Page`, but `createdAt` and `updatedAt` are unix seconds. */
+            page?: components["schemas"]["Page"];
+            /** @description Kind `tool_card`; absent when the run or its card event is gone. */
+            toolCard?: {
+                tool: string;
+                skill?: string;
+                jig: string;
+                ir: {
+                    [key: string]: unknown;
+                };
+                data: {
+                    [key: string]: unknown;
+                };
+                runId: string;
+                callId: string;
+                /** @description Unix seconds. */
+                createdAt: number;
+            };
+        };
+        PageRead: {
+            page: components["schemas"]["Page"];
+            version: {
+                version: number;
+                /** Format: date-time */
+                createdAt: string;
+                html: string;
+                /** @description The lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings). */
+                clean: {
+                    [key: string]: unknown;
+                };
+                assets: {
+                    path: string;
+                    contentType: string;
+                    bytes: number;
+                    sha256: string;
+                }[];
+            };
         };
         ThemeFont: {
             name: string;

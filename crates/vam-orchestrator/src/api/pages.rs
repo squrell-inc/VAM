@@ -1,0 +1,312 @@
+//! The page routes (PG-R22 to PG-R27, PG-R48 to PG-R50): list, read, versions, assets and delete
+//! for the pages `page_publish` stored. Scope `runs:write`; an App key is refused by the
+//! allowlist before it gets here; a page the caller does not own is 404, exactly as a missing
+//! one. Reads come from the page manifest in the content store: no VM runs.
+
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use serde_json::{json, Value};
+use vam_spec::v1::VamErrorCode;
+
+use crate::api::auth::AuthContext;
+use crate::api::error::ApiError;
+use crate::api::paging::{self, PageQuery};
+use crate::api::{ensure_ready, json_http_response, AppState};
+use crate::error::OrchestratorError;
+use crate::page_publish;
+use crate::pages::{PageFilter, PageRow, VersionRow};
+
+const SCOPE: &str = "runs:write";
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/pages", get(list_pages))
+        .route("/v1/pages/{id}", get(get_page).delete(delete_page))
+        .route("/v1/pages/{id}/versions", get(list_versions))
+        .route("/v1/pages/{id}/assets/{*path}", get(get_asset))
+}
+
+fn rfc3339(secs: i64) -> String {
+    chrono::DateTime::from_timestamp(secs, 0)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default()
+}
+
+fn missing() -> ApiError {
+    OrchestratorError::NotFound("page not found".into()).into()
+}
+
+fn bad(msg: &str) -> ApiError {
+    OrchestratorError::InvalidContract(msg.to_string()).into()
+}
+
+pub(crate) fn page_json(state: &AppState, row: &PageRow) -> Value {
+    let name = crate::delegation::agent_label(&state.store, &row.owner_user_id, &row.agent_urn);
+    let display = state
+        .store
+        .get_user(&row.owner_user_id)
+        .ok()
+        .map(|u| {
+            u.display_name
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or(u.username)
+        })
+        .unwrap_or_default();
+    json!({
+        "pageId": row.page_id,
+        "kind": row.kind,
+        "title": row.title,
+        "size": row.size,
+        "spaceId": row.space_id,
+        "path": row.path,
+        "agent": { "urn": row.agent_urn, "name": name },
+        "owner": { "userId": row.owner_user_id, "displayName": display },
+        "currentVersion": row.current_version,
+        // DB class A: the thread the page was published from, so "open in chat" can open it.
+        "originThreadId": row.origin_thread_id,
+        "createdAt": rfc3339(row.created_at),
+        "updatedAt": rfc3339(row.updated_at),
+    })
+}
+
+/// The page, only when the caller owns it.
+fn owned(state: &AppState, auth: &AuthContext, id: &str) -> Result<PageRow, ApiError> {
+    state
+        .store
+        .get_page(auth.owner_user_id(), id)?
+        .ok_or_else(missing)
+}
+
+/// `?version=n`: absent is the current version; a non-number is 400.
+fn version_query(extra: &HashMap<String, String>, current: i64) -> Result<i64, ApiError> {
+    match extra
+        .get("version")
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+    {
+        None => Ok(current),
+        Some(raw) => raw
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n >= 1)
+            .ok_or_else(|| bad("version must be a whole number from 1")),
+    }
+}
+
+fn version_row(state: &AppState, page: &PageRow, version: i64) -> Result<VersionRow, ApiError> {
+    state
+        .store
+        .get_page_version(&page.page_id, version)?
+        .ok_or_else(missing)
+}
+
+async fn list_pages(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(page): Query<PageQuery>,
+    Query(extra): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "ListPages", SCOPE)?;
+    let size = page.size()?;
+    let after = paging::int_cursor(page.cursor("pages")?)?;
+    let kind = extra
+        .get("kind")
+        .map(String::as_str)
+        .filter(|k| !k.is_empty());
+    if let Some(kind) = kind {
+        if !crate::pages::KINDS.contains(&kind) {
+            return Err(bad("kind must be card, document, deck or app"));
+        }
+    }
+    let space = extra
+        .get("spaceId")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty());
+    let filter = PageFilter {
+        space_id: space,
+        kind,
+        after,
+    };
+    let mut rows = state
+        .store
+        .list_pages(auth.owner_user_id(), &filter, size + 1)?;
+    let more = rows.len() > size;
+    rows.truncate(size);
+    let next = match (more, rows.last()) {
+        (true, Some(last)) => paging::token("pages", &[last.seq.to_string()]),
+        _ => String::new(),
+    };
+    Ok(json_http_response(
+        StatusCode::OK,
+        json!({
+            "pages": rows.iter().map(|r| page_json(&state, r)).collect::<Vec<_>>(),
+            "pagination": { "nextPageToken": next },
+        })
+        .to_string(),
+    ))
+}
+
+async fn get_page(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    Query(extra): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "GetPage", SCOPE)?;
+    let page = owned(&state, &auth, &id)?;
+    let version = version_query(&extra, page.current_version)?;
+    let row = version_row(&state, &page, version)?;
+    let layout = crate::manager::drive9_layout();
+    let (space, hash) = (page.space_id.clone(), row.manifest_hash.clone());
+    // A Blocks card is drawn here, from its stored snapshot, with the org theme and the clock.
+    let theme = state
+        .store
+        .node_theme()
+        .map(|(t, _)| {
+            vam_spec::blocks::Theme::new(
+                &t.locale,
+                &t.currency,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0),
+            )
+        })
+        .unwrap_or_default();
+    let stored = page_publish::read_version_guarded(layout, space, hash, theme)
+        .await
+        .map_err(|_| OrchestratorError::StorageUnavailable)?
+        .map_err(|e| {
+            tracing::warn!("page {id} version {version} not readable: {e}");
+            OrchestratorError::StorageUnavailable
+        })?;
+    let assets: Vec<Value> = stored
+        .assets
+        .iter()
+        .map(|a| {
+            json!({
+                "path": a.path,
+                "contentType": a.content_type,
+                "bytes": a.bytes,
+                "sha256": a.sha256,
+            })
+        })
+        .collect();
+    Ok(json_http_response(
+        StatusCode::OK,
+        json!({
+            "page": page_json(&state, &page),
+            "version": {
+                "version": row.version,
+                "createdAt": rfc3339(row.created_at),
+                "html": stored.html,
+                "clean": stored.clean,
+                "assets": assets,
+            },
+        })
+        .to_string(),
+    ))
+}
+
+async fn list_versions(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "ListPageVersions", SCOPE)?;
+    let page = owned(&state, &auth, &id)?;
+    let versions: Vec<Value> = state
+        .store
+        .list_page_versions(&page.page_id)?
+        .iter()
+        .map(|v| {
+            json!({
+                "version": v.version,
+                "createdAt": rfc3339(v.created_at),
+                "runId": v.run_id,
+                "bytesTotal": v.bytes_total,
+            })
+        })
+        .collect();
+    Ok(json_http_response(
+        StatusCode::OK,
+        json!({ "versions": versions }).to_string(),
+    ))
+}
+
+async fn get_asset(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((id, path)): Path<(String, String)>,
+    Query(extra): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "GetPageAsset", SCOPE)?;
+    let page = owned(&state, &auth, &id)?;
+    let version = version_query(&extra, page.current_version)?;
+    let row = version_row(&state, &page, version)?;
+    let layout = crate::manager::drive9_layout();
+    let (space, hash) = (page.space_id.clone(), row.manifest_hash.clone());
+    let found = page_publish::read_asset_guarded(layout, space, hash, path.clone())
+        .await
+        .map_err(|_| OrchestratorError::StorageUnavailable)?
+        .map_err(|e| {
+            tracing::warn!("page {id} asset {path} not readable: {e}");
+            OrchestratorError::StorageUnavailable
+        })?;
+    let Some((bytes, content_type)) = found else {
+        return Err(missing());
+    };
+    if !page_publish::ASSET_TYPES.contains(&content_type.as_str()) {
+        return Err(ApiError {
+            status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            code: VamErrorCode::InvalidArgument,
+            message: "the asset is not of a type pages may serve".into(),
+            retryable: false,
+            denials: Vec::new(),
+        });
+    }
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    let h = resp.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&content_type) {
+        h.insert(header::CONTENT_TYPE, v);
+    }
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, immutable"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    Ok(resp)
+}
+
+async fn delete_page(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "DeletePage", SCOPE)?;
+    let (space, hashes) = state
+        .store
+        .delete_page(auth.owner_user_id(), &id)?
+        .ok_or_else(missing)?;
+    let layout = crate::manager::drive9_layout();
+    for hash in hashes {
+        // Another version (or page) may share the same manifest bytes: keep the file then.
+        if !state.store.page_manifest_in_use(&hash)? {
+            page_publish::delete_manifest(&layout, &space, &hash);
+        }
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}

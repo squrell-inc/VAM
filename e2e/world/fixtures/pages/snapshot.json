@@ -1,0 +1,8 @@
+{
+  "title": "Sales",
+  "rows": [
+    { "region": "North", "total": 4217 },
+    { "region": "South", "total": 3190 }
+  ],
+  "headline": "Sales total 7407"
+}

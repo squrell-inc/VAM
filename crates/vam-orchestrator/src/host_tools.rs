@@ -882,6 +882,47 @@ impl SessionSecurityContext {
                 },
                 Err(msg) => return tool_error_response(msg),
             }
+        } else if adapter_id == crate::page_publish::TOOL || tool_name == crate::page_publish::TOOL
+        {
+            // Run, owner, Space and agent come from the leased run, never from the arguments.
+            let outcome = crate::page_publish::run(
+                store,
+                crate::manager::drive9_layout(),
+                &self.session_id,
+                &run_id,
+                &request.call_id,
+                &args,
+            )
+            .await;
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            match outcome {
+                Ok(text) => HostToolOutput {
+                    text,
+                    artifact: None,
+                },
+                // A typed answer goes back as is; a bad field is a tool error naming it.
+                Err(crate::page_publish::PublishError::Typed(text)) => {
+                    return ExecuteHostToolResponse {
+                        text_result: text,
+                        artifact_relpath: String::new(),
+                        artifact_bytes: Vec::new(),
+                        extra_artifacts: Vec::new(),
+                        error: None,
+                    };
+                }
+                Err(crate::page_publish::PublishError::Field(msg)) => {
+                    return tool_error_response(msg)
+                }
+            }
         } else if adapter_id == crate::memory_tool::TOOL
             || tool_name == crate::memory_tool::TOOL
             || adapter_id.starts_with("memory:")

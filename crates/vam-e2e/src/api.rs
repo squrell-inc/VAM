@@ -210,6 +210,7 @@ impl Api {
     }
 
     /// One request with a raw body (`Content-Type` as given) and the answer as bytes with headers.
+    #[allow(clippy::too_many_arguments)]
     pub fn call_raw(
         &self,
         method: reqwest::Method,
@@ -218,6 +219,7 @@ impl Api {
         content_type: Option<&str>,
         bearer: Option<&str>,
         idempotency_key: Option<&str>,
+        extra_headers: &[(String, String)],
     ) -> Result<RawReply, ConnError> {
         let mut rb = self
             .client()?
@@ -227,6 +229,9 @@ impl Api {
         }
         if let Some(k) = idempotency_key {
             rb = rb.header("Idempotency-Key", k);
+        }
+        for (k, v) in extra_headers {
+            rb = rb.header(k.as_str(), v.as_str());
         }
         if let Some(c) = content_type {
             rb = rb.header("Content-Type", c);

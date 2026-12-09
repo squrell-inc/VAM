@@ -354,6 +354,29 @@ mod tests {
     }
 
     #[test]
+    fn a_card_refresh_run_is_refused_like_any_run_with_a_source() {
+        // DB-R32: `card_refresh:<pinId>` is a source, so the tool refuses it with no code change.
+        let (store, run) = setup();
+        add(&store, "a", Kind::ApprovalPending, "ap-1");
+        let source = crate::api::run_start::RunSource::CardRefresh {
+            pin_id: "pn_1".into(),
+        }
+        .record()
+        .unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET source = ?1 WHERE run_id = 'run-1'",
+                [&source],
+            )
+            .unwrap();
+        let err = super::run(&store, &run, &args(json!({}))).unwrap_err();
+        assert!(err.contains("refused"), "{err}");
+    }
+
+    #[test]
     fn limit_is_clamped_kind_filters_and_the_result_is_capped() {
         let (store, run) = setup();
         for i in 0..30 {

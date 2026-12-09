@@ -541,6 +541,291 @@ paths:
         "403":
           description: Authenticated caller is missing `brokers:admin`.
 
+  /v1/pages:
+    get:
+      summary: List the caller's pages
+      description: |
+        The pages the caller owns, most recently updated first. Another member's page is never
+        listed. Filter by `spaceId` and `kind`. Scope `runs:write`; an App key is refused (403).
+      parameters:
+        - { name: spaceId, in: query, required: false, schema: { type: string } }
+        - { name: kind, in: query, required: false, schema: { type: string, enum: [card, document, deck, app] } }
+        - { name: pageSize, in: query, required: false, schema: { type: integer } }
+        - { name: pageToken, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: The pages.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pages, pagination]
+                properties:
+                  pages:
+                    type: array
+                    items: { $ref: "#/components/schemas/Page" }
+                  pagination:
+                    type: object
+                    properties:
+                      nextPageToken: { type: string }
+        "400": { description: "A bad kind, pageSize or pageToken." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+
+  /v1/pages/{id}:
+    get:
+      summary: Read a page and one version
+      description: |
+        The page and its current version, or `?version=n`. `html` is the stored clean document;
+        `clean` is the cleaner's page (css, body, fonts, actions, assets) that the frame mounts.
+        Read from the content store: no VM runs. A page the caller does not own is 404, as a
+        missing one is. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: version, in: query, required: false, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: The page and the version.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageRead" }
+        "400": { description: "`version` is not a whole number from 1." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such page or version, or the caller does not own it." }
+    delete:
+      summary: Delete a page
+      description: Drops the page, all its versions and their manifest files. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such page, or the caller does not own it." }
+
+  /v1/pages/{id}/versions:
+    get:
+      summary: List a page's versions
+      description: Newest first. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The versions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [versions]
+                properties:
+                  versions:
+                    type: array
+                    items:
+                      type: object
+                      required: [version, createdAt, runId, bytesTotal]
+                      properties:
+                        version: { type: integer }
+                        createdAt: { type: string, format: date-time }
+                        runId: { type: string }
+                        bytesTotal: { type: integer }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such page, or the caller does not own it." }
+
+  /v1/pages/{id}/assets/{path}:
+    get:
+      summary: Fetch a page asset
+      description: |
+        The bytes of one asset of the current version, or of `?version=n`, with an allow-listed
+        `Content-Type` and `Cache-Control: private, immutable`. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: path, in: path, required: true, schema: { type: string }, description: The asset path as the page names it. }
+        - { name: version, in: query, required: false, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: The asset.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+              description: "`private, immutable`."
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+            image/gif: { schema: { type: string, format: binary } }
+            image/avif: { schema: { type: string, format: binary } }
+            image/svg+xml: { schema: { type: string, format: binary } }
+            font/woff2: { schema: { type: string, format: binary } }
+        "400": { description: "`version` is not a whole number from 1." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such page, version or asset, or the caller does not own it." }
+        "415": { description: The stored asset is of a type pages may not serve. }
+
+  /v1/pins:
+    get:
+      summary: List the caller's dashboard pins
+      description: |
+        The caller's pins in board order. The response carries an `ETag` (SHA-256 of the body);
+        a repeat with a matching `If-None-Match` is 304 with no body. A tool card pin's card is
+        read from the run's stored card event; when the run or event is gone `toolCard` is
+        absent. Timestamps are unix seconds. Scope `runs:write`; an App key is refused (403).
+      parameters:
+        - { name: If-None-Match, in: header, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: The pins.
+          headers:
+            ETag:
+              schema: { type: string }
+              description: Changes whenever any pin or the page or card it shows changes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pins]
+                properties:
+                  pins:
+                    type: array
+                    items: { $ref: "#/components/schemas/Pin" }
+        "304": { description: The `If-None-Match` tag is current; no body. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+    post:
+      summary: Pin a page, a skill tool card or the Inbox
+      description: |
+        `{kind: "page", pageId}`, `{kind: "tool_card", runId, callId}` or `{kind: "inbox"}`, with an
+        optional `size`. A page pin takes the page's size, else `m`; a tool card pin `m`; the Inbox
+        `s`; the request's `size` wins. The pin goes after the caller's last pin. A tool card pin
+        copies the call's arguments from the run's thread log. Scope `runs:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PinCreate" }
+      responses:
+        "201":
+          description: The pin.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pin" }
+        "400": { description: "Unknown `kind`, bad `size` or a missing field." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "A page or run the caller does not own, or a `callId` with no stored card event." }
+        "409": { description: "`already_pinned`: the page or the Inbox is already pinned." }
+
+  /v1/pins/order:
+    put:
+      summary: Set the board order
+      description: |
+        `{pinIds}` must name every one of the caller's pins exactly once; the first is position 0.
+        Anything else is 400 `order_mismatch` and nothing changes. Scope `runs:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pinIds]
+              properties:
+                pinIds: { type: array, items: { type: string } }
+      responses:
+        "204": { description: Stored. }
+        "400": { description: "`order_mismatch`, or a body that is not a list of ids." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+
+  /v1/pins/{id}:
+    patch:
+      summary: Resize a pin
+      description: "`{size}` of `s`, `m` or `l`. Scope `runs:write`."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [size]
+              properties:
+                size: { type: string, enum: [s, m, l] }
+      responses:
+        "200":
+          description: The pin.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pin" }
+        "400": { description: "`size` is not s, m or l." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such pin, or the caller does not own it." }
+    delete:
+      summary: Unpin
+      description: Drops the pin; the page or card it showed is untouched. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Unpinned. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such pin, or the caller does not own it." }
+
+  /v1/pins/{id}/refresh:
+    post:
+      summary: Refresh a pinned card
+      description: |
+        Starts a short agent run (`runs.source` `card_refresh:<pinId>`, at most 5 minutes) as the
+        pin's owner, and answers at once. A page pin runs the page's agent in its Space on the
+        page's refresh thread and republishes the same path; a tool card pin runs the pinned
+        run's agent in the pin's Space on a new thread and posts a new card from the same tool.
+        The pin shows `refresh.state` `running` until the run ends: `idle` with `refreshedAt`
+        when it published (or posted a new card), `failed` with a short `refresh.error` when it
+        failed, was stopped or ended without either. Scope `runs:write`.
+
+        Checks, in order: the pin is the caller's (404), it is not the Inbox (422), the
+        `Idempotency-Key` was not seen for this pin (it returns the first `{runId}`), the pin is
+        not already running (409), the per-card hourly cap (429), then the Space is free (409).
+        Every refusal starts nothing. `Idempotency-Key` is optional; without one each call is a
+        new attempt. If the owner may no longer use the agent the answer is the start refusal
+        (403 `agent_access_required`, or 404 for a hidden agent) and the pin is `failed` with
+        "agent no longer available".
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: Idempotency-Key, in: header, required: false, schema: { type: string } }
+      responses:
+        "202":
+          description: The refresh run started (or the first run of a repeated key).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runId]
+                properties:
+                  runId: { type: string }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, an App key, or `agent_access_required`." }
+        "404": { description: "No such pin, or the caller does not own it (or the agent is hidden)." }
+        "409":
+          description: "`code` is `space_busy` (another run is live in the Space) or `refresh_running` (this pin is already refreshing)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PinError" }
+        "422":
+          description: "`not_refreshable`: the Inbox tile has nothing to refresh."
+        "429":
+          description: "`code` is `refresh_cap`: the pin has `VAMD_CARD_REFRESH_PER_HOUR` (default 4) refresh runs in the last hour."
+          headers:
+            Retry-After:
+              description: Seconds until a refresh may start.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PinError" }
+
   /v1/node/theme:
     get:
       summary: Read the org theme
@@ -10259,6 +10544,107 @@ components:
           type: integer
           description: Unix seconds; absent for the VAM default.
 
+    Page:
+      type: object
+      required: [pageId, kind, title, spaceId, path, agent, owner, currentVersion, createdAt, updatedAt]
+      properties:
+        pageId: { type: string, description: "`pg_` and 26 characters." }
+        kind: { type: string, enum: [card, document, deck, app] }
+        title: { type: string }
+        size: { type: string, nullable: true, enum: [s, m, l, null] }
+        spaceId: { type: string }
+        path: { type: string, description: The workspace path it was published from. }
+        agent:
+          type: object
+          properties:
+            urn: { type: string }
+            name: { type: string }
+        owner:
+          type: object
+          properties:
+            userId: { type: string }
+            displayName: { type: string }
+        currentVersion: { type: integer }
+        originThreadId: { type: string, description: The thread the page was first published from; empty when unknown. }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    PinCreate:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [page, tool_card, inbox] }
+        pageId: { type: string, description: "Kind `page`." }
+        runId: { type: string, description: "Kind `tool_card`: the run that posted the card." }
+        callId: { type: string, description: "Kind `tool_card`: the card event's call id." }
+        size: { type: string, enum: [s, m, l] }
+    PinError:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, description: "`space_busy`, `refresh_running` or `refresh_cap`." }
+        message: { type: string }
+        retryable: { type: boolean }
+    Pin:
+      type: object
+      required: [pinId, kind, size, position, pinnedAt, refresh, updatedAt]
+      properties:
+        pinId: { type: string, description: "`pn_` and 26 characters." }
+        kind: { type: string, enum: [page, tool_card, inbox] }
+        size: { type: string, enum: [s, m, l] }
+        position: { type: integer }
+        pinnedAt: { type: integer, description: Unix seconds. }
+        updatedAt: { type: integer, description: "Unix seconds: the last refresh, else the page's update, else the pin." }
+        refresh:
+          type: object
+          required: [state]
+          properties:
+            state: { type: string, enum: [idle, running, failed] }
+            runId: { type: string, nullable: true }
+            error: { type: string, nullable: true }
+            refreshedAt: { type: integer, nullable: true, description: Unix seconds. }
+        page:
+          allOf:
+            - { $ref: "#/components/schemas/Page" }
+          description: "Kind `page`. Same fields as `Page`, but `createdAt` and `updatedAt` are unix seconds."
+        toolCard:
+          type: object
+          description: "Kind `tool_card`; absent when the run or its card event is gone."
+          required: [tool, jig, ir, data, runId, callId, createdAt]
+          properties:
+            tool: { type: string }
+            skill: { type: string }
+            jig: { type: string }
+            ir: { type: object, additionalProperties: true }
+            data: { type: object, additionalProperties: true }
+            runId: { type: string }
+            callId: { type: string }
+            createdAt: { type: integer, description: Unix seconds. }
+    PageRead:
+      type: object
+      required: [page, version]
+      properties:
+        page: { $ref: "#/components/schemas/Page" }
+        version:
+          type: object
+          required: [version, createdAt, html, clean, assets]
+          properties:
+            version: { type: integer }
+            createdAt: { type: string, format: date-time }
+            html: { type: string }
+            clean:
+              type: object
+              description: The lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings).
+              additionalProperties: true
+            assets:
+              type: array
+              items:
+                type: object
+                required: [path, contentType, bytes, sha256]
+                properties:
+                  path: { type: string }
+                  contentType: { type: string }
+                  bytes: { type: integer }
+                  sha256: { type: string }
     ThemeFont:
       type: object
       required: [name, family, weight, style, digest, bytes, createdAt]

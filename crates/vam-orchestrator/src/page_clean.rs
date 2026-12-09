@@ -84,15 +84,31 @@ pub async fn clean_from_head(
 }
 
 /// Runs `check` on the blocking pool with `budget`, turning a panic or a timeout into `Failed`.
-async fn run_guarded<F>(budget: Duration, check: F) -> Result<CleanPage, PageCheckError>
+pub(crate) async fn run_guarded<F>(budget: Duration, check: F) -> Result<CleanPage, PageCheckError>
 where
     F: FnOnce() -> Result<CleanPage, Vec<PageIssue>> + Send + 'static,
+{
+    match guarded(budget, check).await {
+        Ok(Ok(page)) => Ok(page),
+        Ok(Err(issues)) => Err(PageCheckError::Invalid(issues)),
+        Err(()) => Err(PageCheckError::Failed),
+    }
+}
+
+/// The guard behind [`run_guarded`], for any result type (the Blocks checker uses it too): the
+/// job runs on its own thread with a big stack, under `catch_unwind` and a time budget. The
+/// outer `Err` is a panic or a timeout (already logged).
+pub(crate) async fn guarded<T, E, F>(budget: Duration, job: F) -> Result<Result<T, E>, ()>
+where
+    T: Send + 'static,
+    E: Send + 'static,
+    F: FnOnce() -> Result<T, E> + Send + 'static,
 {
     let task = tokio::task::spawn_blocking(move || -> Result<_, Box<dyn Any + Send>> {
         let worker = std::thread::Builder::new()
             .name("vam-page-check".to_string())
             .stack_size(CHECK_STACK_BYTES)
-            .spawn(move || catch_unwind(AssertUnwindSafe(check)));
+            .spawn(move || catch_unwind(AssertUnwindSafe(job)));
         match worker {
             // A join error is a panic `catch_unwind` did not catch; treat it the same.
             Ok(handle) => handle.join().unwrap_or_else(Err),
@@ -100,8 +116,7 @@ where
         }
     });
     match tokio::time::timeout(budget, task).await {
-        Ok(Ok(Ok(Ok(page)))) => Ok(page),
-        Ok(Ok(Ok(Err(issues)))) => Err(PageCheckError::Invalid(issues)),
+        Ok(Ok(Ok(result))) => Ok(result),
         Ok(Ok(Err(panic))) => {
             let message = panic
                 .downcast_ref::<&str>()
@@ -109,18 +124,18 @@ where
                 .or_else(|| panic.downcast_ref::<String>().cloned())
                 .unwrap_or_default();
             tracing::error!(panic = %message, "page check panicked");
-            Err(PageCheckError::Failed)
+            Err(())
         }
         Ok(Err(join)) => {
             tracing::error!(error = %join, "page check task failed");
-            Err(PageCheckError::Failed)
+            Err(())
         }
         Err(_) => {
             tracing::error!(
                 budget_ms = budget.as_millis() as u64,
                 "page check timed out"
             );
-            Err(PageCheckError::Failed)
+            Err(())
         }
     }
 }

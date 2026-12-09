@@ -36,6 +36,8 @@ const PLAYBOOK_CONTROL_TOOLS: &[&str] = &[
     "check_playbook_finish",
     crate::playbook_activation::START_PLAYBOOK_TOOL,
     crate::notifications_tool::TOOL,
+    // A host tool with no skill, decided like any built-in: `builtin:page_publish`.
+    crate::page_publish::TOOL,
     // Read-only and decided like any built-in: `builtin:memory`, no opt-in rule.
     crate::memory_tool::TOOL,
     // A host tool with no skill: without this it would get no target. Classified as
