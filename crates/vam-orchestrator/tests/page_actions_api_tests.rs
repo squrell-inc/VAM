@@ -507,3 +507,70 @@ async fn get_page_lists_the_effect_names_of_an_app_version() {
         ["gone", "mark_done", "no_broker", "no_id", "not_a_tool"]
     );
 }
+
+async fn decide(
+    w: &World,
+    secret: &str,
+    page: &str,
+    confirm_id: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let (s, v, _) = send(
+        w,
+        secret,
+        "POST",
+        &format!("/v1/pages/{page}/actions/confirm/{confirm_id}"),
+        body,
+    )
+    .await;
+    (s, v)
+}
+
+/// OA-R18, OA-R25, OA-R26, OA-R33 over HTTP: a non-owner and an unknown id get one 404, a
+/// cancel is 200 `cancelled`, a second decision is 409, a bad decision is 400.
+#[tokio::test]
+async fn the_confirm_route_cancels_once_and_hides_the_confirm_from_others() {
+    let w = world();
+    let page = seed_app(&w);
+    let alice = key(&w, "alice", UserRole::Member, MEMBER_SCOPES);
+    let admin = key(
+        &w,
+        "boss",
+        UserRole::OrgAdmin,
+        vam_orchestrator::keys::ORG_ADMIN_SCOPES,
+    );
+    let (_, body, _) = start(
+        &w,
+        &alice,
+        &page,
+        "mark_done",
+        json!({ "ticket": "ENG-12" }),
+        "k1",
+    )
+    .await;
+    let cid = body["confirm_id"].as_str().unwrap().to_string();
+    let (s, unknown) = decide(
+        &w,
+        &alice,
+        &page,
+        "oc_unknown",
+        json!({ "decision": "cancel" }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    for d in ["confirm", "cancel"] {
+        let (s, other) = decide(&w, &admin, &page, &cid, json!({ "decision": d })).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(other, unknown);
+    }
+    assert_eq!(rows(&w, &page)[0].status, "awaiting_confirm");
+    let (s, bad) = decide(&w, &alice, &page, &cid, json!({ "decision": "maybe" })).await;
+    assert_eq!((s, code(&bad)), (StatusCode::BAD_REQUEST, "input_invalid"));
+    let (s, done) = decide(&w, &alice, &page, &cid, json!({ "decision": "cancel" })).await;
+    assert_eq!(s, StatusCode::OK, "{done}");
+    assert_eq!(done["status"], "cancelled");
+    assert_eq!(done["record_id"], rows(&w, &page)[0].call_id.as_str());
+    let (s, again) = decide(&w, &alice, &page, &cid, json!({ "decision": "confirm" })).await;
+    assert_eq!((s, code(&again)), (StatusCode::CONFLICT, "already_decided"));
+    assert_eq!(rows(&w, &page)[0].status, "cancelled");
+}

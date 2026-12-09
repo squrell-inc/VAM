@@ -2,7 +2,8 @@
 //!
 //! [`start`] checks one press against the page version's pinned `page.json`, builds the tool args
 //! from the manifest alone, writes the `awaiting_confirm` row and answers with the confirm text.
-//! It sends nothing to the tool: the confirm route (a later wave) does that.
+//! It sends nothing to the tool: [`crate::outside_action_confirm`] does that on the owner's
+//! confirm.
 
 use std::sync::Arc;
 
@@ -18,6 +19,56 @@ use crate::workflow::SqliteWorkflowStore;
 
 /// A confirm lives this long (OA-R7).
 pub const CONFIRM_TTL_SECS: i64 = 5 * 60;
+/// Node override of [`CONFIRM_TTL_SECS`], in seconds (tests and scenarios use a few seconds).
+pub const CONFIRM_TTL_ENV: &str = "VAMD_ACTION_CONFIRM_SECS";
+
+/// How long a confirm lives: [`CONFIRM_TTL_ENV`] when it is a positive number, else 5 minutes.
+pub fn confirm_ttl_secs() -> i64 {
+    std::env::var(CONFIRM_TTL_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(CONFIRM_TTL_SECS)
+}
+
+/// The built args of each confirm that is still open, kept in memory only: the call record
+/// holds the args' digest and never the args (design section 3). An entry leaves when its
+/// confirm is decided or has expired. A vamd restart forgets them, so a confirm made before it
+/// fails with nothing sent.
+fn pending_args() -> &'static std::sync::Mutex<std::collections::HashMap<String, (i64, Value)>> {
+    static ARGS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (i64, Value)>>,
+    > = std::sync::OnceLock::new();
+    ARGS.get_or_init(Default::default)
+}
+
+fn keep_args(confirm_id: &str, expires_at: i64, args: Value) {
+    let now = now_secs();
+    let mut map = pending_args()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.retain(|_, (expires, _)| *expires > now);
+    map.insert(confirm_id.to_string(), (expires_at, args));
+}
+
+/// Keeps the args of a confirm that waits on an approval until `keep_until` (OA-R21).
+pub(crate) fn keep_args_for_approval(confirm_id: &str, keep_until: i64, args: Value) {
+    keep_args(confirm_id, keep_until, args);
+}
+
+/// Takes the args kept for `confirm_id` (they are used once).
+pub(crate) fn take_args(confirm_id: &str) -> Option<Value> {
+    pending_args()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(confirm_id)
+        .map(|(_, args)| args)
+}
+
+/// Drops the args kept for `confirm_id` (cancelled or expired).
+pub(crate) fn forget_args(confirm_id: &str) {
+    let _ = take_args(confirm_id);
+}
 /// The most `values` a start may carry, in bytes of JSON (OA-R13).
 pub const MAX_VALUES_BYTES: usize = 16 * 1024;
 /// Longest `value` shown on a confirm line, in characters.
@@ -34,7 +85,7 @@ pub struct StartJob {
     pub key: String,
 }
 
-fn now_secs() -> i64 {
+pub(crate) fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -91,7 +142,7 @@ pub fn confirm_lines(args: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn sha256_hex(text: &str) -> String {
+pub(crate) fn sha256_hex(text: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(text.as_bytes())
         .iter()
@@ -300,7 +351,7 @@ pub async fn start(job: StartJob) -> Reply {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let confirm_id = crate::spaces::mint_id(CONFIRM_PREFIX);
-    let expires_at = now_secs() + CONFIRM_TTL_SECS;
+    let expires_at = now_secs() + confirm_ttl_secs();
     let reply = Reply::ok(json!({
         "confirm_id": confirm_id,
         "expires_at": rfc3339(expires_at),
@@ -331,7 +382,10 @@ pub async fn start(job: StartJob) -> Reply {
         response: &reply,
     });
     match written {
-        Ok(OutsideBegun::New) => reply,
+        Ok(OutsideBegun::New) => {
+            keep_args(&confirm_id, expires_at, args);
+            reply
+        }
         // Another start with the same key won the race.
         Ok(OutsideBegun::Existing(row)) => replay(&row, &hash),
         Err(e) => {

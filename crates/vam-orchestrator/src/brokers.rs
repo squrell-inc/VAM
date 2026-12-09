@@ -1629,7 +1629,7 @@ pub(crate) fn mock_scripts_loaded() -> bool {
     installed_mock_scripts().is_some()
 }
 
-fn installed_mock_scripts() -> Option<Arc<vam_inference::MockScripts>> {
+pub(crate) fn installed_mock_scripts() -> Option<Arc<vam_inference::MockScripts>> {
     MOCK_SCRIPTS
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
