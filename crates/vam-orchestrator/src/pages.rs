@@ -451,6 +451,8 @@ impl SqliteWorkflowStore {
             "DELETE FROM page_versions WHERE page_id = ?1",
             params![page_id],
         )?;
+        // DB-R15: every pin of the page goes in the same transaction.
+        crate::pins::delete_rows_of_page(&tx, page_id)?;
         tx.execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;
         tx.commit()?;
         Ok(Some((space, hashes)))
