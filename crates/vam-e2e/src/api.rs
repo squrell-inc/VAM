@@ -425,6 +425,11 @@ impl Api {
                         if let Some(b) = &body {
                             rb = rb.json(b);
                         }
+                        // A write may wait its turn in a queue (a page app's Space), longer
+                        // than the 10 s the client allows a plain read.
+                        if method != reqwest::Method::GET {
+                            rb = rb.timeout(Duration::from_secs(90));
+                        }
                         match rb.send() {
                             Ok(r) => {
                                 let mut a = answer_of(&r);

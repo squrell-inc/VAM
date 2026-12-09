@@ -175,5 +175,4 @@ mock:
     reply: { toolCall: { name: read_file, args: { path: apps/counter/snapshot.json } } }
   - when: { toolName: read_file }
     reply: { text: Read. }
-status: pending
-expectFail: { step: when.8, class: product }
+status: active

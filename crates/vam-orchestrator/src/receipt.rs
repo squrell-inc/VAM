@@ -403,6 +403,8 @@ pub struct Input {
     pub memory: MemoryFacts,
     /// The pages the run published: `{callId, pageId, version, manifestHash}` per call (PG-R20).
     pub pages: Vec<Value>,
+    /// The app calls the owner made into this run's session, reported by the guest (AP-R24).
+    pub app_calls: Vec<Value>,
 }
 
 // ---- gather -------------------------------------------------------------------------------
@@ -531,6 +533,7 @@ pub fn gather(
         delegation: crate::delegation::receipt_facts(store, run_id),
         memory: crate::memory_tool::receipt_facts(store, run_id)?,
         pages: crate::page_publish::receipt_lines(store, run_id),
+        app_calls: crate::app_call::receipt_lines(store, run_id),
     })
 }
 
@@ -1119,6 +1122,11 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
     if !input.pages.is_empty() {
         r.insert("pages".into(), json!({ "lines": input.pages }));
     }
+    // AP-R24: one line per app call the owner made into this run's machine, "app call by owner,
+    // reported by the guest"; absent with none.
+    if !input.app_calls.is_empty() {
+        r.insert("appCalls".into(), json!({ "lines": input.app_calls }));
+    }
     put(&mut r, "startedAt", input.facts.created_at.map(Value::from));
     put(&mut r, "endedAt", input.facts.ended_at.map(Value::from));
 
@@ -1525,6 +1533,7 @@ mod tests {
             delegation: DelegationFacts::default(),
             memory: MemoryFacts::default(),
             pages: vec![],
+            app_calls: vec![],
         }
     }
 

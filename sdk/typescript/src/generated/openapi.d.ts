@@ -1383,7 +1383,7 @@ export interface paths {
          *     `Idempotency-Key` is required and any string of 1 to 255 printable characters: a retry with
          *     the same key and the same action and input returns the stored answer (an error after the
          *     gate included) and waits for it while the first call runs; the same key with another input
-         *     is 409. A capacity refusal (`node_full`, `machine_unavailable`, `app_busy`) frees its key.
+         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
          *     Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
          *     body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
          *     never the input. String input for a number, integer or boolean field is converted first.
@@ -1458,7 +1458,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `output_too_large`: the handler wrote more than a call may return. */
+                /** @description `input_too_large` (the input is over 64 KiB) or `output_too_large` (the handler wrote more than 256 KiB). */
                 413: {
                     headers: {
                         [name: string]: unknown;
@@ -1478,7 +1478,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `app_busy`: an agent run holds the Space. `Retry-After` is set. */
+                /** @description `rate_limited` (over 30 calls a minute on this page, burst 10) or `app_busy` (the Space's queue is full, a waiting call waited 15 s, or an agent run holds the Space with no machine). `Retry-After` is set. */
                 429: {
                     headers: {
                         "Retry-After"?: number;

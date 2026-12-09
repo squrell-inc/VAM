@@ -135,17 +135,17 @@ Status: met
 **AP-R15** WHEN the input is over 64 KiB or the handler's stdout over 256 KiB THE SYSTEM SHALL answer 413 `input_too_large` or `output_too_large`.
 Proves: Unproven (unit tests: vam-orchestrator app call caps)
 Contract: POST /v1/pages/{pageId}/calls, 413
-Status: pending
+Status: met
 
 **AP-R16** WHEN a user makes more than 30 calls a minute on one page (burst 10) THE SYSTEM SHALL answer 429 `rate_limited` with `Retry-After`.
 Proves: Unproven (unit tests: vam-orchestrator app call rate)
 Contract: POST /v1/pages/{pageId}/calls, 429
-Status: pending
+Status: met
 
 **AP-R17** WHEN a call is running in a Space THE SYSTEM SHALL queue up to 4 more in order, each for at most 15 s, and answer the next 429 `app_busy` with `Retry-After`.
 Proves: app-calls-over-the-queue-are-refused-as-busy
 Contract: POST /v1/pages/{pageId}/calls, 429
-Status: pending
+Status: met
 
 **AP-R18** WHEN a retry arrives with the same key and input hash THE SYSTEM SHALL return the stored response, errors after the gate included, and wait for it if the first is still `running`.
 Proves: an-app-call-repeated-with-the-same-key-returns-the-stored-reply
@@ -162,7 +162,7 @@ Status: met
 
 **AP-R21** WHEN a call row is 24 h old THE SYSTEM SHALL set `response_json` NULL, and at 7 days `stderr_tail` NULL.
 Proves: Unproven (unit tests: vam-orchestrator page_app_calls retention)
-Status: pending
+Status: met
 
 **AP-R22** WHEN the Space has no live session THE SYSTEM SHALL start one from the golden snapshot with `origin = 'app'` and the agent's image and VM size, counted in the node's 64.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
@@ -183,16 +183,16 @@ Status: met
 
 **AP-R24** WHEN an agent run is live in the Space THE SYSTEM SHALL send the call into that run's session and list it on the run's receipt as "app call by owner, reported by the guest".
 Proves: an-app-call-during-a-live-run-uses-that-runs-machine
-Status: pending
+Status: met
 
 **AP-R25** WHEN a run starts in a Space with a live app session THE SYSTEM SHALL let the current call finish, commit the workspace and end the app session, then boot the run as today.
 Proves: a-run-start-ends-the-idle-app-machine-first
 Contract: POST /v1/runs, 200
-Status: pending
+Status: met
 
 **AP-R26** WHEN an app session with no run has had no call for `VAMD_APP_IDLE_SECS` (default 300) THE SYSTEM SHALL commit the workspace and end it; the sweep touches only `origin = 'app'` sessions.
 Proves: an-idle-app-machine-ends-and-the-workspace-is-committed
-Status: pending
+Status: met
 
 **AP-R27** WHEN vamd forwards a call THE SYSTEM SHALL send vsock method `RunAppHandler` on guest port 52 with argv from the pinned manifest, cwd the app folder, the stdin JSON of design 4.5, the timeout and output cap; `ExecuteTool` stays unchanged.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
@@ -227,7 +227,7 @@ Status: met
 
 **AP-R34** WHEN the guest dies during a call, or vamd restarts with `running` rows from before its start THE SYSTEM SHALL set those rows `failed`.
 Proves: Unproven (unit tests: vam-orchestrator page_app_calls failed on restart)
-Status: pending
+Status: met
 
 **AP-R35** WHEN lane 2's page-version GET returns an app page THE SYSTEM SHALL render it with the snapshot from the workspace HEAD (unless a data folder is declared (DF), in which case the snapshot lives in it) with no VM, or, while a session is live, with the `state` of the newest successful call on that page (from `page_app_calls`), and with its empty state when there is none.
 Proves: an-app-page-opens-with-its-newest-data-and-no-machine

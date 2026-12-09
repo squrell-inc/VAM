@@ -560,3 +560,99 @@ async fn a_retry_while_the_first_call_runs_waits_and_gets_its_answer() {
     );
     assert_eq!(w.store.app_calls_for_page(&page).unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn input_over_64_kib_is_413_and_recorded_as_refused() {
+    let w = world();
+    release_agent(&w);
+    let page = seed_app(&w, Some(AGENT));
+    let alice = key(&w, "alice", UserRole::Member, MEMBER_SCOPES);
+    let big = "x".repeat(64 * 1024 + 1);
+    let (s, body, _) = call(
+        &w,
+        &alice,
+        &page,
+        Some("k-big"),
+        json!({"action": "add", "input": {"by": 1, "note": big}}),
+    )
+    .await;
+    assert_eq!(
+        (s, code(&body)),
+        (StatusCode::PAYLOAD_TOO_LARGE, "input_too_large")
+    );
+    let rows = w.store.app_calls_for_page(&page).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, "refused");
+    assert_eq!(rows[0].error_code.as_deref(), Some("input_too_large"));
+    // The size is kept, never the input; a retry with the key replays the 413.
+    assert!(rows[0].input_bytes.unwrap() > 64 * 1024);
+    let (s, again, _) = call(
+        &w,
+        &alice,
+        &page,
+        Some("k-big"),
+        json!({"action": "add", "input": {"by": 1, "note": "x".repeat(64 * 1024 + 1)}}),
+    )
+    .await;
+    assert_eq!(
+        (s, code(&again)),
+        (StatusCode::PAYLOAD_TOO_LARGE, "input_too_large")
+    );
+    assert_eq!(w.store.app_calls_for_page(&page).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_eleventh_quick_call_on_a_page_is_429_rate_limited_with_retry_after() {
+    let w = world();
+    release_agent(&w);
+    let page = seed_app(&w, Some(AGENT));
+    let alice = key(&w, "alice", UserRole::Member, MEMBER_SCOPES);
+    for i in 0..10 {
+        let (s, body, _) = call(
+            &w,
+            &alice,
+            &page,
+            Some(&format!("k-{i}")),
+            json!({"action": "add", "input": {"by": "x"}}),
+        )
+        .await;
+        assert_eq!(
+            (s, code(&body)),
+            (StatusCode::BAD_REQUEST, "input_invalid"),
+            "{i}"
+        );
+    }
+    let (s, body, headers) = call(
+        &w,
+        &alice,
+        &page,
+        Some("k-10"),
+        json!({"action": "add", "input": {"by": "x"}}),
+    )
+    .await;
+    assert_eq!(
+        (s, code(&body)),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    );
+    let wait: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((1..=2).contains(&wait), "{wait}");
+    let rows = w.store.app_calls_for_page(&page).unwrap();
+    assert_eq!(rows.last().unwrap().status, "refused");
+    assert_eq!(
+        rows.last().unwrap().error_code.as_deref(),
+        Some("rate_limited")
+    );
+    // The refusal is stored under its key: the same key replays it and takes no token.
+    let (s, again, _) = call(
+        &w,
+        &alice,
+        &page,
+        Some("k-10"),
+        json!({"action": "add", "input": {"by": "x"}}),
+    )
+    .await;
+    assert_eq!(
+        (s, code(&again)),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    );
+}

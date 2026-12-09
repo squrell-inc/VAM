@@ -225,7 +225,10 @@ fn state_to_snapshot(stdout: &[u8]) -> Option<Vec<u8>> {
     if !state.is_object() {
         return None;
     }
-    serde_json::to_vec(state).ok()
+    // Indented, with a closing newline: the agent and the owner read this file as text.
+    let mut bytes = serde_json::to_vec_pretty(state).ok()?;
+    bytes.push(b'\n');
+    Some(bytes)
 }
 
 // ---------------------------------------------------------------------------------------------

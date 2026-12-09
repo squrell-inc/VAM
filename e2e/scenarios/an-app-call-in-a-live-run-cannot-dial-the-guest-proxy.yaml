@@ -172,7 +172,7 @@ mock:
     reply: { text: Published. }
   - when: { step: hold, stepStart: true }
     reply: { toolCall: { name: delete_file, args: { path: hold.txt } } }
-  - when: { toolName: delete_file }
+  - when: { step: hold }
     reply: { text: Done. }
 status: pending
 expectFail: { step: when.8, class: product }

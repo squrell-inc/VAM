@@ -375,6 +375,65 @@ impl SqliteWorkflowStore {
     }
 }
 
+/// A call row's answer is kept this long, then `response_json` is set NULL (AP-R21).
+pub const RESPONSE_KEEP_SECS: i64 = 24 * 3600;
+/// A call row's stderr tail is kept this long, then `stderr_tail` is set NULL (AP-R21).
+pub const STDERR_KEEP_SECS: i64 = 7 * 24 * 3600;
+
+impl SqliteWorkflowStore {
+    /// Retention (AP-R21): a row 24 h old loses `response_json`, one 7 days old loses
+    /// `stderr_tail`. Rows stay as the record; only the two columns are emptied. Returns the
+    /// rows changed for each column.
+    pub fn sweep_app_call_retention(&self, now: i64) -> Result<(usize, usize), OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let answers = conn.execute(
+            "UPDATE page_app_calls SET response_json = NULL \
+             WHERE response_json IS NOT NULL AND status != 'running' AND created_at <= ?1",
+            params![now.saturating_sub(RESPONSE_KEEP_SECS)],
+        )?;
+        let tails = conn.execute(
+            "UPDATE page_app_calls SET stderr_tail = NULL \
+             WHERE stderr_tail IS NOT NULL AND created_at <= ?1",
+            params![now.saturating_sub(STDERR_KEEP_SECS)],
+        )?;
+        Ok((answers, tails))
+    }
+
+    /// Every row still `running` becomes `failed` with a stored 503 answer, so a retry with the
+    /// same key replays it (AP-R18). Called at vamd start, when no call of this process can be
+    /// running yet, and for a call whose machine died (AP-R34). Returns the rows changed.
+    pub fn fail_running_app_calls(&self, now: i64) -> Result<usize, OrchestratorError> {
+        let reply = Reply::error(
+            503,
+            "Unavailable",
+            "machine_unavailable",
+            "the call was cut short because the machine or vamd stopped",
+        )
+        .retry_after(10);
+        let conn = self.spaces_conn()?;
+        Ok(conn.execute(
+            "UPDATE page_app_calls SET status = 'failed', error_code = 'machine_unavailable', \
+             response_json = ?1, finished_at = ?2 WHERE status = 'running'",
+            params![reply.to_stored(), now],
+        )?)
+    }
+
+    /// The calls that ran on a session, oldest first (a run's receipt lists them, AP-R24).
+    pub fn app_calls_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<CallRow>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CALL_COLUMNS} FROM page_app_calls WHERE session_id = ?1 AND kind = ?2 \
+             ORDER BY created_at, rowid"
+        ))?;
+        let rows = stmt.query_map(params![session_id, KIND_APP_CALL], call_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(OrchestratorError::Database)
+    }
+}
+
 /// The last `max` bytes of `bytes` as text (a cut multi-byte character becomes U+FFFD).
 pub fn tail_text(bytes: &[u8], max: usize) -> String {
     let start = bytes.len().saturating_sub(max);
@@ -639,5 +698,138 @@ mod tests {
         assert_eq!(tail_text(b"abcdef", 3), "def");
         assert_eq!(tail_text(b"ab", 10), "ab");
         assert_eq!(clip_chars("héllo", 2), "hé");
+    }
+    fn new_row(store: &SqliteWorkflowStore, key: &str) -> String {
+        let begun = store
+            .begin_app_call(&NewCall {
+                page_id: "pg_1",
+                version: 1,
+                space_id: "sp_1",
+                user_id: "u",
+                action: "add",
+                key: Some(key),
+                input_sha256: "h",
+                input_bytes: 2,
+            })
+            .unwrap();
+        match begun {
+            Begun::New { call_id } => call_id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn age(store: &SqliteWorkflowStore, call_id: &str, created_at: i64) {
+        store
+            .spaces_conn()
+            .unwrap()
+            .execute(
+                "UPDATE page_app_calls SET created_at = ?2 WHERE call_id = ?1",
+                params![call_id, created_at],
+            )
+            .unwrap();
+    }
+
+    fn end_with_tail(store: &SqliteWorkflowStore, call_id: &str) {
+        let reply = Reply::error(422, "InvalidArgument", "handler_exit", "exit 3");
+        store
+            .finish_app_call(
+                call_id,
+                &Finish {
+                    status: status::FAILED,
+                    error_code: Some("handler_exit"),
+                    exit_code: Some(3),
+                    stderr_tail: Some("boom"),
+                    session_id: Some("sess-1"),
+                    cold_start: false,
+                    release_key: false,
+                },
+                &reply,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn retention_empties_the_answer_at_24_hours_and_the_stderr_at_7_days() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let now = 2_000_000_000;
+        let fresh = new_row(&store, "fresh");
+        let day = new_row(&store, "day");
+        let week = new_row(&store, "week");
+        for id in [&fresh, &day, &week] {
+            end_with_tail(&store, id);
+        }
+        age(&store, &fresh, now - RESPONSE_KEEP_SECS + 60);
+        age(&store, &day, now - RESPONSE_KEEP_SECS);
+        age(&store, &week, now - STDERR_KEEP_SECS);
+
+        let (answers, tails) = store.sweep_app_call_retention(now).unwrap();
+        assert_eq!((answers, tails), (2, 1));
+        let row = |id: &str| store.app_call(id).unwrap().unwrap();
+        // Under 24 h: both kept.
+        assert!(row(&fresh).response_json.is_some());
+        assert_eq!(row(&fresh).stderr_tail.as_deref(), Some("boom"));
+        // 24 h: the answer goes, the tail stays.
+        assert!(row(&day).response_json.is_none());
+        assert_eq!(row(&day).stderr_tail.as_deref(), Some("boom"));
+        // 7 days: both go; the row stays as the record.
+        assert!(row(&week).response_json.is_none());
+        assert!(row(&week).stderr_tail.is_none());
+        assert_eq!(row(&week).error_code.as_deref(), Some("handler_exit"));
+        // A second pass changes nothing.
+        assert_eq!(store.sweep_app_call_retention(now).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn a_running_row_is_left_alone_by_retention() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let id = new_row(&store, "run");
+        age(&store, &id, 1);
+        assert_eq!(
+            store.sweep_app_call_retention(2_000_000_000).unwrap(),
+            (0, 0)
+        );
+        assert_eq!(store.app_call(&id).unwrap().unwrap().status, "running");
+    }
+
+    #[test]
+    fn running_rows_become_failed_and_replay_a_503_with_the_same_key() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let running = new_row(&store, "k1");
+        let done = new_row(&store, "k2");
+        end_with_tail(&store, &done);
+
+        assert_eq!(store.fail_running_app_calls(1_700_000_000).unwrap(), 1);
+        let row = store.app_call(&running).unwrap().unwrap();
+        assert_eq!(row.status, "failed");
+        assert_eq!(row.error_code.as_deref(), Some("machine_unavailable"));
+        assert_eq!(row.finished_at, Some(1_700_000_000));
+        // The key stays: a retry replays the stored 503, never runs the call again.
+        assert_eq!(row.idempotency_key.as_deref(), Some("k1"));
+        let reply = row.reply().unwrap();
+        assert_eq!(reply.http_status, 503);
+        assert_eq!(reply.error_code(), Some("machine_unavailable"));
+        // The finished row is untouched.
+        assert_eq!(
+            store
+                .app_call(&done)
+                .unwrap()
+                .unwrap()
+                .error_code
+                .as_deref(),
+            Some("handler_exit")
+        );
+        assert_eq!(store.fail_running_app_calls(1_700_000_001).unwrap(), 0);
+    }
+
+    #[test]
+    fn calls_of_a_session_are_listed_for_its_receipt() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let a = new_row(&store, "a");
+        let _b = new_row(&store, "b");
+        end_with_tail(&store, &a);
+        let rows = store.app_calls_for_session("sess-1").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].call_id, a);
+        assert!(store.app_calls_for_session("sess-2").unwrap().is_empty());
     }
 }

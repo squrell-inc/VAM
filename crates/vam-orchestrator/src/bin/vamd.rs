@@ -790,6 +790,7 @@ async fn main() {
         SessionManager::new(store.clone(), cid_allocator.clone(), vmm_factory.clone());
     let manager_shutdown = manager.clone();
     let manager_sweeper = manager.clone();
+    let app_idle_manager = manager.clone();
 
     // A microVM node builds image listings itself, in a builder VM with no network device.
     if vm_node {
@@ -968,6 +969,31 @@ async fn main() {
         });
     }
 
+    // Idle app sessions (AP-R26): its own short tick, touching only `origin = 'app'` sessions.
+    let app_idle_secs = vam_orchestrator::app_idle::app_idle_secs();
+    tracing::info!("app sessions end after {app_idle_secs}s without a call");
+    let app_idle_store = store.clone();
+    let app_idle_layout = drive9_layout();
+    let app_idle_handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(vam_orchestrator::app_idle::SWEEP_TICK);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            match vam_orchestrator::app_idle::sweep_idle_app_sessions(
+                &app_idle_store,
+                &app_idle_manager,
+                &app_idle_layout,
+                app_idle_secs,
+            )
+            .await
+            {
+                Ok(0) => {}
+                Ok(ended) => tracing::info!("[vamd] ended {ended} idle app session(s)"),
+                Err(e) => tracing::error!("[vamd] app idle sweeper error: {e}"),
+            }
+        }
+    });
+
     let store_sweeper = store.clone();
     let sweeper_layout = drive9_layout();
     let idle_ttl_secs = config.session_idle_ttl_secs;
@@ -1008,6 +1034,18 @@ async fn main() {
                 Ok(0) => {}
                 Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
                 Err(e) => tracing::error!("[vamd] hook context sweeper error: {e}"),
+            }
+            // Page app call rows keep their answer 24 h and their stderr tail 7 days (AP-R21).
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            match store_sweeper.sweep_app_call_retention(now) {
+                Ok((0, 0)) => {}
+                Ok((answers, tails)) => tracing::info!(
+                    "[vamd] app call retention: {answers} answer(s) and {tails} stderr tail(s) emptied"
+                ),
+                Err(e) => tracing::error!("[vamd] app call retention error: {e}"),
             }
             match store_sweeper.prune_notifications(
                 std::time::SystemTime::now()
@@ -1154,6 +1192,7 @@ async fn main() {
     server_handle.abort();
     telemetry_handle.abort();
     sweeper_handle.abort();
+    app_idle_handle.abort();
     receipt_sweeper_handle.abort();
     delivery_handle.abort();
     retention_handle.abort();

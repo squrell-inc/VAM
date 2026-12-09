@@ -6,29 +6,34 @@
 //!
 //! 1. [`handle`]: write the call row, or find the caller's row for this key and replay it.
 //! 2. [`gate`]: kind, owner, agent, pinned manifest, action, input. A refusal ends the row.
-//! 3. [`admit`]: one call at a time per Space, then [`ensure_session`] (an app session from the
-//!    golden snapshot when none is live), then [`forward`] over vsock `RunAppHandler`.
+//! 3. [`admit`]: the Space's turn (`app_queue`: one call at a time, 4 waiting, `app_busy` for
+//!    the next), then [`ensure_session`] (a live run's session, or a live app session, or a new
+//!    app session from the golden snapshot), then [`forward`] over vsock `RunAppHandler`.
 //! 4. [`after_successful_call`]: the one place that runs after a handler said `ok: true` and
 //!    before the answer is written, still inside the Space's turn.
 //!
-//! Hooks for later waves. Wave 4 swaps [`space_turn`] for a per-Space queue (4 waiting, 15 s
-//! each, `app_busy`), adds the caps and the rate limit before the gate's input check, and lets
-//! [`ensure_session`] join a live run's session. Lane 5c extends [`after_successful_call`]
-//! (checkpoint after each call, the manifest's `durable` flag) and reads `dataFolder` from
-//! [`CallContext::manifest`].
+//! The gate also holds the input cap (64 KiB, 413) and the rate limit (30 a minute per user per
+//! page, burst 10, 429), both before the input check (AP-R15, AP-R16). Lane 5c extends
+//! [`after_successful_call`] (checkpoint after each call, the manifest's `durable` flag) and
+//! reads `dataFolder` from [`CallContext::manifest`].
+//!
+//! A call that finds a run live in the Space goes into that run's session and is listed on the
+//! run's receipt ([`receipt_lines`], AP-R24). A run start and the idle sweep end an app session
+//! through the same turn (`app_idle`), so neither races a call.
 //!
 //! The row never holds the input, only its hash and size. The call runs in its own task, so a
 //! caller that hangs up does not leave a `running` row behind.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
 
+use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
+use crate::app_queue::{queues, Busy, Turn};
 use crate::driver::{self, AppHandlerCallError};
 use crate::error::OrchestratorError;
 use crate::manager::SessionManager;
@@ -52,8 +57,16 @@ const GUEST_GRACE: Duration = Duration::from_secs(10);
 /// A response over one 64 KiB vsock frame comes back chunked (`driver::run_app_handler_over`).
 /// Equals `vam_runtime::app_handler::MAX_STDOUT_BYTES` (checked by a test below).
 pub const MAX_STDOUT_BYTES: u64 = 256 * 1024;
+/// The most input a call may carry, 64 KiB of JSON (AP-R15); more is 413 `input_too_large`.
+pub const MAX_INPUT_BYTES: usize = 64 * 1024;
+/// Calls a minute per user per page (AP-R16).
+pub const CALLS_PER_MINUTE: u32 = 30;
+/// Calls a user may make at once on a page before the rate applies (AP-R16).
+pub const CALL_BURST: u32 = 10;
 /// How long a call waits for a run that has ended to let go of the Space.
 const RUN_LET_GO: Duration = Duration::from_secs(15);
+/// How long a call waits for a run's machine that is still booting.
+const RUN_BOOT_WAIT: Duration = Duration::from_secs(15);
 
 /// A call that reached the route: the checked page and what the caller sent.
 pub struct CallJob {
@@ -334,6 +347,15 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
             format!("the app has no action `{}`", job.action),
         ));
     }
+    // Caps and rate before the input check (AP-R15, AP-R16): the cap costs the caller no token.
+    let (_, input_bytes) = input_hash(&job.action, &job.input);
+    check_input_cap(input_bytes)?;
+    check_rate(
+        rate_limiter(),
+        &owner,
+        &page.page_id,
+        std::time::Instant::now(),
+    )?;
     let defs = manifest
         .value
         .pointer(&format!(
@@ -357,6 +379,52 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         input,
         started: Instant::now(),
     })
+}
+
+/// 413 `input_too_large` over 64 KiB of input (AP-R15). The output side (256 KiB) is
+/// [`interpret`]'s `output_too_large`.
+fn check_input_cap(input_bytes: i64) -> Result<(), Reply> {
+    if input_bytes > MAX_INPUT_BYTES as i64 {
+        return Err(Reply::error(
+            413,
+            "InvalidArgument",
+            "input_too_large",
+            format!("the input is over {} KiB", MAX_INPUT_BYTES / 1024),
+        ));
+    }
+    Ok(())
+}
+
+fn rate_limiter() -> &'static PerUserLimiter {
+    static LIMITER: OnceLock<PerUserLimiter> = OnceLock::new();
+    LIMITER.get_or_init(PerUserLimiter::new)
+}
+
+/// 429 `rate_limited` with `Retry-After` past 30 calls a minute on one page by one user, burst
+/// 10 (AP-R16). The bucket is per user and page, in memory and per node.
+fn check_rate(
+    limiter: &PerUserLimiter,
+    user_id: &str,
+    page_id: &str,
+    now: std::time::Instant,
+) -> Result<(), Reply> {
+    limiter
+        .try_take_burst(
+            &format!("{user_id}\u{0}{page_id}"),
+            CALLS_PER_MINUTE,
+            CALL_BURST,
+            "app_call",
+            now,
+        )
+        .map_err(|refusal| {
+            Reply::error(
+                429,
+                "ResourceExhausted",
+                "rate_limited",
+                "too many calls on this page, try again soon",
+            )
+            .retry_after(refusal.retry_after_secs)
+        })
 }
 
 /// `page.json` from the version the page points at: the manifest pinned at publish, never the
@@ -405,24 +473,7 @@ async fn pinned_manifest(
 
 // ---- admit, session, forward ---------------------------------------------------------------
 
-type Turn = tokio::sync::OwnedMutexGuard<()>;
-
-/// One call at a time in a Space (design section 2). Wave 4 replaces this with the queue of 4
-/// waiting calls, each for at most 15 s, and answers the next `app_busy`.
-async fn space_turn(space_id: &str) -> Turn {
-    static TURNS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
-    let gate = {
-        let mut map = TURNS
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if map.len() > 1024 {
-            map.retain(|_, g| Arc::strong_count(g) > 1);
-        }
-        map.entry(space_id.to_string()).or_default().clone()
-    };
-    gate.lock_owned().await
-}
+// The Space's turn is `app_queue` (one call at a time, 4 waiting, 15 s at the front).
 
 /// What a call needs from the machine it runs on.
 pub struct Target {
@@ -432,7 +483,17 @@ pub struct Target {
 }
 
 async fn admit(job: &CallJob, ctx: &CallContext) -> Reply {
-    let _turn = space_turn(&ctx.space_id).await;
+    let _turn: Turn = match queues().call_turn(&ctx.space_id).await {
+        Ok(turn) => turn,
+        Err(busy) => {
+            let message = match busy {
+                Busy::Full => "this app already has calls waiting, try again soon",
+                Busy::Timeout => "the app stayed busy for too long, try again soon",
+            };
+            // Never ran: a refusal. The row keeps its key, so a retry replays this answer.
+            return refuse(&job.store, &ctx.call_id, app_busy(message));
+        }
+    };
     let target = match ensure_session(job, ctx).await {
         Ok(t) => t,
         Err(reply) => {
@@ -482,18 +543,19 @@ pub async fn ensure_session(job: &CallJob, ctx: &CallContext) -> Result<Target, 
     let store = &job.store;
     let live = settled_live_session(store, &ctx.space_id).await?;
     if let Some(live) = live {
-        return if live.origin == "app" && live.state == ObservedState::Running {
-            Ok(Target {
-                session_id: live.session_id,
-                vm_id: live.vm_id,
-                cold_start: false,
-            })
-        } else if live.origin == "app" {
-            Err(machine_unavailable("the app machine is not ready"))
-        } else {
-            // Wave 4: a live run's session takes the call and lists it on the receipt.
-            Err(app_busy("an agent run is live in this Space"))
-        };
+        if live.origin == "app" {
+            return if live.state == ObservedState::Running {
+                Ok(Target {
+                    session_id: live.session_id,
+                    vm_id: live.vm_id,
+                    cold_start: false,
+                })
+            } else {
+                Err(machine_unavailable("the app machine is not ready"))
+            };
+        }
+        // A run is live in the Space: the call goes into that run's session (AP-R24).
+        return join_run_session(store, &ctx.space_id, live).await;
     }
     // A run waiting for its resume, or a parked run's reservation, holds the Space too.
     match crate::api::inbox::holding_run_on(store, &ctx.space_id) {
@@ -504,7 +566,58 @@ pub async fn ensure_session(job: &CallJob, ctx: &CallContext) -> Result<Target, 
     start_session(job, ctx).await
 }
 
-/// The Space's live session, after a run that has ended had a moment to let go of it.
+/// The machine of a live run, once it is up. A run that is being stopped or finalized is not
+/// joined ([`settled_live_session`] waited for it); a machine still booting is waited for.
+async fn join_run_session(
+    store: &SqliteWorkflowStore,
+    space_id: &str,
+    mut live: LiveSession,
+) -> Result<Target, Reply> {
+    let deadline = Instant::now() + RUN_BOOT_WAIT;
+    loop {
+        if run_is_ending(store, &live.session_id) {
+            return Err(app_busy("the agent run in this Space is ending"));
+        }
+        match live.state {
+            ObservedState::Running => {
+                return Ok(Target {
+                    session_id: live.session_id,
+                    vm_id: live.vm_id,
+                    cold_start: false,
+                })
+            }
+            ObservedState::Creating | ObservedState::Booting if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                live = match store.live_session_on_workspace(space_id) {
+                    Ok(Some(l)) => l,
+                    Ok(None) => return Err(app_busy("the agent run in this Space is ending")),
+                    Err(_) => return Err(storage_unavailable()),
+                };
+            }
+            _ => return Err(app_busy("the agent run's machine is not ready")),
+        }
+    }
+}
+
+/// A run of this session is over, or being stopped or finalized: its machine goes away.
+fn run_is_ending(store: &SqliteWorkflowStore, session_id: &str) -> bool {
+    if store.session_ends.is_finalizing(session_id) {
+        return true;
+    }
+    store
+        .find_run_id_for_session(session_id)
+        .ok()
+        .flatten()
+        .is_some_and(|run| {
+            store.session_ends.run_stop_recorded(&run)
+                || store
+                    .get_run_state(&run)
+                    .is_ok_and(|state| crate::receipt::is_terminal(&state))
+        })
+}
+
+/// The Space's live session, after a run that has ended had a moment to let go of it (its
+/// finalizer commits the workspace and frees it; the call then starts an app session).
 async fn settled_live_session(
     store: &SqliteWorkflowStore,
     space_id: &str,
@@ -514,15 +627,9 @@ async fn settled_live_session(
         let live = store
             .live_session_on_workspace(space_id)
             .map_err(|_| storage_unavailable())?;
-        let ending = live.as_ref().is_some_and(|l| {
-            l.origin != "app"
-                && store
-                    .find_run_id_for_session(&l.session_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|run| store.get_run_state(&run).ok())
-                    .is_some_and(|state| crate::receipt::is_terminal(&state))
-        });
+        let ending = live
+            .as_ref()
+            .is_some_and(|l| l.origin != "app" && run_is_ending(store, &l.session_id));
         if !ending || Instant::now() >= deadline {
             return Ok(live);
         }
@@ -697,19 +804,7 @@ async fn forward(job: &CallJob, ctx: &CallContext, target: &Target) -> Reply {
     }
     let verdict = match answer {
         Ok(resp) => interpret(ctx, target.cold_start, &resp),
-        Err(AppHandlerCallError::Timeout(m)) => Verdict::failed(
-            status::TIMEOUT,
-            Reply::error(504, "DeadlineExceeded", "handler_timeout", m),
-        ),
-        Err(
-            AppHandlerCallError::MachineUnavailable(m)
-            | AppHandlerCallError::Dial(m)
-            | AppHandlerCallError::Transport(m)
-            | AppHandlerCallError::Protocol(m),
-        ) => Verdict::capacity(machine_unavailable(m)),
-        Err(AppHandlerCallError::Guest { message, .. }) => {
-            Verdict::capacity(machine_unavailable(message))
-        }
+        Err(e) => error_verdict(e),
     };
     let mut reply = verdict.reply;
     let mut final_status = verdict.status;
@@ -736,6 +831,60 @@ async fn forward(job: &CallJob, ctx: &CallContext, target: &Target) -> Reply {
     );
     reply
 }
+
+/// What the call is when the guest did not answer it. A machine that died or a connection
+/// that broke mid-call is `failed` with a stored 503 (AP-R34), and the key stays: a retry
+/// replays this answer instead of running the call again.
+fn error_verdict(err: AppHandlerCallError) -> Verdict {
+    match err {
+        AppHandlerCallError::Timeout(m) => Verdict::failed(
+            status::TIMEOUT,
+            Reply::error(504, "DeadlineExceeded", "handler_timeout", m),
+        ),
+        AppHandlerCallError::MachineUnavailable(m)
+        | AppHandlerCallError::Dial(m)
+        | AppHandlerCallError::Transport(m)
+        | AppHandlerCallError::Protocol(m) => Verdict::capacity(machine_unavailable(m)),
+        AppHandlerCallError::Guest { message, .. } => {
+            Verdict::capacity(machine_unavailable(message))
+        }
+    }
+}
+
+/// The receipt lines of a run (AP-R24): one per app call that ran in the run's session, oldest
+/// first, as `{callId, pageId, version, action, status, by, reportedBy, note}`. The call is the
+/// owner's, and the guest ran it and reported the result: the receipt says so and does not
+/// vouch for what the handler did. Never the input. Empty (the receipt has no `appCalls`) when
+/// the run took no call.
+pub fn receipt_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Value> {
+    let Some(session_id) = store
+        .get_run_spec_context(run_id)
+        .ok()
+        .and_then(|(_, session, _)| session)
+    else {
+        return Vec::new();
+    };
+    store
+        .app_calls_for_session(&session_id)
+        .unwrap_or_default()
+        .iter()
+        .map(|c| {
+            json!({
+                "callId": c.call_id,
+                "pageId": c.page_id,
+                "version": c.version,
+                "action": c.action,
+                "status": c.status,
+                "by": "owner",
+                "reportedBy": "guest",
+                "note": RECEIPT_NOTE,
+            })
+        })
+        .collect()
+}
+
+/// How a receipt line reads (AP-R24).
+pub const RECEIPT_NOTE: &str = "app call by owner, reported by the guest";
 
 /// The one function that runs after a handler returned `ok: true` and before the answer is
 /// stored, inside the Space's turn. Today it does nothing. Lane 5c adds the checkpoint after
@@ -1122,5 +1271,86 @@ mod tests {
         assert!(!cap.release_key);
         let v = interpret(&ctx(), false, &resp(3, ""));
         assert!(!v.release_key);
+    }
+
+    #[test]
+    fn input_over_64_kib_is_413_input_too_large_and_64_kib_itself_passes() {
+        assert!(check_input_cap(MAX_INPUT_BYTES as i64).is_ok());
+        let r = check_input_cap(MAX_INPUT_BYTES as i64 + 1).unwrap_err();
+        assert_eq!(r.http_status, 413);
+        assert_eq!(r.error_code(), Some("input_too_large"));
+        // The size is the input's JSON text, as the row records it.
+        let big = json!({ "note": "x".repeat(MAX_INPUT_BYTES) });
+        let (_, bytes) = input_hash("add", &big);
+        assert_eq!(
+            check_input_cap(bytes).unwrap_err().error_code(),
+            Some("input_too_large")
+        );
+    }
+
+    #[test]
+    fn handler_output_over_256_kib_is_413_output_too_large() {
+        assert_eq!(MAX_STDOUT_BYTES, 256 * 1024);
+        let mut r = resp(0, "x");
+        r.stdout_truncated = true;
+        let v = interpret(&ctx(), false, &r);
+        assert_eq!(v.reply.http_status, 413);
+        assert_eq!(v.reply.error_code(), Some("output_too_large"));
+        assert!(v.ok.is_none());
+    }
+
+    #[test]
+    fn ten_calls_burst_then_429_rate_limited_with_retry_after_then_30_a_minute() {
+        let limiter = PerUserLimiter::new();
+        let t0 = std::time::Instant::now();
+        for i in 0..CALL_BURST {
+            assert!(check_rate(&limiter, "u", "pg_1", t0).is_ok(), "call {i}");
+        }
+        let r = check_rate(&limiter, "u", "pg_1", t0).unwrap_err();
+        assert_eq!(r.http_status, 429);
+        assert_eq!(r.error_code(), Some("rate_limited"));
+        // One token comes back every 2 s at 30 a minute.
+        assert_eq!(r.retry_after, Some(2));
+        // Another page and another user have their own bucket.
+        assert!(check_rate(&limiter, "u", "pg_2", t0).is_ok());
+        assert!(check_rate(&limiter, "v", "pg_1", t0).is_ok());
+        // After 2 s one more call passes, then it is refused again.
+        let t1 = t0 + Duration::from_secs(2);
+        assert!(check_rate(&limiter, "u", "pg_1", t1).is_ok());
+        assert!(check_rate(&limiter, "u", "pg_1", t1).is_err());
+        // A minute of quiet refills the whole burst, and no more.
+        let t2 = t1 + Duration::from_secs(60);
+        for _ in 0..CALL_BURST {
+            assert!(check_rate(&limiter, "u", "pg_1", t2).is_ok());
+        }
+        assert!(check_rate(&limiter, "u", "pg_1", t2).is_err());
+    }
+
+    #[test]
+    fn a_guest_that_dies_mid_call_fails_the_call_and_keeps_its_key() {
+        for err in [
+            AppHandlerCallError::Transport("connection reset".into()),
+            AppHandlerCallError::Protocol("short frame".into()),
+            AppHandlerCallError::Dial("no socket".into()),
+            AppHandlerCallError::MachineUnavailable("no network rule".into()),
+        ] {
+            let v = error_verdict(err);
+            assert_eq!(v.status, "failed");
+            assert_eq!(v.reply.http_status, 503);
+            assert_eq!(v.reply.error_code(), Some("machine_unavailable"));
+            assert_eq!(v.reply.retry_after, Some(RETRY_AFTER_SECS));
+            assert!(!v.release_key);
+        }
+        let v = error_verdict(AppHandlerCallError::Timeout("late".into()));
+        assert_eq!((v.status, v.reply.http_status), ("timeout", 504));
+        assert!(!v.release_key);
+    }
+
+    #[test]
+    fn a_busy_answer_is_429_with_retry_after() {
+        let r = app_busy("x");
+        assert_eq!(r.http_status, 429);
+        assert_eq!(r.error_code(), Some("app_busy"));
+        assert_eq!(r.retry_after, Some(RETRY_AFTER_SECS));
     }
 }
