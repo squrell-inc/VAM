@@ -1339,6 +1339,15 @@ fn validate_step_shape(
             "step_id",
         );
     }
+    // vamd records an outside action's approval under this step id; a playbook step may not use
+    // it, so an approval with it is always the host's (OA-R21).
+    if step.id == RESERVED_OUTSIDE_ACTION_STEP {
+        errors.push(
+            &step_path,
+            "step id 'outside-action' is reserved",
+            "step_id",
+        );
+    }
     reject_retired(errors, &step_path, step);
     let kind = match effective_kind(step.kind) {
         Some(kind) => kind,
@@ -2282,6 +2291,9 @@ fn parse_clause(token: &str) -> Option<Clause<'_>> {
         outcome: None,
     })
 }
+
+/// The step id vamd gives the approval of a page's outside action.
+pub const RESERVED_OUTSIDE_ACTION_STEP: &str = "outside-action";
 
 fn step_id_chars_ok(id: &str) -> bool {
     !id.is_empty()
@@ -4709,6 +4721,17 @@ mod tests {
             steps,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_step_named_outside_action_is_rejected() {
+        let err = playbook_of(vec![task_step("outside-action")])
+            .validate()
+            .expect_err("reserved step id");
+        assert!(err
+            .field_violations
+            .iter()
+            .any(|v| v.field_path == "steps[0]" && v.description.contains("reserved")));
     }
 
     fn task_step(id: &str) -> PlaybookStep {

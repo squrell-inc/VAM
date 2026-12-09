@@ -49,7 +49,7 @@ use crate::workflow::SqliteWorkflowStore;
 
 /// The step id of an outside action's attempt. Approvals on this step never fail or stop the
 /// run they belong to (a run's live session may be the one the action used).
-pub const OUTSIDE_ACTION_STEP: &str = "outside-action";
+pub const OUTSIDE_ACTION_STEP: &str = vam_spec::validation::RESERVED_OUTSIDE_ACTION_STEP;
 /// Run ids of the system runs bound to app sessions for outside actions.
 pub const SYSTEM_RUN_PREFIX: &str = "urn:vam:run:local.vam.dev/acme/oa-";
 /// How long an outside action's lease lasts: past the longest approval wait.
@@ -299,10 +299,18 @@ async fn run<H: ActionHost>(
     args: Value,
     resume: Option<Resume>,
 ) -> Reply {
-    // OA-R23: no machine, nothing sent.
+    // OA-R23: no machine, nothing sent. On an approve, the system run the approval was raised
+    // under ends too (`end_run` never ends a person's run).
+    let resumed_run = resume.as_ref().map(|r| r.run_id.clone());
     let prepared = match host.prepare(row, &args, resume).await {
         Ok(p) => p,
-        Err(reason) => return end(store, row, status::FAILED, &reason, None, None),
+        Err(reason) => {
+            let reply = end(store, row, status::FAILED, &reason, None, None);
+            if let Some(run_id) = resumed_run {
+                host.end_run(&run_id, false);
+            }
+            return reply;
+        }
     };
     let session = Some(prepared.session_id.as_str());
     match host.intent(&prepared.call) {
@@ -320,25 +328,8 @@ async fn run<H: ActionHost>(
             }
         },
         Intent::Suspended(approval_id) => {
-            if let Err(reason) = host.park(&prepared.call, &approval_id) {
-                let _ = store
-                    .effect_get(&prepared.run_id, &row.confirm_id)
-                    .map(|r| {
-                        if r.is_some_and(|r| r.state == crate::effect_store::EffectState::Intended)
-                        {
-                            let _ = store.effect_mark_failed(
-                                &prepared.run_id,
-                                &row.confirm_id,
-                                "approval_not_raised",
-                                None,
-                            );
-                        }
-                    });
-                let reply = end(store, row, status::FAILED, &reason, session, None);
-                host.end_run(&prepared.run_id, false);
-                return reply;
-            }
-            // OA-R21: the args wait with the approval; the tool runs only on approve.
+            // OA-R21: the args wait with the approval; the tool runs only on approve. The row is
+            // `pending_approval` before the approval is raised, so a decision made at once finds it.
             crate::outside_action::keep_args_for_approval(
                 &row.confirm_id,
                 now_secs() + APPROVAL_ARGS_KEEP_SECS,
@@ -360,6 +351,37 @@ async fn run<H: ActionHost>(
                 },
                 &reply,
             );
+            if let Err(reason) = host.park(&prepared.call, &approval_id) {
+                forget_args(&row.confirm_id);
+                let _ = store
+                    .effect_get(&prepared.run_id, &row.confirm_id)
+                    .map(|r| {
+                        if r.is_some_and(|r| r.state == crate::effect_store::EffectState::Intended)
+                        {
+                            let _ = store.effect_mark_failed(
+                                &prepared.run_id,
+                                &row.confirm_id,
+                                "approval_not_raised",
+                                None,
+                            );
+                        }
+                    });
+                let failed =
+                    Reply::ok(json!({ "status": status::FAILED, "record_id": row.call_id }));
+                let _ = store.finish_outside_action(
+                    &row.confirm_id,
+                    status::PENDING_APPROVAL,
+                    &OutsideEnd {
+                        status: status::FAILED,
+                        reason: Some(&reason),
+                        session_id: session,
+                        bytes: None,
+                    },
+                    &failed,
+                );
+                host.end_run(&prepared.run_id, false);
+                return failed;
+            }
             reply
         }
         // OA-R22: denied, nothing sent.
@@ -1087,6 +1109,7 @@ mod tests {
         executed: AtomicUsize,
         parked: AtomicUsize,
         ended: AtomicUsize,
+        park_fails: bool,
     }
 
     fn fake(
@@ -1101,6 +1124,7 @@ mod tests {
             executed: AtomicUsize::new(0),
             parked: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
+            park_fails: false,
         }
     }
 
@@ -1134,6 +1158,9 @@ mod tests {
         }
         fn park(&self, _call: &(), _approval_id: &str) -> Result<(), String> {
             self.parked.fetch_add(1, Ordering::SeqCst);
+            if self.park_fails {
+                return Err("approval_not_raised".to_string());
+            }
             Ok(())
         }
         fn end_run(&self, _run_id: &str, _ok: bool) {
@@ -1289,6 +1316,41 @@ mod tests {
         );
         assert_eq!(approving.executed.load(Ordering::SeqCst), 1);
         assert_eq!(status_of(&w, &cid), status::DONE);
+    }
+
+    /// OA-R21: the action is `pending_approval` before its approval is raised, so a decision
+    /// made at once finds it; when raising fails the action ends `failed` and its run ends.
+    #[tokio::test]
+    async fn outside_action_approval_not_raised_fails_the_action() {
+        let w = world();
+        let mut host = fake(Ok(()), Says::Suspended, Ok(2));
+        host.park_fails = true;
+        let cid = start(&w, "k1", 300);
+        let reply = send(&w, &host, OWNER, &cid, Decision::Confirm).await;
+        assert_eq!(reply.body["status"], "failed");
+        assert_eq!(status_of(&w, &cid), status::FAILED);
+        assert_eq!(host.ended.load(Ordering::SeqCst), 1);
+        assert!(crate::outside_action::take_args(&cid).is_none());
+    }
+
+    /// OA-R23: an approve whose session cannot be had (the page was deleted) ends the action
+    /// `failed` and ends the run the approval was raised under.
+    #[tokio::test]
+    async fn outside_action_approve_without_a_session_ends_its_run() {
+        let w = world();
+        let host = fake(Ok(()), Says::Suspended, Ok(2));
+        let cid = start(&w, "k1", 300);
+        send(&w, &host, OWNER, &cid, Decision::Confirm).await;
+        let approval = "urn:vam:hitl:local.vam.dev/acme/req-k1";
+        journal(&w, &cid, approval);
+        let gone = fake(Err("page_gone"), Says::Authorized, Ok(2));
+        let reply = after_approval_with(&w.store, &gone, approval, "APPROVED")
+            .await
+            .unwrap();
+        assert_eq!(reply.body["status"], "failed");
+        assert_eq!(status_of(&w, &cid), status::FAILED);
+        assert_eq!(gone.ended.load(Ordering::SeqCst), 1);
+        assert_eq!(gone.executed.load(Ordering::SeqCst), 0);
     }
 
     /// OA-R18, OA-R22, OA-R24, OA-R26: cancel and deny send nothing; an expired confirm is 410;
