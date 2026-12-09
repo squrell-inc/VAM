@@ -1,0 +1,20 @@
+{
+ "type": "object",
+ "properties": {
+  "mrr": {
+   "type": "number"
+  },
+  "mrr_change": {
+   "type": "number"
+  },
+  "customers": {
+   "type": "integer"
+  },
+  "churn_rate": {
+   "type": "number"
+  },
+  "churn_high": {
+   "type": "boolean"
+  }
+ }
+}

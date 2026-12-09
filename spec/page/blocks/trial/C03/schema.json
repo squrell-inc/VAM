@@ -1,0 +1,28 @@
+{
+ "type": "object",
+ "properties": {
+  "open_now": {
+   "type": "integer"
+  },
+  "median_response_hours": {
+   "type": "number"
+  },
+  "days": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "day": {
+      "type": "string"
+     },
+     "opened": {
+      "type": "integer"
+     },
+     "closed": {
+      "type": "integer"
+     }
+    }
+   }
+  }
+ }
+}

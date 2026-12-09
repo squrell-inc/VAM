@@ -1,0 +1,23 @@
+{
+ "v": 1,
+ "format": "blocks/1",
+ "page": "page.blocks",
+ "handler": {
+  "command": [
+   "python3",
+   "handler.py"
+  ],
+  "timeoutSecs": 10
+ },
+ "actions": {
+  "mark_done": {
+   "input": {
+    "habit_id": {
+     "type": "integer",
+     "required": true
+    }
+   }
+  }
+ },
+ "snapshot": "snapshot.json"
+}

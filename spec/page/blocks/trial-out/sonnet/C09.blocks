@@ -1,0 +1,7 @@
+root = Page("Service uptime", [table], subtitle: "This month")
+table = Table(data.services, [
+  Col("Service", item.name),
+  Col("Status", Badge(item.status, tone: {up: "success", degraded: "warning", down: "danger"})),
+  Col("Uptime", percent(item.uptime)),
+  Col("Last incident", ago(item.last_incident_at)),
+])

@@ -1,0 +1,19 @@
+root = Page("Timesheet", [total, add, tabs])
+total = Stat("Hours this week", number(data.week_hours, 2))
+add = Form("log_time", [
+  Select("project", "Project", data.projects, required: true),
+  Date("date", "Date", required: true),
+  Number("hours", "Hours", min: 0.25, max: 24, step: 0.25, required: true),
+  Input("note", "Note", multiline: true, maxLength: 500),
+], submit: "Log time")
+tabs = Tabs([
+  Tab("This week", [entries]),
+  Tab("By project", [chart]),
+])
+entries = Table(data.entries, [
+  Col("Date", date(item.date)),
+  Col("Project", item.project),
+  Col("Hours", number(item.hours, 2)),
+  Col("Note", item.note),
+], actions: [Button("Delete", "delete_entry", values: {id: item.id}, tone: "danger")], empty: "No entries yet")
+chart = BarChart(data.by_project, "project", "hours")

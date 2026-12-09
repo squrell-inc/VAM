@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Approval queue</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px;max-width:760px}
+h1{font-size:20px}
+.top{display:flex;gap:32px}.top b{font-size:24px;display:block}
+table{width:100%;border-collapse:collapse;margin-top:8px}
+th,td{text-align:left;padding:6px;border-top:1px solid #eee;vertical-align:top}
+.badge{font-size:12px;padding:1px 6px;border-radius:4px;background:#fef3c7;color:#b45309}
+.approved{background:#dcfce7;color:#15803d}.rejected{background:#fee2e2;color:#b91c1c}
+form{margin:0;display:inline}
+details{display:inline-block}
+</style></head><body>
+<h1>Approval queue</h1>
+<div class="top"><div><b>2</b>Waiting</div><div><b>$2,380</b>Waiting total</div></div>
+<input type="search" name="q" placeholder="Search requests" aria-label="Search requests" style="margin-top:12px;width:240px">
+<table>
+<tr><th>Requester</th><th>Item</th><th>Amount</th><th>Submitted</th><th>Status</th><th></th></tr>
+<tr><td>Dana Cho</td><td>Standing desk</td><td>$680</td><td>2026-12-05 10:12</td><td><span class="badge">waiting</span></td>
+<td><form data-vam-action="approve_request"><input type="hidden" name="id" value="1"><button>Approve</button></form>
+<details><summary>Reject</summary><form data-vam-action="reject_request"><input type="hidden" name="id" value="1"><input name="reason" maxlength="300" placeholder="Reason"><button>Confirm reject</button></form></details></td></tr>
+<tr><td>Raj Patel</td><td>Conference tickets</td><td>$1,700</td><td>2026-12-06 15:40</td><td><span class="badge">waiting</span></td>
+<td><form data-vam-action="approve_request"><input type="hidden" name="id" value="2"><button>Approve</button></form>
+<details><summary>Reject</summary><form data-vam-action="reject_request"><input type="hidden" name="id" value="2"><input name="reason" maxlength="300" placeholder="Reason"><button>Confirm reject</button></form></details></td></tr>
+<tr><td>Mia Lund</td><td>Monitor arm</td><td>$90</td><td>2026-12-01 09:05</td><td><span class="badge approved">approved</span></td><td></td></tr>
+</table>
+</body></html>

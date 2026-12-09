@@ -1,0 +1,41 @@
+{
+ "v": 1,
+ "format": "blocks/1",
+ "page": "page.blocks",
+ "handler": {
+  "command": [
+   "python3",
+   "handler.py"
+  ],
+  "timeoutSecs": 10
+ },
+ "actions": {
+  "add_expense": {
+   "input": {
+    "note": {
+     "type": "string",
+     "required": true,
+     "maxLength": 200
+    },
+    "amount": {
+     "type": "number",
+     "required": true,
+     "min": 0
+    },
+    "category": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "approve": {
+   "input": {
+    "id": {
+     "type": "integer",
+     "required": true
+    }
+   }
+  }
+ },
+ "snapshot": "snapshot.json"
+}

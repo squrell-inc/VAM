@@ -1,0 +1,15 @@
+# expect: ok
+# args: --manifest tests/ref_app.manifest.json --schema tests/ref_app.schema.json
+root = Page("Petty cash", [stats, add, table], updated: data.updated_at)
+stats = Row([Stat("Balance", money(data.balance)), Stat("Waiting", data.pending_count)])
+add = Form("add_expense", [
+  Input("note", "What for", required: true),
+  Number("amount", "Amount", min: 0, step: 0.01, required: true),
+  Select("category", "Category", data.categories, required: true),
+], submit: "Add")
+table = Table(data.expenses, [
+  Col("Date", date(item.date)),
+  Col("What for", item.note),
+  Col("Amount", money(item.amount)),
+  Col("Status", Badge(item.status, tone: {pending: "warning", approved: "success"})),
+], actions: [Button("Approve", "approve", values: {id: item.id}, when: item.status == "pending")], empty: "No expenses yet")

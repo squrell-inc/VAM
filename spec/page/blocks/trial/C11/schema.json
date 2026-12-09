@@ -1,0 +1,28 @@
+{
+ "type": "object",
+ "properties": {
+  "this_month": {
+   "type": "number"
+  },
+  "budget": {
+   "type": "number"
+  },
+  "over_budget": {
+   "type": "boolean"
+  },
+  "months": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "month": {
+      "type": "string"
+     },
+     "spend": {
+      "type": "number"
+     }
+    }
+   }
+  }
+ }
+}

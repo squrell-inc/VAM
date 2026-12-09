@@ -171,6 +171,71 @@ pub struct IdentityRequest {
     /// missing key).
     #[serde(default, rename = "idempotencyKey")]
     pub idempotency_key: Option<IdempotencyKey>,
+    /// A file under `e2e/world/fixtures` sent as the raw request body (not JSON).
+    #[serde(default, rename = "bodyFile")]
+    pub body_file: Option<String>,
+    /// The `Content-Type` of a raw body (`bodyFile` or `padTo`).
+    #[serde(default, rename = "contentType")]
+    pub content_type: Option<String>,
+    /// Pads the raw body with zero bytes up to this length (a body over a limit with no large
+    /// file in the repo). Needs `bodyFile`.
+    #[serde(default, rename = "padTo")]
+    pub pad_to: Option<u64>,
+    /// Response headers to match, by lower-case name: a string (exact), `{ present: bool }` or
+    /// `{ matches: <regex> }`.
+    #[serde(default)]
+    pub headers: Option<std::collections::BTreeMap<String, serde_yaml::Value>>,
+    /// The sha256 (hex) of the answer's bytes: a digest or a `{{remembered}}` word.
+    #[serde(default, rename = "bodySha256")]
+    pub body_sha256: Option<String>,
+}
+
+impl IdentityRequest {
+    /// The step reads or sends raw bytes (a raw body, header matchers or a body digest).
+    pub fn is_raw(&self) -> bool {
+        self.body_file.is_some()
+            || self.pad_to.is_some()
+            || self.headers.is_some()
+            || self.body_sha256.is_some()
+    }
+}
+
+/// One line per header matcher the answer's `headers` do not satisfy.
+pub(super) fn header_problems(
+    headers: &[(String, String)],
+    want: &std::collections::BTreeMap<String, serde_yaml::Value>,
+) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (name, m) in want {
+        let got = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str());
+        let ok = match m {
+            serde_yaml::Value::String(s) => got == Some(s.as_str()),
+            serde_yaml::Value::Mapping(map) => {
+                if let Some(p) = map.get("present").and_then(|v| v.as_bool()) {
+                    got.is_some() == p
+                } else if let Some(re) = map.get("matches").and_then(|v| v.as_str()) {
+                    match (got, regex::Regex::new(re)) {
+                        (Some(g), Ok(re)) => re.is_match(g),
+                        _ => false,
+                    }
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !ok {
+            bad.push(format!(
+                "header {name}: {} (want {})",
+                got.unwrap_or("absent"),
+                serde_yaml::to_string(m).unwrap_or_default().trim()
+            ));
+        }
+    }
+    bad
 }
 
 /// `idempotencyKey` of `identity-request`: a fixed string, or `false` to omit the header.
@@ -892,6 +957,9 @@ impl Engine {
         if x.path.starts_with("/v1/node/models/") && write {
             self.node_records_touched = true;
         }
+        if x.path.starts_with("/v1/node/theme") && write {
+            self.node_theme_touched = true;
+        }
         let idem = match (&x.idempotency_key, write) {
             (Some(IdempotencyKey::Omit(_)), true) => None,
             (Some(IdempotencyKey::Fixed(k)), true) => {
@@ -900,6 +968,19 @@ impl Engine {
             (None, true) => Some(self.api.fresh_key()),
             _ => None,
         };
+        if x.is_raw() {
+            return self.identity_request_raw(
+                x,
+                method,
+                &path,
+                &want,
+                &bearer,
+                idem.as_deref(),
+                contains,
+                lacks,
+                fields,
+            );
+        }
         let r = self
             .api
             .call_keyed(method, &path, body.as_ref(), Some(&bearer), idem.as_deref())
@@ -946,6 +1027,104 @@ impl Engine {
                         scrub(&seen, &[&bearer]),
                     ))
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// The raw variant of `identity_request`: a file as the body, headers and a digest on the answer.
+    #[allow(clippy::too_many_arguments)]
+    fn identity_request_raw(
+        &mut self,
+        x: &IdentityRequest,
+        method: reqwest::Method,
+        path: &str,
+        want: &str,
+        bearer: &str,
+        idem: Option<&str>,
+        contains: Option<String>,
+        lacks: Option<String>,
+        fields: Option<std::collections::BTreeMap<String, serde_yaml::Value>>,
+    ) -> Result<(), Fail> {
+        let body = match &x.body_file {
+            Some(f) => {
+                let file = std::path::Path::new("e2e")
+                    .join("world")
+                    .join("fixtures")
+                    .join(f);
+                let mut bytes = std::fs::read(&file).map_err(|e| {
+                    Fail::new(
+                        Class::Harness,
+                        format!("read `bodyFile` {f}"),
+                        format!("{}: {e}", file.display()),
+                    )
+                })?;
+                if let Some(n) = x.pad_to {
+                    if (bytes.len() as u64) < n {
+                        bytes.resize(n as usize, 0);
+                    }
+                }
+                Some(bytes)
+            }
+            None => None,
+        };
+        let r = self
+            .api
+            .call_raw(
+                method,
+                path,
+                body,
+                x.content_type.as_deref(),
+                Some(bearer),
+                idem,
+            )
+            .map_err(conn)?;
+        let text = String::from_utf8_lossy(&r.bytes).into_owned();
+        let seen = scrub(&format!("{} {}", r.status, text), &[bearer]);
+        if r.status != x.status {
+            return Err(product(want.to_string(), seen));
+        }
+        if let Some(sub) = &contains {
+            if !text.contains(sub.as_str()) {
+                return Err(product(format!("{want} with `{sub}`"), seen));
+            }
+        }
+        if let Some(sub) = &lacks {
+            if text.contains(sub.as_str()) {
+                return Err(product(format!("{want} without `{sub}`"), seen));
+            }
+        }
+        if let Some(fields) = fields {
+            let json = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            let bad = super::field_problems(&json, &fields);
+            if !bad.is_empty() {
+                return Err(product(
+                    format!("{want} with the expected fields"),
+                    scrub(&bad.join("; "), &[bearer]),
+                ));
+            }
+        }
+        if let Some(h) = &x.headers {
+            let bad = header_problems(&r.headers, h);
+            if !bad.is_empty() {
+                return Err(product(
+                    format!("{want} with the expected headers"),
+                    bad.join("; "),
+                ));
+            }
+        }
+        if let Some(d) = &x.body_sha256 {
+            use sha2::{Digest, Sha256};
+            let want_hex = self.expand(d, false)?;
+            let got: String = Sha256::digest(&r.bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if !got.eq_ignore_ascii_case(&want_hex) {
+                return Err(product(
+                    format!("{want} with body sha256 {want_hex}"),
+                    format!("sha256 {got}"),
+                ));
             }
         }
         Ok(())
@@ -1072,6 +1251,18 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_matchers() {
+        let h = vec![("etag".to_string(), "\"ab12\"".to_string())];
+        let want: std::collections::BTreeMap<String, serde_yaml::Value> =
+            serde_yaml::from_str("{ etag: { matches: \"ab12\" }, x-missing: { present: false } }")
+                .unwrap();
+        assert!(header_problems(&h, &want).is_empty());
+        let want: std::collections::BTreeMap<String, serde_yaml::Value> =
+            serde_yaml::from_str("{ etag: \"ab12\", x-missing: { present: true } }").unwrap();
+        assert_eq!(header_problems(&h, &want).len(), 2);
+    }
 
     #[test]
     fn steps_parse_with_defaults_and_reject_unknown_keys() {

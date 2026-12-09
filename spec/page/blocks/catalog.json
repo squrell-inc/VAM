@@ -1,0 +1,1053 @@
+{
+ "format": "blocks/1",
+ "tokens": {
+  "tone": [
+   "neutral",
+   "accent",
+   "muted",
+   "info",
+   "success",
+   "warning",
+   "danger"
+  ],
+  "size": [
+   "small",
+   "medium",
+   "large"
+  ],
+  "gap": [
+   "small",
+   "medium",
+   "large"
+  ]
+ },
+ "token_hints": {
+  "red": "danger",
+  "error": "danger",
+  "green": "success",
+  "ok": "success",
+  "blue": "accent",
+  "primary": "accent",
+  "brand": "accent",
+  "grey": "muted",
+  "gray": "muted",
+  "secondary": "muted",
+  "yellow": "warning",
+  "orange": "warning",
+  "amber": "warning",
+  "default": "neutral",
+  "normal": "neutral",
+  "sm": "small",
+  "md": "medium",
+  "lg": "large",
+  "big": "large"
+ },
+ "style_props": [
+  "background",
+  "bg",
+  "class",
+  "color",
+  "colour",
+  "css",
+  "font",
+  "height_px",
+  "margin",
+  "padding",
+  "style",
+  "variant",
+  "width"
+ ],
+ "aliases": {
+  "Card": "Section",
+  "Container": "Column",
+  "Stack": "Column",
+  "VStack": "Column",
+  "HStack": "Row",
+  "Label": "Text",
+  "Paragraph": "Text",
+  "Title": "Heading",
+  "Metric": "Stat",
+  "Kpi": "Stat",
+  "KPI": "Stat",
+  "TextField": "Input",
+  "TextInput": "Input",
+  "TextArea": "Input",
+  "Checkbox": "Toggle",
+  "Switch": "Toggle",
+  "DatePicker": "Date",
+  "Dropdown": "Select",
+  "Chart": "BarChart",
+  "Tag": "Badge",
+  "Pill": "Badge",
+  "ProgressBar": "Progress",
+  "Divider": "Column",
+  "Each": "List",
+  "Repeat": "List",
+  "Field": "KeyValue",
+  "Pair": "KeyValue",
+  "Anchor": "Link",
+  "Img": "Image",
+  "Action": "Button",
+  "Spacer": "Column"
+ },
+ "common_props": [
+  {
+   "name": "when",
+   "type": "cond"
+  },
+  {
+   "name": "span",
+   "type": "int:1-4"
+  }
+ ],
+ "field_components": [
+  "Input",
+  "Number",
+  "Select",
+  "Date",
+  "Toggle"
+ ],
+ "cell_components": [
+  "Badge",
+  "Link",
+  "Progress",
+  "Text"
+ ],
+ "formats": [
+  {
+   "name": "money",
+   "first": "number",
+   "args": [
+    "string"
+   ],
+   "doc": "money(v) or money(v, \"EUR\")"
+  },
+  {
+   "name": "number",
+   "first": "number",
+   "args": [
+    "int:0-6"
+   ],
+   "doc": "number(v) or number(v, 1)"
+  },
+  {
+   "name": "percent",
+   "first": "number",
+   "args": [
+    "int:0-6"
+   ],
+   "doc": "percent(v): v is a fraction, 0.25 shows 25%"
+  },
+  {
+   "name": "date",
+   "first": "string",
+   "args": [],
+   "doc": "date(v): ISO date or datetime"
+  },
+  {
+   "name": "datetime",
+   "first": "string",
+   "args": [],
+   "doc": "datetime(v)"
+  },
+  {
+   "name": "ago",
+   "first": "string",
+   "args": [],
+   "doc": "ago(v): '3 days ago'"
+  }
+ ],
+ "components": [
+  {
+   "name": "Page",
+   "group": "Layout",
+   "painted": true,
+   "positional": [
+    "title",
+    "children"
+   ],
+   "props": [
+    {
+     "name": "title",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "subtitle",
+     "type": "text"
+    },
+    {
+     "name": "updated",
+     "type": "value"
+    }
+   ],
+   "placement": "root"
+  },
+  {
+   "name": "Section",
+   "group": "Layout",
+   "painted": true,
+   "positional": [
+    "title",
+    "children"
+   ],
+   "props": [
+    {
+     "name": "title",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "subtitle",
+     "type": "text"
+    },
+    {
+     "name": "collapsed",
+     "type": "bool",
+     "default": false
+    }
+   ]
+  },
+  {
+   "name": "Row",
+   "group": "Layout",
+   "painted": true,
+   "positional": [
+    "children"
+   ],
+   "props": [
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "gap",
+     "type": "gap",
+     "default": "medium"
+    },
+    {
+     "name": "align",
+     "type": "enum:start|center|end|between",
+     "default": "start"
+    }
+   ]
+  },
+  {
+   "name": "Column",
+   "group": "Layout",
+   "painted": true,
+   "positional": [
+    "children"
+   ],
+   "props": [
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "gap",
+     "type": "gap",
+     "default": "medium"
+    }
+   ]
+  },
+  {
+   "name": "Grid",
+   "group": "Layout",
+   "painted": true,
+   "positional": [
+    "children"
+   ],
+   "props": [
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "cols",
+     "type": "int:1-4",
+     "default": 2
+    },
+    {
+     "name": "gap",
+     "type": "gap",
+     "default": "medium"
+    }
+   ]
+  },
+  {
+   "name": "Tabs",
+   "group": "Layout",
+   "painted": true,
+   "positional": [
+    "tabs"
+   ],
+   "props": [
+    {
+     "name": "tabs",
+     "type": "tabs",
+     "required": true
+    }
+   ]
+  },
+  {
+   "name": "Tab",
+   "group": "Layout",
+   "painted": false,
+   "positional": [
+    "label",
+    "children"
+   ],
+   "props": [
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    }
+   ],
+   "placement": "tabs"
+  },
+  {
+   "name": "Heading",
+   "group": "Content",
+   "painted": true,
+   "positional": [
+    "text"
+   ],
+   "props": [
+    {
+     "name": "text",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "level",
+     "type": "int:1-3",
+     "default": 2
+    }
+   ]
+  },
+  {
+   "name": "Text",
+   "group": "Content",
+   "painted": true,
+   "positional": [
+    "text"
+   ],
+   "props": [
+    {
+     "name": "text",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "tone",
+     "type": "tone",
+     "default": "neutral"
+    },
+    {
+     "name": "size",
+     "type": "size",
+     "default": "medium"
+    }
+   ]
+  },
+  {
+   "name": "Stat",
+   "group": "Content",
+   "painted": true,
+   "positional": [
+    "label",
+    "value"
+   ],
+   "props": [
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "value",
+     "type": "value",
+     "required": true
+    },
+    {
+     "name": "delta",
+     "type": "value"
+    },
+    {
+     "name": "good",
+     "type": "enum:up|down",
+     "default": "up"
+    },
+    {
+     "name": "hint",
+     "type": "text"
+    },
+    {
+     "name": "tone",
+     "type": "tone",
+     "default": "neutral"
+    }
+   ]
+  },
+  {
+   "name": "Badge",
+   "group": "Content",
+   "painted": true,
+   "positional": [
+    "text"
+   ],
+   "props": [
+    {
+     "name": "text",
+     "type": "value",
+     "required": true
+    },
+    {
+     "name": "tone",
+     "type": "tonemap",
+     "default": "neutral"
+    }
+   ]
+  },
+  {
+   "name": "Progress",
+   "group": "Content",
+   "painted": true,
+   "positional": [
+    "value"
+   ],
+   "props": [
+    {
+     "name": "value",
+     "type": "num",
+     "required": true
+    },
+    {
+     "name": "max",
+     "type": "num",
+     "default": 100
+    },
+    {
+     "name": "label",
+     "type": "text"
+    },
+    {
+     "name": "tone",
+     "type": "tone",
+     "default": "accent"
+    }
+   ]
+  },
+  {
+   "name": "KeyValue",
+   "group": "Content",
+   "painted": true,
+   "positional": [
+    "label",
+    "value"
+   ],
+   "props": [
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "value",
+     "type": "value",
+     "required": true
+    }
+   ]
+  },
+  {
+   "name": "Image",
+   "group": "Content",
+   "painted": true,
+   "positional": [
+    "src",
+    "alt"
+   ],
+   "props": [
+    {
+     "name": "src",
+     "type": "asset",
+     "required": true
+    },
+    {
+     "name": "alt",
+     "type": "string",
+     "required": true
+    },
+    {
+     "name": "size",
+     "type": "size",
+     "default": "medium"
+    }
+   ]
+  },
+  {
+   "name": "Link",
+   "group": "Content",
+   "painted": true,
+   "positional": [
+    "label",
+    "url"
+   ],
+   "props": [
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "url",
+     "type": "url",
+     "required": true
+    }
+   ]
+  },
+  {
+   "name": "Table",
+   "group": "Data",
+   "painted": true,
+   "positional": [
+    "rows",
+    "columns"
+   ],
+   "props": [
+    {
+     "name": "rows",
+     "type": "source",
+     "required": true
+    },
+    {
+     "name": "columns",
+     "type": "cols",
+     "required": true
+    },
+    {
+     "name": "actions",
+     "type": "buttons"
+    },
+    {
+     "name": "empty",
+     "type": "text",
+     "default": "Nothing yet"
+    },
+    {
+     "name": "search",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "sort",
+     "type": "bool",
+     "default": true
+    },
+    {
+     "name": "limit",
+     "type": "int:1-200",
+     "default": 50
+    }
+   ],
+   "placement": "not_in_row"
+  },
+  {
+   "name": "Col",
+   "group": "Data",
+   "painted": false,
+   "positional": [
+    "label",
+    "value"
+   ],
+   "props": [
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "value",
+     "type": "cell",
+     "required": true
+    },
+    {
+     "name": "align",
+     "type": "enum:start|center|end"
+    }
+   ],
+   "placement": "columns"
+  },
+  {
+   "name": "List",
+   "group": "Data",
+   "painted": true,
+   "positional": [
+    "rows",
+    "template"
+   ],
+   "props": [
+    {
+     "name": "rows",
+     "type": "source",
+     "required": true
+    },
+    {
+     "name": "template",
+     "type": "template",
+     "required": true
+    },
+    {
+     "name": "empty",
+     "type": "text",
+     "default": "Nothing yet"
+    },
+    {
+     "name": "limit",
+     "type": "int:1-200",
+     "default": 50
+    }
+   ],
+   "placement": "not_in_row"
+  },
+  {
+   "name": "BarChart",
+   "group": "Charts",
+   "painted": true,
+   "positional": [
+    "rows",
+    "x",
+    "y"
+   ],
+   "props": [
+    {
+     "name": "rows",
+     "type": "source",
+     "required": true
+    },
+    {
+     "name": "x",
+     "type": "field",
+     "required": true
+    },
+    {
+     "name": "y",
+     "type": "series",
+     "required": true
+    },
+    {
+     "name": "names",
+     "type": "strlist"
+    },
+    {
+     "name": "stacked",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "horizontal",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "height",
+     "type": "size",
+     "default": "medium"
+    }
+   ],
+   "placement": "not_in_row"
+  },
+  {
+   "name": "LineChart",
+   "group": "Charts",
+   "painted": true,
+   "positional": [
+    "rows",
+    "x",
+    "y"
+   ],
+   "props": [
+    {
+     "name": "rows",
+     "type": "source",
+     "required": true
+    },
+    {
+     "name": "x",
+     "type": "field",
+     "required": true
+    },
+    {
+     "name": "y",
+     "type": "series",
+     "required": true
+    },
+    {
+     "name": "names",
+     "type": "strlist"
+    },
+    {
+     "name": "area",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "height",
+     "type": "size",
+     "default": "medium"
+    }
+   ],
+   "placement": "not_in_row"
+  },
+  {
+   "name": "PieChart",
+   "group": "Charts",
+   "painted": true,
+   "positional": [
+    "rows",
+    "label",
+    "value"
+   ],
+   "props": [
+    {
+     "name": "rows",
+     "type": "source",
+     "required": true
+    },
+    {
+     "name": "label",
+     "type": "field",
+     "required": true
+    },
+    {
+     "name": "value",
+     "type": "fieldnum",
+     "required": true
+    },
+    {
+     "name": "donut",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "height",
+     "type": "size",
+     "default": "medium"
+    }
+   ],
+   "placement": "not_in_row"
+  },
+  {
+   "name": "Form",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "action",
+    "fields"
+   ],
+   "props": [
+    {
+     "name": "action",
+     "type": "name",
+     "required": true
+    },
+    {
+     "name": "fields",
+     "type": "fields",
+     "required": true
+    },
+    {
+     "name": "submit",
+     "type": "text",
+     "default": "Save"
+    },
+    {
+     "name": "values",
+     "type": "vmap"
+    },
+    {
+     "name": "confirm",
+     "type": "text"
+    },
+    {
+     "name": "tone",
+     "type": "enum:accent|neutral|danger",
+     "default": "accent"
+    }
+   ],
+   "placement": "not_in_form"
+  },
+  {
+   "name": "Input",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "name",
+    "label"
+   ],
+   "props": [
+    {
+     "name": "name",
+     "type": "name",
+     "required": true
+    },
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "required",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "placeholder",
+     "type": "string"
+    },
+    {
+     "name": "value",
+     "type": "value"
+    },
+    {
+     "name": "multiline",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "maxLength",
+     "type": "int:1-4000"
+    }
+   ],
+   "field": true,
+   "placement": "form_field"
+  },
+  {
+   "name": "Number",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "name",
+    "label"
+   ],
+   "props": [
+    {
+     "name": "name",
+     "type": "name",
+     "required": true
+    },
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "required",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "min",
+     "type": "num"
+    },
+    {
+     "name": "max",
+     "type": "num"
+    },
+    {
+     "name": "step",
+     "type": "num"
+    },
+    {
+     "name": "value",
+     "type": "num"
+    },
+    {
+     "name": "placeholder",
+     "type": "string"
+    }
+   ],
+   "field": true,
+   "placement": "form_field"
+  },
+  {
+   "name": "Select",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "name",
+    "label",
+    "options"
+   ],
+   "props": [
+    {
+     "name": "name",
+     "type": "name",
+     "required": true
+    },
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "options",
+     "type": "options",
+     "required": true
+    },
+    {
+     "name": "required",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "value",
+     "type": "value"
+    },
+    {
+     "name": "placeholder",
+     "type": "string"
+    }
+   ],
+   "field": true,
+   "placement": "form_field"
+  },
+  {
+   "name": "Date",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "name",
+    "label"
+   ],
+   "props": [
+    {
+     "name": "name",
+     "type": "name",
+     "required": true
+    },
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "required",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "value",
+     "type": "value"
+    },
+    {
+     "name": "min",
+     "type": "string"
+    },
+    {
+     "name": "max",
+     "type": "string"
+    }
+   ],
+   "field": true,
+   "placement": "form_field"
+  },
+  {
+   "name": "Toggle",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "name",
+    "label"
+   ],
+   "props": [
+    {
+     "name": "name",
+     "type": "name",
+     "required": true
+    },
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "value",
+     "type": "boolv"
+    }
+   ],
+   "field": true,
+   "placement": "form_field"
+  },
+  {
+   "name": "Button",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "label",
+    "action"
+   ],
+   "props": [
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "action",
+     "type": "name",
+     "required": true
+    },
+    {
+     "name": "values",
+     "type": "vmap"
+    },
+    {
+     "name": "confirm",
+     "type": "text"
+    },
+    {
+     "name": "tone",
+     "type": "enum:accent|neutral|danger",
+     "default": "accent"
+    }
+   ],
+   "placement": "not_in_form"
+  },
+  {
+   "name": "Html",
+   "group": "Escape",
+   "painted": true,
+   "positional": [
+    "html"
+   ],
+   "props": [
+    {
+     "name": "html",
+     "type": "html",
+     "required": true
+    }
+   ]
+  }
+ ]
+}
