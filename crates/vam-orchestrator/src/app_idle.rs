@@ -1,7 +1,7 @@
 //! Ending an app session (AP-R25, AP-R26): the idle sweep and the run start.
 //!
 //! An app session is the machine vamd starts for a call when the Space has none (`origin =
-//! 'app'`). Two things end it, both through the Space's turn (`app_queue`) so neither can race
+//! 'app'`). Three things end it, both through the Space's turn (`app_queue`) so neither can race
 //! a call:
 //!
 //! * [`sweep_idle_app_sessions`] (a ~10 s tick in `vamd`): an app session with no run and no call
@@ -12,6 +12,11 @@
 //!   (waiting calls do not start while it holds it), then ends the app session, committing the
 //!   workspace, before the run boots as today. The guard it returns is held until the run's
 //!   session row exists, so no call starts a new app session in between.
+//!
+//! * [`end_live_app_sessions_for_shutdown`]: vamd on SIGTERM or SIGINT ends every live app
+//!   session the same way (after the running call, if any, finishes), so a graceful stop leaves
+//!   no machine, state directory or socket behind and every app workspace is committed. A killed
+//!   vamd leaves them to its next start's settle.
 //!
 //! Ending is `SessionManager::terminate_session` (the full end: it commits the workspace tree
 //! and releases the workspace lock), then the lock release the idle-TTL sweep also does.
@@ -96,6 +101,28 @@ impl SqliteWorkflowStore {
     }
 }
 
+impl SqliteWorkflowStore {
+    /// Every app session (`origin = 'app'`) that is not ended or ending, idle or not.
+    pub fn live_app_sessions(&self) -> Result<Vec<IdleSession>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT session_id, workspace_id FROM sessions
+             WHERE origin = 'app'
+               AND observed_state NOT IN ('TERMINATING', 'TERMINATED', 'FAILED')
+               AND desired_state != 'TERMINATED'
+             ORDER BY updated_at",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(IdleSession {
+                session_id: row.get(0)?,
+                workspace_id: row.get(1)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(OrchestratorError::Database)
+    }
+}
+
 /// Ends the idle app sessions through `end` and returns how many it ended. A Space whose turn
 /// is held (a call runs or waits, or a run is starting) is skipped until the next tick, and a
 /// session that a call touched between the first look and the turn is left alone.
@@ -131,6 +158,65 @@ where
         }
     }
     Ok(ended)
+}
+
+/// Ends every live app session through `end`, all at once, each under its Space's turn (a
+/// running call finishes first, up to `call_wait`; no new call starts meanwhile). Returns how
+/// many ended. A Space whose call does not finish in time is left, and so is a session `end`
+/// fails on: both are logged.
+pub async fn end_live_app_sessions_with<F, Fut>(
+    store: &SqliteWorkflowStore,
+    spaces: &SpaceQueues,
+    call_wait: Duration,
+    end: F,
+) -> Result<usize, OrchestratorError>
+where
+    F: Fn(IdleSession) -> Fut,
+    Fut: Future<Output = Result<(), OrchestratorError>>,
+{
+    let jobs = store.live_app_sessions()?.into_iter().map(|live| {
+        let end = &end;
+        async move {
+            let _turn = match spaces.run_start(&live.workspace_id, call_wait).await {
+                Ok(guard) => guard,
+                Err(_) => {
+                    tracing::warn!(
+                        "[orchestrator] shutdown: app session '{}' not ended, a call is still running",
+                        live.session_id
+                    );
+                    return false;
+                }
+            };
+            let session_id = live.session_id.clone();
+            match end(live).await {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::error!(
+                        "[orchestrator] shutdown: failed to end app session '{session_id}': {e}"
+                    );
+                    false
+                }
+            }
+        }
+    });
+    Ok(futures_util::future::join_all(jobs)
+        .await
+        .into_iter()
+        .filter(|ended| *ended)
+        .count())
+}
+
+/// vamd's graceful stop: commits and ends every live app session (AP-R26, shutdown).
+pub async fn end_live_app_sessions_for_shutdown(
+    store: &SqliteWorkflowStore,
+    manager: &SessionManager,
+    layout: &vam_storage::Drive9Layout,
+    call_wait: Duration,
+) -> Result<usize, OrchestratorError> {
+    end_live_app_sessions_with(store, queues(), call_wait, |live| async move {
+        end_app_session(manager, layout, &live.session_id, &live.workspace_id).await
+    })
+    .await
 }
 
 fn now_secs() -> i64 {
@@ -367,5 +453,68 @@ mod tests {
         .unwrap();
         assert_eq!(n, 0);
         assert_eq!(store.idle_app_sessions(NOW, 300, None).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn shutdown_ends_every_live_app_session_after_a_running_call() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        // Fresh sessions too: the shutdown does not wait for idleness.
+        app_session(&store, "a", "ws-a", NOW);
+        app_session(&store, "b", "ws-b", NOW);
+        app_session(&store, "gone", "ws-gone", NOW);
+        store
+            .update_observed_state("gone", ObservedState::Terminated)
+            .unwrap();
+        // A run's own session is not an app session.
+        store
+            .create_session_with_owner("run-sess", None, "vm-run", "ws-r", "default", "u")
+            .unwrap();
+        let spaces = std::sync::Arc::new(SpaceQueues::default());
+        // A call holds ws-b and lets go shortly after: the shutdown waits for it.
+        let call = spaces.call_turn("ws-b").await.unwrap();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(call);
+        });
+        let ended = std::sync::Mutex::new(Vec::new());
+        let n = end_live_app_sessions_with(&store, &spaces, Duration::from_secs(5), |live| {
+            ended.lock().unwrap().push(live.session_id);
+            async { Ok(()) }
+        })
+        .await
+        .unwrap();
+        release.await.unwrap();
+        assert_eq!(n, 2);
+        let mut got = ended.into_inner().unwrap();
+        got.sort();
+        assert_eq!(got, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn shutdown_leaves_a_space_whose_call_outlasts_the_wait_and_counts_only_ends() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        app_session(&store, "a", "ws-a", NOW);
+        app_session(&store, "b", "ws-b", NOW);
+        let spaces = SpaceQueues::default();
+        let _call = spaces.call_turn("ws-b").await.unwrap();
+        let n = end_live_app_sessions_with(&store, &spaces, Duration::from_millis(50), |live| {
+            let fail = live.session_id == "zzz";
+            async move {
+                if fail {
+                    Err(OrchestratorError::StorageUnavailable)
+                } else {
+                    Ok(())
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(n, 1);
+        let n = end_live_app_sessions_with(&store, &spaces, Duration::from_secs(1), |_| async {
+            Err(OrchestratorError::StorageUnavailable)
+        })
+        .await
+        .unwrap();
+        assert_eq!(n, 0);
     }
 }

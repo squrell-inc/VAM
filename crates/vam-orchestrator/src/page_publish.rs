@@ -873,10 +873,12 @@ struct Read<T> {
     files: HashMap<String, Vec<u8>>,
 }
 
-/// One reading job: it asks its [`FileSource`] only for what it needs. On an image it runs again
+type JobFn<T> = Arc<dyn Fn(&dyn PageFiles) -> Result<T, PublishError> + Send + Sync>;
+
+/// One reading job: it asks its [`PageFiles`] only for what it needs. On an image it runs again
 /// for each set of files the last run asked for that were not read yet, so it must be repeatable.
 struct Job<T> {
-    run: Arc<dyn Fn(&dyn PageFiles) -> Result<T, PublishError> + Send + Sync>,
+    run: JobFn<T>,
     /// An app check: it lists the app folder (to choose the files to pin) and gets the longer
     /// budget its larger read needs.
     app: bool,
@@ -1758,15 +1760,13 @@ mod tests {
 
     #[test]
     fn unknown_kinds_are_not_supported_and_card_and_app_are_accepted() {
-        for kind in ["nope"] {
-            let mut v = ok_args();
-            v[1] = ("kind", s(kind));
-            let err = parse_args(&args(&v)).unwrap_err();
-            assert!(
-                matches!(&err, PublishError::Typed(t) if t.starts_with("kind_not_supported")),
-                "{kind}: {err:?}"
-            );
-        }
+        let mut v = ok_args();
+        v[1] = ("kind", s("nope"));
+        let err = parse_args(&args(&v)).unwrap_err();
+        assert!(
+            matches!(&err, PublishError::Typed(t) if t.starts_with("kind_not_supported")),
+            "{err:?}"
+        );
         let mut v = ok_args();
         v[1] = ("kind", s("deck"));
         assert_eq!(parse_args(&args(&v)).unwrap().kind, "deck");

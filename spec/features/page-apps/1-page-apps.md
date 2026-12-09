@@ -190,7 +190,7 @@ Proves: a-run-start-ends-the-idle-app-machine-first
 Contract: POST /v1/runs, 200
 Status: met
 
-**AP-R26** WHEN an app session with no run has had no call for `VAMD_APP_IDLE_SECS` (default 300) THE SYSTEM SHALL commit the workspace and end it; the sweep touches only `origin = 'app'` sessions.
+**AP-R26** WHEN an app session with no run has had no call for `VAMD_APP_IDLE_SECS` (default 300) THE SYSTEM SHALL commit the workspace and end it; the sweep touches only `origin = 'app'` sessions. WHEN vamd stops on SIGTERM or SIGINT THE SYSTEM SHALL do the same for every live app session (after a running call finishes), so a graceful stop leaves no machine, state directory or socket.
 Proves: an-idle-app-machine-ends-and-the-workspace-is-committed
 Status: met
 
@@ -320,3 +320,4 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-08 | AP-R40 | B | coordinator 21:07Z (extra field on an approved route) | W0 | An app version's `GET /v1/pages/{id}` adds `version.files: [{path, bytes}]` for the share dialog (G4). |
 | 2026-12-08 | AP-R18, AP-R20 | A | coordinator 21:07Z (plan) | W0 | Gate refusals store their answer and replay; a call with no key gets a row with a NULL key; "recorded" is proved by replay (G1, G2). |
 | 2026-12-08 | AP-R37, AP-R1 | A | coordinator 21:07Z (plan) | W0 | The tick is lane 1's pressed state and rollback (G6); for kind `app`, `path` names `page.json` and lane 2's caps count every pinned file (G7). Template routes use scope `runs:write` (copy `sessions:write`). |
+| 2026-12-09 | AP-R26 | B | pending (raised by the check-leftovers CI failure on PR 365) | W4 | A graceful vamd stop commits and ends every live app session, so app sessions do not outlive the node. The e2e runner deletes the pages a publishing scenario's identities own at teardown (the shared org-admin key lists app pages). |
