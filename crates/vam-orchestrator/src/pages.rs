@@ -475,6 +475,34 @@ impl SqliteWorkflowStore {
     }
 
     /// A page's versions, newest first.
+    /// The thread a page's refresh runs use, once the first refresh made it (DB-R24).
+    pub fn page_refresh_thread(&self, page_id: &str) -> Result<Option<String>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT refresh_thread_id FROM pages WHERE page_id = ?1",
+                params![page_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .filter(|t| !t.is_empty()))
+    }
+
+    /// Stores the page's refresh thread (the first refresh, or a replacement for a gone one).
+    pub fn set_page_refresh_thread(
+        &self,
+        page_id: &str,
+        thread_id: &str,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.pages_conn()?;
+        conn.execute(
+            "UPDATE pages SET refresh_thread_id = ?2 WHERE page_id = ?1",
+            params![page_id, thread_id],
+        )?;
+        Ok(())
+    }
+
     pub fn list_page_versions(&self, page_id: &str) -> Result<Vec<VersionRow>, OrchestratorError> {
         let conn = self.pages_conn()?;
         let mut stmt = conn.prepare(&format!(
@@ -534,6 +562,8 @@ impl SqliteWorkflowStore {
             "DELETE FROM page_versions WHERE page_id = ?1",
             params![page_id],
         )?;
+        // DB-R15: every pin of the page goes in the same transaction.
+        crate::pins::delete_rows_of_page(&tx, page_id)?;
         tx.execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;
         tx.commit()?;
         Ok(Some((space, hashes)))

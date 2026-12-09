@@ -49,7 +49,7 @@ fn bad(msg: &str) -> ApiError {
     OrchestratorError::InvalidContract(msg.to_string()).into()
 }
 
-fn page_json(state: &AppState, row: &PageRow) -> Value {
+pub(crate) fn page_json(state: &AppState, row: &PageRow) -> Value {
     let name = crate::delegation::agent_label(&state.store, &row.owner_user_id, &row.agent_urn);
     let display = state
         .store
@@ -71,6 +71,8 @@ fn page_json(state: &AppState, row: &PageRow) -> Value {
         "agent": { "urn": row.agent_urn, "name": name },
         "owner": { "userId": row.owner_user_id, "displayName": display },
         "currentVersion": row.current_version,
+        // DB class A: the thread the page was published from, so "open in chat" can open it.
+        "originThreadId": row.origin_thread_id,
         "createdAt": rfc3339(row.created_at),
         "updatedAt": rfc3339(row.updated_at),
         "templateScope": row.template_scope,
