@@ -1,0 +1,53 @@
+# Proves: SR-R25, SR-R26
+id: a-refresh-the-agent-may-no-longer-make-keeps-the-old-data
+title: A refresh the agent may no longer make keeps the old data and says why
+description: >
+  Two members' cards, one per agent. For the first, an administrator restricts the agent so the member loses access: the refresh answers 200 kept with reason agent_access_revoked and the old data. For the second, the agent's policy asks before list_issues, the member approved it in the run, and the refresh, which has no one to ask, answers kept with reason agent_lost_tool. The mock Linear server sees only the two runs' own list_issues.
+tags: [chat, connectors, approval]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - org-administrator
+  - mock-linear-server
+  - agent-that-reads-linear
+  - agent-that-asks-before-reading-linear
+when:
+  - connector-node: { id: linear, enabled: true, as: org-administrator }
+  - connector-connect: { id: linear, piece: mock-linear-server, as: org-member }
+  - chat: { text: "e2e-step:read Read my issues", agent: agent-that-reads-linear, as: org-member }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: runa } }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{runa}}", callId: mock_a-refresh-the-agent-may-no-longer-make-keeps-the-old-data_1_read_1 }, remember: { field: pinId, as: pina } }
+  - identity-request: { as: org-member, credential: key, method: put, path: "/v1/pins/{{pina}}/stored-call", status: 200, body: { consent: true, timer_minutes: null }, fields: { state: active } }
+  - chat: { text: "e2e-step:ask Read my issues with approval", agent: agent-that-asks-before-reading-linear, as: org-member, wait: false }
+  - expect: { approval: pending, tool: linear__list_issues }
+  - approve: { as: org-member }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: runb } }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{runb}}", callId: mock_a-refresh-the-agent-may-no-longer-make-keeps-the-old-data_3_ask_1 }, remember: { field: pinId, as: pinb } }
+  - identity-request: { as: org-member, credential: key, method: put, path: "/v1/pins/{{pinb}}/stored-call", status: 200, body: { consent: true, timer_minutes: null }, fields: { state: active } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-that-reads-linear}}/access-policy", status: 200, body: { visibility: org, mode: approval } }
+then:
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pins/{{pina}}/refresh", status: 200, body: { trigger: click }, fields: { status: kept, reason: agent_access_revoked, data: { present: true } } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pins/{{pinb}}/refresh", status: 200, body: { trigger: click }, fields: { status: kept, reason: agent_lost_tool, data: { present: true } } }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, count: 2, with: "tool=list_issues" } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run; pins are the member's own.
+  - identity-request: { as: org-member, credential: key, method: delete, path: "/v1/pins/{{pina}}", status: 204 }
+  - identity-request: { as: org-member, credential: key, method: delete, path: "/v1/pins/{{pinb}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pin_refresh.rs
+  - vam:crates/vam-orchestrator/src/agent_access.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+mock:
+  - when: { step: read, toolName: linear__list_issues }
+    reply: { text: Read. }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: linear__list_issues, args: {} } }
+  - when: { step: ask, toolName: linear__list_issues }
+    reply: { text: Read. }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: linear__list_issues, args: {} } }
+status: pending
+expectFail: { step: when.5, class: product }

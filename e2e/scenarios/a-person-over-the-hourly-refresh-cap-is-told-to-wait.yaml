@@ -1,0 +1,42 @@
+# Proves: SR-R17, SR-R40
+id: a-person-over-the-hourly-refresh-cap-is-told-to-wait
+title: A person over the hourly refresh cap is told to wait and nothing is called
+description: >
+  The node has no floor and an hourly cap of two stored-call refreshes per person. The member pins a read card and agrees. Two refreshes answer refreshed; the third answers 429 with Retry-After, and the mock Linear server saw one list_issues for the run and two for the refreshes, none for the third.
+tags: [chat, connectors]
+needs: process
+nodeEnv:
+  VAMD_PIN_REFRESH_FLOOR_SECS: "0"
+  VAMD_STORED_REFRESH_PER_HOUR: "2"
+given:
+  - org-member
+  - org-administrator
+  - mock-linear-server
+  - agent-that-reads-linear
+when:
+  - connector-node: { id: linear, enabled: true, as: org-administrator }
+  - connector-connect: { id: linear, piece: mock-linear-server, as: org-member }
+  - chat: { text: "e2e-step:read Read my issues", agent: agent-that-reads-linear, as: org-member }
+  - expect: { run: succeeded }
+  - expect: { event: outbox.card, fields: { data.template: vam.data, data.callId: mock_a-person-over-the-hourly-refresh-cap-is-told-to-wait_1_read_1 } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{run}}", callId: mock_a-person-over-the-hourly-refresh-cap-is-told-to-wait_1_read_1 }, remember: { field: pinId, as: pin } }
+  - identity-request: { as: org-member, credential: key, method: put, path: "/v1/pins/{{pin}}/stored-call", status: 200, body: { consent: true, timer_minutes: null }, fields: { state: active } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pins/{{pin}}/refresh", status: 200, body: { trigger: click }, fields: { status: refreshed } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pins/{{pin}}/refresh", status: 200, body: { trigger: click }, fields: { status: refreshed } }
+then:
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pins/{{pin}}/refresh", status: 429, contains: ResourceExhausted, body: { trigger: click }, headers: { retry-after: { matches: "^[0-9]+$" } } }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, count: 3, with: "tool=list_issues" } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run; pins are the member's own.
+  - identity-request: { as: org-member, credential: key, method: delete, path: "/v1/pins/{{pin}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pin_refresh.rs
+  - vam:crates/vam-orchestrator/src/card_refresh.rs
+mock:
+  - when: { step: read, toolName: linear__list_issues }
+    reply: { text: Read. }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: linear__list_issues, args: {} } }
+status: pending
+expectFail: { step: when.4, class: product }

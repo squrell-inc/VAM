@@ -1,0 +1,38 @@
+# Proves: SR-R8
+# Setup gap: the node refuses an org-scope connection for a connector ("connected by each member, not for the org"), so this reaches its own step only once the pin of a card on a connection the pinner does not own can be set up; until then it stops at the connect. The stored-call assertions below are the contract.
+id: a-card-on-someone-elses-connection-cannot-keep-fresh
+title: A card read on a connection that is not the member's own cannot keep fresh
+description: >
+  The administrator connects Linear for the whole org. The member's agent reads issues through it and the member pins the data card. The stored call reads not_eligible with reason connection_not_yours, agreeing is refused with 409 connection_not_yours, and the mock Linear server sees only the run's own list_issues.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-linear-server
+  - agent-that-reads-linear
+when:
+  - connector-node: { id: linear, enabled: true, as: org-administrator }
+  - connector-connect: { id: linear, piece: mock-linear-server, as: org-administrator }
+  - chat: { text: "e2e-step:read Read my issues", agent: agent-that-reads-linear, as: org-member }
+  - expect: { run: succeeded }
+  - expect: { event: outbox.card, fields: { data.template: vam.data, data.callId: mock_a-card-on-someone-elses-connection-cannot-keep-fresh_1_read_1 } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{run}}", callId: mock_a-card-on-someone-elses-connection-cannot-keep-fresh_1_read_1 }, remember: { field: pinId, as: pin } }
+then:
+  - identity-request: { as: org-member, credential: key, path: "/v1/pins/{{pin}}/stored-call", status: 200, fields: { state: not_eligible, reason: connection_not_yours } }
+  - identity-request: { as: org-member, credential: key, method: put, path: "/v1/pins/{{pin}}/stored-call", status: 409, contains: connection_not_yours, body: { consent: true, timer_minutes: null } }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, count: 1, with: "tool=list_issues" } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run; pins are the member's own.
+  - identity-request: { as: org-member, credential: key, method: delete, path: "/v1/pins/{{pin}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+  - vam:crates/vam-orchestrator/src/api/mcp_connections.rs
+mock:
+  - when: { step: read, toolName: linear__list_issues }
+    reply: { text: Read. }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: linear__list_issues, args: {} } }
+status: pending
+expectFail: { step: when.1, class: product }
