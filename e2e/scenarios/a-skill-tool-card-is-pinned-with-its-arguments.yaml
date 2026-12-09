@@ -32,5 +32,4 @@ mock:
     reply: { toolCall: { name: mail_list, args: { messages: [ { from: ana@e2e.example, subject: Quarterly plan }, { from: bo@e2e.example, subject: Lunch } ] } } }
   - when: { step: list, stepStart: true }
     reply: { toolCall: { name: load_skill, args: { skill: skill-mail-calendar-cards-a-skill-tool-card-is-pinned-with-its-arguments } } }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active

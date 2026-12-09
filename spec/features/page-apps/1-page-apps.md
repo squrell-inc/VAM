@@ -4,7 +4,8 @@ code: AP
 lane: feat/page-apps
 phase: 4
 title: Page apps
-status: approved
+status: verified
+verified_at: 2026-12-09
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-apps.md on feat/page-apps (sections 2, 3, 4.1, 4.2, 4.4 to 4.6, 5, 6, 8 phase 1, 9); https://claude.ai/artifact/GVKBpvn7iYbtUGxhswQHH5
@@ -169,8 +170,8 @@ Proves: an-owner-presses-an-app-button-and-the-data-changes
 Status: met
 
 **AP-R49** WHEN vamd starts an app session THE SYSTEM SHALL give it no egress grant.
-Proves: an-app-handler-cannot-reach-the-network-or-secrets
-Status: pending
+Proves: Unproven (unit tests: vam-orchestrator brokers an_app_sessions_authorizer_allows_nothing); scenario an-app-handler-cannot-reach-the-network-or-secrets stays pending
+Status: met (unit tests; microVM scenario pending, follow-up)
 
 **AP-R50** WHEN a call had to start the app session THE SYSTEM SHALL mark the call `cold_start` and answer `coldStart: true`.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
@@ -199,12 +200,12 @@ Proves: an-owner-presses-an-app-button-and-the-data-changes
 Status: met
 
 **AP-R28** WHEN the guest runs a handler THE SYSTEM SHALL use the `exec.rs` subprocess path (uid 1000, `env_clear`, rlimits, Landlock, group kill) with no proxy variables and no `VAM_SECRET_*` or placeholder variables.
-Proves: an-app-handler-cannot-reach-the-network-or-secrets
-Status: pending
+Proves: Unproven (unit tests: vam-runtime app_handler the_environment_is_exactly_path_home_lang_tmpdir, a_handler_cannot_create_any_socket_but_a_unix_socketpair_works); scenario an-app-handler-cannot-reach-the-network-or-secrets stays pending
+Status: met (unit tests; microVM scenario pending, follow-up)
 
 **AP-R29** WHEN a handler runs THE SYSTEM SHALL deny it TCP connect with a Landlock network rule (ABI 4), and refuse the call with `machine_unavailable` if the guest kernel lacks it.
-Proves: an-app-call-in-a-live-run-cannot-dial-the-guest-proxy
-Status: pending
+Proves: Unproven (unit tests: vam-runtime app_handler a_handler_cannot_create_any_socket_but_a_unix_socketpair_works, a_handler_cannot_connect_to_a_unix_socket_in_tmp, a_handler_cannot_use_io_uring, a_handler_cannot_reach_into_another_process); scenario an-app-call-in-a-live-run-cannot-dial-the-guest-proxy stays pending
+Status: met (unit tests; microVM scenario pending, follow-up)
 
 **AP-R30** WHEN the handler exits 0 with `ok: true` and a `state` object and the manifest names a `snapshot` THE SYSTEM SHALL have the guest write `state` to it by temp file and rename.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
@@ -232,19 +233,19 @@ Status: met
 **AP-R35** WHEN lane 2's page-version GET returns an app page THE SYSTEM SHALL render it with the snapshot from the workspace HEAD (unless a data folder is declared (DF), in which case the snapshot lives in it) with no VM, or, while a session is live, with the `state` of the newest successful call on that page (from `page_app_calls`), and with its empty state when there is none.
 Proves: an-app-page-opens-with-its-newest-data-and-no-machine
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **AP-R36** WHEN the app page sends bridge `action` THE SYSTEM SHALL have Squrell-App post the call with a new `Idempotency-Key`, answer `result {clickId, ok, message}` with `result.message` as text, then re-read the page-version GET and rebuild the frame with `restore`.
 Proves: an-app-button-shows-a-tick-and-the-new-data
-Status: pending
+Status: met (Squrell-App PR 84)
 
 **AP-R37** WHEN `action` is sent THE SYSTEM SHALL have the runtime show a tick at once, keep it on `ok: true` and roll it back on `ok: false`.
 Proves: an-app-error-rolls-back-the-tick-and-shows-under-the-frame
-Status: pending
+Status: met (Squrell-App PR 84)
 
 **AP-R38** WHEN a call fails THE SYSTEM SHALL have Squrell-App show the code and message as plain text under the frame, with "Details" holding `stderr_tail` for the owner.
 Proves: an-app-error-rolls-back-the-tick-and-shows-under-the-frame
-Status: pending
+Status: met (Squrell-App PR 84)
 
 **AP-R39** WHEN the page owner sends `PUT /v1/pages/{pageId}/template` with `{scope: "org"}` THE SYSTEM SHALL set `template_scope` and return the page with `templateScope`; not owner 403 `owner_only`; not an app 422 `not_an_app`.
 Proves: an-owner-marks-an-app-as-an-org-template-and-a-member-copies-it
@@ -253,7 +254,7 @@ Status: met
 
 **AP-R40** WHEN the owner marks a template THE SYSTEM SHALL have Squrell-App show the list of files that will be shared before it sends the PUT.
 Proves: an-owner-sees-the-files-a-template-will-share
-Status: pending
+Status: met (Squrell-App PR 84)
 
 **AP-R41** WHEN the owner or a `users:admin` caller sends `DELETE /v1/pages/{pageId}/template` THE SYSTEM SHALL clear `template_scope` with 204.
 Proves: Unproven (unit tests: vam-orchestrator template delete)
@@ -277,11 +278,11 @@ Status: met
 
 **AP-R45** WHEN a user presses "Use this copy" on a template THE SYSTEM SHALL have Squrell-App copy it and open the new app with empty data.
 Proves: a-member-uses-a-template-and-asks-for-a-change
-Status: pending
+Status: met (Squrell-App PR 84)
 
 **AP-R51** WHEN a user presses "Change this" on their copy THE SYSTEM SHALL have Squrell-App open a normal run on the new Space with the message pre-filled.
 Proves: a-member-uses-a-template-and-asks-for-a-change
-Status: pending
+Status: met (Squrell-App PR 84)
 
 ## Scenarios to add (pending)
 
@@ -323,3 +324,7 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-09 | AP-R26 | B | coordinator 2026-12-09 02:01Z (operational cleanup; listed for Roshan) | W4 | A graceful vamd stop commits and ends every live app session, so app sessions do not outlive the node. The e2e runner deletes the pages a publishing scenario's identities own at teardown (the shared org-admin key lists app pages). |
 | 2026-12-09 | AP-R17 | A | lane thread (wording, no behaviour beyond the requirement) | W4 | "each for at most 15 s" counts from when a waiting call is next in line, so the fourth waiting call can wait up to about 60 s in all; scenario `app-calls-over-the-queue-are-refused-as-busy` relies on it. A graceful stop also refuses a new app session (`machine_unavailable`) once it has begun. |
 | 2026-12-09 | AP-R43 | A | lane thread (wording) | W5 | "the pinned version" is the template page's current version at copy time; republishing the template changes what later copies get. |
+| 2026-12-09 | AP-R35 | A | lane thread (wording) | W6 (VAM PR 370) | "A session is live" means any session in the Space (an app session or an agent run's). While live with no kept call state, the page renders from the HEAD snapshot, then the empty state. |
+| 2026-12-09 | AP-R36, AP-R37 | A | lane thread (wording) | SA (Squrell-App PR 84) | The app re-reads the page and rebuilds the frame after a failed call too (about 800 ms after the answer, so the message stays readable); scenario `an-app-error-rolls-back-the-tick-and-shows-under-the-frame` expects the field back at its saved value. |
+| 2026-12-09 | AP-R51 | A | lane thread (wording) | SA (Squrell-App PR 84) | "Change this" shows on any app page the user owns (the API does not mark copies; pages are owner-only, so a viewer is always the owner). |
+| 2026-12-09 | AP-R28, AP-R29, AP-R49 | A | coordinator 03:50Z | close | Proved by unit tests that run for real on the CI kernel (Landlock TCP deny, seccomp socket and io_uring deny, env scrub, deny-all egress authorizer). The two microVM scenarios stay pending: on the microVM lane a page published in a live session is not listed until the VM commits (follow-up with lane 2's microVM publish). |
