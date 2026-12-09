@@ -102,6 +102,7 @@ pub mod password;
 pub mod pep_capture;
 pub mod permissions_migrate;
 pub mod permissions_view;
+pub mod pins;
 pub mod playbook_activation;
 pub mod playbook_flight;
 pub mod playbook_test;

@@ -664,6 +664,116 @@ paths:
         "404": { description: "No such page, version or asset, or the caller does not own it." }
         "415": { description: The stored asset is of a type pages may not serve. }
 
+  /v1/pins:
+    get:
+      summary: List the caller's dashboard pins
+      description: |
+        The caller's pins in board order. The response carries an `ETag` (SHA-256 of the body);
+        a repeat with a matching `If-None-Match` is 304 with no body. A tool card pin's card is
+        read from the run's stored card event; when the run or event is gone `toolCard` is
+        absent. Timestamps are unix seconds. Scope `runs:write`; an App key is refused (403).
+      parameters:
+        - { name: If-None-Match, in: header, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: The pins.
+          headers:
+            ETag:
+              schema: { type: string }
+              description: Changes whenever any pin or the page or card it shows changes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pins]
+                properties:
+                  pins:
+                    type: array
+                    items: { $ref: "#/components/schemas/Pin" }
+        "304": { description: The `If-None-Match` tag is current; no body. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+    post:
+      summary: Pin a page, a skill tool card or the Inbox
+      description: |
+        `{kind: "page", pageId}`, `{kind: "tool_card", runId, callId}` or `{kind: "inbox"}`, with an
+        optional `size`. A page pin takes the page's size, else `m`; a tool card pin `m`; the Inbox
+        `s`; the request's `size` wins. The pin goes after the caller's last pin. A tool card pin
+        copies the call's arguments from the run's thread log. Scope `runs:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PinCreate" }
+      responses:
+        "201":
+          description: The pin.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pin" }
+        "400": { description: "Unknown `kind`, bad `size` or a missing field." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "A page or run the caller does not own, or a `callId` with no stored card event." }
+        "409": { description: "`already_pinned`: the page or the Inbox is already pinned." }
+
+  /v1/pins/order:
+    put:
+      summary: Set the board order
+      description: |
+        `{pinIds}` must name every one of the caller's pins exactly once; the first is position 0.
+        Anything else is 400 `order_mismatch` and nothing changes. Scope `runs:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pinIds]
+              properties:
+                pinIds: { type: array, items: { type: string } }
+      responses:
+        "204": { description: Stored. }
+        "400": { description: "`order_mismatch`, or a body that is not a list of ids." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+
+  /v1/pins/{id}:
+    patch:
+      summary: Resize a pin
+      description: "`{size}` of `s`, `m` or `l`. Scope `runs:write`."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [size]
+              properties:
+                size: { type: string, enum: [s, m, l] }
+      responses:
+        "200":
+          description: The pin.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pin" }
+        "400": { description: "`size` is not s, m or l." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such pin, or the caller does not own it." }
+    delete:
+      summary: Unpin
+      description: Drops the pin; the page or card it showed is untouched. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Unpinned. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such pin, or the caller does not own it." }
+
   /v1/node/theme:
     get:
       summary: Read the org theme
@@ -10403,8 +10513,53 @@ components:
             userId: { type: string }
             displayName: { type: string }
         currentVersion: { type: integer }
+        originThreadId: { type: string, description: The thread the page was first published from; empty when unknown. }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    PinCreate:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [page, tool_card, inbox] }
+        pageId: { type: string, description: "Kind `page`." }
+        runId: { type: string, description: "Kind `tool_card`: the run that posted the card." }
+        callId: { type: string, description: "Kind `tool_card`: the card event's call id." }
+        size: { type: string, enum: [s, m, l] }
+    Pin:
+      type: object
+      required: [pinId, kind, size, position, pinnedAt, refresh, updatedAt]
+      properties:
+        pinId: { type: string, description: "`pn_` and 26 characters." }
+        kind: { type: string, enum: [page, tool_card, inbox] }
+        size: { type: string, enum: [s, m, l] }
+        position: { type: integer }
+        pinnedAt: { type: integer, description: Unix seconds. }
+        updatedAt: { type: integer, description: "Unix seconds: the last refresh, else the page's update, else the pin." }
+        refresh:
+          type: object
+          required: [state]
+          properties:
+            state: { type: string, enum: [idle, running, failed] }
+            runId: { type: string, nullable: true }
+            error: { type: string, nullable: true }
+            refreshedAt: { type: integer, nullable: true, description: Unix seconds. }
+        page:
+          allOf:
+            - { $ref: "#/components/schemas/Page" }
+          description: "Kind `page`. Same fields as `Page`, but `createdAt` and `updatedAt` are unix seconds."
+        toolCard:
+          type: object
+          description: "Kind `tool_card`; absent when the run or its card event is gone."
+          required: [tool, jig, ir, data, runId, callId, createdAt]
+          properties:
+            tool: { type: string }
+            skill: { type: string }
+            jig: { type: string }
+            ir: { type: object, additionalProperties: true }
+            data: { type: object, additionalProperties: true }
+            runId: { type: string }
+            callId: { type: string }
+            createdAt: { type: integer, description: Unix seconds. }
     PageRead:
       type: object
       required: [page, version]

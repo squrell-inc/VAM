@@ -506,21 +506,21 @@ mock); `GET /v1/pages` remembers `pages.0.pageId`.
 
 **Items**
 
-- [ ] **DB-2b.1** (W1; DB-R1, R3, R15, R16, R47, R48) `orchestrator/src/pins.rs`: `pins` table (design
+- [x] **DB-2b.1** (W1; DB-R1, R3, R15, R16, R47, R48) `orchestrator/src/pins.rs`: `pins` table (design
   section 3, CHECKs on `kind`, `size`, `refresh_state`; UNIQUE `(user_id, page_id)`; a partial unique
   index for one `inbox` per user) at schema init; store: insert (next `position` = max+1 for the
   user; page pin takes the page's `size` unless given; tool card and inbox default per question 4),
   get, list by position, set size, set order (one transaction), delete; `delete_page` drops the page's
   pins in its transaction; `erase_space_rows` drops pins of the Space's pages and `tool_card` pins with
   that `space_id`. Tests: unique conflicts, position, page delete drops pins, erase drops pins.
-- [ ] **DB-2b.2** (W1; DB-R2, R4, R5, R8, R9, R12, R13, R14) `api/pins.rs`: `GET /v1/pins` (`Pin` of
+- [x] **DB-2b.2** (W1; DB-R2, R4, R5, R8, R9, R12, R13, R14) `api/pins.rs`: `GET /v1/pins` (`Pin` of
   design 4 with `page` built from `get_page`, ETag per question 5, 304 on a matching `If-None-Match`),
   `POST /v1/pins` (201; 400 unknown kind, bad size, missing fields; 404 page not owned), `PATCH`,
   `PUT /v1/pins/order` (204; 400 `order_mismatch` unless every pin exactly once), `DELETE` (204; page
   untouched); scope `runs:write`; a pin not the caller's is 404. OpenAPI paths and `Pin` schema
   (refresh route documented in W2), SDK regen, route sweep, App key 403. Tests: validation, 404 for
   another user, 304.
-- [ ] **DB-2b.3** (W1; DB-R6, R10, R11) Tool card pins: `POST {kind: tool_card, runId, callId}` checks
+- [x] **DB-2b.3** (W1; DB-R6, R10, R11) Tool card pins: `POST {kind: tool_card, runId, callId}` checks
   the run is the caller's (else 404) and finds the run's `outbox.card` event with `source: tool` and
   that `callId` (else 404); stores `run_id`, `call_id`, `tool`, `skill`, the run's `space_id`, and
   `args_json` copied from the run's thread log `ToolUse.arguments` with `id == callId` (16 KiB per the
@@ -589,7 +589,7 @@ infrastructure failure. Four PRs: three VAM, one Squrell-App (the W0 draft, made
 | Wave | Items | Turns green | Requirements | Repo | Model | Lane | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 0 | DB-2b.0, 2b.0b | none (13 red, right reason) | none | VAM PR + Squrell-App draft PR (stays open for W3) | Sonnet 5.5 low (scenarios, one world piece, a small harness field, mocks in existing styles) | no | ~200K tokens, 75 min | approval; 2a W2 and W3 merged | VAM `CI: scenarios=pinning-a-page-puts-it-on-the-dashboard-list,pinning-the-same-page-twice-is-refused,a-skill-tool-card-is-pinned-with-its-arguments,reordering-pins-needs-every-pin-once,unpinning-leaves-the-page,refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version,a-fifth-refresh-in-an-hour-is-refused,a-refresh-that-does-not-publish-marks-the-pin-failed,a-refresh-while-the-space-is-busy-is-refused` (pending); App: draft, no run | [ ] | VAM #367 |
-| 1 | DB-2b.1 to 2b.3 | 5 VAM process scenarios (pin, twice, tool card, reorder, unpin) | R1 to R6, R8 to R16, R47, R48 | VAM | Sonnet 5.5 medium (new table, five routes with ETag, OpenAPI and SDK, thread log and outbox reads) | no (orchestrator and API only) | ~400K tokens, 180 min | 0 | `CI: scenarios=pinning-a-page-puts-it-on-the-dashboard-list,pinning-the-same-page-twice-is-refused,a-skill-tool-card-is-pinned-with-its-arguments,reordering-pins-needs-every-pin-once,unpinning-leaves-the-page` | [ ] | |
+| 1 | DB-2b.1 to 2b.3 | 5 VAM process scenarios (pin, twice, tool card, reorder, unpin) | R1 to R6, R8 to R16, R47, R48 | VAM | Sonnet 5.5 medium (new table, five routes with ETag, OpenAPI and SDK, thread log and outbox reads) | no (orchestrator and API only) | ~400K tokens, 180 min | 0 | `CI: scenarios=pinning-a-page-puts-it-on-the-dashboard-list,pinning-the-same-page-twice-is-refused,a-skill-tool-card-is-pinned-with-its-arguments,reordering-pins-needs-every-pin-once,unpinning-leaves-the-page` | [x] | VAM W1 PR (this branch) |
 | 2 | DB-2b.4 to 2b.6 | 4 VAM refresh scenarios | R17 to R33, R49 | VAM | Sonnet 5.5 medium (new run source through `start_run`, run end hook, publish hook: changes the run state handling) | yes (starts and stops agent runs on the Space VM; max run time sweep) | ~400K tokens, 180 min | 1 | `CI: scenarios=refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version,a-fifth-refresh-in-an-hour-is-refused,a-refresh-that-does-not-publish-marks-the-pin-failed,a-refresh-while-the-space-is-busy-is-refused,pinning-a-page-puts-it-on-the-dashboard-list lane=yes` | [ ] | |
 | 3 | DB-2b.7 to 2b.10 | 4 Squrell-App titles | R34 to R46, R50 to R52 | Squrell-App (the W0 draft PR, marked ready) | Sonnet 5.5 medium (new route and board, grid and drag, polling, tiles across chat and board) | no | ~450K tokens, 200 min | 1 (pin shape), 2 (refresh answers); mocked, so may start after W1 if the orchestrator allows (different repo, no shared file) | `CI: e2e=pinning-a-card-from-chat-adds-it-to-the-dashboard,the-dashboard-shows-pinned-tiles-in-their-sizes,a-stale-tile-refreshes-when-the-dashboard-opens,the-inbox-tile-lists-pending-approvals unit=src/services/pins.test.ts,src/components/pinboard/` | [ ] | |
 
@@ -661,3 +661,4 @@ failed refresh, Inbox tile click); release on the owner's word, after lane 1.
 | 2026-12-08 | 2a | Tracker opened; 2a breakdown written (5 waves, 5 PRs) |
 | 2026-12-08 | 2a W2 | PG-2a.5 and 2a.6 built: microVM read through `walk_ext4_image` with an only-list (`vam_storage::MemoryReader`, entry pass then a pass per set of named files), rate limit, caps, orphan sweep, prune past 20, retention erase, App-owner rule; PG-R2 scenario active (mock `alsoToolCalls` in `vam-inference`); a Space has one owner, so no owner check on republish (test `two_owners_never_share_a_space_id`) |
 | 2026-12-08 | 2b | 2b breakdown written (4 waves, 4 PRs; 13 scenarios) |
+| 2026-12-09 | 2b W1 | DB-2b.1 to 2b.3 built: `pins` table and store (`pins.rs`), five pin routes with SHA-256 ETag and 304 (`api/pins.rs`), tool card pins from the run's card event and thread log arguments, page delete and App erase drop pins, OpenAPI and TS SDK, App key 403 in the sweep; `originThreadId` on `Page` (class A row); 5 VAM scenarios active and green; Pin timestamps are unix seconds (the app client's shape), refusal bodies carry `code: already_pinned` / `order_mismatch` |
