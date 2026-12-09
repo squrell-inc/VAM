@@ -11,6 +11,7 @@ pub mod agent_access;
 pub mod allowed_models;
 pub mod api;
 pub mod app_call;
+pub mod app_data;
 pub mod app_idle;
 pub mod app_manifest;
 pub mod app_queue;

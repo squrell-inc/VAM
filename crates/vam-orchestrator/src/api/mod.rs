@@ -3366,7 +3366,12 @@ async fn finalize_run_session(
         }
     };
     if let (Some(recorder), Some(summary)) = (recorder.as_ref(), end_summary.as_ref()) {
-        recorder.set_end_commit(&summary.files_hash, summary.base, &summary.dropped);
+        recorder.set_end_commit(
+            &summary.files_hash,
+            summary.base,
+            &summary.dropped,
+            &summary.kept_data,
+        );
     }
     let log_head = match recorder.as_ref() {
         Some(recorder) if stopped => recorder.record_stop().await,

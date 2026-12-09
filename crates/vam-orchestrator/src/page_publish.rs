@@ -690,8 +690,18 @@ pub fn publish_copy(
         .map_err(|e| failed("the template could not be read", e))?;
     let chunks = ChunkStore::new(layout.clone());
     let root = root_of(&template.path);
+    // DF-R26: the copy's data folder starts empty. The pin should hold none of it; any file under
+    // the template's `dataFolder`, and its snapshot file, is dropped here all the same.
+    let (skip_dir, skip_snapshot) = pinned_data_paths(&manifest, &chunks);
     let mut files: Vec<(String, Vec<u8>)> = Vec::with_capacity(manifest.files.len());
     for file in &manifest.files {
+        if skip_dir
+            .as_deref()
+            .is_some_and(|d| file.path.starts_with(d))
+            || skip_snapshot.as_deref() == Some(file.path.as_str())
+        {
+            continue;
+        }
         let bytes = read_file(&chunks, &manifest, &file.path)
             .map_err(|e| failed("the template could not be read", e))?
             .unwrap_or_default();
@@ -748,6 +758,22 @@ pub fn publish_copy(
             clean_report: "[]",
         })
         .map_err(|_| failed("the page could not be recorded", String::new()))
+}
+
+/// `(data folder prefix with a trailing slash, snapshot path)` named by the pinned `page.json`.
+fn pinned_data_paths(
+    manifest: &MerkleManifest,
+    chunks: &ChunkStore,
+) -> (Option<String>, Option<String>) {
+    let app = read_file(chunks, manifest, crate::app_manifest::MANIFEST_FILE)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|v| crate::app_manifest::validate(&v).ok());
+    match app {
+        Some(a) => (a.data_folder.map(|d| format!("{d}/")), a.snapshot),
+        None => (None, None),
+    }
 }
 
 /// Where the run's files and identity come from.
@@ -1614,6 +1640,9 @@ pub enum AppData {
     Head,
     /// The `state` of the newest successful call, while a session is live in the Space.
     Call(Value),
+    /// The page's last good snapshot, kept at the last session end (DF-R25): used in place of
+    /// reading HEAD when no session is live.
+    Stored(Value),
     // Hook for lane 5 (DF): when `page.json` declares a data folder, the snapshot lives in it and
     // `Head` reads it from there (see `head_snapshot`).
 }
@@ -1622,9 +1651,16 @@ impl AppData {
     /// What a page open draws: while a session is live in the Space, the newest successful call's
     /// `state` if one is kept; otherwise (no session, or no call state) the workspace HEAD, whose
     /// missing snapshot is the empty state.
-    pub fn pick(session_live: bool, newest_call_state: Option<Value>) -> Self {
+    pub fn pick(
+        session_live: bool,
+        newest_call_state: Option<Value>,
+        stored_snapshot: Option<&str>,
+    ) -> Self {
         match newest_call_state {
             Some(state) if session_live => AppData::Call(state),
+            _ if !session_live => stored_snapshot
+                .and_then(|text| serde_json::from_str(text).ok())
+                .map_or(AppData::Head, AppData::Stored),
             _ => AppData::Head,
         }
     }
@@ -1674,6 +1710,57 @@ fn head_snapshot(
     serde_json::from_slice(&bytes).ok()
 }
 
+/// The snapshot of the app whose `page.json` is `page_path`, read from the manifest `head_hash`:
+/// the file the HEAD's own `page.json` names, kept only when it is a JSON object within lane 4's
+/// cap (DF-R23, DF-R24). `None` when the page file, the snapshot, or a good object is missing.
+fn good_snapshot_at(
+    layout: &Drive9Layout,
+    space_id: &str,
+    head_hash: &str,
+    page_path: &str,
+) -> Option<String> {
+    use crate::app_manifest as am;
+    let chunks = ChunkStore::new(layout.clone());
+    let manager = ManifestManager::new(layout.clone(), chunks.clone());
+    let manifest = manager.get_manifest(space_id, head_hash).ok()?;
+    let read = |rel: &str, cap: u64| -> Option<Vec<u8>> {
+        let full = format!("workspace/{rel}");
+        let file = manifest.files.iter().find(|f| f.path == full)?;
+        if file.size_bytes > cap {
+            return None;
+        }
+        read_file(&chunks, &manifest, &full).ok()?
+    };
+    let raw = read(page_path, am::MAX_MANIFEST_BYTES as u64)?;
+    let value: Value = serde_json::from_slice(&raw).ok()?;
+    let app = am::validate(&value).ok()?;
+    let rel = join_path(&root_of(page_path), app.snapshot.as_deref()?)?;
+    let bytes = read(&rel, am::MAX_SNAPSHOT_BYTES as u64)?;
+    let parsed: Value = serde_json::from_slice(&bytes).ok()?;
+    parsed.is_object().then(|| String::from_utf8(bytes).ok())?
+}
+
+/// After HEAD moves at a session end: for each app page of the Space, stores the snapshot the new
+/// HEAD holds when it is a good JSON object, else leaves the last good one (DF-R23, DF-R24).
+/// Returns how many pages were updated. A failure is the caller's to log; it never fails an end.
+pub fn refresh_app_snapshots(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space_id: &str,
+    head_hash: &str,
+    now_ms: i64,
+) -> Result<usize, crate::error::OrchestratorError> {
+    let mut updated = 0;
+    for (page_id, path, _) in store.app_pages_in_space(space_id)? {
+        if let Some(text) = good_snapshot_at(layout, space_id, head_hash, &path) {
+            if store.set_page_snapshot(&page_id, &text, now_ms)? {
+                updated += 1;
+            }
+        }
+    }
+    Ok(updated)
+}
+
 /// Renders an app version's pinned `page.blocks` with `theme` and the data `data` names (AP-R35,
 /// PG-R47): checked against the pinned `page.json`, drawn through lane 1's renderer and cleaner.
 /// No VM is started. `page_path` is the page's `page.json` path in the Space.
@@ -1700,7 +1787,7 @@ pub fn read_app_rendered(
         read_file(&chunks, &manifest, &app.page)?.ok_or_else(|| format!("{} missing", app.page))?;
     let program = String::from_utf8(program).map_err(|e| e.to_string())?;
     let snapshot = match data {
-        AppData::Call(state) => Some(state.clone()),
+        AppData::Call(state) | AppData::Stored(state) => Some(state.clone()),
         AppData::Head => app
             .snapshot
             .as_deref()
@@ -2447,7 +2534,7 @@ mod tests {
                 "add": { "input": { "by": { "type": "integer", "required": true } } },
                 "fail": { "input": {} }
             },
-            "snapshot": "snapshot.json", "dataFolder": "data/",
+            "snapshot": "data/snapshot.json", "dataFolder": "data/",
             "schema": { "type": "object", "properties": {
                 "count": { "type": "integer" }, "headline": { "type": "string" } } }
         })
@@ -2503,7 +2590,10 @@ mod tests {
             &app_manifest(),
             APP_PAGE,
             &[
-                ("apps/c/snapshot.json", br#"{"count":1,"headline":"x"}"#),
+                (
+                    "apps/c/data/snapshot.json",
+                    br#"{"count":1,"headline":"x"}"#,
+                ),
                 ("apps/c/data/rows.json", b"[]"),
                 ("apps/c/lib/util.py", b"x = 1"),
                 ("other/file.txt", b"not in the app"),
@@ -2579,12 +2669,15 @@ mod tests {
         let (_, out) = publish_app(
             &m,
             APP_PAGE,
-            &[("apps/c/snapshot.json", br#"{"count":0,"headline":"h"}"#)],
+            &[(
+                "apps/c/data/snapshot.json",
+                br#"{"count":0,"headline":"h"}"#,
+            )],
         )
         .await;
         out.unwrap();
         // A snapshot that is not JSON is refused.
-        let (_, out) = publish_app(&m, APP_PAGE, &[("apps/c/snapshot.json", b"nope")]).await;
+        let (_, out) = publish_app(&m, APP_PAGE, &[("apps/c/data/snapshot.json", b"nope")]).await;
         assert!(text_of(out).starts_with("manifest_invalid: /snapshot"));
     }
 
@@ -2702,7 +2795,7 @@ mod tests {
         write_head(
             &f,
             &[(
-                "apps/c/snapshot.json",
+                "apps/c/data/snapshot.json",
                 br#"{"count":2,"headline":"Count is 2"}"#,
             )],
         );
@@ -2713,7 +2806,7 @@ mod tests {
         write_head(
             &f,
             &[(
-                "apps/c/snapshot.json",
+                "apps/c/data/snapshot.json",
                 br#"{"count":9,"headline":"Count is 9"}"#,
             )],
         );
@@ -2729,7 +2822,7 @@ mod tests {
         write_head(
             &f,
             &[(
-                "apps/c/snapshot.json",
+                "apps/c/data/snapshot.json",
                 br#"{"count":2,"headline":"Count is 2"}"#,
             )],
         );
@@ -2743,11 +2836,169 @@ mod tests {
     fn a_live_session_picks_the_call_state_else_the_head() {
         let state = json!({ "count": 3 });
         assert_eq!(
-            AppData::pick(true, Some(state.clone())),
+            AppData::pick(true, Some(state.clone()), None),
             AppData::Call(state.clone())
         );
-        assert_eq!(AppData::pick(false, Some(state)), AppData::Head);
-        assert_eq!(AppData::pick(true, None), AppData::Head);
+        assert_eq!(AppData::pick(false, Some(state), None), AppData::Head);
+        assert_eq!(AppData::pick(true, None, None), AppData::Head);
+    }
+
+    // ---- the snapshot kept at a session end (DF-R23 to DF-R25) ----
+
+    const GOOD: &[u8] = br#"{"count":1,"headline":"Count is 1"}"#;
+
+    /// HEAD of the fixture's Space holding the app's `page.json` and `snapshot` (when given);
+    /// returns the HEAD hash.
+    fn head_with(f: &Fixture, snapshot: Option<&[u8]>) -> String {
+        let manifest = app_manifest().to_string();
+        let mut files: Vec<(&str, &[u8])> = vec![("apps/c/page.json", manifest.as_bytes())];
+        if let Some(bytes) = snapshot {
+            files.push(("apps/c/data/snapshot.json", bytes));
+        }
+        write_head(f, &files);
+        ManifestManager::new(f.layout.clone(), ChunkStore::new(f.layout.clone()))
+            .read_head(&f.space)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn refresh(f: &Fixture, head: &str, now: i64) -> usize {
+        refresh_app_snapshots(&f.store, &f.layout, &f.space, head, now).unwrap()
+    }
+
+    async fn page_of(f: &Fixture) -> crate::pages::PageRow {
+        f.store
+            .list_pages(
+                "",
+                &crate::pages::PageFilter {
+                    space_id: Some(&f.space),
+                    kind: Some("app"),
+                    after: None,
+                },
+                1,
+            )
+            .unwrap()
+            .remove(0)
+    }
+
+    #[tokio::test]
+    async fn app_snapshot_refresh_a_good_object_sets_both_fields() {
+        let (f, _) = published_app().await;
+        assert_eq!(page_of(&f).await.snapshot_manifest, None);
+        assert_eq!(refresh(&f, &head_with(&f, Some(GOOD)), 111), 1);
+        let page = page_of(&f).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(page.snapshot_manifest.as_deref().unwrap()).unwrap(),
+            serde_json::from_slice::<Value>(GOOD).unwrap()
+        );
+        assert_eq!(page.snapshot_at, Some(111));
+    }
+
+    #[tokio::test]
+    async fn app_snapshot_refresh_a_bad_later_snapshot_keeps_the_last_good_one() {
+        let (f, _) = published_app().await;
+        refresh(&f, &head_with(&f, Some(GOOD)), 111);
+        let over = format!(
+            r#"{{"headline":"{}"}}"#,
+            "x".repeat(crate::app_manifest::MAX_SNAPSHOT_BYTES)
+        );
+        let bad: Vec<Option<&[u8]>> = vec![
+            None,
+            Some(b"this is not json"),
+            Some(b"[1,2]"),
+            Some(b"\"text\""),
+            Some(over.as_bytes()),
+        ];
+        for (i, snapshot) in bad.into_iter().enumerate() {
+            let head = head_with(&f, snapshot);
+            assert_eq!(refresh(&f, &head, 222 + i as i64), 0, "case {i}");
+            let page = page_of(&f).await;
+            assert_eq!(page.snapshot_at, Some(111), "case {i}");
+            assert!(
+                page.snapshot_manifest
+                    .as_deref()
+                    .unwrap()
+                    .contains("Count is 1"),
+                "case {i}"
+            );
+        }
+        // A good one after the bad ones replaces it.
+        refresh(
+            &f,
+            &head_with(&f, Some(br#"{"count":2,"headline":"Count is 2"}"#)),
+            333,
+        );
+        let page = page_of(&f).await;
+        assert_eq!(page.snapshot_at, Some(333));
+        assert!(page.snapshot_manifest.unwrap().contains("Count is 2"));
+    }
+
+    #[tokio::test]
+    async fn app_snapshot_stored_is_drawn_with_no_live_session_in_place_of_head() {
+        let (f, hash) = published_app().await;
+        write_head(&f, &[("apps/c/data/snapshot.json", b"not json")]);
+        let stored = r#"{"count":1,"headline":"Count is 1"}"#;
+        let data = AppData::pick(false, None, Some(stored));
+        assert_eq!(data, AppData::Stored(serde_json::from_str(stored).unwrap()));
+        assert!(draw(&f, &hash, &data).unwrap().html.contains("Count is 1"));
+        // Unset (or unreadable) falls back to HEAD; a live session's call state still wins.
+        assert_eq!(AppData::pick(false, None, None), AppData::Head);
+        assert_eq!(AppData::pick(false, None, Some("{")), AppData::Head);
+        let call = json!({"count": 5});
+        assert_eq!(
+            AppData::pick(true, Some(call.clone()), Some(stored)),
+            AppData::Call(call)
+        );
+    }
+
+    // ---- a template copy (DF-R26) ----
+
+    #[tokio::test]
+    async fn template_copy_starts_with_no_data_file_and_null_snapshot_fields() {
+        let (f, _) = published_app().await;
+        // A pin that wrongly holds the data folder and the snapshot, as an older publish might.
+        let manifest = app_manifest().to_string();
+        let files: Vec<(String, Vec<u8>)> = vec![
+            ("page.json".into(), manifest.into_bytes()),
+            ("page.blocks".into(), APP_PAGE.as_bytes().to_vec()),
+            ("handler.py".into(), b"print('{}')".to_vec()),
+            ("data/rows.txt".into(), b"1".to_vec()),
+            ("data/snapshot.json".into(), GOOD.to_vec()),
+        ];
+        let stored = store_files(&f.layout, &f.space, &files, 0).unwrap();
+        let mut template = page_of(&f).await;
+        template.snapshot_manifest = Some("{\"count\":1}".into());
+        let copy = publish_copy(
+            &f.store,
+            &f.layout,
+            &CopyRequest {
+                template: &template,
+                manifest_hash: &stored.manifest_hash,
+                owner: "",
+                space_id: "sp_copy",
+            },
+        )
+        .unwrap();
+        let manager = ManifestManager::new(f.layout.clone(), ChunkStore::new(f.layout.clone()));
+        let head = manager.read_head("sp_copy").unwrap().unwrap();
+        let paths: Vec<String> = manager
+            .get_manifest("sp_copy", &head)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|x| x.path)
+            .collect();
+        assert!(
+            paths.contains(&"workspace/apps/c/page.json".to_string()),
+            "{paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|p| p.contains("/data/")),
+            "no data folder file is copied: {paths:?}"
+        );
+        let row = f.store.get_page_any_owner(&copy.page_id).unwrap().unwrap();
+        assert_eq!(row.snapshot_manifest, None);
+        assert_eq!(row.snapshot_at, None);
     }
 
     #[tokio::test]
@@ -2758,7 +3009,7 @@ mod tests {
         assert!(page.html.contains("Counter"), "{}", page.html);
         write_head(&f, &[("apps/c/handler.py", b"x")]);
         assert!(draw(&f, &hash, &AppData::Head).is_ok());
-        write_head(&f, &[("apps/c/snapshot.json", b"not json")]);
+        write_head(&f, &[("apps/c/data/snapshot.json", b"not json")]);
         assert!(draw(&f, &hash, &AppData::Head).is_ok());
     }
 
@@ -2781,7 +3032,10 @@ mod tests {
             ("apps/c/page.json", manifest.as_bytes()),
             ("apps/c/page.blocks", APP_PAGE.as_bytes()),
             ("apps/c/handler.py", b"print('{}')"),
-            ("apps/c/snapshot.json", br#"{"count":1,"headline":"x"}"#),
+            (
+                "apps/c/data/snapshot.json",
+                br#"{"count":1,"headline":"x"}"#,
+            ),
             ("apps/c/data/rows.json", b"[]"),
             ("apps/c/lib/util.py", b"x = 1"),
             ("other/file.txt", b"not in the app"),
@@ -2811,11 +3065,11 @@ mod tests {
         assert_eq!(
             read,
             vec![
+                "apps/c/data/snapshot.json",
                 "apps/c/handler.py",
                 "apps/c/lib/util.py",
                 "apps/c/page.blocks",
                 "apps/c/page.json",
-                "apps/c/snapshot.json",
             ]
         );
 

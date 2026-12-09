@@ -43,6 +43,9 @@ pub const KNOWN_EVENTS: &[&str] = &[
     "tool.failed",
     "tool.invoked",
     "web.used",
+    "workspace.app_data_checkpoint_failed",
+    "workspace.app_data_dir_refused",
+    "workspace.app_data_kept",
 ];
 
 /// `tool.completed` for both `tool.completed` and `vam.v1.tool.completed`.

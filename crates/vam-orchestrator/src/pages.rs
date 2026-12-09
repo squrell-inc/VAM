@@ -90,6 +90,9 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "TEXT CHECK (template_scope IS NULL OR template_scope = 'org')",
     )?;
     add_audience_columns(connection)?;
+    // DF-R22: the last good app snapshot (its JSON text) and when it was taken, in ms.
+    crate::spaces::add_column_if_missing(connection, "pages", "snapshot_manifest", "TEXT")?;
+    crate::spaces::add_column_if_missing(connection, "pages", "snapshot_at", "INTEGER")?;
     connection.execute_batch(
         "
         -- Share links (SL-R1): who besides the owner may read a page, and who did.
@@ -164,11 +167,16 @@ pub struct PageRow {
     pub template_scope: Option<String>,
     /// Who may read besides the owner: `owner`, `users` or `org` (share links, SL-R1).
     pub audience: String,
+    /// The last good snapshot of an app page: the JSON text of an object within lane 4's cap
+    /// (DF-R22, DF-R23). `None` until the first good refresh.
+    pub snapshot_manifest: Option<String>,
+    /// When `snapshot_manifest` was taken, in ms.
+    pub snapshot_at: Option<i64>,
 }
 
 pub(crate) const PAGE_COLUMNS: &str = "page_id, owner_user_id, space_id, path, kind, title, size, \
      refresh_note, agent_urn, agent_version, origin_thread_id, current_version, created_at, \
-     updated_at, seq, template_scope, audience";
+     updated_at, seq, template_scope, audience, snapshot_manifest, snapshot_at";
 
 pub(crate) fn page_from_row(r: &Row<'_>) -> rusqlite::Result<PageRow> {
     Ok(PageRow {
@@ -189,6 +197,8 @@ pub(crate) fn page_from_row(r: &Row<'_>) -> rusqlite::Result<PageRow> {
         seq: r.get(14)?,
         template_scope: r.get(15)?,
         audience: r.get(16)?,
+        snapshot_manifest: r.get(17)?,
+        snapshot_at: r.get(18)?,
     })
 }
 
@@ -465,6 +475,37 @@ impl SqliteWorkflowStore {
         let n = conn.execute(
             "UPDATE pages SET template_scope = ?2 WHERE page_id = ?1",
             params![page_id, scope],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The app pages of a Space: `(page_id, path, snapshot_manifest)`.
+    pub fn app_pages_in_space(
+        &self,
+        space_id: &str,
+    ) -> Result<Vec<(String, String, Option<String>)>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT page_id, path, snapshot_manifest FROM pages
+             WHERE space_id = ?1 AND kind = 'app' ORDER BY path",
+        )?;
+        let rows = stmt
+            .query_map(params![space_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Sets the page's last good snapshot (DF-R23); `false` when no such page.
+    pub fn set_page_snapshot(
+        &self,
+        page_id: &str,
+        snapshot: &str,
+        at_ms: i64,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let n = conn.execute(
+            "UPDATE pages SET snapshot_manifest = ?2, snapshot_at = ?3 WHERE page_id = ?1",
+            params![page_id, snapshot, at_ms],
         )?;
         Ok(n > 0)
     }
@@ -1142,6 +1183,40 @@ mod tests {
         assert_eq!(count("page_reads", &a.page_id), 0);
         assert_eq!(count("page_audience_users", &b.page_id), 1);
         assert_eq!(count("page_reads", &b.page_id), 1);
+    }
+
+    #[test]
+    fn pages_snapshot_columns_are_nullable_and_upgrade_an_old_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pages (
+                page_id TEXT PRIMARY KEY NOT NULL, owner_user_id TEXT NOT NULL,
+                space_id TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+                size TEXT, refresh_note TEXT, agent_urn TEXT NOT NULL DEFAULT '',
+                agent_version TEXT NOT NULL DEFAULT '', origin_thread_id TEXT NOT NULL DEFAULT '',
+                refresh_thread_id TEXT, current_version INTEGER NOT NULL,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                seq INTEGER NOT NULL DEFAULT 0, UNIQUE (space_id, path));
+             INSERT INTO pages (page_id, owner_user_id, space_id, path, kind, title,
+                current_version, created_at, updated_at)
+             VALUES ('old', 'u', 's', 'p', 'app', 't', 1, 0, 0);",
+        )
+        .unwrap();
+        initialize_schema(&conn).unwrap();
+        initialize_schema(&conn).unwrap();
+        let cols = columns(&conn, "pages");
+        let find = |n: &str| cols.iter().find(|c| c.0 == n).unwrap().clone();
+        let (m, a) = (find("snapshot_manifest"), find("snapshot_at"));
+        assert_eq!((m.1.as_str(), m.2), ("TEXT", 0));
+        assert_eq!((a.1.as_str(), a.2), ("INTEGER", 0));
+        let (sm, sa): (Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT snapshot_manifest, snapshot_at FROM pages WHERE page_id = 'old'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((sm, sa), (None, None));
     }
 
     #[test]

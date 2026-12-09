@@ -26,7 +26,10 @@ use tokio::sync::watch;
 use vam_storage::{PreparedEnd, WorkspaceManager};
 
 use crate::error::OrchestratorError;
-use crate::events::TYPE_WORKSPACE_COMMIT_FAILED;
+use crate::events::{
+    TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED, TYPE_WORKSPACE_APP_DATA_KEPT,
+    TYPE_WORKSPACE_COMMIT_FAILED,
+};
 use crate::workflow::SqliteWorkflowStore;
 
 /// How long a stop request waits for the run's finalizer to settle the
@@ -41,7 +44,21 @@ pub struct PreparedSummary {
     /// `live` (the tree as it is) or `turn_commit` (rolled back to a commit).
     pub base: &'static str,
     pub dropped: vam_storage::DroppedSummary,
+    /// The data folders a stop kept from their checkpoint (DF-R21). They are in neither list
+    /// of `dropped`.
+    pub kept_data: Vec<KeptData>,
 }
+
+/// A data folder a `Stopped` end kept from its checkpoint instead of rolling it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptData {
+    pub dir: String,
+    /// When the checkpoint was taken (`taken_at_ms` of `app-data.json`).
+    pub checkpoint_at_ms: u64,
+}
+
+/// How long the end waits for a data checkpoint pointer write that had already begun.
+const CHECKPOINT_SEAL_WAIT: Duration = Duration::from_secs(5);
 
 /// What the run's finalizer fixed before it wrote the end of the task: the
 /// files the end commit holds, and how the tree is dealt with afterwards.
@@ -649,24 +666,49 @@ pub fn plan_end(
 ) -> Result<(EndPlan, PreparedSummary), vam_storage::Drive9Error> {
     let started = std::time::Instant::now();
     let mut timing = StopTiming::default();
+    let run_id = store
+        .find_run_id_for_session(session_id)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut overlay = None;
     let (base, label) = if disposition == Disposition::Stopped {
-        let run_id = store
-            .find_run_id_for_session(session_id)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        // A checkpoint read still in flight must not move the pointer after this read of it.
+        store.app_data.seal(session_id, CHECKPOINT_SEAL_WAIT);
         let resolving = std::time::Instant::now();
-        let manifest = if run_id.is_empty() {
+        let resolved = if run_id.is_empty() {
             None
         } else {
-            crate::turn_commit::resolve_stop_base(store, wm, &run_id, session_id, workspace_id)?
+            crate::turn_commit::resolve_stop_base_round(
+                store,
+                wm,
+                &run_id,
+                session_id,
+                workspace_id,
+            )?
         };
         timing.resolve_ms = resolving.elapsed().as_millis();
-        (vam_storage::EndBase::TurnCommit(manifest), "turn_commit")
+        let base_round = resolved.as_ref().map(|(_, round)| *round);
+        overlay = stop_data_overlay(store, wm, session_id, &run_id, base_round);
+        (
+            vam_storage::EndBase::TurnCommit(resolved.map(|(hash, _)| hash)),
+            "turn_commit",
+        )
     } else {
         (vam_storage::EndBase::Live, "live")
     };
-    let prepared = wm.prepare_end(session_id, workspace_id, base)?;
+    let prepared = wm.prepare_end_with_data(
+        session_id,
+        workspace_id,
+        base,
+        overlay.as_ref().map(|(overlay, _)| overlay),
+    )?;
+    let kept_data = match overlay.as_ref() {
+        Some((_, checkpoint_at_ms)) => {
+            report_data_end(store, &run_id, &prepared, Some(*checkpoint_at_ms))
+        }
+        None => Vec::new(),
+    };
     timing.scan_ms = prepared.scan_ms;
     timing.prepare_end_ms = started.elapsed().as_millis();
     if disposition == Disposition::Stopped {
@@ -676,6 +718,7 @@ pub fn plan_end(
         files_hash: prepared.files_hash.clone(),
         base: label,
         dropped: prepared.dropped.clone(),
+        kept_data,
     };
     Ok((
         EndPlan {
@@ -685,6 +728,175 @@ pub fn plan_end(
         },
         summary,
     ))
+}
+
+fn emit_run_event(store: &SqliteWorkflowStore, run_id: &str, event_type: &str, payload: &str) {
+    if run_id.is_empty() {
+        return;
+    }
+    if let Err(e) = store.append_outbox_event(run_id, event_type, payload) {
+        tracing::error!("failed to emit {event_type}: {e}");
+    }
+}
+
+/// The data checkpoint a `Stopped` end lays over the base (DF-R15): the checkpoint of
+/// `app-data.json` when it is at least as new as the base's turn commit (`base_round`; the
+/// base is newer only when its round is higher), with its `taken_at_ms`. `None` leaves the base
+/// as it is: no data folders, no checkpoint, or a newer base. A state file that cannot be read
+/// is the same as an unreadable checkpoint (DF-R19): the base's copy is used, the end-phase
+/// failure event is written, and the end goes on.
+fn stop_data_overlay(
+    store: &SqliteWorkflowStore,
+    wm: &WorkspaceManager,
+    session_id: &str,
+    run_id: &str,
+    base_round: Option<u32>,
+) -> Option<(vam_storage::DataOverlay, u64)> {
+    let state = match vam_storage::app_data_state::read_app_data_state(wm.layout(), session_id) {
+        Ok(state) => state,
+        Err(e) => {
+            tracing::error!(
+                session = session_id,
+                "app-data.json is unreadable at the end; the base's data folders are used: {e}"
+            );
+            emit_run_event(
+                store,
+                run_id,
+                TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED,
+                &crate::app_data::end_failed_payload(&[]).to_string(),
+            );
+            return None;
+        }
+    };
+    let checkpoint = state.checkpoint?;
+    if state.dirs.is_empty() || !checkpoint.is_newer_than_base(base_round) {
+        return None;
+    }
+    Some((
+        vam_storage::DataOverlay {
+            manifest_hash: checkpoint.manifest_hash,
+            dirs: state.dirs,
+        },
+        checkpoint.taken_at_ms,
+    ))
+}
+
+/// Writes the events of a data overlay's outcome and returns the folders it kept: one
+/// `app_data_kept` per kept folder when `announce_kept` has the checkpoint time (a `Stopped`
+/// end, DF-R31), one end-phase `app_data_checkpoint_failed` per folder whose checkpoint could
+/// not be read (DF-R19).
+fn report_data_end(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    prepared: &vam_storage::PreparedEnd,
+    announce_kept: Option<u64>,
+) -> Vec<KeptData> {
+    for dir in &prepared.data_fell_back {
+        emit_run_event(
+            store,
+            run_id,
+            TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED,
+            &crate::app_data::end_failed_payload(std::slice::from_ref(dir)).to_string(),
+        );
+    }
+    let Some(checkpoint_at_ms) = announce_kept else {
+        return Vec::new();
+    };
+    prepared
+        .data_kept
+        .iter()
+        .map(|dir| {
+            emit_run_event(
+                store,
+                run_id,
+                TYPE_WORKSPACE_APP_DATA_KEPT,
+                &crate::app_data::kept_payload(dir, checkpoint_at_ms).to_string(),
+            );
+            KeptData {
+                dir: dir.clone(),
+                checkpoint_at_ms,
+            }
+        })
+        .collect()
+}
+
+/// The end of a dead tree that no running run owns (DF-R16): committed live as ever, but each
+/// data folder is replaced by its checkpoint from `app-data.json`. `None` when there is nothing
+/// to replace (no `app-data.json`, no data folders, a null checkpoint) or the plan could not be
+/// made: the end is then committed the old way, unchanged. A checkpoint that cannot be read
+/// keeps the live copy of that folder and writes the end-phase failure event.
+pub fn plan_dead_tree_data(
+    store: &SqliteWorkflowStore,
+    wm: &WorkspaceManager,
+    session_id: &str,
+    workspace_id: &str,
+) -> Option<EndPlan> {
+    let state = match vam_storage::app_data_state::read_app_data_state(wm.layout(), session_id) {
+        Ok(state) => state,
+        Err(e) => {
+            tracing::error!(
+                session = session_id,
+                "app-data.json of a dead tree is unreadable; its data folders are committed as they are: {e}"
+            );
+            return None;
+        }
+    };
+    let checkpoint = state.checkpoint?;
+    if state.dirs.is_empty() {
+        return None;
+    }
+    let overlay = vam_storage::DataOverlay {
+        manifest_hash: checkpoint.manifest_hash,
+        dirs: state.dirs,
+    };
+    let prepared = match wm.prepare_end_with_data(
+        session_id,
+        workspace_id,
+        vam_storage::EndBase::Live,
+        Some(&overlay),
+    ) {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            tracing::warn!(
+                session = session_id,
+                "the dead tree's data checkpoint could not be planned; it is committed as it is: {e}"
+            );
+            return None;
+        }
+    };
+    let run_id = store
+        .find_run_id_for_session(session_id)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    report_data_end(store, &run_id, &prepared, None);
+    Some(EndPlan {
+        prepared,
+        disposition: Disposition::Live,
+        reclaim: true,
+    })
+}
+
+/// The end of an app session (no run) whose guest died while vamd was running: settled like a
+/// dead tree at restart (DF-R16), the live tree committed with each data folder replaced by its
+/// newest checkpoint. DF-R15/DF-R16 change, option B, approved by Roshan 2026-12-09. `None` for a session a
+/// run owns or one that is not an app session (a run's own end plans itself), and when there is
+/// no checkpoint to lay over the tree: the end is then committed as it always was. A checkpoint
+/// read still in flight is sealed first, so the pointer is read once and trusted.
+pub fn plan_dead_app_session(
+    store: &SqliteWorkflowStore,
+    wm: &WorkspaceManager,
+    session_id: &str,
+    workspace_id: &str,
+) -> Option<EndPlan> {
+    if !matches!(store.find_run_id_for_session(session_id), Ok(None)) {
+        return None;
+    }
+    if !matches!(store.session_origin(session_id).as_deref(), Ok("app")) {
+        return None;
+    }
+    store.app_data.seal(session_id, CHECKPOINT_SEAL_WAIT);
+    plan_dead_tree_data(store, wm, session_id, workspace_id)
 }
 
 /// Commits (or, if that fails, keeps) the session's tree and releases the
@@ -781,6 +993,23 @@ pub fn settle_with_plan(
     match committed {
         Ok(hash) => {
             let _ = store.update_active_manifest_hash(session_id, &hash);
+            // DF-R23: a refresh failure never fails the end.
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            if let Err(e) = crate::page_publish::refresh_app_snapshots(
+                store,
+                wm.layout(),
+                workspace_id,
+                &hash,
+                now_ms,
+            ) {
+                tracing::warn!(
+                    session = session_id,
+                    "app snapshot refresh failed (the last good ones stay): {e}"
+                );
+            }
             if stopped_rollback && !run_id.is_empty() {
                 let _ = store.fail_pending_turn_commits(
                     &run_id,
@@ -958,7 +1187,12 @@ pub async fn end_parked_on_host(
     if end.failure.is_none() {
         recorder.mark_user_stop();
     }
-    recorder.set_end_commit(&summary.files_hash, summary.base, &summary.dropped);
+    recorder.set_end_commit(
+        &summary.files_hash,
+        summary.base,
+        &summary.dropped,
+        &summary.kept_data,
+    );
     let log_head = match end.failure.as_deref() {
         None => recorder.record_stop().await,
         Some(reason) => recorder.record_interrupted("failed", reason).await,
@@ -1173,13 +1407,21 @@ pub async fn settle_dead_trees(
             tree.workspace_id.clone(),
         );
         let outcome = tokio::task::spawn_blocking(move || {
+            // A running run takes the stop path, which lays the checkpoint over its base
+            // itself (DF-R15); a tree no run owns is committed live with each data folder
+            // replaced by its checkpoint (DF-R16).
+            let plan = if disposition == Disposition::Live {
+                plan_dead_tree_data(&store_c, &wm_c, &session, &workspace)
+            } else {
+                None
+            };
             settle_with_plan(
                 &store_c,
                 &wm_c,
                 &session,
                 &workspace,
                 disposition,
-                None,
+                plan,
                 true,
             )
         })
@@ -1569,6 +1811,8 @@ mod tests {
                     dropped: Default::default(),
                     rolled_back: None,
                     refresh_template: true,
+                    data_kept: vec![],
+                    data_fell_back: vec![],
                     scan_ms: 0,
                 },
                 disposition: Disposition::Live,
@@ -2199,6 +2443,596 @@ mod tests {
     }
 }
 
+/// The end of a session that has data folders (AD-5c.7, AD-5c.8): a `Stopped` end keeps each
+/// data folder from its checkpoint when that is at least as new as the base, a clean end and an
+/// unplanned live end do not.
+#[cfg(test)]
+mod app_data_end_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use vam_storage::app_data_state::{write_app_data_state, AppDataCheckpoint, AppDataState};
+    use vam_storage::{DataLimits, Drive9Backend};
+
+    const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-app-data-end";
+    const DATA: &str = "workspace/app/data";
+    const TAKEN_AT: u64 = 1_700_000_000_123;
+
+    struct Rig {
+        _dir: tempfile::TempDir,
+        store: Arc<SqliteWorkflowStore>,
+        wm: Arc<WorkspaceManager>,
+    }
+
+    fn rig() -> Rig {
+        let dir = tempfile::tempdir().expect("dir");
+        let wm = vam_storage::open_workspace_manager_with(dir.path(), Drive9Backend::Directory)
+            .expect("wm");
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        store
+            .persist_run_spec(
+                RUN,
+                r#"{"inputs":{"prompt":"go"}}"#,
+                Some("s1"),
+                "urn:vam:agent:test",
+                None,
+                "User::\"tester\"",
+            )
+            .expect("run");
+        Rig {
+            _dir: dir,
+            store: Arc::new(store),
+            wm: Arc::new(wm),
+        }
+    }
+
+    fn put(tree: &Path, rel: &str, body: &[u8]) {
+        let path = tree.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, body).expect("write");
+    }
+
+    fn turn_commit(r: &Rig, round: u32) {
+        let manifest = r.wm.snapshot_tree_manifest("s1", "ws").expect("snapshot");
+        let tail = format!("{round:02x}").repeat(32);
+        r.store
+            .record_turn_commit_pending(RUN, "s1", round, 3, &"aa".repeat(32), &tail)
+            .expect("pending");
+        r.store
+            .set_turn_commit_manifest(RUN, round, &manifest)
+            .expect("manifest");
+        r.store
+            .match_turn_commit_tail(RUN, &tail, 4, &"cc".repeat(32))
+            .expect("boundary");
+    }
+
+    /// Takes a data checkpoint of the session tree as it is now and moves the pointer to it,
+    /// stamped with `turn_round`.
+    fn checkpoint(r: &Rig, turn_round: u32) {
+        let ck =
+            r.wm.checkpoint_data(
+                "s1",
+                "ws",
+                &[DATA.to_string()],
+                &DataLimits {
+                    max_bytes: 1 << 20,
+                    max_entries: 100,
+                },
+            )
+            .expect("checkpoint");
+        r.wm.record_data_checkpoint(
+            "ws",
+            "s1",
+            AppDataCheckpoint {
+                manifest_hash: ck.manifest_hash,
+                taken_at_ms: TAKEN_AT,
+                turn_round,
+            },
+        )
+        .expect("pointer");
+    }
+
+    fn start_state(r: &Rig) {
+        write_app_data_state(
+            r.wm.layout(),
+            "s1",
+            &AppDataState {
+                dirs: vec![DATA.to_string()],
+                checkpoint: None,
+            },
+        )
+        .expect("app-data.json");
+    }
+
+    /// Turn commit 1 holds `data/a.txt` and `note.txt`; then the data changes (`a.txt` goes,
+    /// `b.txt` comes) and is checkpointed with `turn_round`; then more work follows: a file
+    /// outside the folder and one inside it.
+    fn session(r: &Rig, turn_round: u32) -> PathBuf {
+        let tree =
+            r.wm.materialize(
+                "s1",
+                "ws",
+                &vam_storage::StorageProfile::new("t".into(), 8 * 1024 * 1024),
+                None,
+                None,
+                None,
+            )
+            .expect("materialize");
+        put(&tree, "workspace/app/data/a.txt", b"a-at-the-turn");
+        put(&tree, "workspace/note.txt", b"kiwi");
+        turn_commit(r, 1);
+        start_state(r);
+        std::fs::remove_file(tree.join("workspace/app/data/a.txt")).expect("rm");
+        put(&tree, "workspace/app/data/b.txt", b"b-checkpointed");
+        checkpoint(r, turn_round);
+        put(&tree, "workspace/partial.txt", b"half");
+        put(&tree, "workspace/app/data/late.txt", b"late");
+        tree
+    }
+
+    fn head_paths(r: &Rig) -> Vec<String> {
+        let head = r.wm.head("ws").expect("head").expect("some head");
+        let layout = r.wm.layout().clone();
+        vam_storage::ManifestManager::new(layout.clone(), vam_storage::ChunkStore::new(layout))
+            .get_manifest("ws", &head)
+            .expect("manifest")
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .collect()
+    }
+
+    fn events(r: &Rig, event_type: &str) -> Vec<serde_json::Value> {
+        r.store
+            .read_outbox_for_run(RUN, 0)
+            .expect("outbox")
+            .iter()
+            .filter(|e| e.event_type == event_type)
+            .map(|e| serde_json::from_str(&e.payload).expect("json"))
+            .collect()
+    }
+
+    fn has(paths: &[String], p: &str) -> bool {
+        paths.iter().any(|x| x == p)
+    }
+
+    fn stop(r: &Rig) -> (PreparedSummary, SettleOutcome) {
+        let (plan, summary) =
+            plan_end(&r.store, &r.wm, "s1", "ws", Disposition::Stopped, true).expect("plan");
+        let outcome = settle_with_plan(
+            &r.store,
+            &r.wm,
+            "s1",
+            "ws",
+            Disposition::Stopped,
+            Some(plan),
+            false,
+        );
+        (summary, outcome)
+    }
+
+    #[test]
+    fn a_stop_keeps_the_checkpointed_folder_and_rolls_back_the_rest() {
+        let r = rig();
+        session(&r, 1);
+        let (summary, outcome) = stop(&r);
+        let SettleOutcome::Committed(head) = outcome else {
+            panic!("{outcome:?}");
+        };
+        let paths = head_paths(&r);
+        // The folder is the checkpoint's: b.txt came, a.txt went, late.txt never was.
+        assert!(has(&paths, "workspace/app/data/b.txt"), "{paths:?}");
+        assert!(!has(&paths, "workspace/app/data/a.txt"), "{paths:?}");
+        assert!(!has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
+        // Outside it the stop rolled back to the turn commit.
+        assert!(has(&paths, "workspace/note.txt"));
+        assert!(!has(&paths, "workspace/partial.txt"), "{paths:?}");
+        // The conversation's commit record matches the files HEAD holds.
+        assert_eq!(
+            r.wm.manifest_files_hash("ws", &head).expect("hash"),
+            summary.files_hash
+        );
+        // The summary lists the kept folder and the rolled-back file, not the folder's files.
+        assert_eq!(
+            summary.kept_data,
+            vec![KeptData {
+                dir: DATA.into(),
+                checkpoint_at_ms: TAKEN_AT
+            }]
+        );
+        let dropped: Vec<&str> = summary
+            .dropped
+            .entries
+            .iter()
+            .map(|e| e.path.as_str())
+            .collect();
+        assert_eq!(dropped, vec!["workspace/partial.txt"]);
+        let kept = events(&r, TYPE_WORKSPACE_APP_DATA_KEPT);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["dir"], DATA);
+        assert_eq!(kept[0]["checkpointAt"], TAKEN_AT);
+        assert!(events(&r, TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED).is_empty());
+        assert_eq!(r.wm.lock_holder("ws").expect("lock"), None);
+    }
+
+    #[test]
+    fn a_stop_nobody_planned_keeps_the_folder_the_same_way() {
+        let r = rig();
+        session(&r, 1);
+        let outcome = settle_with_plan(
+            &r.store,
+            &r.wm,
+            "s1",
+            "ws",
+            Disposition::Stopped,
+            None,
+            true,
+        );
+        assert!(
+            matches!(outcome, SettleOutcome::Committed(_)),
+            "{outcome:?}"
+        );
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/b.txt"));
+        assert!(!has(&paths, "workspace/partial.txt"));
+    }
+
+    #[test]
+    fn a_newer_turn_commit_wins_over_the_checkpoint() {
+        let r = rig();
+        // The checkpoint was taken before turn commit 1 (round 0): the base is newer.
+        session(&r, 0);
+        let (summary, outcome) = stop(&r);
+        assert!(
+            matches!(outcome, SettleOutcome::Committed(_)),
+            "{outcome:?}"
+        );
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/a.txt"), "{paths:?}");
+        assert!(!has(&paths, "workspace/app/data/b.txt"), "{paths:?}");
+        assert!(summary.kept_data.is_empty());
+        assert!(events(&r, TYPE_WORKSPACE_APP_DATA_KEPT).is_empty());
+        // The folder rolled back like any other file: its later writes are in the list.
+        assert!(summary
+            .dropped
+            .entries
+            .iter()
+            .any(|e| e.path == "workspace/app/data/late.txt"));
+    }
+
+    #[test]
+    fn no_checkpoint_leaves_the_base_copy_and_no_event() {
+        let r = rig();
+        let tree = session(&r, 1);
+        // The pointer was never moved.
+        start_state(&r);
+        put(&tree, "workspace/app/data/b2.txt", b"x");
+        let (summary, _) = stop(&r);
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/a.txt"));
+        assert!(!has(&paths, "workspace/app/data/b.txt"));
+        assert!(summary.kept_data.is_empty());
+        assert!(events(&r, TYPE_WORKSPACE_APP_DATA_KEPT).is_empty());
+        assert!(events(&r, TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED).is_empty());
+    }
+
+    /// The checkpoint's chunk is gone: the end uses the base's copy, writes the end-phase failure
+    /// event, and finishes.
+    #[test]
+    fn an_unreadable_checkpoint_falls_back_to_the_base_and_the_end_finishes() {
+        let r = rig();
+        session(&r, 1);
+        let state = vam_storage::app_data_state::read_app_data_state(r.wm.layout(), "s1")
+            .expect("state")
+            .checkpoint
+            .expect("checkpoint");
+        let layout = r.wm.layout().clone();
+        let manifests =
+            vam_storage::ManifestManager::new(layout.clone(), vam_storage::ChunkStore::new(layout));
+        let manifest = manifests
+            .get_manifest("ws", &state.manifest_hash)
+            .expect("m");
+        for file in &manifest.files {
+            for chunk in &file.chunks {
+                std::fs::remove_file(r.wm.layout().chunk_path(chunk)).expect("rm chunk");
+            }
+        }
+        let (summary, outcome) = stop(&r);
+        let SettleOutcome::Committed(head) = outcome else {
+            panic!("{outcome:?}");
+        };
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/a.txt"), "{paths:?}");
+        assert!(!has(&paths, "workspace/app/data/b.txt"), "{paths:?}");
+        assert!(summary.kept_data.is_empty());
+        assert_eq!(
+            r.wm.manifest_files_hash("ws", &head).expect("hash"),
+            summary.files_hash
+        );
+        let failed = events(&r, TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0]["phase"], "end");
+        assert_eq!(failed[0]["reason"], "read_failed");
+        assert_eq!(failed[0]["dirs"], serde_json::json!([DATA]));
+        assert!(events(&r, TYPE_WORKSPACE_APP_DATA_KEPT).is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_app_data_json_uses_the_base_and_never_blocks_the_end() {
+        let r = rig();
+        session(&r, 1);
+        std::fs::write(
+            vam_storage::app_data_state::app_data_path(r.wm.layout(), "s1"),
+            b"{not json",
+        )
+        .expect("corrupt");
+        let (summary, outcome) = stop(&r);
+        assert!(
+            matches!(outcome, SettleOutcome::Committed(_)),
+            "{outcome:?}"
+        );
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/a.txt"));
+        assert!(summary.kept_data.is_empty());
+        let failed = events(&r, TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["phase"], "end");
+    }
+
+    /// DF-R17 regression: a clean end commits the live tree, data folders included, whatever
+    /// the pointer says.
+    #[test]
+    fn a_live_end_with_a_pointer_commits_the_live_data() {
+        let r = rig();
+        session(&r, 1);
+        let outcome = settle_workspace(&r.store, &r.wm, "s1", "ws", Disposition::Live);
+        assert!(
+            matches!(outcome, SettleOutcome::Committed(_)),
+            "{outcome:?}"
+        );
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
+        assert!(has(&paths, "workspace/app/data/b.txt"));
+        assert!(!has(&paths, "workspace/app/data/a.txt"));
+        assert!(has(&paths, "workspace/partial.txt"));
+        assert!(events(&r, TYPE_WORKSPACE_APP_DATA_KEPT).is_empty());
+    }
+
+    /// An in-flight checkpoint read at the stop is abandoned before the pointer is read: it can
+    /// never move the pointer afterwards.
+    #[test]
+    fn a_stop_abandons_a_checkpoint_read_still_in_flight() {
+        let r = rig();
+        session(&r, 1);
+        r.store.app_data.mark_handler_ran("s1");
+        let ticket = r.store.app_data.begin("s1").expect("a read begins");
+        let (plan, summary) =
+            plan_end(&r.store, &r.wm, "s1", "ws", Disposition::Stopped, true).expect("plan");
+        assert!(
+            !r.store.app_data.claim_write("s1", ticket),
+            "the late read may not move the pointer"
+        );
+        assert_eq!(r.store.app_data.late_reads("s1"), 1);
+        r.store.app_data.mark_handler_ran("s1");
+        assert!(
+            r.store.app_data.begin("s1").is_none(),
+            "no new checkpoint after the stop read the pointer"
+        );
+        // The end used the pointer it found.
+        assert_eq!(summary.kept_data.len(), 1);
+        assert!(plan.prepared.data_kept == vec![DATA.to_string()]);
+    }
+
+    // ---- DF-R15/DF-R16 option B (approved 2026-12-09): a dead app session ------------------
+
+    /// The rig's session `s1` as an app session: it has a row with `origin = 'app'` and the run
+    /// is not bound to it.
+    fn make_app_session(r: &Rig) {
+        let connection = r.store.connection.lock().expect("lock");
+        connection
+            .execute(
+                "INSERT INTO sessions (session_id, desired_state, observed_state, vm_id,
+                    workspace_id, storage_profile_id, created_at, updated_at, origin)
+                 VALUES ('s1', 'RUNNING', 'RUNNING', 'vm-s1', 'ws', 'profile', 0, 0, 'app')",
+                [],
+            )
+            .expect("session row");
+        connection
+            .execute(
+                "UPDATE runs SET session_id = 'elsewhere' WHERE run_id = ?1",
+                [RUN],
+            )
+            .expect("unbind the run");
+    }
+
+    #[test]
+    fn a_dead_app_session_commits_the_live_tree_with_each_data_folder_from_its_checkpoint() {
+        let r = rig();
+        session(&r, 1);
+        make_app_session(&r);
+        crate::manager::settle_and_report(&r.store, &r.wm, "s1", "ws", true);
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/b.txt"), "{paths:?}");
+        assert!(!has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
+        assert!(!has(&paths, "workspace/app/data/a.txt"), "{paths:?}");
+        // Outside the folder the live tree is committed, as for a dead tree at restart.
+        assert!(has(&paths, "workspace/partial.txt"), "{paths:?}");
+        assert!(has(&paths, "workspace/note.txt"), "{paths:?}");
+        assert_eq!(r.wm.lock_holder("ws").expect("lock"), None);
+    }
+
+    #[test]
+    fn an_app_session_that_ends_with_its_guest_alive_commits_the_live_data_as_ever() {
+        let r = rig();
+        session(&r, 1);
+        make_app_session(&r);
+        crate::manager::settle_and_report(&r.store, &r.wm, "s1", "ws", false);
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
+        assert!(has(&paths, "workspace/app/data/b.txt"), "{paths:?}");
+    }
+
+    #[test]
+    fn a_dead_app_session_with_no_checkpoint_commits_the_live_tree_unchanged() {
+        let r = rig();
+        let tree = session(&r, 1);
+        start_state(&r);
+        put(&tree, "workspace/app/data/live.txt", b"live");
+        make_app_session(&r);
+        assert!(plan_dead_app_session(&r.store, &r.wm, "s1", "ws").is_none());
+        crate::manager::settle_and_report(&r.store, &r.wm, "s1", "ws", true);
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
+        assert!(has(&paths, "workspace/app/data/live.txt"), "{paths:?}");
+    }
+
+    #[test]
+    fn a_dead_run_session_or_a_session_that_is_not_an_app_is_not_planned_here() {
+        // A session a run owns: the run's own end plans it.
+        let r = rig();
+        session(&r, 1);
+        assert!(plan_dead_app_session(&r.store, &r.wm, "s1", "ws").is_none());
+        // No run, but not an app session either.
+        let r = rig();
+        session(&r, 1);
+        {
+            let connection = r.store.connection.lock().expect("lock");
+            connection
+                .execute(
+                    "INSERT INTO sessions (session_id, desired_state, observed_state, vm_id,
+                        workspace_id, storage_profile_id, created_at, updated_at)
+                     VALUES ('s1', 'RUNNING', 'RUNNING', 'vm-s1', 'ws', 'profile', 0, 0)",
+                    [],
+                )
+                .expect("session row");
+            connection
+                .execute(
+                    "UPDATE runs SET session_id = 'elsewhere' WHERE run_id = ?1",
+                    [RUN],
+                )
+                .expect("unbind");
+        }
+        assert!(plan_dead_app_session(&r.store, &r.wm, "s1", "ws").is_none());
+    }
+
+    #[test]
+    fn a_dead_app_session_seals_the_gate_so_a_late_checkpoint_cannot_move_the_pointer() {
+        let r = rig();
+        session(&r, 1);
+        make_app_session(&r);
+        let before = vam_storage::app_data_state::read_app_data_state(r.wm.layout(), "s1")
+            .expect("state")
+            .checkpoint
+            .expect("checkpoint");
+        r.store.app_data.mark_handler_ran("s1");
+        let ticket = r.store.app_data.begin("s1").expect("ticket");
+        assert!(plan_dead_app_session(&r.store, &r.wm, "s1", "ws").is_some());
+        assert!(
+            !r.store.app_data.claim_write("s1", ticket),
+            "the read in flight lost the right to move the pointer"
+        );
+        let after = vam_storage::app_data_state::read_app_data_state(r.wm.layout(), "s1")
+            .expect("state")
+            .checkpoint
+            .expect("checkpoint");
+        assert_eq!(before.manifest_hash, after.manifest_hash);
+    }
+
+    fn dead(r: &Rig) -> Vec<crate::reconcile::DeadTree> {
+        let _ = r;
+        vec![crate::reconcile::DeadTree {
+            session_id: "s1".into(),
+            workspace_id: "ws".into(),
+            vmm_pid: None,
+            vmm_start_time: None,
+        }]
+    }
+
+    /// DF-R16: no running run, a checkpoint: committed live, the data folder replaced.
+    #[tokio::test]
+    async fn a_restart_commits_a_dead_tree_live_with_each_data_folder_from_its_checkpoint() {
+        let r = rig();
+        session(&r, 1);
+        r.store.update_run_state(RUN, "SUCCEEDED").expect("state");
+        assert_eq!(settle_dead_trees(&r.store, &r.wm, &dead(&r)).await, 1);
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/b.txt"), "{paths:?}");
+        assert!(!has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
+        assert!(!has(&paths, "workspace/app/data/a.txt"));
+        // Outside the folder the live tree is committed as today.
+        assert!(has(&paths, "workspace/partial.txt"), "{paths:?}");
+        assert!(has(&paths, "workspace/note.txt"));
+        assert_eq!(r.wm.lock_holder("ws").expect("lock"), None);
+        assert_eq!(
+            r.store.get_run_state(RUN).expect("state"),
+            "SUCCEEDED",
+            "the run is not rewritten"
+        );
+        assert!(events(&r, TYPE_WORKSPACE_APP_DATA_KEPT).is_empty());
+    }
+
+    /// No `app-data.json`, or a null checkpoint: unchanged.
+    #[tokio::test]
+    async fn a_restart_with_no_checkpoint_commits_the_dead_tree_unchanged() {
+        for write_state in [false, true] {
+            let r = rig();
+            let tree = session(&r, 1);
+            let path = vam_storage::app_data_state::app_data_path(r.wm.layout(), "s1");
+            if write_state {
+                start_state(&r);
+            } else {
+                std::fs::remove_file(path).expect("rm");
+            }
+            put(&tree, "workspace/app/data/live.txt", b"live");
+            r.store.update_run_state(RUN, "SUCCEEDED").expect("state");
+            assert_eq!(settle_dead_trees(&r.store, &r.wm, &dead(&r)).await, 1);
+            let paths = head_paths(&r);
+            assert!(has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
+            assert!(has(&paths, "workspace/app/data/live.txt"));
+            assert!(has(&paths, "workspace/partial.txt"));
+        }
+    }
+
+    /// An unreadable checkpoint on a dead tree keeps the live copy of the folder and finishes.
+    #[tokio::test]
+    async fn a_restart_with_an_unreadable_checkpoint_commits_the_live_folder_and_raises_the_event()
+    {
+        let r = rig();
+        session(&r, 1);
+        let state =
+            vam_storage::app_data_state::read_app_data_state(r.wm.layout(), "s1").expect("state");
+        std::fs::remove_file(
+            r.wm.layout()
+                .manifest_path("ws", &state.checkpoint.expect("ck").manifest_hash),
+        )
+        .expect("rm manifest");
+        r.store.update_run_state(RUN, "SUCCEEDED").expect("state");
+        assert_eq!(settle_dead_trees(&r.store, &r.wm, &dead(&r)).await, 1);
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
+        let failed = events(&r, TYPE_WORKSPACE_APP_DATA_CHECKPOINT_FAILED);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0]["phase"], "end");
+        assert_eq!(r.wm.lock_holder("ws").expect("lock"), None);
+    }
+
+    /// DF-R15 for a restart with a running run: the stop path.
+    #[tokio::test]
+    async fn a_restart_with_a_running_run_ends_stopped_keeping_the_checkpointed_folder() {
+        let r = rig();
+        session(&r, 1);
+        r.store.update_run_state(RUN, "RUNNING").expect("state");
+        assert_eq!(settle_dead_trees(&r.store, &r.wm, &dead(&r)).await, 1);
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/b.txt"), "{paths:?}");
+        assert!(!has(&paths, "workspace/app/data/late.txt"));
+        assert!(!has(&paths, "workspace/partial.txt"), "{paths:?}");
+        assert!(has(&paths, "workspace/note.txt"));
+        let kept = events(&r, TYPE_WORKSPACE_APP_DATA_KEPT);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["checkpointAt"], TAKEN_AT);
+    }
+}
+
 /// A stop on the image backend, against real ext4 images: the guest is simulated
 /// by writing into the session image with `debugfs -w`.
 #[cfg(test)]
@@ -2420,6 +3254,97 @@ mod ext4_stop_tests {
             .expect("read")
             .expect("row");
         assert!(crate::turn_commit::parse_image_token(&row.manifest_hash).is_none());
+    }
+
+    /// DF-R15 on the image backend: the checkpoint is read from the frozen image, and the stop
+    /// keeps that folder while the rest rolls back to the turn commit.
+    #[test]
+    fn an_ext4_stop_keeps_the_checkpointed_data_folder_and_rolls_back_the_rest() {
+        need_tools!();
+        use vam_storage::app_data_state::{write_app_data_state, AppDataCheckpoint, AppDataState};
+        let r = real();
+        start_session(&r);
+        let data = "workspace/app/data".to_string();
+        write_app_data_state(
+            r.wm.layout(),
+            SESSION,
+            &AppDataState {
+                dirs: vec![data.clone()],
+                checkpoint: None,
+            },
+        )
+        .expect("state");
+        guest_write(&r, "workspace/app/data/a.txt", b"a-at-the-turn");
+        guest_write(&r, "workspace/note.txt", b"kiwi-42");
+        take_turn(&r, 1);
+        // After the turn commit the app wrote data, and a checkpoint froze the image.
+        guest_write(&r, "workspace/app/data/a.txt", b"a-checkpointed");
+        guest_write(&r, "workspace/app/data/b.txt", b"b-checkpointed");
+        let ck =
+            r.wm.checkpoint_data(
+                SESSION,
+                "ws",
+                std::slice::from_ref(&data),
+                &vam_storage::DataLimits {
+                    max_bytes: 1 << 20,
+                    max_entries: 100,
+                },
+            )
+            .expect("checkpoint");
+        r.wm.record_data_checkpoint(
+            "ws",
+            SESSION,
+            AppDataCheckpoint {
+                manifest_hash: ck.manifest_hash,
+                taken_at_ms: 1_700_000_000_123,
+                turn_round: 1,
+            },
+        )
+        .expect("pointer");
+        // Later work, never checkpointed.
+        guest_write(&r, "workspace/app/data/late.txt", b"late");
+        guest_write(&r, "workspace/partial.txt", b"half");
+
+        let (plan, summary) =
+            plan_end(&r.store, &r.wm, SESSION, "ws", Disposition::Stopped, true).expect("plan");
+        assert_eq!(
+            summary.kept_data,
+            vec![KeptData {
+                dir: data.clone(),
+                checkpoint_at_ms: 1_700_000_000_123
+            }]
+        );
+        let dropped: Vec<&str> = summary
+            .dropped
+            .entries
+            .iter()
+            .map(|e| e.path.as_str())
+            .collect();
+        assert_eq!(dropped, vec!["workspace/partial.txt"]);
+        assert!(!plan.prepared.refresh_template);
+        let outcome = settle_with_plan(
+            &r.store,
+            &r.wm,
+            SESSION,
+            "ws",
+            Disposition::Stopped,
+            Some(plan),
+            false,
+        );
+        let SettleOutcome::Committed(head) = outcome else {
+            panic!("{outcome:?}");
+        };
+        let files = head_files(&r);
+        assert_eq!(files["workspace/app/data/a.txt"], b"a-checkpointed");
+        assert_eq!(files["workspace/app/data/b.txt"], b"b-checkpointed");
+        assert!(!files.contains_key("workspace/app/data/late.txt"));
+        assert!(!files.contains_key("workspace/partial.txt"));
+        assert_eq!(files["workspace/note.txt"], b"kiwi-42");
+        assert_eq!(files[".vam/threads/t/log"], b"conversation");
+        assert_eq!(
+            r.wm.manifest_files_hash("ws", &head).expect("hash"),
+            summary.files_hash
+        );
     }
 
     #[test]

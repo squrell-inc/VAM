@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use vam_spec::v1::{ResourceUsage, RunAppHandlerRequest, RunAppHandlerResponse};
+use vam_spec::v1::{ExecutionLease, ResourceUsage, RunAppHandlerRequest, RunAppHandlerResponse};
 
 /// Prefix of the envelope error message when the guest kernel cannot deny TCP connect. The
 /// host maps it to its `machine_unavailable` answer.
@@ -125,6 +125,64 @@ pub async fn run_app_handler(
     req: &RunAppHandlerRequest,
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
     run_app_handler_in(req, &crate::primitives::workspace_root()).await
+}
+
+/// The lease a data checkpoint after an app call is sent under (DF-R30): the lease of the run's
+/// prompt task when the call joined a live run's session, else the app session's own. An app
+/// session has no run and so no task lease: vamd knows the session from the connection, and
+/// accepts this lease for `app_data` only (no run id, a positive generation, an id that names it).
+pub fn checkpoint_lease() -> ExecutionLease {
+    crate::agent::active_run_lease().unwrap_or_else(app_session_lease)
+}
+
+/// The lease of an app session: no run id (see [`checkpoint_lease`]).
+pub fn app_session_lease() -> ExecutionLease {
+    ExecutionLease {
+        run_id: None,
+        step_id: String::new(),
+        attempt_id: None,
+        lease_id: Some(vam_spec::v1::ResourceId {
+            urn: "urn:vam:lease:app-session".to_string(),
+        }),
+        lifecycle_generation: 1,
+        fencing_token: Vec::new(),
+        expires_at: None,
+        idempotency_key: String::new(),
+    }
+}
+
+/// Runs one handler, then (DF-R7, DF-R30) freezes and asks vamd for a data checkpoint before the
+/// answer goes back, so vamd's own record of the checkpoint is complete when the call's reply is
+/// built. Nothing is checkpointed when no handler ran (the request was refused before it
+/// started). Whether a checkpoint was taken is vamd's to say; a failed one only makes the call
+/// not durable and never changes the handler's answer.
+pub async fn run_app_handler_checkpointed(
+    req: &RunAppHandlerRequest,
+) -> Result<RunAppHandlerResponse, AppHandlerError> {
+    run_then_checkpoint(run_app_handler(req), || async {
+        crate::pep::checkpoint_app_data(&checkpoint_lease()).await
+    })
+    .await
+}
+
+/// `run`, and `checkpoint` after it when the handler ran (`Ok`).
+pub(crate) async fn run_then_checkpoint<CFut>(
+    run: impl std::future::Future<Output = Result<RunAppHandlerResponse, AppHandlerError>>,
+    checkpoint: impl FnOnce() -> CFut,
+) -> Result<RunAppHandlerResponse, AppHandlerError>
+where
+    CFut: std::future::Future<Output = crate::pep::DataCheckpointOutcome>,
+{
+    let answer = run.await;
+    if answer.is_ok() {
+        match checkpoint().await {
+            crate::pep::DataCheckpointOutcome::Accepted(_) => {}
+            crate::pep::DataCheckpointOutcome::NotDurable(why) => {
+                eprintln!("[guest-agent] app data not checkpointed: {why}");
+            }
+        }
+    }
+    answer
 }
 
 /// [`run_app_handler`] with an explicit workspace root (what `cwd` must be inside).
@@ -718,6 +776,55 @@ async fn spawn_and_capture(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    fn ran() -> Result<RunAppHandlerResponse, AppHandlerError> {
+        Ok(RunAppHandlerResponse::default())
+    }
+
+    #[tokio::test]
+    async fn a_handler_that_ran_is_checkpointed_before_its_answer_returns() {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let answer = run_then_checkpoint(async { ran() }, || async {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::pep::DataCheckpointOutcome::Accepted("m".into())
+        })
+        .await;
+        assert!(answer.is_ok());
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_checkpoint_never_changes_the_handlers_answer() {
+        let answer = run_then_checkpoint(async { ran() }, || async {
+            crate::pep::DataCheckpointOutcome::NotDurable("over_entries".into())
+        })
+        .await;
+        assert!(answer.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_request_refused_before_the_handler_ran_asks_for_no_checkpoint() {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let answer = run_then_checkpoint(
+            async { Err(AppHandlerError::InvalidArgument("argv".into())) },
+            || async {
+                asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                crate::pep::DataCheckpointOutcome::Accepted("m".into())
+            },
+        )
+        .await;
+        assert!(answer.is_err());
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_app_session_checkpoints_under_a_lease_with_no_run_and_a_run_session_under_its_own() {
+        let lease = app_session_lease();
+        assert!(lease.run_id.is_none());
+        assert!(lease.lifecycle_generation > 0);
+        // No run's loop is active in a unit test: the app session's lease is the one used.
+        assert!(checkpoint_lease().run_id.is_none());
+    }
 
     /// A workspace under /tmp (always inside the handler's Landlock read-write set) that a
     /// handler running as uid 1000 can write, with an app folder in it.

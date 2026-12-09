@@ -129,6 +129,24 @@ fn path_field(
     }
 }
 
+/// `dataFolder` (DF-R1, DF-R28): the rule of `app_data::validate_data_folder`, the same one the
+/// session start applies to HEAD, so a value accepted here is never refused there for its shape.
+/// Returns the normalised value, without the trailing slash.
+fn data_folder_field(obj: &Map<String, Value>) -> Result<Option<String>, ManifestError> {
+    match obj.get("dataFolder") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => crate::app_data::validate_data_folder(s)
+            .map(Some)
+            .map_err(|_| {
+                invalid(
+                    "/dataFolder",
+                    "dataFolder must be a relative folder path of 1 to 4 valid names inside the app folder, with no `..`, no leading `/` and no `.vam`",
+                )
+            }),
+        Some(_) => Err(invalid("/dataFolder", "dataFolder must be a string")),
+    }
+}
+
 fn check_input(action: &str, input: &Value) -> Result<(), ManifestError> {
     let base = format!("/actions/{}/input", pointer_segment(action));
     let Some(fields) = input.as_object() else {
@@ -295,12 +313,21 @@ pub fn validate(manifest: &Value) -> Result<AppManifest, ManifestError> {
     }
 
     let snapshot = path_field(obj, "snapshot", false)?;
-    let data_folder = path_field(obj, "dataFolder", false)?;
+    let data_folder = data_folder_field(obj)?;
     if let Some(s) = &snapshot {
         if s == MANIFEST_FILE || *s == page {
             return Err(invalid(
                 "/snapshot",
                 "snapshot cannot be page.json or the page file",
+            ));
+        }
+    }
+    // DF-R2: a snapshot outside the data folder would not survive a stop with it.
+    if let (Some(s), Some(d)) = (&snapshot, &data_folder) {
+        if !s.starts_with(&format!("{d}/")) {
+            return Err(invalid(
+                "/snapshot",
+                "snapshot must be inside dataFolder when the app has one",
             ));
         }
     }
@@ -345,7 +372,7 @@ mod tests {
             "v": 1, "format": "blocks/1", "page": "page.blocks",
             "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
             "actions": { "add": { "input": { "by": { "type": "integer", "required": true, "min": 0 } } } },
-            "snapshot": "snapshot.json", "dataFolder": "data/", "effects": {},
+            "snapshot": "data/snapshot.json", "dataFolder": "data/", "effects": {},
             "schema": { "type": "object" }
         })
     }
@@ -364,7 +391,7 @@ mod tests {
         assert_eq!(m.command, ["python3", "handler.py"]);
         assert_eq!(m.timeout_secs, 10);
         assert_eq!(m.actions, ["add"]);
-        assert_eq!(m.snapshot.as_deref(), Some("snapshot.json"));
+        assert_eq!(m.snapshot.as_deref(), Some("data/snapshot.json"));
         assert_eq!(m.data_folder.as_deref(), Some("data"));
         assert!(m.has_schema);
     }
@@ -439,6 +466,64 @@ mod tests {
         }
         assert_eq!(pointer_of(&fields), "/actions/add/input");
         assert_eq!(pointer_of(&json!([])), "");
+    }
+
+    #[test]
+    fn a_data_folder_follows_the_one_to_four_names_rule_at_data_folder() {
+        for (value, ok) in [
+            ("data", Some("data")),
+            ("data/", Some("data")),
+            ("a/b/c/d/", Some("a/b/c/d")),
+            ("a/b/c/d/e", None),
+            ("a//b", None),
+            ("./data", None),
+            ("/data", None),
+            ("../data", None),
+            ("data/../x", None),
+            (".vam", None),
+            ("data/.vam", None),
+            ("a b", None),
+            ("", None),
+        ] {
+            let mut m = good();
+            m["dataFolder"] = json!(value);
+            m.as_object_mut().unwrap().remove("snapshot");
+            match ok {
+                Some(want) => {
+                    assert_eq!(validate(&m).unwrap().data_folder.as_deref(), Some(want))
+                }
+                None => assert_eq!(pointer_of(&m), "/dataFolder", "{value:?}"),
+            }
+        }
+        let mut m = good();
+        m["dataFolder"] = json!(7);
+        assert_eq!(pointer_of(&m), "/dataFolder");
+    }
+
+    #[test]
+    fn a_snapshot_must_be_inside_the_data_folder_when_the_app_has_one() {
+        let mut inside = good();
+        inside["snapshot"] = json!("data/deep/snapshot.json");
+        assert!(validate(&inside).is_ok());
+        for outside in [
+            "snapshot.json",
+            "database/snapshot.json",
+            "data",
+            "other/data/s.json",
+        ] {
+            let mut m = good();
+            m["snapshot"] = json!(outside);
+            assert_eq!(pointer_of(&m), "/snapshot", "{outside}");
+        }
+        // The slash form of the folder names the same folder.
+        let mut slashed = good();
+        slashed["dataFolder"] = json!("data");
+        assert!(validate(&slashed).is_ok());
+        // No data folder: the snapshot may be anywhere inside the app folder, as before.
+        let mut none = good();
+        none.as_object_mut().unwrap().remove("dataFolder");
+        none["snapshot"] = json!("snapshot.json");
+        assert!(validate(&none).is_ok());
     }
 
     #[test]
