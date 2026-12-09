@@ -2703,7 +2703,7 @@ mod tests {
         write_head(
             &f,
             &[(
-                "apps/c/snapshot.json",
+                "apps/c/data/snapshot.json",
                 br#"{"count":2,"headline":"Count is 2"}"#,
             )],
         );
@@ -2714,7 +2714,7 @@ mod tests {
         write_head(
             &f,
             &[(
-                "apps/c/snapshot.json",
+                "apps/c/data/snapshot.json",
                 br#"{"count":9,"headline":"Count is 9"}"#,
             )],
         );
@@ -2730,7 +2730,7 @@ mod tests {
         write_head(
             &f,
             &[(
-                "apps/c/snapshot.json",
+                "apps/c/data/snapshot.json",
                 br#"{"count":2,"headline":"Count is 2"}"#,
             )],
         );
@@ -2759,7 +2759,7 @@ mod tests {
         assert!(page.html.contains("Counter"), "{}", page.html);
         write_head(&f, &[("apps/c/handler.py", b"x")]);
         assert!(draw(&f, &hash, &AppData::Head).is_ok());
-        write_head(&f, &[("apps/c/snapshot.json", b"not json")]);
+        write_head(&f, &[("apps/c/data/snapshot.json", b"not json")]);
         assert!(draw(&f, &hash, &AppData::Head).is_ok());
     }
 

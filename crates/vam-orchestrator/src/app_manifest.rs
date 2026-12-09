@@ -140,7 +140,7 @@ fn data_folder_field(obj: &Map<String, Value>) -> Result<Option<String>, Manifes
             .map_err(|_| {
                 invalid(
                     "/dataFolder",
-                    "dataFolder must be a relative folder path of 1 to 4 valid names inside the app folder, with no `..`, no leading `/`, no `.vam` and no link",
+                    "dataFolder must be a relative folder path of 1 to 4 valid names inside the app folder, with no `..`, no leading `/` and no `.vam`",
                 )
             }),
         Some(_) => Err(invalid("/dataFolder", "dataFolder must be a string")),
