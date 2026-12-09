@@ -272,8 +272,17 @@ fn publish_app(w: &World, owner: &str) -> String {
     let stored = vam_orchestrator::page_publish::store_files(
         &w.layout,
         &w.space,
-        &[("page.json".into(), b"{}".to_vec())],
-        1,
+        &[
+            (
+                "page.json".into(),
+                br#"{"v":1,"format":"blocks/1","page":"page.blocks","handler":{"command":["python3","h.py"],"timeoutSecs":5},"actions":{"ping":{"input":{}}},"schema":{"type":"object"}}"#.to_vec(),
+            ),
+            (
+                "page.blocks".into(),
+                b"root = Page(\"Counter\", [Text(\"Hello\")])".to_vec(),
+            ),
+        ],
+        2,
     )
     .unwrap();
     w.store

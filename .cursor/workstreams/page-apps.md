@@ -1,7 +1,7 @@
 # Workstream: page-apps (Pages lane 4)
 
 ```yaml
-status: active
+status: verified
 slug: page-apps
 current_phase: 4
 design_docs:
@@ -289,10 +289,17 @@ Sketches (the W0 agent writes the YAML and Playwright; a build wave may not edit
   template's `agentUrn`, `created_via = 'api'`; the pinned version's app files as the first commit,
   no data folder files, no snapshot; publish the copy; 404 `agent_not_runnable` makes nothing);
   `templateScope` on the page JSON; template rows erased with the Space. OpenAPI, SDK, route sweep.
-- [ ] **AP-4.9** (W6; AP-R35, closes lane 2 PG-R47) On `GET /v1/pages/{id}` for an app: read the
+- [x] **AP-4.9** (W6; AP-R35, closes lane 2 PG-R47) On `GET /v1/pages/{id}` for an app: read the
   snapshot from the workspace HEAD (no VM; through 2a W2's image read on microVM), or from the live
   session (gap G5), or none for the empty state; render with `blocks::render` from the version's
   pinned `page.blocks` and files. Tests: HEAD read, live read, empty state.
+  Done: `page_publish::read_app_rendered` (pinned `page.blocks` and `page.json`, `blocks::render`, org
+  theme, lane 1's cleaner; same `html` + `clean` shape as a card, `version.files` kept); data is the
+  snapshot at workspace HEAD, or the newest successful call's `state` while a session is live in the
+  Space (HEAD when none is kept), else the empty state. Hook for lane 5: `AppData` and
+  `head_snapshot` (a declared data folder moves the snapshot there).
+  **Known gap (follow-up, approved):** a live agent run that edits the snapshot file shows older data
+  until it commits.
 - [ ] **AP-4.10** (SA; AP-R36, R37, R38, R40, R45, R51) Squrell-App: `src/services/pageApps.ts`
   (call with a fresh key, templates, copy); `PageView` passes `onAction` for kind `app`, answers
   `result` with `result.message` as text, re-reads the page GET and rebuilds with `restore`; error line
@@ -317,7 +324,7 @@ W0 draft, marked ready for SA), one billed run, at most one re-run. Push once, f
 | 3 | AP-4.4, 4.5 | 1, 3, 4, 5, 7, 8, 15 | R8 to R14, R18 to R20, R22, R23, R27, R31 to R33, R48 to R50 | VAM | Sonnet 5.5 high (owner and scope checks, idempotent replay under concurrency, session boot with no egress) | ~650K, 300 min | 1, 2 | `local.sh --fast`; `--scenarios` the 6 process ones | `CI: scenarios=an-owner-presses-an-app-button-and-the-data-changes,an-app-call-with-bad-input-is-refused-and-recorded,an-app-call-by-someone-other-than-the-owner-is-refused,an-app-call-repeated-with-the-same-key-returns-the-stored-reply,an-app-handler-that-fails-returns-its-error-and-no-state,an-app-handler-that-runs-too-long-is-stopped lane=yes` | [x] | local branch w3-local; 6 process scenarios green locally (run through `vam-e2e` directly: `run.sh` stops at its bun guard); firecracker scenario 15 active, first run in CI's microVM lane |
 | 4 | AP-4.6, 4.7 | 6, 9, 10, 11, 16 | R15 to R17, R21, R24 to R26, R34 | VAM | Sonnet 5.5 high (per-Space queue, run start and idle end racing a call) | ~450K, 210 min | 3 | `local.sh --fast`; `--scenarios` the 4 process ones plus 1 | `CI: scenarios=app-calls-over-the-queue-are-refused-as-busy,an-app-call-during-a-live-run-uses-that-runs-machine,a-run-start-ends-the-idle-app-machine-first,an-idle-app-machine-ends-and-the-workspace-is-committed,an-owner-presses-an-app-button-and-the-data-changes lane=yes` | [x] | local branch w4-local; scenarios 6, 9, 10, 11 green locally (1, 2, 3, 4, 5, 7, 8 re-run green); 16 active for the microVM lane |
 | 5 | AP-4.8 | 13, 14 | R39, R41 to R44 | VAM | Sonnet 5.5 medium (four routes, host-side first commit, OpenAPI and SDK) | ~300K, 150 min | 1 (3 for the copy's first call in scenario 13) | `local.sh --fast`; `--scenarios` 13, 14 | `CI: scenarios=an-owner-marks-an-app-as-an-org-template-and-a-member-copies-it,a-member-who-may-not-run-the-agent-cannot-copy-the-template` | [x] | local branch w5-local; scenarios 13, 14 green locally with all 56 app-tagged scenarios (run through `vam-e2e` directly); 14 needed `spaces: { absent: true }` (the list omits an empty `spaces`); copy writes HEAD and publishes with no re-check, no run, no chat card |
-| 6 | AP-4.9 | 12 | R35 | VAM | Sonnet 5.5 medium (render wiring, HEAD and live read) | ~250K, 120 min | 3; **1c W3 render, 2a W4 and 2a W2 merged into this lane** | `local.sh --fast`; `--scenarios` 12, 1 | `CI: scenarios=an-app-page-opens-with-its-newest-data-and-no-machine,an-owner-presses-an-app-button-and-the-data-changes tests=workspace lane=yes` (`lane=yes` only if G5 adds a guest method) | [ ] | |
+| 6 | AP-4.9 | 12 | R35 | VAM | Sonnet 5.5 medium (render wiring, HEAD and live read) | ~250K, 120 min | 3; **1c W3 render, 2a W4 and 2a W2 merged into this lane** | `local.sh --fast`; `--scenarios` 12, 1 | `CI: scenarios=an-app-page-opens-with-its-newest-data-and-no-machine,an-owner-presses-an-app-button-and-the-data-changes tests=workspace lane=yes` (`lane=yes` only if G5 adds a guest method) | [x] | local; 56 apps scenarios green |
 | SA | AP-4.10 | 17 to 20 | R36 to R38, R40, R45, R51 | Squrell-App (the W0 PR, marked ready) | Sonnet 5.5 medium (frame wiring, two dialogs, list, service) | ~350K, 180 min | W0b; VAM 3 and 5 (route shapes); **Squrell-App 2a W3 and 1b merged into `feat/page-apps`** | `yarn tsc --noEmit`; `yarn test`; strict `npx playwright test --project='Desktop Web' e2e/page-apps.spec.ts`; non-strict `E2E_SPECS` | `CI: e2e=an-app-button-shows-a-tick-and-the-new-data,an-app-error-rolls-back-the-tick-and-shows-under-the-frame,a-member-uses-a-template-and-asks-for-a-change,an-owner-sees-the-files-a-template-will-share unit=src/services/pageApps.test.ts` | [ ] | |
 
 **Order and cost.** W0 → W1 → W2 → W3 (**call path lands**) → W4 → W5 → W6 (last: waits on 1c W3
@@ -400,3 +407,5 @@ owner's word, after lanes 1 and 2.
 | 2026-12-08 | 4 | Tracker opened; phase 4 breakdown written (7 VAM waves, 1 Squrell-App PR) |
 | 2026-12-08 | 4 | W3 call path: `POST /v1/pages/{id}/calls` (`api/page_calls.rs`, `app_call.rs`, `page_calls.rs`), app sessions with `origin = 'app'` and no egress grant; scenarios 1, 3, 4, 5, 7, 8 green (process), 15 active (microVM lane); AP-R8 to R14, R18 to R20, R22, R23, R27, R30 to R33, R48, R50 met |
 | 2026-12-09 | 4 | W4 per-Space queue (`app_queue.rs`: one running, 4 waiting, 15 s once next in line, `app_busy`), caps and rate limit in the gate (413 `input_too_large`, 30 a minute burst 10, `rate_limited`), call into a live run's session listed on its receipt (`receipt.appCalls`), run start ends and commits an app session first (`app_idle.rs`), idle sweep every 10 s (`VAMD_APP_IDLE_SECS`), retention sweep, `running` rows failed at start; scenarios 6, 9, 10, 11 green; AP-R15 to R17, R21, R24 to R26, R34 met |
+| 2026-12-09 | 4 | W0 VAM #362; W1-W5 VAM #365 (call path, templates); W6 VAM #370 (render at open, PG-R47); Squrell-App #84 (buttons, errors, templates). AP-R28, R29, R49 wait on the microVM proof (image-backend publish in a live microVM session). |
+| 2026-12-09 | 4 | Phase 4 VERIFIED (spec status verified). Follow-ups: microVM proof scenarios for AP-R28/R49 (lane 2 microVM publish); live agent run editing the snapshot file shows older data until it commits. Release after lane 3. |
