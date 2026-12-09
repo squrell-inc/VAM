@@ -4,7 +4,8 @@ code: SL
 lane: feat/share-links
 phase: 3
 title: Share links
-status: verified
+status: shipped
+shipped_at: 2026-12-09
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-share-links.md on feat/share-links (sections 2, 3, 4, 5, 6, 8); https://claude.ai/artifact/Hi4UKA6rtxnoGgWkmX5iNa
