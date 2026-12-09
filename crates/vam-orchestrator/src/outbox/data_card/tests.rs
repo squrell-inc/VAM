@@ -138,3 +138,20 @@ fn text_that_is_not_json_or_has_nothing_to_show_falls_back_to_the_first_2000_cha
         );
     }
 }
+
+#[test]
+fn columns_and_fields_keep_the_vendors_key_order() {
+    // Not alphabetical: the order the vendor wrote.
+    let text = r#"{"zeta":"z","alpha":1,"items":[{"title":"T","id":"I-1","meta":{"y":1,"b":2}}]}"#;
+    let d = shape("list_issues", text).data;
+    assert_eq!(d["columns"], json!(["title", "id", "meta"]));
+    assert_eq!(d["rows"][0]["c0"], "T");
+    assert_eq!(d["rows"][0]["c2"], r#"{"y":1,"b":2}"#);
+    let labels: Vec<&str> = d["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["zeta", "alpha"]);
+}

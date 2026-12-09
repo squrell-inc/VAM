@@ -421,6 +421,11 @@ pub(crate) fn app_session_refuses(
     session_id: &str,
     tool_name: &str,
 ) -> bool {
+    // A host session (`host_session.rs`) has no VM and no guest: nothing that arrives on a guest
+    // path may speak for one, for any tool.
+    if crate::host_session::is_host_session(store, session_id) {
+        return true;
+    }
     let app = store
         .session_origin(session_id)
         .map(|origin| origin == "app")

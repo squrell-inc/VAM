@@ -2309,6 +2309,164 @@ async fn invoke_mcp_tool(
     .await
 }
 
+/// A stored-call refresh's MCP call (SR-R18 to SR-R20, SR-R28): `invoke_mcp_tool`'s call path
+/// (argument check, the connection's timeout, bounded retry, token refresh) as `caller_user_id` on
+/// `conn`, with no run, no journal, no fence and no workspace file. `Ok` is the result text with
+/// every known secret redacted, exactly as `invoke_mcp_tool` redacts it; it is never given to a
+/// model. `Err` is a short host message for the log.
+pub(crate) async fn stored_mcp_call(
+    store: &SqliteWorkflowStore,
+    vault: Option<&SecretsVault>,
+    conn: &crate::mcp_registry::McpConnection,
+    tool: &str,
+    args: &Struct,
+    caller_user_id: &str,
+) -> Result<String, String> {
+    stored_mcp_call_with(
+        store,
+        vault,
+        conn,
+        tool,
+        args,
+        caller_user_id,
+        crate::mcp_client::McpClient::connect,
+        crate::mcp_oauth_refresh::refresh_access_token,
+    )
+    .await
+}
+
+/// [`stored_mcp_call`] with the connector and token refresher given (loopback tests).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn stored_mcp_call_with(
+    store: &SqliteWorkflowStore,
+    vault: Option<&SecretsVault>,
+    conn: &crate::mcp_registry::McpConnection,
+    tool: &str,
+    args: &Struct,
+    caller_user_id: &str,
+    connect: McpConnector,
+    refresh: McpRefresher,
+) -> Result<String, String> {
+    let outcome = invoke_mcp_tool_journaled(
+        store,
+        conn,
+        vault,
+        tool,
+        args,
+        conn.timeout_ms,
+        caller_user_id,
+        connect,
+        refresh,
+        None,
+    )
+    .await;
+    match outcome {
+        Ok((output, mut secrets)) => {
+            secrets.extend(mcp_connection_secret_values(vault, conn));
+            let redactor = SecretRedactor::new(&secrets);
+            let text = if output.text.trim().is_empty() {
+                output
+                    .structured
+                    .map(|v| redact_json(v, &redactor).to_string())
+                    .unwrap_or_default()
+            } else {
+                redact_text_with(&redactor, output.text)
+            };
+            Ok(text)
+        }
+        Err(McpCallError::Host(_)) => Err("mcp call failed in the host".to_string()),
+        Err(McpCallError::Vendor { .. }) => Err("mcp server answered an error".to_string()),
+    }
+}
+
+/// A stored-call refresh's broker call (SR-R18 to SR-R20, SR-R28): vamd's own session-less entry,
+/// `invoke_admitted` (enabled approval, trust tier, egress check; a web-labelled broker refused),
+/// as `caller_user_id` with only the secrets this export lists. `Ok` is the output as JSON text
+/// with those secrets redacted. The caller has already refused a disabled, web or `host_only`
+/// broker and a non-read export.
+pub(crate) async fn stored_broker_call(
+    store: &SqliteWorkflowStore,
+    vault: Option<&SecretsVault>,
+    broker_id: &str,
+    export: &str,
+    args: &Struct,
+    caller: &vam_spec::v1::CallerContext,
+    timeout_ms: u64,
+) -> Result<String, String> {
+    let approval = store
+        .get_hsp_broker_approval(broker_id)
+        .ok()
+        .flatten()
+        .filter(|a| a.enabled)
+        .ok_or_else(|| "broker not approved".to_string())?;
+    crate::caller_context::assert_identity_satisfied(
+        approval.manifest.identity_requirement.as_ref(),
+        Some(caller),
+    )
+    .map_err(|e| e.to_string())?;
+    let endpoint = store
+        .get_hsp_broker_endpoint(broker_id)
+        .ok()
+        .flatten()
+        .ok_or_else(|| "broker has no endpoint".to_string())?;
+    let exported: Vec<&str> = approval
+        .manifest
+        .tools
+        .iter()
+        .filter(|t| t.tool_name == export)
+        .flat_map(|t| t.required_secrets.iter().map(String::as_str))
+        .collect();
+    let bindings: Vec<_> = approval
+        .manifest
+        .secret_bindings
+        .iter()
+        .filter(|b| exported.contains(&b.logical_name.as_str()))
+        .cloned()
+        .collect();
+    let resolved = crate::caller_context::resolve_secrets_for_caller(
+        vault,
+        &caller.user_id,
+        &bindings,
+        &approval.manifest.egress_domains,
+    )?;
+    let secrets: Vec<String> = resolved.values().cloned().collect();
+    let request = InvokeRequest {
+        session_id: String::new(),
+        run_id: String::new(),
+        tool_name: export.to_string(),
+        args: Some(args.clone()),
+        resolved_secrets: resolved,
+        context: Some(InvokeContext {
+            iteration: 0,
+            side_effect: vam_spec::v1::SideEffectClass::ReadOnly as i32,
+            timeout_ms: timeout_ms.min(i32::MAX as u64) as i32,
+        }),
+        trace_context: None,
+        caller_context: Some(caller.clone()),
+        run_grant: None,
+        idempotency_key: String::new(),
+    };
+    let mut client = HspClient::connect_with_timeout(endpoint, Duration::from_millis(timeout_ms))
+        .await
+        .map_err(|_| "broker not reachable".to_string())?;
+    let registry = HspRegistry::new(store);
+    let call = registry.invoke_admitted(broker_id, &mut client, request);
+    let response = tokio::time::timeout(Duration::from_millis(timeout_ms), call)
+        .await
+        .map_err(|_| "broker timed out".to_string())?
+        .map_err(|_| "broker call failed".to_string())?;
+    let result = response.result.unwrap_or_default();
+    if result.error.is_some() {
+        return Err("broker answered an error".to_string());
+    }
+    let redactor = SecretRedactor::new(&secrets);
+    Ok(result
+        .output
+        .as_ref()
+        .map(|out| redact_json(struct_to_value(out), &redactor).to_string())
+        .unwrap_or_else(|| "{}".to_string()))
+}
+
 /// One MCP tool call end to end: argument check, call with bounded retry,
 /// redaction of every known secret, injection scan, fence and flag event.
 /// `connect`/`refresh` are injectable for loopback tests.

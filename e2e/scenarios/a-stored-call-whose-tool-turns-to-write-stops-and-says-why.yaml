@@ -39,5 +39,4 @@ mock:
     reply: { text: Read. }
   - when: { step: read, stepStart: true }
     reply: { toolCall: { name: desk__list_issues, args: {} } }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

@@ -1105,10 +1105,47 @@ paths:
         new attempt. If the owner may no longer use the agent the answer is the start refusal
         (403 `agent_access_required`, or 404 for a hidden agent) and the pin is `failed` with
         "agent no longer available".
+
+        A pin whose owner agreed to a stored call (`PUT /v1/pins/{id}/stored-call`) refreshes
+        from that call instead, right after the owner check, with no run and no model, and
+        answers 200: vamd re-checks consent, the arguments' digest, the connection, the tool's
+        read class, sign-in, the connection's `ask_tools`, the broker, the person's access to the
+        agent and the agent's current policy, in that order, then the floor between vendor calls
+        of the pin (`VAMD_PIN_REFRESH_FLOOR_SECS`, default 300, `fresh`) and the person's hourly
+        cap across their stored calls (`VAMD_STORED_REFRESH_PER_HOUR`, default 120, 429). Any
+        failed check makes no vendor call and answers `kept` with `reason` and the old data.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: Idempotency-Key, in: header, required: false, schema: { type: string } }
+      requestBody:
+        required: false
+        description: "Stored-call path only: what started the refresh (default `click`)."
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                trigger: { type: string, enum: [open, click, timer] }
       responses:
+        "200":
+          description: "Stored-call path: the refresh answer."
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data, next_allowed_at]
+                properties:
+                  status: { type: string, enum: [refreshed, fresh, kept] }
+                  reason:
+                    type: string
+                    nullable: true
+                    enum: [tool_not_read, connection_gone, args_changed, needs_reauth, agent_lost_tool, agent_access_revoked, broker_disabled, tool_error]
+                  data: { description: "The card's data: the stored result (a data card's shaped data), or the pinned card's own until one is stored." }
+                  data_at: { type: integer, nullable: true, description: Unix seconds of `data`. }
+                  next_allowed_at: { type: integer, description: Unix seconds when the floor next allows a vendor call. }
+                  template: { type: string, description: "`vam.data` for the built-in data card." }
+                  page: { type: object, description: "A data card's page, drawn from `data`." }
+        "400": { description: "Stored-call path: the body is not JSON or `trigger` is not open, click or timer." }
         "202":
           description: The refresh run started (or the first run of a repeated key).
           content:
@@ -1129,7 +1166,7 @@ paths:
         "422":
           description: "`not_refreshable`: the Inbox tile has nothing to refresh."
         "429":
-          description: "`code` is `refresh_cap`: the pin has `VAMD_CARD_REFRESH_PER_HOUR` (default 4) refresh runs in the last hour."
+          description: "Agent-run path: `code` is `refresh_cap`, the pin has `VAMD_CARD_REFRESH_PER_HOUR` (default 4) refresh runs in the last hour. Stored-call path: `code` is `ResourceExhausted`, the person made `VAMD_STORED_REFRESH_PER_HOUR` (default 120) vendor calls in the last hour."
           headers:
             Retry-After:
               description: Seconds until a refresh may start.

@@ -119,6 +119,15 @@ pub fn run_startup_reconciliation(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    // A stored-call refresh's host session cut short by the stop: its rows go, nothing resumes
+    // and the next trigger tries again (SR-R29).
+    match crate::host_session::purge_leftovers(store) {
+        Ok(0) => {}
+        Ok(n) => {
+            tracing::info!("[reconcile] {n} host session row set(s) of a stopped refresh dropped")
+        }
+        Err(e) => tracing::warn!("[reconcile] host session leftovers not dropped: {e}"),
+    }
     let failed_calls = store.fail_running_app_calls(now)?;
     if failed_calls > 0 {
         tracing::warn!("[reconcile] {failed_calls} app call(s) running at the stop set failed");

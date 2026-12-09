@@ -33,5 +33,4 @@ mock:
     reply: { text: Found. }
   - when: { step: find, stepStart: true }
     reply: { toolCall: { name: echo_find_ticket, args: { title: Q4 plan } } }
-status: pending
-expectFail: { step: when.6, class: product }
+status: active
