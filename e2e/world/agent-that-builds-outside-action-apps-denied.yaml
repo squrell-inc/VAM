@@ -1,0 +1,19 @@
+piece: agent-that-builds-outside-action-apps-denied
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that writes app pages with an outside action the policy denies
+    description: Same as agent-that-builds-outside-action-apps but the Linear save_issue tool is denied
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:page_publish", decision: allow }
+          - { target: "mcp:mcp.linear.app/mcp/save_issue", decision: deny }

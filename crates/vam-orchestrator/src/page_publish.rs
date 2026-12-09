@@ -2640,11 +2640,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn app_manifest_effects_are_not_supported() {
+    async fn app_manifest_effects_are_accepted_when_valid_and_refused_with_a_pointer() {
+        // OA-R1: a valid effects entry publishes; OA-R5: a Form may name it.
         let mut m = app_manifest();
-        m["effects"] = json!({ "send": { "input": {} } });
-        let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
-        assert!(text_of(out).starts_with("effects_not_supported"));
+        m["effects"] = json!({ "mark_done": {
+            "label": "Mark done",
+            "tool": { "connection": "linear", "name": "save_issue" },
+            "args": { "id": "{ticket}" },
+            "values": { "ticket": { "type": "string", "required": true } }
+        } });
+        let page = r#"root = Page("Counter", [Text(data.headline), Form("add", [Number("by", "By", required: true)]), Button("Fail", "fail"), Form("mark_done", [Input("ticket", "Ticket", required: true)])])"#;
+        let (f, out) = publish_app(&m, page, &[]).await;
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(f.store.page_versions_for_run(&f.run).unwrap().len(), 1);
+
+        // OA-R2: no label is manifest_invalid with a pointer, and nothing is stored.
+        m["effects"]["mark_done"]
+            .as_object_mut()
+            .unwrap()
+            .remove("label");
+        let (f, out) = publish_app(&m, page, &[]).await;
+        assert!(text_of(out).starts_with("manifest_invalid: /effects/mark_done/label"));
         assert!(f.store.page_versions_for_run(&f.run).unwrap().is_empty());
     }
 

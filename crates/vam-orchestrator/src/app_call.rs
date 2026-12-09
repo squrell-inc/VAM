@@ -159,7 +159,7 @@ pub async fn handle(job: CallJob) -> Reply {
     .retry_after(RETRY_AFTER_SECS)
 }
 
-fn storage_unavailable() -> Reply {
+pub(crate) fn storage_unavailable() -> Reply {
     Reply::error(
         503,
         "Unavailable",
@@ -396,14 +396,14 @@ fn check_input_cap(input_bytes: i64) -> Result<(), Reply> {
     Ok(())
 }
 
-fn rate_limiter() -> &'static PerUserLimiter {
+pub(crate) fn rate_limiter() -> &'static PerUserLimiter {
     static LIMITER: OnceLock<PerUserLimiter> = OnceLock::new();
     LIMITER.get_or_init(PerUserLimiter::new)
 }
 
 /// 429 `rate_limited` with `Retry-After` past 30 calls a minute on one page by one user, burst
 /// 10 (AP-R16). The bucket is per user and page, in memory and per node.
-fn check_rate(
+pub(crate) fn check_rate(
     limiter: &PerUserLimiter,
     user_id: &str,
     page_id: &str,
@@ -430,7 +430,7 @@ fn check_rate(
 
 /// `page.json` from the version the page points at: the manifest pinned at publish, never the
 /// live file (design section 6).
-async fn pinned_manifest(
+pub(crate) async fn pinned_manifest(
     store: &SqliteWorkflowStore,
     page: &PageRow,
 ) -> Result<AppManifest, Reply> {
@@ -537,12 +537,37 @@ fn app_busy(message: impl Into<String>) -> Reply {
     Reply::error(429, "ResourceExhausted", "app_busy", message).retry_after(RETRY_AFTER_SECS)
 }
 
+/// What a machine is started for: the Space, its owner and agent, and a label for the session.
+pub(crate) struct SessionNeed<'a> {
+    pub store: &'a Arc<SqliteWorkflowStore>,
+    pub manager: &'a SessionManager,
+    pub space_id: &'a str,
+    pub owner: &'a str,
+    pub agent: &'a vam_spec::v1::AgentSpec,
+    /// Names the session's run label (`app-call-<id>`, `outside-action-<id>`).
+    pub label: String,
+}
+
 /// The machine the call runs on: a live app session of the Space, or a new one from the golden
 /// snapshot with `origin = 'app'`, the agent's image and VM size, counted in the node's 64, and
 /// no egress grant (AP-R22, AP-R23, AP-R49; `brokers.rs` keys the grant off the origin).
 pub async fn ensure_session(job: &CallJob, ctx: &CallContext) -> Result<Target, Reply> {
-    let store = &job.store;
-    let live = settled_live_session(store, &ctx.space_id).await?;
+    ensure_session_for(&SessionNeed {
+        store: &job.store,
+        manager: &job.manager,
+        space_id: &ctx.space_id,
+        owner: &ctx.owner,
+        agent: &ctx.agent,
+        label: format!("app-call-{}", ctx.call_id),
+    })
+    .await
+}
+
+/// [`ensure_session`] for any caller that holds the Space's turn: an app call, or the confirm
+/// of an outside action (OA-R19). No handler is called here.
+pub(crate) async fn ensure_session_for(need: &SessionNeed<'_>) -> Result<Target, Reply> {
+    let store = need.store;
+    let live = settled_live_session(store, need.space_id).await?;
     if let Some(live) = live {
         if live.origin == "app" {
             return if live.state == ObservedState::Running {
@@ -556,10 +581,10 @@ pub async fn ensure_session(job: &CallJob, ctx: &CallContext) -> Result<Target, 
             };
         }
         // A run is live in the Space: the call goes into that run's session (AP-R24).
-        return join_run_session(store, &ctx.space_id, live).await;
+        return join_run_session(store, need.space_id, live).await;
     }
     // A run waiting for its resume, or a parked run's reservation, holds the Space too.
-    match crate::api::inbox::holding_run_on(store, &ctx.space_id) {
+    match crate::api::inbox::holding_run_on(store, need.space_id) {
         Ok(None) => {}
         Ok(Some(_)) => return Err(app_busy("an agent run holds this Space")),
         Err(_) => return Err(storage_unavailable()),
@@ -567,7 +592,7 @@ pub async fn ensure_session(job: &CallJob, ctx: &CallContext) -> Result<Target, 
     if crate::app_idle::app_sessions_stopping() {
         return Err(machine_unavailable("the node is stopping"));
     }
-    start_session(job, ctx).await
+    start_session(need).await
 }
 
 /// The machine of a live run, once it is up. A run that is being stopped or finalized is not
@@ -641,20 +666,20 @@ async fn settled_live_session(
     }
 }
 
-async fn start_session(job: &CallJob, ctx: &CallContext) -> Result<Target, Reply> {
-    let store = &job.store;
+async fn start_session(need: &SessionNeed<'_>) -> Result<Target, Reply> {
+    let store = need.store;
     // The agent's image and a VM size inside the operator's caps, as a run of it would get.
-    let image = crate::node_base::resolve_run_image(store, &ctx.agent).map_err(|e| {
+    let image = crate::node_base::resolve_run_image(store, need.agent).map_err(|e| {
         machine_unavailable(format!("the agent's machine image is unavailable: {e}"))
     })?;
     let session_id = crate::spaces::mint_id("sess-app-");
     let vm_id = format!("vm-{session_id}");
     match store.create_app_session(
         &session_id,
-        &format!("app-call-{}", ctx.call_id),
+        &need.label,
         &vm_id,
-        &ctx.space_id,
-        &ctx.owner,
+        need.space_id,
+        need.owner,
         SESSION_CAP,
     ) {
         Ok(()) => {}
@@ -673,7 +698,7 @@ async fn start_session(job: &CallJob, ctx: &CallContext) -> Result<Target, Reply
         }
     }
     if let Some(image) = image {
-        let request = ctx
+        let request = need
             .agent
             .resource_requirements
             .as_ref()
@@ -687,26 +712,26 @@ async fn start_session(job: &CallJob, ctx: &CallContext) -> Result<Target, Reply
             clamped: size.clamped,
         };
         if let Err(e) = store.set_session_image(&session_id, &row) {
-            fail_session(job, &session_id).await;
+            fail_session(need, &session_id).await;
             tracing::warn!("app session image not recorded: {e}");
             return Err(storage_unavailable());
         }
         crate::golden_queue::want(&image, row.vcpu, row.mem_mib);
     }
-    let booted = job
+    let booted = need
         .manager
         .create_session(
             session_id.clone(),
-            Some(format!("app-call-{}", ctx.call_id)),
+            Some(need.label.clone()),
             vm_id.clone(),
-            ctx.space_id.clone(),
+            need.space_id.to_string(),
             "default".to_string(),
             None,
         )
         .await;
     if let Err(e) = booted {
         tracing::error!("app session {session_id} failed to boot: {e}");
-        fail_session(job, &session_id).await;
+        fail_session(need, &session_id).await;
         return Err(machine_unavailable(
             "the app's machine could not be started",
         ));
@@ -719,9 +744,9 @@ async fn start_session(job: &CallJob, ctx: &CallContext) -> Result<Target, Reply
 }
 
 /// Takes a session that did not boot down and marks it failed (AP-R23).
-async fn fail_session(job: &CallJob, session_id: &str) {
-    let _ = job.manager.terminate_session(session_id.to_string()).await;
-    let _ = job
+async fn fail_session(need: &SessionNeed<'_>, session_id: &str) {
+    let _ = need.manager.terminate_session(session_id.to_string()).await;
+    let _ = need
         .store
         .update_observed_state(session_id, ObservedState::Failed);
 }

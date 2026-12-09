@@ -389,10 +389,13 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        // A host session (a stored-call refresh's policy check, `host_session.rs`) is no boot
+        // request and no one's session: reconcile, resume, the sweeps and the lists skip it.
+        let not_host = crate::host_session::NOT_HOST_SQL;
         let sql = if owner_user_id.is_some() {
-            format!("{SESSION_SELECT} WHERE owner_user_id = ?1")
+            format!("{SESSION_SELECT} WHERE owner_user_id = ?1 AND {not_host}")
         } else {
-            SESSION_SELECT.to_string()
+            format!("{SESSION_SELECT} WHERE {not_host}")
         };
         let mut stmt = connection.prepare(&sql)?;
         let mut result = Vec::new();
@@ -432,9 +435,10 @@ impl SqliteWorkflowStore {
         };
         let sql = format!(
             "{SESSION_SELECT}
-             WHERE owner_user_id = ?1
+             WHERE owner_user_id = ?1 AND {}
                AND (?4 OR created_at < ?2 OR (created_at = ?2 AND session_id < ?3))
-             ORDER BY created_at DESC, session_id DESC LIMIT ?5"
+             ORDER BY created_at DESC, session_id DESC LIMIT ?5",
+            crate::host_session::NOT_HOST_SQL
         );
         let mut stmt = connection.prepare(&sql)?;
         let rows = stmt.query_map(
@@ -483,7 +487,10 @@ impl SqliteWorkflowStore {
         let missing = || OrchestratorError::NotFound(format!("session '{}' not found", session_id));
         let result = if let Some(owner) = owner_user_id {
             connection.query_row(
-                &format!("{SESSION_SELECT} WHERE session_id = ?1 AND owner_user_id = ?2"),
+                &format!(
+                    "{SESSION_SELECT} WHERE session_id = ?1 AND owner_user_id = ?2 AND {}",
+                    crate::host_session::NOT_HOST_SQL
+                ),
                 params![session_id, owner],
                 session_record_from_row,
             )

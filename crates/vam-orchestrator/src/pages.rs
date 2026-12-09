@@ -89,6 +89,16 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "template_scope",
         "TEXT CHECK (template_scope IS NULL OR template_scope = 'org')",
     )?;
+    // OA-R30 / SR-R31: the columns kinds other than `app_call` write, all nullable. `confirm_id`
+    // and `expires_at` (seconds) hold an outside action's confirm; the rest is the record of
+    // what the action called.
+    for (column, ty) in CALL_RECORD_COLUMNS {
+        crate::spaces::add_column_if_missing(connection, "page_app_calls", column, ty)?;
+    }
+    connection.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_page_app_calls_confirm
+             ON page_app_calls(confirm_id) WHERE confirm_id IS NOT NULL;",
+    )?;
     add_audience_columns(connection)?;
     // DF-R22: the last good app snapshot (its JSON text) and when it was taken, in ms.
     crate::spaces::add_column_if_missing(connection, "pages", "snapshot_manifest", "TEXT")?;
@@ -137,6 +147,20 @@ fn add_audience_columns(connection: &Connection) -> Result<(), OrchestratorError
     }
     Ok(())
 }
+
+/// Nullable columns added to `page_app_calls` for kind `outside_action` (OA-R30).
+const CALL_RECORD_COLUMNS: [(&str, &str); 10] = [
+    ("pin_id", "TEXT"),
+    ("refresh_trigger", "TEXT"),
+    ("confirm_id", "TEXT"),
+    ("expires_at", "INTEGER"),
+    ("tool", "TEXT"),
+    ("connection_id", "TEXT"),
+    ("broker_id", "TEXT"),
+    ("args_sha256", "TEXT"),
+    ("reason", "TEXT"),
+    ("bytes", "INTEGER"),
+];
 
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -970,10 +994,40 @@ mod tests {
             get(want);
         }
         // Nullable for kinds other than app_call; `kind` defaults to the one this lane writes.
-        for nullable in ["page_id", "version", "session_id", "idempotency_key"] {
+        for nullable in [
+            "page_id",
+            "version",
+            "session_id",
+            "idempotency_key",
+            "confirm_id",
+            "expires_at",
+            "tool",
+            "connection_id",
+            "broker_id",
+            "args_sha256",
+            "reason",
+            "bytes",
+            "pin_id",
+            "refresh_trigger",
+        ] {
             assert_eq!(get(nullable).2, 0, "{nullable} must be nullable");
         }
         assert_eq!(get("kind").3.as_deref(), Some("'app_call'"));
+        // SR-R31: a stored-call refresh row is keyed by pin, with page, session and version null.
+        conn.execute(
+            "INSERT INTO page_app_calls (call_id, kind, pin_id, space_id, user_id, status, tool,
+                connection_id, args_sha256, refresh_trigger, reason, bytes, created_at)
+             VALUES ('sr1', 'stored_refresh', 'pn_1', '', 'u', 'refreshed', 'list_issues', 'linear',
+                'abc', 'click', NULL, 12, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO page_app_calls (call_id, kind, pin_id, space_id, user_id, status, created_at)
+             VALUES ('sr2', 'stored_refresh', 'pn_1', '', 'u', 'kept', 2)",
+            [],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO page_app_calls (call_id, kind, space_id, user_id, status, created_at)
              VALUES ('c1', 'other', 'sp', 'u', 'ok', 1)",

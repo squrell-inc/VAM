@@ -1,0 +1,42 @@
+# Proves: SR-R6, SR-R21, SR-R41, SR-R46
+id: a-stored-call-whose-tool-turns-to-write-stops-and-says-why
+title: A stored call whose tool turns to write stops and says why
+description: >
+  The member pins a read card and agrees. The member then marks list_issues as a tool that changes things. The next refresh answers 200 kept with reason tool_not_read and the old data, the mock Linear server sees no new list_issues, the stored call reads stopped with that reason, and agreeing again is refused with 409 not_read_only.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-linear-server
+  - agent-that-reads-a-shared-desk
+when:
+  # A connector's classes are the node's and a request cannot change them, so the tool that turns to write is on a hand-added server (id desk) the member owns.
+  - connector-connect: { id: desk, url: "https://mcp.bugwatch.example/mcp", piece: mock-linear-server, as: org-member }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/mcp/connections/desk/refresh, status: 200, body: { approveDrift: true } }
+  - identity-request: { as: org-member, credential: key, method: put, path: /v1/mcp/connections, status: 200, body: { connectionId: desk, url: "https://mcp.bugwatch.example/mcp", sideEffects: { list_issues: read } } }
+  - chat: { text: "e2e-step:read Read my issues", agent: agent-that-reads-a-shared-desk, as: org-member }
+  - expect: { run: succeeded }
+  - expect: { event: outbox.card, fields: { data.template: vam.data, data.callId: mock_a-stored-call-whose-tool-turns-to-write-stops-and-says-why_1_read_0 } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{run}}", callId: mock_a-stored-call-whose-tool-turns-to-write-stops-and-says-why_1_read_0 }, remember: { field: pinId, as: pin } }
+  - identity-request: { as: org-member, credential: key, method: put, path: "/v1/pins/{{pin}}/stored-call", status: 200, body: { consent: true, timer_minutes: null }, fields: { state: active } }
+  - identity-request: { as: org-member, credential: key, method: put, path: /v1/mcp/connections, status: 200, body: { connectionId: desk, url: "https://mcp.bugwatch.example/mcp", sideEffects: { list_issues: external } } }
+then:
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pins/{{pin}}/refresh", status: 200, body: { trigger: click }, fields: { status: kept, reason: tool_not_read, data: { present: true } } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pins/{{pin}}/stored-call", status: 200, fields: { state: stopped, reason: tool_not_read } }
+  - identity-request: { as: org-member, credential: key, method: put, path: "/v1/pins/{{pin}}/stored-call", status: 409, contains: not_read_only, body: { consent: true, timer_minutes: null } }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, count: 1, with: "tool=list_issues" } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run; pins are the member's own.
+  - identity-request: { as: org-member, credential: key, method: delete, path: "/v1/pins/{{pin}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pin_refresh.rs
+  - vam:crates/vam-orchestrator/src/api/mcp_connections.rs
+mock:
+  - when: { step: read, toolName: desk__list_issues }
+    reply: { text: Read. }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: desk__list_issues, args: {} } }
+status: active

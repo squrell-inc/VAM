@@ -1,0 +1,80 @@
+# Proves: SR-R11, SR-R13
+id: a-pin-with-no-stored-call-refreshes-by-an-agent-run
+title: A pin with no stored call refreshes by an agent run, and deleting a stored call returns to that path
+description: >
+  A page pin has no stored call: the stored-call route says not_eligible no_tool_call, and its refresh still answers 202 with a run id that republishes the page. A card pin takes the stored call and drops it again: DELETE answers 204 and the stored call reads eligible once more.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-linear-server
+  - agent-that-publishes-pages-and-reads-linear
+when:
+  - connector-node: { id: linear, enabled: true, as: org-administrator }
+  - connector-connect: { id: linear, piece: mock-linear-server, as: org-member }
+  - chat: { text: "e2e-step:write-html Write the report", as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish the report", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read Read my issues", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - expect: { event: outbox.card, fields: { data.template: vam.data, data.callId: mock_a-pin-with-no-stored-call-refreshes-by-an-agent-run_6_read_2 } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+  - identity-request: { as: org-member, credential: key, path: /v1/pages, status: 200, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: page, pageId: "{{pg}}" }, remember: { field: pinId, as: pagepin } }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{run}}", callId: mock_a-pin-with-no-stored-call-refreshes-by-an-agent-run_6_read_2 }, remember: { field: pinId, as: cardpin } }
+  - identity-request: { as: org-member, credential: key, method: put, path: "/v1/pins/{{cardpin}}/stored-call", status: 200, body: { consent: true, timer_minutes: null }, fields: { state: active } }
+  - identity-request: { as: org-member, credential: key, method: delete, path: "/v1/pins/{{cardpin}}/stored-call", status: 204 }
+then:
+  - identity-request: { as: org-member, credential: key, path: "/v1/pins/{{cardpin}}/stored-call", status: 200, fields: { state: eligible } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pins/{{pagepin}}/stored-call", status: 200, fields: { state: not_eligible, reason: no_tool_call } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pins/{{pagepin}}/refresh", status: 202, idempotencyKey: refresh-1, fields: { runId: { present: true } } }
+  - wait-run: { agent: agent-that-publishes-pages-and-reads-linear, label: refresh }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.version: 2, version.html: { contains: Refreshed } } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run; pins and pages are the member's own.
+  - identity-request: { as: org-member, credential: key, method: delete, path: "/v1/pins/{{cardpin}}", status: 204 }
+  - identity-request: { as: org-member, credential: key, method: delete, path: "/v1/pins/{{pagepin}}", status: 204 }
+  - identity-request: { as: org-member, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pin_refresh.rs
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+mock:
+  - when: { step: write-html, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: report.html
+          content: |
+            <!doctype html>
+            <html lang="en"><head><title>Q3 report</title></head>
+            <body><h1>Q3 report</h1><p>Draft</p></body></html>
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: report.html, kind: document, title: "Q3 report", refresh: "e2e-step:refresh mock-script:a-pin-with-no-stored-call-refreshes-by-an-agent-run Update the totals" } } }
+  - when: { step: refresh, toolName: write_file }
+    reply: { toolCall: { name: page_publish, args: { path: report.html, kind: document, title: "Q3 report", refresh: "e2e-step:refresh mock-script:a-pin-with-no-stored-call-refreshes-by-an-agent-run Update the totals" } } }
+  - when: { step: refresh, toolName: page_publish }
+    reply: { text: Refreshed. }
+  - when: { step: refresh, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: report.html
+          content: |
+            <!doctype html>
+            <html lang="en"><head><title>Q3 report</title></head>
+            <body><h1>Q3 report</h1><p>Refreshed</p></body></html>
+  - when: { step: read, toolName: linear__list_issues }
+    reply: { text: Read. }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: linear__list_issues, args: {} } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

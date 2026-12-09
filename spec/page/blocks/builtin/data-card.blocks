@@ -1,0 +1,13 @@
+# The built-in card for the result of a read host tool (vam.data, SR-R43). One template, drawn by
+# vamd from the shaped data of SR-R44; the model never writes it. Table columns are positional (c0
+# to c5) because a Blocks column has one fixed field name; `ncols` picks the table of that width.
+root = Page("{data.title}", [facts, t1, t2, t3, t4, t5, t6, body, more])
+facts = Table(data.fields, [Col("Field", item.label), Col("Value", item.value)], when: data.has_fields)
+t1 = Table(data.rows, [Col("{data.col0}", item.c0)], when: data.ncols == 1, limit: 50)
+t2 = Table(data.rows, [Col("{data.col0}", item.c0), Col("{data.col1}", item.c1)], when: data.ncols == 2, limit: 50)
+t3 = Table(data.rows, [Col("{data.col0}", item.c0), Col("{data.col1}", item.c1), Col("{data.col2}", item.c2)], when: data.ncols == 3, limit: 50)
+t4 = Table(data.rows, [Col("{data.col0}", item.c0), Col("{data.col1}", item.c1), Col("{data.col2}", item.c2), Col("{data.col3}", item.c3)], when: data.ncols == 4, limit: 50)
+t5 = Table(data.rows, [Col("{data.col0}", item.c0), Col("{data.col1}", item.c1), Col("{data.col2}", item.c2), Col("{data.col3}", item.c3), Col("{data.col4}", item.c4)], when: data.ncols == 5, limit: 50)
+t6 = Table(data.rows, [Col("{data.col0}", item.c0), Col("{data.col1}", item.c1), Col("{data.col2}", item.c2), Col("{data.col3}", item.c3), Col("{data.col4}", item.c4), Col("{data.col5}", item.c5)], when: data.ncols == 6, limit: 50)
+body = Text(data.text, when: data.has_text)
+more = Text("Showing {data.shown} of {data.total}", tone: "muted", when: data.is_cut)

@@ -404,6 +404,66 @@ where
     frame.write_to(stream).await
 }
 
+/// `PERMISSION_DENIED`.
+const PORT52_PERMISSION_DENIED: i32 = 7;
+
+const APP_SESSION_CONNECTOR_REFUSAL: &str =
+    "an app session's guest code cannot call connector tools; outside actions run only after the owner confirms";
+
+/// Guest code in an app session (`origin = 'app'`) never calls a connector tool (an MCP or
+/// hosted adapter): an app session runs page-app handlers, never an agent, and its outside
+/// actions are sent by vamd after the owner confirms (OA-R19). The confirm seeds the owner's
+/// connector tools onto the session's catalog for that call; the guest still cannot use them.
+/// Any other session, and any other tool, is decided as before. A session whose origin cannot
+/// be read is treated as an app session (fail closed).
+pub(crate) fn app_session_refuses(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    tool_name: &str,
+) -> bool {
+    // A host session (`host_session.rs`) has no VM and no guest: nothing that arrives on a guest
+    // path may speak for one, for any tool.
+    if crate::host_session::is_host_session(store, session_id) {
+        return true;
+    }
+    let app = store
+        .session_origin(session_id)
+        .map(|origin| origin == "app")
+        .unwrap_or(true);
+    if !app {
+        return false;
+    }
+    match store.get_tool(session_id, tool_name) {
+        Ok(Some(entry)) => {
+            entry.entrypoint.starts_with("mcp:") || entry.entrypoint.starts_with("hosted:")
+        }
+        // Not in the catalog: the PEP denies it.
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
+/// The guest's `RequestToolAuthorization` on port 52: [`app_session_refuses`], then the
+/// session's policy.
+pub(crate) fn guest_tool_intent(
+    sec_ctx: &crate::security::SessionSecurityContext,
+    store: &SqliteWorkflowStore,
+    req: vam_spec::v1::ToolIntentRequest,
+    gate: crate::connector_park::ConnectorGate,
+) -> vam_spec::v1::ToolIntentResponse {
+    if app_session_refuses(store, &sec_ctx.session_id, &req.tool_name) {
+        return vam_spec::v1::ToolIntentResponse {
+            disposition: vam_spec::v1::tool_intent_response::Disposition::Denied as i32,
+            error: Some(port52_error_status(
+                PORT52_PERMISSION_DENIED,
+                APP_SESSION_CONNECTOR_REFUSAL,
+            )),
+            ..Default::default()
+        };
+    }
+    sec_ctx.handle_tool_intent_request_gated(store, req, gate)
+}
+
 struct Port52Session {
     sec_ctx: Arc<crate::security::SessionSecurityContext>,
     store: Arc<SqliteWorkflowStore>,
@@ -484,9 +544,7 @@ impl Port52Dispatch for Port52Session {
                 if refreshed {
                     self.intent_refreshes.mark(&call_id);
                 }
-                let resp = self
-                    .sec_ctx
-                    .handle_tool_intent_request_gated(&self.store, req, gate);
+                let resp = guest_tool_intent(&self.sec_ctx, &self.store, req, gate);
                 crate::connection_egress::record_intent(
                     &self.call_window,
                     &self.store,
@@ -507,6 +565,16 @@ impl Port52Dispatch for Port52Session {
                 let Ok(req) = ExecuteHostToolRequest::decode(&*env.payload) else {
                     return malformed_execute_reply(&env);
                 };
+                if app_session_refuses(&self.store, &self.sec_ctx.session_id, &req.tool_name) {
+                    let resp = vam_spec::v1::ExecuteHostToolResponse {
+                        error: Some(port52_error_status(
+                            PORT52_PERMISSION_DENIED,
+                            APP_SESSION_CONNECTOR_REFUSAL,
+                        )),
+                        ..Default::default()
+                    };
+                    return port52_typed_reply(&env, "ExecuteHostToolResponse", &resp);
+                }
                 let resp = self
                     .sec_ctx
                     .handle_execute_host_tool(
@@ -1629,7 +1697,7 @@ pub(crate) fn mock_scripts_loaded() -> bool {
     installed_mock_scripts().is_some()
 }
 
-fn installed_mock_scripts() -> Option<Arc<vam_inference::MockScripts>> {
+pub(crate) fn installed_mock_scripts() -> Option<Arc<vam_inference::MockScripts>> {
     MOCK_SCRIPTS
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

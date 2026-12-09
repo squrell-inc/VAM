@@ -28,8 +28,6 @@ pub const MAX_PINNED_BYTES: u64 = 20 * 1024 * 1024;
 pub enum ManifestError {
     /// `manifest_invalid`: the JSON pointer of the field and what is wrong with it.
     Invalid { pointer: String, message: String },
-    /// `effects_not_supported`: lane 6's slot is not empty.
-    EffectsNotSupported,
 }
 
 impl ManifestError {
@@ -38,10 +36,6 @@ impl ManifestError {
         match self {
             ManifestError::Invalid { pointer, message } => {
                 format!("manifest_invalid: {pointer}: {message}")
-            }
-            ManifestError::EffectsNotSupported => {
-                "effects_not_supported: page.json effects must be empty until effects are supported"
-                    .to_string()
             }
         }
     }
@@ -84,6 +78,8 @@ pub struct AppManifest {
     pub command: Vec<String>,
     pub timeout_secs: u64,
     pub actions: Vec<String>,
+    /// The names of the outside-effect actions (OA-R1), in manifest order.
+    pub effects: Vec<String>,
     /// Relative to the app folder.
     pub snapshot: Option<String>,
     /// Relative to the app folder, without a trailing slash.
@@ -148,9 +144,17 @@ fn data_folder_field(obj: &Map<String, Value>) -> Result<Option<String>, Manifes
 }
 
 fn check_input(action: &str, input: &Value) -> Result<(), ManifestError> {
-    let base = format!("/actions/{}/input", pointer_segment(action));
+    check_fields(
+        format!("/actions/{}/input", pointer_segment(action)),
+        input,
+        "input",
+    )
+}
+
+/// One field map (an action's `input`, an effect's `values`) at JSON pointer `base`.
+fn check_fields(base: String, input: &Value, what: &str) -> Result<(), ManifestError> {
     let Some(fields) = input.as_object() else {
-        return Err(invalid(base, "input must be a map of fields"));
+        return Err(invalid(base, format!("{what} must be a map of fields")));
     };
     if fields.len() > MAX_FIELDS {
         return Err(invalid(base, format!("at most {MAX_FIELDS} input fields")));
@@ -344,22 +348,137 @@ pub fn validate(manifest: &Value) -> Result<AppManifest, ManifestError> {
         Some(Value::Object(_)) => true,
         Some(_) => return Err(invalid("/schema", "schema must be a JSON schema object")),
     };
-    match obj.get("effects") {
-        None | Some(Value::Null) => {}
-        Some(Value::Object(e)) if e.is_empty() => {}
-        Some(Value::Object(_)) => return Err(ManifestError::EffectsNotSupported),
-        Some(_) => return Err(invalid("/effects", "effects must be a map")),
-    }
+    let effects = check_effects(obj.get("effects"), actions)?;
     Ok(AppManifest {
         page,
         command,
         timeout_secs,
         actions: actions.keys().cloned().collect(),
+        effects,
         snapshot,
         data_folder,
         has_schema,
         value: manifest.clone(),
     })
+}
+
+/// Longest `label` of an effect, in characters.
+pub const MAX_LABEL_CHARS: usize = 80;
+
+/// The names inside the `{slot}` of a whole-string slot: `"{ticket}"` gives `ticket`.
+pub fn whole_slot(text: &str) -> Option<&str> {
+    let inner = text.strip_prefix('{')?.strip_suffix('}')?;
+    (!inner.is_empty() && !inner.contains(['{', '}'])).then_some(inner)
+}
+
+/// Checks the `effects` map (OA-R1 to OA-R4) and returns the names in order. An entry is
+/// `{label, tool: {connection|broker, name}, args, values}`.
+fn check_effects(
+    effects: Option<&Value>,
+    actions: &Map<String, Value>,
+) -> Result<Vec<String>, ManifestError> {
+    let map = match effects {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Object(m)) => m,
+        Some(_) => return Err(invalid("/effects", "effects must be a map")),
+    };
+    let mut names = Vec::new();
+    for (name, def) in map {
+        let at = format!("/effects/{}", pointer_segment(name));
+        if !valid_action_name(name) {
+            return Err(invalid(at, "an effect name is [a-z][a-z0-9_]{0,39}"));
+        }
+        if actions.contains_key(name) {
+            return Err(invalid(at, "an effect name cannot also be an action name"));
+        }
+        let Some(def) = def.as_object() else {
+            return Err(invalid(at, "an effect is a map with label, tool and args"));
+        };
+        match def.get("label").and_then(Value::as_str).map(str::trim) {
+            Some(l) if !l.is_empty() && l.chars().count() <= MAX_LABEL_CHARS => {}
+            _ => {
+                return Err(invalid(
+                    format!("{at}/label"),
+                    "label is required, 1 to 80 characters",
+                ))
+            }
+        }
+        check_effect_tool(&at, def.get("tool"))?;
+        let values = match def.get("values") {
+            None | Some(Value::Null) => Value::Object(Map::new()),
+            Some(v) => v.clone(),
+        };
+        check_fields(format!("{at}/values"), &values, "values")?;
+        let declared = values.as_object().cloned().unwrap_or_default();
+        match def.get("args") {
+            None | Some(Value::Null) => {}
+            Some(args @ Value::Object(_)) => check_slots(&format!("{at}/args"), args, &declared)?,
+            Some(_) => return Err(invalid(format!("{at}/args"), "args must be a map")),
+        }
+        names.push(name.clone());
+    }
+    Ok(names)
+}
+
+/// `tool` is exactly `{connection, name}` or `{broker, name}`, each a non-empty string.
+fn check_effect_tool(at: &str, tool: Option<&Value>) -> Result<(), ManifestError> {
+    let pointer = format!("{at}/tool");
+    let Some(tool) = tool.and_then(Value::as_object) else {
+        return Err(invalid(
+            pointer,
+            "tool must be {connection, name} or {broker, name}",
+        ));
+    };
+    let target = match (tool.get("connection"), tool.get("broker")) {
+        (Some(c), None) => ("connection", c),
+        (None, Some(b)) => ("broker", b),
+        _ => {
+            return Err(invalid(
+                pointer,
+                "tool must be {connection, name} or {broker, name}",
+            ))
+        }
+    };
+    for (key, v) in [target, ("name", tool.get("name").unwrap_or(&Value::Null))] {
+        if !v.as_str().is_some_and(|s| !s.trim().is_empty()) {
+            return Err(invalid(
+                format!("{pointer}/{key}"),
+                format!("{key} must be a non-empty string"),
+            ));
+        }
+    }
+    if tool.len() != 2 {
+        return Err(invalid(
+            pointer,
+            "tool must be {connection, name} or {broker, name}",
+        ));
+    }
+    Ok(())
+}
+
+/// A `{value}` slot is a whole string and names a declared value (OA-R4).
+fn check_slots(at: &str, v: &Value, declared: &Map<String, Value>) -> Result<(), ManifestError> {
+    match v {
+        Value::String(s) if s.contains(['{', '}']) => match whole_slot(s) {
+            Some(slot) if declared.contains_key(slot) => Ok(()),
+            Some(slot) => Err(invalid(
+                at,
+                format!("`{{{slot}}}` is not declared in values"),
+            )),
+            None => Err(invalid(
+                at,
+                "a {value} slot must be the whole string, with no text around it",
+            )),
+        },
+        Value::Object(m) => m.iter().try_for_each(|(k, x)| {
+            check_slots(&format!("{at}/{}", pointer_segment(k)), x, declared)
+        }),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, x)| check_slots(&format!("{at}/{i}"), x, declared)),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -454,7 +573,7 @@ mod tests {
         case(&|m| m["snapshot"] = json!(3), "/snapshot");
         case(&|m| m["dataFolder"] = json!("../data"), "/dataFolder");
         case(&|m| m["schema"] = json!("x"), "/schema");
-        case(&|m| m["effects"] = json!([]), "/effects");
+
         let mut many = good();
         for i in 0..33 {
             many["actions"][format!("a{i}")] = json!({});
@@ -533,12 +652,88 @@ mod tests {
         assert_eq!(validate(&m).unwrap().timeout_secs, 10);
     }
 
-    #[test]
-    fn a_non_empty_effects_map_is_effects_not_supported() {
+    fn good_effect() -> Value {
+        json!({
+            "label": "Mark done",
+            "tool": { "connection": "linear", "name": "save_issue" },
+            "args": { "id": "{ticket}", "state": "Done" },
+            "values": { "ticket": { "type": "string", "required": true } }
+        })
+    }
+
+    fn with_effect(effect: Value) -> Value {
         let mut m = good();
-        m["effects"] = json!({ "send": { "input": {} } });
-        let err = validate(&m).unwrap_err();
-        assert_eq!(err, ManifestError::EffectsNotSupported);
-        assert!(err.text().starts_with("effects_not_supported"));
+        m["effects"] = json!({ "mark_done": effect });
+        m
+    }
+
+    #[test]
+    fn a_good_effects_map_is_accepted_and_lists_its_names() {
+        let m = validate(&with_effect(good_effect())).unwrap();
+        assert_eq!(m.effects, ["mark_done"]);
+        assert_eq!(m.actions, ["add"]);
+        let mut broker = good_effect();
+        broker["tool"] = json!({ "broker": "gmail", "name": "send" });
+        assert!(validate(&with_effect(broker)).is_ok());
+        assert!(validate(&good()).unwrap().effects.is_empty());
+    }
+
+    #[test]
+    fn each_effects_rule_names_its_json_pointer() {
+        let case = |edit: &dyn Fn(&mut Value), want: &str| {
+            let mut e = good_effect();
+            edit(&mut e);
+            assert_eq!(pointer_of(&with_effect(e)), want);
+        };
+        case(
+            &|e| {
+                e.as_object_mut().unwrap().remove("label");
+            },
+            "/effects/mark_done/label",
+        );
+        case(&|e| e["label"] = json!(" "), "/effects/mark_done/label");
+        case(&|e| e["tool"] = json!("linear"), "/effects/mark_done/tool");
+        case(
+            &|e| e["tool"] = json!({ "connection": "l", "broker": "b", "name": "x" }),
+            "/effects/mark_done/tool",
+        );
+        case(
+            &|e| e["tool"] = json!({ "server": "l", "name": "x" }),
+            "/effects/mark_done/tool",
+        );
+        case(
+            &|e| e["tool"] = json!({ "connection": "l" }),
+            "/effects/mark_done/tool/name",
+        );
+        case(
+            &|e| e["tool"]["connection"] = json!(3),
+            "/effects/mark_done/tool/connection",
+        );
+        case(
+            &|e| e["values"]["ticket"]["type"] = json!("float"),
+            "/effects/mark_done/values/ticket/type",
+        );
+        case(&|e| e["args"] = json!([]), "/effects/mark_done/args");
+        // OA-R4: a slot that is not the whole string, or is not declared.
+        case(
+            &|e| e["args"]["id"] = json!("ticket-{ticket}"),
+            "/effects/mark_done/args/id",
+        );
+        case(
+            &|e| e["args"]["id"] = json!("{other}"),
+            "/effects/mark_done/args/id",
+        );
+        case(
+            &|e| e["args"]["nested"] = json!({ "list": ["a", "x{ticket}"] }),
+            "/effects/mark_done/args/nested/list/1",
+        );
+        // OA-R2: a bad name; OA-R3: a name that is an action name.
+        let mut m = good();
+        m["effects"] = json!({ "Mark!": good_effect() });
+        assert_eq!(pointer_of(&m), "/effects/Mark!");
+        m["effects"] = json!({ "add": good_effect() });
+        assert_eq!(pointer_of(&m), "/effects/add");
+        m["effects"] = json!([]);
+        assert_eq!(pointer_of(&m), "/effects");
     }
 }

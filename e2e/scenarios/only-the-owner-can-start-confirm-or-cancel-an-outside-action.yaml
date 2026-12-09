@@ -1,0 +1,125 @@
+# Proves: OA-R11, OA-R33
+id: only-the-owner-can-start-confirm-or-cancel-an-outside-action
+title: Only the owner can start, confirm or cancel an outside action
+description: >
+  An org administrator who does not own the page starts the action and is answered 403 owner_only.
+  The owner starts it. The administrator confirms and cancels that confirm id and is answered 404,
+  as for an unknown confirm id, and the record is unchanged. The owner then cancels: 200
+  cancelled. The mock Linear server sees no save_issue.
+tags: [chat, apps, connectors]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-linear-server
+  - agent-that-builds-outside-action-apps
+when:
+  - connector-node: { id: linear, enabled: true, as: org-administrator }
+  - connector-connect: { id: linear, piece: mock-linear-server, as: org-member }
+  - chat: { text: "e2e-step:write-manifest Write the manifest", as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-handler Write the handler", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Tickets } }
+then:
+  - identity-request: { as: org-administrator, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/mark_done/start", status: 403, body: { values: { ticket: "ENG-12" }, idempotency_key: o0 }, fields: { errorCode: owner_only } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/mark_done/start", status: 200, body: { values: { ticket: "ENG-12" }, idempotency_key: k1 }, fields: { confirm_id: { matches: "^oc_" }, expires_at: { present: true }, confirm.action_label: Mark the ticket done, confirm.effect: write, confirm.args.0.name: id, confirm.args.0.value: ENG-12 }, remember: { field: confirm_id, as: cid } }
+  - identity-request: { as: org-administrator, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/confirm/{{cid}}", status: 404, body: { decision: confirm }, fields: { errorCode: { present: true } } }
+  - identity-request: { as: org-administrator, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/confirm/{{cid}}", status: 404, body: { decision: cancel }, fields: { errorCode: { present: true } } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/confirm/{{cid}}", status: 200, body: { decision: cancel }, fields: { status: cancelled, record_id: { present: true } } }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, lacks: [tool=save_issue] } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-orchestrator/src/api/page_calls.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-runtime/src/skills.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tickets/page.json
+          content: |
+              {
+                "v": 1,
+                "format": "blocks/1",
+                "page": "page.blocks",
+                "handler": {
+                  "command": [
+                    "python3",
+                    "handler.py"
+                  ],
+                  "timeoutSecs": 10
+                },
+                "actions": {
+                  "add": {
+                    "input": {
+                      "by": {
+                        "type": "integer",
+                        "required": true,
+                        "min": 0,
+                        "max": 1000
+                      }
+                    }
+                  }
+                },
+                "effects": {
+                  "mark_done": {
+                    "label": "Mark the ticket done",
+                    "tool": {
+                      "connection": "linear",
+                      "name": "save_issue"
+                    },
+                    "args": {
+                      "id": "{ticket}",
+                      "state": "Done"
+                    },
+                    "values": {
+                      "ticket": {
+                        "type": "string",
+                        "required": true
+                      }
+                    }
+                  }
+                },
+                "snapshot": "snapshot.json",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "headline": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tickets/page.blocks
+          content: |
+              root = Page("Tickets", [Text(data.headline), Form("mark_done", [Input("ticket", "Ticket", required: true)])])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tickets/handler.py
+          content: |
+              import json, sys
+              req = json.load(sys.stdin)
+              sys.stdout.write(json.dumps({"ok": True, "result": {"message": "ok"}, "state": {"headline": "Tickets"}}))
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/tickets/page.json, kind: app, title: Tickets } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

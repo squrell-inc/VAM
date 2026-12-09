@@ -710,6 +710,7 @@ impl SqliteWorkflowStore {
             crate::hook_context::initialize_schema(&connection)?;
             crate::pages::initialize_schema(&connection)?;
             crate::pins::initialize_schema(&connection)?;
+            crate::pin_stored_calls::initialize_schema(&connection)?;
             // After every schema: a failed fill logs and never stops a start.
             if let Err(e) = crate::apps::fill_personal_apps(&connection) {
                 tracing::warn!("personal app startup fill failed: {e}");
@@ -1866,6 +1867,12 @@ impl SqliteWorkflowStore {
                     attempt_id
                 ],
             )?;
+            // An outside action's approval ends the action, not the run it is recorded under:
+            // that run may be a person's live run (OA-R31). The action settles it.
+            if step_id == crate::outside_action_confirm::OUTSIDE_ACTION_STEP {
+                expired_out.push(expired_row.clone());
+                continue;
+            }
             let run_state = if kind == APPROVAL_KIND_GATE {
                 "EXPIRED"
             } else {
@@ -1896,7 +1903,8 @@ impl SqliteWorkflowStore {
     /// The user's stop of a parked run: every undecided approval of the run is rejected
     /// with the reason "stopped by user" (a question is cancelled), `hitl.decided` is
     /// emitted, and nothing resumes. The write is a compare-and-set on `decision IS NULL`,
-    /// the same one a human decision makes, so a decision and a stop cannot both win.
+    /// the same one a human decision makes, so a decision and a stop cannot both win. An
+    /// outside action's approval is not a wait of the run and stays with its owner (OA-R31).
     pub fn reject_pending_for_stop(
         &self,
         run_id: &str,
@@ -1917,6 +1925,7 @@ impl SqliteWorkflowStore {
                         args_digest, decision_revision
                  FROM approvals
                  WHERE run_id = ?1 AND decision IS NULL AND published = 1
+                   AND step_id <> 'outside-action'
                  ORDER BY request_id",
             )?;
             let rows = stmt

@@ -291,6 +291,49 @@ mod item_caps {
     }
 
     #[test]
+    fn an_effects_name_reads_values_not_input() {
+        // OA-R5: a Button or Form may name an outside action; its fields are the `values`.
+        let m = json!({"format": "blocks/1",
+            "actions": {"add": {"input": {"by": {"type": "integer"}}}},
+            "effects": {"mark_done": {"label": "Mark done",
+                "tool": {"connection": "linear", "name": "save_issue"},
+                "args": {"id": "{ticket}"},
+                "values": {"ticket": {"type": "string", "required": true}}}}});
+        let page = |body: &str| format!("root = Page(\"T\", [{body}])\n");
+        assert_ok(&app(
+            &page("Form(\"mark_done\", [Input(\"ticket\", \"Ticket\")])"),
+            &m,
+        ));
+        assert_ok(&app(
+            &page("Button(\"Done\", \"mark_done\", values: {ticket: \"ENG-1\"})"),
+            &m,
+        ));
+        // A name outside `values`, a wrong type and a missing required value are refused.
+        assert_code(
+            &app(
+                &page("Button(\"Done\", \"mark_done\", values: {by: 1})"),
+                &m,
+            ),
+            "field_not_in_action",
+        );
+        assert_code(
+            &app(
+                &page("Button(\"Done\", \"mark_done\", values: {ticket: 3})"),
+                &m,
+            ),
+            "field_type",
+        );
+        assert_code(
+            &app(&page("Button(\"Done\", \"mark_done\")"), &m),
+            "missing_field",
+        );
+        assert_code(
+            &app(&page("Button(\"Done\", \"nope\")"), &m),
+            "unknown_action",
+        );
+    }
+
+    #[test]
     fn tabs_over_8_are_too_many() {
         let tabs = |n: usize| {
             (0..n)

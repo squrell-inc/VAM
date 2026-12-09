@@ -2058,6 +2058,228 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pages/{id}/actions/{name}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an outside-effect action of an app page
+         * @description The first half of a button press that acts in an outside system (design `pages-actions.md`
+         *     section 4). `name` must be an `effects` entry of the `page.json` pinned in the page's current
+         *     version. vamd builds the tool args from that entry's `args` and the checked `values` alone,
+         *     writes a call record of kind `outside_action` with status `awaiting_confirm`, and answers
+         *     with the confirm text; it sends nothing to the tool. The confirm is valid for 5 minutes
+         *     (`expires_at`). Only the owner of the Space may start, an org admin included (403
+         *     `owner_only`). Scope `sessions:write`; an App key is refused (403).
+         *
+         *     A repeat of `idempotency_key` for the same page and caller returns the first confirm and
+         *     writes no second record; the same key with another name or other values is 409
+         *     `idempotency_conflict`. The values are checked against the entry's `values` and the tool's
+         *     input schema in the pinned tool snapshot (400 `input_invalid`, at most 16 KiB). The call
+         *     rate is shared with own-data calls on the page (30 a minute, burst 10, else 429
+         *     `rate_limited` with `Retry-After`). Every error body is the VamError shape plus `errorCode`.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                    name: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["OutsideActionStartRequest"];
+                };
+            };
+            responses: {
+                /** @description The record was written (or this is the first answer to a repeated key). */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["OutsideActionStart"];
+                    };
+                };
+                /** @description `input_invalid` (with `field`: the values break the declared shape, the tool's input schema or the 16 KiB cap, or the body is wrong), `idempotency_key_missing` or `idempotency_key_invalid`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `sessions:write`, or an App key; `owner_only` (the caller is not the Space owner). */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `page_not_found`, `not_an_app` or `action_not_found` (the name is not in the pinned version's `effects`). */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description FailedPrecondition with `errorCode` `connection_gone`, `needs_reauth` or `not_host_tool`; or `idempotency_conflict`. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `rate_limited`. `Retry-After` is set. */
+                429: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/actions/confirm/{confirm_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm or cancel an outside-effect action
+         * @description The owner's decision on a confirm the start route wrote (design `pages-actions.md` section
+         *     4). `cancel` sets the record `cancelled` and sends nothing. `confirm` runs the tool in the
+         *     Space's live session (starting one as a page-app call does) through the agent's policy:
+         *     AUTHORIZED runs it once through the effect journal, keyed from `confirm_id` (`done`);
+         *     an ask raises a normal approval request (`pending_approval`, the tool runs once on
+         *     approve, and a deny or timeout leaves it `denied`); a denial is `denied`; a session that
+         *     cannot start or a tool call that fails is `failed`. Only `done` sent the call.
+         *
+         *     An unknown `confirm_id`, one of another page, a deleted page or Space, and any caller who
+         *     is not the Space owner all get the same 404 and change nothing. A confirm past its
+         *     `expires_at` is 410; one already decided is 409, and nothing more is sent (two racing
+         *     decisions: one wins). Scope `sessions:write`; an App key is refused (403). Every error body
+         *     is the VamError shape plus `errorCode`.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                    confirm_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["OutsideActionConfirmRequest"];
+                };
+            };
+            responses: {
+                /** @description The decision was taken; `status` says how the action ended or that it waits on an approval. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["OutsideActionConfirm"];
+                    };
+                };
+                /** @description `input_invalid`: `decision` is not `confirm` or `cancel`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `sessions:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `confirm_not_found`: unknown, another page's, page or Space deleted, or the caller is not the owner. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `already_decided`: nothing more is sent. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `confirm_expired`: the confirm was not answered in time; nothing was sent. */
+                410: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pins": {
         parameters: {
             query?: never;
@@ -2407,6 +2629,15 @@ export interface paths {
          *     (403 `agent_access_required`, or 404 for a hidden agent) and the pin is `failed` with
          *     "agent no longer available".
          *
+         *     A pin whose owner agreed to a stored call (`PUT /v1/pins/{id}/stored-call`) refreshes
+         *     from that call instead, right after the owner check, with no run and no model, and
+         *     answers 200: vamd re-checks consent, the arguments' digest, the connection, the tool's
+         *     read class, sign-in, the connection's `ask_tools`, the broker, the person's access to the
+         *     agent and the agent's current policy, in that order, then the floor between vendor calls
+         *     of the pin (`VAMD_PIN_REFRESH_FLOOR_SECS`, default 300, `fresh`) and the person's hourly
+         *     cap across their stored calls (`VAMD_STORED_REFRESH_PER_HOUR`, default 120, 429). Any
+         *     failed check makes no vendor call and answers `kept` with `reason` and the old data.
+         *
          */
         post: {
             parameters: {
@@ -2419,8 +2650,40 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            /** @description Stored-call path only: what started the refresh (default `click`). */
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        trigger?: "open" | "click" | "timer";
+                    };
+                };
+            };
             responses: {
+                /** @description Stored-call path: the refresh answer. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            status: "refreshed" | "fresh" | "kept";
+                            /** @enum {string|null} */
+                            reason?: "tool_not_read" | "connection_gone" | "args_changed" | "needs_reauth" | "agent_lost_tool" | "agent_access_revoked" | "broker_disabled" | "tool_error" | null;
+                            /** @description The card's data: the stored result (a data card's shaped data), or the pinned card's own until one is stored. */
+                            data: unknown;
+                            /** @description Unix seconds of `data`. */
+                            data_at?: number | null;
+                            /** @description Unix seconds when the floor next allows a vendor call. */
+                            next_allowed_at: number;
+                            /** @description `vam.data` for the built-in data card. */
+                            template?: string;
+                            /** @description A data card's page, drawn from `data`. */
+                            page?: Record<string, never>;
+                        };
+                    };
+                };
                 /** @description The refresh run started (or the first run of a repeated key). */
                 202: {
                     headers: {
@@ -2431,6 +2694,13 @@ export interface paths {
                             runId: string;
                         };
                     };
+                };
+                /** @description Stored-call path: the body is not JSON or `trigger` is not open, click or timer. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 /** @description Missing or invalid bearer token. */
                 401: {
@@ -2469,7 +2739,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description `code` is `refresh_cap`: the pin has `VAMD_CARD_REFRESH_PER_HOUR` (default 4) refresh runs in the last hour. */
+                /** @description Agent-run path: `code` is `refresh_cap`, the pin has `VAMD_CARD_REFRESH_PER_HOUR` (default 4) refresh runs in the last hour. Stored-call path: `code` is `ResourceExhausted`, the person made `VAMD_STORED_REFRESH_PER_HOUR` (default 120) vendor calls in the last hour. */
                 429: {
                     headers: {
                         /** @description Seconds until a refresh may start. */
@@ -2483,6 +2753,204 @@ export interface paths {
             };
         };
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pins/{id}/stored-call": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read whether a pinned card can keep fresh by its stored call
+         * @description For a tool card pin made from a read host tool call (an MCP connector tool or a broker
+         *     export). `state` is `eligible` (the person may agree), `active` (agreed), `stopped`
+         *     (`reason` is `tool_not_read`, `connection_gone` or `args_changed`: agree again) or
+         *     `not_eligible` (`reason` is what PUT would refuse with). The labels build the consent
+         *     text. Only the pinning person: anyone else gets 404. Times are unix seconds. Scope
+         *     `runs:write`.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The stored-call state. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["StoredCall"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Agree to keep a pinned card fresh by its stored call
+         * @description `{consent: true, timer_minutes: null | integer}`. Stores the call (source, connection or
+         *     broker, tool, arguments and their SHA-256) and answers in the GET shape with `state`
+         *     `active`. Checks, in order: the pin is the caller's (404), the body (400), then 409
+         *     `FailedPrecondition` with `reason` `no_tool_call`, `not_host_tool`,
+         *     `connection_not_yours`, `needs_reauth` or `not_read_only` (the MCP tool class is
+         *     owner-confirmed read, or the broker export `side_effect` is read), then `timer_minutes`
+         *     below `floor_minutes` (400 `InvalidArgument`). A stopped call is agreed again with the
+         *     same request. Scope `runs:write`.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        consent: true;
+                        timer_minutes?: number | null;
+                    };
+                };
+            };
+            responses: {
+                /** @description The stored call, `state` `active`. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["StoredCall"];
+                    };
+                };
+                /** @description `InvalidArgument`: no consent, a timer that is not a whole number, or below `floor_minutes`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `FailedPrecondition`; `reason` names why the call cannot be kept fresh. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            retryable?: boolean;
+                            /** @enum {string} */
+                            reason: "no_tool_call" | "not_host_tool" | "connection_not_yours" | "needs_reauth" | "not_read_only";
+                        };
+                    };
+                };
+            };
+        };
+        post?: never;
+        /**
+         * Withdraw the stored call of a pinned card
+         * @description Deletes the stored call (also when there is none). Later refreshes of the pin take the
+         *     agent-run path. Scope `runs:write`.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
         options?: never;
         head?: never;
         patch?: never;
@@ -15082,6 +15550,21 @@ export interface components {
             /** @enum {string} */
             size?: "s" | "m" | "l";
         };
+        StoredCall: {
+            /** @enum {string} */
+            state: "eligible" | "active" | "stopped" | "not_eligible";
+            /** @description `stopped`: `tool_not_read`, `connection_gone` or `args_changed`. `not_eligible`: `no_tool_call`, `not_host_tool`, `connection_not_yours`, `needs_reauth` or `not_read_only`. */
+            reason?: string | null;
+            /** @description The vendor tool name, for the consent text. */
+            tool_label?: string | null;
+            /** @description The connection or broker id. */
+            connection_label?: string | null;
+            timer_minutes?: number | null;
+            /** @description The least `timer_minutes` (`VAMD_PIN_REFRESH_FLOOR_SECS`, rounded up to whole minutes). */
+            floor_minutes: number;
+            /** @description Unix seconds. */
+            last_ok_at?: number | null;
+        };
         PinError: {
             /** @description `space_busy`, `refresh_running` or `refresh_cap`. */
             code: string;
@@ -15114,8 +15597,16 @@ export interface components {
             toolCard?: {
                 tool: string;
                 skill?: string;
-                jig: string;
-                ir: {
+                /** @description A skill card. Absent on the built-in data card. */
+                jig?: string;
+                /** @description A skill card. Absent on the built-in data card. */
+                ir?: {
+                    [key: string]: unknown;
+                };
+                /** @description `vam.data` for the built-in data card of a read host tool (SR-R47); absent on a skill card. */
+                template?: string;
+                /** @description The data card's drawn page (the lane 1 `CleanPage`), from the Blocks template and `data`; absent on a skill card. */
+                page?: {
                     [key: string]: unknown;
                 };
                 data: {
@@ -15146,6 +15637,8 @@ export interface components {
                 /** Format: date-time */
                 createdAt: string;
                 html: string;
+                /** @description App pages only: the names of the outside-effect actions in this version's `page.json` `effects` (names only, in manifest order), so the app knows which action names start a confirm (OA-R6). Empty when there are none. */
+                effects?: string[];
                 /** @description The lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings). */
                 clean: {
                     [key: string]: unknown;
@@ -15184,6 +15677,48 @@ export interface components {
             durationMs: number;
             /** @description True only when the app's data folder was checkpointed after this call, so a stop, a guest crash or a node restart keeps what the call wrote there. False when the checkpoint failed (the folder is over its size limit, the read took too long) and when the app declares no data folder. The result is returned either way. vamd decides this itself; the app's machine never does. */
             durable: boolean;
+        };
+        OutsideActionStartRequest: {
+            /** @description The values the manifest entry declares. Nothing else from the page reaches the tool. */
+            values?: {
+                [key: string]: unknown;
+            };
+            idempotency_key: string;
+        };
+        OutsideActionConfirmRequest: {
+            /** @enum {string} */
+            decision: "confirm" | "cancel";
+        };
+        OutsideActionConfirm: {
+            /** @enum {string} */
+            status: "done" | "cancelled" | "pending_approval" | "denied" | "failed";
+            /** @description The call record of the action. */
+            record_id: string;
+            /** @description Set when `status` is `pending_approval`. */
+            approval_request_id?: string;
+            /** @description vamd's short text when `status` is `done`. */
+            result_summary?: string;
+        };
+        OutsideActionStart: {
+            /** @description `oc_` and 26 characters. */
+            confirm_id: string;
+            /**
+             * Format: date-time
+             * @description Five minutes after the start.
+             */
+            expires_at: string;
+            confirm: {
+                /** @description The agent's label from `page.json`; show it quoted. Every other line is vamd's. */
+                action_label: string;
+                tool_label: string;
+                connection_label: string;
+                /** @enum {string} */
+                effect: "write";
+                args: {
+                    name: string;
+                    value: string;
+                }[];
+            };
         };
         AppCallError: {
             code: string;
