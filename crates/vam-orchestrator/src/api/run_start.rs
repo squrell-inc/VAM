@@ -39,6 +39,10 @@ pub enum RunSource {
     Request {
         request_id: String,
     },
+    /// A short run vamd starts for a pinned card's refresh (DB-R17).
+    CardRefresh {
+        pin_id: String,
+    },
 }
 
 impl RunSource {
@@ -50,9 +54,10 @@ impl RunSource {
         match self {
             RunSource::Person { surface } | RunSource::Trigger { surface, .. } => surface,
             // vamd starts these itself; no client surface asked for them.
-            RunSource::Delegate { .. } | RunSource::Report { .. } | RunSource::Request { .. } => {
-                crate::run_facts::SURFACE_SYSTEM
-            }
+            RunSource::Delegate { .. }
+            | RunSource::Report { .. }
+            | RunSource::Request { .. }
+            | RunSource::CardRefresh { .. } => crate::run_facts::SURFACE_SYSTEM,
         }
     }
 
@@ -74,6 +79,9 @@ impl RunSource {
                 "{}{request_id}",
                 crate::requests::REQUEST_SOURCE_PREFIX
             )),
+            RunSource::CardRefresh { pin_id } => {
+                Some(format!("{}{pin_id}", crate::card_refresh::SOURCE_PREFIX))
+            }
         }
     }
 }

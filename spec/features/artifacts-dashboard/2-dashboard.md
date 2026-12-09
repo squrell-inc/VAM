@@ -138,81 +138,81 @@ Status: met (VAM 2b W1: unit test pins::tests::app_erase_removes_pins_of_its_pag
 Note: 6b (page-actions-2-refresh.md, SR) extends this route to 200 for a stored-call refresh.
 Proves: refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version
 Contract: POST /v1/pins/{pin_id}/refresh, 202
-Status: pending
+Status: met (VAM 2b W2: scenario refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version)
 
 **DB-R49** WHEN a refresh run starts for a pin THE SYSTEM SHALL set the pin's `refresh_state` to `running` and `refresh_run_id` to that run.
 Proves: refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version
-Status: pending
+Status: met (VAM 2b W2: scenario refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version)
 
 **DB-R18** WHEN a refresh repeats an `Idempotency-Key` already used for that pin THE SYSTEM SHALL return the first `{runId}` and start no second run.
 Proves: Unproven: vam-orchestrator pin refresh idempotency
 Contract: POST /v1/pins/{pin_id}/refresh, 202
-Status: pending
+Status: met (VAM 2b W2: integration test pin_refresh_api::a_repeated_idempotency_key_returns_the_first_run_and_starts_no_second)
 
 **DB-R19** WHEN the pin is not the caller's THE SYSTEM SHALL answer 404.
 Proves: Unproven: vam-orchestrator pin refresh owner
 Contract: POST /v1/pins/{pin_id}/refresh, 404
-Status: pending
+Status: met (VAM 2b W2: integration test pin_refresh_api::a_pin_that_is_not_the_callers_is_404_and_starts_nothing)
 
 **DB-R20** WHEN the pin is of kind `inbox` THE SYSTEM SHALL answer 422 `not_refreshable`.
 Proves: Unproven: vam-orchestrator pin refresh inbox
 Contract: POST /v1/pins/{pin_id}/refresh, 422
-Status: pending
+Status: met (VAM 2b W2: integration test pin_refresh_api::the_inbox_pin_is_not_refreshable)
 
 **DB-R21** WHEN the pin's `refresh_state` is `running` THE SYSTEM SHALL answer 409 `refresh_running` and start nothing.
 Proves: a-refresh-while-the-space-is-busy-is-refused
 Contract: POST /v1/pins/{pin_id}/refresh, 409
-Status: pending
+Status: met (VAM 2b W2: scenario a-refresh-while-the-space-is-busy-is-refused)
 
 **DB-R22** WHEN another run is live in the target Space THE SYSTEM SHALL answer 409 `space_busy` and start nothing.
 Proves: a-refresh-while-the-space-is-busy-is-refused
 Contract: POST /v1/pins/{pin_id}/refresh, 409
-Status: pending
+Status: met (VAM 2b W2: scenario a-refresh-while-the-space-is-busy-is-refused)
 
 **DB-R23** WHEN the pin already has `VAMD_CARD_REFRESH_PER_HOUR` (default 4) `card_refresh:<pinId>` runs started in the last hour THE SYSTEM SHALL answer 429 `refresh_cap` with `Retry-After` and start nothing.
 Proves: a-fifth-refresh-in-an-hour-is-refused
 Contract: POST /v1/pins/{pin_id}/refresh, 429
-Status: pending
+Status: met (VAM 2b W2: scenario a-fifth-refresh-in-an-hour-is-refused)
 
 **DB-R24** WHEN a page pin is refreshed THE SYSTEM SHALL run as the page owner in the page's Space on its `refresh_thread_id`, creating that thread and storing it on the first refresh.
 Proves: refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version
-Status: pending
+Status: met (VAM 2b W2: scenario refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version; unit test pins::tests::a_page_remembers_its_refresh_thread_once_the_first_refresh_made_it)
 
 **DB-R25** WHEN a page pin is refreshed THE SYSTEM SHALL give the run a host prompt with the page's title, path and `refresh_note`, and "update the data, then call page_publish with the same path".
 Proves: Unproven: vam-orchestrator card refresh prompt page
-Status: pending
+Status: met (VAM 2b W2: unit test card_refresh::tests::the_page_prompt_names_title_path_note_and_the_instruction)
 
 **DB-R26** WHEN a tool card pin is refreshed THE SYSTEM SHALL run in the pin's `space_id` on a new thread, with a host prompt naming the tool and the stored arguments.
 Proves: Unproven: vam-orchestrator card refresh prompt tool card
-Status: pending
+Status: met (VAM 2b W2: unit test card_refresh::tests::the_tool_card_prompt_names_the_tool_and_the_stored_arguments)
 
 **DB-R27** WHEN a refresh run starts THE SYSTEM SHALL apply the existing check that the owner may still use the agent, and on refusal set `refresh_state` to `failed` with `refresh_error` "agent no longer available".
 Proves: Unproven: vam-orchestrator card refresh agent access
-Status: pending
+Status: met (VAM 2b W2: integration test pin_refresh_api::an_agent_the_owner_may_no_longer_use_fails_the_pin_and_answers_the_start_refusal)
 
 **DB-R28** WHEN a refresh run reaches 5 minutes THE SYSTEM SHALL stop it.
 Proves: Unproven: vam-orchestrator card refresh max run time
-Status: pending
+Status: met (VAM 2b W2: unit test api::pin_refresh::tests::the_refresh_spec_stops_at_five_minutes_and_keeps_that_after_the_budgets_resolve (the existing active-time sweep enforces it))
 
 **DB-R29** WHEN a page refresh run publishes the same path THE SYSTEM SHALL set `refresh_state` to `idle` and `refreshed_at`, and change the pins `ETag`.
 Proves: refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version
-Status: pending
+Status: met (VAM 2b W2: scenario refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version; unit test pins::tests::a_publish_by_the_refresh_run_settles_the_pin_and_a_later_failure_leaves_it_idle)
 
 **DB-R30** WHEN a tool card refresh run posts a new card from the same tool THE SYSTEM SHALL point the pin at that newest `runId` and `callId`, copy its arguments, and set `refresh_state` to `idle` and `refreshed_at`.
 Proves: Unproven: vam-orchestrator tool card refresh moves pin to newest call
-Status: pending
+Status: met (VAM 2b W2: unit test pins::tests::a_tool_card_refresh_moves_the_pin_to_the_newest_card_of_the_same_tool)
 
 **DB-R31** WHEN a refresh run fails, is stopped, or ends without publishing (or, for a tool card, without a new card) THE SYSTEM SHALL set `refresh_state` to `failed` with a short host reason in `refresh_error`, keeping the last version.
 Proves: a-refresh-that-does-not-publish-marks-the-pin-failed
-Status: pending
+Status: met (VAM 2b W2: scenario a-refresh-that-does-not-publish-marks-the-pin-failed; unit test pins::tests::each_way_a_refresh_run_ends_without_a_publish_has_its_host_reason)
 
 **DB-R32** WHEN a tool refuses runs that have a source (for example `notifications_list`) THE SYSTEM SHALL refuse it in a `card_refresh` run too.
 Proves: Unproven: vam-orchestrator card refresh is a non-person run
-Status: pending
+Status: met (VAM 2b W2: unit test notifications_tool::tests::a_card_refresh_run_is_refused_like_any_run_with_a_source)
 
 **DB-R33** WHEN an agent's schedule runs republish a page THE SYSTEM SHALL keep their `broker:` source and not count them in the card cap.
 Proves: Unproven: vam-orchestrator card cap ignores broker runs
-Status: pending
+Status: met (VAM 2b W2: unit tests pins::tests::the_card_cap_counts_only_this_pins_card_refresh_runs and a_schedule_run_that_republishes_keeps_its_source_and_never_settles_a_pin)
 
 **DB-R34** WHEN the app routes are built THE SYSTEM SHALL add `/dashboard` to `src/routes/AppRoutes.tsx` inside the signed-in layout.
 Proves: the-dashboard-shows-pinned-tiles-in-their-sizes
@@ -304,3 +304,5 @@ Squrell-App `e2e/dashboard.spec.ts`, Desktop Web, vamd mocked:
 |---|---|---|---|---|---|
 | 2026-12-08 | DB-R34 | B | coordinator for Roshan 22:21Z (matches his 18:47Z note: the dashboard keeps the left sidebar and app chrome) | none (docs) | add a "Dashboard" entry in the left sidebar that goes to `/dashboard`; the dashboard's "open" for a page opens the page side panel (2a PG-R32) on its origin thread |
 | 2026-12-09 | Page JSON | A | coordinator (approved default, Roshan thread) | 2b W1 | `Page` takes `originThreadId` (from `pages.origin_thread_id`) so the dashboard's "open in chat" (DB-R52) opens the page's origin thread with the page side panel; documented in OpenAPI `Page` |
+| 2026-12-09 | DB-R18 | A | coordinator (approved default, Roshan thread; design question 9) | 2b W2 | the refresh route accepts a call with no `Idempotency-Key` and does not dedupe it; the app always sends one |
+| 2026-12-09 | DB-R27 | A | coordinator (approved default, Roshan thread; design question 10) | 2b W2 | when the agent access check refuses at refresh, the route answers `start_run`'s refusal (403 `agent_access_required`, 404 for a hidden agent) and the pin is `failed` with "agent no longer available" |

@@ -33,6 +33,7 @@ mod paging;
 pub mod people;
 mod permissions;
 mod permissions_migrate;
+pub mod pin_refresh;
 pub mod pins;
 pub mod publish_grant;
 mod question;

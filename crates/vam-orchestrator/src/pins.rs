@@ -346,6 +346,313 @@ impl SqliteWorkflowStore {
             .optional()?;
         Ok(raw.as_deref().and_then(tool_card_from_event))
     }
+
+    // ------------------------------------------------------------------------------------
+    // Card refresh (DB-R17 to DB-R33). Every state change below is one conditional UPDATE keyed
+    // on the refresh run id, so a stale run never touches a newer refresh and the publish hook
+    // and the run-end hook cannot undo one another.
+    // ------------------------------------------------------------------------------------
+
+    /// Takes the pin for a refresh: `running` with `run_id` (the id the run will have), the old
+    /// error cleared. `None` when it is already `running`, which makes two refreshes that arrive
+    /// together one start and one `refresh_running`. Otherwise the state it had, for
+    /// [`Self::release_refresh`].
+    pub fn claim_refresh(
+        &self,
+        user: &str,
+        pin_id: &str,
+        run_id: &str,
+    ) -> Result<Option<RefreshBefore>, OrchestratorError> {
+        let user = crate::owner::resolved_owner(user);
+        let mut conn = self.pins_conn()?;
+        let tx = conn.transaction()?;
+        let before = tx
+            .query_row(
+                "SELECT refresh_state, refresh_run_id, refresh_error FROM pins
+                 WHERE pin_id = ?1 AND user_id = ?2",
+                params![pin_id, user],
+                |r| {
+                    Ok(RefreshBefore {
+                        state: r.get(0)?,
+                        run_id: r.get(1)?,
+                        error: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(before) = before.filter(|b| b.state != "running") else {
+            return Ok(None);
+        };
+        tx.execute(
+            "UPDATE pins SET refresh_state = 'running', refresh_run_id = ?3, refresh_error = NULL
+             WHERE pin_id = ?1 AND user_id = ?2",
+            params![pin_id, user, run_id],
+        )?;
+        tx.commit()?;
+        Ok(Some(before))
+    }
+
+    /// Puts back what [`Self::claim_refresh`] found, when the start was refused and nothing ran.
+    /// Does nothing when the pin has moved on (the run ended, or a newer refresh holds it).
+    pub fn release_refresh(
+        &self,
+        pin_id: &str,
+        run_id: &str,
+        before: &RefreshBefore,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.pins_conn()?;
+        conn.execute(
+            "UPDATE pins SET refresh_state = ?3, refresh_run_id = ?4, refresh_error = ?5
+             WHERE pin_id = ?1 AND refresh_run_id = ?2 AND refresh_state = 'running'",
+            params![pin_id, run_id, before.state, before.run_id, before.error],
+        )?;
+        Ok(())
+    }
+
+    /// Ends a refresh as `failed` with a host reason, only while `run_id` still holds the pin as
+    /// `running`. `run_id` is cleared when `clear_run` (the run never existed). Returns whether
+    /// the row changed.
+    pub fn fail_refresh(
+        &self,
+        pin_id: &str,
+        run_id: &str,
+        reason: &str,
+        clear_run: bool,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.pins_conn()?;
+        let n = conn.execute(
+            "UPDATE pins SET refresh_state = 'failed', refresh_error = ?3,
+                 refresh_run_id = CASE WHEN ?4 THEN NULL ELSE refresh_run_id END
+             WHERE pin_id = ?1 AND refresh_run_id = ?2 AND refresh_state = 'running'",
+            params![pin_id, run_id, reason, clear_run],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The pin a refresh run holds as `running`.
+    pub fn pin_of_refresh_run(&self, run_id: &str) -> Result<Option<PinRow>, OrchestratorError> {
+        let conn = self.pins_conn()?;
+        Ok(conn
+            .query_row(
+                &format!(
+                    "SELECT {PIN_COLUMNS} FROM pins
+                     WHERE refresh_run_id = ?1 AND refresh_state = 'running'"
+                ),
+                params![run_id],
+                pin_from_row,
+            )
+            .optional()?)
+    }
+
+    /// The publish hook (DB-R29): a run whose source is `card_refresh:<pinId>` published the pin's
+    /// page, so the pin is `idle` with `refreshed_at`. A run that ended `failed` before its
+    /// publish was recorded still counts: the page did change. A publish of a run that does not
+    /// hold the pin (a person's, a schedule's, a stale refresh's) changes nothing.
+    pub fn mark_pin_refreshed(
+        &self,
+        run_id: &str,
+        page_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.pins_conn()?;
+        let n = conn.execute(
+            "UPDATE pins SET refresh_state = 'idle', refresh_error = NULL, refreshed_at = ?3
+             WHERE refresh_run_id = ?1 AND page_id = ?2 AND refresh_state IN ('running', 'failed')
+               AND EXISTS (SELECT 1 FROM runs
+                           WHERE run_id = ?1 AND source = ?4 || pins.pin_id)",
+            params![
+                run_id,
+                page_id,
+                now_secs(),
+                crate::card_refresh::SOURCE_PREFIX
+            ],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The `created_at` seconds of the `card_refresh:<pinId>` runs started at or after `since`,
+    /// oldest first (DB-R23, DB-R33: no other source counts).
+    pub fn refresh_run_times_since(
+        &self,
+        pin_id: &str,
+        since: i64,
+    ) -> Result<Vec<i64>, OrchestratorError> {
+        let conn = self.pins_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT COALESCE(created_at, 0) FROM runs
+             WHERE source = ?1 AND COALESCE(created_at, 0) >= ?2 ORDER BY created_at, rowid",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![
+                    format!("{}{pin_id}", crate::card_refresh::SOURCE_PREFIX),
+                    since
+                ],
+                |r| r.get::<_, i64>(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// The newest `outbox.card` a run posted from `tool`: its call id and skill (DB-R30).
+    pub fn newest_tool_card_of_run(
+        &self,
+        run_id: &str,
+        tool: &str,
+    ) -> Result<Option<(String, String)>, OrchestratorError> {
+        let conn = self.pins_conn()?;
+        let found = conn
+            .query_row(
+                "SELECT json_extract(payload, '$.data.callId'),
+                        COALESCE(json_extract(payload, '$.data.skill'), '')
+                 FROM workflow_outbox
+                 WHERE run_id = ?1 AND event_type = ?2
+                   AND json_extract(payload, '$.data.source') = 'tool'
+                   AND json_extract(payload, '$.data.tool') = ?3
+                   AND json_extract(payload, '$.data.callId') IS NOT NULL
+                 ORDER BY sequence DESC LIMIT 1",
+                params![run_id, crate::events::TYPE_OUTBOX_CARD, tool],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    /// Points a tool card pin at a newer call and ends the refresh as `idle` (DB-R30), only while
+    /// `refresh_run_id` still holds it as `running`. `args_json` keeps its old value when `None`.
+    pub fn move_tool_card_pin(
+        &self,
+        pin_id: &str,
+        refresh_run_id: &str,
+        call_id: &str,
+        skill: &str,
+        args_json: Option<&str>,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.pins_conn()?;
+        let n = conn.execute(
+            "UPDATE pins SET run_id = ?2, call_id = ?3, skill = ?4,
+                 args_json = COALESCE(?5, args_json),
+                 refresh_state = 'idle', refresh_error = NULL, refreshed_at = ?6
+             WHERE pin_id = ?1 AND refresh_run_id = ?2 AND refresh_state = 'running'",
+            params![
+                pin_id,
+                refresh_run_id,
+                call_id,
+                skill,
+                args_json,
+                now_secs()
+            ],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// What `runs` says of a run's end: its state and the `reason` of its result, when it has one.
+    fn run_end(&self, run_id: &str) -> Option<(String, Option<String>)> {
+        let conn = self.pins_conn().ok()?;
+        let (state, result): (String, Option<String>) = conn
+            .query_row(
+                "SELECT state, result_json FROM runs WHERE run_id = ?1",
+                params![run_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()??;
+        let reason = result
+            .and_then(|j| serde_json::from_str::<Value>(&j).ok())
+            .and_then(|v| v.get("reason").and_then(Value::as_str).map(str::to_string));
+        Some((state, reason))
+    }
+}
+
+/// What a pin's refresh fields held before a refresh claimed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshBefore {
+    pub state: String,
+    pub run_id: Option<String>,
+    pub error: Option<String>,
+}
+
+pub const REASON_FAILED: &str = "the run failed";
+pub const REASON_STOPPED: &str = "the run was stopped";
+pub const REASON_NO_PUBLISH: &str = "the run ended without publishing";
+pub const REASON_NO_CARD: &str = "the run ended without a new card";
+pub const REASON_NO_AGENT: &str = "agent no longer available";
+
+/// The run-end hook, beside `delegation::on_run_state` (DB-R30, DB-R31). On a terminal state of
+/// the run a pin holds as `running`: a tool card pin whose run posted a card from the same tool
+/// moves to it; anything else is `failed` with a host reason. A page pin whose run published is
+/// already `idle` (the publish hook ran inside the call), so it is not `running` here and
+/// nothing changes: a run that publishes and then fails stays `idle`.
+pub fn on_run_state(store: &SqliteWorkflowStore, run_id: &str, run_state: &str) {
+    if !crate::receipt::is_terminal(run_state) {
+        return;
+    }
+    let pin = match store.pin_of_refresh_run(run_id) {
+        Ok(Some(pin)) => pin,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!("pins: {run_id}: refresh not settled: {e}");
+            return;
+        }
+    };
+    let stopped = run_state == "CANCELLED"
+        || store
+            .run_end(run_id)
+            .is_some_and(|(_, reason)| reason.as_deref() == Some("stopped"));
+    let failed_reason = if stopped {
+        REASON_STOPPED
+    } else {
+        REASON_FAILED
+    };
+    let result = if run_state != "SUCCEEDED" {
+        store.fail_refresh(&pin.pin_id, run_id, failed_reason, false)
+    } else if pin.kind == "tool_card" {
+        settle_tool_card(store, &pin, run_id)
+    } else {
+        store.fail_refresh(&pin.pin_id, run_id, REASON_NO_PUBLISH, false)
+    };
+    if let Err(e) = result {
+        tracing::warn!("pins: {run_id}: refresh not settled: {e}");
+    }
+}
+
+/// A tool card refresh run that succeeded: the pin moves to its newest card from the same tool
+/// with that call's arguments, or fails when there is none.
+fn settle_tool_card(
+    store: &SqliteWorkflowStore,
+    pin: &PinRow,
+    run_id: &str,
+) -> Result<bool, OrchestratorError> {
+    let tool = pin.tool.as_deref().unwrap_or_default();
+    let Some((call_id, skill)) = store.newest_tool_card_of_run(run_id, tool)? else {
+        return store.fail_refresh(&pin.pin_id, run_id, REASON_NO_CARD, false);
+    };
+    let (_, args) = logged_arguments(store, run_id, &call_id);
+    store.move_tool_card_pin(&pin.pin_id, run_id, &call_id, &skill, args.as_deref())
+}
+
+/// The Space of a run and the tool call's arguments from its thread log, byte-exact (DB-R6).
+/// The arguments are `None` when the log does not hold the call; nothing is invented.
+pub fn logged_arguments(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    call_id: &str,
+) -> (String, Option<String>) {
+    let scope = store
+        .get_run_spec_context(run_id)
+        .ok()
+        .and_then(|(_, session, _)| session)
+        .and_then(|s| crate::run_checkpoint::thread_scope_for_session(store, &s, run_id).ok());
+    let Some((space, thread)) = scope else {
+        return (String::new(), None);
+    };
+    let Ok(plan) = crate::api::threads::live_plan_in(store, &space) else {
+        return (space, None);
+    };
+    let loaded = crate::api::threads::load_thread(plan, space.clone(), thread)
+        .ok()
+        .flatten();
+    let args = loaded.and_then(|l| tool_arguments(&l.records, call_id));
+    (space, args)
 }
 
 /// A `POST /v1/pins` body, checked (DB-R5).

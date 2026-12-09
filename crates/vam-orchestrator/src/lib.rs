@@ -17,6 +17,7 @@ pub mod apps;
 pub mod ask_person;
 pub mod brokers;
 pub mod caller_context;
+pub mod card_refresh;
 pub mod catalog;
 pub mod catalog_freeze;
 pub mod catalog_publish;
