@@ -134,6 +134,15 @@ pub fn trial_suffix(scenario: &str, model: &str, n: u32) -> String {
     format!("k{n}{:04x}", h.finish() as u16)
 }
 
+/// Whether a scenario's mock script has the agent call `page_publish`.
+fn mock_publishes_pages(s: &Scenario) -> bool {
+    s.mock.iter().any(|rule| {
+        serde_yaml::to_string(rule)
+            .map(|text| text.contains("page_publish"))
+            .unwrap_or(false)
+    })
+}
+
 /// The user name of a created identity: `name` when vamd accepts it (at most 64 characters),
 /// else the alias cut short with a hash of the full name and the run tag.
 fn identity_name(name: &str, alias: &str, tag: &str) -> String {
@@ -317,6 +326,9 @@ pub struct Engine {
     /// A step wrote `/v1/node/theme` or a font under it; the teardown puts the default theme
     /// back and deletes the uploaded fonts.
     node_theme_touched: bool,
+    /// The scenario's mock script publishes a page (`page_publish`); the teardown deletes the
+    /// pages its identities own, so they do not outlive it (the bootstrap key's list is shared).
+    pages_published: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
     node_gateway_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
@@ -353,6 +365,7 @@ impl Engine {
             node_primary_touched: false,
             node_records_touched: false,
             node_theme_touched: false,
+            pages_published: false,
             node_gateway_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
             model_provider: None,
@@ -870,6 +883,7 @@ impl Engine {
     }
 
     fn arrange_inner(&mut self, s: &Scenario) -> Result<Arranged, Fail> {
+        self.pages_published = mock_publishes_pages(s);
         if self.prepare_error.is_some() {
             return Ok(Arranged::default());
         }
@@ -945,6 +959,47 @@ impl Engine {
         }
     }
 
+    /// Deletes the pages the scenario's identities own (the bootstrap key's and each `org`
+    /// piece's), so a page a run published does not outlive the scenario: the bootstrap key is
+    /// shared by every scenario of a run and `GET /v1/pages` lists the owner's own. This also
+    /// covers a scenario that ends red before its own steps could delete. Best effort, like the
+    /// other node cleanups; a missing route (404/405) or a refused delete is skipped.
+    fn cleanup_pages(&mut self) {
+        if !std::mem::take(&mut self.pages_published) {
+            return;
+        }
+        let mut keys: Vec<Option<String>> = vec![None];
+        keys.extend(self.ctx.identities.values().map(|k| Some(k.0.clone())));
+        for key in keys {
+            // A page that cannot be deleted stays in the list: stop when a pass deletes none.
+            for _ in 0..20 {
+                let Ok(list) = self.api.get_as(key.as_deref(), "/v1/pages?size=100") else {
+                    break;
+                };
+                if !list.ok() {
+                    break;
+                }
+                let v = list.json();
+                let mut deleted = 0;
+                for p in v["pages"].as_array().into_iter().flatten() {
+                    if let Some(id) = p["pageId"].as_str() {
+                        if let Ok(r) = self
+                            .api
+                            .delete_as(key.as_deref(), &format!("/v1/pages/{}", seg(id)))
+                        {
+                            if r.ok() {
+                                deleted += 1;
+                            }
+                        }
+                    }
+                }
+                if deleted == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
     /// Removes the operator's model records a scenario wrote, so a record it disabled does not
     /// outlive it. Best effort, like the default assistant.
     fn cleanup_node_records(&mut self) {
@@ -979,6 +1034,7 @@ impl Engine {
         self.cleanup_node_primary();
         self.cleanup_node_records();
         self.cleanup_node_theme();
+        self.cleanup_pages();
         self.cleanup_marketplaces();
         // The connection's credentials and host must not reach a later scenario's session.
         for id in std::mem::take(&mut self.ctx.mcp_connections) {
@@ -5054,6 +5110,25 @@ mod tests {
             "waiting",
             &json!({"state":"STEP_STATE_PAUSED"})
         ));
+    }
+
+    #[test]
+    fn a_scenario_whose_mock_calls_page_publish_has_its_pages_deleted_at_teardown() {
+        let scenario = |mock: &str| -> Scenario {
+            serde_yaml::from_str(&format!(
+                "id: x\ntitle: x\ntags: [chat]\nneeds: process\nwhen: []\nthen: []\nstatus: active\nmock:\n{mock}"
+            ))
+            .unwrap()
+        };
+        let publishes = scenario(
+            "  - when: { step: p }\n    reply: { toolCall: { name: page_publish, args: { path: a/page.json, kind: app } } }\n",
+        );
+        assert!(mock_publishes_pages(&publishes));
+        let writes = scenario(
+            "  - when: { step: w }\n    reply: { toolCall: { name: write_file, args: { path: a.txt } } }\n",
+        );
+        assert!(!mock_publishes_pages(&writes));
+        assert!(!mock_publishes_pages(&scenario("  []\n")));
     }
 
     #[test]

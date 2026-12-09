@@ -1,0 +1,459 @@
+//! The `page.json` manifest of an app page (design `pages-apps.md` section 3; AP-R1 to AP-R5).
+//!
+//! [`validate`] checks one manifest and names the first rule it breaks with a JSON pointer
+//! (`manifest_invalid`). It reads no files: the publish path reads `page.json`, the Blocks page
+//! and the snapshot from the newest commit and hands the bytes in.
+
+use serde_json::{Map, Value};
+
+pub const MANIFEST_FILE: &str = "page.json";
+pub const FORMAT: &str = "blocks/1";
+pub const MAX_ACTIONS: usize = 32;
+pub const MAX_FIELDS: usize = 32;
+pub const MAX_COMMAND_ITEMS: usize = 16;
+pub const MAX_FIELD_MAX_LENGTH: u64 = 4000;
+pub const MAX_ENUM_ITEMS: usize = 50;
+pub const MAX_NAME_CHARS: usize = 40;
+pub const DEFAULT_TIMEOUT_SECS: u64 = 10;
+pub const DEFAULT_CALL_MAX_SECS: u64 = 30;
+/// `page.json` itself, in bytes.
+pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+/// The snapshot file, in bytes (design section 3).
+pub const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
+/// Every file an app version pins, together (lane 2's version cap, counted over each file).
+pub const MAX_PINNED_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Why a manifest was not accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManifestError {
+    /// `manifest_invalid`: the JSON pointer of the field and what is wrong with it.
+    Invalid { pointer: String, message: String },
+    /// `effects_not_supported`: lane 6's slot is not empty.
+    EffectsNotSupported,
+}
+
+impl ManifestError {
+    /// The tool-result text of the typed answer.
+    pub fn text(&self) -> String {
+        match self {
+            ManifestError::Invalid { pointer, message } => {
+                format!("manifest_invalid: {pointer}: {message}")
+            }
+            ManifestError::EffectsNotSupported => {
+                "effects_not_supported: page.json effects must be empty until effects are supported"
+                    .to_string()
+            }
+        }
+    }
+}
+
+fn invalid(pointer: impl Into<String>, message: impl Into<String>) -> ManifestError {
+    ManifestError::Invalid {
+        pointer: pointer.into(),
+        message: message.into(),
+    }
+}
+
+/// One JSON pointer segment (RFC 6901 escapes).
+pub fn pointer_segment(name: &str) -> String {
+    name.replace('~', "~0").replace('/', "~1")
+}
+
+/// The longest handler time the manifest may ask for (`VAMD_APP_CALL_MAX_SECS`, default 30).
+pub fn call_max_secs() -> u64 {
+    std::env::var("VAMD_APP_CALL_MAX_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v >= 1)
+        .unwrap_or(DEFAULT_CALL_MAX_SECS)
+}
+
+/// An action name: `[a-z][a-z0-9_]{0,39}`.
+pub fn valid_action_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some('a'..='z'))
+        && name.len() <= MAX_NAME_CHARS
+        && chars.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_'))
+}
+
+/// A checked manifest: what publish and the call path read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppManifest {
+    /// The Blocks file, relative to the app folder.
+    pub page: String,
+    pub command: Vec<String>,
+    pub timeout_secs: u64,
+    pub actions: Vec<String>,
+    /// Relative to the app folder.
+    pub snapshot: Option<String>,
+    /// Relative to the app folder, without a trailing slash.
+    pub data_folder: Option<String>,
+    pub has_schema: bool,
+    pub value: Value,
+}
+
+/// A relative path inside the app folder, normalised (`a/./b` to `a/b`, no `..`, no leading `/`,
+/// no trailing `/`).
+pub fn relative_path(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.starts_with('/') || raw.contains('\\') || raw.contains('\0') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => return None,
+            s => parts.push(s),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn path_field(
+    obj: &Map<String, Value>,
+    name: &str,
+    required: bool,
+) -> Result<Option<String>, ManifestError> {
+    let pointer = format!("/{name}");
+    match obj.get(name) {
+        None | Some(Value::Null) if !required => Ok(None),
+        None | Some(Value::Null) => Err(invalid(pointer, format!("{name} is required"))),
+        Some(Value::String(s)) => relative_path(s).map(Some).ok_or_else(|| {
+            invalid(
+                pointer,
+                format!("{name} must be a relative path inside the app folder"),
+            )
+        }),
+        Some(_) => Err(invalid(pointer, format!("{name} must be a string"))),
+    }
+}
+
+fn check_input(action: &str, input: &Value) -> Result<(), ManifestError> {
+    let base = format!("/actions/{}/input", pointer_segment(action));
+    let Some(fields) = input.as_object() else {
+        return Err(invalid(base, "input must be a map of fields"));
+    };
+    if fields.len() > MAX_FIELDS {
+        return Err(invalid(base, format!("at most {MAX_FIELDS} input fields")));
+    }
+    for (name, def) in fields {
+        let at = format!("{base}/{}", pointer_segment(name));
+        if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+            return Err(invalid(at, "a field name is 1 to 40 characters"));
+        }
+        let Some(def) = def.as_object() else {
+            return Err(invalid(at, "a field is a map with a type"));
+        };
+        let ty = match def.get("type").and_then(Value::as_str) {
+            Some(t @ ("string" | "number" | "integer" | "boolean" | "date")) => t,
+            _ => {
+                return Err(invalid(
+                    format!("{at}/type"),
+                    "type must be string, number, integer, boolean or date",
+                ))
+            }
+        };
+        if let Some(r) = def.get("required") {
+            if !r.is_boolean() {
+                return Err(invalid(
+                    format!("{at}/required"),
+                    "required must be true or false",
+                ));
+            }
+        }
+        if let Some(m) = def.get("maxLength") {
+            match m.as_u64() {
+                Some(n) if (1..=MAX_FIELD_MAX_LENGTH).contains(&n) => {}
+                _ => {
+                    return Err(invalid(
+                        format!("{at}/maxLength"),
+                        "maxLength must be an integer from 1 to 4000",
+                    ))
+                }
+            }
+            if ty != "string" {
+                return Err(invalid(
+                    format!("{at}/maxLength"),
+                    "maxLength is only for type string",
+                ));
+            }
+        }
+        for bound in ["min", "max"] {
+            if let Some(b) = def.get(bound) {
+                if !b.is_number() {
+                    return Err(invalid(
+                        format!("{at}/{bound}"),
+                        format!("{bound} must be a number"),
+                    ));
+                }
+                if !matches!(ty, "number" | "integer") {
+                    return Err(invalid(
+                        format!("{at}/{bound}"),
+                        format!("{bound} is only for type number or integer"),
+                    ));
+                }
+            }
+        }
+        if let (Some(lo), Some(hi)) = (
+            def.get("min").and_then(Value::as_f64),
+            def.get("max").and_then(Value::as_f64),
+        ) {
+            if lo > hi {
+                return Err(invalid(format!("{at}/min"), "min is more than max"));
+            }
+        }
+        if let Some(e) = def.get("enum") {
+            match e.as_array() {
+                Some(list) if !list.is_empty() && list.len() <= MAX_ENUM_ITEMS => {}
+                _ => {
+                    return Err(invalid(
+                        format!("{at}/enum"),
+                        "enum must be a list of 1 to 50 values",
+                    ))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks a manifest (AP-R1 to AP-R3). The first rule broken is named with its JSON pointer.
+pub fn validate(manifest: &Value) -> Result<AppManifest, ManifestError> {
+    let Some(obj) = manifest.as_object() else {
+        return Err(invalid("", "page.json must be a JSON object"));
+    };
+    if obj.get("v").and_then(Value::as_u64) != Some(1) {
+        return Err(invalid("/v", "v must be the integer 1"));
+    }
+    if obj.get("format").and_then(Value::as_str) != Some(FORMAT) {
+        return Err(invalid("/format", "format must be \"blocks/1\""));
+    }
+    let page = path_field(obj, "page", true)?.unwrap_or_default();
+
+    let handler = match obj.get("handler") {
+        Some(Value::Object(h)) => h,
+        _ => return Err(invalid("/handler", "handler must be a map with a command")),
+    };
+    let command: Vec<String> = match handler.get("command").and_then(Value::as_array) {
+        Some(list) if !list.is_empty() && list.len() <= MAX_COMMAND_ITEMS => {
+            let mut out = Vec::new();
+            for (i, item) in list.iter().enumerate() {
+                match item.as_str() {
+                    Some(s) if !s.is_empty() && !s.contains('\0') => out.push(s.to_string()),
+                    _ => {
+                        return Err(invalid(
+                            format!("/handler/command/{i}"),
+                            "a command item is a non-empty string",
+                        ))
+                    }
+                }
+            }
+            out
+        }
+        _ => {
+            return Err(invalid(
+                "/handler/command",
+                "command must be a list of 1 to 16 strings",
+            ))
+        }
+    };
+    let max = call_max_secs();
+    let timeout_secs = match handler.get("timeoutSecs") {
+        None | Some(Value::Null) => DEFAULT_TIMEOUT_SECS.min(max),
+        Some(t) => match t.as_u64() {
+            Some(n) if (1..=max).contains(&n) => n,
+            _ => {
+                return Err(invalid(
+                    "/handler/timeoutSecs",
+                    format!("timeoutSecs must be an integer from 1 to {max}"),
+                ))
+            }
+        },
+    };
+
+    let actions = match obj.get("actions") {
+        Some(Value::Object(a)) if !a.is_empty() && a.len() <= MAX_ACTIONS => a,
+        _ => {
+            return Err(invalid(
+                "/actions",
+                "actions must be a map of 1 to 32 actions",
+            ))
+        }
+    };
+    for (name, def) in actions {
+        let at = format!("/actions/{}", pointer_segment(name));
+        if !valid_action_name(name) {
+            return Err(invalid(at, "an action name is [a-z][a-z0-9_]{0,39}"));
+        }
+        let Some(def) = def.as_object() else {
+            return Err(invalid(at, "an action is a map with an input"));
+        };
+        if let Some(input) = def.get("input") {
+            check_input(name, input)?;
+        }
+    }
+
+    let snapshot = path_field(obj, "snapshot", false)?;
+    let data_folder = path_field(obj, "dataFolder", false)?;
+    if let Some(s) = &snapshot {
+        if s == MANIFEST_FILE || *s == page {
+            return Err(invalid(
+                "/snapshot",
+                "snapshot cannot be page.json or the page file",
+            ));
+        }
+    }
+    if let Some(d) = &data_folder {
+        if page.starts_with(&format!("{d}/")) {
+            return Err(invalid(
+                "/dataFolder",
+                "the page file cannot be inside dataFolder",
+            ));
+        }
+    }
+    let has_schema = match obj.get("schema") {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(_)) => true,
+        Some(_) => return Err(invalid("/schema", "schema must be a JSON schema object")),
+    };
+    match obj.get("effects") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(e)) if e.is_empty() => {}
+        Some(Value::Object(_)) => return Err(ManifestError::EffectsNotSupported),
+        Some(_) => return Err(invalid("/effects", "effects must be a map")),
+    }
+    Ok(AppManifest {
+        page,
+        command,
+        timeout_secs,
+        actions: actions.keys().cloned().collect(),
+        snapshot,
+        data_folder,
+        has_schema,
+        value: manifest.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn good() -> Value {
+        json!({
+            "v": 1, "format": "blocks/1", "page": "page.blocks",
+            "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+            "actions": { "add": { "input": { "by": { "type": "integer", "required": true, "min": 0 } } } },
+            "snapshot": "snapshot.json", "dataFolder": "data/", "effects": {},
+            "schema": { "type": "object" }
+        })
+    }
+
+    fn pointer_of(v: &Value) -> String {
+        match validate(v) {
+            Err(ManifestError::Invalid { pointer, .. }) => pointer,
+            other => panic!("expected manifest_invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_good_manifest_is_accepted_and_keeps_its_folders_without_a_trailing_slash() {
+        let m = validate(&good()).unwrap();
+        assert_eq!(m.page, "page.blocks");
+        assert_eq!(m.command, ["python3", "handler.py"]);
+        assert_eq!(m.timeout_secs, 10);
+        assert_eq!(m.actions, ["add"]);
+        assert_eq!(m.snapshot.as_deref(), Some("snapshot.json"));
+        assert_eq!(m.data_folder.as_deref(), Some("data"));
+        assert!(m.has_schema);
+    }
+
+    #[test]
+    fn each_manifest_rule_names_its_json_pointer() {
+        let case = |edit: &dyn Fn(&mut Value), want: &str| {
+            let mut m = good();
+            edit(&mut m);
+            assert_eq!(pointer_of(&m), want);
+        };
+        case(&|m| m["v"] = json!(2), "/v");
+        case(&|m| m["v"] = json!("1"), "/v");
+        case(&|m| m["format"] = json!("blocks/2"), "/format");
+        case(
+            &|m| {
+                m.as_object_mut().unwrap().remove("page");
+            },
+            "/page",
+        );
+        case(&|m| m["page"] = json!("../page.blocks"), "/page");
+        case(&|m| m["page"] = json!("/etc/x"), "/page");
+        case(&|m| m["handler"] = json!("x"), "/handler");
+        case(&|m| m["handler"]["command"] = json!([]), "/handler/command");
+        case(
+            &|m| m["handler"]["command"] = json!(["a", 3]),
+            "/handler/command/1",
+        );
+        case(
+            &|m| m["handler"]["command"] = json!(vec!["a"; 17]),
+            "/handler/command",
+        );
+        case(
+            &|m| m["handler"]["timeoutSecs"] = json!(0),
+            "/handler/timeoutSecs",
+        );
+        case(
+            &|m| m["handler"]["timeoutSecs"] = json!(31),
+            "/handler/timeoutSecs",
+        );
+        case(&|m| m["actions"] = json!({}), "/actions");
+        case(&|m| m["actions"]["Add!"] = json!({}), "/actions/Add!");
+        case(&|m| m["actions"]["a/b"] = json!({}), "/actions/a~1b");
+        case(
+            &|m| m["actions"]["add"]["input"]["by"]["type"] = json!("float"),
+            "/actions/add/input/by/type",
+        );
+        case(
+            &|m| m["actions"]["add"]["input"]["by"]["enum"] = json!([]),
+            "/actions/add/input/by/enum",
+        );
+        case(
+            &|m| m["actions"]["add"]["input"]["by"]["maxLength"] = json!(5),
+            "/actions/add/input/by/maxLength",
+        );
+        case(
+            &|m| m["actions"]["add"]["input"] = json!([]),
+            "/actions/add/input",
+        );
+        case(&|m| m["snapshot"] = json!(3), "/snapshot");
+        case(&|m| m["dataFolder"] = json!("../data"), "/dataFolder");
+        case(&|m| m["schema"] = json!("x"), "/schema");
+        case(&|m| m["effects"] = json!([]), "/effects");
+        let mut many = good();
+        for i in 0..33 {
+            many["actions"][format!("a{i}")] = json!({});
+        }
+        assert_eq!(pointer_of(&many), "/actions");
+        let mut fields = good();
+        for i in 0..33 {
+            fields["actions"]["add"]["input"][format!("f{i}")] = json!({"type": "string"});
+        }
+        assert_eq!(pointer_of(&fields), "/actions/add/input");
+        assert_eq!(pointer_of(&json!([])), "");
+    }
+
+    #[test]
+    fn the_timeout_defaults_to_ten_seconds() {
+        let mut m = good();
+        m["handler"].as_object_mut().unwrap().remove("timeoutSecs");
+        assert_eq!(validate(&m).unwrap().timeout_secs, 10);
+    }
+
+    #[test]
+    fn a_non_empty_effects_map_is_effects_not_supported() {
+        let mut m = good();
+        m["effects"] = json!({ "send": { "input": {} } });
+        let err = validate(&m).unwrap_err();
+        assert_eq!(err, ManifestError::EffectsNotSupported);
+        assert!(err.text().starts_with("effects_not_supported"));
+    }
+}

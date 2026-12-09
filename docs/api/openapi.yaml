@@ -604,6 +604,119 @@ paths:
         "403": { description: "Missing `runs:write`, or an App key." }
         "404": { description: "No such page, or the caller does not own it." }
 
+  /v1/pages/{id}/template:
+    put:
+      summary: Share an app page as an org template
+      description: |
+        Body `{"scope": "org"}`. Only the page owner may (403 `owner_only`); the page must be an
+        app (422 `not_an_app`). Returns the page with `templateScope`. Scope `runs:write`; an App
+        key is refused (403). Error bodies carry `errorCode`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scope]
+              properties:
+                scope: { type: string, enum: [org] }
+      responses:
+        "200":
+          description: The page, with `templateScope` `org`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Page" }
+        "400": { description: "`scope` is not `org`." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key; `owner_only`." }
+        "404": { description: No such page. }
+        "422": { description: "`not_an_app`: only an app page can be a template." }
+    delete:
+      summary: Stop sharing an app page as a template
+      description: |
+        The owner or a `users:admin` caller clears `templateScope`. Anyone else reads a missing
+        page (404). Copies already made are unaffected. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Cleared. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such page, or the caller is neither its owner nor `users:admin`." }
+
+  /v1/page-templates:
+    get:
+      summary: List the org templates
+      description: |
+        The app pages their owners share as org templates, most recently updated first. Any user
+        on the node may list. Scope `runs:write`; an App key is refused (403).
+      parameters:
+        - { name: pageSize, in: query, required: false, schema: { type: integer } }
+        - { name: pageToken, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: The templates.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [templates, pagination]
+                properties:
+                  templates:
+                    type: array
+                    items: { $ref: "#/components/schemas/PageTemplate" }
+                  pagination:
+                    type: object
+                    properties:
+                      nextPageToken: { type: string }
+        "400": { description: "A bad pageSize or pageToken." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+
+  /v1/page-templates/{id}/copy:
+    post:
+      summary: Copy an org template
+      description: |
+        Makes a new Space for the caller with the template's agent (`created_via` `api`), writes
+        the template's pinned app files as the Space's first commit (no data folder file, no
+        snapshot), and publishes the copy as an app page the caller owns. The new version has no
+        run and posts no chat card. Only a user who may run the template's agent can copy: others
+        get 404 `agent_not_runnable` and nothing is made. `Idempotency-Key` is required: a retry
+        with the same key returns the same `{spaceId, pageId}`. Body `{"label": "..."}` names the
+        Space (default: the template's title). Scope `sessions:write`; an App key is refused (403).
+        Error bodies carry `errorCode`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label: { type: string }
+      responses:
+        "200":
+          description: The new Space and page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [spaceId, pageId]
+                properties:
+                  spaceId: { type: string }
+                  pageId: { type: string }
+        "400": { description: "A missing `Idempotency-Key`, or a bad label." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `sessions:write`, or an App key." }
+        "404": { description: "`page_not_found` (no such template) or `agent_not_runnable`." }
+
   /v1/pages/{id}/versions:
     get:
       summary: List a page's versions
@@ -663,6 +776,90 @@ paths:
         "403": { description: "Missing `runs:write`, or an App key." }
         "404": { description: "No such page, version or asset, or the caller does not own it." }
         "415": { description: The stored asset is of a type pages may not serve. }
+
+  /v1/pages/{id}/calls:
+    post:
+      summary: Call an action of an app page
+      description: |
+        One press of an app button. vamd checks the call against the `page.json` pinned in the
+        page's current version and forwards it to the Space's machine, where the handler runs once
+        with no network and no secrets. Scope `sessions:write`; an App key is refused (403).
+        `Idempotency-Key` is required and any string of 1 to 255 printable characters: a retry with
+        the same key and the same action and input returns the stored answer (an error after the
+        gate included) and waits for it while the first call runs; the same key with another input
+        is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
+        Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
+        body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
+        never the input. String input for a number, integer or boolean field is converted first.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppCallRequest" }
+      responses:
+        "200":
+          description: The handler ran and said `ok`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallResult" }
+        "400":
+          description: "`idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "401": { description: Missing or invalid bearer token. }
+        "403":
+          description: "Missing `sessions:write`, or an App key; `owner_only` (the caller is not the Space owner); `agent_not_runnable`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "404":
+          description: "`page_not_found`, `not_an_app` or `action_not_found`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "409":
+          description: "`idempotency_conflict`: the key was used with another action or input, or its stored answer has expired."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "413":
+          description: "`input_too_large` (the input is over 64 KiB) or `output_too_large` (the handler wrote more than 256 KiB)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "422":
+          description: |
+            `app_error` (the handler said `ok: false`; `appCode`, `appMessage`), `handler_exit` or
+            `handler_bad_output` (`stderrTail` holds the last 4 KiB of stderr). No state is returned.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "429":
+          description: "`rate_limited` (over 30 calls a minute on this page, burst 10) or `app_busy` (the Space's queue is full, a waiting call waited 15 s, or an agent run holds the Space with no machine). `Retry-After` is set."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "503":
+          description: "`node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network). `Retry-After: 10`."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "504":
+          description: "`handler_timeout`: the handler ran past its `timeoutSecs` and its process group was killed."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
 
   /v1/node/theme:
     get:
@@ -10405,6 +10602,16 @@ components:
         currentVersion: { type: integer }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+        templateScope: { type: string, nullable: true, enum: [org, null], description: "`org` when the owner shares the app as an org template, else null." }
+    PageTemplate:
+      type: object
+      required: [pageId, title, ownerName, agentUrn, updatedAt]
+      properties:
+        pageId: { type: string }
+        title: { type: string }
+        ownerName: { type: string }
+        agentUrn: { type: string }
+        updatedAt: { type: string, format: date-time }
     PageRead:
       type: object
       required: [page, version]
@@ -10431,6 +10638,43 @@ components:
                   contentType: { type: string }
                   bytes: { type: integer }
                   sha256: { type: string }
+    AppCallRequest:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, description: An action named in the pinned `page.json`. }
+        input:
+          type: object
+          additionalProperties: true
+          description: The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check.
+    AppCallResult:
+      type: object
+      required: [callId, status, result, coldStart, durationMs]
+      properties:
+        callId: { type: string, description: "`pc_` and 26 characters." }
+        status: { type: string, enum: [ok] }
+        result:
+          type: object
+          additionalProperties: true
+          description: The handler's `result`; `message` (at most 200 characters) is shown as text.
+        state:
+          type: object
+          additionalProperties: true
+          description: The handler's `state`, when it returned one.
+        coldStart: { type: boolean, description: True when this call started the app's machine. }
+        durationMs: { type: integer }
+    AppCallError:
+      type: object
+      required: [code, message, retryable, errorCode]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        retryable: { type: boolean }
+        errorCode: { type: string }
+        field: { type: string, description: With `input_invalid`; empty when the body itself is wrong. }
+        appCode: { type: string, description: With `app_error`. }
+        appMessage: { type: string, description: With `app_error`; at most 1000 characters. }
+        stderrTail: { type: string, description: With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. }
     ThemeFont:
       type: object
       required: [name, family, weight, style, digest, bytes, createdAt]

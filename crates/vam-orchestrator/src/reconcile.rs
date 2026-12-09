@@ -112,6 +112,18 @@ pub fn run_startup_reconciliation(
 ) -> Result<ReconciliationReport, OrchestratorError> {
     let start_time = std::time::Instant::now();
 
+    // Page app calls still `running` were cut short by the stop: no call of this process can be
+    // running yet. They become `failed` and keep their key, so a retry replays the answer
+    // (AP-R34).
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let failed_calls = store.fail_running_app_calls(now)?;
+    if failed_calls > 0 {
+        tracing::warn!("[reconcile] {failed_calls} app call(s) running at the stop set failed");
+    }
+
     let mut adopted_sessions = 0;
     let mut reaped_orphans = 0;
     let mut repaired_transitions = 0;
@@ -219,6 +231,8 @@ pub fn run_startup_reconciliation(
     let mut dead_trees = Vec::new();
     if let Some(root) = drive9_root {
         let layout = vam_storage::Drive9Layout::new(root);
+        // Page manifests are written before their rows: drop any a crash left without one.
+        crate::page_publish::sweep_orphan_manifests(store, &layout);
         for session in &sessions {
             let keep_lock = session
                 .vmm_pid
@@ -294,6 +308,32 @@ mod tests {
         let dir = root.join("workspaces").join(ws);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("write.lock"), id).unwrap();
+    }
+
+    #[test]
+    fn app_calls_running_at_the_stop_are_failed_by_startup_reconciliation() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let begun = store
+            .begin_app_call(&crate::page_calls::NewCall {
+                page_id: "pg_1",
+                version: 1,
+                space_id: "sp_1",
+                user_id: "u",
+                action: "slow",
+                key: Some("k"),
+                input_sha256: "h",
+                input_bytes: 2,
+            })
+            .unwrap();
+        let crate::page_calls::Begun::New { call_id } = begun else {
+            panic!("a new row");
+        };
+        run_startup_reconciliation(&store, &CidAllocator::default(), Some(vec![]), None).unwrap();
+        let row = store.app_call(&call_id).unwrap().unwrap();
+        assert_eq!(row.status, "failed");
+        assert_eq!(row.error_code.as_deref(), Some("machine_unavailable"));
+        assert_eq!(row.reply().unwrap().http_status, 503);
+        assert_eq!(row.idempotency_key.as_deref(), Some("k"));
     }
 
     #[test]

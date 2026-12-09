@@ -1,0 +1,36 @@
+# Proves: DB-R6, DB-R10
+id: a-skill-tool-card-is-pinned-with-its-arguments
+title: A skill tool card is pinned from its run and call, and the list reads the card from the stored event
+description: >
+  The agent lists the mailbox and the run carries a card event (the mock's call id is mock_<script>_<rule>_<step>_<n>, so the scenario names it). The owner pins that run and call id as a tool card: 201 with kind tool_card and the tool and skill names. A call id with no stored card event is 404. GET on the pins returns the card's IR and data read from the stored event, and unpinning leaves the run's card.
+tags: [connectors]
+needs: process
+given:
+  - org-admin
+  - agent-with-mail-calendar-cards
+when:
+  - publish-skill: { piece: skill-mail-calendar-cards }
+  - chat: "e2e-step:list List my mail"
+  - expect: { run: succeeded }
+  - expect: { event: outbox.card, fields: { data.tool: mail_list, data.callId: mock_a-skill-tool-card-is-pinned-with-its-arguments_1_list_1 } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 404, body: { kind: tool_card, runId: "{{run}}", callId: call_none } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{run}}", callId: mock_a-skill-tool-card-is-pinned-with-its-arguments_1_list_1 }, fields: { pinId: { matches: "^pn_" }, kind: tool_card, toolCard.tool: mail_list, toolCard.runId: "{{run}}", toolCard.callId: mock_a-skill-tool-card-is-pinned-with-its-arguments_1_list_1 }, remember: { field: pinId, as: pin } }
+  - identity-request: { as: org-admin, credential: key, path: /v1/pins, status: 200, fields: { pins.0.pinId: "{{pin}}", pins.0.kind: tool_card, pins.0.toolCard.tool: mail_list, pins.0.toolCard.skill: { present: true }, pins.0.toolCard.jig: { present: true }, pins.0.toolCard.ir: { present: true }, pins.0.toolCard.data.messages.0.subject: Quarterly plan, pins.0.toolCard.createdAt: { present: true } } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run; pins are the owner's own.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{pin}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+  - vam:crates/vam-storage/src/thread_log.rs
+mock:
+  - when: { step: list, toolName: mail_list }
+    reply: { text: Listed. }
+  - when: { step: list, toolName: load_skill }
+    reply: { toolCall: { name: mail_list, args: { messages: [ { from: ana@e2e.example, subject: Quarterly plan }, { from: bo@e2e.example, subject: Lunch } ] } } }
+  - when: { step: list, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-mail-calendar-cards-a-skill-tool-card-is-pinned-with-its-arguments } } }
+status: pending
+expectFail: { step: then.1, class: product }

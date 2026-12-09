@@ -191,5 +191,4 @@ mock:
             <body><h1>Note</h1></body></html>
   - when: { step: publish-doc, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: note.html, kind: document, title: Note } } }
-status: pending
-expectFail: { step: when.8, class: product }
+status: active

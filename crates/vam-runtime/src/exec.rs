@@ -55,7 +55,7 @@ pub fn cancel_active_lease(lease_id: &str) -> bool {
 /// Signals a tool's process group. Refuses pgid 0 and 1: `kill(-1, sig)` would
 /// signal every process the caller may signal, and `kill(0, sig)` its own group.
 #[cfg(target_family = "unix")]
-fn kill_process_group(pgid: u32, sig: i32) {
+pub(crate) fn kill_process_group(pgid: u32, sig: i32) {
     if pgid <= 1 || pgid > i32::MAX as u32 {
         return;
     }
@@ -683,62 +683,15 @@ pub async fn execute_tool_subprocess_with_token(
             libc::setsid();
 
             // Physics-based Resource Limits (S2) - Fail-Closed
-            // 1. CPU time limit
-            let cpu_limit = libc::rlimit {
-                rlim_cur: max_cpu_sec,
-                rlim_max: max_cpu_hard,
-            };
-            if libc::setrlimit(libc::RLIMIT_CPU, &cpu_limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-
-            // 2. Virtual memory cap (RLIMIT_AS)
-            // Skip for JIT-based runtimes like bun/node which allocate large virtual address spaces on startup
-            if !is_jit {
-                let mem_limit = libc::rlimit {
-                    rlim_cur: max_mem,
-                    rlim_max: max_mem,
-                };
-                if libc::setrlimit(libc::RLIMIT_AS, &mem_limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-
-            // 3. Max processes / threads. Not in a `process-guest` build: there the
-            // guest is a host process, and Linux counts every thread of the host UID
-            // against RLIMIT_NPROC, so a busy host made `sleep` fail with "Cannot fork".
-            if let Some(proc_limit) = nproc_limit(max_procs) {
-                if libc::setrlimit(libc::RLIMIT_NPROC, &proc_limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-
-            // 4. Max open file descriptors
-            let nofile_limit = libc::rlimit {
-                rlim_cur: max_files,
-                rlim_max: max_files,
-            };
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &nofile_limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-
-            // 5. Max file size write cap
-            let fsize_limit = libc::rlimit {
-                rlim_cur: max_fsize,
-                rlim_max: max_fsize,
-            };
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &fsize_limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-
-            // 6. Disable core dumps (prevent disk leakage)
-            let core_limit = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            if libc::setrlimit(libc::RLIMIT_CORE, &core_limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+            apply_rlimits(&ChildLimits {
+                max_cpu_sec,
+                max_cpu_hard,
+                max_mem,
+                limit_address_space: !is_jit,
+                max_procs,
+                max_files,
+                max_fsize,
+            })?;
 
             // In-guest Landlock LSM sandboxing (Proposal B / S4) - Fail-Closed
             match crate::landlock::apply_landlock_sandbox(&landlock_policy) {
@@ -1233,12 +1186,64 @@ fn value_to_json(v: &prost_types::Value) -> Option<serde_json::Value> {
     }
 }
 
+/// Per-process limits a guest subprocess gets (S2).
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub(crate) struct ChildLimits {
+    pub max_cpu_sec: u64,
+    pub max_cpu_hard: u64,
+    pub max_mem: u64,
+    /// RLIMIT_AS is skipped for JIT runtimes (bun, node) that reserve huge address ranges.
+    pub limit_address_space: bool,
+    pub max_procs: u64,
+    pub max_files: u64,
+    pub max_fsize: u64,
+}
+
+/// Applies the S2 rlimits to the calling process. Fail-closed: the first `setrlimit` that
+/// fails aborts the spawn. Shared by `ExecuteTool` subprocesses and page-app handlers so the
+/// two cannot drift. Safe in a `pre_exec` closure (no allocation, no env).
+#[cfg(target_os = "linux")]
+pub(crate) fn apply_rlimits(l: &ChildLimits) -> std::io::Result<()> {
+    let set = |resource, cur: u64, max: u64| -> std::io::Result<()> {
+        let lim = libc::rlimit {
+            rlim_cur: cur,
+            rlim_max: max,
+        };
+        // SAFETY: setrlimit reads one initialised struct.
+        if unsafe { libc::setrlimit(resource, &lim) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // 1. CPU time limit
+    set(libc::RLIMIT_CPU, l.max_cpu_sec, l.max_cpu_hard)?;
+    // 2. Virtual memory cap (RLIMIT_AS), unless the runtime is a JIT
+    if l.limit_address_space {
+        set(libc::RLIMIT_AS, l.max_mem, l.max_mem)?;
+    }
+    // 3. Max processes / threads. Not in a `process-guest` build: there the
+    // guest is a host process, and Linux counts every thread of the host UID
+    // against RLIMIT_NPROC, so a busy host made `sleep` fail with "Cannot fork".
+    if let Some(proc_limit) = nproc_limit(l.max_procs) {
+        set(libc::RLIMIT_NPROC, proc_limit.rlim_cur, proc_limit.rlim_max)?;
+    }
+    // 4. Max open file descriptors
+    set(libc::RLIMIT_NOFILE, l.max_files, l.max_files)?;
+    // 5. Max file size write cap
+    set(libc::RLIMIT_FSIZE, l.max_fsize, l.max_fsize)?;
+    // 6. Disable core dumps (prevent disk leakage)
+    set(libc::RLIMIT_CORE, 0, 0)?;
+    Ok(())
+}
+
 /// The `RLIMIT_NPROC` to apply to a tool process, or `None` when the build must not
 /// apply one. A `process-guest` build runs the guest as a host process, where the
 /// limit counts every thread of that host UID; default and VM builds keep it.
 #[cfg(target_os = "linux")]
 fn nproc_limit(max_procs: u64) -> Option<libc::rlimit> {
-    if cfg!(feature = "process-guest") {
+    // 0 asks for no limit (a caller that does not drop to the guest's own uid).
+    if cfg!(feature = "process-guest") || max_procs == 0 {
         None
     } else {
         Some(libc::rlimit {

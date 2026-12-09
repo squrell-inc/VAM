@@ -26,8 +26,8 @@ use prost_types::Timestamp;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vam_spec::v1::{
     CancelTaskRequest, CancelTaskResponse, ErrorStatus, ExecuteTaskRequest, ExecuteTaskResponse,
-    ExecuteToolRequest, ExecuteToolResponse, PingRequest, PingResponse, ShutdownRequest,
-    ShutdownResponse, TaskOutcome, TaskOutcomeState, ToolResult, VsockEnvelope,
+    ExecuteToolRequest, ExecuteToolResponse, PingRequest, PingResponse, RunAppHandlerRequest,
+    ShutdownRequest, ShutdownResponse, TaskOutcome, TaskOutcomeState, ToolResult, VsockEnvelope,
 };
 #[cfg(not(feature = "process-guest"))]
 use vam_spec::v1::{ResumeFromSnapshotRequest, ResumeFromSnapshotResponse};
@@ -622,6 +622,50 @@ where
                             .await
                             .map_err(|e| e.to_string())?;
                     }
+                }
+            }
+            "RunAppHandler" => {
+                let req = RunAppHandlerRequest::decode(&*env.payload).map_err(|e| e.to_string())?;
+                // The answer is an error envelope or the response. One frame when it fits;
+                // otherwise a chunked stream the host reassembles (up to 256 KiB of stdout).
+                let (payload, error) = match vam_runtime::app_handler::run_app_handler(&req).await {
+                    Ok(resp) => (resp.encode_to_vec(), None),
+                    Err(e) => (
+                        Vec::new(),
+                        Some(ErrorStatus {
+                            code: e.code(),
+                            message: e.to_string(),
+                            details: Vec::new(),
+                            retryable: false,
+                        }),
+                    ),
+                };
+                let env_out = VsockEnvelope {
+                    method: "RunAppHandlerResponse".to_string(),
+                    correlation_id: env.correlation_id,
+                    payload,
+                    error,
+                    trace_context: None,
+                };
+                let env_bytes = env_out.encode_to_vec();
+                let frames = if env_bytes.len() <= vam_vsock::frame::MAX_PAYLOAD_SIZE {
+                    vec![Frame {
+                        frame_type: FrameType::ControlGrpc,
+                        correlation_id: env.correlation_id,
+                        payload: Bytes::from(env_bytes),
+                    }]
+                } else {
+                    vam_vsock::frame::split_payload(
+                        &env_bytes,
+                        env.correlation_id,
+                        vam_runtime::app_handler::RESPONSE_STREAM_FRAME,
+                    )
+                };
+                for frame_out in frames {
+                    frame_out
+                        .write_to(&mut stream)
+                        .await
+                        .map_err(|e| e.to_string())?;
                 }
             }
             "ExecuteTask" => {

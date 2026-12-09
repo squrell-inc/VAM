@@ -1206,6 +1206,296 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pages/{id}/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Share an app page as an org template
+         * @description Body `{"scope": "org"}`. Only the page owner may (403 `owner_only`); the page must be an
+         *     app (422 `not_an_app`). Returns the page with `templateScope`. Scope `runs:write`; an App
+         *     key is refused (403). Error bodies carry `errorCode`.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        scope: "org";
+                    };
+                };
+            };
+            responses: {
+                /** @description The page, with `templateScope` `org`. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Page"];
+                    };
+                };
+                /** @description `scope` is not `org`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key; `owner_only`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `not_an_app`: only an app page can be a template. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        /**
+         * Stop sharing an app page as a template
+         * @description The owner or a `users:admin` caller clears `templateScope`. Anyone else reads a missing
+         *     page (404). Copies already made are unaffected. Scope `runs:write`.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Cleared. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, or the caller is neither its owner nor `users:admin`. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/page-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the org templates
+         * @description The app pages their owners share as org templates, most recently updated first. Any user
+         *     on the node may list. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    pageSize?: number;
+                    pageToken?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The templates. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            templates: components["schemas"]["PageTemplate"][];
+                            pagination: {
+                                nextPageToken?: string;
+                            };
+                        };
+                    };
+                };
+                /** @description A bad pageSize or pageToken. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/page-templates/{id}/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copy an org template
+         * @description Makes a new Space for the caller with the template's agent (`created_via` `api`), writes
+         *     the template's pinned app files as the Space's first commit (no data folder file, no
+         *     snapshot), and publishes the copy as an app page the caller owns. The new version has no
+         *     run and posts no chat card. Only a user who may run the template's agent can copy: others
+         *     get 404 `agent_not_runnable` and nothing is made. `Idempotency-Key` is required: a retry
+         *     with the same key returns the same `{spaceId, pageId}`. Body `{"label": "..."}` names the
+         *     Space (default: the template's title). Scope `sessions:write`; an App key is refused (403).
+         *     Error bodies carry `errorCode`.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "Idempotency-Key": string;
+                };
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        label?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description The new Space and page. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            spaceId: string;
+                            pageId: string;
+                        };
+                    };
+                };
+                /** @description A missing `Idempotency-Key`, or a bad label. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `sessions:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `page_not_found` (no such template) or `agent_not_runnable`. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pages/{id}/versions": {
         parameters: {
             query?: never;
@@ -1360,6 +1650,155 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Call an action of an app page
+         * @description One press of an app button. vamd checks the call against the `page.json` pinned in the
+         *     page's current version and forwards it to the Space's machine, where the handler runs once
+         *     with no network and no secrets. Scope `sessions:write`; an App key is refused (403).
+         *     `Idempotency-Key` is required and any string of 1 to 255 printable characters: a retry with
+         *     the same key and the same action and input returns the stored answer (an error after the
+         *     gate included) and waits for it while the first call runs; the same key with another input
+         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
+         *     Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
+         *     body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
+         *     never the input. String input for a number, integer or boolean field is converted first.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "Idempotency-Key": string;
+                };
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AppCallRequest"];
+                };
+            };
+            responses: {
+                /** @description The handler ran and said `ok`. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallResult"];
+                    };
+                };
+                /** @description `idempotency_key_missing`, `idempotency_key_invalid`, or `input_invalid` (with `field`; also a body that is not an action). */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `sessions:write`, or an App key; `owner_only` (the caller is not the Space owner); `agent_not_runnable`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `page_not_found`, `not_an_app` or `action_not_found`. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `idempotency_conflict`: the key was used with another action or input, or its stored answer has expired. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `input_too_large` (the input is over 64 KiB) or `output_too_large` (the handler wrote more than 256 KiB). */
+                413: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `app_error` (the handler said `ok: false`; `appCode`, `appMessage`), `handler_exit` or
+                 *     `handler_bad_output` (`stderrTail` holds the last 4 KiB of stderr). No state is returned.
+                 *      */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `rate_limited` (over 30 calls a minute on this page, burst 10) or `app_busy` (the Space's queue is full, a waiting call waited 15 s, or an agent run holds the Space with no machine). `Retry-After` is set. */
+                429: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network). `Retry-After: 10`. */
+                503: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `handler_timeout`: the handler ran past its `timeoutSecs` and its process group was killed. */
+                504: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -13931,6 +14370,19 @@ export interface components {
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
+            /**
+             * @description `org` when the owner shares the app as an org template, else null.
+             * @enum {string|null}
+             */
+            templateScope?: "org" | null;
+        };
+        PageTemplate: {
+            pageId: string;
+            title: string;
+            ownerName: string;
+            agentUrn: string;
+            /** Format: date-time */
+            updatedAt: string;
         };
         PageRead: {
             page: components["schemas"]["Page"];
@@ -13950,6 +14402,45 @@ export interface components {
                     sha256: string;
                 }[];
             };
+        };
+        AppCallRequest: {
+            /** @description An action named in the pinned `page.json`. */
+            action: string;
+            /** @description The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check. */
+            input?: {
+                [key: string]: unknown;
+            };
+        };
+        AppCallResult: {
+            /** @description `pc_` and 26 characters. */
+            callId: string;
+            /** @enum {string} */
+            status: "ok";
+            /** @description The handler's `result`; `message` (at most 200 characters) is shown as text. */
+            result: {
+                [key: string]: unknown;
+            };
+            /** @description The handler's `state`, when it returned one. */
+            state?: {
+                [key: string]: unknown;
+            };
+            /** @description True when this call started the app's machine. */
+            coldStart: boolean;
+            durationMs: number;
+        };
+        AppCallError: {
+            code: string;
+            message: string;
+            retryable: boolean;
+            errorCode: string;
+            /** @description With `input_invalid`; empty when the body itself is wrong. */
+            field?: string;
+            /** @description With `app_error`. */
+            appCode?: string;
+            /** @description With `app_error`; at most 1000 characters. */
+            appMessage?: string;
+            /** @description With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. */
+            stderrTail?: string;
         };
         ThemeFont: {
             name: string;

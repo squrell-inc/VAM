@@ -244,47 +244,47 @@ Sketches (the W0 agent writes the YAML and Playwright; a build wave may not edit
   `e2e/page-apps.spec.ts` with the 4 titles, `pending()` unless `PAGE_APPS_STRICT=1`;
   `e2e/fixtures/pageAppsMock.ts` (page GET for an app, call route answers, templates, copy); added to
   `E2E_SPECS`. Check: `yarn tsc --noEmit`; strict run fails all 4 at the step in the table.
-- [ ] **AP-4.1** (W1; AP-R7, R46, R47) Schema at start: `page_app_calls` (design section 3 columns
+- [x] **AP-4.1** (W1; AP-R7, R46, R47) Schema at start: `page_app_calls` (design section 3 columns
   plus `kind` with `app_call`; `page_id`, `session_id`, `version` nullable for other kinds;
   UNIQUE `(page_id, user_id, idempotency_key)`), `sessions.origin` (NOT NULL DEFAULT `'run'`, CHECK),
   `pages.template_scope` (NULL or `'org'`). Tests: the three migrations, run twice.
-- [ ] **AP-4.2** (W1; AP-R1, R2, R3, R4, R5, R6) `page_publish` kind `app` (guest enum gets `app`):
+- [x] **AP-4.2** (W1; AP-R1, R2, R3, R4, R5, R6) `page_publish` kind `app` (guest enum gets `app`):
   read `page.json` from the newest commit, check every design section 3 rule with a JSON pointer
   (`manifest_invalid`); non-empty `effects` `effects_not_supported`; `blocks::check` with kind App,
   the manifest and the snapshot (unknown action names and no schema or snapshot are refused); pin the
   app folder's files minus `dataFolder` and `snapshot` in the page manifest; GET on an app version
   answers page and version without `html` until W6 (question 4). Tests: each manifest rule, effects,
   the pinned file list.
-- [ ] **AP-4.3** (W2; AP-R28, R29, R30) Guest `RunAppHandler` (proto messages, design 4.2): dispatcher
+- [x] **AP-4.3** (W2; AP-R28, R29, R30) Guest `RunAppHandler` (proto messages, design 4.2): dispatcher
   arm beside `ExecuteTool`; a subprocess variant of `exec.rs` that takes argv and cwd from the request,
   sets no proxy and no `VAM_SECRET_*` or placeholder variables, keeps uid 1000, rlimits, Landlock and
   group kill, caps stdout at `max_output_bytes`, keeps the last 4 KiB of stderr; a Landlock network
   rule (ABI 4) denying TCP connect, and a typed "unsupported" answer when the kernel lacks it; on exit 0
   with `ok: true` and a `state` object, write `snapshot_path` by temp file and rename. Tests: env has
   no proxy or secret names, connect denied, timeout kills the group, snapshot written only on ok.
-- [ ] **AP-4.4** (W3; AP-R8, R9, R10, R11, R12, R13, R14, R18, R19, R20, R48) `api/page_calls.rs`
+- [x] **AP-4.4** (W3; AP-R8, R9, R10, R11, R12, R13, R14, R18, R19, R20, R48) `api/page_calls.rs`
   `POST /v1/pages/{pageId}/calls` (scope `sessions:write`): key required; page, kind and action checks
   against the pinned manifest; owner only (an org admin too is refused); agent still runnable; string
   to number, integer, boolean conversion then the input check; one row per call that reaches the gate
   (input hash and size, never the input); same key and hash replays the stored answer (waits while
   `running`), other hash 409. OpenAPI path and schemas, SDK regen, route sweep.
-- [ ] **AP-4.5** (W3; AP-R22, R23, R49, R50, R27, R31, R32, R33) App sessions and forwarding: no live
+- [x] **AP-4.5** (W3; AP-R22, R23, R49, R50, R27, R31, R32, R33) App sessions and forwarding: no live
   session starts one (`origin = 'app'`, the agent's image and VM size, golden snapshot when present)
   under the node cap of 64 (`node_full`, `Retry-After: 10`; boot failure `machine_unavailable`, session
   failed); no egress grant and no secret bindings for an app session; `coldStart` marked; send
   `RunAppHandler` with argv from the pinned manifest, cwd the app folder, stdin per design 4.5, the
   timeout and output cap; map answers to 200, 422 `app_error`/`handler_exit`/`handler_bad_output`,
   504 `handler_timeout`; a guest without the network rule answers `machine_unavailable`.
-- [ ] **AP-4.6** (W4; AP-R15, R16, R17, R21) Caps 413 (input 64 KiB, stdout 256 KiB); 30 calls a
+- [x] **AP-4.6** (W4; AP-R15, R16, R17, R21) Caps 413 (input 64 KiB, stdout 256 KiB); 30 calls a
   minute per user per page, burst 10, 429 `rate_limited`; one running call per Space, 4 waiting in
   order up to 15 s each, the next 429 `app_busy`, both with `Retry-After`; row retention (24 h
   `response_json`, 7 days `stderr_tail`) in the 60 s sweeper.
-- [ ] **AP-4.7** (W4; AP-R24, R25, R26, R34) A live run's session takes the call and the run's
+- [x] **AP-4.7** (W4; AP-R24, R25, R26, R34) A live run's session takes the call and the run's
   receipt lists it; a run start in a Space with a live app session waits for the current call, commits
   and ends the app session, then boots as today; the app idle sweep ends only `origin = 'app'`
   sessions with no run after `VAMD_APP_IDLE_SECS` and commits first; `running` rows from before
   start, or whose guest died, become `failed`.
-- [ ] **AP-4.8** (W5; AP-R39, R41, R42, R43, R44) `PUT`/`DELETE /v1/pages/{pageId}/template`,
+- [x] **AP-4.8** (W5; AP-R39, R41, R42, R43, R44) `PUT`/`DELETE /v1/pages/{pageId}/template`,
   `GET /v1/page-templates` (paged), `POST /v1/page-templates/{pageId}/copy` (key; new Space with the
   template's `agentUrn`, `created_via = 'api'`; the pinned version's app files as the first commit,
   no data folder files, no snapshot; publish the copy; 404 `agent_not_runnable` makes nothing);
@@ -312,11 +312,11 @@ W0 draft, marked ready for SA), one billed run, at most one re-run. Push once, f
 | Wave | Items | Turns green | Requirements | Repo | Model | Budget | Depends on | Local check | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 0 | AP-4.0, 4.0b | none (20 red, right reason) | none | VAM PR + Squrell-App draft | Sonnet 5.5 low (scenarios, fixtures, one small runner step) | ~200K tokens, 90 min | approval | `cargo run -p vam-e2e -- check`; `scripts/e2e/run.sh --scenarios <14>`; App `yarn tsc --noEmit` | VAM `CI: scenarios=<the 14 process> lane=yes` (pending; `lane=yes` lists the 2 firecracker); App draft, no run | [ ] | |
-| 1 | AP-4.1, 4.2 | 2 | R1 to R7, R46, R47 | VAM | Sonnet 5.5 medium (three schema changes, publish path, guest enum) | ~400K, 180 min | 0 | `scripts/ci/local.sh --fast --base origin/feat/page-apps`; `--scenarios an-app-manifest-that-breaks-the-rules-is-not-published` | `CI: scenarios=an-app-manifest-that-breaks-the-rules-is-not-published lane=yes` | [ ] | |
-| 2 | AP-4.3 | unit only | R28, R29, R30 | VAM | Sonnet 5.5 high (guest exec, env scrub, Landlock network rule) | ~300K, 150 min | 0 | `scripts/ci/local.sh --fast --base origin/feat/page-apps` | `CI: tests=workspace lane=yes` (proto change forces workspace) | [ ] | |
-| 3 | AP-4.4, 4.5 | 1, 3, 4, 5, 7, 8, 15 | R8 to R14, R18 to R20, R22, R23, R27, R31 to R33, R48 to R50 | VAM | Sonnet 5.5 high (owner and scope checks, idempotent replay under concurrency, session boot with no egress) | ~650K, 300 min | 1, 2 | `local.sh --fast`; `--scenarios` the 6 process ones | `CI: scenarios=an-owner-presses-an-app-button-and-the-data-changes,an-app-call-with-bad-input-is-refused-and-recorded,an-app-call-by-someone-other-than-the-owner-is-refused,an-app-call-repeated-with-the-same-key-returns-the-stored-reply,an-app-handler-that-fails-returns-its-error-and-no-state,an-app-handler-that-runs-too-long-is-stopped lane=yes` | [ ] | |
-| 4 | AP-4.6, 4.7 | 6, 9, 10, 11, 16 | R15 to R17, R21, R24 to R26, R34 | VAM | Sonnet 5.5 high (per-Space queue, run start and idle end racing a call) | ~450K, 210 min | 3 | `local.sh --fast`; `--scenarios` the 4 process ones plus 1 | `CI: scenarios=app-calls-over-the-queue-are-refused-as-busy,an-app-call-during-a-live-run-uses-that-runs-machine,a-run-start-ends-the-idle-app-machine-first,an-idle-app-machine-ends-and-the-workspace-is-committed,an-owner-presses-an-app-button-and-the-data-changes lane=yes` | [ ] | |
-| 5 | AP-4.8 | 13, 14 | R39, R41 to R44 | VAM | Sonnet 5.5 medium (four routes, host-side first commit, OpenAPI and SDK) | ~300K, 150 min | 1 (3 for the copy's first call in scenario 13) | `local.sh --fast`; `--scenarios` 13, 14 | `CI: scenarios=an-owner-marks-an-app-as-an-org-template-and-a-member-copies-it,a-member-who-may-not-run-the-agent-cannot-copy-the-template` | [ ] | |
+| 1 | AP-4.1, 4.2 | 2 | R1 to R7, R46, R47 | VAM | Sonnet 5.5 medium (three schema changes, publish path, guest enum) | ~400K, 180 min | 0 | `scripts/ci/local.sh --fast --base origin/feat/page-apps`; `--scenarios an-app-manifest-that-breaks-the-rules-is-not-published` | `CI: scenarios=an-app-manifest-that-breaks-the-rules-is-not-published lane=yes` | [x] | local branch w3-local (W1 commit) |
+| 2 | AP-4.3 | unit only | R28, R29, R30 | VAM | Sonnet 5.5 high (guest exec, env scrub, Landlock network rule) | ~300K, 150 min | 0 | `scripts/ci/local.sh --fast --base origin/feat/page-apps` | `CI: tests=workspace lane=yes` (proto change forces workspace) | [x] | local branch w2-local; unit tests only (R28-R30 stay pending: their Proves are W3 scenarios) |
+| 3 | AP-4.4, 4.5 | 1, 3, 4, 5, 7, 8, 15 | R8 to R14, R18 to R20, R22, R23, R27, R31 to R33, R48 to R50 | VAM | Sonnet 5.5 high (owner and scope checks, idempotent replay under concurrency, session boot with no egress) | ~650K, 300 min | 1, 2 | `local.sh --fast`; `--scenarios` the 6 process ones | `CI: scenarios=an-owner-presses-an-app-button-and-the-data-changes,an-app-call-with-bad-input-is-refused-and-recorded,an-app-call-by-someone-other-than-the-owner-is-refused,an-app-call-repeated-with-the-same-key-returns-the-stored-reply,an-app-handler-that-fails-returns-its-error-and-no-state,an-app-handler-that-runs-too-long-is-stopped lane=yes` | [x] | local branch w3-local; 6 process scenarios green locally (run through `vam-e2e` directly: `run.sh` stops at its bun guard); firecracker scenario 15 active, first run in CI's microVM lane |
+| 4 | AP-4.6, 4.7 | 6, 9, 10, 11, 16 | R15 to R17, R21, R24 to R26, R34 | VAM | Sonnet 5.5 high (per-Space queue, run start and idle end racing a call) | ~450K, 210 min | 3 | `local.sh --fast`; `--scenarios` the 4 process ones plus 1 | `CI: scenarios=app-calls-over-the-queue-are-refused-as-busy,an-app-call-during-a-live-run-uses-that-runs-machine,a-run-start-ends-the-idle-app-machine-first,an-idle-app-machine-ends-and-the-workspace-is-committed,an-owner-presses-an-app-button-and-the-data-changes lane=yes` | [x] | local branch w4-local; scenarios 6, 9, 10, 11 green locally (1, 2, 3, 4, 5, 7, 8 re-run green); 16 active for the microVM lane |
+| 5 | AP-4.8 | 13, 14 | R39, R41 to R44 | VAM | Sonnet 5.5 medium (four routes, host-side first commit, OpenAPI and SDK) | ~300K, 150 min | 1 (3 for the copy's first call in scenario 13) | `local.sh --fast`; `--scenarios` 13, 14 | `CI: scenarios=an-owner-marks-an-app-as-an-org-template-and-a-member-copies-it,a-member-who-may-not-run-the-agent-cannot-copy-the-template` | [x] | local branch w5-local; scenarios 13, 14 green locally with all 56 app-tagged scenarios (run through `vam-e2e` directly); 14 needed `spaces: { absent: true }` (the list omits an empty `spaces`); copy writes HEAD and publishes with no re-check, no run, no chat card |
 | 6 | AP-4.9 | 12 | R35 | VAM | Sonnet 5.5 medium (render wiring, HEAD and live read) | ~250K, 120 min | 3; **1c W3 render, 2a W4 and 2a W2 merged into this lane** | `local.sh --fast`; `--scenarios` 12, 1 | `CI: scenarios=an-app-page-opens-with-its-newest-data-and-no-machine,an-owner-presses-an-app-button-and-the-data-changes tests=workspace lane=yes` (`lane=yes` only if G5 adds a guest method) | [ ] | |
 | SA | AP-4.10 | 17 to 20 | R36 to R38, R40, R45, R51 | Squrell-App (the W0 PR, marked ready) | Sonnet 5.5 medium (frame wiring, two dialogs, list, service) | ~350K, 180 min | W0b; VAM 3 and 5 (route shapes); **Squrell-App 2a W3 and 1b merged into `feat/page-apps`** | `yarn tsc --noEmit`; `yarn test`; strict `npx playwright test --project='Desktop Web' e2e/page-apps.spec.ts`; non-strict `E2E_SPECS` | `CI: e2e=an-app-button-shows-a-tick-and-the-new-data,an-app-error-rolls-back-the-tick-and-shows-under-the-frame,a-member-uses-a-template-and-asks-for-a-change,an-owner-sees-the-files-a-template-will-share unit=src/services/pageApps.test.ts` | [ ] | |
 
@@ -398,3 +398,5 @@ owner's word, after lanes 1 and 2.
 | Date | Phase | What landed |
 |---|---|---|
 | 2026-12-08 | 4 | Tracker opened; phase 4 breakdown written (7 VAM waves, 1 Squrell-App PR) |
+| 2026-12-08 | 4 | W3 call path: `POST /v1/pages/{id}/calls` (`api/page_calls.rs`, `app_call.rs`, `page_calls.rs`), app sessions with `origin = 'app'` and no egress grant; scenarios 1, 3, 4, 5, 7, 8 green (process), 15 active (microVM lane); AP-R8 to R14, R18 to R20, R22, R23, R27, R30 to R33, R48, R50 met |
+| 2026-12-09 | 4 | W4 per-Space queue (`app_queue.rs`: one running, 4 waiting, 15 s once next in line, `app_busy`), caps and rate limit in the gate (413 `input_too_large`, 30 a minute burst 10, `rate_limited`), call into a live run's session listed on its receipt (`receipt.appCalls`), run start ends and commits an app session first (`app_idle.rs`), idle sweep every 10 s (`VAMD_APP_IDLE_SECS`), retention sweep, `running` rows failed at start; scenarios 6, 9, 10, 11 green; AP-R15 to R17, R21, R24 to R26, R34 met |

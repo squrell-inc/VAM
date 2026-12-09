@@ -23,21 +23,27 @@ const PNG1: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-one";
 const PNG2: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-two";
 
 struct World {
+    /// The tests share one root and the same picture bytes (chunks are named by content), so one
+    /// world runs at a time.
+    _serial: std::sync::MutexGuard<'static, ()>,
+    /// This world's own Space: manifests are named by content, and the root is shared.
+    space: String,
     app: axum::Router,
     store: Arc<SqliteWorkflowStore>,
     layout: vam_storage::Drive9Layout,
-    _dir: tempfile::TempDir,
-    // Held for the test's life: the Drive9 root is a process-wide env var.
-    _root_lock: std::sync::MutexGuard<'static, ()>,
 }
 
-static ROOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 fn world() -> World {
-    let root_lock = ROOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
-    // The routes read the node's Drive9 root; one test binary, one root.
-    std::env::set_var("VAM_DRIVE9_ROOT", dir.path());
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // The routes read the node's Drive9 root; one test binary, one root, set once (tests run in
+    // parallel, and a second `set_var` would move the root under a running one).
+    static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("VAM_DRIVE9_ROOT", dir.path());
+        dir
+    });
     let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
     let vault = SecretsVault::for_tests(store.clone());
     let vmm_factory: VmmFactory = Arc::new(|_vm_id, _guest_cid| Box::new(MockVmm::new()));
@@ -56,12 +62,17 @@ fn world() -> World {
         ready: Arc::new(AtomicBool::new(true)),
         e2e_mock_scripts: false,
     };
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let space = format!(
+        "sp_pages_{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     World {
+        _serial: serial,
+        space,
         app: api::router(state),
         store,
         layout: vam_orchestrator::manager::drive9_layout(),
-        _dir: dir,
-        _root_lock: root_lock,
     }
 }
 
@@ -127,7 +138,7 @@ fn publish(w: &World, owner: &str, png: &[u8]) -> String {
     };
     let stored = store_page(
         &w.layout,
-        "sp_pages",
+        &w.space,
         &page,
         &[("chart.png".into(), png.to_vec())],
     )
@@ -135,7 +146,7 @@ fn publish(w: &World, owner: &str, png: &[u8]) -> String {
     w.store
         .publish_page_version(&NewVersion {
             owner_user_id: owner,
-            space_id: "sp_pages",
+            space_id: &w.space,
             path: "report.html",
             kind: "document",
             title: "Report",
@@ -254,4 +265,159 @@ async fn another_member_reads_every_page_route_as_missing_and_delete_removes_it(
             .0,
         StatusCode::NOT_FOUND
     );
+}
+
+/// An app page row (the template routes read the row only).
+fn publish_app(w: &World, owner: &str) -> String {
+    let stored = vam_orchestrator::page_publish::store_files(
+        &w.layout,
+        &w.space,
+        &[("page.json".into(), b"{}".to_vec())],
+        1,
+    )
+    .unwrap();
+    w.store
+        .publish_page_version(&NewVersion {
+            owner_user_id: owner,
+            space_id: &w.space,
+            path: "apps/a/page.json",
+            kind: "app",
+            title: "Counter",
+            size: None,
+            refresh_note: None,
+            agent_urn: "urn:vam:agent:x",
+            agent_version: "1.0.0",
+            thread_id: "th_1",
+            manifest_hash: &stored.manifest_hash,
+            source_manifest: None,
+            run_id: "run-1",
+            call_id: "call-1",
+            bytes_total: stored.bytes_total,
+            asset_count: 1,
+            clean_report: "[]",
+        })
+        .unwrap()
+        .page_id
+}
+
+async fn send_json(
+    w: &World,
+    method: &str,
+    uri: &str,
+    secret: &str,
+    body: &str,
+) -> (StatusCode, serde_json::Value) {
+    let resp = w
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("authorization", format!("Bearer {secret}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+// AP-R39, AP-R41, AP-R42: mark, list and unmark a template.
+#[tokio::test]
+async fn template_delete_is_owner_or_admin_and_put_is_owner_only() {
+    let w = world();
+    let alice = key(&w, "alice", MEMBER_SCOPES);
+    let bob = key(&w, "bob", MEMBER_SCOPES);
+    let _ = w
+        .store
+        .create_user_with_role("root", "root", UserRole::OrgAdmin);
+    let admin = key(&w, "root", vam_orchestrator::keys::ORG_ADMIN_SCOPES);
+    let app = publish_app(&w, "alice");
+    let card = publish(&w, "alice", PNG1);
+    let uri = format!("/v1/pages/{app}/template");
+    let org = r#"{"scope":"org"}"#;
+
+    // Refusals: another member 403 owner_only, a card 422 not_an_app, a missing page 404.
+    let (s, v) = send_json(&w, "PUT", &uri, &bob, org).await;
+    assert_eq!(
+        (s, v["errorCode"].as_str()),
+        (StatusCode::FORBIDDEN, Some("owner_only"))
+    );
+    let (s, v) = send_json(
+        &w,
+        "PUT",
+        &format!("/v1/pages/{card}/template"),
+        &alice,
+        org,
+    )
+    .await;
+    assert_eq!(
+        (s, v["errorCode"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("not_an_app"))
+    );
+    assert_eq!(
+        send_json(&w, "PUT", "/v1/pages/pg_none/template", &alice, org)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send_json(&w, "PUT", &uri, &alice, r#"{"scope":"world"}"#)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // The owner marks it; the page and the list say so.
+    let (s, v) = send_json(&w, "PUT", &uri, &alice, org).await;
+    assert_eq!(
+        (s, v["templateScope"].as_str()),
+        (StatusCode::OK, Some("org"))
+    );
+    let (s, v) = send_json(&w, "GET", &format!("/v1/pages/{app}"), &alice, "").await;
+    assert_eq!(
+        (s, v["page"]["templateScope"].as_str()),
+        (StatusCode::OK, Some("org"))
+    );
+    let (_, v) = send_json(&w, "GET", &format!("/v1/pages/{card}"), &alice, "").await;
+    assert!(v["page"]["templateScope"].is_null());
+    let (s, v) = send_json(&w, "GET", "/v1/page-templates", &bob, "").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["templates"][0]["pageId"], app.as_str());
+    assert_eq!(v["templates"][0]["title"], "Counter");
+    assert_eq!(v["templates"].as_array().unwrap().len(), 1);
+
+    // DELETE: a member who is not the owner reads a missing page; the owner and an admin clear it.
+    assert_eq!(
+        send_json(&w, "DELETE", &uri, &bob, "").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send_json(&w, "DELETE", &uri, &admin, "").await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, v) = send_json(&w, "GET", "/v1/page-templates", &bob, "").await;
+    assert_eq!(v["templates"], serde_json::json!([]));
+    send_json(&w, "PUT", &uri, &alice, org).await;
+    assert_eq!(
+        send_json(&w, "DELETE", &uri, &alice, "").await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send_json(&w, "DELETE", "/v1/pages/pg_none/template", &alice, "")
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, v) = send_json(&w, "GET", &format!("/v1/pages/{app}"), &alice, "").await;
+    assert!(v["page"]["templateScope"].is_null());
 }

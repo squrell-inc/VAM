@@ -251,8 +251,21 @@ impl PerUserLimiter {
         reason: &'static str,
         now: Instant,
     ) -> Result<(), Refusal> {
-        let burst = f64::from(per_minute.max(1));
-        let rps = burst / 60.0;
+        self.try_take_burst(user_id, per_minute, per_minute, reason, now)
+    }
+
+    /// As [`Self::try_take`] with a burst of its own: the bucket holds `burst` tokens and
+    /// refills at `per_minute` a minute (page app calls: 30 a minute, burst 10).
+    pub fn try_take_burst(
+        &self,
+        user_id: &str,
+        per_minute: u32,
+        burst: u32,
+        reason: &'static str,
+        now: Instant,
+    ) -> Result<(), Refusal> {
+        let burst = f64::from(burst.max(1));
+        let rps = f64::from(per_minute.max(1)) / 60.0;
         let mut m = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         if m.len() >= KEY_SWEEP_AT && !m.contains_key(user_id) {
             m.retain(|_, b| !b.is_full(now, rps, burst));
