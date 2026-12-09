@@ -563,6 +563,9 @@ pub async fn ensure_session(job: &CallJob, ctx: &CallContext) -> Result<Target, 
         Ok(Some(_)) => return Err(app_busy("an agent run holds this Space")),
         Err(_) => return Err(storage_unavailable()),
     }
+    if crate::app_idle::app_sessions_stopping() {
+        return Err(machine_unavailable("the node is stopping"));
+    }
     start_session(job, ctx).await
 }
 

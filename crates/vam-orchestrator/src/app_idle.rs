@@ -207,12 +207,22 @@ where
 }
 
 /// vamd's graceful stop: commits and ends every live app session (AP-R26, shutdown).
+/// Set once vamd starts its graceful stop: no call may boot a new app session after it
+/// (AP-R26), so a call queued behind the shutdown cannot leave a machine behind.
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True once the graceful stop has begun.
+pub fn app_sessions_stopping() -> bool {
+    STOPPING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub async fn end_live_app_sessions_for_shutdown(
     store: &SqliteWorkflowStore,
     manager: &SessionManager,
     layout: &vam_storage::Drive9Layout,
     call_wait: Duration,
 ) -> Result<usize, OrchestratorError> {
+    STOPPING.store(true, std::sync::atomic::Ordering::SeqCst);
     end_live_app_sessions_with(store, queues(), call_wait, |live| async move {
         end_app_session(manager, layout, &live.session_id, &live.workspace_id).await
     })
