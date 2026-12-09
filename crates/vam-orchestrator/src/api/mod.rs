@@ -34,6 +34,8 @@ mod paging;
 pub mod people;
 mod permissions;
 mod permissions_migrate;
+pub mod pin_refresh;
+pub mod pins;
 pub mod publish_grant;
 mod question;
 pub mod queue;
@@ -259,6 +261,7 @@ pub fn router(state: AppState) -> Router {
         .merge(node_sharing::routes())
         .merge(node_theme::routes())
         .merge(pages::routes())
+        .merge(pins::routes())
         .merge(connectors::routes())
         .merge(marketplaces::routes())
         .merge(process_only_routes())

@@ -6,11 +6,22 @@
 //! and then the `pages` and `page_versions` rows, and posts an `outbox.card` event unless `show`
 //! is false. Run, owner, Space and agent come from the leased run, never from the arguments.
 //!
-//! Blocks cards (kind `card`) wait for the Blocks compiler: until then `card` answers
-//! `kind_not_supported`. Caps beyond the cleaner's own and the publish rate are the next wave's.
+//! A Blocks card (kind `card`) is read as `page.blocks`, `page.json` if present, the snapshot file
+//! `page.json` names (else `snapshot.json` beside `page.blocks` if present) and the assets the
+//! program names, and nothing else (PG-R44). Lane 1's `vam_spec::blocks::check` judges it at
+//! publish (refusal: `page_refused: <issues>`); the version stores those sources and assets as
+//! chunks and no HTML (PG-R45); the page GET renders `html` and `clean` from the stored snapshot
+//! (PG-R46). `app` is lane 4's: `kind_not_supported`.
+//!
+//! On the process backend the commit is a manifest of chunks; on a microVM it is a private copy
+//! of the guest's image, read through `walk_ext4_image` with an only-list (entry first, then
+//! the files the cleaner names). Limits: 10 publishes a minute per run, 40 assets and 20 MiB a
+//! version, 200 pages a Space, 20 versions a page.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use vam_page::{CleanOptions, CleanPage, FileSource, IssueKind, PageIssue, ReadError};
@@ -19,8 +30,8 @@ use vam_storage::{
     ManifestManager, MerkleManifest,
 };
 
-use crate::page_clean::{run_guarded, PageCheckError, CHECK_BUDGET};
-use crate::pages::NewVersion;
+use crate::page_clean::{guarded, CHECK_BUDGET, CHECK_FAILED};
+use crate::pages::{NewVersion, MAX_PAGES_PER_SPACE};
 use crate::session::ToolCatalogEntry;
 use crate::workflow::SqliteWorkflowStore;
 
@@ -32,6 +43,68 @@ pub const MANIFEST_PREFIX: &str = "page-";
 const INDEX_FILE: &str = "index.html";
 const CLEAN_FILE: &str = "clean.json";
 const ASSET_DIR: &str = "assets/";
+/// A Blocks version's stored sources (no `index.html` and no `clean.json`: PG-R45).
+const BLOCKS_FILE: &str = "blocks/page.blocks";
+const BLOCKS_JSON: &str = "blocks/page.json";
+const BLOCKS_SNAPSHOT: &str = "blocks/snapshot.json";
+/// Caps on what a Blocks card reads besides the assets.
+const BLOCKS_SOURCE_MAX: usize = 256 * 1024;
+const BLOCKS_SNAPSHOT_MAX: usize = 1024 * 1024;
+/// Publishes one run may make in a window (PG-R6).
+pub const MAX_PUBLISHES_PER_WINDOW: usize = 10;
+pub const RATE_WINDOW: Duration = Duration::from_secs(60);
+/// Assets and bytes one version may hold (PG-R12): the cleaner's own caps, checked again here.
+pub const MAX_ASSETS: usize = 40;
+pub const MAX_VERSION_BYTES: usize = 20 * 1024 * 1024;
+/// Most files one image read may take in one pass (the entry, or the files the cleaner named).
+const IMAGE_READ_TOTAL: u64 = (MAX_VERSION_BYTES as u64) + 4 * 1024 * 1024;
+/// Most times the image is walked for one page (the entry, then what each read names).
+const IMAGE_PASSES: usize = 6;
+
+/// Publish times per run in the last window: the run's own rate (PG-R6). Kept in memory: a
+/// restart forgets it, as it forgets the run's lease.
+#[derive(Debug, Default)]
+pub struct PublishRate {
+    windows: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl PublishRate {
+    /// Counts one call at `now`; `false` when the run already made 10 in the last minute.
+    pub fn allow(&self, run_id: &str, now: Instant) -> bool {
+        let Ok(mut all) = self.windows.lock() else {
+            return true;
+        };
+        // Other runs' empty windows are dropped as we pass, so the map does not grow.
+        all.retain(|_, w| {
+            w.back()
+                .is_some_and(|t| now.saturating_duration_since(*t) < RATE_WINDOW)
+        });
+        let window = all.entry(run_id.to_string()).or_default();
+        while window
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= RATE_WINDOW)
+        {
+            window.pop_front();
+        }
+        if window.len() >= MAX_PUBLISHES_PER_WINDOW {
+            return false;
+        }
+        window.push_back(now);
+        true
+    }
+}
+
+#[cfg(test)]
+impl PublishRate {
+    fn forget(&self, run_id: &str) {
+        self.windows.lock().unwrap().remove(run_id);
+    }
+}
+
+fn publish_rate() -> &'static PublishRate {
+    static RATE: std::sync::OnceLock<PublishRate> = std::sync::OnceLock::new();
+    RATE.get_or_init(PublishRate::default)
+}
 
 /// The content types the asset route serves (lane 1's allow-list).
 pub const ASSET_TYPES: &[&str] = &[
@@ -133,11 +206,11 @@ pub fn parse_args(args: &prost_types::Struct) -> Result<Args, PublishError> {
         _ => return Err(field("page_publish: show must be true or false")),
     };
     let kind = string_arg(args, "kind")?
-        .ok_or_else(|| field("page_publish: kind is required: document or deck"))?;
-    // `card` waits for the Blocks compiler; `app` is lane 4's.
-    if !matches!(kind.as_str(), "document" | "deck") {
+        .ok_or_else(|| field("page_publish: kind is required: card, document or deck"))?;
+    // `app` is lane 4's.
+    if !matches!(kind.as_str(), "card" | "document" | "deck") {
         return Err(typed(format!(
-            "kind_not_supported: kind `{kind}` cannot be published yet; use document or deck"
+            "kind_not_supported: kind `{kind}` cannot be published yet; use card, document or deck"
         )));
     }
     if size.is_some() && kind != "card" {
@@ -227,6 +300,9 @@ fn refusal(issues: &[PageIssue]) -> PublishError {
         let end = start + issue.message[start..].find('`')?;
         Some(issue.message[start..end].to_string())
     };
+    if let Some(first) = issues.iter().find(|i| i.kind == IssueKind::TooManyAssets) {
+        return typed(format!("too_large: {}", first.message));
+    }
     if let Some(first) = issues.first() {
         let code = match first.kind {
             IssueKind::AssetMissing => Some("asset_missing"),
@@ -287,6 +363,27 @@ pub fn store_page(
     page: &CleanPage,
     asset_bytes: &[(String, Vec<u8>)],
 ) -> Result<Stored, String> {
+    let mut files = vec![
+        (INDEX_FILE.to_string(), index_html(page).into_bytes()),
+        (
+            CLEAN_FILE.to_string(),
+            serde_json::to_vec(page).map_err(|e| e.to_string())?,
+        ),
+    ];
+    for (path, bytes) in asset_bytes {
+        files.push((format!("{ASSET_DIR}{path}"), bytes.clone()));
+    }
+    store_files(layout, space_id, &files, asset_bytes.len() as i64)
+}
+
+/// Writes `files` (manifest path and bytes) as chunks and one page manifest; the shared core of
+/// a document's and a Blocks card's store.
+pub fn store_files(
+    layout: &Drive9Layout,
+    space_id: &str,
+    files: &[(String, Vec<u8>)],
+    asset_count: i64,
+) -> Result<Stored, String> {
     let chunks = ChunkStore::new(layout.clone());
     let mut manifest = MerkleManifest::new(space_id.to_string(), None);
     let mut put = |path: String, bytes: &[u8]| -> Result<(), String> {
@@ -302,11 +399,8 @@ pub fn store_page(
         });
         Ok(())
     };
-    put(INDEX_FILE.to_string(), index_html(page).as_bytes())?;
-    let clean = serde_json::to_vec(page).map_err(|e| e.to_string())?;
-    put(CLEAN_FILE.to_string(), &clean)?;
-    for (path, bytes) in asset_bytes {
-        put(format!("{ASSET_DIR}{path}"), bytes)?;
+    for (path, bytes) in files {
+        put(path.clone(), bytes)?;
     }
     manifest.files.sort_by(|a, b| a.path.cmp(&b.path));
     let hash = manifest.hash().map_err(|e| e.to_string())?;
@@ -326,7 +420,7 @@ pub fn store_page(
     Ok(Stored {
         manifest_hash: hash,
         bytes_total: manifest.files.iter().map(|f| f.size_bytes as i64).sum(),
-        asset_count: asset_bytes.len() as i64,
+        asset_count,
     })
 }
 
@@ -374,6 +468,14 @@ fn run_context(
             (s.thread_id.trim().to_string(), version, urn)
         })
         .unwrap_or_default();
+    // In an App's Space the owner is the App owner (PG-R39). A run there starts as that owner, and
+    // a Space has one owner, so this never differs from the run's own; it is stated here so the
+    // rule does not depend on how the run was started.
+    let owner = store
+        .app_owner_of_space(&space_id)
+        .ok()
+        .flatten()
+        .unwrap_or(owner);
     Ok(RunContext {
         owner,
         space_id,
@@ -394,6 +496,11 @@ pub async fn run(
 ) -> Result<String, PublishError> {
     let args = parse_args(args)?;
     let ctx = run_context(store, session_id, run_id)?;
+    if !publish_rate().allow(run_id, Instant::now()) {
+        return Err(typed(format!(
+            "rate_limited: a run publishes at most {MAX_PUBLISHES_PER_WINDOW} pages a minute; wait and try again"
+        )));
+    }
 
     // The newest complete commit of the Space (PG-R2).
     let commit = store
@@ -405,82 +512,49 @@ pub async fn run(
                 args.path
             ))
         })?;
-    if crate::turn_commit::parse_image_token(&commit.manifest_hash).is_some() {
-        return Err(typed(
-            "page_not_saved: the saved copy of this workspace cannot be read here",
-        ));
-    }
-    let manifest = {
-        let manager = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()));
-        let (space, hash) = (ctx.space_id.clone(), commit.manifest_hash.clone());
-        tokio::task::spawn_blocking(move || manager.get_manifest(&space, &hash))
-            .await
-            .map_err(|_| typed("page_not_saved: the saved files could not be read"))?
-            .map_err(|e| {
-                typed(format!(
-                    "page_not_saved: the saved copy cannot be read ({e})"
-                ))
-            })?
+    // Files by the entry's folder: from the manifest on the process backend, from the commit's
+    // private image copy on a microVM (PG-R35).
+    let source = match crate::turn_commit::parse_image_token(&commit.manifest_hash) {
+        Some(round) => Source::Image(layout.session_turn_image_path(&commit.session_id, round)),
+        None => Source::Manifest {
+            space_id: ctx.space_id.clone(),
+            hash: commit.manifest_hash.clone(),
+        },
     };
-    let entry_full = format!("workspace/{}", args.path);
-    if !manifest.files.iter().any(|f| f.path == entry_full) {
-        let is_dir = manifest
-            .files
-            .iter()
-            .any(|f| f.path.starts_with(&format!("{entry_full}/")));
-        return Err(if is_dir {
-            typed(format!(
-                "page_not_found_in_workspace: `{}` is not a file",
-                args.path
-            ))
-        } else {
-            typed(format!(
-                "page_not_saved: `{}` is not in the newest saved step; publish in a later step",
-                args.path
-            ))
-        });
-    }
+    let prepared = if args.kind == "card" {
+        let read = read_with(&layout, source, &args.path, blocks_job(&args.path)).await?;
+        prepare_blocks(read)?
+    } else {
+        let read = read_with(&layout, source, &args.path, clean_job(&args.path)).await?;
+        prepare_document(read, &args.path)?
+    };
 
-    // Lane 1's cleaner reads only the entry and the files it names (PG-R7, PG-R9).
-    let read: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
-    let files = CommitFiles {
-        store: ChunkStore::new(layout.clone()),
-        manifest: Arc::new(manifest),
-        read: read.clone(),
-    };
-    let entry = args.path.clone();
-    let page = match run_guarded(CHECK_BUDGET, move || {
-        vam_page::clean(&entry, &files, &CleanOptions::default())
-    })
-    .await
+    // Caps (PG-R12): the cleaner enforces the version's, this checks what is about to be stored,
+    // and a new page must fit the Space.
+    if prepared.asset_count > MAX_ASSETS || prepared.asset_bytes > MAX_VERSION_BYTES {
+        return Err(typed(format!(
+            "too_large: a version holds at most {MAX_ASSETS} files and {MAX_VERSION_BYTES} bytes"
+        )));
+    }
+    let recorded = || typed("page_not_saved: the page could not be recorded");
+    let known = store
+        .page_exists(&ctx.space_id, &args.path)
+        .map_err(|_| recorded())?;
+    if !known
+        && store
+            .count_pages_in_space(&ctx.space_id)
+            .map_err(|_| recorded())?
+            >= MAX_PAGES_PER_SPACE
     {
-        Ok(page) => page,
-        Err(PageCheckError::Invalid(issues)) => return Err(refusal(&issues)),
-        Err(e @ PageCheckError::Failed) => return Err(typed(e.to_string())),
-    };
-
-    let root = args
-        .path
-        .rsplit_once('/')
-        .map(|(dir, _)| format!("{dir}/"))
-        .unwrap_or_default();
-    let asset_bytes: Vec<(String, Vec<u8>)> = {
-        let read = read
-            .lock()
-            .map_err(|_| typed("page_refused: the page files could not be read"))?;
-        let mut out = Vec::new();
-        for asset in &page.assets {
-            let bytes = read
-                .get(&format!("{root}{}", asset.path))
-                .ok_or_else(|| typed(format!("asset_missing: {}", asset.path)))?;
-            out.push((asset.path.clone(), bytes.clone()));
-        }
-        out
-    };
+        return Err(typed(format!(
+            "too_large: a Space holds at most {MAX_PAGES_PER_SPACE} pages"
+        )));
+    }
 
     let stored = {
-        let (layout, space, page) = (layout.clone(), ctx.space_id.clone(), page.clone());
-        tokio::task::spawn_blocking(move || store_page(&layout, &space, &page, &asset_bytes))
+        let (layout, space) = (layout.clone(), ctx.space_id.clone());
+        let (files, count) = (prepared.files, prepared.asset_count as i64);
+        tokio::task::spawn_blocking(move || store_files(&layout, &space, &files, count))
             .await
             .map_err(|_| typed("page_not_saved: the page could not be stored"))?
             .map_err(|e| {
@@ -490,7 +564,7 @@ pub async fn run(
             })?
     };
 
-    let clean_report = serde_json::to_string(&page.warnings).unwrap_or_else(|_| "[]".into());
+    let clean_report = prepared.clean_report;
     let size = (args.kind == "card").then(|| args.size.clone().unwrap_or_else(|| "s".into()));
     let published = store
         .publish_page_version(&NewVersion {
@@ -514,6 +588,19 @@ pub async fn run(
         })
         .map_err(|_| typed("page_not_saved: the page could not be recorded"))?;
 
+    // A card refresh run that publishes the pin's page settles the pin (DB-R29).
+    if let Err(e) = store.mark_pin_refreshed(run_id, &published.page_id) {
+        tracing::warn!("pins: {run_id}: refresh not settled: {e}");
+    }
+
+    // Past 20 versions the oldest rows are gone: delete a manifest file only when no version
+    // still names it (identical content shares one file).
+    for hash in &published.pruned {
+        if !store.page_manifest_in_use(hash).unwrap_or(true) {
+            delete_manifest(&layout, &ctx.space_id, hash);
+        }
+    }
+
     if args.show {
         append_page_card(
             store,
@@ -532,6 +619,449 @@ pub async fn run(
         "title": args.title,
     })
     .to_string())
+}
+
+/// Where a page's files come from.
+enum Source {
+    /// A turn commit's manifest of chunks (process backend).
+    Manifest { space_id: String, hash: String },
+    /// A microVM turn commit's private image copy.
+    Image(PathBuf),
+}
+
+/// What a job gave and every file it was handed, by workspace-relative path.
+struct Read<T> {
+    value: T,
+    files: HashMap<String, Vec<u8>>,
+}
+
+/// One reading job: it asks its [`FileSource`] only for what it needs. On an image it runs again
+/// for each set of files the last run asked for that were not read yet, so it must be repeatable.
+type Job<T> = Arc<dyn Fn(&dyn FileSource) -> Result<T, PublishError> + Send + Sync>;
+
+/// Runs the job on the guarded thread (big stack, panic caught, time budget).
+async fn run_job<T, F>(job: Job<T>, files: F) -> Result<T, PublishError>
+where
+    T: Send + 'static,
+    F: FileSource + Send + 'static,
+{
+    match guarded(CHECK_BUDGET, move || job(&files)).await {
+        Ok(result) => result,
+        Err(()) => Err(typed(CHECK_FAILED)),
+    }
+}
+
+async fn read_with<T: Send + 'static>(
+    layout: &Drive9Layout,
+    source: Source,
+    entry: &str,
+    job: Job<T>,
+) -> Result<Read<T>, PublishError> {
+    match source {
+        Source::Manifest { space_id, hash } => {
+            read_from_manifest(layout, &space_id, &hash, entry, job).await
+        }
+        Source::Image(image) => read_from_image(image, entry, job).await,
+    }
+}
+
+/// Lane 1's cleaner over the entry HTML file: it reads only that file and the files it names
+/// (PG-R7, PG-R9).
+fn clean_job(entry: &str) -> Job<CleanPage> {
+    let entry = entry.to_string();
+    Arc::new(move |files| {
+        vam_page::clean(&entry, files, &CleanOptions::default()).map_err(|i| refusal(&i))
+    })
+}
+
+/// Reads from a turn commit's manifest (process backend). The map holds each file the job was
+/// given, by workspace-relative path.
+async fn read_from_manifest<T: Send + 'static>(
+    layout: &Drive9Layout,
+    space_id: &str,
+    manifest_hash: &str,
+    entry: &str,
+    job: Job<T>,
+) -> Result<Read<T>, PublishError> {
+    let manifest = {
+        let manager = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()));
+        let (space, hash) = (space_id.to_string(), manifest_hash.to_string());
+        tokio::task::spawn_blocking(move || manager.get_manifest(&space, &hash))
+            .await
+            .map_err(|_| typed("page_not_saved: the saved files could not be read"))?
+            .map_err(|e| {
+                typed(format!(
+                    "page_not_saved: the saved copy cannot be read ({e})"
+                ))
+            })?
+    };
+    let entry_full = format!("workspace/{entry}");
+    if !manifest.files.iter().any(|f| f.path == entry_full) {
+        let is_dir = manifest
+            .files
+            .iter()
+            .any(|f| f.path.starts_with(&format!("{entry_full}/")));
+        return Err(not_in_commit(entry, is_dir));
+    }
+    let read: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
+    let files = CommitFiles {
+        store: ChunkStore::new(layout.clone()),
+        manifest: Arc::new(manifest),
+        read: read.clone(),
+    };
+    let value = run_job(job, files).await?;
+    let files = read
+        .lock()
+        .map_err(|_| typed("page_refused: the page files could not be read"))?
+        .clone();
+    Ok(Read { value, files })
+}
+
+fn not_in_commit(entry: &str, is_dir: bool) -> PublishError {
+    if is_dir {
+        typed(format!(
+            "page_not_found_in_workspace: `{entry}` is not a file"
+        ))
+    } else {
+        typed(format!(
+            "page_not_saved: `{entry}` is not in the newest saved step; publish in a later step"
+        ))
+    }
+}
+
+/// What the image reads have found so far, shared with the [`FileSource`] the cleaner reads.
+#[derive(Default)]
+struct ImageState {
+    /// Files read, by image path (`workspace/...`).
+    files: HashMap<String, Vec<u8>>,
+    /// Wanted files over a read cap, with their size.
+    too_large: HashMap<String, u64>,
+    /// Every image path a walk has been asked for: one not in `files` is missing.
+    walked: HashSet<String>,
+    /// Image paths the cleaner asked for that no walk has covered yet.
+    requested: BTreeSet<String>,
+}
+
+struct ImageFiles(Arc<Mutex<ImageState>>);
+
+impl FileSource for ImageFiles {
+    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        let Ok(full) = normalize_workspace_file_path(&format!("workspace/{path}")) else {
+            return Err(ReadError::Missing);
+        };
+        let Ok(mut state) = self.0.lock() else {
+            return Err(ReadError::Missing);
+        };
+        if let Some(bytes) = state.files.get(&full) {
+            if bytes.len() > max_bytes {
+                return Err(ReadError::TooLarge {
+                    bytes: bytes.len() as u64,
+                });
+            }
+            return Ok(bytes.clone());
+        }
+        if let Some(bytes) = state.too_large.get(&full) {
+            return Err(ReadError::TooLarge { bytes: *bytes });
+        }
+        if !state.walked.contains(&full) {
+            // Not looked for yet: the next pass reads it, and the cleaner runs again.
+            state.requested.insert(full);
+        }
+        Err(ReadError::Missing)
+    }
+}
+
+/// Walks the image once for `wanted` and folds what it found into `state`.
+async fn image_pass(
+    image: &Path,
+    wanted: HashSet<String>,
+    state: &Arc<Mutex<ImageState>>,
+) -> Result<HashSet<String>, PublishError> {
+    let unreadable = |why: String| {
+        tracing::debug!(why, "page publish: image copy not read");
+        typed("page_not_saved: the saved copy of this workspace cannot be read")
+    };
+    let (image, to_walk) = (image.to_path_buf(), wanted.clone());
+    let reader = tokio::task::spawn_blocking(move || {
+        let mut reader =
+            vam_storage::MemoryReader::new(to_walk, MAX_VERSION_BYTES as u64, IMAGE_READ_TOTAL);
+        vam_storage::image_read::walk_ext4_image(
+            &image,
+            &vam_storage::ImageLimits::from_env(),
+            &mut reader,
+        )
+        .map(|_| reader)
+    })
+    .await
+    .map_err(|e| unreadable(e.to_string()))?
+    .map_err(|e| unreadable(e.to_string()))?;
+    let mut state = state.lock().map_err(|_| unreadable("state lock".into()))?;
+    state.walked.extend(wanted);
+    state.files.extend(reader.files);
+    state.too_large.extend(reader.too_large);
+    Ok(reader.dirs)
+}
+
+/// Reads a page from a microVM's private turn copy through `walk_ext4_image` with an only-list
+/// (PG-R35): pass 1 the entry; then, each time the job names files not read yet, one more pass
+/// for exactly those (the assets, `page.json`, the snapshot, anything a linked style file names).
+/// Nothing else in the image is read. The map holds the files the job was given, by workspace
+/// path.
+async fn read_from_image<T: Send + 'static>(
+    image: PathBuf,
+    entry: &str,
+    job: Job<T>,
+) -> Result<Read<T>, PublishError> {
+    let state: Arc<Mutex<ImageState>> = Arc::default();
+    let entry_full = format!("workspace/{entry}");
+    let dirs = image_pass(&image, HashSet::from([entry_full.clone()]), &state).await?;
+    {
+        let state = state.lock().map_err(|_| typed("page_not_saved: state"))?;
+        if !state.files.contains_key(&entry_full) && !state.too_large.contains_key(&entry_full) {
+            return Err(not_in_commit(entry, dirs.contains(&entry_full)));
+        }
+    }
+    for _ in 0..IMAGE_PASSES {
+        let result = run_job(job.clone(), ImageFiles(state.clone())).await;
+        let wanted: HashSet<String> = {
+            let mut state = state.lock().map_err(|_| typed("page_not_saved: state"))?;
+            std::mem::take(&mut state.requested).into_iter().collect()
+        };
+        if wanted.is_empty() {
+            let value = result?;
+            let state = state.lock().map_err(|_| typed("page_not_saved: state"))?;
+            let files = state
+                .files
+                .iter()
+                .filter_map(|(path, bytes)| {
+                    Some((path.strip_prefix("workspace/")?.to_string(), bytes.clone()))
+                })
+                .collect();
+            return Ok(Read { value, files });
+        }
+        image_pass(&image, wanted, &state).await?;
+    }
+    Err(typed(
+        "page_refused: the page names files through too many levels of style files",
+    ))
+}
+
+// ---- Blocks cards ---------------------------------------------------------------------------
+
+/// The folder of an entry path, with a trailing `/` (empty at the workspace root).
+fn root_of(entry: &str) -> String {
+    entry
+        .rsplit_once('/')
+        .map(|(dir, _)| format!("{dir}/"))
+        .unwrap_or_default()
+}
+
+/// A workspace-relative path under `root`, normalised; `None` when it leaves the workspace.
+fn join_path(root: &str, rel: &str) -> Option<String> {
+    if rel.is_empty() || rel.starts_with('/') || rel.contains('\\') {
+        return None;
+    }
+    let full = normalize_workspace_file_path(&format!("workspace/{root}{rel}")).ok()?;
+    full.strip_prefix("workspace/").map(str::to_string)
+}
+
+/// The files a Blocks card may name, relative to its `page.blocks` folder.
+struct Scoped<'a> {
+    inner: &'a dyn FileSource,
+    root: String,
+}
+
+impl FileSource for Scoped<'_> {
+    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        match join_path(&self.root, path) {
+            Some(full) => self.inner.read(&full, max_bytes),
+            None => Err(ReadError::Missing),
+        }
+    }
+}
+
+/// What the Blocks job found: which files to store, and the checker's notes.
+struct BlocksOut {
+    /// `(stored name, workspace path)` for `page.blocks`, `page.json` and the snapshot.
+    sources: Vec<(&'static str, String)>,
+    /// Asset paths relative to the card's folder, as the renderer lists them.
+    assets: Vec<String>,
+    /// `{catalogDigest, warnings}`, kept as the version's `clean_report`.
+    report: Value,
+    root: String,
+}
+
+fn issues_text(issues: &[vam_spec::blocks::Issue]) -> String {
+    issues
+        .iter()
+        .map(vam_spec::blocks::Issue::to_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Lane 1's Blocks check and a trial render. Reads only `page.blocks`, `page.json` if present,
+/// the snapshot file `page.json` names (else `snapshot.json` beside `page.blocks` if present) and
+/// the assets the program names (PG-R44).
+fn blocks_job(entry: &str) -> Job<BlocksOut> {
+    use vam_spec::blocks::{check, render, CheckOptions, Kind, Theme};
+    let entry = entry.to_string();
+    Arc::new(move |files| {
+        let root = root_of(&entry);
+        let scoped = Scoped {
+            inner: files,
+            root: root.clone(),
+        };
+        let refuse = |m: String| typed(format!("page_refused: {m}"));
+        let too_big =
+            |what: &str, cap: usize| typed(format!("too_large: {what} is over {} KiB", cap / 1024));
+        let program = files
+            .read(&entry, BLOCKS_SOURCE_MAX)
+            .map_err(|e| match e {
+                ReadError::TooLarge { .. } => too_big("page.blocks", BLOCKS_SOURCE_MAX),
+                _ => not_in_commit(&entry, false),
+            })
+            .and_then(|b| {
+                String::from_utf8(b).map_err(|_| refuse("page.blocks is not UTF-8 text".into()))
+            })?;
+        let manifest: Option<Value> = match scoped.read("page.json", BLOCKS_SOURCE_MAX) {
+            Ok(b) => Some(
+                serde_json::from_slice(&b)
+                    .map_err(|e| refuse(format!("page.json is not valid JSON: {e}")))?,
+            ),
+            Err(ReadError::TooLarge { .. }) => return Err(too_big("page.json", BLOCKS_SOURCE_MAX)),
+            Err(_) => None,
+        };
+        let (snap_name, named) = match manifest.as_ref().and_then(|m| m.get("snapshot")) {
+            Some(Value::String(n)) => (n.clone(), true),
+            None | Some(Value::Null) => ("snapshot.json".to_string(), false),
+            Some(_) => return Err(refuse("page.json `snapshot` must be a file name".into())),
+        };
+        if named && join_path(&root, &snap_name).is_none() {
+            return Err(refuse(format!(
+                "page.json `snapshot` `{snap_name}` is not a relative workspace path"
+            )));
+        }
+        let snapshot: Option<Value> = match scoped.read(&snap_name, BLOCKS_SNAPSHOT_MAX) {
+            Ok(b) => Some(
+                serde_json::from_slice(&b)
+                    .map_err(|e| refuse(format!("{snap_name} is not valid JSON: {e}")))?,
+            ),
+            Err(ReadError::TooLarge { .. }) => {
+                return Err(too_big(&snap_name, BLOCKS_SNAPSHOT_MAX))
+            }
+            Err(_) if named => {
+                return Err(refuse(format!(
+                    "page.json names the snapshot `{snap_name}`, which is not in the saved files"
+                )))
+            }
+            Err(_) => None,
+        };
+        let opts = CheckOptions {
+            kind: Kind::Card,
+            files: Some(&scoped),
+        };
+        let checked = check(&program, manifest.as_ref(), snapshot.as_ref(), &opts)
+            .map_err(|f| refuse(f.to_text()))?;
+        // A trial render finds what the page names (the assets) and refuses what could not be
+        // drawn; nothing of it is stored.
+        let empty = Value::Object(Default::default());
+        let page = render(
+            &checked,
+            snapshot.as_ref().unwrap_or(&empty),
+            &Theme::default(),
+            &scoped,
+        )
+        .map_err(|issues| refuse(issues_text(&issues)))?;
+        let mut sources = vec![(BLOCKS_FILE, entry.clone())];
+        if manifest.is_some() {
+            sources.push((
+                BLOCKS_JSON,
+                join_path(&root, "page.json").unwrap_or_default(),
+            ));
+        }
+        if snapshot.is_some() {
+            sources.push((
+                BLOCKS_SNAPSHOT,
+                join_path(&root, &snap_name).unwrap_or_default(),
+            ));
+        }
+        Ok(BlocksOut {
+            sources,
+            assets: page.assets.iter().map(|a| a.path.clone()).collect(),
+            report: json!({
+                "catalogDigest": checked.catalog_digest,
+                "warnings": checked.warnings,
+            }),
+            root: root.clone(),
+        })
+    })
+}
+
+/// What a publish is about to store.
+struct Prepared {
+    files: Vec<(String, Vec<u8>)>,
+    asset_count: usize,
+    asset_bytes: usize,
+    clean_report: String,
+}
+
+fn file_of(read: &HashMap<String, Vec<u8>>, path: &str) -> Result<Vec<u8>, PublishError> {
+    read.get(path)
+        .cloned()
+        .ok_or_else(|| typed(format!("page_not_saved: `{path}` could not be read")))
+}
+
+fn prepare_blocks(read: Read<BlocksOut>) -> Result<Prepared, PublishError> {
+    let Read { value: out, files } = read;
+    let mut stored = Vec::new();
+    for (name, path) in &out.sources {
+        stored.push((name.to_string(), file_of(&files, path)?));
+    }
+    let mut asset_bytes = 0;
+    for asset in &out.assets {
+        let bytes = join_path(&out.root, asset)
+            .and_then(|p| files.get(&p))
+            .ok_or_else(|| typed(format!("asset_missing: {asset}")))?;
+        asset_bytes += bytes.len();
+        stored.push((format!("{ASSET_DIR}{asset}"), bytes.clone()));
+    }
+    Ok(Prepared {
+        files: stored,
+        asset_count: out.assets.len(),
+        asset_bytes,
+        clean_report: out.report.to_string(),
+    })
+}
+
+/// A document or deck: the clean page as `index.html` and `clean.json`, plus the assets.
+fn prepare_document(read: Read<CleanPage>, entry: &str) -> Result<Prepared, PublishError> {
+    let Read { value: page, files } = read;
+    let root = root_of(entry);
+    let mut assets: Vec<(String, Vec<u8>)> = Vec::new();
+    for asset in &page.assets {
+        let bytes = files
+            .get(&format!("{root}{}", asset.path))
+            .ok_or_else(|| typed(format!("asset_missing: {}", asset.path)))?;
+        assets.push((asset.path.clone(), bytes.clone()));
+    }
+    let mut stored = vec![
+        (INDEX_FILE.to_string(), index_html(&page).into_bytes()),
+        (
+            CLEAN_FILE.to_string(),
+            serde_json::to_vec(&page)
+                .map_err(|_| typed("page_not_saved: the page could not be stored"))?,
+        ),
+    ];
+    let asset_bytes = assets.iter().map(|(_, b)| b.len()).sum();
+    for (path, bytes) in &assets {
+        stored.push((format!("{ASSET_DIR}{path}"), bytes.clone()));
+    }
+    Ok(Prepared {
+        asset_count: assets.len(),
+        asset_bytes,
+        clean_report: serde_json::to_string(&page.warnings).unwrap_or_else(|_| "[]".into()),
+        files: stored,
+    })
 }
 
 /// The `outbox.card` event of a published page (PG-R21): the host's own card, so a republish in
@@ -623,17 +1153,100 @@ fn read_file(
     Ok(Some(data))
 }
 
-/// Reads a version's html, clean page and asset list from the content store (no VM, PG-R23).
+/// The files of a stored Blocks version as the renderer asks for them: an asset path is read
+/// from `assets/<path>` of the page manifest (PG-R46).
+struct StoredAssets<'a> {
+    chunks: &'a ChunkStore,
+    manifest: &'a MerkleManifest,
+}
+
+impl FileSource for StoredAssets<'_> {
+    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        let Some(rel) = join_path("", path) else {
+            return Err(ReadError::Missing);
+        };
+        let name = format!("{ASSET_DIR}{rel}");
+        match self.manifest.files.iter().find(|f| f.path == name) {
+            Some(f) if f.size_bytes > max_bytes as u64 => Err(ReadError::TooLarge {
+                bytes: f.size_bytes,
+            }),
+            Some(_) => match read_file(self.chunks, self.manifest, &name) {
+                Ok(Some(bytes)) => Ok(bytes),
+                _ => Err(ReadError::Missing),
+            },
+            None => Err(ReadError::Missing),
+        }
+    }
+}
+
+/// Renders a stored Blocks version: the program is checked again against the stored `page.json`
+/// and snapshot (the checker is pure), then drawn with `theme` (PG-R46). No HTML is stored.
+fn render_blocks(
+    chunks: &ChunkStore,
+    manifest: &MerkleManifest,
+    theme: &vam_spec::blocks::Theme,
+) -> Result<CleanPage, String> {
+    use vam_spec::blocks::{check, render, CheckOptions, Kind};
+    let program = read_file(chunks, manifest, BLOCKS_FILE)?.ok_or("page.blocks missing")?;
+    let program = String::from_utf8(program).map_err(|e| e.to_string())?;
+    let json_of = |name: &str| -> Result<Option<Value>, String> {
+        read_file(chunks, manifest, name)?
+            .map(|b| serde_json::from_slice(&b).map_err(|e| format!("{name}: {e}")))
+            .transpose()
+    };
+    let page_json = json_of(BLOCKS_JSON)?;
+    let snapshot = json_of(BLOCKS_SNAPSHOT)?;
+    let files = StoredAssets { chunks, manifest };
+    let opts = CheckOptions {
+        kind: Kind::Card,
+        files: Some(&files),
+    };
+    let checked =
+        check(&program, page_json.as_ref(), snapshot.as_ref(), &opts).map_err(|f| f.to_text())?;
+    let empty = Value::Object(Default::default());
+    render(&checked, snapshot.as_ref().unwrap_or(&empty), theme, &files)
+        .map_err(|issues| issues_text(&issues))
+}
+
+/// Reads a version's html, clean page and asset list from the content store (no VM, PG-R23),
+/// drawing a Blocks card with the default theme.
 pub fn read_version(
     layout: &Drive9Layout,
     space_id: &str,
     manifest_hash: &str,
 ) -> Result<StoredVersion, String> {
+    read_version_themed(
+        layout,
+        space_id,
+        manifest_hash,
+        &vam_spec::blocks::Theme::default(),
+    )
+}
+
+/// As [`read_version`]; a Blocks card is rendered here from its stored snapshot with `theme`
+/// (PG-R46), a document or deck is read as stored.
+pub fn read_version_themed(
+    layout: &Drive9Layout,
+    space_id: &str,
+    manifest_hash: &str,
+    theme: &vam_spec::blocks::Theme,
+) -> Result<StoredVersion, String> {
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
-    let html = read_file(&chunks, &manifest, INDEX_FILE)?.ok_or("index.html missing")?;
-    let clean_bytes = read_file(&chunks, &manifest, CLEAN_FILE)?.ok_or("clean.json missing")?;
-    let clean: Value = serde_json::from_slice(&clean_bytes).map_err(|e| e.to_string())?;
+    let (html, clean) = if manifest.files.iter().any(|f| f.path == BLOCKS_FILE) {
+        let page = render_blocks(&chunks, &manifest, theme)?;
+        (
+            index_html(&page).into_bytes(),
+            serde_json::to_value(&page).map_err(|e| e.to_string())?,
+        )
+    } else {
+        let html = read_file(&chunks, &manifest, INDEX_FILE)?.ok_or("index.html missing")?;
+        let clean_bytes = read_file(&chunks, &manifest, CLEAN_FILE)?.ok_or("clean.json missing")?;
+        (
+            html,
+            serde_json::from_slice(&clean_bytes).map_err(|e| e.to_string())?,
+        )
+    };
     let assets = clean
         .get("assets")
         .and_then(Value::as_array)
@@ -657,6 +1270,20 @@ pub fn read_version(
     })
 }
 
+/// [`read_version_themed`] on the guarded thread (big stack, time budget): the renderer is the
+/// cleaner's recursion. `Err(())` is a panic or a timeout.
+pub async fn read_version_guarded(
+    layout: Drive9Layout,
+    space_id: String,
+    manifest_hash: String,
+    theme: vam_spec::blocks::Theme,
+) -> Result<Result<StoredVersion, String>, ()> {
+    guarded(Duration::from_secs(5), move || {
+        read_version_themed(&layout, &space_id, &manifest_hash, &theme)
+    })
+    .await
+}
+
 /// One asset's bytes and content type from a version; `None` when the path is not one of its
 /// assets (PG-R25, PG-R48).
 pub fn read_asset(
@@ -677,6 +1304,19 @@ pub fn read_asset(
     )
 }
 
+/// [`read_asset`] on the guarded thread (a Blocks card lists its assets by rendering).
+pub async fn read_asset_guarded(
+    layout: Drive9Layout,
+    space_id: String,
+    manifest_hash: String,
+    path: String,
+) -> Result<Result<Option<(Vec<u8>, String)>, String>, ()> {
+    guarded(Duration::from_secs(5), move || {
+        read_asset(&layout, &space_id, &manifest_hash, &path)
+    })
+    .await
+}
+
 /// Removes a version's page manifest file. Chunks stay for the content sweep.
 pub fn delete_manifest(layout: &Drive9Layout, space_id: &str, manifest_hash: &str) {
     let path = layout.manifest_path(space_id, &manifest_file_name(manifest_hash));
@@ -685,6 +1325,39 @@ pub fn delete_manifest(layout: &Drive9Layout, space_id: &str, manifest_hash: &st
             tracing::warn!("page manifest {manifest_hash} not removed: {e}");
         }
     }
+}
+
+/// At start: deletes every page manifest file no version row names (PG-R14). The manifest is
+/// written before its row, so a crash between the two leaves one of these. A name that is not a
+/// page manifest (a turn manifest, a `.tmp-` file) is never touched. Returns how many went.
+pub fn sweep_orphan_manifests(store: &SqliteWorkflowStore, layout: &Drive9Layout) -> usize {
+    let Ok(spaces) = std::fs::read_dir(layout.workspaces_dir()) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for space in spaces.flatten() {
+        let Some(space_id) = space.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Ok(files) = std::fs::read_dir(layout.manifests_dir(&space_id)) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let name = file.file_name().to_string_lossy().to_string();
+            let Some(hash) = name.strip_prefix(MANIFEST_PREFIX) else {
+                continue;
+            };
+            // A failed lookup keeps the file: only a clear "no row" deletes.
+            if matches!(store.page_manifest_in_use(hash), Ok(false)) {
+                delete_manifest(layout, &space_id, hash);
+                removed += 1;
+            }
+        }
+    }
+    if removed > 0 {
+        tracing::info!(removed, "orphan page manifests removed at start");
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -779,8 +1452,8 @@ mod tests {
     }
 
     #[test]
-    fn app_and_unknown_kinds_are_not_supported_and_card_waits() {
-        for kind in ["app", "nope", "card"] {
+    fn app_and_unknown_kinds_are_not_supported_and_a_card_is_accepted() {
+        for kind in ["app", "nope"] {
             let mut v = ok_args();
             v[1] = ("kind", s(kind));
             let err = parse_args(&args(&v)).unwrap_err();
@@ -792,6 +1465,15 @@ mod tests {
         let mut v = ok_args();
         v[1] = ("kind", s("deck"));
         assert_eq!(parse_args(&args(&v)).unwrap().kind, "deck");
+        let mut v = ok_args();
+        v[0] = ("path", s("cards/a/page.blocks"));
+        v[1] = ("kind", s("card"));
+        v.push(("size", s("m")));
+        let got = parse_args(&args(&v)).unwrap();
+        assert_eq!(
+            (got.kind.as_str(), got.size.as_deref()),
+            ("card", Some("m"))
+        );
     }
 
     #[test]
@@ -912,7 +1594,6 @@ mod tests {
 
     // ---- run(): the whole call over a real turn commit --------------------------------------
 
-    const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-page";
     const SESSION: &str = "sess-page";
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
@@ -921,15 +1602,31 @@ mod tests {
         layout: Drive9Layout,
         store: SqliteWorkflowStore,
         round: u32,
+        /// One run id per fixture: the publish rate is kept per run across the whole process.
+        run: String,
+        /// The Space (the sessions' workspace id) the commits belong to.
+        space: String,
     }
 
     fn fixture() -> Fixture {
+        let mut f = fixture_unbound();
+        f.bind_space("sp_one");
+        f
+    }
+
+    /// A fixture whose session is not bound to a Space yet.
+    fn fixture_unbound() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let layout = Drive9Config::new(dir.path()).layout();
         let store = SqliteWorkflowStore::in_memory().unwrap();
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let run = format!(
+            "urn:vam:run:local.vam.dev/acme/run-page-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         store
             .persist_run_spec(
-                RUN,
+                &run,
                 r#"{"inputs":{"prompt":"go"}}"#,
                 Some(SESSION),
                 "urn:vam:agent:test",
@@ -937,32 +1634,90 @@ mod tests {
                 "User::\"tester\"",
             )
             .unwrap();
-        store
-            .connection
-            .lock()
-            .unwrap()
-            .execute(
-                "INSERT INTO sessions (session_id, desired_state, observed_state, vm_id,
-                    workspace_id, storage_profile_id, created_at, updated_at)
-                 VALUES (?1, 'RUNNING', 'RUNNING', 'vm', 'sp_one', 'profile', 0, 0)",
-                [SESSION],
-            )
-            .unwrap();
         Fixture {
             _dir: dir,
             layout,
             store,
             round: 0,
+            run,
+            space: String::new(),
         }
     }
 
     impl Fixture {
+        fn bind_space(&mut self, space: &str) {
+            self.space = space.to_string();
+            self.store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO sessions (session_id, desired_state, observed_state, vm_id,
+                        workspace_id, storage_profile_id, created_at, updated_at)
+                     VALUES (?1, 'RUNNING', 'RUNNING', 'vm', ?2, 'profile', 0, 0)",
+                    rusqlite::params![SESSION, space],
+                )
+                .unwrap();
+        }
+
+        /// A complete turn commit that is a private image copy of the guest's disk holding
+        /// `files` under `workspace/` (the microVM backend). Skipped when `mke2fs` is missing.
+        fn commit_image(&mut self, files: &[(&str, &[u8])]) -> bool {
+            if std::process::Command::new("mke2fs")
+                .arg("-V")
+                .output()
+                .map(|o| !(o.status.success() || !o.stderr.is_empty()))
+                .unwrap_or(true)
+            {
+                eprintln!("skipping: mke2fs is not installed");
+                return false;
+            }
+            self.round += 1;
+            let src = tempfile::tempdir().unwrap();
+            for (path, bytes) in files {
+                let full = src.path().join("workspace").join(path);
+                std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+                std::fs::write(full, bytes).unwrap();
+            }
+            std::fs::create_dir_all(src.path().join("workspace")).unwrap();
+            let copy = self.layout.session_turn_image_path(SESSION, self.round);
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            let out = std::process::Command::new("mke2fs")
+                .args(["-q", "-F", "-O", "^has_journal", "-m", "0", "-d"])
+                .arg(src.path())
+                .arg(&copy)
+                .arg("16M")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let digest = "ab".repeat(32);
+            let tail = format!("{:02x}", self.round).repeat(32);
+            self.store
+                .record_turn_commit_pending(&self.run, SESSION, self.round, 1, &digest, &tail)
+                .unwrap();
+            self.store
+                .set_turn_commit_manifest(
+                    &self.run,
+                    self.round,
+                    &crate::turn_commit::image_token(self.round),
+                )
+                .unwrap();
+            self.store
+                .match_turn_commit_tail(&self.run, &tail, 2, &digest)
+                .unwrap();
+            true
+        }
+
         /// A complete turn commit whose manifest holds `files` under `workspace/`.
         fn commit(&mut self, files: &[(&str, &[u8])]) {
             self.round += 1;
             let chunks = ChunkStore::new(self.layout.clone());
             let manager = ManifestManager::new(self.layout.clone(), chunks.clone());
-            let mut manifest = MerkleManifest::new("sp_one".into(), None);
+            let mut manifest = MerkleManifest::new(self.space.clone(), None);
             for (path, bytes) in files {
                 let hashes = chunk_bytes(bytes)
                     .iter()
@@ -979,13 +1734,13 @@ mod tests {
             let digest = "ab".repeat(32);
             let tail = format!("{:02x}", self.round).repeat(32);
             self.store
-                .record_turn_commit_pending(RUN, SESSION, self.round, 1, &digest, &tail)
+                .record_turn_commit_pending(&self.run, SESSION, self.round, 1, &digest, &tail)
                 .unwrap();
             self.store
-                .set_turn_commit_manifest(RUN, self.round, &hash)
+                .set_turn_commit_manifest(&self.run, self.round, &hash)
                 .unwrap();
             self.store
-                .match_turn_commit_tail(RUN, &tail, 2, &digest)
+                .match_turn_commit_tail(&self.run, &tail, 2, &digest)
                 .unwrap();
         }
 
@@ -994,7 +1749,7 @@ mod tests {
                 &self.store,
                 self.layout.clone(),
                 SESSION,
-                RUN,
+                &self.run,
                 call,
                 &args(&a),
             )
@@ -1003,7 +1758,7 @@ mod tests {
 
         fn cards(&self) -> Vec<serde_json::Value> {
             self.store
-                .read_outbox_for_run(RUN, 0)
+                .read_outbox_for_run(&self.run, 0)
                 .unwrap()
                 .iter()
                 .filter(|e| e.event_type == crate::events::TYPE_OUTBOX_CARD)
@@ -1110,7 +1865,7 @@ mod tests {
         assert!(page_id.starts_with("pg_"));
         let v = f.store.get_page_version(&page_id, 1).unwrap().unwrap();
         assert_eq!(v.call_id, "call-1");
-        assert_eq!(v.run_id, RUN);
+        assert_eq!(v.run_id, f.run);
         assert_eq!(v.asset_count, 1);
         assert!(v.source_manifest.is_some());
         let stored = read_version(&f.layout, "sp_one", &v.manifest_hash).unwrap();
@@ -1120,7 +1875,7 @@ mod tests {
         let m = load_manifest(&f.layout, "sp_one", &v.manifest_hash).unwrap();
         assert_eq!(m.files.len(), 3);
         // Receipt line (PG-R20) and the card event (PG-R21).
-        let lines = receipt_lines(&f.store, RUN);
+        let lines = receipt_lines(&f.store, &f.run);
         assert_eq!(lines[0]["pageId"], page_id.as_str());
         assert_eq!(lines[0]["version"], 1);
         assert_eq!(lines[0]["manifestHash"], v.manifest_hash.as_str());
@@ -1138,5 +1893,663 @@ mod tests {
         assert_eq!(again["pageId"], page_id.as_str());
         assert_eq!(again["version"], 2);
         assert_eq!(f.cards().len(), 1);
+    }
+    // ---- microVM read (PG-R35) --------------------------------------------------------------
+
+    #[tokio::test]
+    async fn a_page_read_only_list_on_an_image_reads_only_the_listed_files() {
+        let mut f = fixture();
+        let css: &[u8] = b"body{background:url(bg.png)}";
+        let html: &[u8] = b"<!doctype html><html><head><title>R</title><link rel=\"stylesheet\" href=\"s.css\"></head><body><h1>R</h1><img alt=\"c\" src=\"chart.png\"></body></html>";
+        if !f.commit_image(&[
+            ("report.html", html),
+            ("s.css", css),
+            ("chart.png", PNG),
+            ("bg.png", PNG),
+            ("other.txt", b"never read"),
+            ("secret/keys.txt", b"never read either"),
+            ("big.bin", &vec![1u8; 100_000]),
+        ]) {
+            return;
+        }
+        let image = f.layout.session_turn_image_path(SESSION, f.round);
+        let got = read_from_image(image, "report.html", clean_job("report.html"))
+            .await
+            .unwrap();
+        let (page, read) = (got.value, got.files);
+        let mut names: Vec<&str> = read.keys().map(String::as_str).collect();
+        names.sort();
+        // The entry, the style file it links, and the assets the page and the style file name.
+        assert_eq!(names, vec!["bg.png", "chart.png", "report.html", "s.css"]);
+        assert_eq!(page.assets.len(), 2);
+
+        // The whole call over the image: stored, with the same files.
+        let out = f
+            .publish("c1", ok_args())
+            .await
+            .expect("published from the image copy");
+        let out: Value = serde_json::from_str(&out).unwrap();
+        let v = f
+            .store
+            .get_page_version(out["pageId"].as_str().unwrap(), 1)
+            .unwrap()
+            .unwrap();
+        assert!(v.source_manifest.unwrap().starts_with("image:"));
+        let m = load_manifest(&f.layout, "sp_one", &v.manifest_hash).unwrap();
+        let mut stored: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
+        stored.sort();
+        assert_eq!(
+            stored,
+            vec![
+                "assets/bg.png",
+                "assets/chart.png",
+                "clean.json",
+                "index.html"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_on_an_image_that_cannot_be_published_is_not_saved_and_stores_nothing() {
+        let mut f = fixture();
+        // No copy on disk for the commit: the token names a file that is not there.
+        f.commit_image(&[("other.txt", b"x")]);
+        let image = f.layout.session_turn_image_path(SESSION, f.round);
+        let hide = image.with_extension("gone");
+        std::fs::rename(&image, &hide).unwrap();
+        let err = f.publish("c0", ok_args()).await.unwrap_err();
+        assert!(err.text().starts_with("page_not_saved"), "{err:?}");
+        std::fs::rename(&hide, &image).unwrap();
+        // The copy is there but not an image.
+        std::fs::write(&image, b"not an ext4 image at all").unwrap();
+        let err = f.publish("c1", ok_args()).await.unwrap_err();
+        assert!(err.text().starts_with("page_not_saved"), "{err:?}");
+
+        let mut f = fixture();
+        if !f.commit_image(&[
+            ("dir/a.html", REPORT),
+            ("missing.html", b"<img alt=\"a\" src=\"nope.png\">"),
+            ("fake.html", b"<img alt=\"a\" src=\"fake.png\">"),
+            ("fake.png", b"this is text"),
+        ]) {
+            return;
+        }
+        let with = |path: &str| {
+            let mut a = ok_args();
+            a[0] = ("path", s(path));
+            a
+        };
+        let e = f.publish("c2", with("absent.html")).await.unwrap_err();
+        assert!(e.text().starts_with("page_not_saved"), "{e:?}");
+        let e = f.publish("c3", with("dir")).await.unwrap_err();
+        assert!(e.text().starts_with("page_not_found_in_workspace"), "{e:?}");
+        let e = f.publish("c4", with("missing.html")).await.unwrap_err();
+        assert_eq!(e.text(), "asset_missing: nope.png");
+        let e = f.publish("c5", with("fake.html")).await.unwrap_err();
+        assert_eq!(e.text(), "asset_type: fake.png");
+        assert!(f
+            .store
+            .list_pages("local", &Default::default(), 10)
+            .unwrap()
+            .is_empty());
+        assert!(f.cards().is_empty());
+    }
+
+    // ---- limits (PG-R6, PG-R12, PG-R14, PG-R18) ----------------------------------------------
+
+    #[test]
+    fn rate_ten_publishes_a_minute_per_run() {
+        let rate = PublishRate::default();
+        let t0 = Instant::now();
+        for n in 0..10 {
+            assert!(rate.allow("run-a", t0 + Duration::from_secs(n)), "call {n}");
+        }
+        // The 11th inside the minute is refused, and the refusal is not counted.
+        assert!(!rate.allow("run-a", t0 + Duration::from_secs(30)));
+        // Another run has its own count.
+        assert!(rate.allow("run-b", t0 + Duration::from_secs(30)));
+        // A minute after the first call, one slot is free again (not before).
+        assert!(!rate.allow("run-a", t0 + Duration::from_secs(59)));
+        assert!(rate.allow("run-a", t0 + Duration::from_secs(60)));
+        assert!(!rate.allow("run-a", t0 + Duration::from_secs(60)));
+    }
+
+    #[tokio::test]
+    async fn rate_the_eleventh_publish_in_a_minute_answers_rate_limited_and_stores_nothing() {
+        let mut f = fixture();
+        f.commit(&[("report.html", REPORT), ("chart.png", PNG)]);
+        for n in 0..10 {
+            f.publish(&format!("c{n}"), ok_args())
+                .await
+                .unwrap_or_else(|e| panic!("call {n}: {e:?}"));
+        }
+        let err = f.publish("c10", ok_args()).await.unwrap_err();
+        assert!(err.text().starts_with("rate_limited"), "{err:?}");
+        let page = f
+            .store
+            .list_pages("local", &Default::default(), 10)
+            .unwrap()
+            .remove(0);
+        assert_eq!(page.current_version, 10);
+        assert!(f
+            .store
+            .get_page_version(&page.page_id, 11)
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn caps_a_version_over_forty_assets_or_twenty_mib_is_too_large() {
+        let mut f = fixture();
+        let many: String = (0..41)
+            .map(|n| format!("<img alt=\"a\" src=\"i{n}.png\">"))
+            .collect();
+        let big = {
+            let mut b = PNG.to_vec();
+            b.resize(4_900_000, 0);
+            b
+        };
+        let heavy: String = (0..5)
+            .map(|n| format!("<img alt=\"a\" src=\"b{n}.png\">"))
+            .collect();
+        let mut files: Vec<(String, Vec<u8>)> = vec![
+            ("many.html".into(), many.into_bytes()),
+            ("heavy.html".into(), heavy.into_bytes()),
+        ];
+        for n in 0..41 {
+            files.push((format!("i{n}.png"), PNG.to_vec()));
+        }
+        for n in 0..5 {
+            files.push((format!("b{n}.png"), big.clone()));
+        }
+        let refs: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(p, b)| (p.as_str(), b.as_slice()))
+            .collect();
+        f.commit(&refs);
+        let with = |path: &str| {
+            let mut a = ok_args();
+            a[0] = ("path", s(path));
+            a
+        };
+        let e = f.publish("c1", with("many.html")).await.unwrap_err();
+        assert!(e.text().starts_with("too_large"), "{e:?}");
+        let e = f.publish("c2", with("heavy.html")).await.unwrap_err();
+        assert!(e.text().starts_with("too_large"), "{e:?}");
+        assert!(f
+            .store
+            .list_pages("local", &Default::default(), 10)
+            .unwrap()
+            .is_empty());
+        // Exactly forty files fit.
+        let forty: String = (0..40)
+            .map(|n| format!("<img alt=\"a\" src=\"i{n}.png\">"))
+            .collect();
+        let mut files2: Vec<(String, Vec<u8>)> = vec![("forty.html".into(), forty.into_bytes())];
+        for n in 0..40 {
+            files2.push((format!("i{n}.png"), PNG.to_vec()));
+        }
+        let refs: Vec<(&str, &[u8])> = files2
+            .iter()
+            .map(|(p, b)| (p.as_str(), b.as_slice()))
+            .collect();
+        f.commit(&refs);
+        let ok = f.publish("c3", with("forty.html")).await.unwrap();
+        assert!(ok.contains("\"version\":1"), "{ok}");
+    }
+
+    #[tokio::test]
+    async fn caps_a_space_holds_two_hundred_pages() {
+        let mut f = fixture();
+        f.commit(&[
+            ("report.html", REPORT),
+            ("chart.png", PNG),
+            ("late.html", b"<h1>x</h1>"),
+        ]);
+        for n in 0..MAX_PAGES_PER_SPACE {
+            f.store
+                .publish_page_version(&NewVersion {
+                    owner_user_id: "local",
+                    space_id: "sp_one",
+                    path: &format!("p{n}.html"),
+                    kind: "document",
+                    title: "T",
+                    size: None,
+                    refresh_note: None,
+                    agent_urn: "",
+                    agent_version: "",
+                    thread_id: "",
+                    manifest_hash: "h",
+                    source_manifest: None,
+                    run_id: "r",
+                    call_id: "c",
+                    bytes_total: 1,
+                    asset_count: 0,
+                    clean_report: "[]",
+                })
+                .unwrap();
+        }
+        // The 201st page is refused and nothing is stored for it.
+        let e = f.publish("c1", ok_args()).await.unwrap_err();
+        assert!(e.text().starts_with("too_large"), "{e:?}");
+        assert_eq!(f.store.count_pages_in_space("sp_one").unwrap(), 200);
+        let pages = std::fs::read_dir(f.layout.manifests_dir("sp_one"))
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("page-")
+            })
+            .count();
+        assert_eq!(pages, 0);
+        // A new version of a page already there is not a new page.
+        let mut again = ok_args();
+        again[0] = ("path", s("p7.html"));
+        // (p7.html is not in the commit: refused as not saved, not as too_large.)
+        let e = f.publish("c2", again).await.unwrap_err();
+        assert!(e.text().starts_with("page_not_saved"), "{e:?}");
+        // Another Space is not affected.
+        assert_eq!(f.store.count_pages_in_space("sp_other").unwrap(), 0);
+    }
+
+    #[test]
+    fn orphan_a_page_manifest_with_no_row_is_deleted_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Drive9Config::new(dir.path()).layout();
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let p = page("T", "<h1>T</h1>");
+        let kept = store_page(
+            &layout,
+            "sp_a",
+            &p,
+            &[("chart.png".into(), b"png".to_vec())],
+        )
+        .unwrap();
+        let orphan = store_page(
+            &layout,
+            "sp_a",
+            &page("U", "<h1>U</h1>"),
+            &[("chart.png".into(), b"png".to_vec())],
+        )
+        .unwrap();
+        let other_space = store_page(
+            &layout,
+            "sp_b",
+            &page("V", "<h1>V</h1>"),
+            &[("chart.png".into(), b"png".to_vec())],
+        )
+        .unwrap();
+        // One version row names `kept`; the other two manifests have no row.
+        store
+            .publish_page_version(&NewVersion {
+                owner_user_id: "local",
+                space_id: "sp_a",
+                path: "r.html",
+                kind: "document",
+                title: "T",
+                size: None,
+                refresh_note: None,
+                agent_urn: "",
+                agent_version: "",
+                thread_id: "",
+                manifest_hash: &kept.manifest_hash,
+                source_manifest: None,
+                run_id: "r",
+                call_id: "c",
+                bytes_total: 1,
+                asset_count: 1,
+                clean_report: "[]",
+            })
+            .unwrap();
+        // Files that are not page manifests are left alone.
+        let turn = layout.manifest_path("sp_a", "abcdef");
+        std::fs::write(&turn, b"{}").unwrap();
+        let tmp = layout.manifests_dir("sp_a").join(".tmp-page-xyz");
+        std::fs::write(&tmp, b"{}").unwrap();
+
+        assert_eq!(sweep_orphan_manifests(&store, &layout), 2);
+        assert!(read_version(&layout, "sp_a", &kept.manifest_hash).is_ok());
+        assert!(read_version(&layout, "sp_a", &orphan.manifest_hash).is_err());
+        assert!(read_version(&layout, "sp_b", &other_space.manifest_hash).is_err());
+        assert!(turn.exists() && tmp.exists());
+        // A second pass finds nothing more.
+        assert_eq!(sweep_orphan_manifests(&store, &layout), 0);
+    }
+
+    #[tokio::test]
+    async fn prune_past_twenty_versions_drops_the_oldest_row_and_its_manifest_file() {
+        let mut f = fixture();
+        let body = |n: usize| {
+            format!("<!doctype html><html><head><title>R</title></head><body><h1>v{n}</h1></body></html>")
+        };
+        let mut hashes = Vec::new();
+        for n in 1..=22 {
+            f.commit(&[("report.html", body(n).as_bytes())]);
+            publish_rate().forget(&f.run);
+            let out: Value =
+                serde_json::from_str(&f.publish(&format!("c{n}"), ok_args()).await.unwrap())
+                    .unwrap();
+            assert_eq!(out["version"], n);
+            let page_id = out["pageId"].as_str().unwrap().to_string();
+            hashes.push(
+                f.store
+                    .get_page_version(&page_id, n as i64)
+                    .unwrap()
+                    .unwrap()
+                    .manifest_hash,
+            );
+        }
+        let page = f
+            .store
+            .list_pages("local", &Default::default(), 10)
+            .unwrap()
+            .remove(0);
+        let kept: Vec<i64> = f
+            .store
+            .list_page_versions(&page.page_id)
+            .unwrap()
+            .iter()
+            .map(|v| v.version)
+            .collect();
+        assert_eq!(kept.len(), 20);
+        assert_eq!((kept[0], kept[19]), (22, 3));
+        // Versions 1 and 2 lost their rows and their manifest files; 3 and the newest kept both.
+        for (n, hash) in hashes.iter().enumerate() {
+            let there = read_version(&f.layout, "sp_one", hash).is_ok();
+            assert_eq!(there, n >= 2, "version {}", n + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_on_an_app_space_is_the_app_owner() {
+        let mut f = fixture_unbound();
+        let run_owner = f.store.run_owner_user_id(&f.run).unwrap();
+        let app = f
+            .store
+            .create_shared_app_once(&run_owner, "k1", "App", "urn:vam:agent:test", "1.0.0")
+            .unwrap();
+        let (space, _) = f
+            .store
+            .get_or_create_app_space(&run_owner, &app.app_id, "ref-1", "s", true)
+            .unwrap();
+        f.bind_space(&space.space_id);
+        f.commit(&[("report.html", REPORT), ("chart.png", PNG)]);
+        let out: Value = serde_json::from_str(&f.publish("c1", ok_args()).await.unwrap()).unwrap();
+        let page = f
+            .store
+            .get_page(&app.owner_user_id, out["pageId"].as_str().unwrap())
+            .unwrap()
+            .expect("the App owner reads the page");
+        assert_eq!(page.owner_user_id, app.owner_user_id);
+        assert_eq!(page.space_id, space.space_id);
+    }
+
+    // ---- Blocks cards (PG-R8, PG-R44, PG-R45, PG-R46) ----------------------------------------
+
+    const CARD: &[u8] = b"root = Page(\"Sales\", [Text(data.headline)])\n";
+    const SNAP: &[u8] = br#"{"headline":"Sales total 7407"}"#;
+
+    fn card_args(path: &'static str) -> Vec<(&'static str, Kind)> {
+        vec![
+            ("path", s(path)),
+            ("kind", s("card")),
+            ("title", s("Sales")),
+            ("size", s("m")),
+        ]
+    }
+
+    fn page_id(out: &str) -> String {
+        serde_json::from_str::<Value>(out).unwrap()["pageId"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn blocks_a_card_stores_its_sources_and_no_html_and_the_get_renders_it() {
+        let mut f = fixture();
+        f.commit(&[
+            ("cards/sales/page.blocks", CARD),
+            ("cards/sales/snapshot.json", SNAP),
+        ]);
+        let out = f
+            .publish("c1", card_args("cards/sales/page.blocks"))
+            .await
+            .unwrap();
+        let v = f
+            .store
+            .get_page_version(&page_id(&out), 1)
+            .unwrap()
+            .unwrap();
+        // Sources only: no index.html, no clean.json (PG-R45).
+        let m = load_manifest(&f.layout, "sp_one", &v.manifest_hash).unwrap();
+        let names: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, vec!["blocks/page.blocks", "blocks/snapshot.json"]);
+        // The catalog digest is kept in the clean report beside the warnings.
+        let report: Value = serde_json::from_str(&v.clean_report).unwrap();
+        assert_eq!(
+            report["catalogDigest"].as_str().unwrap(),
+            vam_spec::blocks::catalog_digest()
+        );
+        assert!(report["warnings"].is_array());
+        // The GET draws it from the stored snapshot (PG-R46).
+        let got = read_version(&f.layout, "sp_one", &v.manifest_hash).unwrap();
+        assert!(got.html.contains("Sales total 7407"), "{}", got.html);
+        assert_eq!(got.clean["format"], 1);
+        assert_eq!(got.clean["title"], "Sales");
+        // The card event names the page, kind and size (PG-R21).
+        let cards = f.cards();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0]["kind"], "card");
+        assert_eq!(cards[0]["size"], "m");
+    }
+
+    #[tokio::test]
+    async fn blocks_a_version_renders_from_its_own_snapshot() {
+        let mut f = fixture();
+        f.commit(&[
+            ("cards/sales/page.blocks", CARD),
+            ("cards/sales/snapshot.json", SNAP),
+        ]);
+        f.publish("c1", card_args("cards/sales/page.blocks"))
+            .await
+            .unwrap();
+        f.commit(&[
+            ("cards/sales/page.blocks", CARD),
+            (
+                "cards/sales/snapshot.json",
+                br#"{"headline":"Sales total 9000"}"#,
+            ),
+        ]);
+        let mut a = card_args("cards/sales/page.blocks");
+        a.push(("show", Kind::BoolValue(false)));
+        let out = f.publish("c2", a).await.unwrap();
+        let id = page_id(&out);
+        let one = f.store.get_page_version(&id, 1).unwrap().unwrap();
+        let two = f.store.get_page_version(&id, 2).unwrap().unwrap();
+        let h1 = read_version(&f.layout, "sp_one", &one.manifest_hash).unwrap();
+        let h2 = read_version(&f.layout, "sp_one", &two.manifest_hash).unwrap();
+        assert!(h1.html.contains("7407") && !h1.html.contains("9000"));
+        assert!(h2.html.contains("9000"));
+        assert_eq!(f.cards().len(), 1, "show false adds no second card");
+    }
+
+    #[tokio::test]
+    async fn blocks_reads_only_the_listed_files() {
+        let mut f = fixture();
+        let page_json: &[u8] = br#"{"format":"blocks/1","snapshot":"data/s.json"}"#;
+        let blocks: &[u8] =
+            b"root = Page(\"T\", [Text(data.headline), Image(\"img/logo.png\", \"Logo\")])\n";
+        f.commit(&[
+            ("cards/a/page.blocks", blocks),
+            ("cards/a/page.json", page_json),
+            ("cards/a/data/s.json", SNAP),
+            ("cards/a/snapshot.json", br#"{"headline":"not this one"}"#),
+            ("cards/a/img/logo.png", PNG),
+            ("cards/a/img/other.png", PNG),
+            ("cards/a/notes.txt", b"never read"),
+            ("secret.txt", b"never read"),
+        ]);
+        let commit = f
+            .store
+            .newest_complete_turn_commit_for_space("sp_one")
+            .unwrap()
+            .unwrap();
+        let got = read_from_manifest(
+            &f.layout,
+            "sp_one",
+            &commit.manifest_hash,
+            "cards/a/page.blocks",
+            blocks_job("cards/a/page.blocks"),
+        )
+        .await
+        .unwrap();
+        let mut names: Vec<&str> = got.files.keys().map(String::as_str).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "cards/a/data/s.json",
+                "cards/a/img/logo.png",
+                "cards/a/page.blocks",
+                "cards/a/page.json"
+            ]
+        );
+        // Stored: the three sources and the one asset it names.
+        let out = f
+            .publish("c1", card_args("cards/a/page.blocks"))
+            .await
+            .unwrap();
+        let v = f
+            .store
+            .get_page_version(&page_id(&out), 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.asset_count, 1);
+        let m = load_manifest(&f.layout, "sp_one", &v.manifest_hash).unwrap();
+        let mut stored: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
+        stored.sort();
+        assert_eq!(
+            stored,
+            vec![
+                "assets/img/logo.png",
+                "blocks/page.blocks",
+                "blocks/page.json",
+                "blocks/snapshot.json"
+            ]
+        );
+        let got = read_version(&f.layout, "sp_one", &v.manifest_hash).unwrap();
+        assert!(got.html.contains("Sales total 7407"));
+        assert_eq!(got.assets[0].path, "img/logo.png");
+        let (bytes, ct) = read_asset(&f.layout, "sp_one", &v.manifest_hash, "img/logo.png")
+            .unwrap()
+            .unwrap();
+        assert_eq!((bytes.as_slice(), ct.as_str()), (PNG, "image/png"));
+    }
+
+    #[tokio::test]
+    async fn blocks_a_refused_card_stores_nothing() {
+        let mut f = fixture();
+        f.commit(&[
+            ("c/bad.blocks", b"root = Nope(\"x\")\n"),
+            ("e/page.blocks", CARD),
+            (
+                "e/page.json",
+                br#"{"format":"blocks/1","snapshot":"gone.json"}"#,
+            ),
+            (
+                "d/missing.blocks",
+                b"root = Page(\"T\", [Image(\"nope.png\", \"x\")])\n",
+            ),
+        ]);
+        let e = f
+            .publish("c1", card_args("c/bad.blocks"))
+            .await
+            .unwrap_err();
+        assert!(e.text().starts_with("page_refused: "), "{e:?}");
+        assert!(e.text().contains("unknown_component"), "{e:?}");
+        // page.json names a snapshot that is not in the saved files.
+        let e = f
+            .publish("c2", card_args("e/page.blocks"))
+            .await
+            .unwrap_err();
+        assert!(e.text().starts_with("page_refused: "), "{e:?}");
+        assert!(e.text().contains("gone.json"), "{e:?}");
+        let e = f
+            .publish("c3", card_args("d/missing.blocks"))
+            .await
+            .unwrap_err();
+        assert!(e.text().starts_with("page_refused: "), "{e:?}");
+        assert!(f
+            .store
+            .list_pages("local", &Default::default(), 10)
+            .unwrap()
+            .is_empty());
+        assert!(f.cards().is_empty());
+        let pages = std::fs::read_dir(f.layout.manifests_dir("sp_one"))
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("page-")
+            })
+            .count();
+        assert_eq!(pages, 0);
+    }
+
+    #[tokio::test]
+    async fn blocks_a_card_with_no_snapshot_is_accepted_with_a_warning() {
+        let mut f = fixture();
+        f.commit(&[("c/page.blocks", b"root = Page(\"T\", [Text(\"hello\")])\n")]);
+        let out = f.publish("c1", card_args("c/page.blocks")).await.unwrap();
+        let v = f
+            .store
+            .get_page_version(&page_id(&out), 1)
+            .unwrap()
+            .unwrap();
+        let report: Value = serde_json::from_str(&v.clean_report).unwrap();
+        assert_eq!(report["warnings"][0]["code"], "unchecked");
+        let got = read_version(&f.layout, "sp_one", &v.manifest_hash).unwrap();
+        assert!(got.html.contains("hello"));
+    }
+
+    #[tokio::test]
+    async fn blocks_reads_the_card_from_an_image_copy() {
+        let mut f = fixture();
+        let page_json: &[u8] = br#"{"format":"blocks/1","snapshot":"data/s.json"}"#;
+        if !f.commit_image(&[
+            ("cards/a/page.blocks", CARD),
+            ("cards/a/page.json", page_json),
+            ("cards/a/data/s.json", SNAP),
+            ("cards/a/notes.txt", b"never read"),
+        ]) {
+            return;
+        }
+        let out = f
+            .publish("c1", card_args("cards/a/page.blocks"))
+            .await
+            .expect("published from the image copy");
+        let v = f
+            .store
+            .get_page_version(&page_id(&out), 1)
+            .unwrap()
+            .unwrap();
+        let m = load_manifest(&f.layout, "sp_one", &v.manifest_hash).unwrap();
+        let mut stored: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
+        stored.sort();
+        assert_eq!(
+            stored,
+            vec![
+                "blocks/page.blocks",
+                "blocks/page.json",
+                "blocks/snapshot.json"
+            ]
+        );
+        let got = read_version(&f.layout, "sp_one", &v.manifest_hash).unwrap();
+        assert!(got.html.contains("Sales total 7407"));
     }
 }

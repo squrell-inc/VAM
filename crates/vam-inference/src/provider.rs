@@ -306,9 +306,11 @@ async fn stream_plan(
         }
     }
     if let Some(call) = plan.tool_call {
+        let mut calls = vec![call];
+        calls.extend(plan.also_tool_calls);
         let chunk = InferenceResponseChunk {
             delta: String::new(),
-            tool_calls: vec![call],
+            tool_calls: calls,
             usage: None,
             error: None,
             ..Default::default()

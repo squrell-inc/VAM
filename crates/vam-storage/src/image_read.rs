@@ -729,5 +729,76 @@ impl ImageVisitor for TreeWriter {
     }
 }
 
+/// Reads the content of chosen regular files of an image into memory, and nothing else (the
+/// reader behind `page_publish` on a microVM). Only the paths in `only` (image paths, such as
+/// `workspace/report.html`) are read, each at most `max_file_bytes`, all together at most
+/// `max_total_bytes`; a wanted file over a cap is not read and its size is kept in
+/// [`MemoryReader::too_large`].
+#[derive(Debug)]
+pub struct MemoryReader {
+    only: HashSet<String>,
+    max_file_bytes: u64,
+    max_total_bytes: u64,
+    pub files: std::collections::HashMap<String, Vec<u8>>,
+    pub too_large: std::collections::HashMap<String, u64>,
+    /// Every path whose content was read, in order (what a test checks the only-list with).
+    pub read_paths: Vec<String>,
+    /// Directories whose path is in the only-list (so a caller can tell a folder from a gap).
+    pub dirs: HashSet<String>,
+    total: u64,
+}
+
+impl MemoryReader {
+    pub fn new(only: HashSet<String>, max_file_bytes: u64, max_total_bytes: u64) -> Self {
+        Self {
+            only,
+            max_file_bytes,
+            max_total_bytes,
+            files: Default::default(),
+            too_large: Default::default(),
+            read_paths: Vec::new(),
+            dirs: HashSet::new(),
+            total: 0,
+        }
+    }
+}
+
+impl ImageVisitor for MemoryReader {
+    fn wants_content(&mut self, entry: &ImageEntry) -> bool {
+        if entry.kind != ImageEntryKind::File || !self.only.contains(&entry.path) {
+            return false;
+        }
+        if entry.size > self.max_file_bytes || self.total + entry.size > self.max_total_bytes {
+            self.too_large.insert(entry.path.clone(), entry.size);
+            return false;
+        }
+        true
+    }
+
+    fn visit(
+        &mut self,
+        entry: &ImageEntry,
+        content: Option<&mut dyn Read>,
+    ) -> Result<(), Drive9Error> {
+        if entry.kind == ImageEntryKind::Dir && self.only.contains(&entry.path) {
+            self.dirs.insert(entry.path.clone());
+        }
+        let (ImageEntryKind::File, Some(content)) = (entry.kind, content) else {
+            return Ok(());
+        };
+        let mut bytes = Vec::with_capacity(entry.size as usize);
+        content.read_to_end(&mut bytes).map_err(content_io_error)?;
+        if bytes.len() as u64 != entry.size {
+            return Err(Drive9Error::ImageCorrupt(
+                "a file in the image is shorter than its size".to_string(),
+            ));
+        }
+        self.total += entry.size;
+        self.read_paths.push(entry.path.clone());
+        self.files.insert(entry.path.clone(), bytes);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests;

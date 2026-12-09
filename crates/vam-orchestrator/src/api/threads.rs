@@ -52,7 +52,7 @@ pub fn routes() -> Router<AppState> {
 
 /// Where a request reads from.
 #[derive(Clone)]
-enum Plan {
+pub(crate) enum Plan {
     /// Live session tree (`.../materialized`), HEAD behind it per thread.
     Live(PathBuf),
     Head,
@@ -104,8 +104,16 @@ fn with_head<T>(
     f(&reader, head)
 }
 
-fn live_plan(state: &AppState, workspace_id: &str) -> Result<Plan, OrchestratorError> {
-    if let Some(active) = super::find_active_session_on_workspace(&state.store, workspace_id)? {
+pub(crate) fn live_plan(state: &AppState, workspace_id: &str) -> Result<Plan, OrchestratorError> {
+    live_plan_in(&state.store, workspace_id)
+}
+
+/// [`live_plan`] from the store alone, for the run-end hook of a tool card refresh.
+pub(crate) fn live_plan_in(
+    store: &crate::workflow::SqliteWorkflowStore,
+    workspace_id: &str,
+) -> Result<Plan, OrchestratorError> {
+    if let Some(active) = super::find_active_session_on_workspace(store, workspace_id)? {
         let tree = Drive9Layout::new(drive9_root())
             .session_dir(&active.session_id)
             .join("materialized");
@@ -417,13 +425,13 @@ pub fn plan_from_records(records: &[Record]) -> Value {
 // ---------------------------------------------------------------------------
 // Thread resolution
 
-struct Loaded {
+pub(crate) struct Loaded {
     source: Source,
     manifest_head: Option<String>,
     summary: ThreadSummary,
     legacy: bool,
     /// Log records (empty for a legacy thread) and their integrity.
-    records: Vec<Record>,
+    pub(crate) records: Vec<Record>,
     integrity: Integrity,
     turns: Vec<TurnRecord>,
 }
@@ -464,7 +472,7 @@ fn load_from(
     }))
 }
 
-fn load_thread(
+pub(crate) fn load_thread(
     plan: Plan,
     workspace_id: String,
     thread: String,

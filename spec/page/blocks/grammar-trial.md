@@ -14,26 +14,31 @@ in later with `tokens/measure.py` where the file is available.
 
 | Task | Kind | Sonnet first try | Sonnet after 1 round | Haiku first try | Haiku after 1 round | Sonnet Blocks tokens (est.) | Haiku Blocks tokens (est.) | HTML tokens (est., Sonnet) | Screenshot |
 |---|---|---|---|---|---|---|---|---|---|
-| A01 | app | yes | yes | yes | yes | 205 | 211 | 607 | W3 |
-| A02 | app | yes | yes | yes | yes | 183 | 186 | 528 | W3 |
-| A03 | app | yes | yes | yes | yes | 189 | 183 | 475 | W3 |
-| A04 | app | yes | yes | yes | yes | 209 | 210 | 440 | W3 |
-| A05 | app | yes | yes | yes | yes | 196 | 185 | 451 | W3 |
-| A06 | app | yes | yes | yes | yes | 199 | 210 | 653 | W3 |
-| A07 | app | yes | yes | yes | yes | 170 | 168 | 405 | W3 |
-| A08 | app | yes | yes | yes | yes | 234 | 224 | 672 | W3 |
-| C01 | card | yes | yes | yes | yes | 86 | 89 | 182 | W3 |
-| C02 | card | yes | yes | yes | yes | 68 | 80 | 197 | W3 |
-| C03 | card | yes | yes | yes | yes | 70 | 70 | 388 | W3 |
-| C04 | card | yes | yes | yes | yes | 114 | 107 | 459 | W3 |
-| C05 | card | yes | yes | yes | yes | 80 | 66 | 214 | W3 |
-| C06 | card | yes | yes | yes | yes | 53 | 52 | 348 | W3 |
-| C07 | card | yes | yes | yes | yes | 91 | 90 | 368 | W3 |
-| C08 | card | yes | yes | yes | yes | 118 | 107 | 300 | W3 |
-| C09 | card | yes | yes | yes | yes | 78 | 79 | 266 | W3 |
-| C10 | card | yes | yes | yes | yes | 75 | 81 | 272 | W3 |
-| C11 | card | yes | yes | yes | yes | 74 | 90 | 284 | W3 |
-| C12 | card | yes | yes | yes | yes | 144 | 112 | 366 | W3 |
+| A01 | app | yes | yes | yes | yes | 205 | 211 | 607 | [shot](trial-shots/A01.png) |
+| A02 | app | yes | yes | yes | yes | 183 | 186 | 528 | [shot](trial-shots/A02.png) |
+| A03 | app | yes | yes | yes | yes | 189 | 183 | 475 | [shot](trial-shots/A03.png) |
+| A04 | app | yes | yes | yes | yes | 209 | 210 | 440 | [shot](trial-shots/A04.png) |
+| A05 | app | yes | yes | yes | yes | 196 | 185 | 451 | [shot](trial-shots/A05.png) |
+| A06 | app | yes | yes | yes | yes | 199 | 210 | 653 | [shot](trial-shots/A06.png) |
+| A07 | app | yes | yes | yes | yes | 170 | 168 | 405 | [shot](trial-shots/A07.png) |
+| A08 | app | yes | yes | yes | yes | 234 | 224 | 672 | [shot](trial-shots/A08.png) |
+| C01 | card | yes | yes | yes | yes | 86 | 89 | 182 | [shot](trial-shots/C01.png) |
+| C02 | card | yes | yes | yes | yes | 68 | 80 | 197 | [shot](trial-shots/C02.png) |
+| C03 | card | yes | yes | yes | yes | 70 | 70 | 388 | [shot](trial-shots/C03.png) |
+| C04 | card | yes | yes | yes | yes | 114 | 107 | 459 | [shot](trial-shots/C04.png) |
+| C05 | card | yes | yes | yes | yes | 80 | 66 | 214 | [shot](trial-shots/C05.png) |
+| C06 | card | yes | yes | yes | yes | 53 | 52 | 348 | [shot](trial-shots/C06.png) |
+| C07 | card | yes | yes | yes | yes | 91 | 90 | 368 | [shot](trial-shots/C07.png) |
+| C08 | card | yes | yes | yes | yes | 118 | 107 | 300 | [shot](trial-shots/C08.png) |
+| C09 | card | yes | yes | yes | yes | 78 | 79 | 266 | [shot](trial-shots/C09.png) |
+| C10 | card | yes | yes | yes | yes | 75 | 81 | 272 | [shot](trial-shots/C10.png) |
+| C11 | card | yes | yes | yes | yes | 74 | 90 | 284 | [shot](trial-shots/C11.png) |
+| C12 | card | yes | yes | yes | yes | 144 | 112 | 366 | [shot](trial-shots/C12.png) |
+
+**Screenshots (W3).** `trial-shots/<task>.png` shows Sonnet's answer to each task rendered by `vam_spec::blocks::render`
+(en, EUR, the default theme, `base.css`) over sample data made from the task's `schema.json` (three rows per list),
+in Chromium at 800 px wide, cut at 1400 px. Rewrite them with `VAM_BLOCKS_DUMP=<dir> cargo test -p vam-spec every_trial_answer`
+and a Playwright screenshot of each file.
 
 ## Totals against the bar (BK-R30: at least 85% first try, at least 95% after one round)
 

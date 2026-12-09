@@ -217,7 +217,15 @@ pub struct NewVersion<'a> {
 pub struct Published {
     pub page_id: String,
     pub version: i64,
+    /// Manifest hashes of the versions this publish pruned (PG-R18): the caller deletes a
+    /// manifest file when no remaining version names it.
+    pub pruned: Vec<String>,
 }
+
+/// Versions a page keeps (PG-R18).
+pub const MAX_VERSIONS: i64 = 20;
+/// Pages one Space holds (PG-R12).
+pub const MAX_PAGES_PER_SPACE: i64 = 200;
 
 /// A filter and cursor for [`SqliteWorkflowStore::list_pages`].
 #[derive(Debug, Clone, Default)]
@@ -301,7 +309,30 @@ fn publish_in(tx: &Transaction<'_>, v: &NewVersion<'_>) -> Result<Published, Orc
             now
         ],
     )?;
-    Ok(Published { page_id, version })
+    // Past MAX_VERSIONS, the oldest rows go (never the version just added).
+    let pruned: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT version, manifest_hash FROM page_versions WHERE page_id = ?1
+             ORDER BY version DESC LIMIT -1 OFFSET ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![page_id, MAX_VERSIONS], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    for (old, _) in &pruned {
+        tx.execute(
+            "DELETE FROM page_versions WHERE page_id = ?1 AND version = ?2",
+            params![page_id, old],
+        )?;
+    }
+    Ok(Published {
+        page_id,
+        version,
+        pruned: pruned.into_iter().map(|(_, hash)| hash).collect(),
+    })
 }
 
 impl SqliteWorkflowStore {
@@ -321,6 +352,41 @@ impl SqliteWorkflowStore {
         let out = publish_in(&tx, v)?;
         tx.commit()?;
         Ok(out)
+    }
+
+    /// Whether `(space_id, path)` already has a page row (a publish to it adds a version and is
+    /// not a new page for the per-Space cap).
+    pub fn page_exists(&self, space_id: &str, path: &str) -> Result<bool, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pages WHERE space_id = ?1 AND path = ?2",
+            params![space_id, path],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
+    /// How many pages a Space holds (PG-R12).
+    pub fn count_pages_in_space(&self, space_id: &str) -> Result<i64, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM pages WHERE space_id = ?1",
+            params![space_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The owner of the App a Space belongs to, `None` for a Space with no App (PG-R39).
+    pub fn app_owner_of_space(&self, space_id: &str) -> Result<Option<String>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT a.owner_user_id FROM spaces s JOIN apps a ON a.app_id = s.app_id
+                 WHERE s.space_id = ?1",
+                params![space_id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// The page when `owner` owns it; a foreign or missing id is `None` alike.
@@ -374,6 +440,34 @@ impl SqliteWorkflowStore {
     }
 
     /// A page's versions, newest first.
+    /// The thread a page's refresh runs use, once the first refresh made it (DB-R24).
+    pub fn page_refresh_thread(&self, page_id: &str) -> Result<Option<String>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT refresh_thread_id FROM pages WHERE page_id = ?1",
+                params![page_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .filter(|t| !t.is_empty()))
+    }
+
+    /// Stores the page's refresh thread (the first refresh, or a replacement for a gone one).
+    pub fn set_page_refresh_thread(
+        &self,
+        page_id: &str,
+        thread_id: &str,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.pages_conn()?;
+        conn.execute(
+            "UPDATE pages SET refresh_thread_id = ?2 WHERE page_id = ?1",
+            params![page_id, thread_id],
+        )?;
+        Ok(())
+    }
+
     pub fn list_page_versions(&self, page_id: &str) -> Result<Vec<VersionRow>, OrchestratorError> {
         let conn = self.pages_conn()?;
         let mut stmt = conn.prepare(&format!(
@@ -442,6 +536,8 @@ impl SqliteWorkflowStore {
             "DELETE FROM page_reads WHERE page_id = ?1",
             params![page_id],
         )?;
+        // DB-R15: every pin of the page goes in the same transaction.
+        crate::pins::delete_rows_of_page(&tx, page_id)?;
         tx.execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;
         tx.commit()?;
         Ok(Some((space, hashes)))
@@ -827,5 +923,140 @@ mod tests {
         assert_eq!(count("page_reads", &a.page_id), 0);
         assert_eq!(count("page_audience_users", &b.page_id), 1);
         assert_eq!(count("page_reads", &b.page_id), 1);
+    }
+
+    #[test]
+    fn past_twenty_versions_the_oldest_row_goes_and_its_number_is_not_reused() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let hashes: Vec<String> = (1..=23).map(|n| format!("h{n}")).collect();
+        let mut last = None;
+        for (i, h) in hashes.iter().enumerate() {
+            let p = store
+                .publish_page_version(&new_version("sp_a", "r.html", h))
+                .unwrap();
+            // The first twenty keep everything; each one after prunes exactly the oldest.
+            if i < 20 {
+                assert!(p.pruned.is_empty(), "version {}", p.version);
+            } else {
+                assert_eq!(p.pruned, vec![format!("h{}", i + 1 - 20)]);
+            }
+            last = Some(p);
+        }
+        let last = last.unwrap();
+        assert_eq!(last.version, 23);
+        let kept: Vec<i64> = store
+            .list_page_versions(&last.page_id)
+            .unwrap()
+            .iter()
+            .map(|v| v.version)
+            .collect();
+        assert_eq!(kept.len(), 20);
+        assert_eq!((kept[0], kept[19]), (23, 4));
+        assert!(store.get_page_version(&last.page_id, 3).unwrap().is_none());
+        // The page still points at the newest, and the next number is 24.
+        assert_eq!(
+            store
+                .get_page("local", &last.page_id)
+                .unwrap()
+                .unwrap()
+                .current_version,
+            23
+        );
+        let next = store
+            .publish_page_version(&new_version("sp_a", "r.html", "h24"))
+            .unwrap();
+        assert_eq!(next.version, 24);
+    }
+
+    #[test]
+    fn a_space_counts_its_pages_and_a_republish_is_not_a_new_page() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        for n in 0..3 {
+            store
+                .publish_page_version(&new_version("sp_a", &format!("p{n}.html"), "h"))
+                .unwrap();
+        }
+        store
+            .publish_page_version(&new_version("sp_b", "p0.html", "h"))
+            .unwrap();
+        assert_eq!(store.count_pages_in_space("sp_a").unwrap(), 3);
+        assert!(store.page_exists("sp_a", "p1.html").unwrap());
+        assert!(!store.page_exists("sp_a", "p9.html").unwrap());
+        assert!(!store.page_exists("sp_c", "p1.html").unwrap());
+    }
+
+    /// Review finding: a publish into an existing `(space_id, path)` does not compare owners.
+    /// That is safe only while one Space has exactly one owner and every run in it belongs to
+    /// that owner. The `spaces` row has one `owner_user_id` and a Space is read only through
+    /// it, so two owners cannot share a `space_id` (this test is the record of that).
+    #[test]
+    fn two_owners_never_share_a_space_id() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let a = store
+            .create_space("owner-a", Some("urn:vam:agent:x"), "one", "api", None)
+            .unwrap();
+        let b = store
+            .create_space("owner-b", Some("urn:vam:agent:x"), "two", "api", None)
+            .unwrap();
+        assert_ne!(a.space_id, b.space_id);
+        assert!(store.get_space("owner-b", &a.space_id).is_err());
+        assert!(store.get_space("owner-a", &b.space_id).is_err());
+        // `space_id` is the primary key: a second row with the same id cannot exist.
+        let conn = store.pages_conn().unwrap();
+        let clash = conn.execute(
+            "INSERT INTO spaces (space_id, owner_user_id, agent_urn, label, is_default, \
+             created_via, created_at, last_active_at) \
+             VALUES (?1, 'owner-b', 'urn:vam:agent:x', 'x', 0, 'api', 0, 0)",
+            params![a.space_id],
+        );
+        assert!(clash.is_err());
+    }
+
+    #[test]
+    fn an_app_space_names_the_app_owner() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let app = store
+            .create_shared_app_once("owner-a", "k1", "App", "urn:vam:agent:x", "1.0.0")
+            .unwrap();
+        let (space, _) = store
+            .get_or_create_app_space("owner-a", &app.app_id, "ref-1", "s", true)
+            .unwrap();
+        assert_eq!(
+            store
+                .app_owner_of_space(&space.space_id)
+                .unwrap()
+                .as_deref(),
+            Some("owner-a")
+        );
+        // An unknown or App-less Space has none.
+        assert_eq!(store.app_owner_of_space("sp_none").unwrap(), None);
+    }
+    #[test]
+    fn app_erase_removes_the_spaces_pages_and_versions_only() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let gone = store
+            .publish_page_version(&new_version("sp_a", "r.html", "h1"))
+            .unwrap();
+        store
+            .publish_page_version(&new_version("sp_a", "r.html", "h2"))
+            .unwrap();
+        store
+            .publish_page_version(&new_version("sp_a", "s.html", "h3"))
+            .unwrap();
+        let kept = store
+            .publish_page_version(&new_version("sp_b", "r.html", "h4"))
+            .unwrap();
+        {
+            let conn = store.pages_conn().unwrap();
+            crate::app_retention::erase_space_rows(&conn, "sp_a").unwrap();
+        }
+        assert_eq!(store.count_pages_in_space("sp_a").unwrap(), 0);
+        assert!(store.get_page("local", &gone.page_id).unwrap().is_none());
+        assert!(store.list_page_versions(&gone.page_id).unwrap().is_empty());
+        assert!(!store.page_manifest_in_use("h1").unwrap());
+        assert!(!store.page_manifest_in_use("h3").unwrap());
+        // Another Space keeps its page and version.
+        assert!(store.get_page("local", &kept.page_id).unwrap().is_some());
+        assert!(store.page_manifest_in_use("h4").unwrap());
     }
 }

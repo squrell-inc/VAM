@@ -4,7 +4,10 @@ code: PP
 lane: feat/page-protocol
 phase: 1b
 title: Page protocol
-status: approved
+status: shipped
+shipped_at: 2026-12-08
+verified_at: 2026-12-08T18:55Z
+verified_note: all requirements met except PP-R11, proven by the release cargo deny gate (the local cargo-deny panics on this workspace's metadata); the macOS print sheet (PP-R77) is checked with the owner at /release
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/page-protocol.md on feat/page-protocol (sections 2, 3, 4.1 to 4.6, 5, 6, 8 phase 2, 9); https://claude.ai/artifact/KjXr2mSX9pQkEBcAa2793c
@@ -276,8 +279,8 @@ Status: met (Squrell-App PR 79)
 
 **PP-R33** WHEN the web app is served THE SYSTEM SHALL send the enforced web CSP from design 4.5 with
 the runtime hash and no `frame-ancestors`, plus `X-Frame-Options: DENY`.
-Depends on: 1a spike result (CSP violation list fixed first). Proves: Unproven (unit tests: nginx.conf CSP header)
-Status: pending
+Depends on: 1a spike result (CSP violation list fixed first). Proves: unit tests src/pageframe/cspHash.test.ts and src/config/tauriConfig.test.ts (one policy in every nginx location, X-Frame-Options, no frame-ancestors); pr-tests.yml "nginx CSP header" step; page-frame e2e against a production build with the enforced header (Squrell-App PR 81)
+Status: met (Squrell-App PR 81)
 
 **PP-R34** WHEN a page link is `http(s):` or `mailto:` THE SYSTEM SHALL move it to `data-vam-href`.
 Proves: unit tests vam-page tests::links::http_and_mailto_move_to_data_vam_href (VAM PR 353)
@@ -350,8 +353,8 @@ Contract: DELETE /v1/node/theme/fonts/{name}, 409
 Status: met (VAM PR 348)
 
 **PP-R50** WHEN the desktop app runs THE SYSTEM SHALL enforce the same CSP (no `frame-ancestors`) with `ipc: http://ipc.localhost` and a `devCsp` for Vite.
-Depends on: 1a spike result (CSP violation list fixed first). Proves: Unproven (read in review; desktop check on a built app on each webview, covering boot, sign-in, a thread and a connector page, recorded in the PR)
-Status: pending
+Depends on: 1a spike result (CSP violation list fixed first). Proves: tauriConfig.test.ts (csp, devCsp); desktop check on a built app: Windows and Linux (CI run 48122872059: boot, sign-in, thread, connector page, page frame Ready, 0 violations), macOS on the owner's Mac 2026-12-08 (page frame Ready, 0 violations, 0 failed IPC; not signed in) (Squrell-App PR 81)
+Status: met (Squrell-App PR 81)
 
 **PP-R51** WHEN a page file is not valid UTF-8 THE SYSTEM SHALL refuse it with `NotUtf8`.
 Proves: unit tests vam-page tests::utf8 (entry_not_utf8, linked_css_not_utf8, svg_asset_not_utf8) (VAM PR 353)
@@ -404,8 +407,8 @@ Proves: runtime.js jsdom test src/pageframe/runtime.test.ts::"runtime.js form su
 Status: met (VAM PR 354, Squrell-App PR 78)
 
 **PP-R77** WHEN the app sends `print` on macOS desktop THE SYSTEM SHALL print the frame document through a Tauri print command, because frame `print()` does nothing in WKWebView (1a). Desktop IPC command only, no HTTP route.
-Proves: Unproven (unit test for the print document; cargo test for the print window; the owner's Mac check recorded in the PR)
-Status: pending
+Proves: printDocument.test.ts (no script, CSP meta, screens shown, details open); cargo test print_page, 6 passed on Linux and on the owner's Mac (window label, no capability, navigation denied, document handed out once) (Squrell-App PR 81). Open: whether the macOS print sheet appears is checked with the owner at /release.
+Status: met (Squrell-App PR 81)
 
 **PP-R58** WHEN a theme is stored THE SYSTEM SHALL hold `locale` and `currency` fields (defaults `en`, `EUR`) for Blocks format calls, and `PUT /v1/node/theme` SHALL answer 400 `InvalidContract` for a bad value.
 Proves: a-theme-that-breaks-the-rules-is-refused
