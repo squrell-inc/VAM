@@ -167,6 +167,23 @@ pub struct MockReply {
     /// Reasoning the model returns before its answer. The mock carries it in the plan; nothing
     /// streams it until the inference chunk has a reasoning field.
     pub reasoning: Option<String>,
+    /// What the reply reports as usage, in place of the estimate (HB1 cache scenarios).
+    pub usage: Option<MockUsage>,
+}
+
+/// `usage`: `promptTokens` replaces the estimate; `cacheReadTokens` and `cacheWriteTokens` are
+/// reported as the provider's cache fields; `cacheFields: false` reports no cache fields at all
+/// (the provider said nothing about the cache), and then takes no cache counts. Without `usage`
+/// the mock reports cache read and write as 0.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MockUsage {
+    pub prompt_tokens: Option<i32>,
+    #[serde(default)]
+    pub cache_read_tokens: i32,
+    #[serde(default)]
+    pub cache_write_tokens: i32,
+    pub cache_fields: Option<bool>,
 }
 
 /// `fail`: the HTTP status the provider answers with.
@@ -355,6 +372,11 @@ pub struct MockPlan {
     pub reasoning: Option<String>,
     pub prompt_tokens: i32,
     pub completion_tokens: i32,
+    /// Cache tokens the reply reports; ignored when `cache_unknown`.
+    pub cache_read_tokens: i32,
+    pub cache_write_tokens: i32,
+    /// The reply reports no cache fields.
+    pub cache_unknown: bool,
 }
 
 impl MockScripts {
@@ -761,6 +783,9 @@ fn build_plan(
             reasoning: None,
             prompt_tokens: 0,
             completion_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_unknown: false,
         });
     }
     let mut text = reply.text.clone().unwrap_or_default();
@@ -815,6 +840,8 @@ fn build_plan(
             .iter()
             .map(|call| call.arguments.len())
             .sum::<usize>();
+    let usage = reply.usage.clone().unwrap_or_default();
+    let cache_unknown = usage.cache_fields == Some(false);
     Ok(MockPlan {
         rule_index: index,
         step: history.step.map(str::to_string),
@@ -824,8 +851,22 @@ fn build_plan(
         delay_ms: reply.delay_ms.unwrap_or(0),
         fail_status: None,
         reasoning: reply.reasoning.clone(),
-        prompt_tokens: tokens(prompt_bytes),
+        prompt_tokens: usage
+            .prompt_tokens
+            .map(|n| n.max(0))
+            .unwrap_or_else(|| tokens(prompt_bytes)),
         completion_tokens: tokens(reply_bytes),
+        cache_read_tokens: if cache_unknown {
+            0
+        } else {
+            usage.cache_read_tokens.max(0)
+        },
+        cache_write_tokens: if cache_unknown {
+            0
+        } else {
+            usage.cache_write_tokens.max(0)
+        },
+        cache_unknown,
     })
 }
 

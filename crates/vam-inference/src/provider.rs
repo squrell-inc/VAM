@@ -322,9 +322,9 @@ async fn stream_plan(
     let usage = TokenUsage {
         prompt_tokens: plan.prompt_tokens,
         completion_tokens: plan.completion_tokens,
-        cached_tokens: 0,
-        cache_creation_tokens: 0,
-        cached_tokens_unknown: false,
+        cached_tokens: plan.cache_read_tokens,
+        cache_creation_tokens: plan.cache_write_tokens,
+        cached_tokens_unknown: plan.cache_unknown,
         cache_creation_long_tokens: 0,
         total_tokens: plan.prompt_tokens.saturating_add(plan.completion_tokens),
     };
@@ -1179,10 +1179,12 @@ pub(crate) fn build_openai_body_with(
         if pref.temperature > 0.0 {
             body["temperature"] = serde_json::json!(pref.temperature);
         }
-        if pref.max_completion_tokens > 0 {
-            body["max_tokens"] = serde_json::json!(pref.max_completion_tokens);
-        }
     }
+    body["max_tokens"] = serde_json::json!(output_cap(
+        requested_output_tokens(request),
+        entry.max_output_tokens,
+        OPENAI_COMPATIBLE_DEFAULT_MAX_TOKENS,
+    ));
 
     if !request.tools.is_empty() {
         let tools: Vec<serde_json::Value> = request
@@ -1236,6 +1238,32 @@ pub(crate) fn build_openai_body_with(
 /// used, so a large ceiling carries no timeout risk.
 const ANTHROPIC_DEFAULT_MAX_TOKENS: i64 = 16_000;
 
+/// `max_tokens` on an OpenAI-compatible body (gateway, open and OpenAI models) when the guest
+/// asks for the model's cap and the entry has none: the 4,096 guests sent before HB1 (HB-R11).
+const OPENAI_COMPATIBLE_DEFAULT_MAX_TOKENS: i64 = 4_096;
+
+/// The guest's `max_completion_tokens`; 0 (or no preference) means "the model's cap".
+fn requested_output_tokens(request: &InferenceRequest) -> i64 {
+    request
+        .model_preference
+        .as_ref()
+        .map(|p| p.max_completion_tokens as i64)
+        .unwrap_or(0)
+}
+
+/// The output tokens to send (HB-R11, HB-R12). Asked for the model's cap (0): the entry's cap,
+/// else `fallback`. Asked for a number (an older guest image): that number, never above the
+/// entry's cap when the entry has one.
+fn output_cap(requested: i64, entry_cap: u32, fallback: i64) -> i64 {
+    let cap = i64::from(entry_cap);
+    match (requested > 0, cap > 0) {
+        (true, true) => requested.min(cap),
+        (true, false) => requested,
+        (false, true) => cap,
+        (false, false) => fallback,
+    }
+}
+
 /// Marks a content block as the end of a cacheable prefix. The short TTL is
 /// the API default (5 minutes) and sends no `ttl`; the long one is `1h`.
 fn cache_marker(ttl: CacheTtl) -> serde_json::Value {
@@ -1255,10 +1283,21 @@ fn tool_result_is_error(content: &str) -> bool {
 /// (AR-0.7). The body never sets `temperature`, `top_p`, `tool_choice` or an
 /// assistant prefill: the current Claude models reject all of them. Tool use
 /// is left on the API default (`auto`).
+#[cfg(test)]
 fn build_anthropic_body(
     request: &InferenceRequest,
     model: &str,
     plan: &CachePlan,
+) -> serde_json::Value {
+    build_anthropic_body_capped(request, model, plan, 0)
+}
+
+/// The Anthropic Messages body. `max_output_tokens` is the entry's output cap (0: none).
+fn build_anthropic_body_capped(
+    request: &InferenceRequest,
+    model: &str,
+    plan: &CachePlan,
+    max_output_tokens: u32,
 ) -> serde_json::Value {
     let explicit = plan.mode == CacheMode::ExplicitBreakpoints;
     let system_text = request
@@ -1333,12 +1372,11 @@ fn build_anthropic_body(
         }
     }
 
-    let max_tokens = request
-        .model_preference
-        .as_ref()
-        .map(|p| p.max_completion_tokens as i64)
-        .filter(|n| *n > 0)
-        .unwrap_or(ANTHROPIC_DEFAULT_MAX_TOKENS);
+    let max_tokens = output_cap(
+        requested_output_tokens(request),
+        max_output_tokens,
+        ANTHROPIC_DEFAULT_MAX_TOKENS,
+    );
 
     let mut body = serde_json::json!({
         "model": model,
@@ -1657,9 +1695,20 @@ impl InferenceProvider for AnthropicProvider {
         let endpoint = catalog_entry.endpoint.clone();
         // Same wire alias as OpenAI: names over 64 characters are not sent raw.
         let wire_to_canonical = wire_to_canonical_names(&request.tools);
-        let body = build_anthropic_body(&request, &catalog_entry.model_name, plan);
-        let fallback_body = (plan.mode != CacheMode::Implicit)
-            .then(|| build_anthropic_body(&request, &catalog_entry.model_name, &plan.downgraded()));
+        let body = build_anthropic_body_capped(
+            &request,
+            &catalog_entry.model_name,
+            plan,
+            catalog_entry.max_output_tokens,
+        );
+        let fallback_body = (plan.mode != CacheMode::Implicit).then(|| {
+            build_anthropic_body_capped(
+                &request,
+                &catalog_entry.model_name,
+                &plan.downgraded(),
+                catalog_entry.max_output_tokens,
+            )
+        });
         let cache_scope = (
             catalog_entry.provider.clone(),
             catalog_entry.model_name.clone(),
@@ -2445,6 +2494,68 @@ mod tests {
         assert!(body.get("top_p").is_none());
         assert!(body.get("tool_choice").is_none());
         assert_ne!(messages.last().unwrap()["role"], "assistant");
+    }
+
+    fn asking_for(n: i32) -> InferenceRequest {
+        let mut request = two_turn_request();
+        request.model_preference = Some(vam_spec::v1::ModelPreference {
+            provider: String::new(),
+            model_name: "m".to_string(),
+            temperature: 0.1,
+            top_p: 0.0,
+            max_completion_tokens: n,
+        });
+        request
+    }
+
+    #[test]
+    fn anthropic_max_tokens_comes_from_the_entry() {
+        let catalog = crate::catalog::ModelCatalog::new();
+        let haiku = catalog.get("claude-haiku-5-5").unwrap();
+        let plan = CachePlan::implicit();
+        // The guest asks for the model's cap: the entry's 64,000.
+        let body = build_anthropic_body_capped(&asking_for(0), "m", &plan, haiku.max_output_tokens);
+        assert_eq!(body["max_tokens"], 64_000);
+        // An entry with no cap keeps today's 16,000.
+        let body = build_anthropic_body_capped(&asking_for(0), "m", &plan, 0);
+        assert_eq!(body["max_tokens"], 16_000);
+    }
+
+    #[test]
+    fn openai_compatible_keeps_4096_without_a_cap() {
+        for provider in ["vercel", "openrouter", "zai", "openai"] {
+            let entry = entry_with(provider, CacheMode::Implicit, CacheRetention::Short);
+            assert_eq!(entry.max_output_tokens, 0);
+            let body = build_openai_body(&asking_for(0), &entry, &plan_for(&entry));
+            assert_eq!(body["max_tokens"], 4096, "{provider}");
+            // No preference at all reads as "the model's cap" too.
+            let body = build_openai_body(&two_turn_request(), &entry, &plan_for(&entry));
+            assert_eq!(body["max_tokens"], 4096, "{provider}");
+        }
+        // A gateway entry for a Claude model carries no cap (HB-R9).
+        let gateway = crate::catalog::ModelCatalog::new()
+            .gateway_entry("anthropic/claude-haiku-5.5")
+            .unwrap();
+        assert_eq!(gateway.max_output_tokens, 0);
+        let body = build_openai_body(&asking_for(0), &gateway, &plan_for(&gateway));
+        assert_eq!(body["max_tokens"], 4096);
+    }
+
+    #[test]
+    fn a_guest_value_never_exceeds_the_entry_cap() {
+        let plan = CachePlan::implicit();
+        let body = build_anthropic_body_capped(&asking_for(100_000), "m", &plan, 64_000);
+        assert_eq!(body["max_tokens"], 64_000);
+        let body = build_anthropic_body_capped(&asking_for(4096), "m", &plan, 64_000);
+        assert_eq!(body["max_tokens"], 4096);
+        let body = build_anthropic_body_capped(&asking_for(100_000), "m", &plan, 0);
+        assert_eq!(body["max_tokens"], 100_000);
+        let mut entry = entry_with("vercel", CacheMode::Implicit, CacheRetention::Short);
+        let body = build_openai_body(&asking_for(8192), &entry, &plan_for(&entry));
+        assert_eq!(body["max_tokens"], 8192);
+        entry.max_output_tokens = 2000;
+        let body = build_openai_body(&asking_for(8192), &entry, &plan_for(&entry));
+        assert_eq!(body["max_tokens"], 2000);
     }
 
     #[test]

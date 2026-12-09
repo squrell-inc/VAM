@@ -8,6 +8,11 @@ proves:
   - crates/vam-inference/src/catalog.rs::claude_5_5_models_are_in_the_catalog_and_the_default_is_unchanged
   - crates/vam-inference/src/catalog.rs::vercel_gateway_prices_at_the_makers_list_price
   - crates/vam-inference/src/cache.rs::default_modes
+  - crates/vam-inference/src/catalog.rs::claude_5_5_entries_carry_a_64k_output_cap
+  - crates/vam-inference/src/catalog.rs::operator_records_get_no_output_cap
+  - crates/vam-inference/src/provider.rs::anthropic_max_tokens_comes_from_the_entry
+  - crates/vam-inference/src/provider.rs::openai_compatible_keeps_4096_without_a_cap
+  - crates/vam-inference/src/provider.rs::a_guest_value_never_exceeds_the_entry_cap
   - crates/vam-inference/src/provider.rs::test_openai_sse_parsing
   - crates/vam-inference/src/provider.rs::test_anthropic_sse_parsing
   - crates/vam-inference/src/provider.rs::vercel_gateway_auto_sets_provider_options
@@ -49,6 +54,22 @@ checked by `claude_5_5_models_are_in_the_catalog_and_the_default_is_unchanged`.
 
 An operator can limit which models a node accepts (`/v1/node/allowed-models`); see
 [Catalog](/orchestrator/catalog/). Proved by `crates/vam-orchestrator/tests/allowed_models_tests.rs`.
+
+## Output room
+
+The guest asks for "the model's cap": it sends `max_completion_tokens` 0. Each built-in catalog
+entry carries a code-only output cap, `max_output_tokens`: 64,000 for `claude-sonnet-5-5` and
+`claude-haiku-5-5`, 0 (none) for every other entry. The broker fills in the number it sends:
+
+| The guest asks for | Entry has a cap | Entry has none |
+|---|---|---|
+| 0 (the model's cap) | the entry's cap | Anthropic: `max_tokens` 16,000; OpenAI-compatible (gateway, open and OpenAI models): `max_tokens` 4,096 |
+| a number (an older guest image) | the smaller of the two | the number |
+
+The cap is harness-only. It is not stored in model records and not shown on `GET /v1/models`. A
+model record with a built-in id (exact match) gets that entry's cap; any other record, and every
+gateway entry, gets none. The harness records it as `sampling.maxOutputTokens` 0, fixed (profiles
+`base`, `open-strong` and `open-small` 0.1.1). Thinking tokens count inside the cap.
 
 ## Cost
 

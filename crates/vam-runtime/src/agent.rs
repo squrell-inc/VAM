@@ -2047,9 +2047,13 @@ fn model_preference_from_inputs(inputs: Option<&Struct>) -> Option<vam_spec::v1:
         model_name: model,
         temperature: 0.1,
         top_p: 1.0,
-        max_completion_tokens: 4096,
+        // 0 asks for the model's cap: the broker fills it in from the catalog (HB-R10).
+        max_completion_tokens: GUEST_MAX_COMPLETION_TOKENS,
     })
 }
+
+/// What the guest asks for as output room: 0, "the model's cap" (HB-R10).
+const GUEST_MAX_COMPLETION_TOKENS: i32 = 0;
 
 fn context_window_from_inputs(inputs: Option<&Struct>) -> Option<u64> {
     let value = inputs?.fields.get("context_window")?;
@@ -7334,6 +7338,13 @@ mod tests {
             1,
             "the guest must not ask the model again while only a gate is open"
         );
+    }
+
+    #[test]
+    fn guest_asks_for_the_models_cap() {
+        let inputs = model_inputs(&[("model", "claude-haiku-5-5")]);
+        let pref = model_preference_from_inputs(Some(&inputs)).unwrap();
+        assert_eq!(pref.max_completion_tokens, 0);
     }
 
     #[test]
