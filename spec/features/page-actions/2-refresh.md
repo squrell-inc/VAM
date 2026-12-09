@@ -4,7 +4,8 @@ code: SR
 lane: feat/page-actions
 phase: 6b
 title: Stored-call refresh
-status: approved
+status: verified
+verified_at: 2026-12-09T09:40Z
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-actions.md on feat/page-actions (sections 2 refresh, 3 pin_stored_calls and record kinds, 4 stored-call and refresh routes, 5, 6, 8 phase 2, 9 questions 1, 4 to 8, 10); https://claude.ai/artifact/Uk2CXrhYQPBGaozH8auB8P
@@ -83,7 +84,7 @@ Status: met
 **SR-R38** WHEN that PUT has stored the row THE SYSTEM SHALL set `state` `active` and `consented_at`, clear `stopped_reason`, and answer 200 in the GET shape.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine; a-stopped-card-says-why-and-asks-for-consent-again
 Contract: PUT /v1/pins/{pin_id}/stored-call, 200
-Status: pending
+Status: met
 
 **SR-R5** WHEN `timer_minutes` is not null and is below the floor THE SYSTEM SHALL answer 400 `InvalidArgument` and store nothing.
 Proves: Unproven (unit test: vam-orchestrator stored call timer floor)
@@ -122,7 +123,7 @@ Status: met
 
 **SR-R12** WHEN the pin's stored-call state is `eligible` THE SYSTEM SHALL have the app show host-worded consent built from the labels, e.g. "Keep this card fresh by reading *list_issues* from **your** Linear.", with a timer choice no shorter than `floor_minutes`, and send PUT only on agree.
 Proves: a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
-Status: pending
+Status: met
 
 **SR-R13** WHEN `POST /v1/pins/{pin_id}/refresh` names a pin with no stored-call row THE SYSTEM SHALL run 2b's agent-run refresh unchanged, never 409 `no_stored_call`.
 Proves: a-pin-with-no-stored-call-refreshes-by-an-agent-run
@@ -217,7 +218,7 @@ Status: met
 **SR-R41** WHEN `GET /v1/pins/{pin_id}/stored-call` answers `stopped` THE SYSTEM SHALL return the row's `stopped_reason` as `reason`, one of `tool_not_read`, `connection_gone` or `args_changed`.
 Proves: a-stopped-card-says-why-and-asks-for-consent-again
 Contract: GET /v1/pins/{pin_id}/stored-call, 200
-Status: pending
+Status: met
 
 **SR-R42** WHEN `GET /v1/pins/{pin_id}/stored-call` answers `not_eligible` THE SYSTEM SHALL return as `reason` the value PUT would refuse with: `not_read_only`, `not_host_tool`, `connection_not_yours`, `needs_reauth` or `no_tool_call`.
 Proves: a-card-from-a-guest-rest-connector-cannot-keep-fresh
@@ -227,7 +228,7 @@ Status: met
 **SR-R32** WHEN `GET /v1/pins` builds a tool card pin with a stored call that has `last_ok_at` THE SYSTEM SHALL return `last_result_json` as the card's data and `last_ok_at` as its time.
 Proves: a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
 Contract: GET /v1/pins, 200
-Status: pending
+Status: met
 
 **SR-R33** WHEN a pin or its page or Space is deleted THE SYSTEM SHALL delete its stored-call row with 2b's delete.
 Proves: Unproven (unit test: vam-orchestrator stored call follows pin delete)
@@ -235,19 +236,19 @@ Status: met
 
 **SR-R34** WHEN the dashboard opens THE SYSTEM SHALL have the app send `trigger: "open"` for each mounted tile with an active stored call, and `click` when Refresh is pressed.
 Proves: a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
-Status: pending
+Status: met
 
 **SR-R35** WHEN a tile's stored call is active with `timer_minutes` set and the dashboard is open THE SYSTEM SHALL have the app send `trigger: "timer"` every `timer_minutes`, and stop when the dashboard closes.
 Proves: a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
-Status: pending
+Status: met
 
 **SR-R36** WHEN the answer is `refreshed` or `fresh` THE SYSTEM SHALL have the app redraw the tool card with `data` and show its age from `data_at`.
 Proves: a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
-Status: pending
+Status: met
 
 **SR-R37** WHEN the answer is `kept` THE SYSTEM SHALL have the app keep the old data and say why in host words, "reconnect" for `needs_reauth` and `connection_gone`, and for a stopped call offer consent again.
 Proves: a-stopped-card-says-why-and-asks-for-consent-again
-Status: pending
+Status: met
 
 **SR-R43** WHEN a call of a read host tool (an MCP tool whose connection owner confirmed `readOnlyHint`, class 1, or a broker export whose `side_effect` is read) succeeds in a run and the tool declares no skill `show` card THE SYSTEM SHALL append, where `attach_show_card` runs (`host_tools.rs:624`, `thread_recorder.rs:943`), one `outbox.card` event `{source: "tool", template: "vam.data", tool, callId, skill, data, page}` with no `jig` or `ir`, where `page` is the one built-in Blocks template `spec/page/blocks/builtin/data-card.blocks` rendered by `vam_spec::blocks::render` from `data` with the node theme, under the same first-sight and rate rules as skill cards and not gated on `human.jig`.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine (MCP tool); a-refresh-inside-the-floor-returns-the-cached-data (broker export); unit test vam-orchestrator data card template passes blocks check
@@ -273,11 +274,11 @@ Status: met
 **SR-R48** WHEN a stored-call refresh answers with data (SR-R14), or `GET /v1/pins` returns a stored result (SR-R32), for a data card pin THE SYSTEM SHALL shape `last_result_json` by SR-R44 and SR-R45 and return the template rendered from it as `page` beside `data`.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine; a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
 Contract: POST /v1/pins/{pin_id}/refresh, 200; GET /v1/pins, 200
-Status: pending
+Status: met
 
 **SR-R49** WHEN a tool card in chat or on a tile has `template: "vam.data"` THE SYSTEM SHALL have the app show its `page` in the locked page frame (`PageFrame`, 1b) under the usual tool card host strip, and redraw it from the answer's `page` on `refreshed` or `fresh`.
 Proves: a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
