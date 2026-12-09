@@ -1,0 +1,168 @@
+id: a-vamd-restart-keeps-app-data-from-its-last-checkpoint
+title: A vamd restart keeps app data from its last checkpoint
+description: >
+  The node allows 3 entries in a data folder. One call writes row 1 and fits. A second call writes row 2 and four more files, goes over the limit and is not checkpointed. After vamd restarts, the committed data folder holds row 1 only.
+tags: [workspace, apps]
+needs: process
+nodeEnv:
+  VAMD_APP_DATA_MAX_ENTRIES: "3"
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Counter } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r1, body: {"action": "row", "input": {"n": "1"}}, fields: { status: ok } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r2, body: {"action": "over", "input": {"n": "2"}}, fields: { status: ok } }
+then:
+  - restart-vamd: {}
+  - expect: { file: { path: apps/counter/data/rows.txt, equals: "1" } }
+guards:
+  - vam:crates/vam-orchestrator/src/turn_commit.rs
+  - vam:crates/vam-orchestrator/src/session_end.rs
+  - vam:crates/vam-storage/src/workspace.rs
+  - vam:crates/vam-storage/src/manifest.rs
+  - vam:crates/vam-orchestrator/src/app_data.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": {
+                "command": [
+                  "python3",
+                  "handler.py"
+                ],
+                "timeoutSecs": 10
+              },
+              "actions": {
+                "row": {
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "scratch": {
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "many": {
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "both": {
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "over": {
+                  "input": {
+                    "n": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                }
+              },
+              "snapshot": "data/snapshot.json",
+              "dataFolder": "data/",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "headline": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.blocks
+          content: |
+            root = Page("Counter", [Text(data.headline), Form("row", [Number("n", "N", required: true)]), Button("Many", "many")])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/handler.py
+          content: |
+            import json, os, sys
+
+            req = json.load(sys.stdin)
+            action = req["action"]
+            n = int(req["input"]["n"])
+
+
+            def put(path, text):
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                before = open(path).read() if os.path.exists(path) else ""
+                with open(path, "w") as f:
+                    f.write(before + ("," if before else "") + text)
+                return before
+
+
+            before = put("data/rows.txt", str(n))
+            if action == "scratch":
+                put("scratch.txt", str(n))
+            elif action == "many":
+                for i in range(5):
+                    put("data/f%d.txt" % i, "x")
+            elif action == "both":
+                put("store/rows.txt", str(n))
+            elif action == "over":
+                for i in range(4):
+                    put("data/f%d.txt" % i, "x")
+            state = {"count": n, "headline": "Row %d" % n}
+            sys.stdout.write(json.dumps({"ok": True, "result": {"message": "Saved", "before": before}, "state": state}))
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/counter/page.json, kind: app, title: Counter } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: then.1, class: product }
