@@ -4,7 +4,8 @@ code: OA
 lane: feat/page-actions
 phase: 6c
 title: Outside-effect actions
-status: approved
+status: verified
+verified_at: 2026-12-09T07:30Z
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-actions.md on feat/page-actions (sections 2 button with an outside effect, 3 record kinds and confirms, 4 action routes and manifest entry, 5 actions, 6, 8 phase 3, 9 questions 2 and 3); https://claude.ai/artifact/Uk2CXrhYQPBGaozH8auB8P
@@ -77,7 +78,7 @@ Status: met
 
 **OA-R6** WHEN the frame sends bridge `action` with a name in the pinned version's `effects` THE SYSTEM SHALL have the app send `POST /v1/pages/{page_id}/actions/{name}/start` with body `{values, idempotency_key}` and a new key, never lane 4's call route.
 Proves: the-app-draws-the-outside-action-confirm-with-host-wording
-Status: pending
+Status: met
 
 **OA-R7** WHEN the owner sends start for a name declared in the pinned version's `effects` with valid values THE SYSTEM SHALL write a call record of kind `outside_action`, status `awaiting_confirm`, `confirm_id` and `expires_at` 5 minutes on, send nothing to the tool, and answer 200 `{confirm_id, expires_at, confirm}`.
 Proves: an-outside-action-runs-after-the-owner-confirms
@@ -86,7 +87,7 @@ Status: met
 
 **OA-R8** WHEN vamd builds `confirm` THE SYSTEM SHALL fill `action_label` with the agent's label and `tool_label`, `connection_label`, `effect: "write"` and `args [{name, value}]` with vamd's own text from the built args.
 Proves: the-app-draws-the-outside-action-confirm-with-host-wording
-Status: pending
+Status: met
 
 **OA-R9** WHEN vamd builds the tool args THE SYSTEM SHALL take them only from the pinned manifest's `args`, putting each value into its whole-string slot, and nothing else from the frame.
 Proves: Unproven (unit test: vam-orchestrator outside action args build)
@@ -124,11 +125,11 @@ Status: met
 
 **OA-R16** WHEN start answers 200 THE SYSTEM SHALL have the app draw the confirm outside the frame, frame `inert`, the agent's label in quotes and every other line as given by vamd, with Confirm and Cancel only and no "do not ask again".
 Proves: the-app-draws-the-outside-action-confirm-with-host-wording
-Status: pending
+Status: met
 
 **OA-R17** WHEN the same outside action is pressed again THE SYSTEM SHALL start and confirm it anew, with no remembered consent.
 Proves: the-app-draws-the-outside-action-confirm-with-host-wording
-Status: pending
+Status: met
 
 **OA-R18** WHEN the owner sends `POST /v1/pages/{page_id}/actions/confirm/{confirm_id}` `{decision: "cancel"}` THE SYSTEM SHALL set the record `cancelled`, send nothing, and answer 200 `{status: "cancelled", record_id}`.
 Proves: an-outside-action-that-is-cancelled-or-left-unanswered-sends-nothing
@@ -202,7 +203,7 @@ Status: met
 
 **OA-R29** WHEN the confirm route answers or the confirm is cancelled THE SYSTEM SHALL have the app send bridge `result {clickId, ok, message}` to the frame, `ok` true only for `done`, with host text for the other statuses.
 Proves: the-app-draws-the-outside-action-confirm-with-host-wording
-Status: pending
+Status: met
 
 ## Scenarios to add (pending)
 
