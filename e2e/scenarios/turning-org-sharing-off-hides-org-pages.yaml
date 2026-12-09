@@ -1,0 +1,63 @@
+# Proves: SL-R6, SL-R22, SL-R23, SL-R24
+id: turning-org-sharing-off-hides-org-pages
+title: Turning org sharing off hides org pages
+description: >
+  A page is shared with the whole org. An admin switches org sharing off for the node: the reader gets 404, the owner can still read the audience but cannot choose org. Switching it back on restores the reader's access. A member cannot read the node setting.
+tags: [members]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages
+  - { piece: org-member, as: reader }
+when:
+  - chat: { text: "e2e-step:write-html Write the report" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-png Write the chart", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish the report", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: pageId } }
+  - identity-request: { as: org-admin, credential: key, path: /v1/pages, status: 200, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: org } }
+then:
+  - identity-request: { as: reader, credential: key, path: "/v1/pages/{{pg}}", status: 200 }
+  - identity-request: { as: reader, credential: key, path: "/v1/node/sharing", status: 403 }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/node/sharing", status: 200, fields: { orgSharing: true } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/node/sharing", status: 200, body: { orgSharing: false }, idempotencyKey: off, fields: { orgSharing: false } }
+  - identity-request: { as: reader, credential: key, path: "/v1/pages/{{pg}}", status: 404 }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/audience", status: 200, fields: { audience: org, orgSharing: false } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 403, body: { audience: org }, contains: "org_sharing_off" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/node/sharing", status: 200, body: { orgSharing: true }, idempotencyKey: on, fields: { orgSharing: true } }
+  - identity-request: { as: reader, credential: key, path: "/v1/pages/{{pg}}", status: 200 }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-orchestrator/src/pages.rs
+  - vam:crates/vam-orchestrator/src/page_share.rs
+  - vam:crates/vam-orchestrator/src/api/node_sharing.rs
+mock:
+  - when: { step: write-html, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: report.html
+          content: |
+            <!doctype html>
+            <html lang="en"><head><title>Q3 report</title>
+            <style>body{font-family:sans-serif}@media print{.noprint{display:none}}</style>
+            </head>
+            <body><h1>Q3 report</h1><img src="chart.png" alt="Revenue chart"><p class="noprint">Draft</p></body></html>
+  - when: { step: write-png, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args: { path: chart.png, content_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" }
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: report.html, kind: document, title: "Q3 report" } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

@@ -1113,6 +1113,7 @@ mod tests {
                 updated_at: 0,
                 seq: 0,
                 template_scope: None,
+                audience: "owner".into(),
             },
             space_id: "sp_1".into(),
             owner: "u".into(),

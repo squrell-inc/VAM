@@ -105,7 +105,15 @@ fn with_head<T>(
 }
 
 pub(crate) fn live_plan(state: &AppState, workspace_id: &str) -> Result<Plan, OrchestratorError> {
-    if let Some(active) = super::find_active_session_on_workspace(&state.store, workspace_id)? {
+    live_plan_in(&state.store, workspace_id)
+}
+
+/// [`live_plan`] from the store alone, for the run-end hook of a tool card refresh.
+pub(crate) fn live_plan_in(
+    store: &crate::workflow::SqliteWorkflowStore,
+    workspace_id: &str,
+) -> Result<Plan, OrchestratorError> {
+    if let Some(active) = super::find_active_session_on_workspace(store, workspace_id)? {
         let tree = Drive9Layout::new(drive9_root())
             .session_dir(&active.session_id)
             .join("materialized");

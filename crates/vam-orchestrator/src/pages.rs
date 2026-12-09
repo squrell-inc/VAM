@@ -89,6 +89,49 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "template_scope",
         "TEXT CHECK (template_scope IS NULL OR template_scope = 'org')",
     )?;
+    add_audience_columns(connection)?;
+    connection.execute_batch(
+        "
+        -- Share links (SL-R1): who besides the owner may read a page, and who did.
+        CREATE TABLE IF NOT EXISTS page_audience_users (
+            page_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            added_at INTEGER NOT NULL,
+            PRIMARY KEY (page_id, user_id)
+        );
+        CREATE TABLE IF NOT EXISTS page_reads (
+            page_id TEXT NOT NULL,
+            reader_user_id TEXT NOT NULL,
+            -- UTC `YYYY-MM-DD`.
+            day TEXT NOT NULL,
+            -- The version read last that day.
+            version INTEGER NOT NULL,
+            count INTEGER NOT NULL,
+            first_at INTEGER NOT NULL,
+            last_at INTEGER NOT NULL,
+            PRIMARY KEY (page_id, reader_user_id, day)
+        );
+        CREATE INDEX IF NOT EXISTS idx_page_reads_page_last ON page_reads(page_id, last_at);
+        CREATE INDEX IF NOT EXISTS idx_page_reads_day ON page_reads(day);
+        ",
+    )?;
+    Ok(())
+}
+
+/// `pages.audience` and `pages.audience_updated_at` on a table made before share links; a
+/// column that is already there is fine (the `users.deactivated_at` precedent).
+fn add_audience_columns(connection: &Connection) -> Result<(), OrchestratorError> {
+    for sql in [
+        "ALTER TABLE pages ADD COLUMN audience TEXT NOT NULL DEFAULT 'owner' \
+         CHECK (audience IN ('owner', 'users', 'org'))",
+        "ALTER TABLE pages ADD COLUMN audience_updated_at INTEGER",
+    ] {
+        match connection.execute(sql, []) {
+            Ok(_) => {}
+            Err(e) if e.to_string().to_lowercase().contains("duplicate column") => {}
+            Err(e) => return Err(OrchestratorError::Database(e)),
+        }
+    }
     Ok(())
 }
 
@@ -119,13 +162,15 @@ pub struct PageRow {
     pub seq: i64,
     /// `None` or `Some("org")` (AP-R39).
     pub template_scope: Option<String>,
+    /// Who may read besides the owner: `owner`, `users` or `org` (share links, SL-R1).
+    pub audience: String,
 }
 
-const PAGE_COLUMNS: &str = "page_id, owner_user_id, space_id, path, kind, title, size, \
+pub(crate) const PAGE_COLUMNS: &str = "page_id, owner_user_id, space_id, path, kind, title, size, \
      refresh_note, agent_urn, agent_version, origin_thread_id, current_version, created_at, \
-     updated_at, seq, template_scope";
+     updated_at, seq, template_scope, audience";
 
-fn page_from_row(r: &Row<'_>) -> rusqlite::Result<PageRow> {
+pub(crate) fn page_from_row(r: &Row<'_>) -> rusqlite::Result<PageRow> {
     Ok(PageRow {
         page_id: r.get(0)?,
         owner_user_id: r.get(1)?,
@@ -143,6 +188,7 @@ fn page_from_row(r: &Row<'_>) -> rusqlite::Result<PageRow> {
         updated_at: r.get(13)?,
         seq: r.get(14)?,
         template_scope: r.get(15)?,
+        audience: r.get(16)?,
     })
 }
 
@@ -325,7 +371,9 @@ fn publish_in(tx: &Transaction<'_>, v: &NewVersion<'_>) -> Result<Published, Orc
 }
 
 impl SqliteWorkflowStore {
-    fn pages_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
+    pub(crate) fn pages_conn(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
         self.connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)
@@ -475,6 +523,34 @@ impl SqliteWorkflowStore {
     }
 
     /// A page's versions, newest first.
+    /// The thread a page's refresh runs use, once the first refresh made it (DB-R24).
+    pub fn page_refresh_thread(&self, page_id: &str) -> Result<Option<String>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT refresh_thread_id FROM pages WHERE page_id = ?1",
+                params![page_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .filter(|t| !t.is_empty()))
+    }
+
+    /// Stores the page's refresh thread (the first refresh, or a replacement for a gone one).
+    pub fn set_page_refresh_thread(
+        &self,
+        page_id: &str,
+        thread_id: &str,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.pages_conn()?;
+        conn.execute(
+            "UPDATE pages SET refresh_thread_id = ?2 WHERE page_id = ?1",
+            params![page_id, thread_id],
+        )?;
+        Ok(())
+    }
+
     pub fn list_page_versions(&self, page_id: &str) -> Result<Vec<VersionRow>, OrchestratorError> {
         let conn = self.pages_conn()?;
         let mut stmt = conn.prepare(&format!(
@@ -532,6 +608,15 @@ impl SqliteWorkflowStore {
         };
         tx.execute(
             "DELETE FROM page_versions WHERE page_id = ?1",
+            params![page_id],
+        )?;
+        // SL-R16: the audience and the read log go with the page.
+        tx.execute(
+            "DELETE FROM page_audience_users WHERE page_id = ?1",
+            params![page_id],
+        )?;
+        tx.execute(
+            "DELETE FROM page_reads WHERE page_id = ?1",
             params![page_id],
         )?;
         // DB-R15: every pin of the page goes in the same transaction.
@@ -797,7 +882,6 @@ mod tests {
         assert!(store.list_page_versions(&p.page_id).unwrap().is_empty());
         assert!(store.delete_page("local", &p.page_id).unwrap().is_none());
     }
-
     fn columns(conn: &Connection, table: &str) -> Vec<(String, String, i64, Option<String>)> {
         let mut stmt = conn
             .prepare(&format!(
@@ -932,6 +1016,132 @@ mod tests {
         insert("a", None).unwrap();
         insert("b", Some("org")).unwrap();
         assert!(insert("c", Some("public")).is_err());
+    }
+
+    /// SL-R1: the share tables and the audience columns exist; an older `pages` table gains the
+    /// columns and a second start leaves it alone.
+    #[test]
+    fn vam_orchestrator_share_tables() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let conn = store.pages_conn().unwrap();
+        let cols = |table: &str| -> Vec<String> {
+            let mut stmt = conn
+                .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|c| c.unwrap())
+                .collect()
+        };
+        for want in ["audience", "audience_updated_at"] {
+            assert!(cols("pages").contains(&want.to_string()), "pages.{want}");
+        }
+        assert_eq!(
+            cols("page_audience_users"),
+            vec!["page_id", "user_id", "added_at"]
+        );
+        assert_eq!(
+            cols("page_reads"),
+            vec![
+                "page_id",
+                "reader_user_id",
+                "day",
+                "version",
+                "count",
+                "first_at",
+                "last_at"
+            ]
+        );
+        // The default is `owner` and the CHECK holds in the table itself.
+        conn.execute(
+            "INSERT INTO pages (page_id, owner_user_id, space_id, path, kind, title,
+                current_version, created_at, updated_at)
+             VALUES ('pg_a', 'local', 'sp', 'a', 'document', 't', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        let audience: String = conn
+            .query_row(
+                "SELECT audience FROM pages WHERE page_id = 'pg_a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(audience, "owner");
+        assert!(conn
+            .execute("UPDATE pages SET audience = 'everyone'", [])
+            .is_err());
+        // A `pages` table from before this phase gets the columns, and a repeat start is quiet.
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch(
+            "CREATE TABLE pages (
+                page_id TEXT PRIMARY KEY NOT NULL, owner_user_id TEXT NOT NULL,
+                space_id TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL,
+                title TEXT NOT NULL, size TEXT, refresh_note TEXT,
+                agent_urn TEXT NOT NULL DEFAULT '', agent_version TEXT NOT NULL DEFAULT '',
+                origin_thread_id TEXT NOT NULL DEFAULT '', refresh_thread_id TEXT,
+                current_version INTEGER NOT NULL, created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO pages (page_id, owner_user_id, space_id, path, kind, title,
+                current_version, created_at, updated_at)
+             VALUES ('pg_old', 'local', 'sp', 'a', 'document', 't', 1, 1, 1);",
+        )
+        .unwrap();
+        initialize_schema(&old).unwrap();
+        initialize_schema(&old).unwrap();
+        let audience: String = old
+            .query_row(
+                "SELECT audience FROM pages WHERE page_id = 'pg_old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(audience, "owner");
+    }
+
+    /// SL-R16 (delete half): a deleted page takes its audience rows and its read log with it,
+    /// and leaves another page's rows alone.
+    #[test]
+    fn vam_orchestrator_page_delete_removes_audience_and_reads() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let a = store
+            .publish_page_version(&new_version("sp_a", "a.html", "h1"))
+            .unwrap();
+        let b = store
+            .publish_page_version(&new_version("sp_a", "b.html", "h2"))
+            .unwrap();
+        {
+            let conn = store.pages_conn().unwrap();
+            for id in [&a.page_id, &b.page_id] {
+                conn.execute(
+                    "INSERT INTO page_audience_users (page_id, user_id, added_at)
+                     VALUES (?1, 'u1', 1)",
+                    params![id],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO page_reads (page_id, reader_user_id, day, version, count,
+                        first_at, last_at)
+                     VALUES (?1, 'u1', '2026-12-08', 1, 1, 1, 1)",
+                    params![id],
+                )
+                .unwrap();
+            }
+        }
+        store.delete_page("local", &a.page_id).unwrap().unwrap();
+        let conn = store.pages_conn().unwrap();
+        let count = |table: &str, id: &str| -> i64 {
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE page_id = ?1"),
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(count("page_audience_users", &a.page_id), 0);
+        assert_eq!(count("page_reads", &a.page_id), 0);
+        assert_eq!(count("page_audience_users", &b.page_id), 1);
+        assert_eq!(count("page_reads", &b.page_id), 1);
     }
 
     #[test]
