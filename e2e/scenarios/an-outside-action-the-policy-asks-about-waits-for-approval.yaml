@@ -121,5 +121,5 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-expectFail: { step: then.1, class: product }
+expectFail: { step: then.5, class: product }
 status: pending

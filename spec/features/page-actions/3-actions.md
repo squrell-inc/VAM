@@ -133,7 +133,7 @@ Status: pending
 **OA-R18** WHEN the owner sends `POST /v1/pages/{page_id}/actions/confirm/{confirm_id}` `{decision: "cancel"}` THE SYSTEM SHALL set the record `cancelled`, send nothing, and answer 200 `{status: "cancelled", record_id}`.
 Proves: an-outside-action-that-is-cancelled-or-left-unanswered-sends-nothing
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 200
-Status: pending
+Status: met
 
 **OA-R19** WHEN the decision is `confirm` THE SYSTEM SHALL use the Space's live session, starting one as lane 4 does if none is live, and send a host-started `ToolIntentRequest` with caller the owner through that session's intent path.
 Proves: an-outside-action-runs-after-the-owner-confirms
@@ -152,36 +152,36 @@ Status: pending
 **OA-R22** WHEN the policy denies the call THE SYSTEM SHALL set the record `denied`, send nothing, and answer 200 `{status: "denied", record_id}`.
 Proves: an-outside-action-the-policy-denies-is-shown-as-denied
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 200
-Status: pending
+Status: met
 
 **OA-R31** WHEN the approval raised by OA-R21 is denied or times out THE SYSTEM SHALL set the record `denied` and send nothing.
 Proves: Unproven (unit test: vam-orchestrator outside action approval denied or timed out)
-Status: pending
+Status: met
 
 **OA-R23** WHEN the session cannot start THE SYSTEM SHALL set the record `failed`, send nothing, and answer 200 `{status: "failed", record_id}`.
 Proves: Unproven (unit test: vam-orchestrator outside action session start fails)
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 200
-Status: pending
+Status: met
 
 **OA-R32** WHEN the authorized tool call fails THE SYSTEM SHALL set the record `failed` and answer 200 `{status: "failed", record_id}`.
 Proves: Unproven (unit test: vam-orchestrator outside action tool call fails)
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 200
-Status: pending
+Status: met
 
 **OA-R24** WHEN a confirm is not answered within 5 minutes THE SYSTEM SHALL set it `expired`, send nothing, and answer a later decision with 410 `Gone`.
 Proves: an-outside-action-that-is-cancelled-or-left-unanswered-sends-nothing
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 410
-Status: pending
+Status: met
 
 **OA-R25** WHEN the `confirm_id` is unknown, or its page or Space was deleted, THE SYSTEM SHALL answer 404.
 Proves: Unproven (unit test: vam-orchestrator outside action confirm unknown)
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 404
-Status: pending
+Status: met
 
 **OA-R33** WHEN anyone other than the Space owner sends a confirm or cancel decision THE SYSTEM SHALL answer 404 with the same body as an unknown `confirm_id` and change nothing.
 Proves: only-the-owner-can-start-confirm-or-cancel-an-outside-action
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 404
-Status: pending
+Status: met
 
 **OA-R26** WHEN a decision is sent for a confirm already decided THE SYSTEM SHALL answer 409 and send nothing more.
 Proves: a-retried-outside-action-confirm-never-sends-twice
@@ -225,3 +225,4 @@ Squrell-App `e2e/outside-actions.spec.ts`, Desktop Web, vamd mocked:
 |---|---|---|---|---|---|
 | 2026-12-09 | OA-R11, OA-R12, OA-R13, OA-R18, OA-R24, OA-R33 (`Proves:` lines) | A | coordinator, under Roshan's standing approval | | 11 scenarios merged into 8, proof only |
 | 2026-12-09 | `GET /v1/pages/{id}` `version.effects` | B | Roshan 2026-12-09 03:45Z (via coordinator) | | App pages return `version.effects: [name]` (names only), so the app knows which action names are outside effects (OA-R6) |
+| 2026-12-09 | `POST /v1/pages/{page_id}/actions/{name}/start` idempotency | A | coordinator, under Roshan's standing approval | | Idempotency of the start route mirrors lane 4's call route: a key reused with other values is 409 `idempotency_conflict`; a missing or invalid key is 400 `idempotency_key_missing` / `idempotency_key_invalid`; a replay is answered from the record and skips the rate limit |
