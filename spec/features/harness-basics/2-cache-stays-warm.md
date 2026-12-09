@@ -5,7 +5,6 @@ lane: harness-basics (branch fix/harness-basics)
 phase: HB2
 status: approved
 approved_by: coordinator for Roshan (owner), 2026-12-09 20:27Z, under Roshan's 2026-12-09 delegation for the harness lanes
-approved_by: (pending)
 design: design/harness-basics.md (§2 logic item 3, §4 "Guest to host" bullet, §5, §6 row "History edited", §7 rows host cache plan, progressive skill loading and N0 brief, §8 HB2 and Later, §9 answers 3 and 4)
 tracker: .cursor/workstreams/harness-basics.md
 new_routes: []

@@ -5,7 +5,6 @@ lane: harness-basics (branch fix/harness-basics)
 phase: HB3
 status: approved
 approved_by: coordinator for Roshan (owner), 2026-12-09 20:27Z, under Roshan's 2026-12-09 delegation for the harness lanes
-approved_by: (pending)
 design: design/harness-basics.md (§1 correction, §2 sequence diagram and logic item 4, §3 Data row "Reply store", §4 Interfaces bullet "Claude wire", §5, §6 rows "Store misses a turn", "History edited", "Model fallback", "Endpoint rejects the beta header", §7 harness.md L1 rows, §8 HB3 and Later, §9 answers 2 and 4)
 tracker: .cursor/workstreams/harness-basics.md
 new_routes: []
