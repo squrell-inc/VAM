@@ -4,7 +4,8 @@ code: SR
 lane: feat/page-actions
 phase: 6b
 title: Stored-call refresh
-status: verified
+status: shipped
+shipped_at: 2026-12-09
 verified_at: 2026-12-09T09:40Z
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z

@@ -4,7 +4,8 @@ code: PS
 lane: feat/page-actions
 phase: 6a
 title: No-session policy spike
-status: verified
+status: shipped
+shipped_at: 2026-12-09
 verified_at: 2026-12-08T10:30Z
 results: spec/features/page-actions/1-policy-spike-results.md (GO; spike code in VAM PR 344, kept open, never merged)
 approved_by: coordinator for Roshan (standing approval 2026-12-08 07:23Z), no open choices
