@@ -163,14 +163,28 @@ async fn get_page(
     let row = version_row(&state, &page, version)?;
     let layout = crate::manager::drive9_layout();
     let (space, hash) = (page.space_id.clone(), row.manifest_hash.clone());
-    let stored =
-        tokio::task::spawn_blocking(move || page_publish::read_version(&layout, &space, &hash))
-            .await
-            .map_err(|_| OrchestratorError::StorageUnavailable)?
-            .map_err(|e| {
-                tracing::warn!("page {id} version {version} not readable: {e}");
-                OrchestratorError::StorageUnavailable
-            })?;
+    // A Blocks card is drawn here, from its stored snapshot, with the org theme and the clock.
+    let theme = state
+        .store
+        .node_theme()
+        .map(|(t, _)| {
+            vam_spec::blocks::Theme::new(
+                &t.locale,
+                &t.currency,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0),
+            )
+        })
+        .unwrap_or_default();
+    let stored = page_publish::read_version_guarded(layout, space, hash, theme)
+        .await
+        .map_err(|_| OrchestratorError::StorageUnavailable)?
+        .map_err(|e| {
+            tracing::warn!("page {id} version {version} not readable: {e}");
+            OrchestratorError::StorageUnavailable
+        })?;
     let assets: Vec<Value> = stored
         .assets
         .iter()
@@ -239,16 +253,13 @@ async fn get_asset(
     let row = version_row(&state, &page, version)?;
     let layout = crate::manager::drive9_layout();
     let (space, hash) = (page.space_id.clone(), row.manifest_hash.clone());
-    let wanted = path.clone();
-    let found = tokio::task::spawn_blocking(move || {
-        page_publish::read_asset(&layout, &space, &hash, &wanted)
-    })
-    .await
-    .map_err(|_| OrchestratorError::StorageUnavailable)?
-    .map_err(|e| {
-        tracing::warn!("page {id} asset {path} not readable: {e}");
-        OrchestratorError::StorageUnavailable
-    })?;
+    let found = page_publish::read_asset_guarded(layout, space, hash, path.clone())
+        .await
+        .map_err(|_| OrchestratorError::StorageUnavailable)?
+        .map_err(|e| {
+            tracing::warn!("page {id} asset {path} not readable: {e}");
+            OrchestratorError::StorageUnavailable
+        })?;
     let Some((bytes, content_type)) = found else {
         return Err(missing());
     };

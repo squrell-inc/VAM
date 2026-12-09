@@ -82,12 +82,12 @@ Proves: an-agent-publishes-a-document-and-the-owner-reads-it-back
 Status: met
 
 **PG-R44** WHEN `page_publish` reads files for a Blocks page THE SYSTEM SHALL read only `page.blocks`, `page.json` if present, the snapshot file named in `page.json` (for a card with none named, `snapshot.json` beside `page.blocks` if present) and the assets it names.
-Proves: an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page
-Status: pending
+Proves: an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page; unit tests: page_publish::tests::blocks_reads_only_the_listed_files, blocks_reads_the_card_from_an_image_copy (microVM)
+Status: met
 
 **PG-R8** WHEN `kind` is `card` THE SYSTEM SHALL compile `path` with the lane 1 Blocks compiler.
 Proves: an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page
-Status: pending
+Status: met
 
 **PG-R9** WHEN `kind` is `document` or `deck` THE SYSTEM SHALL check the HTML with the lane 1 cleaner.
 Proves: an-agent-publishes-a-document-and-the-owner-reads-it-back
@@ -112,7 +112,7 @@ Status: met
 **PG-R45** WHEN a Blocks page passes THE SYSTEM SHALL store `page.blocks`, `page.json` if present, the snapshot file read under PG-R44 and the named assets as chunks in the shared content store, and store no pre-rendered HTML.
 Note: for kind `app` (lane 4) AP-R6 leaves the snapshot file out of the version; PG-R47 covers its render.
 Proves: an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page
-Status: pending
+Status: met
 
 **PG-R14** WHEN vamd starts THE SYSTEM SHALL delete any page manifest with no row (the manifest is written first).
 Proves: Unit tests: page_publish::tests::orphan_a_page_manifest_with_no_row_is_deleted_at_start
@@ -147,7 +147,7 @@ Status: met
 
 **PG-R21** WHEN a publish succeeds with `show` true THE SYSTEM SHALL append an `outbox.card` event
 `{source: "page", pageId, version, kind, title, size, card_id: "page:<pageId>"}`; with `show` false, none.
-Proves: an-agent-publishes-a-document-and-the-owner-reads-it-back (card with show true); unit tests: page_publish::tests::a_publish_stores_rows_a_manifest_a_receipt_line_and_one_card (show true and false). The Blocks scenario (W4) adds kind card.
+Proves: an-agent-publishes-a-document-and-the-owner-reads-it-back (card with show true); unit tests: page_publish::tests::a_publish_stores_rows_a_manifest_a_receipt_line_and_one_card (show true and false). The Blocks scenario (W4) adds kind card (card event with kind card and size m; show false adds none): an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page; unit tests: page_publish::tests::blocks_a_card_stores_its_sources_and_no_html_and_the_get_renders_it, blocks_a_version_renders_from_its_own_snapshot.
 Status: met
 
 **PG-R22** WHEN the owner sends `GET /v1/pages` THE SYSTEM SHALL list their pages newest first, filtered by `spaceId` and `kind`, paged; bad query 400.
@@ -164,7 +164,7 @@ Status: met
 **PG-R46** WHEN `GET /v1/pages/{id}` returns a Blocks card version THE SYSTEM SHALL render its `html` with lane 1's renderer from the snapshot stored in that version.
 Proves: an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **PG-R47** WHEN `GET /v1/pages/{id}` returns an app page version THE SYSTEM SHALL render its `html` with lane 1's renderer from the newest snapshot, as lane 4 (spec page-apps-1-page-apps.md, AP) defines it.
 Depends on: lane 4 (kind `app`).
@@ -288,3 +288,4 @@ Squrell-App `e2e/pages.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-08 | PG-R29, PG-R30, PG-R32, PG-R37, PG-R51 | B | coordinator for Roshan (his message 18:47Z: open pages in a side panel beside the chat, like Claude, never replacing the app) | none (docs) | viewer becomes a side panel beside the chat; `/pages/:pageId` stays as a deep link inside the signed-in layout; 2b DB-R52 "open" uses the same panel; no route or data change |
 | 2026-12-08 | PG-R23 | A | coordinator for Roshan (18:56Z) | this PR | `GET /v1/pages/{id}` returns `version.clean` (the lane 1 CleanPage) beside `html`, and the page manifest stores `clean.json` beside `index.html`: PageFrame takes a CleanPage, not an HTML string (workstream question 1) |
 | 2026-12-08 | PG-R22 | A | W1 agent, within the approved route set | this PR | the `pages` table carries an internal `seq` column (not in the design list) so the list is exactly newest first and paged by a one-number cursor; no field or route change |
+| 2026-12-08 | PG-R44, PG-R45, PG-R46 | A | W4 agent, within the approved workstream defaults (question 5) | this PR | a Blocks version's manifest holds `blocks/page.blocks`, `blocks/page.json`, `blocks/snapshot.json` (whatever name `page.json` gave it) and `assets/<path>`; the catalog digest is kept in `clean_report` as `{catalogDigest, warnings}` for a card (an array for a document); publish runs `check` and a trial render with the default theme (refusals are `page_refused`), GET re-checks the stored sources (the checker is pure) and renders with the node theme and the clock; `version.clean` is the rendered CleanPage |
