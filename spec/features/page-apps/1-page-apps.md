@@ -4,8 +4,9 @@ code: AP
 lane: feat/page-apps
 phase: 4
 title: Page apps
-status: verified
+status: shipped
 verified_at: 2026-12-09
+shipped_at: 2026-12-09
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-apps.md on feat/page-apps (sections 2, 3, 4.1, 4.2, 4.4 to 4.6, 5, 6, 8 phase 1, 9); https://claude.ai/artifact/GVKBpvn7iYbtUGxhswQHH5
