@@ -1,0 +1,18 @@
+root = Page("{data.event_name}", [info, form, count, table])
+info = Column([
+  KeyValue("Date", datetime(data.event_date)),
+  KeyValue("Place", data.place),
+])
+form = Form("rsvp", [
+  Input("name", "Name", required: true, maxLength: 100),
+  Number("guests", "Number of guests", required: true, min: 0, max: 10, step: 1),
+  Toggle("vegetarian", "Vegetarian"),
+], submit: "RSVP")
+count = Stat("Guests so far", data.guest_total)
+table = Table(data.rsvps, [
+  Col("Name", item.name),
+  Col("Guests", item.guests),
+  Col("Vegetarian", Badge("Vegetarian", tone: "success", when: item.vegetarian)),
+], actions: [
+  Button("Cancel", "cancel_rsvp", values: {id: item.id}, confirm: "Cancel this RSVP?", tone: "danger"),
+], empty: "No responses yet")

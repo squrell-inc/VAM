@@ -1,0 +1,7 @@
+# expect: bad_path, item_outside_rows, wrong_type
+# args: --schema tests/petty.schema.json
+root = Page("Paths", [a, b, c, d])
+a = Stat("Balance", data.totals.balanse)
+b = Text(item.note)
+c = Table(data.expenses, [Col("Amount", money(item.amount)), Col("Who", item.owner)])
+d = Stat("Expenses", data.expenses)

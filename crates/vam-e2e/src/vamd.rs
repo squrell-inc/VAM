@@ -180,7 +180,8 @@ impl Vamd for VamdProcess {
             let _ = Command::new("kill")
                 .args(["-TERM", &c.id().to_string()])
                 .status();
-            for _ in 0..50 {
+            // vamd ends its live app sessions (committing them) before it exits: up to 20 s.
+            for _ in 0..300 {
                 if matches!(c.try_wait(), Ok(Some(_))) {
                     return;
                 }

@@ -21,6 +21,14 @@ impl Reply {
     }
 }
 
+/// A reply read as raw bytes with its headers (names lower-cased), for routes that answer binary.
+#[derive(Debug, Clone)]
+pub struct RawReply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub bytes: Vec<u8>,
+}
+
 /// The transport failed (connection refused, timeout): vamd is not there.
 #[derive(Debug, Clone)]
 pub struct ConnError(pub String);
@@ -201,6 +209,56 @@ impl Api {
         Ok(Reply { status, body })
     }
 
+    /// One request with a raw body (`Content-Type` as given) and the answer as bytes with headers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn call_raw(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        content_type: Option<&str>,
+        bearer: Option<&str>,
+        idempotency_key: Option<&str>,
+        extra_headers: &[(String, String)],
+    ) -> Result<RawReply, ConnError> {
+        let mut rb = self
+            .client()?
+            .request(method, format!("{}{path}", self.base));
+        if let Some(b) = bearer {
+            rb = rb.header("Authorization", format!("Bearer {b}"));
+        }
+        if let Some(k) = idempotency_key {
+            rb = rb.header("Idempotency-Key", k);
+        }
+        for (k, v) in extra_headers {
+            rb = rb.header(k.as_str(), v.as_str());
+        }
+        if let Some(c) = content_type {
+            rb = rb.header("Content-Type", c);
+        }
+        if let Some(b) = body {
+            rb = rb.body(b);
+        }
+        let resp = rb.send().map_err(|e| ConnError(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let headers = resp
+            .headers()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_ascii_lowercase(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        let bytes = resp.bytes().map_err(|e| ConnError(e.to_string()))?.to_vec();
+        Ok(RawReply {
+            status,
+            headers,
+            bytes,
+        })
+    }
+
     pub fn get(&self, path: &str) -> Result<Reply, ConnError> {
         self.send(reqwest::Method::GET, path, None, None)
     }
@@ -289,6 +347,8 @@ pub struct Answer {
     pub status: u16,
     pub retry_after: Option<String>,
     pub reason: Option<String>,
+    /// The `errorCode` (else `code`) string of a JSON error body; empty when there is none.
+    pub error_code: String,
 }
 
 fn answer_of(r: &reqwest::blocking::Response) -> Answer {
@@ -302,7 +362,20 @@ fn answer_of(r: &reqwest::blocking::Response) -> Answer {
         status: r.status().as_u16(),
         retry_after: h("retry-after"),
         reason: h("x-vam-rate-limited-reason"),
+        error_code: String::new(),
     }
+}
+
+/// The error code a JSON error body names: `errorCode`, else `code`.
+fn error_code_of(body: &[u8]) -> String {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("errorCode")
+                .or_else(|| v.get("code"))
+                .and_then(|c| c.as_str().map(String::from))
+        })
+        .unwrap_or_default()
 }
 
 impl Api {
@@ -315,27 +388,63 @@ impl Api {
         path: &str,
         count: u32,
     ) -> Result<Vec<Answer>, ConnError> {
+        self.flood_send(key, reqwest::Method::GET, path, None, count)
+    }
+
+    /// As `flood_get` with any method. A request that is not a GET carries `body` (when given)
+    /// and a fresh `Idempotency-Key` of its own, so no two requests replay each other.
+    pub fn flood_send(
+        &self,
+        key: Option<&str>,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+        count: u32,
+    ) -> Result<Vec<Answer>, ConnError> {
         let client = self.client()?;
         let url = format!("{}{path}", self.base);
         let bearer = format!("Bearer {}", key.unwrap_or(&self.key));
         let workers = count.clamp(1, 8);
+        // Keys are drawn here, in order, so every request's key is distinct and the runner's
+        // counter stays on one thread.
+        let keys: Vec<Option<String>> = (0..count)
+            .map(|_| (method != reqwest::Method::GET).then(|| self.idem()))
+            .collect();
+        let mut keys = keys.into_iter();
         let mut handles = Vec::new();
         for w in 0..workers {
             // The first workers take the remainder.
             let n = count / workers + u32::from(w < count % workers);
+            let mine: Vec<Option<String>> = keys.by_ref().take(n as usize).collect();
             let (client, url, bearer) = (client.clone(), url.clone(), bearer.clone());
+            let (method, body) = (method.clone(), body.cloned());
             handles.push(std::thread::spawn(move || {
-                (0..n)
-                    .map(
-                        |_| match client.get(&url).header("Authorization", &bearer).send() {
+                mine.into_iter()
+                    .map(|idem| {
+                        let mut rb = client
+                            .request(method.clone(), &url)
+                            .header("Authorization", &bearer);
+                        if let Some(k) = idem {
+                            rb = rb.header("Idempotency-Key", k);
+                        }
+                        if let Some(b) = &body {
+                            rb = rb.json(b);
+                        }
+                        // A write may wait its turn in a queue (a page app's Space), longer
+                        // than the 10 s the client allows a plain read.
+                        if method != reqwest::Method::GET {
+                            rb = rb.timeout(Duration::from_secs(90));
+                        }
+                        match rb.send() {
                             Ok(r) => {
-                                let a = answer_of(&r);
-                                let _ = r.bytes();
+                                let mut a = answer_of(&r);
+                                a.error_code =
+                                    r.bytes().map(|b| error_code_of(&b)).unwrap_or_default();
                                 a
                             }
                             Err(_) => Answer::default(),
-                        },
-                    )
+                        }
+                    })
                     .collect::<Vec<_>>()
             }));
         }

@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vam.dev/spec/page/bridge.schema.json",
+  "title": "VAM page bridge v1",
+  "description": "Every message between the app and the page frame (design 4.4). `x-direction` is frame-to-app or app-to-frame; `x-rate` is the most messages per second the receiver accepts (`once` means one per load). Anything else is bridge v2.",
+  "oneOf": [
+    { "$ref": "#/$defs/ready" },
+    { "$ref": "#/$defs/size" },
+    { "$ref": "#/$defs/scroll" },
+    { "$ref": "#/$defs/open" },
+    { "$ref": "#/$defs/action" },
+    { "$ref": "#/$defs/init" },
+    { "$ref": "#/$defs/print" },
+    { "$ref": "#/$defs/result" },
+    { "$ref": "#/$defs/slide" }
+  ],
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,63}$" },
+    "ready": {
+      "x-direction": "frame-to-app",
+      "x-rate": "once",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "runtime"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "ready" },
+        "runtime": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "sha256 of runtime.js" }
+      }
+    },
+    "size": {
+      "x-direction": "frame-to-app",
+      "x-rate": 30,
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "height"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "size" },
+        "height": { "type": "integer", "minimum": 40, "maximum": 20000, "description": "px" }
+      }
+    },
+    "scroll": {
+      "x-direction": "frame-to-app",
+      "x-rate": 10,
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "y"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "scroll" },
+        "y": { "type": "integer", "minimum": 0, "description": "px from the frame top" }
+      }
+    },
+    "open": {
+      "x-direction": "frame-to-app",
+      "x-rate": 1,
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "url"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "open" },
+        "url": { "type": "string", "maxLength": 2048, "pattern": "^([hH][tT][tT][pP][sS]?|[mM][aA][iI][lL][tT][oO]):" }
+      }
+    },
+    "action": {
+      "x-direction": "frame-to-app",
+      "x-rate": 5,
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "name", "values", "clickId", "state"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "action" },
+        "name": { "$ref": "#/$defs/name" },
+        "values": {
+          "type": "object",
+          "description": "Flat: field name to string. Its JSON is at most 16384 bytes (the runtime refuses to send more; the app checks again).",
+          "additionalProperties": { "type": "string" },
+          "x-maxJsonBytes": 16384
+        },
+        "clickId": { "type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$" },
+        "state": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["screen", "scrollY"],
+          "properties": {
+            "screen": { "type": ["string", "null"], "description": "Name of the shown screen, null when the page has none" },
+            "scrollY": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "init": {
+      "x-direction": "app-to-frame",
+      "x-rate": "once",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "mode", "readOnly"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "init" },
+        "mode": { "enum": ["auto", "fixed"] },
+        "readOnly": { "type": "boolean" },
+        "restore": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["screen", "scrollY"],
+          "properties": {
+            "screen": { "type": ["string", "null"] },
+            "scrollY": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "print": {
+      "x-direction": "app-to-frame",
+      "x-rate": 1,
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "print" }
+      }
+    },
+    "result": {
+      "x-direction": "app-to-frame",
+      "x-rate": "per action",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "clickId", "ok"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "result" },
+        "clickId": { "type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$" },
+        "ok": { "type": "boolean" },
+        "message": { "type": "string", "maxLength": 1024 }
+      }
+    },
+    "slide": {
+      "x-direction": "app-to-frame",
+      "x-rate": 10,
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "n"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "slide" },
+        "n": { "type": "integer", "minimum": 1, "description": "1-based; decks only, other pages ignore it" }
+      }
+    }
+  }
+}

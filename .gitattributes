@@ -1,0 +1,4 @@
+# Hashed by the frame CSP (runtime.js) and pinned by the app digest: keep LF on every OS (1a: CRLF changed the hash).
+spec/page/** text eol=lf
+# Screenshots are binary files, not text.
+spec/page/blocks/trial-shots/*.png binary

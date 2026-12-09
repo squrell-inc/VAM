@@ -1,0 +1,9 @@
+# expect: ok
+# args: --kind card --schema tests/kpi.schema.json
+root = Page("Sales this week", [kpis, trend])
+kpis = Grid([
+  Stat("Revenue", money(data.revenue, "EUR"), delta: percent(data.revenue_change)),
+  Stat("Orders", number(data.orders)),
+  Stat("Refunds", data.refunds, tone: "danger", when: data.refunds > 0),
+], cols: 3)
+trend = LineChart(data.days, item.day, [item.this_week, item.last_week], names: ["This week", "Last week"], height: "small")

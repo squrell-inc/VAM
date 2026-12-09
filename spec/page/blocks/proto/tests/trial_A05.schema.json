@@ -1,0 +1,38 @@
+{
+ "type": "object",
+ "properties": {
+  "event_name": {
+   "type": "string"
+  },
+  "event_date": {
+   "type": "string",
+   "format": "date-time"
+  },
+  "place": {
+   "type": "string"
+  },
+  "guest_total": {
+   "type": "integer"
+  },
+  "rsvps": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "name": {
+      "type": "string"
+     },
+     "guests": {
+      "type": "integer"
+     },
+     "vegetarian": {
+      "type": "boolean"
+     }
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,8 @@
+# expect: ok
+# args: --kind app --schema tests/trial_A06.schema.json --manifest tests/trial_A06.page.json
+root = Page("Timesheet", [total, log, tabs])
+total = Stat("Hours this week", number(data.week_hours, 1))
+log = Form("log_time", [Select("project", "Project", data.projects, required: true), Date("date", "Date", required: true), Number("hours", "Hours", min: 0.25, max: 24, step: 0.25, required: true), Input("note", "Note", multiline: true, maxLength: 500)], submit: "Log time")
+tabs = Tabs([Tab("This week", [entries]), Tab("By project", [chart])])
+entries = Table(data.entries, [Col("Date", date(item.date)), Col("Project", item.project), Col("Hours", number(item.hours, 2)), Col("Note", item.note)], actions: [Button("Delete", "delete_entry", values: {id: item.id}, tone: "danger", confirm: "Delete this entry?")])
+chart = BarChart(data.by_project, item.project, item.hours)

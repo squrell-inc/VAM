@@ -1,0 +1,60 @@
+{
+ "type": "object",
+ "properties": {
+  "products": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "levels": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "sku": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "on_hand": {
+      "type": "integer"
+     },
+     "low": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  "movements": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "date": {
+      "type": "string",
+      "format": "date"
+     },
+     "sku": {
+      "type": "string"
+     },
+     "qty": {
+      "type": "integer"
+     },
+     "direction": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ }
+}

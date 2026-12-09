@@ -1,0 +1,5 @@
+# expect: operator_not_allowed
+# args: --schema tests/petty.schema.json
+root = Page("Totals", [a, b])
+a = Stat("Total", data.totals.balance + data.totals.month)
+b = Text(data.totals.pending > 0 ? "Waiting" : "Clear")
