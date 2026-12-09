@@ -4,7 +4,8 @@ code: DB
 lane: feat/artifacts-dashboard
 phase: 2b
 title: Dashboard, pins and refresh
-status: verified
+status: shipped
+shipped_at: 2026-12-09
 verified_at: 2026-12-09 (all DB requirements met; VAM PRs 367, 368, 369, Squrell-App PR 86)
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
