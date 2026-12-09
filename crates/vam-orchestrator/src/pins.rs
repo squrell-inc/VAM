@@ -429,6 +429,28 @@ impl SqliteWorkflowStore {
         Ok(n > 0)
     }
 
+    /// Startup sweep: a pin still `running` whose run is missing or already ended is `failed`.
+    /// It covers a vamd crash between [`Self::claim_refresh`] and the run row being written, and
+    /// a run that ended while vamd was down. Call it only at start, before requests are served,
+    /// so no refresh is mid-claim. Returns how many pins changed.
+    pub fn fail_orphan_refreshes(&self) -> Result<usize, OrchestratorError> {
+        let live = crate::receipt::TERMINAL_STATES
+            .iter()
+            .map(|s| format!("'{s}'"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let conn = self.pins_conn()?;
+        let n = conn.execute(
+            &format!(
+                "UPDATE pins SET refresh_state = 'failed', refresh_error = ?1
+                 WHERE refresh_state = 'running' AND (refresh_run_id IS NULL OR refresh_run_id NOT IN
+                   (SELECT run_id FROM runs WHERE state NOT IN ({live})))"
+            ),
+            params![REASON_FAILED],
+        )?;
+        Ok(n)
+    }
+
     /// The pin a refresh run holds as `running`.
     pub fn pin_of_refresh_run(&self, run_id: &str) -> Result<Option<PinRow>, OrchestratorError> {
         let conn = self.pins_conn()?;
