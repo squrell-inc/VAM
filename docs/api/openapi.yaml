@@ -1138,6 +1138,85 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/PinError" }
 
+  /v1/pins/{id}/stored-call:
+    get:
+      summary: Read whether a pinned card can keep fresh by its stored call
+      description: |
+        For a tool card pin made from a read host tool call (an MCP connector tool or a broker
+        export). `state` is `eligible` (the person may agree), `active` (agreed), `stopped`
+        (`reason` is `tool_not_read`, `connection_gone` or `args_changed`: agree again) or
+        `not_eligible` (`reason` is what PUT would refuse with). The labels build the consent
+        text. Only the pinning person: anyone else gets 404. Times are unix seconds. Scope
+        `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The stored-call state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StoredCall" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such pin, or the caller does not own it." }
+    put:
+      summary: Agree to keep a pinned card fresh by its stored call
+      description: |
+        `{consent: true, timer_minutes: null | integer}`. Stores the call (source, connection or
+        broker, tool, arguments and their SHA-256) and answers in the GET shape with `state`
+        `active`. Checks, in order: the pin is the caller's (404), the body (400), then 409
+        `FailedPrecondition` with `reason` `no_tool_call`, `not_host_tool`,
+        `connection_not_yours`, `needs_reauth` or `not_read_only` (the MCP tool class is
+        owner-confirmed read, or the broker export `side_effect` is read), then `timer_minutes`
+        below `floor_minutes` (400 `InvalidArgument`). A stopped call is agreed again with the
+        same request. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consent]
+              properties:
+                consent: { type: boolean, enum: [true] }
+                timer_minutes: { type: integer, nullable: true, minimum: 0 }
+      responses:
+        "200":
+          description: The stored call, `state` `active`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StoredCall" }
+        "400": { description: "`InvalidArgument`: no consent, a timer that is not a whole number, or below `floor_minutes`." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such pin, or the caller does not own it." }
+        "409":
+          description: "`FailedPrecondition`; `reason` names why the call cannot be kept fresh."
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, reason]
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  retryable: { type: boolean }
+                  reason: { type: string, enum: [no_tool_call, not_host_tool, connection_not_yours, needs_reauth, not_read_only] }
+    delete:
+      summary: Withdraw the stored call of a pinned card
+      description: |
+        Deletes the stored call (also when there is none). Later refreshes of the pin take the
+        agent-run path. Scope `runs:write`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404": { description: "No such pin, or the caller does not own it." }
+
   /v1/node/theme:
     get:
       summary: Read the org theme
@@ -10899,6 +10978,20 @@ components:
         runId: { type: string, description: "Kind `tool_card`: the run that posted the card." }
         callId: { type: string, description: "Kind `tool_card`: the card event's call id." }
         size: { type: string, enum: [s, m, l] }
+    StoredCall:
+      type: object
+      required: [state, floor_minutes]
+      properties:
+        state: { type: string, enum: [eligible, active, stopped, not_eligible] }
+        reason:
+          type: string
+          nullable: true
+          description: "`stopped`: `tool_not_read`, `connection_gone` or `args_changed`. `not_eligible`: `no_tool_call`, `not_host_tool`, `connection_not_yours`, `needs_reauth` or `not_read_only`."
+        tool_label: { type: string, nullable: true, description: "The vendor tool name, for the consent text." }
+        connection_label: { type: string, nullable: true, description: "The connection or broker id." }
+        timer_minutes: { type: integer, nullable: true }
+        floor_minutes: { type: integer, description: "The least `timer_minutes` (`VAMD_PIN_REFRESH_FLOOR_SECS`, rounded up to whole minutes)." }
+        last_ok_at: { type: integer, nullable: true, description: Unix seconds. }
     PinError:
       type: object
       required: [code, message]
@@ -10931,12 +11024,14 @@ components:
         toolCard:
           type: object
           description: "Kind `tool_card`; absent when the run or its card event is gone."
-          required: [tool, jig, ir, data, runId, callId, createdAt]
+          required: [tool, data, runId, callId, createdAt]
           properties:
             tool: { type: string }
             skill: { type: string }
-            jig: { type: string }
-            ir: { type: object, additionalProperties: true }
+            jig: { type: string, description: "A skill card. Absent on the built-in data card." }
+            ir: { type: object, additionalProperties: true, description: "A skill card. Absent on the built-in data card." }
+            template: { type: string, description: "`vam.data` for the built-in data card of a read host tool (SR-R47); absent on a skill card." }
+            page: { type: object, additionalProperties: true, description: "The data card's drawn page (the lane 1 `CleanPage`), from the Blocks template and `data`; absent on a skill card." }
             data: { type: object, additionalProperties: true }
             runId: { type: string }
             callId: { type: string }

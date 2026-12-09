@@ -29,6 +29,12 @@ pub fn routes() -> Router<AppState> {
             axum::routing::post(super::pin_refresh::refresh_pin),
         )
         .route(
+            "/v1/pins/{id}/stored-call",
+            get(super::pin_stored_call::get_stored_call)
+                .put(super::pin_stored_call::put_stored_call)
+                .delete(super::pin_stored_call::delete_stored_call),
+        )
+        .route(
             "/v1/pins/{id}",
             axum::routing::patch(patch_pin).delete(delete_pin),
         )
@@ -60,6 +66,19 @@ fn parse_body(raw: &Bytes) -> Result<Value, ApiError> {
 pub(crate) fn tool_card_json(state: &AppState, row: &PinRow) -> Option<Value> {
     let (run, call) = (row.run_id.as_deref()?, row.call_id.as_deref()?);
     let ev = state.store.find_tool_card_event(run, call).ok().flatten()?;
+    if ev.template == crate::outbox::data_card::TEMPLATE_ID {
+        // The built-in data card: its template, data and drawn page, no `jig` or `ir` (SR-R47).
+        return Some(json!({
+            "tool": ev.tool,
+            "skill": ev.skill,
+            "template": ev.template,
+            "data": ev.data,
+            "page": ev.page,
+            "runId": run,
+            "callId": call,
+            "createdAt": ev.created_at,
+        }));
+    }
     Some(json!({
         "tool": ev.tool,
         "skill": ev.skill,

@@ -64,7 +64,7 @@ model, under a 5-minute floor and an hourly cap. Every refresh leaves a record.
 
 **SR-R1** WHEN vamd starts THE SYSTEM SHALL create `pin_stored_calls` with the columns of design section 3, keyed by `pin_id`.
 Proves: Unproven (unit test: vam-orchestrator pin_stored_calls table)
-Status: pending
+Status: met
 
 **SR-R2** WHEN the pinning person sends `GET /v1/pins/{pin_id}/stored-call` THE SYSTEM SHALL answer `{state, reason?, tool_label, connection_label, timer_minutes, floor_minutes, last_ok_at}`, `state` one of `eligible`, `active`, `stopped`, `not_eligible`.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine
@@ -74,7 +74,7 @@ Status: pending
 **SR-R3** WHEN anyone but the pinning person sends a stored-call route or the stored-call refresh for a pin THE SYSTEM SHALL answer 404 `NotFound`.
 Proves: Unproven (unit test: vam-orchestrator stored call owner only)
 Contract: GET, PUT, DELETE /v1/pins/{pin_id}/stored-call, 404
-Status: pending
+Status: met
 
 **SR-R4** WHEN the pinning person sends `PUT /v1/pins/{pin_id}/stored-call` `{consent: true, timer_minutes}` for an eligible or stopped pin THE SYSTEM SHALL store the row from the pin (agent, source `mcp` or `broker`, connection or broker, tool, `args_json`, SHA-256 `args_digest`, `timer_minutes`).
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine
@@ -88,7 +88,7 @@ Status: pending
 **SR-R5** WHEN `timer_minutes` is not null and is below the floor THE SYSTEM SHALL answer 400 `InvalidArgument` and store nothing.
 Proves: Unproven (unit test: vam-orchestrator stored call timer floor)
 Contract: PUT /v1/pins/{pin_id}/stored-call, 400
-Status: pending
+Status: met
 
 **SR-R6** WHEN the pinned tool is not read class (MCP not owner-confirmed class 1, or broker `side_effect` not read) THE SYSTEM SHALL answer 409 `FailedPrecondition` reason `not_read_only`.
 Proves: a-stored-call-whose-tool-turns-to-write-stops-and-says-why
@@ -98,27 +98,27 @@ Status: pending
 **SR-R7** WHEN the pinned tool is not a host tool (a guest REST connector or a builtin) THE SYSTEM SHALL answer 409 `FailedPrecondition` reason `not_host_tool`.
 Proves: a-card-from-a-guest-rest-connector-cannot-keep-fresh
 Contract: PUT /v1/pins/{pin_id}/stored-call, 409
-Status: pending
+Status: met
 
 **SR-R8** WHEN the pinned call's connection is not the caller's own THE SYSTEM SHALL answer 409 `FailedPrecondition` reason `connection_not_yours`.
 Proves: a-card-on-someone-elses-connection-cannot-keep-fresh
 Contract: PUT /v1/pins/{pin_id}/stored-call, 409
-Status: pending
+Status: met
 
 **SR-R9** WHEN the connection is `needs_reauth` THE SYSTEM SHALL answer 409 `FailedPrecondition` reason `needs_reauth`.
 Proves: Unproven (unit test: vam-orchestrator stored call consent needs reauth)
 Contract: PUT /v1/pins/{pin_id}/stored-call, 409
-Status: pending
+Status: met
 
 **SR-R10** WHEN the pin carries no tool call (a page or inbox pin) THE SYSTEM SHALL answer 409 `FailedPrecondition` reason `no_tool_call`.
 Proves: Unproven (unit test: vam-orchestrator stored call no tool call)
 Contract: PUT /v1/pins/{pin_id}/stored-call, 409
-Status: pending
+Status: met
 
 **SR-R11** WHEN the pinning person sends `DELETE /v1/pins/{pin_id}/stored-call` THE SYSTEM SHALL delete the row and answer 204, and later refreshes of that pin SHALL take 2b's agent-run path.
 Proves: a-pin-with-no-stored-call-refreshes-by-an-agent-run
 Contract: DELETE /v1/pins/{pin_id}/stored-call, 204
-Status: pending
+Status: met
 
 **SR-R12** WHEN the pin's stored-call state is `eligible` THE SYSTEM SHALL have the app show host-worded consent built from the labels, e.g. "Keep this card fresh by reading *list_issues* from **your** Linear.", with a timer choice no shorter than `floor_minutes`, and send PUT only on agree.
 Proves: a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
@@ -128,7 +128,7 @@ Status: pending
 Proves: a-pin-with-no-stored-call-refreshes-by-an-agent-run
 Contract: POST /v1/pins/{pin_id}/refresh, 202
 Note: design section 4 lists 409 `no_stored_call`; it is replaced because, per design question 10, the route is shared and falls back to an agent run.
-Status: pending
+Status: met
 
 **SR-R14** WHEN the refresh route takes the stored-call path THE SYSTEM SHALL accept an optional body `{trigger: "open"|"click"|"timer"}`, default `click`, and answer 200 `{status, reason?, data, data_at, next_allowed_at}`.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine
@@ -208,7 +208,7 @@ Status: pending
 
 **SR-R31** WHEN vamd starts THE SYSTEM SHALL add kind `stored_refresh` and the nullable columns for the fields of SR-R30 to lane 4's shared `page_app_calls` (AP-R7), with rows keyed by pin and `page_id`, `session_id` and `version` null.
 Proves: Unproven (unit test: vam-orchestrator stored_refresh call record kind)
-Status: pending
+Status: met
 
 **SR-R40** WHEN a vendor call is counted and `hour_started_at` is null or more than an hour old THE SYSTEM SHALL set `calls_this_hour` to 0 and `hour_started_at` to now before counting it.
 Proves: a-person-over-the-hourly-refresh-cap-is-told-to-wait
@@ -222,7 +222,7 @@ Status: pending
 **SR-R42** WHEN `GET /v1/pins/{pin_id}/stored-call` answers `not_eligible` THE SYSTEM SHALL return as `reason` the value PUT would refuse with: `not_read_only`, `not_host_tool`, `connection_not_yours`, `needs_reauth` or `no_tool_call`.
 Proves: a-card-from-a-guest-rest-connector-cannot-keep-fresh
 Contract: GET /v1/pins/{pin_id}/stored-call, 200
-Status: pending
+Status: met
 
 **SR-R32** WHEN `GET /v1/pins` builds a tool card pin with a stored call that has `last_ok_at` THE SYSTEM SHALL return `last_result_json` as the card's data and `last_ok_at` as its time.
 Proves: a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
@@ -231,7 +231,7 @@ Status: pending
 
 **SR-R33** WHEN a pin or its page or Space is deleted THE SYSTEM SHALL delete its stored-call row with 2b's delete.
 Proves: Unproven (unit test: vam-orchestrator stored call follows pin delete)
-Status: pending
+Status: met
 
 **SR-R34** WHEN the dashboard opens THE SYSTEM SHALL have the app send `trigger: "open"` for each mounted tile with an active stored call, and `click` when Refresh is pressed.
 Proves: a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it
@@ -255,11 +255,11 @@ Status: pending
 
 **SR-R44** WHEN a data card is built from a JSON result THE SYSTEM SHALL shape `data` as `{title, fields, columns, rows, total}`: `title` the tool label; `fields` up to 20 top-level scalar fields as label and text value; `rows` the result itself if it is a list, else its first list of objects, at most 50 rows; `columns` the first 6 keys of the first row; every value as text of at most 200 characters (nested values as compact JSON); `total` the row count before the cut; and keep shaped `data` within 16 KiB by dropping rows, setting `trimmed {path, total, kept}` as for skill cards.
 Proves: Unproven (unit test: vam-orchestrator data card shape and caps)
-Status: pending
+Status: met
 
 **SR-R45** WHEN the result is not JSON, or is JSON with no scalar field and no list of objects, THE SYSTEM SHALL put its first 2000 characters in `data.text` and render that text alone; WHEN the result text is over the skill card source cap (`MAX_TRIM_SOURCE_BYTES`) THE SYSTEM SHALL emit `card.skipped` reason `result_too_large` instead.
 Proves: Unproven (unit test: vam-orchestrator data card text fallback and too large)
-Status: pending
+Status: met
 
 **SR-R46** WHEN the host tool is not read class, is a guest REST connector or builtin, or declares a skill `show` card THE SYSTEM SHALL emit no data card; a `show` card SHALL be attached exactly as today, and no Jig card changes.
 Proves: a-stored-call-whose-tool-turns-to-write-stops-and-says-why (a call after the turn to write shows no new card); unit test vam-orchestrator data card not for write tools and skill cards unchanged

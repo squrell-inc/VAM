@@ -629,6 +629,18 @@ impl SessionSecurityContext {
                 &verify_call_id,
                 &response.text_result,
             );
+            // A read host tool with no `show` card gets the built-in data card (SR-R43).
+            crate::outbox::attach_data_card(
+                store,
+                &self.session_id,
+                &run_id,
+                crate::outbox::Call {
+                    tool: &verify_tool,
+                    id: &verify_call_id,
+                    occurrence: "",
+                },
+                &response.text_result,
+            );
         }
         // Settle whatever the send points did not: the row ends `confirmed` with the final
         // (redacted, framed) response, or `failed`/`unknown`.

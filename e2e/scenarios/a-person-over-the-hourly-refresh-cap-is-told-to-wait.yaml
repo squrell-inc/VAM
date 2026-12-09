@@ -18,9 +18,9 @@ when:
   - connector-connect: { id: linear, piece: mock-linear-server, as: org-member }
   - chat: { text: "e2e-step:read Read my issues", agent: agent-that-reads-linear, as: org-member }
   - expect: { run: succeeded }
-  - expect: { event: outbox.card, fields: { data.template: vam.data, data.callId: mock_a-person-over-the-hourly-refresh-cap-is-told-to-wait_1_read_1 } }
+  - expect: { event: outbox.card, fields: { data.template: vam.data, data.callId: mock_a-person-over-the-hourly-refresh-cap-is-told-to-wait_1_read_0 } }
   - identity-request: { as: org-member, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
-  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{run}}", callId: mock_a-person-over-the-hourly-refresh-cap-is-told-to-wait_1_read_1 }, remember: { field: pinId, as: pin } }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{run}}", callId: mock_a-person-over-the-hourly-refresh-cap-is-told-to-wait_1_read_0 }, remember: { field: pinId, as: pin } }
   - identity-request: { as: org-member, credential: key, method: put, path: "/v1/pins/{{pin}}/stored-call", status: 200, body: { consent: true, timer_minutes: null }, fields: { state: active } }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pins/{{pin}}/refresh", status: 200, body: { trigger: click }, fields: { status: refreshed } }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pins/{{pin}}/refresh", status: 200, body: { trigger: click }, fields: { status: refreshed } }
@@ -39,4 +39,4 @@ mock:
   - when: { step: read, stepStart: true }
     reply: { toolCall: { name: linear__list_issues, args: {} } }
 status: pending
-expectFail: { step: when.4, class: product }
+expectFail: { step: when.8, class: product }

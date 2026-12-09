@@ -103,7 +103,9 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
 }
 
 /// Nullable columns added to `page_app_calls` for kind `outside_action` (OA-R30).
-const CALL_RECORD_COLUMNS: [(&str, &str); 8] = [
+const CALL_RECORD_COLUMNS: [(&str, &str); 10] = [
+    ("pin_id", "TEXT"),
+    ("refresh_trigger", "TEXT"),
     ("confirm_id", "TEXT"),
     ("expires_at", "INTEGER"),
     ("tool", "TEXT"),
@@ -908,10 +910,27 @@ mod tests {
             "args_sha256",
             "reason",
             "bytes",
+            "pin_id",
+            "refresh_trigger",
         ] {
             assert_eq!(get(nullable).2, 0, "{nullable} must be nullable");
         }
         assert_eq!(get("kind").3.as_deref(), Some("'app_call'"));
+        // SR-R31: a stored-call refresh row is keyed by pin, with page, session and version null.
+        conn.execute(
+            "INSERT INTO page_app_calls (call_id, kind, pin_id, space_id, user_id, status, tool,
+                connection_id, args_sha256, refresh_trigger, reason, bytes, created_at)
+             VALUES ('sr1', 'stored_refresh', 'pn_1', '', 'u', 'refreshed', 'list_issues', 'linear',
+                'abc', 'click', NULL, 12, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO page_app_calls (call_id, kind, pin_id, space_id, user_id, status, created_at)
+             VALUES ('sr2', 'stored_refresh', 'pn_1', '', 'u', 'kept', 2)",
+            [],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO page_app_calls (call_id, kind, space_id, user_id, status, created_at)
              VALUES ('c1', 'other', 'sp', 'u', 'ok', 1)",

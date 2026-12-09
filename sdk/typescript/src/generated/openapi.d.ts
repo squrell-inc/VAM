@@ -2457,6 +2457,204 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pins/{id}/stored-call": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read whether a pinned card can keep fresh by its stored call
+         * @description For a tool card pin made from a read host tool call (an MCP connector tool or a broker
+         *     export). `state` is `eligible` (the person may agree), `active` (agreed), `stopped`
+         *     (`reason` is `tool_not_read`, `connection_gone` or `args_changed`: agree again) or
+         *     `not_eligible` (`reason` is what PUT would refuse with). The labels build the consent
+         *     text. Only the pinning person: anyone else gets 404. Times are unix seconds. Scope
+         *     `runs:write`.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The stored-call state. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["StoredCall"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Agree to keep a pinned card fresh by its stored call
+         * @description `{consent: true, timer_minutes: null | integer}`. Stores the call (source, connection or
+         *     broker, tool, arguments and their SHA-256) and answers in the GET shape with `state`
+         *     `active`. Checks, in order: the pin is the caller's (404), the body (400), then 409
+         *     `FailedPrecondition` with `reason` `no_tool_call`, `not_host_tool`,
+         *     `connection_not_yours`, `needs_reauth` or `not_read_only` (the MCP tool class is
+         *     owner-confirmed read, or the broker export `side_effect` is read), then `timer_minutes`
+         *     below `floor_minutes` (400 `InvalidArgument`). A stopped call is agreed again with the
+         *     same request. Scope `runs:write`.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        consent: true;
+                        timer_minutes?: number | null;
+                    };
+                };
+            };
+            responses: {
+                /** @description The stored call, `state` `active`. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["StoredCall"];
+                    };
+                };
+                /** @description `InvalidArgument`: no consent, a timer that is not a whole number, or below `floor_minutes`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `FailedPrecondition`; `reason` names why the call cannot be kept fresh. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            code: string;
+                            message: string;
+                            retryable?: boolean;
+                            /** @enum {string} */
+                            reason: "no_tool_call" | "not_host_tool" | "connection_not_yours" | "needs_reauth" | "not_read_only";
+                        };
+                    };
+                };
+            };
+        };
+        post?: never;
+        /**
+         * Withdraw the stored call of a pinned card
+         * @description Deletes the stored call (also when there is none). Later refreshes of the pin take the
+         *     agent-run path. Scope `runs:write`.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/node/theme": {
         parameters: {
             query?: never;
@@ -15050,6 +15248,21 @@ export interface components {
             /** @enum {string} */
             size?: "s" | "m" | "l";
         };
+        StoredCall: {
+            /** @enum {string} */
+            state: "eligible" | "active" | "stopped" | "not_eligible";
+            /** @description `stopped`: `tool_not_read`, `connection_gone` or `args_changed`. `not_eligible`: `no_tool_call`, `not_host_tool`, `connection_not_yours`, `needs_reauth` or `not_read_only`. */
+            reason?: string | null;
+            /** @description The vendor tool name, for the consent text. */
+            tool_label?: string | null;
+            /** @description The connection or broker id. */
+            connection_label?: string | null;
+            timer_minutes?: number | null;
+            /** @description The least `timer_minutes` (`VAMD_PIN_REFRESH_FLOOR_SECS`, rounded up to whole minutes). */
+            floor_minutes: number;
+            /** @description Unix seconds. */
+            last_ok_at?: number | null;
+        };
         PinError: {
             /** @description `space_busy`, `refresh_running` or `refresh_cap`. */
             code: string;
@@ -15082,8 +15295,16 @@ export interface components {
             toolCard?: {
                 tool: string;
                 skill?: string;
-                jig: string;
-                ir: {
+                /** @description A skill card. Absent on the built-in data card. */
+                jig?: string;
+                /** @description A skill card. Absent on the built-in data card. */
+                ir?: {
+                    [key: string]: unknown;
+                };
+                /** @description `vam.data` for the built-in data card of a read host tool (SR-R47); absent on a skill card. */
+                template?: string;
+                /** @description The data card's drawn page (the lane 1 `CleanPage`), from the Blocks template and `data`; absent on a skill card. */
+                page?: {
                     [key: string]: unknown;
                 };
                 data: {

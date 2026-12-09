@@ -16,6 +16,9 @@ use crate::workflow::SqliteWorkflowStore;
 pub const KIND_APP_CALL: &str = "app_call";
 /// The `kind` of an outside-effect action (OA-R30, design `pages-actions.md` section 3).
 pub const KIND_OUTSIDE_ACTION: &str = "outside_action";
+/// The `kind` of a stored-call refresh of a pinned card (SR-R30, SR-R31): keyed by `pin_id`, with
+/// `page_id`, `session_id` and `version` null.
+pub const KIND_STORED_REFRESH: &str = "stored_refresh";
 /// Prefix of a confirm id (`oc_...`).
 pub const CONFIRM_PREFIX: &str = "oc_";
 pub const CALL_PREFIX: &str = "pc_";
