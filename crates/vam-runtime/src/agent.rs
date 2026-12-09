@@ -490,14 +490,7 @@ async fn run_react_loop(
     // part the host recorded before a compaction.
     let context_window = context_window_from_inputs(inputs);
     let mut usage_tracker = crate::compaction::UsageTracker::default();
-    let mut clear_floor = if messages
-        .get(1)
-        .is_some_and(vam_spec::compaction::is_summary_message)
-    {
-        messages.len()
-    } else {
-        0
-    };
+    let mut clear_floor = initial_clear_floor(&messages);
     let mut compaction_backoff = 0usize;
     // Originals of cleared results, for `memory`. New per run, so a resume or a
     // follow-up task starts empty (MC-R11).
@@ -3274,6 +3267,20 @@ fn extract_workspace_path(content: &str) -> Option<String> {
     None
 }
 
+/// Where clearing may start on a resumed thread: after everything when its history opens with a
+/// compaction summary (right after the one or two system messages, HB-R23), else 0.
+fn initial_clear_floor(messages: &[ChatMessage]) -> usize {
+    let lead = crate::instruction::leading_system_count(messages);
+    if messages
+        .get(lead)
+        .is_some_and(vam_spec::compaction::is_summary_message)
+    {
+        messages.len()
+    } else {
+        0
+    }
+}
+
 /// Swaps the leading system messages for freshly built ones (a playbook start, HB-R24).
 fn replace_system_messages(
     messages: &mut Vec<ChatMessage>,
@@ -3771,6 +3778,32 @@ mod prompt_tests {
         .iter()
         .map(|s| s.to_string())
         .collect()
+    }
+
+    #[test]
+    fn clear_floor_finds_the_summary_after_both_system_messages() {
+        let m = |role: &str, content: &str| ChatMessage {
+            role: role.into(),
+            content: content.into(),
+            tool_calls: vec![],
+            tool_call_id: String::new(),
+        };
+        let summary = vam_spec::compaction::summary_message("earlier work", &[]);
+        let two = vec![
+            m("system", "STATIC"),
+            m("system", "PER RUN"),
+            summary.clone(),
+            m("user", "next"),
+        ];
+        assert_eq!(initial_clear_floor(&two), two.len());
+        let one = vec![m("system", "STATIC"), summary, m("user", "next")];
+        assert_eq!(initial_clear_floor(&one), one.len());
+        let plain = vec![
+            m("system", "STATIC"),
+            m("system", "PER RUN"),
+            m("user", "next"),
+        ];
+        assert_eq!(initial_clear_floor(&plain), 0);
     }
 
     #[test]
