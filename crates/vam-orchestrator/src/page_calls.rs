@@ -418,6 +418,29 @@ impl SqliteWorkflowStore {
         )?)
     }
 
+    /// The `state` of the newest successful call on a page whose stored answer is still kept
+    /// (24 h, AP-R21); `None` when there is none (AP-R35).
+    pub fn newest_call_state(&self, page_id: &str) -> Result<Option<Value>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT response_json FROM page_app_calls \
+             WHERE page_id = ?1 AND kind = ?2 AND status = ?3 AND response_json IS NOT NULL \
+             ORDER BY created_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map(params![page_id, KIND_APP_CALL, status::OK], |r| {
+            r.get::<_, String>(0)
+        })?;
+        for text in rows {
+            let state = Reply::from_stored(&text?)
+                .and_then(|reply| reply.body.get("state").cloned())
+                .filter(Value::is_object);
+            if state.is_some() {
+                return Ok(state);
+            }
+        }
+        Ok(None)
+    }
+
     /// The calls that ran on a session, oldest first (a run's receipt lists them, AP-R24).
     pub fn app_calls_for_session(
         &self,
@@ -746,6 +769,63 @@ mod tests {
                 &reply,
             )
             .unwrap();
+    }
+
+    fn end_ok(store: &SqliteWorkflowStore, call_id: &str, state: Value) {
+        let reply = Reply::ok(json!({ "status": "ok", "state": state }));
+        store
+            .finish_app_call(
+                call_id,
+                &Finish {
+                    status: status::OK,
+                    error_code: None,
+                    exit_code: Some(0),
+                    stderr_tail: None,
+                    session_id: Some("sess-1"),
+                    cold_start: false,
+                    release_key: false,
+                },
+                &reply,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn the_newest_successful_call_state_wins_and_failures_and_expired_answers_do_not() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        assert_eq!(store.newest_call_state("pg_1").unwrap(), None);
+        let (a, b, c, d) = (
+            new_row(&store, "a"),
+            new_row(&store, "b"),
+            new_row(&store, "c"),
+            new_row(&store, "d"),
+        );
+        end_ok(&store, &a, json!({ "count": 1 }));
+        end_ok(&store, &b, json!({ "count": 2 }));
+        end_with_tail(&store, &c);
+        for (id, at) in [(&a, 100), (&b, 200), (&c, 300), (&d, 400)] {
+            age(&store, id, at);
+        }
+        // `d` is still running (no answer), `c` failed: `b` is the newest success.
+        assert_eq!(
+            store.newest_call_state("pg_1").unwrap(),
+            Some(json!({ "count": 2 }))
+        );
+        // Another page's calls are not read.
+        assert_eq!(store.newest_call_state("pg_2").unwrap(), None);
+        // Once `b`'s answer is emptied (past its 24 h), `a` is the newest that is kept.
+        store
+            .spaces_conn()
+            .unwrap()
+            .execute(
+                "UPDATE page_app_calls SET response_json = NULL WHERE call_id = ?1",
+                params![b],
+            )
+            .unwrap();
+        assert_eq!(
+            store.newest_call_state("pg_1").unwrap(),
+            Some(json!({ "count": 1 }))
+        );
     }
 
     #[test]

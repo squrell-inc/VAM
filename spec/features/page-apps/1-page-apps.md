@@ -232,7 +232,7 @@ Status: met
 **AP-R35** WHEN lane 2's page-version GET returns an app page THE SYSTEM SHALL render it with the snapshot from the workspace HEAD (unless a data folder is declared (DF), in which case the snapshot lives in it) with no VM, or, while a session is live, with the `state` of the newest successful call on that page (from `page_app_calls`), and with its empty state when there is none.
 Proves: an-app-page-opens-with-its-newest-data-and-no-machine
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **AP-R36** WHEN the app page sends bridge `action` THE SYSTEM SHALL have Squrell-App post the call with a new `Idempotency-Key`, answer `result {clickId, ok, message}` with `result.message` as text, then re-read the page-version GET and rebuild the frame with `restore`.
 Proves: an-app-button-shows-a-tick-and-the-new-data
