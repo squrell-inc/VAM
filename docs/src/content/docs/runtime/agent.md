@@ -12,6 +12,7 @@ proves:
   - invalid-call-is-resampled-once-before-a-typed-error
   - tool-descriptions-carry-one-example-when-enabled
   - crates/vam-runtime/src/skill_index.rs::generate_is_sorted_unique_and_escaped
+  - a-loaded-skill-comes-back-in-the-tool-result-not-the-system-prompt
 ---
 
 The loop runs inside the guest for each prompt task (`run_react_loop`, `crates/vam-runtime/src/agent.rs:36`).
@@ -30,10 +31,18 @@ The system text is built from layers:
 3. Machine facts and tool guidance (`src/instruction.rs:134,187`).
 4. The skill catalog and, for a bound playbook, its procedure (`agent.rs:88-96`).
 
+Layers 1-4 and the playbook offer form the static system message. The pinned context and the memory map form a
+second, per-run system message (see [Inference](/runtime/inference/), Prompt caching).
+
 ## Skills
 
 A skill is a folder under `/mnt/drive9/skills/<skill-id>/` whose entry file is `SKILLS.md`
 (`src/skills.rs:148`; the sample is `crates/vam-runtime/SKILLS.md`). The model calls `load_skill` to read one.
+The skill's text comes back in the `load_skill` result (`Loaded skill '<id>'.` then the text); the system
+messages are not rewritten, so the cached prefix survives the load. The skill's tools that the host advertises
+are added after every tool already offered (`task_complete` included), sorted by name, and Cedar still decides
+every call. A resume or a playbook start rebuilds the system messages, with loaded skills' text in the static
+one, and the tools in boot order, which may break the cached prefix once.
 For a large documentation tree the runtime writes an `INDEX.md` (`src/skill_index.rs`) and tells the model to
 `grep` it before it globs (`src/instruction.rs:413`). MCP connections are preloaded: their tools are offered on
 the first turn.
