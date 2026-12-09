@@ -957,6 +957,9 @@ pub async fn spawn_session_brokers(
                             prompt_tokens,
                             completion_tokens,
                             cost_micro: spend_micro.unwrap_or(0),
+                            cache_read_tokens: if cache.unknown { 0 } else { cache.read },
+                            cache_write_tokens: if cache.unknown { 0 } else { cache.written },
+                            cache_reported: !cache.unknown,
                         })
                     {
                         tracing::warn!(run_id = bound, %error, "could not record the served model");
