@@ -2,7 +2,8 @@
 id: a-retried-outside-action-confirm-never-sends-twice
 title: A retried outside action confirm never sends twice
 description: >
-  The owner confirms an action: 200 done. The same decision sent again answers 409 and the mock
+  The owner confirms an action (pending_approval, as the Linear connector asks) and approves it.
+  The same decision sent again answers 409 and the mock
   Linear server has still seen exactly one save_issue. A cancel after the confirm also answers
   409.
 tags: [chat, apps, connectors]
@@ -26,10 +27,12 @@ when:
   - identity-request: { as: org-member, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Tickets } }
 then:
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/mark_done/start", status: 200, body: { values: { ticket: "ENG-12" }, idempotency_key: k1 }, fields: { confirm_id: { matches: "^oc_" }, expires_at: { present: true }, confirm.action_label: Mark the ticket done, confirm.effect: write, confirm.args.0.name: id, confirm.args.0.value: ENG-12 }, remember: { field: confirm_id, as: cid } }
-  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/confirm/{{cid}}", status: 200, body: { decision: confirm }, fields: { status: done } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/confirm/{{cid}}", status: 200, body: { decision: confirm }, fields: { status: pending_approval } }
+  - expect: { approval: pending, tool: linear__save_issue }
+  - approve: { as: org-member }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/confirm/{{cid}}", status: 409, body: { decision: confirm }, fields: { errorCode: { present: true } } }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/confirm/{{cid}}", status: 409, body: { decision: cancel }, fields: { errorCode: { present: true } } }
-  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, has: [tool=save_issue], count: 1 } }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, with: "tool=save_issue", count: 1 } }
 guards:
   - vam:crates/vam-orchestrator/src/page_publish.rs
   - vam:crates/vam-orchestrator/src/api/pages.rs
@@ -120,5 +123,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-expectFail: { step: then.1, class: product }
-status: pending
+status: active

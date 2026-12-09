@@ -57,7 +57,7 @@ path, and records it on the receipt and the call records.
 
 **OA-R1** WHEN `page_publish` checks a `page.json` with a non-empty `effects` map THE SYSTEM SHALL accept it if every entry is valid, in place of lane 4's `effects_not_supported` (AP-R3).
 Proves: an-outside-action-runs-after-the-owner-confirms
-Status: pending
+Status: met
 
 **OA-R2** WHEN an `effects` entry lacks a `label`, has a `tool` other than `{connection, name}` or `{broker, name}`, or has a name outside `[a-z][a-z0-9_]{0,39}` THE SYSTEM SHALL refuse it with `manifest_invalid` and a JSON pointer.
 Proves: a-page-with-a-bad-effects-entry-is-refused
@@ -73,7 +73,7 @@ Status: met
 
 **OA-R5** WHEN `page_publish` compiles `page.blocks` THE SYSTEM SHALL accept a `Button` or `Form` action name found in `effects` as well as in `actions` (BK-R55), so it may name an outside action.
 Proves: an-outside-action-runs-after-the-owner-confirms
-Status: pending
+Status: met
 
 **OA-R6** WHEN the frame sends bridge `action` with a name in the pinned version's `effects` THE SYSTEM SHALL have the app send `POST /v1/pages/{page_id}/actions/{name}/start` with body `{values, idempotency_key}` and a new key, never lane 4's call route.
 Proves: the-app-draws-the-outside-action-confirm-with-host-wording
@@ -82,7 +82,7 @@ Status: pending
 **OA-R7** WHEN the owner sends start for a name declared in the pinned version's `effects` with valid values THE SYSTEM SHALL write a call record of kind `outside_action`, status `awaiting_confirm`, `confirm_id` and `expires_at` 5 minutes on, send nothing to the tool, and answer 200 `{confirm_id, expires_at, confirm}`.
 Proves: an-outside-action-runs-after-the-owner-confirms
 Contract: POST /v1/pages/{page_id}/actions/{name}/start, 200
-Status: pending
+Status: met
 
 **OA-R8** WHEN vamd builds `confirm` THE SYSTEM SHALL fill `action_label` with the agent's label and `tool_label`, `connection_label`, `effect: "write"` and `args [{name, value}]` with vamd's own text from the built args.
 Proves: the-app-draws-the-outside-action-confirm-with-host-wording
@@ -137,17 +137,17 @@ Status: met
 
 **OA-R19** WHEN the decision is `confirm` THE SYSTEM SHALL use the Space's live session, starting one as lane 4 does if none is live, and send a host-started `ToolIntentRequest` with caller the owner through that session's intent path.
 Proves: an-outside-action-runs-after-the-owner-confirms
-Status: pending
+Status: met
 
 **OA-R20** WHEN the policy answers AUTHORIZED THE SYSTEM SHALL run the tool with the capability token through the effect journal, idempotency key from `confirm_id`, and answer 200 `{status: "done", result_summary, record_id}`.
 Proves: an-outside-action-runs-after-the-owner-confirms
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 200
-Status: pending
+Status: met
 
 **OA-R21** WHEN the policy answers SUSPENDED THE SYSTEM SHALL raise a normal approval request, answer 200 `{status: "pending_approval", approval_request_id, record_id}`, and run the tool only on approve.
 Proves: an-outside-action-the-policy-asks-about-waits-for-approval
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 200
-Status: pending
+Status: met
 
 **OA-R22** WHEN the policy denies the call THE SYSTEM SHALL set the record `denied`, send nothing, and answer 200 `{status: "denied", record_id}`.
 Proves: an-outside-action-the-policy-denies-is-shown-as-denied
@@ -186,11 +186,11 @@ Status: met
 **OA-R26** WHEN a decision is sent for a confirm already decided THE SYSTEM SHALL answer 409 and send nothing more.
 Proves: a-retried-outside-action-confirm-never-sends-twice
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 409
-Status: pending
+Status: met
 
 **OA-R27** WHEN the session or VM ends after the journal row is `sent` THE SYSTEM SHALL reconcile the outcome as for any write and never send it again blindly.
 Proves: a-retried-outside-action-confirm-never-sends-twice
-Status: pending
+Status: met
 
 **OA-R30** WHEN vamd starts THE SYSTEM SHALL add to lane 4's shared `page_app_calls` (AP-R7) kind `outside_action`, nullable columns `confirm_id` and `expires_at`, and statuses `awaiting_confirm`, `cancelled`, `expired`, `denied`, `pending_approval` and `done`.
 Proves: Unproven (unit test: vam-orchestrator outside_action call record kind)
@@ -198,7 +198,7 @@ Status: met
 
 **OA-R28** WHEN an outside action ends THE SYSTEM SHALL update its call record with page, tool, connection or broker, args digest, status, reason, bytes and time, and leave the normal decision row and journal row so it shows on the session's receipt.
 Proves: an-outside-action-runs-after-the-owner-confirms
-Status: pending
+Status: met
 
 **OA-R29** WHEN the confirm route answers or the confirm is cancelled THE SYSTEM SHALL have the app send bridge `result {clickId, ok, message}` to the frame, `ok` true only for `done`, with host text for the other statuses.
 Proves: the-app-draws-the-outside-action-confirm-with-host-wording
@@ -226,3 +226,5 @@ Squrell-App `e2e/outside-actions.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-09 | OA-R11, OA-R12, OA-R13, OA-R18, OA-R24, OA-R33 (`Proves:` lines) | A | coordinator, under Roshan's standing approval | | 11 scenarios merged into 8, proof only |
 | 2026-12-09 | `GET /v1/pages/{id}` `version.effects` | B | Roshan 2026-12-09 03:45Z (via coordinator) | | App pages return `version.effects: [name]` (names only), so the app knows which action names are outside effects (OA-R6) |
 | 2026-12-09 | `POST /v1/pages/{page_id}/actions/{name}/start` idempotency | A | coordinator, under Roshan's standing approval | | Idempotency of the start route mirrors lane 4's call route: a key reused with other values is 409 `idempotency_conflict`; a missing or invalid key is 400 `idempotency_key_missing` / `idempotency_key_invalid`; a replay is answered from the record and skips the rate limit |
+| 2026-12-09 | OA-R20, OA-R21, OA-R26 (`then` of an-outside-action-runs-after-the-owner-confirms, an-outside-action-the-policy-asks-about-waits-for-approval, a-retried-outside-action-confirm-never-sends-twice) | A | coordinator, under Roshan's standing approval (05:48Z) | | `mock-requests` on `/mcp` counts only requests `with: tool=save_issue` (one MCP call is several requests at that path), proof only |
+| 2026-12-09 | OA-R1, OA-R5, OA-R7, OA-R19, OA-R20, OA-R26, OA-R27, OA-R28 (`then` of an-outside-action-runs-after-the-owner-confirms, a-retried-outside-action-confirm-never-sends-twice) | B | coordinator, under Roshan's standing approval (05:48Z) | | approve step added; Linear save_issue is connector-ask; behaviour unchanged (the confirm answers `pending_approval`, the owner approves, then the call is sent once; page confirm and connector ask stay two gates) |
