@@ -182,6 +182,8 @@ pub enum Step {
     /// `restart-vamd: {}`: kills vamd and starts it again on the same port and state, then
     /// waits until it is healthy; durable state must survive.
     RestartVamd(Reserved),
+    /// `sleep: { secs }`: waits that long (1 to 60), for a timer on the node (an idle sweep).
+    Sleep(Sleep),
     /// `verify-receipt: { tamper, pack, file, trustedKeys }`: runs the built `vam` (`VAM_E2E_CLI`) offline over the
     /// latest run's receipt, or over its evidence pack with `pack: true`.
     VerifyReceipt(VerifyReceipt),
@@ -196,7 +198,7 @@ pub enum Step {
     DecideTogether(crate::engine::steer::DecideTogether),
     /// `kill-guest: {}`: SIGKILLs the latest run's guest (a crash, never a stop).
     KillGuest(crate::engine::effects::KillGuest),
-    /// `flood: { as, path, count }`: `count` quick GETs of `path` with one identity's key.
+    /// `flood: { as, path, count, method, body }`: `count` quick requests (GET unless `method`) of `path` with one identity's key.
     Flood(Flood),
     /// `set-node: { allowedModels, defaultModel, defaultGateway }`: the node's model settings for this scenario
     /// (`PUT /v1/node/allowed-models`); the runner restores its own at the next scenario.
@@ -543,6 +545,7 @@ impl<'de> Deserialize<'de> for Step {
             "start-playbook" => Step::StartPlaybook(val(v)?),
             "stop-session" => Step::StopSession(val(v)?),
             "restart-vamd" => Step::RestartVamd(val(v)?),
+            "sleep" => Step::Sleep(val(v)?),
             "verify-receipt" => Step::VerifyReceipt(val(v)?),
             "send" => Step::Send(val(v)?),
             "stop" => Step::Stop(val(v)?),
@@ -1219,12 +1222,22 @@ pub struct NodeScript {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Sleep {
+    pub secs: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Flood {
     /// Alias of the `org` piece whose key sends the requests; the bootstrap key when omitted.
     #[serde(rename = "as")]
     pub as_: Option<String>,
     pub path: String,
     pub count: u32,
+    /// HTTP method (`get` by default). A write goes out with a fresh `Idempotency-Key` per request.
+    pub method: Option<String>,
+    /// JSON body of every request (string values take the usual placeholders).
+    pub body: Option<serde_yaml::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1236,6 +1249,18 @@ pub struct FloodExpect {
     pub retry_after: Option<String>,
     /// `true`: after sleeping `Retry-After`, one request with the same key is answered 2xx.
     pub recovers: Option<bool>,
+    /// Exact counts of answers by status (and `errorCode`, when given): every listed pair must
+    /// match its count.
+    pub answers: Option<Vec<FloodCount>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FloodCount {
+    pub status: u16,
+    /// The body's `errorCode` (else `code`); any when omitted.
+    pub error_code: Option<String>,
+    pub count: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1247,6 +1272,30 @@ pub struct AtLeast {
 #[cfg(test)]
 mod harness_tests {
     use super::*;
+
+    #[test]
+    fn flood_takes_a_method_a_body_and_answer_counts_and_sleep_parses() {
+        let Step::Flood(f) = serde_yaml::from_str::<Step>(
+            "flood: { path: /v1/pages/x/calls, count: 6, method: post, body: { action: slow } }",
+        )
+        .unwrap() else {
+            panic!("a flood step");
+        };
+        assert_eq!(f.method.as_deref(), Some("post"));
+        assert!(f.body.is_some());
+        let x: FloodExpect = serde_yaml::from_str(
+            "answers: [{ status: 200, count: 5 }, { status: 429, errorCode: app_busy, count: 1 }]",
+        )
+        .unwrap();
+        let a = x.answers.unwrap();
+        assert_eq!(a[1].error_code.as_deref(), Some("app_busy"));
+        assert_eq!(a[1].count, 1);
+        let Step::Sleep(w) = serde_yaml::from_str::<Step>("sleep: { secs: 12 }").unwrap() else {
+            panic!("a sleep step");
+        };
+        assert_eq!(w.secs, 12);
+        assert!(serde_yaml::from_str::<Step>("sleep: { secs: 1, more: 2 }").is_err());
+    }
 
     #[test]
     fn publish_skill_takes_an_identity_and_releases_unless_told_not_to() {

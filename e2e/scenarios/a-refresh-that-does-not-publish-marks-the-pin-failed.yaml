@@ -1,0 +1,53 @@
+# Proves: DB-R31, DB-R43
+id: a-refresh-that-does-not-publish-marks-the-pin-failed
+title: A refresh that ends without publishing marks the pin failed and keeps the last version
+description: >
+  The owner refreshes a pinned page and the run ends with a text answer and no page_publish. The pin is failed with a short reason that says it ended without publishing, there is no refreshedAt, and the page is still version 1.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages
+when:
+  - chat: "e2e-step:write-html Write the report"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish the report", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: /v1/pages, status: 200, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: page, pageId: "{{pg}}" }, remember: { field: pinId, as: pin } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pins/{{pin}}/refresh", status: 202, remember: { field: runId, as: rr } }
+  - wait-run: { agent: agent-that-publishes-pages, label: refresh }
+then:
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: /v1/pins, status: 200, fields: { pins.0.refresh.state: failed, pins.0.refresh.runId: "{{rr}}", pins.0.refresh.error: { contains: without publishing }, pins.0.refresh.refreshedAt: { absent: true }, pins.0.page.currentVersion: 1 } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.version: 1, version.html: { contains: Draft } } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run; pins and pages are the owner's own.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{pin}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+  - vam:crates/vam-orchestrator/src/pages.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+mock:
+  - when: { step: write-html, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: report.html
+          content: |
+            <!doctype html>
+            <html lang="en"><head><title>Q3 report</title></head>
+            <body><h1>Q3 report</h1><p>Draft</p></body></html>
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: report.html, kind: document, title: "Q3 report", refresh: "e2e-step:refresh mock-script:a-refresh-that-does-not-publish-marks-the-pin-failed Update the totals" } } }
+  - when: { step: refresh, stepStart: true }
+    reply: { text: Nothing has changed since the last version. }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

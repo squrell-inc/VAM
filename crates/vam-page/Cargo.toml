@@ -1,0 +1,23 @@
+[package]
+name = "vam-page"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Page cleaner: checks an agent's HTML page and returns a clean page or typed issues. Pure, no I/O."
+
+[dependencies]
+base64 = "0.22"
+cssparser = "0.37"
+html5ever = "0.38"
+# Parsed only with the visitor; its default features pull a bundler, Node.js bindings and source maps.
+# MPL-2.0 (the lightningcss family exception in deny.toml).
+lightningcss = { version = "1.0.0-alpha.72", default-features = false, features = ["visitor"] }
+markup5ever_rcdom = "0.38"
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json = "1.0"

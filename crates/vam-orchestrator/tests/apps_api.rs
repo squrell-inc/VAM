@@ -598,6 +598,26 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         ("POST", "/v1/keys".into()),
         ("DELETE", key_uri.clone()),
         ("GET", "/v1/spaces".into()),
+        // PG-R49: no allowlist row, so every page route is refused by default.
+        ("GET", "/v1/pages".into()),
+        ("GET", "/v1/pages/pg_x".into()),
+        ("GET", "/v1/pages/pg_x/versions".into()),
+        ("GET", "/v1/pages/pg_x/assets/a.png".into()),
+        ("DELETE", "/v1/pages/pg_x".into()),
+        // AP-R48 default deny: the call route has no allowlist row either.
+        ("POST", "/v1/pages/pg_x/calls".into()),
+        // AP-R39 to AP-R44: the template routes have no allowlist row either.
+        ("PUT", "/v1/pages/pg_x/template".into()),
+        ("DELETE", "/v1/pages/pg_x/template".into()),
+        ("GET", "/v1/page-templates".into()),
+        ("POST", "/v1/page-templates/pg_x/copy".into()),
+        // DB-R2 to DB-R14: no allowlist row, so every pin route is refused by default.
+        ("GET", "/v1/pins".into()),
+        ("POST", "/v1/pins".into()),
+        ("PUT", "/v1/pins/order".into()),
+        ("PATCH", "/v1/pins/pn_x".into()),
+        ("POST", "/v1/pins/pn_x/refresh".into()),
+        ("DELETE", "/v1/pins/pn_x".into()),
         ("GET", "/v1/agents".into()),
         ("GET", "/v1/apps".into()),
         ("POST", "/v1/apps".into()),

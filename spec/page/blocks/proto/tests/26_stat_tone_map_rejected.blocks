@@ -1,0 +1,3 @@
+# expect: wrong_type
+# args: --kind card --schema tests/fixes.schema.json
+root = Page("S", [Stat("Late", data.done, tone: {x: "danger"})])

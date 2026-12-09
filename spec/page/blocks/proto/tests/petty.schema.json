@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "totals": { "type": "object", "properties": {
+      "balance": { "type": "number" }, "month": { "type": "number" },
+      "pending": { "type": "integer" }, "month_change": { "type": "number" } } },
+    "categories": { "type": "array", "items": { "type": "string" } },
+    "expenses": { "type": "array", "items": { "type": "object", "properties": {
+      "id": { "type": "integer" }, "spent_on": { "type": "string", "format": "date" },
+      "note": { "type": "string" }, "category": { "type": "string" },
+      "amount": { "type": "number" }, "status": { "type": "string", "enum": ["pending", "approved"] } } } },
+    "by_category": { "type": "array", "items": { "type": "object", "properties": {
+      "name": { "type": "string" }, "total": { "type": "number" } } } },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}

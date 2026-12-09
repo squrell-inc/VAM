@@ -1,0 +1,3 @@
+chart = PieChart(data.by_category, item.name, item.total, donut: true)
+stats = null
+root = Page("Petty cash", [table, chart])

@@ -1,0 +1,13 @@
+{
+  "status": "live",
+  "region": "North",
+  "revenue": 18420.5,
+  "change": 0.124,
+  "refunds": null,
+  "weeks": [
+    {"week": "W1", "sales": 3200},
+    {"week": "W2", "sales": 4100},
+    {"week": "W3", "sales": 3650},
+    {"week": "W4", "sales": 5200}
+  ]
+}

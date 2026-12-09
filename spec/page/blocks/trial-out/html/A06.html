@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Timesheet</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px;max-width:720px}
+h1{font-size:20px}h2{font-size:16px}
+form.add{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+label{display:flex;flex-direction:column;font-size:12px}
+.tabs{display:flex;gap:12px;border-bottom:1px solid #ddd;margin-top:16px}
+.tabs label{padding:6px 0;cursor:pointer;font-size:14px}
+.r,.pane{display:none}
+#t1:checked~.tabs [for=t1],#t2:checked~.tabs [for=t2]{border-bottom:2px solid #2563eb;font-weight:600}
+#t1:checked~#p1,#t2:checked~#p2{display:block}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:6px;border-top:1px solid #eee}
+form{margin:0}
+</style></head><body>
+<h1>Timesheet</h1>
+<h2>Log time</h2>
+<form class="add" data-vam-action="log_time">
+<label>Project<select name="project"><option>Atlas</option><option>Website</option><option>Support</option></select></label>
+<label>Date<input name="date" type="date" required></label>
+<label>Hours<input name="hours" type="number" min="0.25" max="24" step="0.25" required></label>
+<label>Note<textarea name="note" rows="3" maxlength="500"></textarea></label>
+<button>Log</button></form>
+<p><b>Total this week: 31.5 h</b></p>
+<input class="r" type="radio" name="tab" id="t1" checked><input class="r" type="radio" name="tab" id="t2">
+<div class="tabs"><label for="t1">This week</label><label for="t2">By project</label></div>
+<div class="pane" id="p1"><table>
+<tr><th>Date</th><th>Project</th><th>Hours</th><th>Note</th><th></th></tr>
+<tr><td>2026-12-07</td><td>Atlas</td><td>6</td><td>API mapping</td><td><form data-vam-action="delete_entry"><input type="hidden" name="id" value="1"><button>Delete</button></form></td></tr>
+<tr><td>2026-12-07</td><td>Support</td><td>2</td><td>Ticket triage</td><td><form data-vam-action="delete_entry"><input type="hidden" name="id" value="2"><button>Delete</button></form></td></tr>
+<tr><td>2026-12-08</td><td>Website</td><td>4.5</td><td>Pricing page</td><td><form data-vam-action="delete_entry"><input type="hidden" name="id" value="3"><button>Delete</button></form></td></tr>
+</table></div>
+<div class="pane" id="p2"><svg viewBox="0 0 260 110" width="260" font-size="11" role="img" aria-label="Hours per project">
+<g fill="#2563eb"><rect x="30" y="10" width="40" height="80"/><rect x="110" y="40" width="40" height="50"/><rect x="190" y="65" width="40" height="25"/></g>
+<g text-anchor="middle"><text x="50" y="104">Atlas</text><text x="130" y="104">Website</text><text x="210" y="104">Support</text></g>
+</svg></div>
+</body></html>

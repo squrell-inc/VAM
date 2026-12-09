@@ -1,0 +1,31 @@
+{
+ "type": "object",
+ "properties": {
+  "done_today": {
+   "type": "integer"
+  },
+  "total_today": {
+   "type": "integer"
+  },
+  "habits": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "name": {
+      "type": "string"
+     },
+     "streak": {
+      "type": "integer"
+     },
+     "done": {
+      "type": "boolean"
+     }
+    }
+   }
+  }
+ }
+}

@@ -163,6 +163,13 @@ service VamGuestService {
 
   // Host re-seeds guest identity after golden snapshot restore.
   rpc ResumeFromSnapshot(ResumeFromSnapshotRequest) returns (ResumeFromSnapshotResponse);
+
+  // Runs one page-app handler to completion (design/pages-apps.md section 4.2).
+  // Unlike ExecuteTool the guest sets no proxy and no VAM_SECRET_* variables, and
+  // denies the process TCP connect and bind with a Landlock network rule (ABI 4).
+  // A kernel without that rule answers an envelope error of code UNAVAILABLE whose
+  // message starts with "machine_unavailable".
+  rpc RunAppHandler(RunAppHandlerRequest) returns (RunAppHandlerResponse);
 }
 
 message ExecuteToolRequest {
@@ -170,6 +177,28 @@ message ExecuteToolRequest {
   google.protobuf.Struct arguments = 2;   // JSON-compatible invocation arguments
   google.protobuf.Duration timeout = 3;   // Hard timeout budget
   TraceContext trace_context = 4;         // Optional distributed trace context
+}
+
+message RunAppHandlerRequest {
+  repeated string argv = 1;               // argv[0] is the program; from the pinned page manifest
+  string cwd = 2;                         // App folder, absolute, inside the workspace
+  bytes stdin = 3;                        // The handler's stdin JSON (design 4.5)
+  google.protobuf.Duration timeout = 4;   // Wall-clock limit; the process group is killed at it
+  uint64 max_output_bytes = 5;            // Cap on captured stdout (0 = guest default)
+  // Optional. Relative to cwd, no `..`, not absolute. When the handler exits 0 and
+  // prints {"ok": true, "state": {...}}, the guest writes `state` here.
+  string snapshot_path = 6;
+}
+
+message RunAppHandlerResponse {
+  int32 exit_code = 1;                    // 128+N when killed by signal N; 124 on timeout
+  bytes stdout = 2;                       // At most max_output_bytes
+  bytes stderr_tail = 3;                  // Last 4 KiB of stderr
+  bool timed_out = 4;
+  bool snapshot_written = 5;
+  ResourceUsage resource_usage = 6;
+  bool stdout_truncated = 7;              // Output passed max_output_bytes; the handler was killed
+  string snapshot_error = 8;              // Set when the handler asked for a snapshot and the write failed
 }
 
 message ExecuteToolResponse {

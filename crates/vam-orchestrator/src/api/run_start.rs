@@ -39,6 +39,10 @@ pub enum RunSource {
     Request {
         request_id: String,
     },
+    /// A short run vamd starts for a pinned card's refresh (DB-R17).
+    CardRefresh {
+        pin_id: String,
+    },
 }
 
 impl RunSource {
@@ -50,9 +54,10 @@ impl RunSource {
         match self {
             RunSource::Person { surface } | RunSource::Trigger { surface, .. } => surface,
             // vamd starts these itself; no client surface asked for them.
-            RunSource::Delegate { .. } | RunSource::Report { .. } | RunSource::Request { .. } => {
-                crate::run_facts::SURFACE_SYSTEM
-            }
+            RunSource::Delegate { .. }
+            | RunSource::Report { .. }
+            | RunSource::Request { .. }
+            | RunSource::CardRefresh { .. } => crate::run_facts::SURFACE_SYSTEM,
         }
     }
 
@@ -74,6 +79,9 @@ impl RunSource {
                 "{}{request_id}",
                 crate::requests::REQUEST_SOURCE_PREFIX
             )),
+            RunSource::CardRefresh { pin_id } => {
+                Some(format!("{}{pin_id}", crate::card_refresh::SOURCE_PREFIX))
+            }
         }
     }
 }
@@ -500,6 +508,13 @@ pub async fn start_run(
         .store
         .get_space(caller.owner_user_id.as_str(), &workspace_id)?;
 
+    // A page app's machine in this Space ends first (AP-R25): the running call finishes, the
+    // workspace is committed, the app session ends, and only then does the run boot. The guard
+    // holds the Space against new app calls until this run's session row exists below.
+    let app_gate =
+        crate::app_idle::hold_space_for_run_start(&state.store, &state.manager, &workspace_id)
+            .await?;
+
     // A live task on this workspace takes the message as a steer or a queued message
     // (same thread); any other answer is today's retryable refusal.
     match inbox::admit(inbox::Candidate {
@@ -909,6 +924,8 @@ pub async fn start_run(
         let _ = state.store.update_run_state(&run_id, "FAILED");
         return Err(e.into());
     }
+    // The run's session is in the store: a waiting app call now finds it and joins it.
+    drop(app_gate);
 
     if let Some(image) = run_image {
         let request = agent

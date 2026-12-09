@@ -1,0 +1,5 @@
+{"type": "object", "properties": {
+  "revenue": {"type": "number"}, "revenue_change": {"type": "number"},
+  "orders": {"type": "integer"}, "refunds": {"type": "integer"},
+  "days": {"type": "array", "items": {"type": "object", "properties": {
+    "day": {"type": "string"}, "this_week": {"type": "number"}, "last_week": {"type": "number"}}}}}}

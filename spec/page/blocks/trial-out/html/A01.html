@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Petty cash</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px;max-width:720px}
+h1{font-size:20px}h2{font-size:16px}
+.top{display:flex;gap:32px}.top b{font-size:24px;display:block}
+form.add{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+label{display:flex;flex-direction:column;font-size:12px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:6px;border-top:1px solid #eee}
+.badge{font-size:12px;padding:1px 6px;border-radius:4px;background:#fef3c7;color:#b45309}
+.approved{background:#dcfce7;color:#15803d}
+form{margin:0}
+</style></head><body>
+<h1>Petty cash</h1>
+<div class="top"><div><b>$842.50</b>Balance</div><div><b>$357.50</b>Spent this month</div></div>
+<h2>Add expense</h2>
+<form class="add" data-vam-action="add_expense">
+<label>What for<input name="note" maxlength="200" required></label>
+<label>Amount<input name="amount" type="number" min="0" step="0.01" required></label>
+<label>Category<select name="category"><option>Office</option><option>Travel</option><option>Meals</option><option>Other</option></select></label>
+<button>Add</button></form>
+<h2>Expenses</h2>
+<table>
+<tr><th>Date</th><th>Note</th><th>Category</th><th>Amount</th><th>Status</th><th></th></tr>
+<tr><td>2026-12-01</td><td>Printer paper</td><td>Office</td><td>$24.50</td><td><span class="badge approved">approved</span></td><td></td></tr>
+<tr><td>2026-12-03</td><td>Taxi to client</td><td>Travel</td><td>$38.00</td><td><span class="badge">pending</span></td>
+<td><form data-vam-action="approve"><input type="hidden" name="id" value="2"><button>Approve</button></form></td></tr>
+<tr><td>2026-12-05</td><td>Team lunch</td><td>Meals</td><td>$120.00</td><td><span class="badge">pending</span></td>
+<td><form data-vam-action="approve"><input type="hidden" name="id" value="3"><button>Approve</button></form></td></tr>
+</table>
+<h2>Spend by category</h2>
+<svg viewBox="0 0 300 110" width="300" font-size="11" role="img" aria-label="Spend by category">
+<g fill="#2563eb"><rect x="20" y="40" width="40" height="50"/><rect x="90" y="20" width="40" height="70"/><rect x="160" y="10" width="40" height="80"/><rect x="230" y="65" width="40" height="25"/></g>
+<g text-anchor="middle"><text x="40" y="104">Office</text><text x="110" y="104">Travel</text><text x="180" y="104">Meals</text><text x="250" y="104">Other</text></g>
+</svg>
+</body></html>

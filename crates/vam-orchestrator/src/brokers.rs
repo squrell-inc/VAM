@@ -1065,24 +1065,39 @@ pub async fn spawn_session_brokers(
     let session_owner_54 = secret_principal;
     store.register_session_ca(&session_id, Arc::clone(&session_ca));
     let session_ca_for_proxy = session_ca;
+    // An app session (started for a page-app call, AP-R49) gets no egress grant: no owner secret
+    // binding and an authorizer that allows nothing.
+    let app_session = store
+        .session_origin(&session_id)
+        .map(|origin| origin == "app")
+        // Fail closed: a session whose origin cannot be read gets no egress grant.
+        .unwrap_or(true);
     tokio::spawn(async move {
-        let egress_bindings = vault_clone_54
-            .session_egress_bindings_for_caller(&session_owner_54)
-            .unwrap_or_else(|e| {
-                eprintln!(
-                    "[orchestrator] failed to load egress secret bindings for session {}: {}",
-                    session_id_clone_54, e
-                );
-                Vec::new()
-            });
+        let egress_bindings = if app_session {
+            Vec::new()
+        } else {
+            vault_clone_54
+                .session_egress_bindings_for_caller(&session_owner_54)
+                .unwrap_or_else(|e| {
+                    eprintln!(
+                        "[orchestrator] failed to load egress secret bindings for session {}: {}",
+                        session_id_clone_54, e
+                    );
+                    Vec::new()
+                })
+        };
         let allowed_domains = crate::secrets::broker_allowed_domains(&egress_bindings);
-        let authorizer = SessionEgressAuthorizer::build(
-            &store_clone_54,
-            &session_id_clone_54,
-            resolved_principal.as_deref(),
-            session_mode,
-            &allowed_domains,
-        )
+        let authorizer = if app_session {
+            SessionEgressAuthorizer::deny_all()
+        } else {
+            SessionEgressAuthorizer::build(
+                &store_clone_54,
+                &session_id_clone_54,
+                resolved_principal.as_deref(),
+                session_mode,
+                &allowed_domains,
+            )
+        }
         .with_app_limit(app_limit_54);
         eprintln!(
             "[orchestrator] Egress Broker session {} bindings={} allowed_domains={:?}",
@@ -1410,6 +1425,16 @@ impl SessionEgressAuthorizer {
                     owner_can_allow: false,
                 }
             }
+        }
+    }
+
+    /// An authorizer that allows no host (an app session's: AP-R49).
+    pub(crate) fn deny_all() -> Self {
+        Self {
+            policy: None,
+            origin: EgressRuleOrigin::SecretDestination,
+            app_limit: None,
+            owner_can_allow: false,
         }
     }
 
@@ -2325,5 +2350,34 @@ mod egress_denial_cache_tests {
             .denial(&st, "s1", Some(URN), "h0.example.com", LABEL)
             .expect("denial");
         assert!(again.decision_ref.starts_with("dnl_"));
+    }
+}
+
+#[cfg(test)]
+mod app_session_egress_tests {
+    use super::SessionEgressAuthorizer;
+    use vam_network::{EgressAuthorization, EgressAuthorizer};
+
+    /// AP-R49: an app session's authorizer allows no host, whatever the host.
+    #[test]
+    fn an_app_sessions_authorizer_allows_nothing() {
+        let a = SessionEgressAuthorizer::deny_all();
+        for host in [
+            "example.com",
+            "api.openai.com",
+            "93.184.216.34",
+            "localhost",
+        ] {
+            assert!(
+                matches!(
+                    a.authorize(host),
+                    EgressAuthorization::Deny {
+                        owner_can_allow: false,
+                        ..
+                    }
+                ),
+                "{host}"
+            );
+        }
     }
 }

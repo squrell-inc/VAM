@@ -30,6 +30,37 @@ confidence-threshold = 0.9
 allow = ["MPL-2.0"]
 crate = "webpki-roots"
 
+# The lightningcss family (MPL-2.0, file-level copyleft): the CSS parser vam-page checks agent-written
+# page CSS with. Used unmodified from crates.io; there is no mature permissive CSS parser in Rust.
+# Exactly these seven crates; any other MPL-2.0 crate still fails.
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "lightningcss"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "lightningcss-derive"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "cssparser"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "cssparser-macros"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "cssparser-color"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "parcel_selectors"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "dtoa-short"
+
 [advisories]
 # The RustSec database. A yanked crate fails; a known vulnerability fails unless it is ignored below.
 yanked = "deny"

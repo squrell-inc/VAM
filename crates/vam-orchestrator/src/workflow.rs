@@ -692,6 +692,7 @@ impl SqliteWorkflowStore {
             crate::denial_fix::migrate_fix_requests(&connection)?;
             crate::contacts::initialize_schema(&connection)?;
             crate::node_notify::initialize_schema(&connection)?;
+            crate::node_theme::initialize_schema(&connection)?;
             crate::connectors::initialize_schema(&connection)?;
             crate::connector_client::initialize_schema(&connection)?;
             crate::marketplace::store::initialize_schema(&connection)?;
@@ -701,6 +702,8 @@ impl SqliteWorkflowStore {
             crate::agent_access::initialize_schema(&connection)?;
             crate::session_image::initialize_schema(&connection)?;
             crate::hook_context::initialize_schema(&connection)?;
+            crate::pages::initialize_schema(&connection)?;
+            crate::pins::initialize_schema(&connection)?;
             // After every schema: a failed fill logs and never stops a start.
             if let Err(e) = crate::apps::fill_personal_apps(&connection) {
                 tracing::warn!("personal app startup fill failed: {e}");

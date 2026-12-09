@@ -1,0 +1,6 @@
+root = Page("Habits today", [top, table])
+top = Stat("Done today", "{data.done_today} of {data.total_today}")
+table = Table(data.habits, [
+  Col("Habit", item.name),
+  Col("Streak (days)", number(item.streak)),
+], actions: [Button("Done", "mark_done", values: {habit_id: item.id}, when: !item.done)])

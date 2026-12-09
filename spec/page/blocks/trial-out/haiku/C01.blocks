@@ -1,0 +1,7 @@
+root = Page("Revenue", [kpis])
+kpis = Grid([
+  Stat("Monthly recurring revenue", money(data.mrr), delta: percent(data.mrr_change)),
+  Stat("Paying customers", number(data.customers)),
+  Stat("Churn rate", percent(data.churn_rate), tone: "warning", when: data.churn_high),
+  Stat("Churn rate", percent(data.churn_rate), when: !data.churn_high),
+], cols: 2)

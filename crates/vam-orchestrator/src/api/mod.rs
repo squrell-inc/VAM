@@ -24,13 +24,19 @@ pub mod me;
 pub mod models;
 pub mod node_notify;
 pub mod node_primary_agent;
+pub mod node_theme;
 pub mod notifications;
 pub mod org_secrets_admin;
 mod outcomes;
+pub mod page_calls;
+pub mod page_templates;
+pub mod pages;
 mod paging;
 pub mod people;
 mod permissions;
 mod permissions_migrate;
+pub mod pin_refresh;
+pub mod pins;
 pub mod publish_grant;
 mod question;
 pub mod queue;
@@ -253,6 +259,11 @@ pub fn router(state: AppState) -> Router {
         .merge(notifications::routes())
         .merge(contacts::routes())
         .merge(node_notify::routes())
+        .merge(node_theme::routes())
+        .merge(pages::routes())
+        .merge(page_calls::routes())
+        .merge(page_templates::routes())
+        .merge(pins::routes())
         .merge(connectors::routes())
         .merge(marketplaces::routes())
         .merge(process_only_routes())
