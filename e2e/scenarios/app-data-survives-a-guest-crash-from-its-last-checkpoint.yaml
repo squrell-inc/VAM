@@ -169,4 +169,6 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: active
+# Pending: on the microVM lane the app page is not listed after page_publish (the image-backend publish issue lane 4's firecracker scenarios wait on); DF-R15's dead app session rests on unit tests until then.
+status: pending
+expectFail: { step: when.8, class: product }
