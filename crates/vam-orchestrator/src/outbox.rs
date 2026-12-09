@@ -634,6 +634,13 @@ fn attach_data_card_at(
     else {
         return;
     };
+    // A web-labelled broker's results (search snippets, page text) are never stored or evented,
+    // and such a card could not be kept fresh either (SR-R46).
+    if let Some((broker, _)) = vam_spec::validation::parse_hosted_adapter_id(&entry.entrypoint) {
+        if store.hsp_broker_is_web(&broker) {
+            return;
+        }
+    }
     let skip = |reason: &str| skip_card(store, run_id, tool, call_id, reason);
     if !first_sight_of_call(run_id, call_id, occurrence) {
         return skip("duplicate_call");
