@@ -1,0 +1,28 @@
+{
+ "v": 1,
+ "format": "blocks/1",
+ "page": "page.blocks",
+ "handler": {
+  "command": [
+   "python3",
+   "handler.py"
+  ],
+  "timeoutSecs": 10
+ },
+ "actions": {
+  "reorder": {
+   "input": {
+    "sku": {
+     "type": "string",
+     "required": true
+    },
+    "qty": {
+     "type": "integer",
+     "required": true,
+     "min": 1
+    }
+   }
+  }
+ },
+ "snapshot": "snapshot.json"
+}

@@ -685,3 +685,83 @@ fn valid_component_accepts_only_plain_names() {
     }
     assert!(!valid_component(&"x".repeat(256)));
 }
+
+#[test]
+fn a_memory_reader_reads_only_the_listed_files_under_its_caps() {
+    need_mke2fs!();
+    for style in STYLES {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(src.join("workspace/sub")).unwrap();
+        fs::write(src.join("workspace/a.html"), b"<h1>a</h1>").unwrap();
+        fs::write(src.join("workspace/b.png"), b"bbbb").unwrap();
+        fs::write(src.join("workspace/other.txt"), b"not wanted").unwrap();
+        fs::write(src.join("workspace/sub/big.bin"), vec![7u8; 5000]).unwrap();
+        let image = dir.path().join("i.ext4");
+        build_image(&src, &image, style, 8);
+
+        let only: HashSet<String> = [
+            "workspace/a.html",
+            "workspace/b.png",
+            "workspace/sub/big.bin",
+            "workspace/sub",
+            "workspace/missing.png",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let mut reader = MemoryReader::new(only, 1000, 1_000_000);
+        walk_ext4_image(&image, &limits(), &mut reader).unwrap();
+        assert_eq!(reader.files.len(), 2, "{style:?}");
+        assert_eq!(reader.files["workspace/a.html"], b"<h1>a</h1>");
+        assert_eq!(reader.files["workspace/b.png"], b"bbbb");
+        assert!(!reader.files.contains_key("workspace/other.txt"));
+        // Over the per-file cap: not read, size kept. A folder is told from a gap.
+        assert_eq!(reader.too_large.get("workspace/sub/big.bin"), Some(&5000));
+        assert!(reader.dirs.contains("workspace/sub"));
+        let mut read = reader.read_paths.clone();
+        read.sort();
+        assert_eq!(read, vec!["workspace/a.html", "workspace/b.png"]);
+
+        // The total cap stops a third file even when each fits alone.
+        let only: HashSet<String> = ["workspace/a.html", "workspace/b.png"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let mut reader = MemoryReader::new(only, 1000, 12);
+        walk_ext4_image(&image, &limits(), &mut reader).unwrap();
+        assert_eq!(reader.files.len(), 1);
+        assert_eq!(reader.too_large.len(), 1);
+    }
+}
+
+#[test]
+fn a_memory_reader_lists_the_files_under_a_folder_without_reading_them() {
+    need_mke2fs!();
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir_all(src.join("workspace/apps/c/lib")).unwrap();
+    fs::create_dir_all(src.join("workspace/apps/cc")).unwrap();
+    fs::write(src.join("workspace/apps/c/page.json"), b"{}").unwrap();
+    fs::write(src.join("workspace/apps/c/lib/u.py"), b"x = 1").unwrap();
+    fs::write(src.join("workspace/apps/cc/other.txt"), b"sibling").unwrap();
+    fs::write(src.join("workspace/top.txt"), b"top").unwrap();
+    let image = dir.path().join("i.ext4");
+    build_image(&src, &image, STYLES[0], 8);
+
+    let only: HashSet<String> = ["workspace/apps/c/page.json".to_string()].into();
+    let mut reader =
+        MemoryReader::new(only, 1000, 1_000_000).list_under("workspace/apps/c/".to_string());
+    walk_ext4_image(&image, &limits(), &mut reader).unwrap();
+    let mut listed = reader.listed.clone();
+    listed.sort();
+    assert_eq!(
+        listed,
+        vec![
+            ("workspace/apps/c/lib/u.py".to_string(), 5),
+            ("workspace/apps/c/page.json".to_string(), 2),
+        ]
+    );
+    // Only the wanted file's content was read.
+    assert_eq!(reader.read_paths, vec!["workspace/apps/c/page.json"]);
+}

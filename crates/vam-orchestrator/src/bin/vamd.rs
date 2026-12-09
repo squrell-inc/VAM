@@ -152,6 +152,10 @@ fn run_init(config: &DaemonConfig) -> ! {
     std::process::exit(0);
 }
 
+/// The whole graceful end of the live app sessions, and how long it waits for a running call.
+const APP_SHUTDOWN_BUDGET: Duration = Duration::from_secs(20);
+const APP_SHUTDOWN_CALL_WAIT: Duration = Duration::from_secs(10);
+
 #[tokio::main]
 async fn main() {
     // `--version` first: it reads no env file and no config, and opens nothing.
@@ -799,6 +803,8 @@ async fn main() {
         SessionManager::new(store.clone(), cid_allocator.clone(), vmm_factory.clone());
     let manager_shutdown = manager.clone();
     let manager_sweeper = manager.clone();
+    let app_idle_manager = manager.clone();
+    let app_shutdown_manager = manager.clone();
 
     // A microVM node builds image listings itself, in a builder VM with no network device.
     if vm_node {
@@ -977,6 +983,33 @@ async fn main() {
         });
     }
 
+    // Idle app sessions (AP-R26): its own short tick, touching only `origin = 'app'` sessions.
+    let app_idle_secs = vam_orchestrator::app_idle::app_idle_secs();
+    tracing::info!("app sessions end after {app_idle_secs}s without a call");
+    let app_idle_store = store.clone();
+    let app_shutdown_store = store.clone();
+    let app_shutdown_layout = drive9_layout();
+    let app_idle_layout = drive9_layout();
+    let app_idle_handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(vam_orchestrator::app_idle::SWEEP_TICK);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            match vam_orchestrator::app_idle::sweep_idle_app_sessions(
+                &app_idle_store,
+                &app_idle_manager,
+                &app_idle_layout,
+                app_idle_secs,
+            )
+            .await
+            {
+                Ok(0) => {}
+                Ok(ended) => tracing::info!("[vamd] ended {ended} idle app session(s)"),
+                Err(e) => tracing::error!("[vamd] app idle sweeper error: {e}"),
+            }
+        }
+    });
+
     let store_sweeper = store.clone();
     let sweeper_layout = drive9_layout();
     let idle_ttl_secs = config.session_idle_ttl_secs;
@@ -1017,6 +1050,18 @@ async fn main() {
                 Ok(0) => {}
                 Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
                 Err(e) => tracing::error!("[vamd] hook context sweeper error: {e}"),
+            }
+            // Page app call rows keep their answer 24 h and their stderr tail 7 days (AP-R21).
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            match store_sweeper.sweep_app_call_retention(now) {
+                Ok((0, 0)) => {}
+                Ok((answers, tails)) => tracing::info!(
+                    "[vamd] app call retention: {answers} answer(s) and {tails} stderr tail(s) emptied"
+                ),
+                Err(e) => tracing::error!("[vamd] app call retention error: {e}"),
             }
             match store_sweeper.prune_notifications(
                 std::time::SystemTime::now()
@@ -1160,6 +1205,26 @@ async fn main() {
 
     draining.store(true, Ordering::SeqCst);
     ready.store(false, Ordering::SeqCst);
+    // App sessions outlive their calls (they end after VAMD_APP_IDLE_SECS idle), so a graceful
+    // stop ends them here: each is committed and its machine, state and sockets go. The server
+    // stays up until then so a running call can finish; no new call starts (draining).
+    app_idle_handle.abort();
+    match tokio::time::timeout(
+        APP_SHUTDOWN_BUDGET,
+        vam_orchestrator::app_idle::end_live_app_sessions_for_shutdown(
+            &app_shutdown_store,
+            &app_shutdown_manager,
+            &app_shutdown_layout,
+            APP_SHUTDOWN_CALL_WAIT,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(0)) => {}
+        Ok(Ok(ended)) => tracing::info!("[vamd] ended {ended} app session(s) for shutdown"),
+        Ok(Err(e)) => tracing::error!("[vamd] app sessions not ended for shutdown: {e}"),
+        Err(_) => tracing::warn!("[vamd] app sessions still ending at the shutdown budget"),
+    }
     server_handle.abort();
     telemetry_handle.abort();
     sweeper_handle.abort();

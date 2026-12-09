@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Who is out</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px}
+.card{max-width:380px;border:1px solid #ddd;border-radius:8px;padding:16px}
+h2{margin:0 0 8px;font-size:16px}
+.tabs{display:flex;gap:12px;border-bottom:1px solid #ddd}
+.tabs label{padding:6px 0;cursor:pointer}
+.tabs input,.pane{display:none}
+#t1:checked~.tabs label[for=t1],#t2:checked~.tabs label[for=t2]{border-bottom:2px solid #2563eb;font-weight:600}
+#t1:checked~#p1,#t2:checked~#p2{display:block}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #eee}
+small{color:#666}
+</style></head><body>
+<div class="card">
+<h2>Who is out</h2>
+<input type="radio" name="tab" id="t1" checked style="display:none"><input type="radio" name="tab" id="t2" style="display:none">
+<div class="tabs"><label for="t1">Today</label><label for="t2">This week</label></div>
+<ul class="pane" id="p1">
+<li><span>Ana Ruiz <small>leave</small></span><small>back 2026-12-10</small></li>
+<li><span>Tom Berg <small>sick</small></span><small>back 2026-12-09</small></li>
+</ul>
+<ul class="pane" id="p2">
+<li><span>Ana Ruiz <small>leave</small></span><small>back 2026-12-10</small></li>
+<li><span>Tom Berg <small>sick</small></span><small>back 2026-12-09</small></li>
+<li><span>Li Wei <small>travel</small></span><small>back 2026-12-14</small></li>
+</ul>
+</div>
+</body></html>

@@ -839,6 +839,33 @@ impl SqliteWorkflowStore {
             .transpose()
     }
 
+    /// The newest complete commit taken by any session of the Space `space_id` (the Space is the
+    /// workspace id of its sessions). `page_publish` reads this: the newest saved files of the
+    /// Space, whichever run took them.
+    pub fn newest_complete_turn_commit_for_space(
+        &self,
+        space_id: &str,
+    ) -> Result<Option<TurnCommitRow>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        connection
+            .query_row(
+                "SELECT tc.run_id, tc.session_id, tc.round, tc.log_seq, tc.log_digest,
+                        tc.tail_digest, tc.manifest_hash, tc.boundary_seq, tc.boundary_digest,
+                        tc.state, tc.error
+                 FROM turn_commits tc JOIN sessions s ON s.session_id = tc.session_id
+                 WHERE s.workspace_id = ?1 AND tc.state = 'complete'
+                 ORDER BY tc.created_at DESC, tc.rowid DESC LIMIT 1",
+                params![space_id],
+                row_to_commit,
+            )
+            .optional()?
+            .map(finish_row)
+            .transpose()
+    }
+
     /// The highest round any commit row of the run has, in any state.
     pub fn max_turn_commit_round(&self, run_id: &str) -> Result<u32, OrchestratorError> {
         let connection = self

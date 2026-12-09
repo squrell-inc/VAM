@@ -1,0 +1,835 @@
+//! The call record of a page app (`page_app_calls`, design `pages-apps.md` section 3) and the
+//! input check against the pinned manifest (AP-R9 to AP-R11, AP-R18 to AP-R20).
+//!
+//! One row per call that reaches the gate, kept with the input's hash and size and never the
+//! input. A row also stores the answer it gave (`response_json`), so a retry with the same key
+//! returns it, a refusal at the gate included (AP-R18). Only vamd writes the table.
+
+use rusqlite::{params, OptionalExtension, Row};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+use crate::error::OrchestratorError;
+use crate::workflow::SqliteWorkflowStore;
+
+/// The `kind` this lane writes.
+pub const KIND_APP_CALL: &str = "app_call";
+pub const CALL_PREFIX: &str = "pc_";
+/// Longest `message` of a handler's `result` shown as text (design 4.5).
+pub const MAX_MESSAGE_CHARS: usize = 200;
+/// Longest `appMessage` the answer carries.
+pub const MAX_APP_MESSAGE_CHARS: usize = 1000;
+/// The last bytes of stderr kept on a row (AP-R32).
+pub const STDERR_TAIL_BYTES: usize = 4096;
+
+/// Row status (design section 2, "Call states").
+pub mod status {
+    pub const REFUSED: &str = "refused";
+    pub const RUNNING: &str = "running";
+    pub const OK: &str = "ok";
+    pub const APP_ERROR: &str = "app_error";
+    pub const FAILED: &str = "failed";
+    pub const TIMEOUT: &str = "timeout";
+}
+
+/// What one call answered: the HTTP status, the JSON body and a `Retry-After`. A row stores it
+/// whole, so a replay is byte for byte the first answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    pub http_status: u16,
+    pub retry_after: Option<u64>,
+    pub body: Value,
+}
+
+impl Reply {
+    pub fn ok(body: Value) -> Self {
+        Self {
+            http_status: 200,
+            retry_after: None,
+            body,
+        }
+    }
+
+    /// An error answer: the VamError shape `{code, message, retryable}` plus `errorCode`.
+    pub fn error(
+        http_status: u16,
+        vam_code: &str,
+        error_code: &str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            http_status,
+            retry_after: None,
+            body: json!({
+                "code": vam_code,
+                "message": message.into(),
+                "retryable": matches!(http_status, 429 | 503 | 504),
+                "errorCode": error_code,
+            }),
+        }
+    }
+
+    /// One more field in the body.
+    pub fn with(mut self, key: &str, value: Value) -> Self {
+        if let Some(map) = self.body.as_object_mut() {
+            map.insert(key.to_string(), value);
+        }
+        self
+    }
+
+    pub fn retry_after(mut self, secs: u64) -> Self {
+        self.retry_after = Some(secs);
+        self
+    }
+
+    /// The body's `errorCode`, if it is an error answer.
+    pub fn error_code(&self) -> Option<&str> {
+        self.body.get("errorCode").and_then(Value::as_str)
+    }
+
+    fn to_stored(&self) -> String {
+        json!({
+            "httpStatus": self.http_status,
+            "retryAfter": self.retry_after,
+            "body": self.body,
+        })
+        .to_string()
+    }
+
+    fn from_stored(text: &str) -> Option<Self> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        Some(Self {
+            http_status: u16::try_from(v.get("httpStatus")?.as_u64()?).ok()?,
+            retry_after: v.get("retryAfter").and_then(Value::as_u64),
+            body: v.get("body")?.clone(),
+        })
+    }
+}
+
+/// SHA-256 (hex) of the call as the caller sent it: the action and the input before any
+/// conversion, keys in sorted order. The same key with another hash is a conflict (AP-R19).
+pub fn input_hash(action: &str, input: &Value) -> (String, i64) {
+    let canonical = format!(
+        "[{},{}]",
+        Value::String(action.to_string()),
+        canonical_json(input)
+    );
+    let digest = Sha256::digest(canonical.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    (hex, input.to_string().len() as i64)
+}
+
+/// JSON text with every object's keys in sorted order (another crate may have turned on
+/// serde_json's `preserve_order`, so the map's own order is not relied on).
+fn canonical_json(v: &Value) -> String {
+    match v {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys
+                .into_iter()
+                .map(|k| {
+                    format!(
+                        "{}:{}",
+                        Value::String(k.clone()),
+                        map.get(k).map(canonical_json).unwrap_or_default()
+                    )
+                })
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(items) => {
+            format!(
+                "[{}]",
+                items
+                    .iter()
+                    .map(canonical_json)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+/// One `page_app_calls` row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallRow {
+    pub call_id: String,
+    pub page_id: Option<String>,
+    pub version: Option<i64>,
+    pub space_id: String,
+    pub session_id: Option<String>,
+    pub user_id: String,
+    pub action: Option<String>,
+    pub idempotency_key: Option<String>,
+    pub input_sha256: Option<String>,
+    pub input_bytes: Option<i64>,
+    pub status: String,
+    pub error_code: Option<String>,
+    pub exit_code: Option<i64>,
+    pub response_json: Option<String>,
+    pub stderr_tail: Option<String>,
+    pub cold_start: bool,
+    pub created_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+impl CallRow {
+    /// The stored answer, when the row has one (it is kept 24 h, AP-R21).
+    pub fn reply(&self) -> Option<Reply> {
+        self.response_json.as_deref().and_then(Reply::from_stored)
+    }
+}
+
+/// Longest action name kept on a call row.
+const MAX_ACTION_CHARS: usize = 128;
+
+const CALL_COLUMNS: &str = "call_id, page_id, version, space_id, session_id, user_id, action, \
+     idempotency_key, input_sha256, input_bytes, status, error_code, exit_code, response_json, \
+     stderr_tail, cold_start, created_at, finished_at";
+
+fn call_from_row(r: &Row<'_>) -> rusqlite::Result<CallRow> {
+    Ok(CallRow {
+        call_id: r.get(0)?,
+        page_id: r.get(1)?,
+        version: r.get(2)?,
+        space_id: r.get(3)?,
+        session_id: r.get(4)?,
+        user_id: r.get(5)?,
+        action: r.get(6)?,
+        idempotency_key: r.get(7)?,
+        input_sha256: r.get(8)?,
+        input_bytes: r.get(9)?,
+        status: r.get(10)?,
+        error_code: r.get(11)?,
+        exit_code: r.get(12)?,
+        response_json: r.get(13)?,
+        stderr_tail: r.get(14)?,
+        cold_start: r.get::<_, i64>(15)? != 0,
+        created_at: r.get(16)?,
+        finished_at: r.get(17)?,
+    })
+}
+
+/// A call as it reaches the gate.
+pub struct NewCall<'a> {
+    pub page_id: &'a str,
+    pub version: i64,
+    pub space_id: &'a str,
+    pub user_id: &'a str,
+    pub action: &'a str,
+    /// `None` when the caller sent no `Idempotency-Key` (the row has a NULL key, no replay).
+    pub key: Option<&'a str>,
+    pub input_sha256: &'a str,
+    pub input_bytes: i64,
+}
+
+/// What [`SqliteWorkflowStore::begin_app_call`] found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Begun {
+    /// A new row, `running`.
+    New { call_id: String },
+    /// The caller already has a row with this key.
+    Existing(Box<CallRow>),
+}
+
+/// How a call ended, written to its row.
+#[derive(Debug, Clone)]
+pub struct Finish<'a> {
+    pub status: &'a str,
+    pub error_code: Option<&'a str>,
+    pub exit_code: Option<i64>,
+    pub stderr_tail: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub cold_start: bool,
+    /// A capacity refusal (`node_full`, `machine_unavailable`, `app_busy`) frees the key, so a
+    /// retry with it runs again instead of replaying a "try later". The row stays as the record.
+    pub release_key: bool,
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+impl SqliteWorkflowStore {
+    /// Writes the row of a call that reached the gate, `running`; or returns the row that
+    /// already holds `(page, user, key)`. The check and the insert are one step under the
+    /// connection lock, so two calls with one key never both run (AP-R18).
+    pub fn begin_app_call(&self, call: &NewCall<'_>) -> Result<Begun, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        if let Some(key) = call.key {
+            let existing = conn
+                .query_row(
+                    &format!(
+                        "SELECT {CALL_COLUMNS} FROM page_app_calls \
+                         WHERE page_id = ?1 AND user_id = ?2 AND idempotency_key = ?3"
+                    ),
+                    params![call.page_id, call.user_id, key],
+                    call_from_row,
+                )
+                .optional()?;
+            if let Some(row) = existing {
+                return Ok(Begun::Existing(Box::new(row)));
+            }
+        }
+        let call_id = crate::spaces::mint_id(CALL_PREFIX);
+        // The row is written before the gate: keep an unchecked action name small.
+        let action: String = call.action.chars().take(MAX_ACTION_CHARS).collect();
+        conn.execute(
+            "INSERT INTO page_app_calls (call_id, kind, page_id, version, space_id, user_id, \
+             action, idempotency_key, input_sha256, input_bytes, status, cold_start, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'running', 0, ?11)",
+            params![
+                call_id,
+                KIND_APP_CALL,
+                call.page_id,
+                call.version,
+                call.space_id,
+                call.user_id,
+                action,
+                call.key,
+                call.input_sha256,
+                call.input_bytes,
+                now_secs(),
+            ],
+        )?;
+        Ok(Begun::New { call_id })
+    }
+
+    /// The row a caller made with this key on this page.
+    pub fn app_call_by_key(
+        &self,
+        page_id: &str,
+        user_id: &str,
+        key: &str,
+    ) -> Result<Option<CallRow>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        Ok(conn
+            .query_row(
+                &format!(
+                    "SELECT {CALL_COLUMNS} FROM page_app_calls \
+                     WHERE page_id = ?1 AND user_id = ?2 AND idempotency_key = ?3"
+                ),
+                params![page_id, user_id, key],
+                call_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Every call row of a page, oldest first.
+    pub fn app_calls_for_page(&self, page_id: &str) -> Result<Vec<CallRow>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CALL_COLUMNS} FROM page_app_calls WHERE page_id = ?1 \
+             ORDER BY created_at, rowid"
+        ))?;
+        let rows = stmt.query_map(params![page_id], call_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(OrchestratorError::Database)
+    }
+
+    pub fn app_call(&self, call_id: &str) -> Result<Option<CallRow>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        Ok(conn
+            .query_row(
+                &format!("SELECT {CALL_COLUMNS} FROM page_app_calls WHERE call_id = ?1"),
+                params![call_id],
+                call_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Ends a call: its status, error code, the stderr tail and the answer it gave. A row that
+    /// is no longer `running` is left alone (the first ending wins).
+    pub fn finish_app_call(
+        &self,
+        call_id: &str,
+        finish: &Finish<'_>,
+        reply: &Reply,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        conn.execute(
+            "UPDATE page_app_calls SET status = ?2, error_code = ?3, exit_code = ?4, \
+             stderr_tail = ?5, session_id = COALESCE(?6, session_id), cold_start = ?7, \
+             response_json = ?8, finished_at = ?9, \
+             idempotency_key = CASE WHEN ?10 = 1 THEN NULL ELSE idempotency_key END \
+             WHERE call_id = ?1 AND status = 'running'",
+            params![
+                call_id,
+                finish.status,
+                finish.error_code,
+                finish.exit_code,
+                finish.stderr_tail,
+                finish.session_id,
+                finish.cold_start as i64,
+                reply.to_stored(),
+                now_secs(),
+                finish.release_key as i64,
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+/// A call row's answer is kept this long, then `response_json` is set NULL (AP-R21).
+pub const RESPONSE_KEEP_SECS: i64 = 24 * 3600;
+/// A call row's stderr tail is kept this long, then `stderr_tail` is set NULL (AP-R21).
+pub const STDERR_KEEP_SECS: i64 = 7 * 24 * 3600;
+
+impl SqliteWorkflowStore {
+    /// Retention (AP-R21): a row 24 h old loses `response_json`, one 7 days old loses
+    /// `stderr_tail`. Rows stay as the record; only the two columns are emptied. Returns the
+    /// rows changed for each column.
+    pub fn sweep_app_call_retention(&self, now: i64) -> Result<(usize, usize), OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let answers = conn.execute(
+            "UPDATE page_app_calls SET response_json = NULL \
+             WHERE response_json IS NOT NULL AND status != 'running' AND created_at <= ?1",
+            params![now.saturating_sub(RESPONSE_KEEP_SECS)],
+        )?;
+        let tails = conn.execute(
+            "UPDATE page_app_calls SET stderr_tail = NULL \
+             WHERE stderr_tail IS NOT NULL AND created_at <= ?1",
+            params![now.saturating_sub(STDERR_KEEP_SECS)],
+        )?;
+        Ok((answers, tails))
+    }
+
+    /// Every row still `running` becomes `failed` with a stored 503 answer, so a retry with the
+    /// same key replays it (AP-R18). Called at vamd start, when no call of this process can be
+    /// running yet, and for a call whose machine died (AP-R34). Returns the rows changed.
+    pub fn fail_running_app_calls(&self, now: i64) -> Result<usize, OrchestratorError> {
+        let reply = Reply::error(
+            503,
+            "Unavailable",
+            "machine_unavailable",
+            "the call was cut short because the machine or vamd stopped",
+        )
+        .retry_after(10);
+        let conn = self.spaces_conn()?;
+        Ok(conn.execute(
+            "UPDATE page_app_calls SET status = 'failed', error_code = 'machine_unavailable', \
+             response_json = ?1, finished_at = ?2 WHERE status = 'running'",
+            params![reply.to_stored(), now],
+        )?)
+    }
+
+    /// The calls that ran on a session, oldest first (a run's receipt lists them, AP-R24).
+    pub fn app_calls_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<CallRow>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CALL_COLUMNS} FROM page_app_calls WHERE session_id = ?1 AND kind = ?2 \
+             ORDER BY created_at, rowid"
+        ))?;
+        let rows = stmt.query_map(params![session_id, KIND_APP_CALL], call_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(OrchestratorError::Database)
+    }
+}
+
+/// The last `max` bytes of `bytes` as text (a cut multi-byte character becomes U+FFFD).
+pub fn tail_text(bytes: &[u8], max: usize) -> String {
+    let start = bytes.len().saturating_sub(max);
+    String::from_utf8_lossy(&bytes[start..]).into_owned()
+}
+
+/// `text` cut to `max` characters.
+pub fn clip_chars(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+// ---- the input check (AP-R10, AP-R11) -------------------------------------------------------
+
+/// The first field that breaks the manifest's input rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputError {
+    pub field: String,
+    pub message: String,
+}
+
+fn bad(field: &str, message: impl Into<String>) -> InputError {
+    InputError {
+        field: field.to_string(),
+        message: message.into(),
+    }
+}
+
+/// Converts a string to the field's number, integer or boolean type (AP-R10): `"17"` becomes
+/// `17`. A string that does not parse stays as it is, so the check names the field.
+fn convert(ty: &str, value: Value) -> Value {
+    let Value::String(s) = &value else {
+        return value;
+    };
+    match ty {
+        "integer" => s.parse::<i64>().map(Value::from).unwrap_or(value),
+        "number" => s
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .and_then(|n| {
+                // `"2"` is `2`, not `2.0`, so a handler reading an integer gets one.
+                if n.fract() == 0.0 && n.abs() < 9.0e15 {
+                    Some(Value::from(n as i64))
+                } else {
+                    serde_json::Number::from_f64(n).map(Value::Number)
+                }
+            })
+            .unwrap_or(value),
+        "boolean" => match s.as_str() {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            _ => value,
+        },
+        _ => value,
+    }
+}
+
+fn matches_enum(list: &[Value], value: &Value) -> bool {
+    list.iter().any(|e| match (e.as_f64(), value.as_f64()) {
+        (Some(a), Some(b)) => a == b,
+        _ => e == value,
+    })
+}
+
+/// Checks `input` against the action's field map from the pinned manifest (`defs` is
+/// `actions.<name>.input`, absent meaning no fields) and returns the converted input the
+/// handler gets. A field is missing, unknown, of the wrong type or out of range: the first one
+/// found, in sorted field order, is named (AP-R11). A blank string for a number, integer,
+/// boolean or date field is the same as leaving it out, which is what an empty form box sends.
+pub fn check_input(
+    defs: Option<&Value>,
+    input: &Map<String, Value>,
+) -> Result<Map<String, Value>, InputError> {
+    let empty = Map::new();
+    let defs = defs.and_then(Value::as_object).unwrap_or(&empty);
+    for name in input.keys() {
+        if !defs.contains_key(name) {
+            return Err(bad(name, "this action has no such field"));
+        }
+    }
+    let mut out = Map::new();
+    for (name, def) in defs {
+        let ty = def.get("type").and_then(Value::as_str).unwrap_or("string");
+        let supplied = match input.get(name) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if ty != "string" && s.trim().is_empty() => None,
+            Some(v) => Some(v.clone()),
+        };
+        let Some(raw) = supplied else {
+            if def.get("required").and_then(Value::as_bool) == Some(true) {
+                return Err(bad(name, "this field is required"));
+            }
+            continue;
+        };
+        let value = convert(ty, raw);
+        match ty {
+            "string" => {
+                let Some(s) = value.as_str() else {
+                    return Err(bad(name, "must be a string"));
+                };
+                if let Some(max) = def.get("maxLength").and_then(Value::as_u64) {
+                    if s.chars().count() as u64 > max {
+                        return Err(bad(name, format!("must be at most {max} characters")));
+                    }
+                }
+            }
+            "date" => {
+                let ok = value.as_str().is_some_and(|s| {
+                    s.len() == 10 && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+                });
+                if !ok {
+                    return Err(bad(name, "must be a date as YYYY-MM-DD"));
+                }
+            }
+            "boolean" => {
+                if !value.is_boolean() {
+                    return Err(bad(name, "must be true or false"));
+                }
+            }
+            "integer" | "number" => {
+                let Value::Number(n) = &value else {
+                    return Err(bad(
+                        name,
+                        if ty == "integer" {
+                            "must be a whole number"
+                        } else {
+                            "must be a number"
+                        },
+                    ));
+                };
+                if ty == "integer" && n.as_i64().is_none() && n.as_u64().is_none() {
+                    return Err(bad(name, "must be a whole number"));
+                }
+                let x = n.as_f64().unwrap_or(f64::NAN);
+                if !x.is_finite() {
+                    return Err(bad(name, "must be a number"));
+                }
+                if let Some(min) = def.get("min").and_then(Value::as_f64) {
+                    if x < min {
+                        return Err(bad(name, format!("must be at least {min}")));
+                    }
+                }
+                if let Some(max) = def.get("max").and_then(Value::as_f64) {
+                    if x > max {
+                        return Err(bad(name, format!("must be at most {max}")));
+                    }
+                }
+            }
+            _ => return Err(bad(name, "the manifest gives this field an unknown type")),
+        }
+        if let Some(list) = def.get("enum").and_then(Value::as_array) {
+            if !matches_enum(list, &value) {
+                return Err(bad(name, "must be one of the values the action lists"));
+            }
+        }
+        out.insert(name.clone(), value);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defs() -> Value {
+        json!({
+            "by": { "type": "integer", "required": true, "min": 0, "max": 1000 },
+            "price": { "type": "number", "min": 0 },
+            "note": { "type": "string", "maxLength": 5 },
+            "done": { "type": "boolean" },
+            "on": { "type": "date" },
+            "size": { "type": "string", "enum": ["s", "m"] },
+        })
+    }
+
+    fn input(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn strings_are_converted_to_the_manifest_types_before_the_check() {
+        let got = check_input(
+            Some(&defs()),
+            &input(json!({"by": "17", "price": "2.5", "done": "true", "on": "2026-12-08"})),
+        )
+        .unwrap();
+        assert_eq!(got["by"], json!(17));
+        assert_eq!(got["price"], json!(2.5));
+        assert_eq!(got["done"], json!(true));
+        assert_eq!(got["on"], json!("2026-12-08"));
+        // A whole `number` string is a whole JSON number.
+        let got = check_input(Some(&defs()), &input(json!({"by": 1, "price": "2"}))).unwrap();
+        assert_eq!(got["price"].to_string(), "2");
+    }
+
+    #[test]
+    fn each_broken_rule_names_its_field() {
+        let cases = [
+            (json!({"by": "x"}), "by"),
+            (json!({}), "by"),
+            (json!({"by": "1", "extra": "1"}), "extra"),
+            (json!({"by": 1001}), "by"),
+            (json!({"by": -1}), "by"),
+            (json!({"by": 1.5}), "by"),
+            (json!({"by": "1", "price": -2}), "price"),
+            (json!({"by": "1", "note": "toolong"}), "note"),
+            (json!({"by": "1", "note": 3}), "note"),
+            (json!({"by": "1", "done": "yes"}), "done"),
+            (json!({"by": "1", "on": "2026-13-40"}), "on"),
+            (json!({"by": "1", "size": "xl"}), "size"),
+        ];
+        for (body, field) in cases {
+            let err = check_input(Some(&defs()), &input(body.clone())).unwrap_err();
+            assert_eq!(err.field, field, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_blank_non_string_box_counts_as_left_out_and_null_is_absent() {
+        let got = check_input(
+            Some(&defs()),
+            &input(json!({"by": "3", "price": "", "done": " ", "note": null})),
+        )
+        .unwrap();
+        assert_eq!(got.len(), 1);
+        let err = check_input(Some(&defs()), &input(json!({"by": ""}))).unwrap_err();
+        assert_eq!(err.field, "by");
+        // A blank string is a value for a string field.
+        assert!(check_input(Some(&defs()), &input(json!({"by": 1, "note": ""}))).is_ok());
+    }
+
+    #[test]
+    fn an_action_without_input_takes_none() {
+        assert!(check_input(None, &input(json!({}))).is_ok());
+        let err = check_input(Some(&json!({})), &input(json!({"a": 1}))).unwrap_err();
+        assert_eq!(err.field, "a");
+    }
+
+    #[test]
+    fn the_hash_ignores_key_order_and_names_the_action() {
+        let (a, n) = input_hash("add", &json!({"a": 1, "b": 2}));
+        let (b, _) = input_hash("add", &json!({"b": 2, "a": 1}));
+        let (c, _) = input_hash("sub", &json!({"a": 1, "b": 2}));
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_eq!(n, 13);
+    }
+
+    #[test]
+    fn a_reply_survives_its_row() {
+        let r = Reply::error(429, "ResourceExhausted", "app_busy", "busy")
+            .retry_after(10)
+            .with("x", json!(1));
+        let back = Reply::from_stored(&r.to_stored()).unwrap();
+        assert_eq!(back, r);
+        assert_eq!(back.error_code(), Some("app_busy"));
+        assert_eq!(back.body["retryable"], json!(true));
+    }
+
+    #[test]
+    fn tails_and_clips_keep_the_end_and_the_start() {
+        assert_eq!(tail_text(b"abcdef", 3), "def");
+        assert_eq!(tail_text(b"ab", 10), "ab");
+        assert_eq!(clip_chars("héllo", 2), "hé");
+    }
+    fn new_row(store: &SqliteWorkflowStore, key: &str) -> String {
+        let begun = store
+            .begin_app_call(&NewCall {
+                page_id: "pg_1",
+                version: 1,
+                space_id: "sp_1",
+                user_id: "u",
+                action: "add",
+                key: Some(key),
+                input_sha256: "h",
+                input_bytes: 2,
+            })
+            .unwrap();
+        match begun {
+            Begun::New { call_id } => call_id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn age(store: &SqliteWorkflowStore, call_id: &str, created_at: i64) {
+        store
+            .spaces_conn()
+            .unwrap()
+            .execute(
+                "UPDATE page_app_calls SET created_at = ?2 WHERE call_id = ?1",
+                params![call_id, created_at],
+            )
+            .unwrap();
+    }
+
+    fn end_with_tail(store: &SqliteWorkflowStore, call_id: &str) {
+        let reply = Reply::error(422, "InvalidArgument", "handler_exit", "exit 3");
+        store
+            .finish_app_call(
+                call_id,
+                &Finish {
+                    status: status::FAILED,
+                    error_code: Some("handler_exit"),
+                    exit_code: Some(3),
+                    stderr_tail: Some("boom"),
+                    session_id: Some("sess-1"),
+                    cold_start: false,
+                    release_key: false,
+                },
+                &reply,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn retention_empties_the_answer_at_24_hours_and_the_stderr_at_7_days() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let now = 2_000_000_000;
+        let fresh = new_row(&store, "fresh");
+        let day = new_row(&store, "day");
+        let week = new_row(&store, "week");
+        for id in [&fresh, &day, &week] {
+            end_with_tail(&store, id);
+        }
+        age(&store, &fresh, now - RESPONSE_KEEP_SECS + 60);
+        age(&store, &day, now - RESPONSE_KEEP_SECS);
+        age(&store, &week, now - STDERR_KEEP_SECS);
+
+        let (answers, tails) = store.sweep_app_call_retention(now).unwrap();
+        assert_eq!((answers, tails), (2, 1));
+        let row = |id: &str| store.app_call(id).unwrap().unwrap();
+        // Under 24 h: both kept.
+        assert!(row(&fresh).response_json.is_some());
+        assert_eq!(row(&fresh).stderr_tail.as_deref(), Some("boom"));
+        // 24 h: the answer goes, the tail stays.
+        assert!(row(&day).response_json.is_none());
+        assert_eq!(row(&day).stderr_tail.as_deref(), Some("boom"));
+        // 7 days: both go; the row stays as the record.
+        assert!(row(&week).response_json.is_none());
+        assert!(row(&week).stderr_tail.is_none());
+        assert_eq!(row(&week).error_code.as_deref(), Some("handler_exit"));
+        // A second pass changes nothing.
+        assert_eq!(store.sweep_app_call_retention(now).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn a_running_row_is_left_alone_by_retention() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let id = new_row(&store, "run");
+        age(&store, &id, 1);
+        assert_eq!(
+            store.sweep_app_call_retention(2_000_000_000).unwrap(),
+            (0, 0)
+        );
+        assert_eq!(store.app_call(&id).unwrap().unwrap().status, "running");
+    }
+
+    #[test]
+    fn running_rows_become_failed_and_replay_a_503_with_the_same_key() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let running = new_row(&store, "k1");
+        let done = new_row(&store, "k2");
+        end_with_tail(&store, &done);
+
+        assert_eq!(store.fail_running_app_calls(1_700_000_000).unwrap(), 1);
+        let row = store.app_call(&running).unwrap().unwrap();
+        assert_eq!(row.status, "failed");
+        assert_eq!(row.error_code.as_deref(), Some("machine_unavailable"));
+        assert_eq!(row.finished_at, Some(1_700_000_000));
+        // The key stays: a retry replays the stored 503, never runs the call again.
+        assert_eq!(row.idempotency_key.as_deref(), Some("k1"));
+        let reply = row.reply().unwrap();
+        assert_eq!(reply.http_status, 503);
+        assert_eq!(reply.error_code(), Some("machine_unavailable"));
+        // The finished row is untouched.
+        assert_eq!(
+            store
+                .app_call(&done)
+                .unwrap()
+                .unwrap()
+                .error_code
+                .as_deref(),
+            Some("handler_exit")
+        );
+        assert_eq!(store.fail_running_app_calls(1_700_000_001).unwrap(), 0);
+    }
+
+    #[test]
+    fn calls_of_a_session_are_listed_for_its_receipt() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let a = new_row(&store, "a");
+        let _b = new_row(&store, "b");
+        end_with_tail(&store, &a);
+        let rows = store.app_calls_for_session("sess-1").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].call_id, a);
+        assert!(store.app_calls_for_session("sess-2").unwrap().is_empty());
+    }
+}

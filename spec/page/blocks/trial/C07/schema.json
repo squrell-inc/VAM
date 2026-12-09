@@ -1,0 +1,33 @@
+{
+ "type": "object",
+ "properties": {
+  "items": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "sku": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "stock": {
+      "type": "integer"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "ok",
+       "low",
+       "out"
+      ]
+     },
+     "reorder_qty": {
+      "type": "integer"
+     }
+    }
+   }
+  }
+ }
+}

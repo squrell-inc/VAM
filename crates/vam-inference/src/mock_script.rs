@@ -42,7 +42,9 @@
 //!   messages after the labelled message and before the last one. Without a labelled message the
 //!   scope is the whole conversation.
 //!
-//! **Reply.** `text`, `toolCall {name, args}`, or both (text first). Or `fail: {status}`, alone: the
+//! **Reply.** `text`, `toolCall {name, args}`, or both (text first). `alsoToolCalls` is a list of
+//! further calls in the same reply, after `toolCall` (which it needs): a model that calls two
+//! tools in one round, so both run before the turn is committed. Or `fail: {status}`, alone: the
 //! provider answers with that HTTP status and no reply at all (the mock has no retries of its own,
 //! so the status is what a real provider shows after its retries ran out). `fillerBytes` appends exactly
 //! that many bytes of deterministic ASCII to the text. `delayMs` streams the text in four pieces with
@@ -157,6 +159,9 @@ pub struct MockReply {
     pub fail: Option<MockFail>,
     pub text: Option<String>,
     pub tool_call: Option<MockToolCall>,
+    /// Calls made in the same reply after `tool_call`, in order.
+    #[serde(default)]
+    pub also_tool_calls: Vec<MockToolCall>,
     pub filler_bytes: Option<usize>,
     pub delay_ms: Option<u64>,
     /// Reasoning the model returns before its answer. The mock carries it in the plan; nothing
@@ -341,6 +346,8 @@ pub struct MockPlan {
     /// The full reply text, filler included.
     pub text: String,
     pub tool_call: Option<ToolCall>,
+    /// The calls after `tool_call` in the same reply.
+    pub also_tool_calls: Vec<ToolCall>,
     pub delay_ms: u64,
     /// The provider fails with this HTTP status instead of replying.
     pub fail_status: Option<u16>,
@@ -493,6 +500,7 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
         }
         if reply.text.is_some()
             || reply.tool_call.is_some()
+            || !reply.also_tool_calls.is_empty()
             || reply.filler_bytes.is_some()
             || reply.reasoning.is_some()
             || reply.delay_ms.is_some()
@@ -509,7 +517,10 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
     if reply.text.is_none() && reply.tool_call.is_none() && reply.filler_bytes.is_none() {
         return Err("reply sets no text, toolCall or fillerBytes".to_string());
     }
-    if let Some(call) = &reply.tool_call {
+    if !reply.also_tool_calls.is_empty() && reply.tool_call.is_none() {
+        return Err("alsoToolCalls needs a toolCall before it".to_string());
+    }
+    for call in reply.tool_call.iter().chain(&reply.also_tool_calls) {
         if call.name.is_empty() {
             return Err("toolCall.name must not be empty".to_string());
         }
@@ -744,6 +755,7 @@ fn build_plan(
             step: history.step.map(str::to_string),
             text: String::new(),
             tool_call: None,
+            also_tool_calls: Vec::new(),
             delay_ms: 0,
             fail_status: Some(fail.status),
             reasoning: None,
@@ -753,31 +765,39 @@ fn build_plan(
     }
     let mut text = reply.text.clone().unwrap_or_default();
     text.push_str(&filler(reply.filler_bytes.unwrap_or(0)));
-    let tool_call = match &reply.tool_call {
-        None => None,
-        Some(call) => {
-            if !call.unoffered && !tools.iter().any(|tool| tool.name == call.name) {
-                return Err(MockMatchError::ToolNotOffered {
-                    id: id.to_string(),
-                    name: call.name.clone(),
-                    offered: offered(tools),
-                });
-            }
-            Some(ToolCall {
-                id: format!(
-                    "mock_{id}_{index}_{}_{}",
-                    history.step.unwrap_or("nostep"),
-                    history.tool_calls
-                ),
+    let make_call = |call: &MockToolCall, offset: usize| -> Result<ToolCall, MockMatchError> {
+        if !call.unoffered && !tools.iter().any(|tool| tool.name == call.name) {
+            return Err(MockMatchError::ToolNotOffered {
+                id: id.to_string(),
                 name: call.name.clone(),
-                arguments: match &call.raw_args {
-                    Some(raw) => raw.clone(),
-                    None => serde_json::to_string(&expand_last(&call.args, messages))
-                        .unwrap_or_else(|_| "{}".to_string()),
-                },
-            })
+                offered: offered(tools),
+            });
         }
+        Ok(ToolCall {
+            id: format!(
+                "mock_{id}_{index}_{}_{}",
+                history.step.unwrap_or("nostep"),
+                history.tool_calls + offset
+            ),
+            name: call.name.clone(),
+            arguments: match &call.raw_args {
+                Some(raw) => raw.clone(),
+                None => serde_json::to_string(&expand_last(&call.args, messages))
+                    .unwrap_or_else(|_| "{}".to_string()),
+            },
+        })
     };
+    let tool_call = reply
+        .tool_call
+        .as_ref()
+        .map(|call| make_call(call, 0))
+        .transpose()?;
+    let also_tool_calls = reply
+        .also_tool_calls
+        .iter()
+        .enumerate()
+        .map(|(n, call)| make_call(call, n + 1))
+        .collect::<Result<Vec<_>, _>>()?;
     let prompt_bytes: usize = messages
         .iter()
         .map(|message| {
@@ -789,12 +809,18 @@ fn build_plan(
                     .sum::<usize>()
         })
         .sum();
-    let reply_bytes = text.len() + tool_call.as_ref().map_or(0, |call| call.arguments.len());
+    let reply_bytes = text.len()
+        + tool_call.as_ref().map_or(0, |call| call.arguments.len())
+        + also_tool_calls
+            .iter()
+            .map(|call| call.arguments.len())
+            .sum::<usize>();
     Ok(MockPlan {
         rule_index: index,
         step: history.step.map(str::to_string),
         text,
         tool_call,
+        also_tool_calls,
         delay_ms: reply.delay_ms.unwrap_or(0),
         fail_status: None,
         reasoning: reply.reasoning.clone(),
@@ -1296,6 +1322,32 @@ mod tests {
         let plan = plan_reply(&s, &tools(&[]), &[message("user", "go")]).expect("matches");
         assert_eq!(plan.text.len(), 13_001);
         assert!(plan.text.starts_with("tfiller 000000 "));
+    }
+
+    #[test]
+    fn a_reply_can_make_two_calls_with_distinct_ids_and_each_must_be_offered() {
+        let s = script(
+            r#"{"id": "s", "rules": [
+                {"when": {"step": "c", "stepStart": true},
+                 "reply": {"toolCall": {"name": "echo", "args": {"q": 1}},
+                           "alsoToolCalls": [{"name": "other", "args": {"q": 2}}]}}]}"#,
+        );
+        let messages = [message("user", "e2e-step:c")];
+        let plan = plan_reply(&s, &tools(&["echo", "other"]), &messages).expect("matches");
+        let first = plan.tool_call.expect("first call");
+        assert_eq!(
+            (first.name.as_str(), first.id.as_str()),
+            ("echo", "mock_s_0_c_0")
+        );
+        assert_eq!(plan.also_tool_calls.len(), 1);
+        assert_eq!(plan.also_tool_calls[0].name, "other");
+        assert_eq!(plan.also_tool_calls[0].id, "mock_s_0_c_1");
+        assert_eq!(plan.also_tool_calls[0].arguments, r#"{"q":2}"#);
+        // A second call the request does not offer is refused like the first would be.
+        assert!(plan_reply(&s, &tools(&["echo"]), &messages).is_err());
+        // The list needs a call before it.
+        let bad = r#"{"id": "s", "rules": [{"when": {}, "reply": {"alsoToolCalls": [{"name": "t"}], "text": "x"}}]}"#;
+        assert!(MockScripts::from_scripts(vec![script(bad)]).is_err());
     }
 
     #[test]

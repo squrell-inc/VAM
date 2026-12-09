@@ -1,0 +1,6 @@
+# expect: ok
+# args: --schema tests/petty.schema.json --patch tests/12_patch_edit.blocks --print-merged
+root = Page("Petty cash", [stats, table, chart])
+stats = Grid([Stat("Balance", money(data.totals.balance))])
+table = Table(data.expenses, [Col("What for", item.note), Col("Amount", money(item.amount))])
+chart = BarChart(data.by_category, item.name, item.total)

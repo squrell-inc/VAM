@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Ticket triage</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px;max-width:820px}
+h1{font-size:20px}h2{font-size:16px}
+.top{display:flex;gap:32px}.top b{font-size:24px;display:block}
+form.add{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+label{display:flex;flex-direction:column;font-size:12px}
+table{width:100%;border-collapse:collapse;margin-top:8px}
+th,td{text-align:left;padding:6px;border-top:1px solid #eee;vertical-align:top}
+.badge{font-size:12px;padding:1px 6px;border-radius:4px;background:#e5e7eb}
+.urgent{background:#fee2e2;color:#b91c1c}.normal{background:#dbeafe;color:#1d4ed8}
+form{margin:0;display:inline}details{display:inline-block}
+</style></head><body>
+<h1>Ticket triage</h1>
+<div class="top"><div><b>14</b>Open</div><div><b>3</b>Urgent</div></div>
+<h2>Create ticket</h2>
+<form class="add" data-vam-action="create_ticket">
+<label>Subject<input name="subject" maxlength="200" required></label>
+<label>Priority<select name="priority"><option>low</option><option selected>normal</option><option>urgent</option></select></label>
+<label>Description<textarea name="description" rows="3" maxlength="4000"></textarea></label>
+<button>Create</button></form>
+<h2>Open tickets</h2>
+<input type="search" name="q" placeholder="Search tickets" aria-label="Search tickets">
+<table>
+<tr><th>Subject</th><th>Customer</th><th>Priority</th><th>Age</th><th></th></tr>
+<tr><td>Cannot reset password</td><td>Acme Ltd</td><td><span class="badge urgent">urgent</span></td><td>2 h</td>
+<td><form data-vam-action="assign_to_me"><input type="hidden" name="id" value="T-101"><button>Assign to me</button></form>
+<details><summary>Close</summary><form data-vam-action="close_ticket"><input type="hidden" name="id" value="T-101"><button>Confirm close</button></form></details></td></tr>
+<tr><td>Invoice PDF missing</td><td>Globex</td><td><span class="badge normal">normal</span></td><td>1 d</td>
+<td><form data-vam-action="assign_to_me"><input type="hidden" name="id" value="T-102"><button>Assign to me</button></form>
+<details><summary>Close</summary><form data-vam-action="close_ticket"><input type="hidden" name="id" value="T-102"><button>Confirm close</button></form></details></td></tr>
+<tr><td>Feature question</td><td>Initech</td><td><span class="badge">low</span></td><td>3 d</td>
+<td><form data-vam-action="assign_to_me"><input type="hidden" name="id" value="T-103"><button>Assign to me</button></form>
+<details><summary>Close</summary><form data-vam-action="close_ticket"><input type="hidden" name="id" value="T-103"><button>Confirm close</button></form></details></td></tr>
+</table>
+</body></html>

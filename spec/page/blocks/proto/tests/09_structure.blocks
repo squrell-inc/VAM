@@ -1,0 +1,9 @@
+# expect: unknown_ref, cycle, not_allowed_here, duplicate_name, unused
+# args:
+root = Page("Structure", [a, missing, field, x])
+a = Column([b])
+b = Column([a])
+x = Text("one")
+x = Text("again")
+field = Input("note", "Note")
+lonely = Text("never used")

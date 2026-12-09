@@ -35,12 +35,25 @@ pub const ACCESS_FS_REFER: u64 = 1 << 13; // ABI 2 (Linux 5.19+)
 pub const ACCESS_FS_TRUNCATE: u64 = 1 << 14; // ABI 3 (Linux 6.2+)
 pub const ACCESS_FS_IOCTL_DEV: u64 = 1 << 15; // ABI 5 (Linux 6.10+)
 
+// Landlock network access flags (ABI 4, Linux 6.7+). With no `LANDLOCK_RULE_NET_PORT` rule
+// added, handling an access right denies it for every port.
+pub const ACCESS_NET_BIND_TCP: u64 = 1 << 0;
+pub const ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
+/// First ABI that can handle network access rights.
+pub const NET_ABI: i32 = 4;
+
 pub const READ_ONLY_MASK: u64 = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
 
 #[repr(C)]
 struct LandlockRulesetAttr {
     handled_access_fs: u64,
+    /// ABI 4 and later. Passed to the kernel only when network rights are handled: an
+    /// older kernel refuses a larger struct whose extra bytes are not zero.
+    handled_access_net: u64,
 }
+
+/// Size of `LandlockRulesetAttr` up to and including `handled_access_fs` (ABI 1 to 3).
+const RULESET_ATTR_SIZE_FS_ONLY: usize = 8;
 
 #[repr(C)]
 struct LandlockPathBeneathAttr {
@@ -83,6 +96,11 @@ pub fn probe_landlock_abi() -> i32 {
     {
         -1
     }
+}
+
+/// Whether the running kernel can deny TCP connect (Landlock ABI 4 or later).
+pub fn tcp_deny_supported() -> bool {
+    probe_landlock_abi() >= NET_ABI
 }
 
 /// Default (microVM) workspace root: the Drive9 data drive mount.
@@ -162,10 +180,25 @@ impl LandlockPolicy {
 ///
 /// Safe to call from a `pre_exec` closure: it allocates nothing and reads no env.
 pub fn apply_landlock_sandbox(policy: &LandlockPolicy) -> Result<bool, std::io::Error> {
+    apply_landlock(policy, false)
+}
+
+/// [`apply_landlock_sandbox`] plus a network rule that denies TCP connect and bind on every
+/// port (page-app handlers: no network at all, including the guest's loopback egress proxy).
+///
+/// Unlike the filesystem-only form this fails closed: `Ok(false)` means the kernel is older
+/// than Landlock ABI 4 and nothing was applied, so the caller must not run the process.
+///
+/// Safe to call from a `pre_exec` closure: it allocates nothing and reads no env.
+pub fn apply_landlock_sandbox_deny_tcp(policy: &LandlockPolicy) -> Result<bool, std::io::Error> {
+    apply_landlock(policy, true)
+}
+
+fn apply_landlock(policy: &LandlockPolicy, deny_tcp: bool) -> Result<bool, std::io::Error> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     unsafe {
         let abi = probe_landlock_abi();
-        if abi < 1 {
+        if abi < 1 || (deny_tcp && abi < NET_ABI) {
             // Landlock unsupported on running kernel -> graceful degradation
             return Ok(false);
         }
@@ -178,12 +211,22 @@ pub fn apply_landlock_sandbox(policy: &LandlockPolicy) -> Result<bool, std::io::
         let handled_mask = supported_fs_access_mask(abi);
         let attr = LandlockRulesetAttr {
             handled_access_fs: handled_mask,
+            handled_access_net: if deny_tcp {
+                ACCESS_NET_BIND_TCP | ACCESS_NET_CONNECT_TCP
+            } else {
+                0
+            },
+        };
+        let attr_size = if deny_tcp {
+            std::mem::size_of::<LandlockRulesetAttr>()
+        } else {
+            RULESET_ATTR_SIZE_FS_ONLY
         };
 
         let ruleset_fd = libc::syscall(
             SYS_LANDLOCK_CREATE_RULESET,
             &attr as *const _,
-            std::mem::size_of::<LandlockRulesetAttr>(),
+            attr_size,
             0u32,
         );
 
@@ -242,7 +285,7 @@ pub fn apply_landlock_sandbox(policy: &LandlockPolicy) -> Result<bool, std::io::
 
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     {
-        let _ = policy;
+        let _ = (policy, deny_tcp);
         Ok(false)
     }
 }

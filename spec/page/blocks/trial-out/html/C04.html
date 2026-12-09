@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>My tasks</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px}
+.card{max-width:420px;border:1px solid #ddd;border-radius:8px;padding:16px}
+h2{margin:0 0 8px;font-size:16px}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #eee}
+.t{flex:1}.t small{color:#666;display:block}
+.badge{font-size:12px;padding:1px 6px;border-radius:4px;background:#e5e7eb}
+.high{background:#fee2e2;color:#b91c1c}
+form{display:inline}
+</style></head><body>
+<div class="card">
+<h2>My tasks (3 open)</h2>
+<ul>
+<li><span class="t">Send Q4 invoices<small>Due 2026-12-09</small></span><span class="badge high">high</span>
+<form data-vam-action="complete_task"><input type="hidden" name="id" value="t1"><button>Done</button></form>
+<form data-vam-action="snooze_task"><input type="hidden" name="id" value="t1"><input type="hidden" name="days" value="1"><button>Snooze 1d</button></form></li>
+<li><span class="t">Review onboarding doc<small>Due 2026-12-11</small></span><span class="badge">medium</span>
+<form data-vam-action="complete_task"><input type="hidden" name="id" value="t2"><button>Done</button></form>
+<form data-vam-action="snooze_task"><input type="hidden" name="id" value="t2"><input type="hidden" name="days" value="1"><button>Snooze 1d</button></form></li>
+<li><span class="t">Book team offsite<small>Due 2026-12-18</small></span><span class="badge">low</span>
+<form data-vam-action="complete_task"><input type="hidden" name="id" value="t3"><button>Done</button></form>
+<form data-vam-action="snooze_task"><input type="hidden" name="id" value="t3"><input type="hidden" name="days" value="1"><button>Snooze 1d</button></form></li>
+</ul>
+<!-- when empty: <p>Nothing left to do.</p> -->
+</div>
+</body></html>

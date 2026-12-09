@@ -1,0 +1,6 @@
+# expect: ok
+# args: --kind card --schema tests/fixes.schema.json
+root = Page("Spend", [c, l, p])
+c = BarChart(data.sales, "month", ["spend", "budget"], names: ["Spent", "Budget"])
+l = LineChart(data.sales, item.month, item.spend, area: true)
+p = PieChart(data.sales, "month", "spend", donut: true)

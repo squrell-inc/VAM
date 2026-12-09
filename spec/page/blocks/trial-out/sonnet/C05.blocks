@@ -1,0 +1,8 @@
+root = Page("Upcoming meetings", [meetings])
+meetings = List(data.meetings, row, empty: "No meetings today")
+row = Row([
+  Text(item.title),
+  Text("{datetime(item.starts_at)}", tone: "muted"),
+  Text("{item.attendees} attendees", tone: "muted"),
+  Link("Join", item.join_url, when: item.has_link),
+], align: "between")

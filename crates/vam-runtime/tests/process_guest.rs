@@ -6,7 +6,10 @@ use prost::Message;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use vam_spec::v1::{ResumeFromSnapshotRequest, ShutdownRequest, VsockEnvelope};
+use vam_spec::v1::{
+    ResumeFromSnapshotRequest, RunAppHandlerRequest, RunAppHandlerResponse, ShutdownRequest,
+    VsockEnvelope,
+};
 use vam_vsock::frame::{Frame, FrameType};
 use vam_vsock::{
     handle_registration_handshake, host_dial, host_ping, ChallengeRegistry,
@@ -94,9 +97,22 @@ async fn rpc(
         .write_to(&mut stream)
         .await
         .map_err(|e| e.to_string())?;
-    let resp = Frame::read_from(&mut stream)
+    let mut resp = Frame::read_from(&mut stream)
         .await
         .map_err(|e| e.to_string())?;
+    // A response over one frame arrives as `Stdout` chunks of the envelope.
+    if resp.frame_type == FrameType::Stdout {
+        let mut whole = vam_vsock::frame::MessageReassembler::new(1 << 20);
+        loop {
+            if let Some(bytes) = whole.handle_frame(&resp).map_err(|e| e.to_string())? {
+                resp.payload = bytes;
+                break;
+            }
+            resp = Frame::read_from(&mut stream)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
     let _ = stream.shutdown().await;
     let mut sink = Vec::new();
     let _ = stream.read_to_end(&mut sink).await;
@@ -151,6 +167,78 @@ async fn registers_over_uds_answers_rpcs_and_exits_on_shutdown() {
     .await
     .unwrap();
     assert_eq!(resp.error.map(|e| e.code), Some(12), "UNIMPLEMENTED");
+
+    // RunAppHandler through the real dispatcher: a handler's state lands in the snapshot, or
+    // (kernel without Landlock ABI 4) the call is refused as UNAVAILABLE and nothing runs.
+    let app = dir.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    let resp = rpc(
+        &base,
+        "RunAppHandler",
+        RunAppHandlerRequest {
+            argv: ["sh", "-c", r#"echo '{"ok":true,"state":{"n":1}}'"#]
+                .map(String::from)
+                .to_vec(),
+            cwd: app.to_str().unwrap().to_string(),
+            timeout: Some(prost_types::Duration {
+                seconds: 10,
+                nanos: 0,
+            }),
+            snapshot_path: "snapshot.json".to_string(),
+            ..Default::default()
+        }
+        .encode_to_vec(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.method, "RunAppHandlerResponse");
+    let resp_available = resp.error.is_none();
+    if let Some(err) = resp.error {
+        assert_eq!(err.code, 14, "{}", err.message);
+        assert!(err.message.starts_with("machine_unavailable"));
+        assert!(!app.join("snapshot.json").exists());
+    } else {
+        let r = RunAppHandlerResponse::decode(&*resp.payload).unwrap();
+        assert_eq!(r.exit_code, 0);
+        assert!(r.snapshot_written, "{}", r.snapshot_error);
+        assert_eq!(
+            std::fs::read_to_string(app.join("snapshot.json")).unwrap(),
+            r#"{"n":1}"#
+        );
+    }
+
+    // Output up to 256 KiB comes back whole (a chunked stream: it is over one frame); more is
+    // cut at the cap and flagged.
+    if resp_available {
+        for (bytes, want_len, truncated) in [(262_144, 262_144, false), (300_000, 262_144, true)] {
+            let resp = rpc(
+                &base,
+                "RunAppHandler",
+                RunAppHandlerRequest {
+                    argv: [
+                        "sh".to_string(),
+                        "-c".to_string(),
+                        format!("head -c {bytes} /dev/zero | tr '\\0' 'b'"),
+                    ]
+                    .to_vec(),
+                    cwd: app.to_str().unwrap().to_string(),
+                    timeout: Some(prost_types::Duration {
+                        seconds: 10,
+                        nanos: 0,
+                    }),
+                    max_output_bytes: 256 * 1024,
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            )
+            .await
+            .unwrap();
+            assert!(resp.error.is_none(), "{:?}", resp.error);
+            let r = RunAppHandlerResponse::decode(&*resp.payload).unwrap();
+            assert_eq!(r.stdout.len(), want_len);
+            assert_eq!(r.stdout_truncated, truncated);
+        }
+    }
 
     let shutdown = ShutdownRequest {
         reason: "test".to_string(),

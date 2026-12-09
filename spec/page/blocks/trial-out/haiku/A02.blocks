@@ -1,0 +1,15 @@
+root = Page("Approval queue", [counts, table])
+counts = Row([
+  Stat("Waiting", data.waiting_count),
+  Stat("Waiting total", money(data.waiting_total)),
+])
+table = Table(data.requests, [
+  Col("Requester", item.requester),
+  Col("Item", item.title),
+  Col("Amount", money(item.amount)),
+  Col("Submitted", datetime(item.submitted_at)),
+  Col("Status", Badge(item.status, tone: {waiting: "warning", approved: "success", rejected: "danger", _: "muted"})),
+], actions: [
+  Button("Approve", "approve_request", values: {id: item.id}, when: item.status == "waiting"),
+  Button("Reject", "reject_request", values: {id: item.id}, confirm: "Reject this request?", tone: "danger", when: item.status == "waiting"),
+], search: true, empty: "No requests")

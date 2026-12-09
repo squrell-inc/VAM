@@ -1,0 +1,34 @@
+{
+ "type": "object",
+ "properties": {
+  "open_count": {
+   "type": "integer"
+  },
+  "tasks": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "due": {
+      "type": "string",
+      "format": "date"
+     },
+     "priority": {
+      "type": "string",
+      "enum": [
+       "high",
+       "medium",
+       "low"
+      ]
+     }
+    }
+   }
+  }
+ }
+}

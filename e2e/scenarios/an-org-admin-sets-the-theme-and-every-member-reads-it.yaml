@@ -1,0 +1,20 @@
+id: an-org-admin-sets-the-theme-and-every-member-reads-it
+title: An org admin sets the theme and every member reads it
+description: >
+  The node answers its default theme until an org admin stores one. The admin stores a theme with a new brand colour and answers as GET does; a member then reads the same tokens, the locked list and the bundled fonts. A member cannot store a theme, and the theme stays as the admin set it.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, path: /v1/me, status: 200 }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { tokens: { brand: "#0B5FFF", brandText: "#FFFFFF", surface: "#FFFFFF", surfaceAlt: "#F6F7F9", text: "#1A1D21", muted: "#5B6470", border: "#E3E6EA", success: "#1A7F37", warning: "#9A6700", danger: "#CF222E", info: "#0969DA", fontBody: "Hanken Grotesk", fontHeading: "Hanken Grotesk", fontMono: "IBM Plex Mono", radius: "8px", spaceS: "8px", spaceM: "16px", spaceL: "32px" }, locked: [brand] }, fields: { tokens.brand: "#0B5FFF", tokens.fontBody: "Hanken Grotesk", locked.0: brand, updatedAt: { present: true } } }
+then:
+  - identity-request: { as: member, credential: key, path: /v1/node/theme, status: 200, fields: { tokens.brand: "#0B5FFF", tokens.brandText: "#FFFFFF", locked.0: brand, bundledFonts: { present: true }, updatedAt: { present: true } } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/node/theme, status: 403, body: { tokens: { brand: "#FF0000", brandText: "#FFFFFF", surface: "#FFFFFF", surfaceAlt: "#F6F7F9", text: "#1A1D21", muted: "#5B6470", border: "#E3E6EA", success: "#1A7F37", warning: "#9A6700", danger: "#CF222E", info: "#0969DA", fontBody: "Hanken Grotesk", fontHeading: "Hanken Grotesk", fontMono: "IBM Plex Mono", radius: "8px", spaceS: "8px", spaceM: "16px", spaceL: "32px" }, locked: [brand] }, contains: "PermissionDenied" }
+  - identity-request: { as: member, credential: key, path: /v1/node/theme, status: 200, fields: { tokens.brand: "#0B5FFF" } }
+guards:
+  - vam:crates/vam-orchestrator/src/node_theme.rs
+  - vam:crates/vam-orchestrator/src/api/node_theme.rs
+status: active

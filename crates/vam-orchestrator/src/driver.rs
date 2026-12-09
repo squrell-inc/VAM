@@ -5,10 +5,10 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 use vam_spec::v1::{
-    ExecuteTaskRequest, ExecuteTaskResponse, ExecutionLease, PromptAction, ShutdownRequest,
-    ShutdownResponse, TaskOutcome, VsockEnvelope,
+    ExecuteTaskRequest, ExecuteTaskResponse, ExecutionLease, PromptAction, RunAppHandlerRequest,
+    RunAppHandlerResponse, ShutdownRequest, ShutdownResponse, TaskOutcome, VsockEnvelope,
 };
-use vam_vsock::frame::{Frame, FrameType};
+use vam_vsock::frame::{Frame, FrameType, MessageReassembler};
 use vam_vsock::host_dial;
 
 /// Connects to the guest agent at vsock_uds_path port 52, sends an ExecuteTaskRequest,
@@ -214,6 +214,153 @@ pub async fn run_task_on_guest_classified<P: AsRef<Path>>(
     response.outcome.ok_or_else(|| {
         GuestTaskError::Protocol("Missing outcome in ExecuteTaskResponse".to_string())
     })
+}
+
+/// Why a `RunAppHandler` exchange ended without a response (design/pages-apps.md 4.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppHandlerCallError {
+    /// The guest could not be reached; nothing was sent.
+    Dial(String),
+    /// The host stopped waiting.
+    Timeout(String),
+    /// The link failed after the request was written.
+    Transport(String),
+    /// The guest's answer was not a valid `RunAppHandlerResponse`.
+    Protocol(String),
+    /// The guest kernel cannot deny the handler network access (Landlock ABI 4): nothing ran.
+    /// The call path answers `machine_unavailable`.
+    MachineUnavailable(String),
+    /// The guest refused the request (bad argv, cwd or snapshot path) or failed to run it.
+    Guest { code: i32, message: String },
+}
+
+/// The prefix of the guest's error message for [`AppHandlerCallError::MachineUnavailable`]
+/// (`vam_runtime::app_handler::MACHINE_UNAVAILABLE`).
+const APP_HANDLER_MACHINE_UNAVAILABLE: &str = "machine_unavailable";
+/// `VamErrorCode::UNAVAILABLE`.
+const VAM_CODE_UNAVAILABLE: i32 = 14;
+/// The frame type of a chunked `RunAppHandler` response
+/// (`vam_runtime::app_handler::RESPONSE_STREAM_FRAME`, checked by a test below).
+const RESPONSE_STREAM_FRAME: FrameType = FrameType::Stdout;
+/// The longest encoded response envelope the host reassembles
+/// (`vam_runtime::app_handler::MAX_RESPONSE_BYTES`, checked by a test below).
+const MAX_RESPONSE_BYTES: usize = 288 * 1024;
+
+/// Dials guest port 52 at `vsock_uds_path`, sends `RunAppHandler` and waits up to `wait` for
+/// the answer. The caller sets `wait` a little above the request's own timeout. No retry: a
+/// handler may already have run when the link drops, so the caller decides.
+pub async fn run_app_handler_on_guest<P: AsRef<Path>>(
+    vsock_uds_path: P,
+    req: &RunAppHandlerRequest,
+    wait: Duration,
+) -> Result<RunAppHandlerResponse, AppHandlerCallError> {
+    let mut stream = host_dial(vsock_uds_path.as_ref(), 52).await.map_err(|e| {
+        AppHandlerCallError::Dial(format!(
+            "Failed to dial guest vsock Port 52 at {}: {e}",
+            vsock_uds_path.as_ref().display()
+        ))
+    })?;
+    run_app_handler_over(&mut stream, req, wait).await
+}
+
+/// The `RunAppHandler` exchange over an open guest connection: one frame out, one back (or a
+/// chunked stream when the response is over one 64 KiB frame; the stdout cap is 256 KiB).
+pub async fn run_app_handler_over<S>(
+    stream: &mut S,
+    req: &RunAppHandlerRequest,
+    wait: Duration,
+) -> Result<RunAppHandlerResponse, AppHandlerCallError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    const CORRELATION_ID: u32 = 103;
+    let env = VsockEnvelope {
+        method: "RunAppHandler".to_string(),
+        correlation_id: CORRELATION_ID,
+        payload: req.encode_to_vec(),
+        error: None,
+        trace_context: None,
+    };
+    let frame = Frame {
+        frame_type: FrameType::ControlGrpc,
+        correlation_id: CORRELATION_ID,
+        payload: Bytes::from(env.encode_to_vec()),
+    };
+    frame
+        .write_to(stream)
+        .await
+        .map_err(|e| AppHandlerCallError::Transport(format!("Failed to write frame: {e}")))?;
+
+    // One `ControlGrpc` frame, or (a response over one frame) `Stdout` chunks of the encoded
+    // envelope up to the end-of-message chunk. The wait covers the whole answer.
+    let read = async {
+        let first = Frame::read_from(stream).await?;
+        if first.frame_type != RESPONSE_STREAM_FRAME {
+            return Ok(first);
+        }
+        let mut reassembler = MessageReassembler::new(MAX_RESPONSE_BYTES);
+        let mut frame = first;
+        loop {
+            if frame.frame_type != RESPONSE_STREAM_FRAME || frame.correlation_id != CORRELATION_ID {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "unexpected frame inside a chunked response",
+                ));
+            }
+            if let Some(whole) = reassembler.handle_frame(&frame)? {
+                return Ok(Frame {
+                    frame_type: FrameType::ControlGrpc,
+                    correlation_id: CORRELATION_ID,
+                    payload: whole,
+                });
+            }
+            frame = Frame::read_from(stream).await?;
+        }
+    };
+    let frame_in = match tokio::time::timeout(wait, read).await {
+        Ok(Ok(f)) => f,
+        Ok(Err(e)) => {
+            return Err(AppHandlerCallError::Transport(format!(
+                "Failed to read frame: {e}"
+            )))
+        }
+        Err(_) => {
+            return Err(AppHandlerCallError::Timeout(format!(
+                "Guest app handler did not answer within {}s",
+                wait.as_secs()
+            )))
+        }
+    };
+    if frame_in.frame_type != FrameType::ControlGrpc {
+        return Err(AppHandlerCallError::Protocol(format!(
+            "Unexpected frame type from guest response: {:?}",
+            frame_in.frame_type
+        )));
+    }
+    let env_in = VsockEnvelope::decode(&*frame_in.payload)
+        .map_err(|e| AppHandlerCallError::Protocol(format!("Failed to decode envelope: {e}")))?;
+    if env_in.correlation_id != CORRELATION_ID || env_in.method != "RunAppHandlerResponse" {
+        return Err(AppHandlerCallError::Protocol(format!(
+            "Expected RunAppHandlerResponse, got '{}'",
+            env_in.method
+        )));
+    }
+    if let Some(err) = env_in.error {
+        return Err(
+            if err.code == VAM_CODE_UNAVAILABLE
+                && err.message.starts_with(APP_HANDLER_MACHINE_UNAVAILABLE)
+            {
+                AppHandlerCallError::MachineUnavailable(err.message)
+            } else {
+                AppHandlerCallError::Guest {
+                    code: err.code,
+                    message: err.message,
+                }
+            },
+        );
+    }
+    RunAppHandlerResponse::decode(&*env_in.payload)
+        .map_err(|e| AppHandlerCallError::Protocol(format!("Failed to decode response: {e}")))
 }
 
 /// Sends the guest `Shutdown` RPC and waits for the grace period so the guest can flush Drive9.
@@ -834,5 +981,187 @@ mod prepare_tests {
         std::env::set_var(BAKE_READY_TIMEOUT_ENV, "0");
         assert_eq!(bake_ready_timeout(), BAKE_READY_TIMEOUT);
         std::env::remove_var(BAKE_READY_TIMEOUT_ENV);
+    }
+}
+
+#[cfg(test)]
+mod app_handler_client_tests {
+    use super::*;
+    use vam_spec::v1::ErrorStatus;
+
+    /// A guest that reads one request and answers with `answer`.
+    async fn fake_guest(
+        mut guest: tokio::io::DuplexStream,
+        answer: Result<RunAppHandlerResponse, ErrorStatus>,
+    ) -> RunAppHandlerRequest {
+        let frame = Frame::read_from(&mut guest).await.unwrap();
+        let env = VsockEnvelope::decode(&*frame.payload).unwrap();
+        assert_eq!(env.method, "RunAppHandler");
+        let req = RunAppHandlerRequest::decode(&*env.payload).unwrap();
+        let (payload, error) = match answer {
+            Ok(r) => (r.encode_to_vec(), None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let out = VsockEnvelope {
+            method: "RunAppHandlerResponse".into(),
+            correlation_id: env.correlation_id,
+            payload,
+            error,
+            trace_context: None,
+        };
+        Frame {
+            frame_type: FrameType::ControlGrpc,
+            correlation_id: env.correlation_id,
+            payload: Bytes::from(out.encode_to_vec()),
+        }
+        .write_to(&mut guest)
+        .await
+        .unwrap();
+        req
+    }
+
+    fn request() -> RunAppHandlerRequest {
+        RunAppHandlerRequest {
+            argv: vec!["python3".into(), "handler.py".into()],
+            cwd: "/mnt/drive9/workspace/app".into(),
+            stdin: b"{\"v\":1}".to_vec(),
+            snapshot_path: "snapshot.json".into(),
+            max_output_bytes: 4096,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_response_comes_back_whole() {
+        let (mut host, guest) = tokio::io::duplex(1 << 16);
+        let resp = RunAppHandlerResponse {
+            exit_code: 0,
+            stdout: b"{}".to_vec(),
+            stderr_tail: b"warn".to_vec(),
+            snapshot_written: true,
+            ..Default::default()
+        };
+        let g = tokio::spawn(fake_guest(guest, Ok(resp.clone())));
+        let got = run_app_handler_over(&mut host, &request(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(got, resp);
+        assert_eq!(g.await.unwrap(), request());
+    }
+
+    /// A guest that answers with the envelope split into chunks, as the real guest does for a
+    /// response over one frame.
+    async fn chunked_guest(mut guest: tokio::io::DuplexStream, resp: RunAppHandlerResponse) {
+        let frame = Frame::read_from(&mut guest).await.unwrap();
+        let out = VsockEnvelope {
+            method: "RunAppHandlerResponse".into(),
+            correlation_id: frame.correlation_id,
+            payload: resp.encode_to_vec(),
+            error: None,
+            trace_context: None,
+        };
+        let frames = vam_vsock::frame::split_payload(
+            &out.encode_to_vec(),
+            frame.correlation_id,
+            vam_runtime::app_handler::RESPONSE_STREAM_FRAME,
+        );
+        assert!(frames.len() > 1, "the test needs a multi-frame answer");
+        for f in frames {
+            f.write_to(&mut guest).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_response_over_one_frame_comes_back_chunked_up_to_256_kib_of_stdout() {
+        assert_eq!(
+            RESPONSE_STREAM_FRAME,
+            vam_runtime::app_handler::RESPONSE_STREAM_FRAME
+        );
+        assert_eq!(
+            MAX_RESPONSE_BYTES,
+            vam_runtime::app_handler::MAX_RESPONSE_BYTES
+        );
+        let (mut host, guest) = tokio::io::duplex(1 << 16);
+        let resp = RunAppHandlerResponse {
+            stdout: vec![b'x'; 256 * 1024],
+            stderr_tail: vec![b'e'; 4096],
+            ..Default::default()
+        };
+        let g = tokio::spawn(chunked_guest(guest, resp.clone()));
+        let got = run_app_handler_over(&mut host, &request(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(got, resp);
+        g.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_chunked_response_over_the_ceiling_is_refused() {
+        let (mut host, guest) = tokio::io::duplex(1 << 16);
+        let resp = RunAppHandlerResponse {
+            stdout: vec![b'x'; MAX_RESPONSE_BYTES + 1],
+            ..Default::default()
+        };
+        let g = tokio::spawn(chunked_guest(guest, resp));
+        let err = run_app_handler_over(&mut host, &request(), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppHandlerCallError::Transport(_)), "{err:?}");
+        g.abort();
+    }
+
+    #[tokio::test]
+    async fn the_unavailable_error_maps_to_machine_unavailable_and_others_stay_guest_errors() {
+        // The text the guest sends is the one the host looks for.
+        assert_eq!(
+            APP_HANDLER_MACHINE_UNAVAILABLE,
+            vam_runtime::app_handler::MACHINE_UNAVAILABLE
+        );
+        let unavailable =
+            vam_runtime::app_handler::AppHandlerError::MachineUnavailable("no abi 4".into());
+        let (mut host, guest) = tokio::io::duplex(1 << 16);
+        tokio::spawn(fake_guest(
+            guest,
+            Err(ErrorStatus {
+                code: unavailable.code(),
+                message: unavailable.to_string(),
+                details: vec![],
+                retryable: false,
+            }),
+        ));
+        let err = run_app_handler_over(&mut host, &request(), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AppHandlerCallError::MachineUnavailable(_)),
+            "{err:?}"
+        );
+
+        let (mut host, guest) = tokio::io::duplex(1 << 16);
+        tokio::spawn(fake_guest(
+            guest,
+            Err(ErrorStatus {
+                code: 3,
+                message: "snapshot_path must not contain `..`".into(),
+                details: vec![],
+                retryable: false,
+            }),
+        ));
+        let err = run_app_handler_over(&mut host, &request(), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AppHandlerCallError::Guest { code: 3, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_silent_guest_times_out() {
+        let (mut host, _guest) = tokio::io::duplex(1 << 16);
+        let err = run_app_handler_over(&mut host, &request(), Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppHandlerCallError::Timeout(_)), "{err:?}");
     }
 }
