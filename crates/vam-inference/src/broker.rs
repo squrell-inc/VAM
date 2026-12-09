@@ -13,10 +13,15 @@ use vam_vsock::{split_payload, Frame, FrameType, MessageReassembler, StreamChunk
 use crate::budget::SessionBudget;
 use crate::cache::{is_downgraded, CacheKey, CacheKeySource, CachePlan, CacheTokens};
 use crate::catalog::ModelCatalog;
+use crate::claude_wire::{
+    is_binding_downgraded, plan_claude, thinking_bytes, ClaudeWire, ReplyStore, TooLarge,
+};
 use crate::error::VamInferenceError;
 use crate::mock_script::MockScripts;
 use crate::provider::{AnthropicProvider, InferenceProvider, MockProvider, OpenAiProvider};
-use crate::wire::{plan_wire, ReasoningStore, ThinkingMode, WireOptions, MAX_KEPT_REASONING_BYTES};
+use crate::wire::{
+    plan_wire, ReasoningStore, ThinkingMode, WireOptions, WirePlan, MAX_KEPT_REASONING_BYTES,
+};
 
 pub trait SecretLookup: Send + Sync + std::fmt::Debug {
     fn get_secret(&self, secret_ref: &str) -> Option<SecretString>;
@@ -97,6 +102,8 @@ pub type HarnessSource = Arc<dyn Fn() -> vam_spec::harness::Adapter + Send + Syn
 struct HostWire {
     harness: Option<HarnessSource>,
     reasoning: Arc<Mutex<ReasoningStore>>,
+    /// Whole Claude replies for replay on the Anthropic path (HB3), per session.
+    replies: Arc<Mutex<ReplyStore>>,
 }
 
 /// A request as it goes to the provider: after the host's tool intersect, with
@@ -796,10 +803,57 @@ impl InferenceBrokerServer {
         // the model supports. `keep` re-attaches remembered reasoning on the host.
         let adapter = host_wire.harness.as_ref().map(|f| f()).unwrap_or_default();
         let is_resample = vam_spec::compaction::is_resample_hint(req.context_hint.as_ref());
+        // The Anthropic path (HB3): Claude itself, or a test script that asks for that path.
+        let claude_path = |entry: &crate::catalog::ModelCatalogEntry, req: &InferenceRequest| {
+            entry.provider == "anthropic"
+                || (entry.provider == "mock"
+                    && crate::mock_script::requested_script(&req.messages).is_some_and(|id| {
+                        mock_scripts
+                            .as_deref()
+                            .and_then(|m| m.get(&id))
+                            .is_some_and(|s| s.on_anthropic_path())
+                    }))
+        };
         let build_wire = |entry: &crate::catalog::ModelCatalogEntry, req: &InferenceRequest| {
+            if claude_path(entry, req) {
+                // Replay is API conformance on Claude, whatever `adapter.thinking` says; only a
+                // model whose endpoint rejected the binding fields goes without (HB-R34, R35).
+                let replay = !is_binding_downgraded(&entry.provider, &entry.model_name);
+                let (effort, mut notes) = plan_claude(&adapter);
+                let (replies, missing) = if replay {
+                    host_wire
+                        .replies
+                        .lock()
+                        .map(|store| store.replies_for(&req.messages))
+                        .unwrap_or_default()
+                } else {
+                    (Vec::new(), 0)
+                };
+                if missing > 0 {
+                    notes.push(format!("reasoning_missing:{missing}"));
+                }
+                return WireOptions {
+                    plan: WirePlan {
+                        thinking: if replay {
+                            ThinkingMode::Keep
+                        } else {
+                            ThinkingMode::Drop
+                        },
+                        notes,
+                        ..Default::default()
+                    },
+                    reattach: Vec::new(),
+                    claude: Some(ClaudeWire {
+                        replay,
+                        replies,
+                        effort,
+                        slot: Default::default(),
+                    }),
+                };
+            }
             let mut wire = WireOptions {
                 plan: plan_wire(entry, &adapter, !req.tools.is_empty()),
-                reattach: Vec::new(),
+                ..Default::default()
             };
             if wire.plan.thinking == ThinkingMode::Keep {
                 let (found, missing) = host_wire
@@ -1012,6 +1066,37 @@ impl InferenceBrokerServer {
             }
         }
 
+        // Claude (HB3): what the provider left in the host-only slot. The reply is stored
+        // before the guest can see the stream end, so its next request finds it.
+        let mut claude_notes: Vec<String> = Vec::new();
+        if let Some(claude) = &wire.claude {
+            let slot = claude
+                .slot
+                .lock()
+                .map(|mut s| std::mem::take(&mut *s))
+                .unwrap_or_default();
+            reasoning_bytes += thinking_bytes(&slot.blocks);
+            if slot.downgraded {
+                claude_notes.push("thinking_binding_downgraded".to_string());
+            }
+            if slot.thinking_dropped > 0 {
+                claude_notes.push(format!("thinking_dropped:{}", slot.thinking_dropped));
+            }
+            if claude.replay && !slot.downgraded && !saw_error {
+                let calls: Vec<(String, String, String)> = accumulated_tool_calls
+                    .iter()
+                    .map(|c| (c.id.clone(), c.name.clone(), c.arguments.clone()))
+                    .collect();
+                let stored = host_wire
+                    .replies
+                    .lock()
+                    .map(|mut store| store.remember(&accumulated_assistant, &calls, slot.blocks));
+                if let Ok(Err(TooLarge)) = stored {
+                    claude_notes.push("reply_too_large".to_string());
+                }
+            }
+        }
+
         // The observer has the complete response before the guest can see the
         // stream end (decide, persist, act). A stream that carried an error is
         // not a response.
@@ -1053,7 +1138,11 @@ impl InferenceBrokerServer {
         let _ = tx.send(final_frame).await;
 
         // `keep`: remember this reply's reasoning for the next request's assistant message.
-        if wire.plan.thinking == ThinkingMode::Keep && !saw_error && !reasoning_text.is_empty() {
+        if wire.plan.thinking == ThinkingMode::Keep
+            && wire.claude.is_none()
+            && !saw_error
+            && !reasoning_text.is_empty()
+        {
             let calls: Vec<(String, String, String)> = accumulated_tool_calls
                 .iter()
                 .map(|c| (c.id.clone(), c.name.clone(), c.arguments.clone()))
@@ -1074,7 +1163,13 @@ impl InferenceBrokerServer {
                 .filter(|n| *n > 0),
             reasoning_mode: (reasoning_bytes > 0 || wire.plan.thinking != ThinkingMode::Drop)
                 .then(|| wire.plan.thinking.as_str().to_string()),
-            adapter_notes: wire.plan.notes.clone(),
+            adapter_notes: wire
+                .plan
+                .notes
+                .iter()
+                .cloned()
+                .chain(claude_notes)
+                .collect(),
             resamples: (is_resample && adapter.resample_on_invalid > 0).then_some(1),
         };
 

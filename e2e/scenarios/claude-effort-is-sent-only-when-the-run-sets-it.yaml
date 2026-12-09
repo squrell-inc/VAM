@@ -1,0 +1,31 @@
+# Proves: HB-R36
+id: claude-effort-is-sent-only-when-the-run-sets-it
+title: Claude gets an effort only when the run sets one
+description: >
+  On the Anthropic path a run with adapter.effort high sends effort high. A run with the default
+  sends no effort.
+tags: [chat]
+needs: process
+mockWire: anthropic
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:eff Say hi", harness: { adapter: { effort: high } } }
+  - expect: { thread: { role: assistant, contains: effort high sent } }
+  - chat: "e2e-step:plain Say hi"
+then:
+  - expect: { thread: { role: assistant, contains: no effort sent } }
+guards:
+  - vam:crates/vam-inference/src/claude_wire.rs
+  - vam:crates/vam-inference/src/provider.rs
+mock:
+  - when: { step: eff, effort: high }
+    reply: { text: effort high sent }
+  - when: { step: eff }
+    reply: { text: effort missing }
+  - when: { step: plain, effort: default }
+    reply: { text: no effort sent }
+  - when: { step: plain }
+    reply: { text: effort leaked }
+status: active

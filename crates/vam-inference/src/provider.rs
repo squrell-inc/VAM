@@ -1,5 +1,6 @@
 use crate::cache::{is_cache_related_error, note_downgrade, CacheMode, CachePlan, CacheTtl};
 use crate::catalog::ModelCatalogEntry;
+use crate::claude_wire::{self, ClaudeWire};
 use crate::error::VamInferenceError;
 use crate::mock_script::{self, MockMatchError, MockPlan, MockScripts};
 use crate::wire::WireOptions;
@@ -220,14 +221,27 @@ async fn stream_scripted_reply(
     script_id: String,
     request: InferenceRequest,
     model: String,
+    claude: Option<ClaudeWire>,
 ) {
+    let view = claude.as_ref().map(|c| mock_script::WireView {
+        replayed_signatures: request
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, _)| c.replay_for(i))
+            .flatten()
+            .filter_map(|b| b["signature"].as_str().map(str::to_string))
+            .collect(),
+        effort: c.effort.clone(),
+    });
     let (planned, event) = match scripts.as_deref().and_then(|loaded| loaded.get(&script_id)) {
-        Some(script) => mock_script::plan_with_trace_for(
+        Some(script) => mock_script::plan_with_trace_wired(
             script,
             &request.tools,
             &request.messages,
             vam_spec::compaction::is_resample_hint(request.context_hint.as_ref()),
             Some(model.as_str()),
+            view.as_ref(),
         ),
         None => {
             let err = MockMatchError::NotLoaded { id: script_id };
@@ -248,7 +262,12 @@ async fn stream_scripted_reply(
                 }))
                 .await;
         }
-        Ok(plan) => stream_plan(&tx, plan).await,
+        Ok(plan) => {
+            if let Some(claude) = &claude {
+                fill_mock_slot(claude, &plan);
+            }
+            stream_plan(&tx, plan).await
+        }
         Err(err) => {
             let chunk = InferenceResponseChunk {
                 delta: String::new(),
@@ -264,6 +283,40 @@ async fn stream_scripted_reply(
             };
             let _ = tx.send(Ok(chunk)).await;
         }
+    }
+}
+
+/// The blocks a scripted reply on the Anthropic path leaves in the host-only slot, in reply
+/// order: thinking, redacted thinking, text, tool calls (HB3 wave 0, test only).
+fn fill_mock_slot(claude: &ClaudeWire, plan: &MockPlan) {
+    let mut blocks = Vec::new();
+    if let Some((text, signature)) = &plan.thinking {
+        blocks.push(serde_json::json!({
+            "type": "thinking", "thinking": text, "signature": signature,
+        }));
+    }
+    if let Some(data) = &plan.redacted_thinking {
+        blocks.push(serde_json::json!({ "type": "redacted_thinking", "data": data }));
+    }
+    if !plan.text.is_empty() {
+        blocks.push(serde_json::json!({ "type": "text", "text": plan.text }));
+    }
+    for call in plan.tool_call.iter().chain(&plan.also_tool_calls) {
+        let input = serde_json::from_str::<serde_json::Value>(&call.arguments)
+            .ok()
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| serde_json::json!({}));
+        blocks.push(serde_json::json!({
+            "type": "tool_use", "id": call.id, "name": call.name, "input": input,
+        }));
+    }
+    let dropped = claude_wire::count_thinking_dropped(&serde_json::json!({
+        "input_transformations": plan.input_transformations,
+    }))
+    .unwrap_or(0);
+    if let Ok(mut slot) = claude.slot.lock() {
+        slot.blocks = blocks;
+        slot.thinking_dropped = dropped;
     }
 }
 
@@ -340,6 +393,34 @@ async fn stream_plan(
 
 #[async_trait]
 impl InferenceProvider for MockProvider {
+    /// A scripted request on the Anthropic path (HB3, test only) reads the run's Claude options
+    /// and leaves its reply's blocks in the host-only slot. Everything else is `infer`.
+    async fn infer_with(
+        &self,
+        request: InferenceRequest,
+        catalog_entry: ModelCatalogEntry,
+        api_key: Option<SecretString>,
+        plan: &CachePlan,
+        wire: &WireOptions,
+    ) -> Result<mpsc::Receiver<Result<InferenceResponseChunk, VamInferenceError>>, VamInferenceError>
+    {
+        let script_id = mock_script::requested_script(&request.messages);
+        let (Some(claude), Some(script_id)) = (wire.claude.clone(), script_id) else {
+            return self.infer(request, catalog_entry, api_key, plan).await;
+        };
+        let (tx, rx) = mpsc::channel(32);
+        tokio::spawn(stream_scripted_reply(
+            tx,
+            self.scripts.clone(),
+            self.trace.clone(),
+            script_id,
+            request,
+            catalog_entry.model_name.clone(),
+            Some(claude),
+        ));
+        Ok(rx)
+    }
+
     async fn infer(
         &self,
         request: InferenceRequest,
@@ -368,6 +449,7 @@ impl InferenceProvider for MockProvider {
                 script_id,
                 request,
                 catalog_entry.model_name.clone(),
+                None,
             ));
             return Ok(rx);
         }
@@ -1293,11 +1375,25 @@ fn build_anthropic_body(
 }
 
 /// The Anthropic Messages body. `max_output_tokens` is the entry's output cap (0: none).
+#[cfg(test)]
 fn build_anthropic_body_capped(
     request: &InferenceRequest,
     model: &str,
     plan: &CachePlan,
     max_output_tokens: u32,
+) -> serde_json::Value {
+    build_anthropic_body_with(request, model, plan, max_output_tokens, None)
+}
+
+/// The Anthropic Messages body with the Claude options of the run (HB3): stored replies sent
+/// verbatim in place of a rebuild, the binding `thinking` field and `output_config.effort`.
+/// `None` builds the body as before HB3.
+fn build_anthropic_body_with(
+    request: &InferenceRequest,
+    model: &str,
+    plan: &CachePlan,
+    max_output_tokens: u32,
+    claude: Option<&ClaudeWire>,
 ) -> serde_json::Value {
     let explicit = plan.mode == CacheMode::ExplicitBreakpoints;
     // Each non-empty system message is its own block, in order (HB-R17): the static one and the
@@ -1341,7 +1437,12 @@ fn build_anthropic_body_capped(
         messages.push(serde_json::json!({ "role": role, "content": blocks }));
     }
 
-    for msg in request.messages.iter().filter(|m| m.role != "system") {
+    for (index, msg) in request
+        .messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.role != "system")
+    {
         let is_note = unstored_note.is_some_and(|p| std::ptr::eq(p, msg));
         let before = (
             messages.len(),
@@ -1352,6 +1453,16 @@ fn build_anthropic_body_capped(
         );
         match msg.role.as_str() {
             "assistant" => {
+                // A stored reply with thinking goes back exactly as the API sent it (HB-R30).
+                if let Some(stored) = claude.and_then(|c| c.replay_for(index)) {
+                    push_blocks(&mut messages, "assistant", stored.to_vec());
+                    if !is_note {
+                        if let Some(found) = last_markable_since(&messages, before) {
+                            moving_target = Some(found);
+                        }
+                    }
+                    continue;
+                }
                 let mut blocks = Vec::new();
                 if !msg.content.trim().is_empty() {
                     blocks.push(serde_json::json!({ "type": "text", "text": msg.content }));
@@ -1445,6 +1556,14 @@ fn build_anthropic_body_capped(
             }
         }
         body["tools"] = serde_json::json!(tools);
+    }
+    if let Some(claude) = claude {
+        if claude.replay {
+            body["thinking"] = crate::claude_wire::binding_thinking_field();
+        }
+        if let Some(effort) = &claude.effort {
+            body["output_config"] = serde_json::json!({ "effort": effort });
+        }
     }
     if explicit {
         // Moving breakpoint: the last markable block of the last stored message, never a
@@ -1564,6 +1683,12 @@ struct PendingToolUse {
 struct AnthropicStreamState {
     pending: std::collections::BTreeMap<u64, PendingToolUse>,
     usage: AnthropicUsageAcc,
+    /// Every content block of the reply by stream index, assembled on the host only (HB-R27):
+    /// the block as `content_block_start` gave it, with its streamed fields filled in.
+    blocks: std::collections::BTreeMap<u64, serde_json::Value>,
+    /// `thinking_dropped` entries of the response's `input_transformations` (HB-R33). A final
+    /// `message_delta` that carries the array replaces the `message_start` count.
+    thinking_dropped: usize,
 }
 
 impl AnthropicStreamState {
@@ -1605,10 +1730,25 @@ impl AnthropicStreamState {
                 if let Some(usage) = value.get("message").and_then(|m| m.get("usage")) {
                     self.usage.absorb(usage);
                 }
+                if let Some(n) = value
+                    .get("message")
+                    .and_then(claude_wire::count_thinking_dropped)
+                {
+                    self.thinking_dropped = n;
+                }
                 vec![]
             }
             "content_block_start" => {
                 let block = value.get("content_block");
+                // Known block types are kept for replay; unknown ones are skipped.
+                if let Some(b) = block.filter(|b| {
+                    matches!(
+                        b.get("type").and_then(|t| t.as_str()),
+                        Some("thinking" | "redacted_thinking" | "text" | "tool_use")
+                    )
+                }) {
+                    self.blocks.insert(index, b.clone());
+                }
                 if block.and_then(|b| b.get("type")).and_then(|t| t.as_str()) == Some("tool_use") {
                     let text = |key: &str| {
                         block
@@ -1641,6 +1781,24 @@ impl AnthropicStreamState {
                         }
                         vec![]
                     }
+                    Some(kind @ ("thinking_delta" | "signature_delta")) => {
+                        // Host only: never a chunk for the guest.
+                        let field = if kind == "thinking_delta" {
+                            "thinking"
+                        } else {
+                            "signature"
+                        };
+                        let part = delta
+                            .and_then(|d| d.get(field))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default();
+                        if let Some(block) = self.blocks.get_mut(&index) {
+                            let mut joined = block[field].as_str().unwrap_or_default().to_string();
+                            joined.push_str(part);
+                            block[field] = serde_json::Value::String(joined);
+                        }
+                        vec![]
+                    }
                     Some("text_delta") | None => {
                         let text = delta
                             .and_then(|d| d.get("text"))
@@ -1648,6 +1806,13 @@ impl AnthropicStreamState {
                             .unwrap_or_default();
                         if text.is_empty() {
                             return vec![];
+                        }
+                        if let Some(block) =
+                            self.blocks.get_mut(&index).filter(|b| b["type"] == "text")
+                        {
+                            let mut joined = block["text"].as_str().unwrap_or_default().to_string();
+                            joined.push_str(text);
+                            block["text"] = serde_json::Value::String(joined);
                         }
                         vec![Ok(InferenceResponseChunk {
                             delta: text.to_string(),
@@ -1657,17 +1822,28 @@ impl AnthropicStreamState {
                             ..Default::default()
                         })]
                     }
-                    // Thinking and signature deltas are not part of Phase 0.
                     _ => vec![],
                 }
             }
             "content_block_stop" => match self.pending.remove(&index) {
-                Some(call) => vec![Ok(Self::tool_chunk(call))],
+                Some(call) => {
+                    self.fill_tool_input(index, &call.arguments);
+                    vec![Ok(Self::tool_chunk(call))]
+                }
                 None => vec![],
             },
             "message_delta" => {
                 if let Some(usage) = value.get("usage") {
                     self.usage.absorb(usage);
+                }
+                // After a mid-stream fallback the final message_delta carries the array that
+                // counts (HB-R33, class A).
+                if let Some(n) = claude_wire::count_thinking_dropped(&value).or_else(|| {
+                    value
+                        .get("delta")
+                        .and_then(claude_wire::count_thinking_dropped)
+                }) {
+                    self.thinking_dropped = n;
                 }
                 vec![]
             }
@@ -1686,11 +1862,36 @@ impl AnthropicStreamState {
         }
     }
 
+    /// The `input` of a kept `tool_use` block: the streamed arguments as the rebuild parses
+    /// them (an object, else `{}`).
+    fn fill_tool_input(&mut self, index: u64, arguments: &str) {
+        if let Some(block) = self
+            .blocks
+            .get_mut(&index)
+            .filter(|b| b["type"] == "tool_use")
+        {
+            block["input"] = serde_json::from_str::<serde_json::Value>(arguments)
+                .ok()
+                .filter(|v| v.is_object())
+                .unwrap_or_else(|| serde_json::json!({}));
+        }
+    }
+
+    /// The reply's blocks in reply order, for the host-only slot.
+    fn take_blocks(&mut self) -> Vec<serde_json::Value> {
+        std::mem::take(&mut self.blocks).into_values().collect()
+    }
+
     /// Calls still open at the end of the stream, then the usage chunk.
     fn finish(&mut self) -> Vec<InferenceResponseChunk> {
-        let mut out: Vec<InferenceResponseChunk> = std::mem::take(&mut self.pending)
-            .into_values()
-            .map(Self::tool_chunk)
+        let open: Vec<(u64, PendingToolUse)> =
+            std::mem::take(&mut self.pending).into_iter().collect();
+        for (index, call) in &open {
+            self.fill_tool_input(*index, &call.arguments);
+        }
+        let mut out: Vec<InferenceResponseChunk> = open
+            .into_iter()
+            .map(|(_, call)| Self::tool_chunk(call))
             .collect();
         if self.usage.seen {
             out.push(InferenceResponseChunk {
@@ -1755,6 +1956,29 @@ impl InferenceProvider for AnthropicProvider {
         plan: &CachePlan,
     ) -> Result<mpsc::Receiver<Result<InferenceResponseChunk, VamInferenceError>>, VamInferenceError>
     {
+        self.infer_with(
+            request,
+            catalog_entry,
+            api_key,
+            plan,
+            &WireOptions::default(),
+        )
+        .await
+    }
+
+    /// The Anthropic path with the run's Claude options (HB-R41): stored replies replayed, the
+    /// binding field and beta header (together), effort, and the reply's blocks and drop count
+    /// left in the host-only slot of `wire.claude`.
+    async fn infer_with(
+        &self,
+        request: InferenceRequest,
+        catalog_entry: ModelCatalogEntry,
+        api_key: Option<SecretString>,
+        plan: &CachePlan,
+        wire: &WireOptions,
+    ) -> Result<mpsc::Receiver<Result<InferenceResponseChunk, VamInferenceError>>, VamInferenceError>
+    {
+        let claude = wire.claude.clone();
         let key = api_key.ok_or_else(|| VamInferenceError::SecretNotFound {
             key: catalog_entry.secret_ref.clone(),
         })?;
@@ -1762,18 +1986,38 @@ impl InferenceProvider for AnthropicProvider {
         let endpoint = catalog_entry.endpoint.clone();
         // Same wire alias as OpenAI: names over 64 characters are not sent raw.
         let wire_to_canonical = wire_to_canonical_names(&request.tools);
-        let body = build_anthropic_body_capped(
+        let body = build_anthropic_body_with(
             &request,
             &catalog_entry.model_name,
             plan,
             catalog_entry.max_output_tokens,
+            claude.as_ref(),
         );
         let fallback_body = (plan.mode != CacheMode::Implicit).then(|| {
-            build_anthropic_body_capped(
+            build_anthropic_body_with(
                 &request,
                 &catalog_entry.model_name,
                 &plan.downgraded(),
                 catalog_entry.max_output_tokens,
+                claude.as_ref(),
+            )
+        });
+        // An endpoint that rejects the binding fields gets one retry with no header, no
+        // `thinking` field and no replayed blocks (HB-R34).
+        let replay = claude.as_ref().is_some_and(|c| c.replay);
+        let unbound_body = replay.then(|| {
+            let unbound = claude.as_ref().map(|c| ClaudeWire {
+                replay: false,
+                replies: Vec::new(),
+                effort: c.effort.clone(),
+                slot: c.slot.clone(),
+            });
+            build_anthropic_body_with(
+                &request,
+                &catalog_entry.model_name,
+                plan,
+                catalog_entry.max_output_tokens,
+                unbound.as_ref(),
             )
         });
         let cache_scope = (
@@ -1791,6 +2035,14 @@ impl InferenceProvider for AnthropicProvider {
             "anthropic-version",
             reqwest::header::HeaderValue::from_static("2023-06-01"),
         );
+        let unbound_headers = headers.clone();
+        if replay {
+            headers.insert(
+                "anthropic-beta",
+                reqwest::header::HeaderValue::from_static(claude_wire::BINDING_BETA),
+            );
+        }
+        let mut downgraded = false;
 
         let (tx, rx) = mpsc::channel(32);
         let client = self.client.clone();
@@ -1809,24 +2061,37 @@ impl InferenceProvider for AnthropicProvider {
                     return;
                 }
             };
-            // A 400 that names a cache field: one retry without cache fields.
-            if let (400, Some(fallback)) = (resp.status().as_u16(), fallback_body.as_ref()) {
+            // One retry on a 400: without the binding header, `thinking` field and replayed
+            // blocks when it names them (HB-R34), else without cache fields when it names one.
+            // Each is remembered for the model only once the retry is accepted.
+            if resp.status().as_u16() == 400 && (unbound_body.is_some() || fallback_body.is_some())
+            {
                 let text = resp.text().await.unwrap_or_default();
                 let text = text.replace(key.expose_secret(), "***");
-                if !is_cache_related_error(&text) {
-                    let _ = tx
-                        .send(Err(VamInferenceError::ProviderError {
-                            provider: "anthropic".to_string(),
-                            details: format!("HTTP Status 400 Bad Request: {text}"),
-                        }))
-                        .await;
-                    return;
-                }
+                let binding = unbound_body
+                    .as_ref()
+                    .filter(|_| claude_wire::is_binding_error(&text));
+                let cache = fallback_body
+                    .as_ref()
+                    .filter(|_| binding.is_none() && is_cache_related_error(&text));
+                let (retry_body, retry_headers) = match (binding, cache) {
+                    (Some(b), _) => (b, &unbound_headers),
+                    (None, Some(c)) => (c, &headers),
+                    (None, None) => {
+                        let _ = tx
+                            .send(Err(VamInferenceError::ProviderError {
+                                provider: "anthropic".to_string(),
+                                details: format!("HTTP Status 400 Bad Request: {text}"),
+                            }))
+                            .await;
+                        return;
+                    }
+                };
                 resp = match send_with_retry(retry, || {
                     client
                         .post(&endpoint)
-                        .headers(headers.clone())
-                        .json(fallback)
+                        .headers(retry_headers.clone())
+                        .json(retry_body)
                 })
                 .await
                 {
@@ -1837,9 +2102,13 @@ impl InferenceProvider for AnthropicProvider {
                         return;
                     }
                 };
-                // Remembered only when the cache-free retry is accepted.
                 if resp.status().is_success() {
-                    note_downgrade(&cache_scope.0, &cache_scope.1, &text);
+                    if binding.is_some() {
+                        claude_wire::note_binding_downgrade(&cache_scope.0, &cache_scope.1);
+                        downgraded = true;
+                    } else {
+                        note_downgrade(&cache_scope.0, &cache_scope.1, &text);
+                    }
                 }
             }
             if !resp.status().is_success() {
@@ -1894,7 +2163,17 @@ impl InferenceProvider for AnthropicProvider {
                     }
                 }
             }
-            for chunk in state.finish() {
+            let finished = state.finish();
+            // The slot is filled before the last chunks go, so the broker reads it once the
+            // stream ends.
+            if let Some(claude) = &claude {
+                if let Ok(mut slot) = claude.slot.lock() {
+                    slot.blocks = state.take_blocks();
+                    slot.thinking_dropped = state.thinking_dropped;
+                    slot.downgraded = downgraded;
+                }
+            }
+            for chunk in finished {
                 if tx.send(Ok(canonical(chunk))).await.is_err() {
                     return;
                 }
@@ -3695,7 +3974,7 @@ data: [DONE]\n\n"
     fn wire_for(adapter: &vam_spec::harness::Adapter, entry: &ModelCatalogEntry) -> WireOptions {
         WireOptions {
             plan: crate::wire::plan_wire(entry, adapter, true),
-            reattach: vec![],
+            ..Default::default()
         }
     }
 
@@ -3782,5 +4061,542 @@ data: [DONE]\n\n"
             let body = build_openai_body_with(&request, &entry, &CachePlan::implicit(), &wire);
             assert!(!body.to_string().contains("earlier thoughts"), "{mode}");
         }
+    }
+
+    // ---- HB3: Claude keeps its thinking ----
+
+    fn feed(
+        state: &mut AnthropicStreamState,
+        events: &[(&str, serde_json::Value)],
+    ) -> Vec<InferenceResponseChunk> {
+        let mut out = Vec::new();
+        for (event, data) in events {
+            for chunk in state.handle(event, &data.to_string()) {
+                out.push(chunk.expect("chunk"));
+            }
+        }
+        out.extend(state.finish());
+        out
+    }
+
+    fn block_start(index: u64, block: serde_json::Value) -> (&'static str, serde_json::Value) {
+        (
+            "content_block_start",
+            serde_json::json!({"type": "content_block_start", "index": index, "content_block": block}),
+        )
+    }
+
+    fn delta(index: u64, d: serde_json::Value) -> (&'static str, serde_json::Value) {
+        (
+            "content_block_delta",
+            serde_json::json!({"type": "content_block_delta", "index": index, "delta": d}),
+        )
+    }
+
+    fn stop(index: u64) -> (&'static str, serde_json::Value) {
+        (
+            "content_block_stop",
+            serde_json::json!({"type": "content_block_stop", "index": index}),
+        )
+    }
+
+    #[test]
+    fn anthropic_stream_keeps_thinking_blocks_in_order() {
+        let mut state = AnthropicStreamState::default();
+        let chunks = feed(
+            &mut state,
+            &[
+                (
+                    "message_start",
+                    serde_json::json!({"type": "message_start", "message": {
+                        "usage": {"input_tokens": 3, "output_tokens": 1},
+                        "input_transformations": [{"type": "thinking_dropped", "path": "messages.1.content.0", "reason": "prefix_binding_mismatch"}]
+                    }}),
+                ),
+                block_start(
+                    0,
+                    serde_json::json!({"type": "thinking", "thinking": "", "signature": ""}),
+                ),
+                delta(
+                    0,
+                    serde_json::json!({"type": "thinking_delta", "thinking": "think-"}),
+                ),
+                delta(
+                    0,
+                    serde_json::json!({"type": "thinking_delta", "thinking": "secret"}),
+                ),
+                delta(
+                    0,
+                    serde_json::json!({"type": "signature_delta", "signature": "SIG1"}),
+                ),
+                stop(0),
+                block_start(1, serde_json::json!({"type": "server_tool_use", "id": "x"})),
+                stop(1),
+                block_start(2, serde_json::json!({"type": "text", "text": ""})),
+                delta(2, serde_json::json!({"type": "text_delta", "text": "Hel"})),
+                delta(2, serde_json::json!({"type": "text_delta", "text": "lo"})),
+                stop(2),
+                block_start(
+                    3,
+                    serde_json::json!({"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {}}),
+                ),
+                delta(
+                    3,
+                    serde_json::json!({"type": "input_json_delta", "partial_json": "{\"path\":"}),
+                ),
+                delta(
+                    3,
+                    serde_json::json!({"type": "input_json_delta", "partial_json": "\"a\"}"}),
+                ),
+                stop(3),
+                (
+                    "message_delta",
+                    serde_json::json!({"type": "message_delta", "usage": {"output_tokens": 9}}),
+                ),
+            ],
+        );
+        // The guest sees text and the call, byte for byte as before, and no thinking.
+        let text: String = chunks.iter().map(|c| c.delta.as_str()).collect();
+        assert_eq!(text, "Hello");
+        assert!(chunks.iter().all(|c| c.reasoning.is_empty()));
+        let shown = format!("{chunks:?}");
+        assert!(!shown.contains("secret") && !shown.contains("SIG1"));
+        let calls: Vec<_> = chunks.iter().flat_map(|c| c.tool_calls.clone()).collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].arguments, "{\"path\":\"a\"}");
+        // The host keeps every known block in reply order; the unknown one is skipped.
+        assert_eq!(state.thinking_dropped, 1);
+        let blocks = state.take_blocks();
+        assert_eq!(
+            blocks,
+            vec![
+                serde_json::json!({"type": "thinking", "thinking": "think-secret", "signature": "SIG1"}),
+                serde_json::json!({"type": "text", "text": "Hello"}),
+                serde_json::json!({"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": "a"}}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_final_message_delta_replaces_the_drop_count() {
+        let mut state = AnthropicStreamState::default();
+        feed(
+            &mut state,
+            &[
+                (
+                    "message_start",
+                    serde_json::json!({"type": "message_start", "message": {"input_transformations": [
+                        {"type": "thinking_dropped"}, {"type": "thinking_dropped"}
+                    ]}}),
+                ),
+                (
+                    "message_delta",
+                    serde_json::json!({"type": "message_delta", "input_transformations": [
+                        {"type": "thinking_dropped"}, {"type": "x"}
+                    ]}),
+                ),
+            ],
+        );
+        assert_eq!(state.thinking_dropped, 1);
+    }
+
+    #[test]
+    fn thinking_between_tool_calls_keeps_its_place() {
+        let mut state = AnthropicStreamState::default();
+        feed(
+            &mut state,
+            &[
+                block_start(
+                    0,
+                    serde_json::json!({"type": "tool_use", "id": "t1", "name": "a", "input": {}}),
+                ),
+                stop(0),
+                block_start(
+                    1,
+                    serde_json::json!({"type": "thinking", "thinking": "", "signature": ""}),
+                ),
+                delta(
+                    1,
+                    serde_json::json!({"type": "signature_delta", "signature": "S2"}),
+                ),
+                stop(1),
+                block_start(
+                    2,
+                    serde_json::json!({"type": "tool_use", "id": "t2", "name": "b", "input": {}}),
+                ),
+                stop(2),
+            ],
+        );
+        let types: Vec<String> = state
+            .take_blocks()
+            .iter()
+            .map(|b| {
+                format!(
+                    "{}:{}",
+                    b["type"].as_str().unwrap_or(""),
+                    b["id"].as_str().or(b["signature"].as_str()).unwrap_or("")
+                )
+            })
+            .collect();
+        assert_eq!(types, vec!["tool_use:t1", "thinking:S2", "tool_use:t2"]);
+    }
+
+    #[test]
+    fn redacted_thinking_is_kept_verbatim() {
+        let redacted = serde_json::json!({"type": "redacted_thinking", "data": "EmwKAhgBEgy3va3pzix/LafPsn4a"});
+        let mut state = AnthropicStreamState::default();
+        feed(&mut state, &[block_start(0, redacted.clone()), stop(0)]);
+        assert_eq!(state.take_blocks(), vec![redacted]);
+    }
+
+    fn claude_request() -> InferenceRequest {
+        let mut assistant = msg("assistant", "Checking.");
+        assistant.tool_calls = vec![ToolCall {
+            id: "toolu_1".to_string(),
+            name: "read_file".to_string(),
+            arguments: r#"{"path":"a"}"#.to_string(),
+        }];
+        let mut result = msg("tool", "file text");
+        result.tool_call_id = "toolu_1".to_string();
+        InferenceRequest {
+            messages: vec![
+                msg("system", "You are an agent."),
+                msg("user", "read a"),
+                assistant,
+                result,
+            ],
+            tools: vec![named_tool("read_file")],
+            ..Default::default()
+        }
+    }
+
+    fn stored_with_thinking() -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({"type": "thinking", "thinking": "", "signature": "SIG-A"}),
+            serde_json::json!({"type": "redacted_thinking", "data": "RD"}),
+            serde_json::json!({"type": "text", "text": "Checking."}),
+            serde_json::json!({"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": "a"}}),
+        ]
+    }
+
+    fn claude_wire(replay: bool, stored: Vec<serde_json::Value>) -> ClaudeWire {
+        ClaudeWire {
+            replay,
+            replies: vec![(2, Arc::new(stored))],
+            effort: None,
+            slot: Default::default(),
+        }
+    }
+
+    #[test]
+    fn reply_without_thinking_replays_like_todays_rebuild() {
+        let request = claude_request();
+        let entry = explicit_long();
+        let plan = plan_for(&entry);
+        let before = build_anthropic_body_capped(&request, "m", &plan, 0);
+        let stored = vec![
+            serde_json::json!({"type": "text", "text": "Checking."}),
+            serde_json::json!({"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": "a"}}),
+        ];
+        let wire = claude_wire(true, stored);
+        let after = build_anthropic_body_with(&request, "m", &plan, 0, Some(&wire));
+        assert_eq!(
+            serde_json::to_vec(&before["messages"]).unwrap(),
+            serde_json::to_vec(&after["messages"]).unwrap()
+        );
+    }
+
+    #[test]
+    fn stored_reply_is_sent_verbatim_instead_of_rebuilt() {
+        let request = claude_request();
+        let entry = explicit_long();
+        let plan = plan_for(&entry);
+        let wire = claude_wire(true, stored_with_thinking());
+        let body = build_anthropic_body_with(&request, "m", &plan, 0, Some(&wire));
+        let content = body["messages"][1]["content"].as_array().unwrap().clone();
+        assert_eq!(body["messages"][1]["role"], "assistant");
+        // Order, signature and redacted data unchanged; no mark on a thinking block.
+        let mut unmarked = content.clone();
+        for b in &mut unmarked {
+            b.as_object_mut().unwrap().remove("cache_control");
+        }
+        assert_eq!(unmarked, stored_with_thinking());
+        assert!(content[0].get("cache_control").is_none());
+        assert!(content[1].get("cache_control").is_none());
+        // With replay off the same store gives the rebuild.
+        let off = claude_wire(false, stored_with_thinking());
+        let rebuilt = build_anthropic_body_with(&request, "m", &plan, 0, Some(&off));
+        assert_eq!(
+            rebuilt["messages"],
+            build_anthropic_body_capped(&request, "m", &plan, 0)["messages"]
+        );
+        assert!(rebuilt.get("thinking").is_none());
+    }
+
+    #[test]
+    fn fallback_sends_stored_blocks_unchanged() {
+        let request = claude_request();
+        let plan = CachePlan::implicit();
+        let wire = claude_wire(true, stored_with_thinking());
+        let first = build_anthropic_body_with(&request, "claude-sonnet-5-5", &plan, 0, Some(&wire));
+        let next = build_anthropic_body_with(&request, "claude-haiku-5-5", &plan, 0, Some(&wire));
+        assert_eq!(first["messages"], next["messages"]);
+        assert_eq!(
+            next["messages"][1]["content"],
+            serde_json::json!(stored_with_thinking())
+        );
+        assert_eq!(next["model"], "claude-haiku-5-5");
+    }
+
+    /// Serves canned responses and hands back each request's headers (lower-cased) and body.
+    async fn serve_capturing(
+        responses: Vec<String>,
+    ) -> (
+        u16,
+        tokio::sync::mpsc::UnboundedReceiver<(String, serde_json::Value)>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            for response in responses {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                let header_end = loop {
+                    let n = socket.read(&mut tmp).await.unwrap();
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let headers = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
+                let length: usize = headers
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .map(|v| v.trim().parse().unwrap())
+                    .unwrap_or(0);
+                while buf.len() < header_end + length {
+                    let n = socket.read(&mut tmp).await.unwrap();
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let body = serde_json::from_slice(&buf[header_end..header_end + length]).unwrap();
+                let _ = tx.send((headers, body));
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (port, rx)
+    }
+
+    fn thinking_sse() -> String {
+        let events = [
+            (
+                "message_start",
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1},"input_transformations":[{"type":"thinking_dropped","path":"messages.1.content.0","reason":"model_binding_mismatch"}]}}"#,
+            ),
+            (
+                "content_block_start",
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+            ),
+            (
+                "content_block_delta",
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"NEW-SIG"}}"#,
+            ),
+            (
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":0}"#,
+            ),
+            (
+                "content_block_start",
+                r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+            ),
+            (
+                "content_block_delta",
+                r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"done"}}"#,
+            ),
+            (
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":1}"#,
+            ),
+            ("message_stop", r#"{"type":"message_stop"}"#),
+        ];
+        let body: String = events
+            .iter()
+            .map(|(e, d)| format!("event: {e}\ndata: {d}\n\n"))
+            .collect();
+        http_response("200 OK", "text/event-stream", &body)
+    }
+
+    fn claude_entry(port: u16, model: &str) -> ModelCatalogEntry {
+        ModelCatalogEntry {
+            model_name: model.to_string(),
+            ..catalog("anthropic", &format!("http://127.0.0.1:{port}"))
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_provider_fills_the_host_slot_through_infer_with() {
+        let (port, mut seen) = serve_capturing(vec![thinking_sse()]).await;
+        let wire = WireOptions {
+            claude: Some(claude_wire(true, stored_with_thinking())),
+            ..Default::default()
+        };
+        let provider = AnthropicProvider::new().with_retry_policy(fast_retry());
+        let mut rx = provider
+            .infer_with(
+                claude_request(),
+                claude_entry(port, "hb3-slot"),
+                Some(SecretString::new("key".to_string())),
+                &CachePlan::implicit(),
+                &wire,
+            )
+            .await
+            .unwrap();
+        let mut text = String::new();
+        while let Some(chunk) = rx.recv().await {
+            text.push_str(&chunk.unwrap().delta);
+        }
+        assert_eq!(text, "done");
+        let (_, body) = seen.recv().await.unwrap();
+        assert_eq!(body["messages"][1]["content"][0]["signature"], "SIG-A");
+        let slot = wire.claude.as_ref().unwrap().slot.lock().unwrap();
+        assert_eq!(slot.thinking_dropped, 1);
+        assert!(!slot.downgraded);
+        assert_eq!(slot.blocks.len(), 2);
+        assert_eq!(slot.blocks[0]["signature"], "NEW-SIG");
+        assert_eq!(
+            slot.blocks[1],
+            serde_json::json!({"type": "text", "text": "done"})
+        );
+    }
+
+    #[tokio::test]
+    async fn binding_field_and_header_go_together() {
+        let (port, mut seen) = serve_capturing(vec![thinking_sse(), thinking_sse()]).await;
+        let provider = AnthropicProvider::new().with_retry_policy(fast_retry());
+        for replay in [true, false] {
+            let mut cw = claude_wire(replay, stored_with_thinking());
+            cw.effort = Some("high".to_string());
+            let wire = WireOptions {
+                claude: Some(cw),
+                ..Default::default()
+            };
+            let mut rx = provider
+                .infer_with(
+                    claude_request(),
+                    claude_entry(port, "hb3-together"),
+                    Some(SecretString::new("key".to_string())),
+                    &CachePlan::implicit(),
+                    &wire,
+                )
+                .await
+                .unwrap();
+            while rx.recv().await.is_some() {}
+            let (headers, body) = seen.recv().await.unwrap();
+            let has_header =
+                headers.contains("anthropic-beta: thinking-binding-controls-2026-08-01");
+            assert_eq!(has_header, replay);
+            assert_eq!(body.get("thinking").is_some(), replay);
+            if replay {
+                assert_eq!(
+                    body["thinking"],
+                    serde_json::json!({"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}})
+                );
+            }
+            assert!(body["thinking"].get("display").is_none());
+            assert_eq!(body["output_config"], serde_json::json!({"effort": "high"}));
+        }
+    }
+
+    #[tokio::test]
+    async fn binding_rejection_retries_once_without_it() {
+        let rejected = http_response(
+            "400 Bad Request",
+            "application/json",
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"thinking.block_binding: Extra inputs are not permitted"}}"#,
+        );
+        let (port, mut seen) = serve_capturing(vec![rejected, thinking_sse()]).await;
+        let wire = WireOptions {
+            claude: Some(claude_wire(true, stored_with_thinking())),
+            ..Default::default()
+        };
+        assert!(!claude_wire::is_binding_downgraded(
+            "anthropic",
+            "hb3-rejects"
+        ));
+        let provider = AnthropicProvider::new().with_retry_policy(fast_retry());
+        let mut rx = provider
+            .infer_with(
+                claude_request(),
+                claude_entry(port, "hb3-rejects"),
+                Some(SecretString::new("key".to_string())),
+                &CachePlan::implicit(),
+                &wire,
+            )
+            .await
+            .unwrap();
+        let mut ok = true;
+        while let Some(chunk) = rx.recv().await {
+            ok &= chunk.is_ok();
+        }
+        assert!(ok);
+        let (h1, b1) = seen.recv().await.unwrap();
+        let (h2, b2) = seen.recv().await.unwrap();
+        assert!(h1.contains("anthropic-beta") && b1.get("thinking").is_some());
+        // The retry: no header, no thinking field, the assistant message rebuilt.
+        assert!(!h2.contains("anthropic-beta"));
+        assert!(b2.get("thinking").is_none());
+        assert_eq!(
+            b2["messages"][1]["content"][0],
+            serde_json::json!({"type": "text", "text": "Checking."})
+        );
+        assert!(
+            wire.claude
+                .as_ref()
+                .unwrap()
+                .slot
+                .lock()
+                .unwrap()
+                .downgraded
+        );
+        assert!(claude_wire::is_binding_downgraded(
+            "anthropic",
+            "hb3-rejects"
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_400_is_not_retried_as_a_binding_rejection() {
+        let rejected = http_response(
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"max_tokens: too large"}}"#,
+        );
+        let (port, mut seen) = serve_capturing(vec![rejected]).await;
+        let wire = WireOptions {
+            claude: Some(claude_wire(true, stored_with_thinking())),
+            ..Default::default()
+        };
+        let provider = AnthropicProvider::new().with_retry_policy(fast_retry());
+        let mut rx = provider
+            .infer_with(
+                claude_request(),
+                claude_entry(port, "hb3-unrelated"),
+                Some(SecretString::new("key".to_string())),
+                &CachePlan::implicit(),
+                &wire,
+            )
+            .await
+            .unwrap();
+        assert!(rx.recv().await.unwrap().is_err());
+        assert!(seen.recv().await.is_some());
+        assert!(!claude_wire::is_binding_downgraded(
+            "anthropic",
+            "hb3-unrelated"
+        ));
     }
 }

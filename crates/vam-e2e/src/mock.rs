@@ -7,10 +7,19 @@ use vam_inference::MockScripts;
 
 /// The script a scenario's `mock:` block makes, `id` = scenario id (S2: no plan numbers).
 pub fn to_script(s: &Scenario) -> Result<MockScript, String> {
-    let json = serde_json::json!({ "id": s.id, "rules": s.mock });
+    let json = script_json(s);
     let script: MockScript = serde_json::from_value(json).map_err(|e| e.to_string())?;
     MockScripts::from_scripts(vec![script.clone()]).map_err(|e| e.to_string())?;
     Ok(script)
+}
+
+/// The script JSON of a scenario: its id, its `mockWire` when set, and its rules.
+fn script_json(s: &Scenario) -> serde_json::Value {
+    let mut json = serde_json::json!({ "id": s.id, "rules": s.mock });
+    if let Some(wire) = &s.mock_wire {
+        json["wire"] = serde_json::json!(wire);
+    }
+    json
 }
 
 /// The `when.step` labels the raw rules use.
@@ -25,7 +34,7 @@ pub fn rule_labels(s: &Scenario) -> Vec<String> {
 pub fn write_scripts(dir: &Path, scenarios: &[&Scenario]) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     for s in scenarios.iter().filter(|s| !s.mock.is_empty()) {
-        let json = serde_json::json!({ "id": s.id, "rules": s.mock });
+        let json = script_json(s);
         std::fs::write(
             dir.join(format!("{}.json", s.id)),
             serde_json::to_vec_pretty(&json)?,

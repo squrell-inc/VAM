@@ -100,4 +100,40 @@ the recitation note; `load_skill` appends instead of rewriting the system prompt
 
 ### Phase HB3 — Claude keeps its thinking
 
-Spec `spec/features/harness-basics/3-*`. Not started.
+**Goal:** the host keeps each Claude reply's blocks and sends them back unchanged on the next
+request, with the binding beta and `drop_block`; effort on Claude.  
+**Plan:** approved 2026-12-09 (coordinator for Roshan); waves W0-W4 folded into one PR  
+**Spec:** `spec/features/harness-basics/3-claude-keeps-its-thinking.md` (HB-R27..R42)
+
+**Scenario delta**
+
+| Scenario | Change | Layer | Given | Proves |
+|---|---|---|---|---|
+| `claude-thinking-is-replayed-on-the-next-request` | new | process, `mockWire: anthropic` | `agent-with-builtins` | HB-R30, R35 |
+| `claude-thinking-never-reaches-the-guest` | new | process, `mockWire: anthropic` | `agent-with-builtins` | HB-R27, R37 |
+| `a-claude-reply-too-large-to-keep-is-noted-and-the-run-goes-on` | new | process, `mockWire: anthropic` | `agent-with-builtins` | HB-R29, R31 |
+| `dropped-claude-thinking-is-counted-on-the-event` | new | process, `mockWire: anthropic` | `agent-plain` | HB-R33 |
+| `claude-effort-is-sent-only-when-the-run-sets-it` | new | process, `mockWire: anthropic` | `agent-plain` | HB-R36 |
+| `claude-thinking-off-is-noted-and-still-replayed` | new | process, `mockWire: anthropic` | `agent-with-builtins` | HB-R35 |
+| `claude-thinking-survives-a-real-tool-loop` | new, `model:` block (task `claude-thinking-replay`, `0.0.0-lane`) | mock form in CI, real form by hand | `agent-with-builtins` | HB-R40 (paid check after merge) |
+
+**Items**
+
+- [x] HB3-0 — test-only Anthropic path for the mock (`mockWire` / script `wire`), reply `thinking`,
+  `redactedThinking`, `inputTransformations`, rules `replayedThinking`, `effort`; seven scenarios.
+- [x] HB3-1 — stream parser keeps every block in order (host only); per-session `ReplyStore`
+  (32 x 64 KiB) in `claude_wire.rs`. HB-R27..R29, R41.
+- [x] HB3-2 — replay stored blocks verbatim; binding field and beta header together; one retry on a
+  binding 400, remembered per (provider, model); `input_transformations` count (message_start, final
+  message_delta). HB-R30..R34, R42.
+- [x] HB3-3 — `off` noted, `reasoningMode` keep, effort mapping; nothing reaches guest, thread,
+  receipt or logs. HB-R35..R38.
+- [x] HB3-4 — docs `runtime/inference.md` (Claude thinking), `design/harness.md` L1 rows. HB-R39.
+- [ ] HB3-5 — paid check HB-R40 (one Haiku 5.5 run).
+
+**Later, tracked**
+
+- Honour `adapter.thinking: off` where the model allows it: Claude Haiku 5.5 accepts
+  `thinking: {type: disabled}` at effort `high` or below, Claude Sonnet 5.5 accepts
+  `{type: between_tools}` (docs checked 2026-12-09). HB3 notes `thinking_off_unsupported` on every
+  Claude model (coordinator, 2026-12-09).

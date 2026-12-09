@@ -1,0 +1,33 @@
+# Proves: HB-R30, HB-R35
+id: claude-thinking-is-replayed-on-the-next-request
+title: Claude's thinking from one reply is sent back unchanged on the next request
+description: >
+  On the Anthropic path the first reply carries a thinking block (signature sig-marker-1) and a
+  write_file call. The request after the tool result answers "replayed" only when it sends that
+  thinking block back, and the inference event records reasoning mode keep.
+tags: [chat]
+needs: process
+mockWire: anthropic
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:think Save the note"
+  - expect: { event: tool.completed, tool: write_file }
+then:
+  - expect: { thread: { role: assistant, contains: replayed } }
+  - expect: { event: inference.completed, fields: { data.reasoningMode: keep } }
+guards:
+  - vam:crates/vam-inference/src/claude_wire.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-inference/src/provider.rs
+mock:
+  - when: { step: think, stepStart: true }
+    reply:
+      thinking: { signature: sig-marker-1 }
+      toolCall: { name: write_file, args: { path: note.txt, content: kept } }
+  - when: { step: think, replayedThinking: sig-marker-1 }
+    reply: { text: replayed }
+  - when: { step: think }
+    reply: { text: not sent back }
+status: active

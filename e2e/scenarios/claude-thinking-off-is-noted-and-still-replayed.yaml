@@ -1,0 +1,32 @@
+# Proves: HB-R35
+id: claude-thinking-off-is-noted-and-still-replayed
+title: Thinking off cannot be honoured on Claude, so it is noted and the thinking is still replayed
+description: >
+  On the Anthropic path a run with adapter.thinking off still sends the first reply's thinking
+  block (signature sig-off-1) back on the next request, and its inference events note
+  thinking_off_unsupported.
+tags: [chat]
+needs: process
+mockWire: anthropic
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:off Save the note", harness: { adapter: { thinking: "off" } } }
+  - expect: { event: tool.completed, tool: write_file }
+then:
+  - expect: { thread: { role: assistant, contains: replayed } }
+  - expect: { event: inference.completed, fields: { data.adapterNotes.0: thinking_off_unsupported, data.reasoningMode: keep } }
+guards:
+  - vam:crates/vam-inference/src/claude_wire.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  - when: { step: off, stepStart: true }
+    reply:
+      thinking: { signature: sig-off-1 }
+      toolCall: { name: write_file, args: { path: note.txt, content: kept } }
+  - when: { step: off, replayedThinking: sig-off-1 }
+    reply: { text: replayed }
+  - when: { step: off }
+    reply: { text: not sent back }
+status: active

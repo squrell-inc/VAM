@@ -123,11 +123,11 @@ proposals for the `harness` struct.
 | Lever | What | Today | Helps | Switch |
 |---|---|---|---|---|
 | Tool-call format normalisation | Map Hermes, Qwen XML, DeepSeek, GLM, Kimi formats to one call shape; vLLM `--tool-call-parser` per model | OpenAI-compatible and Anthropic only; text-JSON fallback (`text_tool_calls.rs`) | W | `adapter.parser` (catalog) |
-| Thinking handling | Keep or strip reasoning content; disable thinking for models that emit tool calls inside it (Qwen3.5) | built on the OpenAI-compatible path (`wire.rs`: drop, strip, keep, off, catalog); Claude path drops thinking (`provider.rs:1555`), fixed by `harness-basics` HB3 | B | `adapter.thinking` (catalog) |
+| Thinking handling | Keep or strip reasoning content; disable thinking for models that emit tool calls inside it (Qwen3.5) | built on the OpenAI-compatible path (`wire.rs`: drop, strip, keep, off, catalog); Claude path keeps thinking on the host and replays it unchanged with `drop_block` (`claude_wire.rs`, `harness-basics` HB3); `off` is noted, not honoured, on Claude | B | `adapter.thinking` (catalog) |
 | `tool_choice` and strict schemas | `required` or named tool when the procedure demands a call; strict mode on vLLM | `tool_choice` built on the OpenAI-compatible path; strict absent | W | `adapter.tool_choice`, `adapter.strict` |
 | Guided decoding | Structural tags so an invalid call cannot be generated; known cost: can suppress the call and add per-token overhead | absent | W | `adapter.guided` |
 | Resample on invalid | One re-sample at higher temperature before returning an error | built (`adapter.resampleOnInvalid`, guest loop) | W | `adapter.resample_on_invalid` |
-| Reasoning effort | Pass effort where the model supports it; HAL: more effort often lowers accuracy | built on the OpenAI-compatible path; Claude path in `harness-basics` HB3 | B | `adapter.effort` |
+| Reasoning effort | Pass effort where the model supports it; HAL: more effort often lowers accuracy | built on the OpenAI-compatible path; Claude path sends `low`, `medium`, `high` as `output_config.effort` (`harness-basics` HB3) | B | `adapter.effort` |
 
 ### L2 Tool surface
 

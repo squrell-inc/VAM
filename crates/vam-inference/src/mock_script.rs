@@ -41,6 +41,10 @@
 //! - `systemAt`: `{ index, contains, lacks }` (or a list of them): the `system` message at that
 //!   position, counted from 0 among system messages, holds every `contains` text and none of the
 //!   `lacks` texts. A missing message lacks everything.
+//! - `replayedThinking` (HB3): the script is served on the Anthropic path (`"wire": "anthropic"`) and
+//!   the request sends back a stored thinking block with this signature.
+//! - `effort` (HB3): on the Anthropic path, the request sends this `output_config.effort`; `default`
+//!   holds when it sends none.
 //! - `afterTool` / `notAfterTool`: a tool result from this tool does (or does not) appear among the
 //!   messages after the labelled message and before the last one. Without a labelled message the
 //!   scope is the whole conversation.
@@ -55,6 +59,11 @@
 //! rule index counted from zero, `<step>` the active label (`nostep` when none) and `<n>` the number
 //! of assistant tool calls already in the request, so repeated runs of one script produce the same
 //! ids and no two calls of a thread share one.
+//!
+//! **Anthropic path (HB3, test only).** A script with `"wire": "anthropic"` is served on the Anthropic
+//! path: its replies may add `thinking {text, signature, fillerBytes}`, `redactedThinking` (the data)
+//! and `inputTransformations` (entries the response reports). The mock leaves those blocks, the
+//! text and the calls in the request's host-only reply slot, as the Anthropic provider does.
 //!
 //! **Trace.** Each scripted request reports one `MockTrace` (rule matched, or why nothing matched)
 //! to the callback set with `MockProvider::with_trace`; vamd turns it into a run event.
@@ -91,7 +100,28 @@ const PREVIEW_CHARS: usize = 80;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MockScript {
     pub id: String,
+    /// `anthropic`: the broker serves this script's requests on the Anthropic path (HB3, test
+    /// only): the run's Claude options are built, the reply's blocks are stored and replayed,
+    /// and the `replayedThinking` and `effort` conditions read them. Absent: as before.
+    #[serde(default)]
+    pub wire: Option<String>,
     pub rules: Vec<MockRule>,
+}
+
+impl MockScript {
+    /// The script asks to be served on the Anthropic path.
+    pub fn on_anthropic_path(&self) -> bool {
+        self.wire.as_deref() == Some("anthropic")
+    }
+}
+
+/// What the Anthropic-path conditions read from a request's wire options (HB3, test only).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WireView {
+    /// Signatures of the thinking blocks the request replays.
+    pub replayed_signatures: Vec<String>,
+    /// The `output_config.effort` the request sends, when any.
+    pub effort: Option<String>,
 }
 
 /// A condition and the reply it selects.
@@ -131,6 +161,11 @@ pub struct MockCondition {
     /// `contains` text and none of the `lacks` texts (HB2). A missing message holds nothing, so
     /// it lacks everything. One entry or a list (all must hold).
     pub system_at: Option<OneOrMany<MockSystemAt>>,
+    /// The request is on the Anthropic path and replays a thinking block with this signature.
+    pub replayed_thinking: Option<String>,
+    /// The request is on the Anthropic path and sends this effort; `default` holds when it
+    /// sends none.
+    pub effort: Option<String>,
 }
 
 /// `systemAt`: see [`MockCondition::system_at`].
@@ -220,6 +255,23 @@ pub struct MockReply {
     pub reasoning: Option<String>,
     /// What the reply reports as usage, in place of the estimate (HB1 cache scenarios).
     pub usage: Option<MockUsage>,
+    /// A thinking block the reply starts with, on the Anthropic path (HB3).
+    pub thinking: Option<MockThinking>,
+    /// The `data` of a redacted thinking block after the thinking block, on the Anthropic path.
+    pub redacted_thinking: Option<String>,
+    /// The response's `input_transformations` entries, on the Anthropic path.
+    pub input_transformations: Option<Vec<serde_json::Value>>,
+}
+
+/// `thinking`: the block's text and signature. `fillerBytes` appends that many bytes of
+/// deterministic ASCII to the text (a reply too large to keep).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MockThinking {
+    #[serde(default)]
+    pub text: String,
+    pub signature: String,
+    pub filler_bytes: Option<usize>,
 }
 
 /// `usage`: `promptTokens` replaces the estimate; `cacheReadTokens` and `cacheWriteTokens` are
@@ -380,7 +432,19 @@ pub fn plan_with_trace_for(
     resampled: bool,
     model: Option<&str>,
 ) -> (Result<MockPlan, MockMatchError>, MockTrace) {
-    let planned = plan_reply_for(script, tools, messages, resampled, model);
+    plan_with_trace_wired(script, tools, messages, resampled, model, None)
+}
+
+/// As [`plan_with_trace_for`], for a request on the Anthropic path with these wire options.
+pub fn plan_with_trace_wired(
+    script: &MockScript,
+    tools: &[ToolSpec],
+    messages: &[ChatMessage],
+    resampled: bool,
+    model: Option<&str>,
+    wire: Option<&WireView>,
+) -> (Result<MockPlan, MockMatchError>, MockTrace) {
+    let planned = plan_reply_wired(script, tools, messages, resampled, model, wire);
     let trace = match &planned {
         Ok(plan) => MockTrace::RuleMatched {
             script: script.id.clone(),
@@ -428,6 +492,11 @@ pub struct MockPlan {
     pub cache_write_tokens: i32,
     /// The reply reports no cache fields.
     pub cache_unknown: bool,
+    /// Anthropic path only: the thinking block (text, signature), the redacted block's data and
+    /// the `input_transformations` entries the reply reports.
+    pub thinking: Option<(String, String)>,
+    pub redacted_thinking: Option<String>,
+    pub input_transformations: Vec<serde_json::Value>,
 }
 
 impl MockScripts {
@@ -508,6 +577,13 @@ fn validate_script(script: &MockScript) -> Result<(), MockScriptError> {
             id: script.id.clone(),
         });
     }
+    if script.wire.as_deref().is_some_and(|w| w != "anthropic") {
+        return Err(MockScriptError::InvalidRule {
+            id: script.id.clone(),
+            index: 0,
+            reason: "wire must be \"anthropic\" when set".to_string(),
+        });
+    }
     if script.rules.is_empty() {
         return Err(MockScriptError::NoRules {
             id: script.id.clone(),
@@ -585,6 +661,9 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
             ));
         }
         if reply.text.is_some()
+            || reply.thinking.is_some()
+            || reply.redacted_thinking.is_some()
+            || reply.input_transformations.is_some()
             || reply.tool_call.is_some()
             || !reply.also_tool_calls.is_empty()
             || reply.filler_bytes.is_some()
@@ -599,6 +678,27 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
     }
     if reply.reasoning.as_deref() == Some("") {
         return Err("reasoning must not be empty".to_string());
+    }
+    if let Some(t) = &reply.thinking {
+        if t.signature.is_empty() {
+            return Err("thinking.signature must not be empty".to_string());
+        }
+        if t.filler_bytes.is_some_and(|b| b > MAX_FILLER_BYTES) {
+            return Err(format!(
+                "thinking.fillerBytes is over the limit of {MAX_FILLER_BYTES}"
+            ));
+        }
+    }
+    if reply.redacted_thinking.as_deref() == Some("") {
+        return Err("redactedThinking must not be empty".to_string());
+    }
+    for v in [&when.replayed_thinking, &when.effort]
+        .into_iter()
+        .flatten()
+    {
+        if v.is_empty() {
+            return Err("replayedThinking and effort must not be empty".to_string());
+        }
     }
     if reply.text.is_none() && reply.tool_call.is_none() && reply.filler_bytes.is_none() {
         return Err("reply sets no text, toolCall or fillerBytes".to_string());
@@ -678,9 +778,22 @@ pub fn plan_reply_for(
     resampled: bool,
     model: Option<&str>,
 ) -> Result<MockPlan, MockMatchError> {
+    plan_reply_wired(script, tools, messages, resampled, model, None)
+}
+
+/// As [`plan_reply_for`], for a request on the Anthropic path with these wire options.
+pub fn plan_reply_wired(
+    script: &MockScript,
+    tools: &[ToolSpec],
+    messages: &[ChatMessage],
+    resampled: bool,
+    model: Option<&str>,
+    wire: Option<&WireView>,
+) -> Result<MockPlan, MockMatchError> {
     let mut history = History::new(messages);
     history.resampled = resampled;
     history.model = model;
+    history.wire = wire;
     let last = messages.last();
     for (index, rule) in script.rules.iter().enumerate() {
         if condition_holds(&rule.when, &history, messages, tools, last) {
@@ -710,6 +823,8 @@ struct History<'a> {
     resampled: bool,
     /// The model the request is for, when the caller knows it.
     model: Option<&'a str>,
+    /// The request's Anthropic-path wire options, when it is on that path.
+    wire: Option<&'a WireView>,
 }
 
 impl<'a> History<'a> {
@@ -749,6 +864,7 @@ impl<'a> History<'a> {
             earlier_tools,
             resampled: false,
             model: None,
+            wire: None,
         }
     }
 }
@@ -824,6 +940,17 @@ fn condition_holds(
             .system_at
             .as_ref()
             .is_none_or(|at| at.items().iter().all(|a| a.holds(messages)))
+        && when.replayed_thinking.as_deref().is_none_or(|sig| {
+            history
+                .wire
+                .is_some_and(|w| w.replayed_signatures.iter().any(|s| s == sig))
+        })
+        && when.effort.as_deref().is_none_or(|want| {
+            history.wire.is_some_and(|w| match &w.effort {
+                Some(e) => e == want,
+                None => want == "default",
+            })
+        })
         && when.tool_described.as_ref().is_none_or(|want| {
             tools
                 .iter()
@@ -854,6 +981,9 @@ fn build_plan(
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             cache_unknown: false,
+            thinking: None,
+            redacted_thinking: None,
+            input_transformations: Vec::new(),
         });
     }
     let mut text = reply.text.clone().unwrap_or_default();
@@ -935,6 +1065,13 @@ fn build_plan(
             usage.cache_write_tokens.max(0)
         },
         cache_unknown,
+        thinking: reply.thinking.as_ref().map(|t| {
+            let mut text = t.text.clone();
+            text.push_str(&filler(t.filler_bytes.unwrap_or(0)));
+            (text, t.signature.clone())
+        }),
+        redacted_thinking: reply.redacted_thinking.clone(),
+        input_transformations: reply.input_transformations.clone().unwrap_or_default(),
     })
 }
 

@@ -1,0 +1,38 @@
+# Proves: HB-R27, HB-R37
+id: claude-thinking-never-reaches-the-guest
+title: Claude's thinking stays on the host, out of the guest, the thread and the receipt
+description: >
+  On the Anthropic path the first reply carries thinking text think-marker-3 and a write_file
+  call. No later request from the guest holds the text (a rule answers "leaked" if one does),
+  the thread and the receipt lack it, and the inference event reports only its size.
+tags: [chat]
+needs: process
+mockWire: anthropic
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:think Save the note"
+  - expect: { event: tool.completed, tool: write_file }
+then:
+  - expect: { thread: { role: assistant, contains: clean } }
+  - expect: { event: inference.completed, fields: { data.reasoningBytes: "19" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+  - expect: { thread: { role: assistant, contains: think-marker-3, absent: true } }
+  - expect: { thread: { role: tool, contains: think-marker-3, absent: true } }
+  - expect: { thread: { role: user, contains: think-marker-3, absent: true } }
+  - cli: { as: org-admin, args: [receipt, show, "{{run}}"], root: { from: version/empty }, exit: ok, contains: ["## Metering"], absent: ["think-marker-3", "sig-3"] }
+guards:
+  - vam:crates/vam-inference/src/claude_wire.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+mock:
+  - when: { step: think, anyContains: think-marker-3 }
+    reply: { text: leaked }
+  - when: { step: think, stepStart: true }
+    reply:
+      thinking: { text: think-marker-3, signature: sig-3 }
+      toolCall: { name: write_file, args: { path: note.txt, content: kept } }
+  - when: { step: think }
+    reply: { text: clean }
+status: active

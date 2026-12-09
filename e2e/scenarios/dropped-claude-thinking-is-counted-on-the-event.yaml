@@ -1,0 +1,29 @@
+# Proves: HB-R33
+id: dropped-claude-thinking-is-counted-on-the-event
+title: Thinking the API dropped is counted on the inference event
+description: >
+  On the Anthropic path the reply reports two thinking_dropped entries and one entry of a type
+  VAM does not know in input_transformations. The inference event notes thinking_dropped:2.
+tags: [chat]
+needs: process
+mockWire: anthropic
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: "e2e-step:drop Say hi"
+  - expect: { run: succeeded }
+then:
+  - expect: { event: inference.completed, fields: { data.adapterNotes.0: "thinking_dropped:2" } }
+guards:
+  - vam:crates/vam-inference/src/claude_wire.rs
+  - vam:crates/vam-inference/src/provider.rs
+mock:
+  - when: { step: drop }
+    reply:
+      text: hi
+      inputTransformations:
+        - { type: thinking_dropped, path: messages.1.content.0, reason: prefix_binding_mismatch }
+        - { type: thinking_dropped, path: messages.3.content.0, reason: prefix_binding_mismatch }
+        - { type: a_future_kind, path: messages.5.content.0 }
+status: active
