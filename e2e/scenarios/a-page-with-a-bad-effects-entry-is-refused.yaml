@@ -1,0 +1,253 @@
+# Proves: OA-R2, OA-R3, OA-R4
+id: a-page-with-a-bad-effects-entry-is-refused
+title: A page with a bad effects entry is refused and not stored
+description: >
+  A run publishes three app folders. In the first the effects entry has no label, in the second
+  the effects name equals an actions name, and in the third an args string holds a value slot that
+  is not the whole string. Each publish answers manifest_invalid with a JSON pointer, and the
+  owner list of app pages stays empty.
+tags: [chat, apps, connectors]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-linear-server
+  - agent-that-builds-outside-action-apps
+when:
+  - connector-node: { id: linear, enabled: true, as: org-administrator }
+  - connector-connect: { id: linear, piece: mock-linear-server, as: org-member }
+  - chat: { text: "e2e-step:write-bad-label-manifest Write bad-label", as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-bad-label-blocks Write bad-label page", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-bad-label Publish bad-label", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-bad-name-clash-manifest Write bad-name-clash", as: org-member, thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-bad-name-clash-blocks Write bad-name-clash page", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-bad-name-clash Publish bad-name-clash", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-bad-slot-manifest Write bad-slot", as: org-member, thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-bad-slot-blocks Write bad-slot page", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-bad-slot Publish bad-slot", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "manifest_invalid" } }
+  - expect: { thread: { role: tool, contains: "/effects/mark_done/label" } }
+  - expect: { thread: { role: tool, contains: "/effects/add" } }
+  - expect: { thread: { role: tool, contains: "/effects/mark_done/args/id" } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages: [] } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-orchestrator/src/api/page_calls.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-runtime/src/skills.rs
+mock:
+  - when: { step: write-bad-label-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/bad-label/page.json
+          content: |
+              {
+                "v": 1,
+                "format": "blocks/1",
+                "page": "page.blocks",
+                "handler": {
+                  "command": [
+                    "python3",
+                    "handler.py"
+                  ],
+                  "timeoutSecs": 10
+                },
+                "actions": {
+                  "add": {
+                    "input": {
+                      "by": {
+                        "type": "integer",
+                        "required": true,
+                        "min": 0,
+                        "max": 1000
+                      }
+                    }
+                  }
+                },
+                "effects": {
+                  "mark_done": {
+                    "tool": {
+                      "connection": "linear",
+                      "name": "save_issue"
+                    },
+                    "args": {
+                      "id": "{ticket}"
+                    },
+                    "values": {
+                      "ticket": {
+                        "type": "string",
+                        "required": true
+                      }
+                    }
+                  }
+                },
+                "snapshot": "snapshot.json",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "headline": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+  - when: { step: write-bad-label-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/bad-label/page.blocks
+          content: |
+              root = Page("Tickets", [Text(data.headline)])
+  - when: { step: publish-bad-label, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/bad-label/page.json, kind: app, title: Bad label } } }
+  - when: { step: write-bad-name-clash-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/bad-name-clash/page.json
+          content: |
+              {
+                "v": 1,
+                "format": "blocks/1",
+                "page": "page.blocks",
+                "handler": {
+                  "command": [
+                    "python3",
+                    "handler.py"
+                  ],
+                  "timeoutSecs": 10
+                },
+                "actions": {
+                  "add": {
+                    "input": {
+                      "by": {
+                        "type": "integer",
+                        "required": true,
+                        "min": 0,
+                        "max": 1000
+                      }
+                    }
+                  }
+                },
+                "effects": {
+                  "add": {
+                    "label": "Add",
+                    "tool": {
+                      "connection": "linear",
+                      "name": "save_issue"
+                    },
+                    "args": {
+                      "id": "x"
+                    },
+                    "values": {}
+                  }
+                },
+                "snapshot": "snapshot.json",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "headline": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+  - when: { step: write-bad-name-clash-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/bad-name-clash/page.blocks
+          content: |
+              root = Page("Tickets", [Text(data.headline)])
+  - when: { step: publish-bad-name-clash, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/bad-name-clash/page.json, kind: app, title: Bad name clash } } }
+  - when: { step: write-bad-slot-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/bad-slot/page.json
+          content: |
+              {
+                "v": 1,
+                "format": "blocks/1",
+                "page": "page.blocks",
+                "handler": {
+                  "command": [
+                    "python3",
+                    "handler.py"
+                  ],
+                  "timeoutSecs": 10
+                },
+                "actions": {
+                  "add": {
+                    "input": {
+                      "by": {
+                        "type": "integer",
+                        "required": true,
+                        "min": 0,
+                        "max": 1000
+                      }
+                    }
+                  }
+                },
+                "effects": {
+                  "mark_done": {
+                    "label": "Mark done",
+                    "tool": {
+                      "connection": "linear",
+                      "name": "save_issue"
+                    },
+                    "args": {
+                      "id": "ticket-{ticket}"
+                    },
+                    "values": {
+                      "ticket": {
+                        "type": "string",
+                        "required": true
+                      }
+                    }
+                  }
+                },
+                "snapshot": "snapshot.json",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "headline": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+  - when: { step: write-bad-slot-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/bad-slot/page.blocks
+          content: |
+              root = Page("Tickets", [Text(data.headline)])
+  - when: { step: publish-bad-slot, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/bad-slot/page.json, kind: app, title: Bad slot } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+expectFail: { step: then.0, class: product }
+status: pending

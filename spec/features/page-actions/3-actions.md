@@ -96,17 +96,17 @@ Contract: POST /v1/pages/{page_id}/actions/{name}/start, 200
 Status: pending
 
 **OA-R11** WHEN the caller of start is not the page owner THE SYSTEM SHALL answer 403 `owner_only`.
-Proves: a-non-owner-cannot-start-an-outside-action
+Proves: only-the-owner-can-start-confirm-or-cancel-an-outside-action
 Contract: POST /v1/pages/{page_id}/actions/{name}/start, 403
 Status: pending
 
 **OA-R12** WHEN the page does not exist or the name is not in the pinned version's `effects` THE SYSTEM SHALL answer 404.
-Proves: an-outside-action-not-in-the-pinned-version-is-refused
+Proves: an-outside-action-not-in-the-pinned-version-or-with-bad-values-is-refused
 Contract: POST /v1/pages/{page_id}/actions/{name}/start, 404
 Status: pending
 
 **OA-R13** WHEN the values fail the declared `values` shape or the tool's input schema in the pinned tool snapshot, or are over 16 KiB, THE SYSTEM SHALL answer 400 `input_invalid`.
-Proves: an-outside-action-with-bad-values-is-refused
+Proves: an-outside-action-not-in-the-pinned-version-or-with-bad-values-is-refused
 Contract: POST /v1/pages/{page_id}/actions/{name}/start, 400
 Status: pending
 
@@ -129,7 +129,7 @@ Proves: the-app-draws-the-outside-action-confirm-with-host-wording
 Status: pending
 
 **OA-R18** WHEN the owner sends `POST /v1/pages/{page_id}/actions/confirm/{confirm_id}` `{decision: "cancel"}` THE SYSTEM SHALL set the record `cancelled`, send nothing, and answer 200 `{status: "cancelled", record_id}`.
-Proves: a-cancelled-outside-action-sends-nothing
+Proves: an-outside-action-that-is-cancelled-or-left-unanswered-sends-nothing
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 200
 Status: pending
 
@@ -167,7 +167,7 @@ Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 200
 Status: pending
 
 **OA-R24** WHEN a confirm is not answered within 5 minutes THE SYSTEM SHALL set it `expired`, send nothing, and answer a later decision with 410 `Gone`.
-Proves: an-unanswered-outside-action-confirm-expires-and-sends-nothing
+Proves: an-outside-action-that-is-cancelled-or-left-unanswered-sends-nothing
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 410
 Status: pending
 
@@ -177,7 +177,7 @@ Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 404
 Status: pending
 
 **OA-R33** WHEN anyone other than the Space owner sends a confirm or cancel decision THE SYSTEM SHALL answer 404 with the same body as an unknown `confirm_id` and change nothing.
-Proves: someone-else-cannot-confirm-or-cancel-an-outside-action
+Proves: only-the-owner-can-start-confirm-or-cancel-an-outside-action
 Contract: POST /v1/pages/{page_id}/actions/confirm/{confirm_id}, 404
 Status: pending
 
@@ -204,18 +204,15 @@ Status: pending
 
 ## Scenarios to add (pending)
 
-VAM `e2e/scenarios/` (process, connector mocked):
+VAM `e2e/scenarios/` (process, connector mocked; 8 scenarios, merged from the first 11 listed):
 - `an-outside-action-runs-after-the-owner-confirms`
-- `a-cancelled-outside-action-sends-nothing`
-- `an-unanswered-outside-action-confirm-expires-and-sends-nothing`
-- `an-outside-action-not-in-the-pinned-version-is-refused`
-- `an-outside-action-with-bad-values-is-refused`
+- `a-page-with-a-bad-effects-entry-is-refused`
+- `an-outside-action-not-in-the-pinned-version-or-with-bad-values-is-refused`
+- `only-the-owner-can-start-confirm-or-cancel-an-outside-action`
+- `an-outside-action-that-is-cancelled-or-left-unanswered-sends-nothing`
 - `an-outside-action-the-policy-asks-about-waits-for-approval`
 - `an-outside-action-the-policy-denies-is-shown-as-denied`
 - `a-retried-outside-action-confirm-never-sends-twice`
-- `a-non-owner-cannot-start-an-outside-action`
-- `a-page-with-a-bad-effects-entry-is-refused`
-- `someone-else-cannot-confirm-or-cancel-an-outside-action`
 
 Squrell-App `e2e/outside-actions.spec.ts`, Desktop Web, vamd mocked:
 - `the-app-draws-the-outside-action-confirm-with-host-wording`
@@ -224,3 +221,4 @@ Squrell-App `e2e/outside-actions.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-09 | OA-R11, OA-R12, OA-R13, OA-R18, OA-R24, OA-R33 (`Proves:` lines) | A | coordinator, under Roshan's standing approval | | 11 scenarios merged into 8, proof only |
