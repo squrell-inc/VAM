@@ -1,0 +1,6 @@
+root = Page("Pipeline", [stats, chart])
+stats = Row([
+  Stat("Open pipeline", money(data.total_value)),
+  Stat("Deals", number(data.deal_count)),
+])
+chart = PieChart(data.stages, "stage", "value", donut: true)

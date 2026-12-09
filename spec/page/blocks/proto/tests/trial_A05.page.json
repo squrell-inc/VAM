@@ -1,0 +1,41 @@
+{
+ "v": 1,
+ "format": "blocks/1",
+ "page": "page.blocks",
+ "handler": {
+  "command": [
+   "python3",
+   "handler.py"
+  ],
+  "timeoutSecs": 10
+ },
+ "actions": {
+  "rsvp": {
+   "input": {
+    "name": {
+     "type": "string",
+     "required": true,
+     "maxLength": 100
+    },
+    "guests": {
+     "type": "integer",
+     "required": true,
+     "min": 0,
+     "max": 10
+    },
+    "vegetarian": {
+     "type": "boolean"
+    }
+   }
+  },
+  "cancel_rsvp": {
+   "input": {
+    "id": {
+     "type": "integer",
+     "required": true
+    }
+   }
+  }
+ },
+ "snapshot": "snapshot.json"
+}

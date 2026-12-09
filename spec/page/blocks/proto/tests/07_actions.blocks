@@ -1,0 +1,6 @@
+# expect: unknown_action, field_not_in_action, missing_field, field_type
+# args: --manifest tests/petty.manifest.json --schema tests/petty.schema.json
+root = Page("Actions", [f, t, g])
+f = Form("add_expens", [Input("note", "Note")])
+g = Form("add_expense", [Input("note", "Note", required: true), Input("amount", "Amount"), Input("comment", "Comment")])
+t = Table(data.expenses, [Col("Note", item.note)], actions: [Button("Approve", "approve")])

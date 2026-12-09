@@ -5851,6 +5851,7 @@ pub(crate) mod permissions_mode_tests {
             crate::request_reply::Tool::Decline,
         ));
         catalog.push(crate::memory_tool::catalog_entry());
+        catalog.push(crate::page_publish::catalog_entry());
         catalog.push(remember_entry());
         catalog
     }

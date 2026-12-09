@@ -1,0 +1,64 @@
+# Proves: PG-R8, PG-R21, PG-R44, PG-R45, PG-R46
+id: an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page
+title: An agent publishes a Blocks card and the card event names the page
+description: >
+  A run writes cards/sales/page.blocks and cards/sales/snapshot.json, then publishes the card with size m. The run carries an outbox.card event from the page source with kind card, size m and card id page:<pageId>, and GET on the page returns html rendered from the snapshot. A second publish with show false adds version 2 and no second card event.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages
+when:
+  - chat: "e2e-step:write-blocks Write the card"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-snapshot Write the snapshot", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-card Publish the card", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { event: outbox.card, fields: { data.source: page, data.kind: card, data.size: m } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=card", status: 200, remember: { field: pages.0.pageId, as: pg } }
+  - chat: { text: "e2e-step:publish-quiet Publish the card again without showing it", thread: continue }
+then:
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}?version=1", status: 200, fields: { version.html: { contains: "Sales total 7407" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.version: 2 } }
+  - expect: { event: outbox.card, absent: true, fields: { data.version: 2 } }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-spec/src/blocks
+mock:
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/sales/page.blocks
+          content: |
+            root = Page("Sales", [Text(data.headline), BarChart(data.rows, "region", "total")])
+  - when: { step: write-snapshot, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/sales/snapshot.json
+          content: |
+            {
+              "title": "Sales",
+              "rows": [
+                { "region": "North", "total": 4217 },
+                { "region": "South", "total": 3190 }
+              ],
+              "headline": "Sales total 7407"
+            }
+  - when: { step: publish-card, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: cards/sales/page.blocks, kind: card, title: Sales, size: m } } }
+  - when: { step: publish-quiet, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: cards/sales/page.blocks, kind: card, title: Sales, size: m, show: false } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

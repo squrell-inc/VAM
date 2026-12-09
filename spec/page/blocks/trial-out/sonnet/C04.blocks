@@ -1,0 +1,10 @@
+root = Page("My tasks", [count, table])
+count = Text("{data.open_count} open")
+table = Table(data.tasks, [
+  Col("Task", item.title),
+  Col("Due", date(item.due)),
+  Col("Priority", Badge(item.priority, tone: {high: "danger", medium: "warning", low: "muted"})),
+], actions: [
+  Button("Done", "complete_task", values: {id: item.id}),
+  Button("Snooze 1 day", "snooze_task", values: {id: item.id, days: 1}, tone: "neutral"),
+], empty: "Nothing left to do")

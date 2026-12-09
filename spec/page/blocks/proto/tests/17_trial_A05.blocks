@@ -1,0 +1,7 @@
+# expect: ok
+# args: --kind app --schema tests/trial_A05.schema.json --manifest tests/trial_A05.page.json
+root = Page(data.event_name, [facts, form, count, table])
+facts = Column([KeyValue("When", datetime(data.event_date)), KeyValue("Where", data.place)])
+form = Form("rsvp", [Input("name", "Your name", required: true, maxLength: 100), Number("guests", "Guests", min: 0, max: 10, step: 1, required: true), Toggle("vegetarian", "Vegetarian")], submit: "RSVP")
+count = Stat("Guests so far", data.guest_total)
+table = Table(data.rsvps, [Col("Name", item.name), Col("Guests", item.guests), Col("Vegetarian", item.vegetarian)], actions: [Button("Cancel", "cancel_rsvp", values: {id: item.id}, tone: "danger", confirm: "Cancel this RSVP?")])

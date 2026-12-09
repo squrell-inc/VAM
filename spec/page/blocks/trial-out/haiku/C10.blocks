@@ -1,0 +1,7 @@
+root = Page("Habits today", [summary, list])
+summary = Stat("Done today", "{data.done_today} of {data.total_today}")
+list = List(data.habits, Row([
+  Text(item.name),
+  Text("{item.streak} day streak"),
+  Button("Done", "mark_done", values: {habit_id: item.id}, when: !item.done),
+], gap: "small"), empty: "No habits yet")

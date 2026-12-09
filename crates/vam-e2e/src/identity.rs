@@ -164,6 +164,10 @@ pub struct IdentityRequest {
     pub body: Option<serde_yaml::Value>,
     /// Keeps a field of the JSON answer (dotted path) as `{{<as>}}` for later paths and bodies.
     pub remember: Option<RememberField>,
+    /// Request headers to send, by name: `{ If-None-Match: "{{tag}}" }` (placeholders and
+    /// `{{remembered}}` words expanded). Not the credential or `Idempotency-Key`.
+    #[serde(default, rename = "requestHeaders")]
+    pub request_headers: Option<std::collections::BTreeMap<String, String>>,
     /// A fixed `Idempotency-Key` on a write: the runner sends `e2e-<runTag>-<scenario>-<string>`
     /// (unique per run on a shared node, the same everywhere in one scenario), so a second step
     /// with the same string is a retry. Without it each write gets a fresh key.
@@ -171,6 +175,73 @@ pub struct IdentityRequest {
     /// missing key).
     #[serde(default, rename = "idempotencyKey")]
     pub idempotency_key: Option<IdempotencyKey>,
+    /// A file under `e2e/world/fixtures` sent as the raw request body (not JSON).
+    #[serde(default, rename = "bodyFile")]
+    pub body_file: Option<String>,
+    /// The `Content-Type` of a raw body (`bodyFile` or `padTo`).
+    #[serde(default, rename = "contentType")]
+    pub content_type: Option<String>,
+    /// Pads the raw body with zero bytes up to this length (a body over a limit with no large
+    /// file in the repo). Needs `bodyFile`.
+    #[serde(default, rename = "padTo")]
+    pub pad_to: Option<u64>,
+    /// Response headers to match, by lower-case name: a string (exact), `{ present: bool }` or
+    /// `{ matches: <regex> }`.
+    #[serde(default)]
+    pub headers: Option<std::collections::BTreeMap<String, serde_yaml::Value>>,
+    /// The sha256 (hex) of the answer's bytes: a digest or a `{{remembered}}` word.
+    #[serde(default, rename = "bodySha256")]
+    pub body_sha256: Option<String>,
+}
+
+impl IdentityRequest {
+    /// The step reads or sends raw bytes (a raw body, header matchers or a body digest).
+    pub fn is_raw(&self) -> bool {
+        self.body_file.is_some()
+            || self.request_headers.is_some()
+            || self.remember.as_ref().is_some_and(|r| r.header.is_some())
+            || self.pad_to.is_some()
+            || self.headers.is_some()
+            || self.body_sha256.is_some()
+    }
+}
+
+/// One line per header matcher the answer's `headers` do not satisfy.
+pub(super) fn header_problems(
+    headers: &[(String, String)],
+    want: &std::collections::BTreeMap<String, serde_yaml::Value>,
+) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (name, m) in want {
+        let got = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str());
+        let ok = match m {
+            serde_yaml::Value::String(s) => got == Some(s.as_str()),
+            serde_yaml::Value::Mapping(map) => {
+                if let Some(p) = map.get("present").and_then(|v| v.as_bool()) {
+                    got.is_some() == p
+                } else if let Some(re) = map.get("matches").and_then(|v| v.as_str()) {
+                    match (got, regex::Regex::new(re)) {
+                        (Some(g), Ok(re)) => re.is_match(g),
+                        _ => false,
+                    }
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !ok {
+            bad.push(format!(
+                "header {name}: {} (want {})",
+                got.unwrap_or("absent"),
+                serde_yaml::to_string(m).unwrap_or_default().trim()
+            ));
+        }
+    }
+    bad
 }
 
 /// `idempotencyKey` of `identity-request`: a fixed string, or `false` to omit the header.
@@ -181,11 +252,15 @@ pub enum IdempotencyKey {
     Fixed(String),
 }
 
-/// `remember: { field, as }` of `identity-request`.
+/// `remember: { field | header, as }` of `identity-request`: a dotted field of the JSON answer,
+/// or a response header by lower-case name (`header` makes the step raw).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RememberField {
-    pub field: String,
+    #[serde(default)]
+    pub field: Option<String>,
+    #[serde(default)]
+    pub header: Option<String>,
     #[serde(rename = "as")]
     pub as_: String,
 }
@@ -642,7 +717,7 @@ impl Engine {
             .collect()
     }
 
-    fn expand_value(&self, v: &serde_yaml::Value) -> Result<serde_yaml::Value, Fail> {
+    pub(super) fn expand_value(&self, v: &serde_yaml::Value) -> Result<serde_yaml::Value, Fail> {
         use serde_yaml::Value as Y;
         Ok(match v {
             Y::String(s) => Y::String(self.expand_draft_urns(&self.expand(s, false)?, false)?),
@@ -892,6 +967,9 @@ impl Engine {
         if x.path.starts_with("/v1/node/models/") && write {
             self.node_records_touched = true;
         }
+        if x.path.starts_with("/v1/node/theme") && write {
+            self.node_theme_touched = true;
+        }
         let idem = match (&x.idempotency_key, write) {
             (Some(IdempotencyKey::Omit(_)), true) => None,
             (Some(IdempotencyKey::Fixed(k)), true) => {
@@ -900,6 +978,20 @@ impl Engine {
             (None, true) => Some(self.api.fresh_key()),
             _ => None,
         };
+        if x.is_raw() {
+            return self.identity_request_raw(
+                x,
+                method,
+                &path,
+                &want,
+                &bearer,
+                idem.as_deref(),
+                contains,
+                lacks,
+                fields,
+                body,
+            );
+        }
         let r = self
             .api
             .call_keyed(method, &path, body.as_ref(), Some(&bearer), idem.as_deref())
@@ -929,7 +1021,7 @@ impl Engine {
         }
         if let Some(rem) = &x.remember {
             // `{{name:<piece>}}` in the path picks the Space of a given agent among many.
-            let field = self.expand_draft_urns(&rem.field, false)?;
+            let field = self.expand_draft_urns(rem.field.as_deref().unwrap_or(""), false)?;
             let found = super::get_path(&r.json(), &field).and_then(|v| match v {
                 serde_json::Value::String(s) => Some(s.clone()),
                 serde_json::Value::Number(n) => Some(n.to_string()),
@@ -946,6 +1038,146 @@ impl Engine {
                         scrub(&seen, &[&bearer]),
                     ))
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// The raw variant of `identity_request`: a file as the body, headers and a digest on the answer.
+    #[allow(clippy::too_many_arguments)]
+    fn identity_request_raw(
+        &mut self,
+        x: &IdentityRequest,
+        method: reqwest::Method,
+        path: &str,
+        want: &str,
+        bearer: &str,
+        idem: Option<&str>,
+        contains: Option<String>,
+        lacks: Option<String>,
+        fields: Option<std::collections::BTreeMap<String, serde_yaml::Value>>,
+        json_body: Option<serde_json::Value>,
+    ) -> Result<(), Fail> {
+        let mut req_headers = Vec::new();
+        for (name, v) in x.request_headers.iter().flatten() {
+            let v = self.expand_draft_urns(&self.expand(v, false)?, false)?;
+            req_headers.push((name.clone(), v));
+        }
+        let content_type = match (&x.body_file, &json_body) {
+            (None, Some(_)) => Some("application/json"),
+            _ => x.content_type.as_deref(),
+        };
+        let body = match &x.body_file {
+            Some(f) => {
+                let file = std::path::Path::new("e2e")
+                    .join("world")
+                    .join("fixtures")
+                    .join(f);
+                let mut bytes = std::fs::read(&file).map_err(|e| {
+                    Fail::new(
+                        Class::Harness,
+                        format!("read `bodyFile` {f}"),
+                        format!("{}: {e}", file.display()),
+                    )
+                })?;
+                if let Some(n) = x.pad_to {
+                    if (bytes.len() as u64) < n {
+                        bytes.resize(n as usize, 0);
+                    }
+                }
+                Some(bytes)
+            }
+            None => json_body.as_ref().map(|b| b.to_string().into_bytes()),
+        };
+        let r = self
+            .api
+            .call_raw(
+                method,
+                path,
+                body,
+                content_type,
+                Some(bearer),
+                idem,
+                &req_headers,
+            )
+            .map_err(conn)?;
+        let text = String::from_utf8_lossy(&r.bytes).into_owned();
+        let seen = scrub(&format!("{} {}", r.status, text), &[bearer]);
+        if r.status != x.status {
+            return Err(product(want.to_string(), seen));
+        }
+        if let Some(sub) = &contains {
+            if !text.contains(sub.as_str()) {
+                return Err(product(format!("{want} with `{sub}`"), seen));
+            }
+        }
+        if let Some(sub) = &lacks {
+            if text.contains(sub.as_str()) {
+                return Err(product(format!("{want} without `{sub}`"), seen));
+            }
+        }
+        if let Some(fields) = fields {
+            let json = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            let bad = super::field_problems(&json, &fields);
+            if !bad.is_empty() {
+                return Err(product(
+                    format!("{want} with the expected fields"),
+                    scrub(&bad.join("; "), &[bearer]),
+                ));
+            }
+        }
+        if let Some(h) = &x.headers {
+            let bad = header_problems(&r.headers, h);
+            if !bad.is_empty() {
+                return Err(product(
+                    format!("{want} with the expected headers"),
+                    bad.join("; "),
+                ));
+            }
+        }
+        if let Some(rem) = &x.remember {
+            let found = match (&rem.field, &rem.header) {
+                (_, Some(h)) => r
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(h))
+                    .map(|(_, v)| v.clone()),
+                (Some(f), None) => {
+                    let f = self.expand_draft_urns(f, false)?;
+                    let json = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+                    super::get_path(&json, &f).and_then(|v| match v {
+                        serde_json::Value::String(s) => Some(s.clone()),
+                        serde_json::Value::Number(n) => Some(n.to_string()),
+                        serde_json::Value::Bool(b) => Some(b.to_string()),
+                        _ => None,
+                    })
+                }
+                (None, None) => None,
+            };
+            match found {
+                Some(v) => {
+                    self.ctx.cli_vars.insert(rem.as_.clone(), v);
+                }
+                None => {
+                    return Err(product(
+                        format!("{want} with the remembered header or field"),
+                        scrub(&seen, &[bearer]),
+                    ))
+                }
+            }
+        }
+        if let Some(d) = &x.body_sha256 {
+            use sha2::{Digest, Sha256};
+            let want_hex = self.expand(d, false)?;
+            let got: String = Sha256::digest(&r.bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if !got.eq_ignore_ascii_case(&want_hex) {
+                return Err(product(
+                    format!("{want} with body sha256 {want_hex}"),
+                    format!("sha256 {got}"),
+                ));
             }
         }
         Ok(())
@@ -1074,6 +1306,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn header_matchers() {
+        let h = vec![("etag".to_string(), "\"ab12\"".to_string())];
+        let want: std::collections::BTreeMap<String, serde_yaml::Value> =
+            serde_yaml::from_str("{ etag: { matches: \"ab12\" }, x-missing: { present: false } }")
+                .unwrap();
+        assert!(header_problems(&h, &want).is_empty());
+        let want: std::collections::BTreeMap<String, serde_yaml::Value> =
+            serde_yaml::from_str("{ etag: \"ab12\", x-missing: { present: true } }").unwrap();
+        assert_eq!(header_problems(&h, &want).len(), 2);
+    }
+
+    #[test]
     fn steps_parse_with_defaults_and_reject_unknown_keys() {
         let l: Login = serde_yaml::from_str("{ as: m }").unwrap();
         assert_eq!((l.password, l.refused), (LoginPassword::Current, false));
@@ -1137,7 +1381,7 @@ mod tests {
         assert!(x.body.is_some());
         assert_eq!(
             x.remember.map(|r| (r.field, r.as_)),
-            Some(("request.requestId".into(), "acr".into()))
+            Some((Some("request.requestId".into()), "acr".into()))
         );
         assert!(serde_yaml::from_str::<IdentityRequest>(
             "{ as: m, credential: key, path: /v1/x, status: 200, remember: { field: a } }"
@@ -1159,6 +1403,42 @@ mod tests {
         .unwrap()
         .idempotency_key
         .is_none());
+    }
+
+    #[test]
+    fn request_headers_and_remember_header_parse_and_make_the_step_raw() {
+        let x: IdentityRequest = serde_yaml::from_str(
+            "{ as: m, credential: key, path: /v1/pins, status: 304, requestHeaders: { If-None-Match: '{{etag}}' } }",
+        )
+        .unwrap();
+        assert_eq!(
+            x.request_headers
+                .as_ref()
+                .and_then(|h| h.get("If-None-Match"))
+                .map(String::as_str),
+            Some("{{etag}}")
+        );
+        assert!(x.is_raw());
+        let x: IdentityRequest = serde_yaml::from_str(
+            "{ as: m, credential: key, path: /v1/pins, status: 200, remember: { header: etag, as: etag } }",
+        )
+        .unwrap();
+        let r = x.remember.as_ref().unwrap();
+        assert_eq!(
+            (r.field.as_deref(), r.header.as_deref()),
+            (None, Some("etag"))
+        );
+        assert!(x.is_raw());
+        // A field remember alone stays on the JSON path.
+        let x: IdentityRequest = serde_yaml::from_str(
+            "{ as: m, credential: key, path: /v1/x, status: 200, remember: { field: a.b, as: v } }",
+        )
+        .unwrap();
+        assert!(!x.is_raw());
+        assert!(serde_yaml::from_str::<IdentityRequest>(
+            "{ as: m, credential: key, path: /v1/x, status: 200, requestHeaders: { A: 1 } }"
+        )
+        .is_ok());
     }
 
     #[test]

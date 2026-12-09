@@ -1,0 +1,3 @@
+# expect: ok
+# args: --kind card --schema tests/fixes.schema.json
+root = Page("P", [Stat("Done", percent(data.ratio)), Stat("Share", percent(data.ratio, 1))])

@@ -1,0 +1,43 @@
+{
+ "type": "object",
+ "properties": {
+  "waiting_count": {
+   "type": "integer"
+  },
+  "waiting_total": {
+   "type": "number"
+  },
+  "requests": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "requester": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "amount": {
+      "type": "number"
+     },
+     "submitted_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "waiting",
+       "approved",
+       "rejected"
+      ]
+     }
+    }
+   }
+  }
+ }
+}

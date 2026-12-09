@@ -1,0 +1,9 @@
+# expect: html_invalid, bad_asset, bad_url
+# args:
+root = Page("Escape", [logo, h, l])
+logo = Image("https://example.com/logo.png", "Logo")
+l = Link("Docs", "http://example.com")
+h = Html("""
+<div class="hero" onclick="go()">Hi</div>
+<script>alert(1)</script>
+""")

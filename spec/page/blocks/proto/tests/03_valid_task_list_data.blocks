@@ -1,0 +1,12 @@
+# expect: ok
+# args: --kind card --manifest tests/tasks.manifest.json --data tests/tasks.data.json
+# Checked with --data (schema inferred from a snapshot sample).
+root = Page("My tasks", [count, tasks])
+count = Text("{data.open_count} open", tone: "muted", size: "small")
+tasks = List(data.tasks, task, empty: "All done")
+task = Row([
+  Column([Text(item.title), Text("Due {date(item.due)}", tone: "muted", size: "small")]),
+  Badge(item.priority, tone: {high: "danger", low: "muted", _: "neutral"}),
+  Button("Done", "complete_task", values: {id: item.id}, when: !item.done),
+  Button("Snooze", "snooze_task", values: {id: item.id, days: 1}, tone: "neutral"),
+], align: "between")

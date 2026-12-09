@@ -37,8 +37,8 @@ pub use error::Drive9Error;
 pub use frames::{Drive9Client, Drive9Server};
 pub use gc::{collect_referenced_chunk_hashes, remove_workspace_tree, sweep_unreferenced_chunks};
 pub use image_read::{
-    valid_component, ImageEntry, ImageEntryKind, ImageLimits, ImageVisitor, ScanVisitor,
-    SkippedEntry, TreeWriter, WalkReport,
+    valid_component, ImageEntry, ImageEntryKind, ImageLimits, ImageVisitor, MemoryReader,
+    ScanVisitor, SkippedEntry, TreeWriter, WalkReport,
 };
 pub use image_snapshot::{
     snapshot_image, SnapshotLimits, SnapshotMethod, SnapshotReport, COPY_DEADLINE,

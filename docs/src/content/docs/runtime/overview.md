@@ -20,7 +20,7 @@ The host side is in [Host daemon](/orchestrator/overview/) and [Isolation](/arch
 | Bind | `src/bin/vam-runtime.rs:271` | Binds vsock port 52 before it registers with the host. |
 | Register | `src/bin/vam-runtime.rs:296` | Dials the host (CID 2, port 52) up to 20 times with a growing back-off; halts if none succeeds. |
 | Egress | `src/bin/vam-runtime.rs:85` | Dials the host on port 54 and starts the guest proxy (below). |
-| Serve | `src/bin/vam-runtime.rs:442` | Accepts host connections and answers `Ping`, `ExecuteTool`, `ExecuteTask`, `CancelTask`, `Shutdown` and `ResumeFromSnapshot`. |
+| Serve | `src/bin/vam-runtime.rs:442` | Accepts host connections and answers `Ping`, `ExecuteTool`, `ExecuteTask`, `CancelTask`, `Shutdown`, `ResumeFromSnapshot` and `RunAppHandler` (a page-app handler: no network, no secrets; `src/app_handler.rs`). |
 
 `ExecuteTask` carries a lease. The guest refuses a request with no lease, a stale lifecycle
 generation, an expired lease or a lease it has already seen (`RuntimeError`, `src/lib.rs:66`). A prompt

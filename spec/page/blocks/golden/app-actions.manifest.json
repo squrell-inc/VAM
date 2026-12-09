@@ -1,0 +1,1 @@
+{"format": "blocks/1", "actions": {"approve": {"input": {"id": {"type": "string", "required": true}}}}}

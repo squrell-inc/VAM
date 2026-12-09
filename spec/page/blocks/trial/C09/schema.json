@@ -1,0 +1,31 @@
+{
+ "type": "object",
+ "properties": {
+  "services": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "up",
+       "degraded",
+       "down"
+      ]
+     },
+     "uptime": {
+      "type": "number"
+     },
+     "last_incident_at": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,25 @@
+{
+ "type": "object",
+ "properties": {
+  "total_value": {
+   "type": "number"
+  },
+  "deal_count": {
+   "type": "integer"
+  },
+  "stages": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "stage": {
+      "type": "string"
+     },
+     "value": {
+      "type": "number"
+     }
+    }
+   }
+  }
+ }
+}

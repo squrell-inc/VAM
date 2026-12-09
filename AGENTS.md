@@ -63,7 +63,7 @@ vam/
 ├── proto/                     # Protocol Buffers / wire formats (vam/v1)
 ├── scripts/                   # Rootfs builds, Lima VM scripts, benchmarks
 ├── examples/                  # Example agent playbooks & manifests
-├── crates/                    # 13 workspace crates (plus vam-build, not a member): the machine (see section 3)
+├── crates/                    # 14 workspace crates (plus vam-build, not a member): the machine (see section 3)
 ├── brokers/                   # First-party HSP brokers, one crate each, own process (see section 3)
 └── docs/                      # Astro Starlight documentation site (@vam/docs)
     └── src/content/docs/      # Docs pages: what the node does today
@@ -140,6 +140,7 @@ libraries, never on `vam-orchestrator` (locked decision 22 in
 | [`crates/vam-e2e`](crates/vam-e2e) | Library / Binary | **E2E Scenario Catalog**: typed scenario and world-piece formats, `vam-e2e check` (catalog lint, runs nothing) and the runner seams. Never depends on `vam-orchestrator`, `vam-core` or `vam-runtime`. |
 | [`crates/vam-build`](crates/vam-build) | Design/Lib | *(Planned/In-Design)* RootFS image build pipeline & OCI-to-ext4 converter. See `crates/vam-build/SKILLS.md`. |
 | [`crates/vam-telemetry`](crates/vam-telemetry) | Library | **Host-Centric Observability**: Correlation spine, W3C traceparent/baggage validators, semantic conventions, zero-I/O pre-spool redaction. Docs: `docs/src/content/docs/telemetry/overview.md`. |
+| [`crates/vam-page`](crates/vam-page) | Library | **Page Cleaner**: checks an agent's HTML page (entry HTML plus its CSS, images and fonts) against the format 1 rules and returns a clean page or typed `PageIssue`s; refuses, never strips. Pure (no I/O, no async; files come through `FileSource`); `vam-orchestrator`'s `page_clean.rs` runs it over the workspace head. Spec: `spec/features/page-protocol/2-page-protocol.md`. |
 | [`brokers/vam-web`](brokers/vam-web) | Binary / Lib | **Web Broker (`vam-web-broker`)**: HSP broker exposing `web_search` (provider interface, Brave adapter, mock) and `web_fetch` (own guarded fetch: per-hop DNS pinning, robots.txt, HTML to markdown). Search key arrives per invoke from `vamd`, never from env or disk. |
 | [`brokers/vam-schedule`](brokers/vam-schedule) | Binary / Lib | **Schedule Broker (`vam.schedule`)**: HSP broker that owns the clock (cron and once, IANA zones, catch-up) and fires runs through the trigger gateway with a run grant the user approved. Docs: `docs/src/content/docs/hosted/schedule.md`. |
 | [`brokers/vam-notify`](brokers/vam-notify) | Binary / Lib | **Notify Broker (`vam.notify`)**: HSP broker that delivers notification records to channels (Slack first) and relays decisions back; keeps only delivery facts. Docs: `docs/src/content/docs/hosted/notify.md`. |

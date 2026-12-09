@@ -1,0 +1,33 @@
+{
+ "type": "object",
+ "properties": {
+  "finished_this_year": {
+   "type": "integer"
+  },
+  "books": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "title": {
+      "type": "string"
+     },
+     "author": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "to_read",
+       "reading",
+       "finished"
+      ]
+     }
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,40 @@
+{
+ "type": "object",
+ "properties": {
+  "project": {
+   "type": "string"
+  },
+  "owner": {
+   "type": "string"
+  },
+  "phase": {
+   "type": "string"
+  },
+  "due": {
+   "type": "string",
+   "format": "date"
+  },
+  "percent_done": {
+   "type": "number"
+  },
+  "risks": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "severity": {
+      "type": "string",
+      "enum": [
+       "high",
+       "medium",
+       "low"
+      ]
+     }
+    }
+   }
+  }
+ }
+}

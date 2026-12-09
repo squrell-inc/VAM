@@ -1,0 +1,4 @@
+# expect: bad_path
+# args: --kind card --schema tests/fixes.schema.json
+root = Page("Spend", [c])
+c = LineChart(data.sales, "month", "spnd")

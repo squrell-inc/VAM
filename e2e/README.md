@@ -487,6 +487,11 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   second step with the same string is a retry of the first. Without it every write gets a fresh key, as before.
   `check` refuses an empty or odd string (1 to 100 of letters, digits, `-`, `_`, `.`) and the field on a `get`.
   `idempotencyKey: false` sends no `Idempotency-Key` header at all, for a write refused for the missing key (`check` refuses `true`).
+- `identity-request` raw bytes (the theme font routes): `bodyFile: <path under world/fixtures>` sends the file as the raw request body with `contentType`; `padTo: <bytes>` zero-pads it to that length (a body over a limit with no large file in the repo; needs `bodyFile`). On the answer, `headers: { <lower-case name>: <string | { present: bool } | { matches: <regex> }> }` and `bodySha256: <64 hex | {{remembered}}>` (the digest of the answer's bytes). `check` refuses `body` with `bodyFile`, `padTo` or `contentType` without one, a `bodyFile` that is not a file under `world/fixtures`, and a malformed matcher or digest.
+- `identity-request: { requestHeaders: { <Name>: <string> } }` sends those request headers (placeholders and `{{remembered}}` words expanded), for a conditional read such as `If-None-Match: "{{etag}}"` answered 304. `remember: { header: <lower-case name>, as }` keeps a response header (an `ETag`) as `{{<as>}}`, in place of `field`; a missing header is class `product`. Either makes the step raw, like `headers`; a raw step with `body` now sends it as JSON. `check` refuses a `remember` without exactly one of `field` or `header`, an upper-case `header`, and a `requestHeaders` name that is empty, odd, or `Authorization`, `Idempotency-Key`, `Content-Type`, `Content-Length` or `Host` (use `idempotencyKey`).
+- A scenario that writes `/v1/node/theme` or `/v1/node/theme/fonts/*` gets the default theme put back (bootstrap key) and its uploaded fonts deleted at teardown, before the marketplace reset. A 404 or 405 (route missing) is ignored.
+- A scenario whose mock script calls `page_publish` gets the pages its identities own deleted at teardown (the bootstrap key's and each `org` piece's: `GET /v1/pages`, then `DELETE /v1/pages/{id}` for each), also when it ends red before its own steps could. The node and the bootstrap key (`org-admin`) are shared by every scenario of a run, and `GET /v1/pages?kind=app` lists the owner's own, so a page left by one scenario would show in the next one's list. Best effort: a refused delete is skipped.
+- An app session a call started outlives the scenario (it ends after `VAMD_APP_IDLE_SECS` idle). vamd commits and ends every live app session when it stops on SIGTERM, which `vam-e2e` sends at the end of a run (and waits up to 30 s for), so `check-leftovers.sh` finds no `vm-sess-app-*` state or socket.
 - A scenario that writes the node default assistant (`identity-request` to `/v1/node/primary-agent`, or `cli` `node pa`) gets it cleared at teardown with the bootstrap key (an empty `agentUrn`), before the marketplace reset, so a default naming an installed agent does not outlive it. A 404 or 405 (route missing) is ignored.
 
 ## Receipt expectations and offline verify
@@ -643,6 +648,12 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   them: at least N answered 429, every 429 carries `Retry-After` in seconds, and after sleeping that
   long one request with the same key is answered 2xx. A failure lists the counts by status. Use a
   second identity so no other scenario's key is throttled.
+  `flood` also takes `method` (`post`, `put`, `delete`, `patch`; `get` by default) and `body`
+  (a YAML mapping sent as JSON; strings take the usual placeholders, and `path` takes `{{remembered}}`
+  words). A write goes out with a fresh `Idempotency-Key` per request, so the requests never replay
+  one another. `expect: { flood: { answers: [{ status: 200, count: 5 }, { status: 429, errorCode: app_busy, count: 1 }] } }`
+  checks exact counts of answers by status and, when given, the body's `errorCode` (else `code`).
+- `sleep: { secs: 12 }` waits 1 to 60 seconds, for a timer on the node such as an idle sweep.
 - `GET /v1/approvals` is read page by page (`pagination.nextPageToken` as `pageToken`) when a
   node pages it.
 

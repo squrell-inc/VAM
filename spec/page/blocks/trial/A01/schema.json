@@ -1,0 +1,62 @@
+{
+ "type": "object",
+ "properties": {
+  "balance": {
+   "type": "number"
+  },
+  "month_spend": {
+   "type": "number"
+  },
+  "categories": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "expenses": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer"
+     },
+     "date": {
+      "type": "string",
+      "format": "date"
+     },
+     "note": {
+      "type": "string"
+     },
+     "category": {
+      "type": "string"
+     },
+     "amount": {
+      "type": "number"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "pending",
+       "approved"
+      ]
+     }
+    }
+   }
+  },
+  "by_category": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "total": {
+      "type": "number"
+     }
+    }
+   }
+  }
+ }
+}

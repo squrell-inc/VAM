@@ -1,0 +1,3 @@
+{"v":1,"format":"blocks/1","page":"page.blocks","handler":{"command":["python3","handler.py"]},
+"actions":{"add_expense":{"input":{"note":{"type":"string","required":true},"amount":{"type":"number","required":true},"category":{"type":"string","required":true}}},
+"approve":{"input":{"id":{"type":"integer","required":true}}}},"snapshot":"snapshot.json"}
