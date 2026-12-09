@@ -3435,13 +3435,6 @@ fn value_matches(got: &Value, want: &serde_yaml::Value) -> bool {
     if let Some(same) = outcomes::numbers_match(got, want) {
         return same;
     }
-    // A remembered field is kept as text, so `{{word}}` of a remembered number arrives as a
-    // string: it matches a number with the same digits.
-    if let (Value::Number(n), Some(w)) = (got, want.as_str()) {
-        if n.to_string() == w {
-            return true;
-        }
-    }
     if let Some(map) = want.as_mapping() {
         let mut it = map.iter();
         if let (Some((k, v)), None) = (it.next(), it.next()) {
@@ -4608,21 +4601,6 @@ fn first_str(values: &[&Value]) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_remembered_number_matches_the_same_number() {
-        let want = |s: &str| serde_yaml::Value::String(s.to_string());
-        assert!(super::value_matches(
-            &json!(1796804580),
-            &want("1796804580")
-        ));
-        assert!(!super::value_matches(
-            &json!(1796804581),
-            &want("1796804580")
-        ));
-        assert!(super::value_matches(&json!("abc"), &want("abc")));
-        assert!(!super::value_matches(&json!(5), &want("five")));
-    }
-
     #[test]
     fn a_tool_result_is_seen_through_the_matched_mock_rule() {
         let rules = vec![
