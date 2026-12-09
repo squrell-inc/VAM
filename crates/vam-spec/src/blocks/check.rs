@@ -1984,11 +1984,13 @@ impl<'a> Checker<'a> {
 
     // ---- actions
 
-    fn action_entry(&self, name: &str) -> Option<&'a Value> {
+    /// The manifest entry of an action and the key that holds its input fields: `input` for an
+    /// `actions` entry, `values` for an `effects` entry (OA-R5).
+    fn action_entry(&self, name: &str) -> Option<(&'a Value, &'static str)> {
         let m = self.manifest?;
-        ["actions", "effects"]
+        [("actions", "input"), ("effects", "values")]
             .iter()
-            .find_map(|k| m.get(*k).and_then(|a| a.get(name)))
+            .find_map(|(k, fields)| m.get(*k).and_then(|a| a.get(name)).map(|e| (e, *fields)))
     }
 
     fn action_names(&self) -> Vec<String> {
@@ -2019,7 +2021,7 @@ impl<'a> Checker<'a> {
         }
         let apath = format!("{path}/action");
         let at = (an.line, an.col);
-        let Some(entry) = self.action_entry(&aname) else {
+        let Some((entry, fields_key)) = self.action_entry(&aname) else {
             let names = self.action_names();
             let opts = nearest(&aname, names.iter().map(String::as_str), 1);
             let msg = if self.manifest.is_none() {
@@ -2041,7 +2043,7 @@ impl<'a> Checker<'a> {
         };
         let empty = serde_json::Map::new();
         let inp = entry
-            .get("input")
+            .get(fields_key)
             .and_then(Value::as_object)
             .unwrap_or(&empty);
         enum Src<'e> {

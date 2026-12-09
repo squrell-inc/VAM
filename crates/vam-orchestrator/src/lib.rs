@@ -97,6 +97,7 @@ pub mod notify_delivery;
 pub mod notify_gateway;
 pub mod outbox;
 pub mod outcomes;
+pub mod outside_action;
 pub mod owner;
 pub mod page_calls;
 pub mod page_clean;

@@ -2890,7 +2890,7 @@ fn mcp_call_error(
 /// connection. This is a courtesy to the model, not a security control: the
 /// schema is vendor-supplied. Nulls for optional properties are treated as
 /// absent, and whole-number floats (protobuf numbers) as integers.
-fn check_mcp_arguments(
+pub(crate) fn check_mcp_arguments(
     tool: &crate::mcp_client::McpTool,
     arguments: &serde_json::Value,
 ) -> Result<(), String> {

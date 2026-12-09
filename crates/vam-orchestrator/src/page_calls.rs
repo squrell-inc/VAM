@@ -12,8 +12,12 @@ use sha2::{Digest, Sha256};
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
 
-/// The `kind` this lane writes.
+/// The `kind` lane 4 writes.
 pub const KIND_APP_CALL: &str = "app_call";
+/// The `kind` of an outside-effect action (OA-R30, design `pages-actions.md` section 3).
+pub const KIND_OUTSIDE_ACTION: &str = "outside_action";
+/// Prefix of a confirm id (`oc_...`).
+pub const CONFIRM_PREFIX: &str = "oc_";
 pub const CALL_PREFIX: &str = "pc_";
 /// Longest `message` of a handler's `result` shown as text (design 4.5).
 pub const MAX_MESSAGE_CHARS: usize = 200;
@@ -30,6 +34,13 @@ pub mod status {
     pub const APP_ERROR: &str = "app_error";
     pub const FAILED: &str = "failed";
     pub const TIMEOUT: &str = "timeout";
+    // Kind `outside_action` (OA-R30).
+    pub const AWAITING_CONFIRM: &str = "awaiting_confirm";
+    pub const CANCELLED: &str = "cancelled";
+    pub const EXPIRED: &str = "expired";
+    pub const DENIED: &str = "denied";
+    pub const PENDING_APPROVAL: &str = "pending_approval";
+    pub const DONE: &str = "done";
 }
 
 /// What one call answered: the HTTP status, the JSON body and a `Retry-After`. A row stores it
@@ -87,7 +98,7 @@ impl Reply {
         self.body.get("errorCode").and_then(Value::as_str)
     }
 
-    fn to_stored(&self) -> String {
+    pub(crate) fn to_stored(&self) -> String {
         json!({
             "httpStatus": self.http_status,
             "retryAfter": self.retry_after,
@@ -121,7 +132,7 @@ pub fn input_hash(action: &str, input: &Value) -> (String, i64) {
 
 /// JSON text with every object's keys in sorted order (another crate may have turned on
 /// serde_json's `preserve_order`, so the map's own order is not relied on).
-fn canonical_json(v: &Value) -> String {
+pub(crate) fn canonical_json(v: &Value) -> String {
     match v {
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
@@ -372,6 +383,108 @@ impl SqliteWorkflowStore {
             ],
         )?;
         Ok(())
+    }
+}
+
+/// An outside action's `awaiting_confirm` row, as the start route writes it (OA-R7).
+pub struct NewOutsideAction<'a> {
+    pub page_id: &'a str,
+    pub version: i64,
+    pub space_id: &'a str,
+    pub user_id: &'a str,
+    pub action: &'a str,
+    pub key: &'a str,
+    /// Hash and size of the values as sent ([`input_hash`]).
+    pub input_sha256: &'a str,
+    pub input_bytes: i64,
+    pub confirm_id: &'a str,
+    /// Seconds.
+    pub expires_at: i64,
+    /// The vendor tool name.
+    pub tool: &'a str,
+    pub connection_id: Option<&'a str>,
+    pub broker_id: Option<&'a str>,
+    /// SHA-256 (hex) of the built args.
+    pub args_sha256: &'a str,
+    /// The 200 answer, stored so a repeat of the key returns it (OA-R10).
+    pub response: &'a Reply,
+}
+
+/// What [`SqliteWorkflowStore::begin_outside_action`] found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OutsideBegun {
+    New,
+    Existing(Box<CallRow>),
+}
+
+impl SqliteWorkflowStore {
+    /// Writes the `awaiting_confirm` row of an outside action, or returns the row that already
+    /// holds `(page, user, key)`. Check and insert are one step under the connection lock, so
+    /// two starts with one key write one row.
+    pub fn begin_outside_action(
+        &self,
+        new: &NewOutsideAction<'_>,
+    ) -> Result<OutsideBegun, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let existing = conn
+            .query_row(
+                &format!(
+                    "SELECT {CALL_COLUMNS} FROM page_app_calls \
+                     WHERE page_id = ?1 AND user_id = ?2 AND idempotency_key = ?3"
+                ),
+                params![new.page_id, new.user_id, new.key],
+                call_from_row,
+            )
+            .optional()?;
+        if let Some(row) = existing {
+            return Ok(OutsideBegun::Existing(Box::new(row)));
+        }
+        let action: String = new.action.chars().take(MAX_ACTION_CHARS).collect();
+        conn.execute(
+            "INSERT INTO page_app_calls (call_id, kind, page_id, version, space_id, user_id, \
+             action, idempotency_key, input_sha256, input_bytes, status, response_json, \
+             cold_start, created_at, confirm_id, expires_at, tool, connection_id, broker_id, \
+             args_sha256) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16, \
+             ?17, ?18, ?19)",
+            params![
+                crate::spaces::mint_id(CALL_PREFIX),
+                KIND_OUTSIDE_ACTION,
+                new.page_id,
+                new.version,
+                new.space_id,
+                new.user_id,
+                action,
+                new.key,
+                new.input_sha256,
+                new.input_bytes,
+                status::AWAITING_CONFIRM,
+                new.response.to_stored(),
+                now_secs(),
+                new.confirm_id,
+                new.expires_at,
+                new.tool,
+                new.connection_id,
+                new.broker_id,
+                new.args_sha256,
+            ],
+        )?;
+        Ok(OutsideBegun::New)
+    }
+
+    /// The row of a confirm id.
+    pub fn outside_action_by_confirm(
+        &self,
+        confirm_id: &str,
+    ) -> Result<Option<CallRow>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        Ok(conn
+            .query_row(
+                &format!("SELECT {CALL_COLUMNS} FROM page_app_calls WHERE confirm_id = ?1"),
+                params![confirm_id],
+                call_from_row,
+            )
+            .optional()?)
     }
 }
 

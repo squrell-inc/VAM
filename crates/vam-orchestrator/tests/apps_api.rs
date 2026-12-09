@@ -606,6 +606,8 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         ("DELETE", "/v1/pages/pg_x".into()),
         // AP-R48 default deny: the call route has no allowlist row either.
         ("POST", "/v1/pages/pg_x/calls".into()),
+        // OA-R7: the outside-action start route has no allowlist row either.
+        ("POST", "/v1/pages/pg_x/actions/mark_done/start".into()),
         // AP-R39 to AP-R44: the template routes have no allowlist row either.
         ("PUT", "/v1/pages/pg_x/template".into()),
         ("DELETE", "/v1/pages/pg_x/template".into()),

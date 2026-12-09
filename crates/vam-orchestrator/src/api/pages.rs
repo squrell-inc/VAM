@@ -189,6 +189,8 @@ async fn get_page(
         // An app is drawn from its pinned page.blocks with the newest data (AP-R35, PG-R47); a
         // page open starts no machine.
         let data = app_data(&state, &page)?;
+        let (layout_for_effects, space_for_effects, hash_for_effects) =
+            (layout.clone(), space.clone(), hash.clone());
         let files = {
             let (layout, space, hash) = (layout.clone(), space.clone(), hash.clone());
             tokio::task::spawn_blocking(move || {
@@ -215,6 +217,13 @@ async fn get_page(
             tracing::warn!("page {id} version {version} not drawn: {e}");
             OrchestratorError::StorageUnavailable
         })?;
+        // OA-R6: the names of the outside actions this version declares (names only).
+        let effects = {
+            let (layout, space, hash) = (layout_for_effects, space_for_effects, hash_for_effects);
+            tokio::task::spawn_blocking(move || app_effect_names(&layout, &space, &hash))
+                .await
+                .map_err(|_| OrchestratorError::StorageUnavailable)?
+        };
         return Ok(json_http_response(
             StatusCode::OK,
             json!({
@@ -223,6 +232,7 @@ async fn get_page(
                     "version": row.version,
                     "createdAt": rfc3339(row.created_at),
                     "html": stored.html,
+                    "effects": effects,
                     "clean": stored.clean,
                     "assets": asset_list(&stored),
                     "files": files
@@ -255,6 +265,17 @@ async fn get_page(
         })
         .to_string(),
     ))
+}
+
+/// The `effects` names of the `page.json` a version pins; empty when it has none or cannot be read.
+fn app_effect_names(layout: &vam_storage::Drive9Layout, space: &str, hash: &str) -> Vec<String> {
+    page_publish::read_app_file(layout, space, hash, crate::app_manifest::MANIFEST_FILE)
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|v| crate::app_manifest::validate(&v).ok())
+        .map(|m| m.effects)
+        .unwrap_or_default()
 }
 
 fn asset_list(stored: &page_publish::StoredVersion) -> Vec<Value> {
