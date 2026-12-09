@@ -1877,9 +1877,18 @@ impl AnthropicStreamState {
         }
     }
 
-    /// The reply's blocks in reply order, for the host-only slot.
+    /// The reply's blocks in reply order, for the host-only slot. A text block that got no text
+    /// and a thinking block that never got its signature (a stream cut short) are left out: the
+    /// API would refuse either one when it is sent back.
     fn take_blocks(&mut self) -> Vec<serde_json::Value> {
-        std::mem::take(&mut self.blocks).into_values().collect()
+        std::mem::take(&mut self.blocks)
+            .into_values()
+            .filter(|b| match b["type"].as_str() {
+                Some("text") => b["text"].as_str().is_some_and(|t| !t.is_empty()),
+                Some("thinking") => b["signature"].as_str().is_some_and(|s| !s.is_empty()),
+                _ => true,
+            })
+            .collect()
     }
 
     /// Calls still open at the end of the stream, then the usage chunk.
@@ -4239,6 +4248,27 @@ data: [DONE]\n\n"
             })
             .collect();
         assert_eq!(types, vec!["tool_use:t1", "thinking:S2", "tool_use:t2"]);
+    }
+
+    #[test]
+    fn empty_text_and_unsigned_thinking_are_not_kept() {
+        let mut state = AnthropicStreamState::default();
+        feed(
+            &mut state,
+            &[
+                block_start(
+                    0,
+                    serde_json::json!({"type": "thinking", "thinking": "", "signature": ""}),
+                ),
+                delta(
+                    0,
+                    serde_json::json!({"type": "thinking_delta", "thinking": "cut"}),
+                ),
+                block_start(1, serde_json::json!({"type": "text", "text": ""})),
+                stop(1),
+            ],
+        );
+        assert!(state.take_blocks().is_empty());
     }
 
     #[test]

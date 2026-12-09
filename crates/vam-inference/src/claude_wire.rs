@@ -264,10 +264,7 @@ impl ReplyStore {
 
     /// The stored reply of every assistant message that has one, and how many assistant
     /// messages with tool calls have none (HB-R31).
-    pub fn replies_for(
-        &self,
-        messages: &[ChatMessage],
-    ) -> (Replies, usize) {
+    pub fn replies_for(&self, messages: &[ChatMessage]) -> (Replies, usize) {
         let mut found = Vec::new();
         let mut missing = 0;
         for (i, m) in messages.iter().enumerate() {
