@@ -104,7 +104,7 @@ mock:
         args:
           path: apps/tickets/page.blocks
           content: |
-              root = Page("Tickets", [Text(data.headline), Form("mark_done", [Text("ticket", "Ticket", required: true)])])
+              root = Page("Tickets", [Text(data.headline), Form("mark_done", [Input("ticket", "Ticket", required: true)])])
   - when: { step: write-handler, stepStart: true }
     reply:
       toolCall:
@@ -121,5 +121,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-expectFail: { step: when.10, class: product }
-status: pending
+status: active

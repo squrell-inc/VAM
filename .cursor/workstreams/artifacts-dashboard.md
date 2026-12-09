@@ -60,7 +60,7 @@ PG-R51, withdrawn R41 to R43).
 both land in W1.  
 **Exit:** every wave merged with CI green; the 10 scenarios below `active` and green (7 VAM process
 in the wave PRs' `CI:` runs, 3 Squrell-App titles strict-green in `E2E_SPECS`); every PG-R
-`Status: met` except PG-R47 (waits on lane 4).
+`Status: met` (PG-R47 delivered by lane 4's AP-R35).
 
 **Code map** (VAM `6f25179`, Squrell-App `efdc6a9`)
 
@@ -262,7 +262,7 @@ a finding, no baseline run.
   `blocks::render(checked, snapshot, theme, files)` from the version's own snapshot and files, with
   `blocks::Theme` from the node theme and the clock; `kind_not_supported` for `card` removed. Tests:
   Blocks read list, store, GET render.
-- [ ] **PG-R47 — deferred, waiting on lane 4.** App page render from the newest snapshot needs kind
+- [x] **PG-R47 — delivered by lane 4 (AP-R35, wave 6).** App page render from the newest snapshot needs kind
   `app` and the AP spec's snapshot rule (lane 4, `page-apps-1-page-apps.md`). Not in any 2a wave;
   stays `pending` at the phase close with "Depends on: lane 4"; lane 4 delivers it on top of W4's GET
   render.

@@ -226,7 +226,7 @@ mod action_names {
 
     #[test]
     fn an_action_in_effects_is_a_valid_name() {
-        let m = json!({"format": "blocks/1", "actions": {}, "effects": {"send_mail": {"input": {"to": {"type": "string", "required": true}}}}});
+        let m = json!({"format": "blocks/1", "actions": {}, "effects": {"send_mail": {"values": {"to": {"type": "string", "required": true}}}}});
         let r = app(
             "root = Page(\"T\", [Form(\"send_mail\", [Input(\"to\", \"To\", required: true)])])\n",
             &m,

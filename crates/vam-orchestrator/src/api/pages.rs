@@ -170,34 +170,7 @@ async fn get_page(
     let row = version_row(&state, &page, version)?;
     let layout = crate::manager::drive9_layout();
     let (space, hash) = (page.space_id.clone(), row.manifest_hash.clone());
-    if page.kind == "app" {
-        // An app version holds its pinned files, no html: the server render is a later wave's.
-        let files = tokio::task::spawn_blocking(move || {
-            page_publish::read_app_files(&layout, &space, &hash)
-        })
-        .await
-        .map_err(|_| OrchestratorError::StorageUnavailable)?
-        .map_err(|e| {
-            tracing::warn!("page {id} version {version} not readable: {e}");
-            OrchestratorError::StorageUnavailable
-        })?;
-        return Ok(json_http_response(
-            StatusCode::OK,
-            json!({
-                "page": page_json(&state, &page),
-                "version": {
-                    "version": row.version,
-                    "createdAt": rfc3339(row.created_at),
-                    "files": files
-                        .iter()
-                        .map(|(path, bytes)| json!({ "path": path, "bytes": bytes }))
-                        .collect::<Vec<_>>(),
-                },
-            })
-            .to_string(),
-        ));
-    }
-    // A Blocks card is drawn here, from its stored snapshot, with the org theme and the clock.
+    // A page is drawn here from its stored sources, with the org theme and the clock.
     let theme = state
         .store
         .node_theme()
@@ -212,6 +185,65 @@ async fn get_page(
             )
         })
         .unwrap_or_default();
+    if page.kind == "app" {
+        // An app is drawn from its pinned page.blocks with the newest data (AP-R35, PG-R47); a
+        // page open starts no machine.
+        let data = app_data(&state, &page)?;
+        let (layout_for_effects, space_for_effects, hash_for_effects) =
+            (layout.clone(), space.clone(), hash.clone());
+        let files = {
+            let (layout, space, hash) = (layout.clone(), space.clone(), hash.clone());
+            tokio::task::spawn_blocking(move || {
+                page_publish::read_app_files(&layout, &space, &hash)
+            })
+            .await
+            .map_err(|_| OrchestratorError::StorageUnavailable)?
+            .map_err(|e| {
+                tracing::warn!("page {id} version {version} not readable: {e}");
+                OrchestratorError::StorageUnavailable
+            })?
+        };
+        let stored = page_publish::read_app_rendered_guarded(
+            layout,
+            space,
+            hash,
+            page.path.clone(),
+            data,
+            theme,
+        )
+        .await
+        .map_err(|_| OrchestratorError::StorageUnavailable)?
+        .map_err(|e| {
+            tracing::warn!("page {id} version {version} not drawn: {e}");
+            OrchestratorError::StorageUnavailable
+        })?;
+        // OA-R6: the names of the outside actions this version declares (names only).
+        let effects = {
+            let (layout, space, hash) = (layout_for_effects, space_for_effects, hash_for_effects);
+            tokio::task::spawn_blocking(move || app_effect_names(&layout, &space, &hash))
+                .await
+                .map_err(|_| OrchestratorError::StorageUnavailable)?
+        };
+        return Ok(json_http_response(
+            StatusCode::OK,
+            json!({
+                "page": page_json(&state, &page),
+                "version": {
+                    "version": row.version,
+                    "createdAt": rfc3339(row.created_at),
+                    "html": stored.html,
+                    "effects": effects,
+                    "clean": stored.clean,
+                    "assets": asset_list(&stored),
+                    "files": files
+                        .iter()
+                        .map(|(path, bytes)| json!({ "path": path, "bytes": bytes }))
+                        .collect::<Vec<_>>(),
+                },
+            })
+            .to_string(),
+        ));
+    }
     let stored = page_publish::read_version_guarded(layout, space, hash, theme)
         .await
         .map_err(|_| OrchestratorError::StorageUnavailable)?
@@ -219,7 +251,35 @@ async fn get_page(
             tracing::warn!("page {id} version {version} not readable: {e}");
             OrchestratorError::StorageUnavailable
         })?;
-    let assets: Vec<Value> = stored
+    Ok(json_http_response(
+        StatusCode::OK,
+        json!({
+            "page": page_json(&state, &page),
+            "version": {
+                "version": row.version,
+                "createdAt": rfc3339(row.created_at),
+                "html": stored.html,
+                "clean": stored.clean,
+                "assets": asset_list(&stored),
+            },
+        })
+        .to_string(),
+    ))
+}
+
+/// The `effects` names of the `page.json` a version pins; empty when it has none or cannot be read.
+fn app_effect_names(layout: &vam_storage::Drive9Layout, space: &str, hash: &str) -> Vec<String> {
+    page_publish::read_app_file(layout, space, hash, crate::app_manifest::MANIFEST_FILE)
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|v| crate::app_manifest::validate(&v).ok())
+        .map(|m| m.effects)
+        .unwrap_or_default()
+}
+
+fn asset_list(stored: &page_publish::StoredVersion) -> Vec<Value> {
+    stored
         .assets
         .iter()
         .map(|a| {
@@ -230,21 +290,28 @@ async fn get_page(
                 "sha256": a.sha256,
             })
         })
-        .collect();
-    Ok(json_http_response(
-        StatusCode::OK,
-        json!({
-            "page": page_json(&state, &page),
-            "version": {
-                "version": row.version,
-                "createdAt": rfc3339(row.created_at),
-                "html": stored.html,
-                "clean": stored.clean,
-                "assets": assets,
-            },
-        })
-        .to_string(),
-    ))
+        .collect()
+}
+
+/// The data an app page opens with (AP-R35). While a session is live in the Space (an app session
+/// or an agent run's) the `state` of the newest successful call on the page wins, as the guest's
+/// files are not read; otherwise, and when no call state is kept, the snapshot file at the
+/// workspace HEAD. With neither, the page draws its empty state.
+pub(crate) fn app_data(
+    state: &AppState,
+    page: &crate::pages::PageRow,
+) -> Result<page_publish::AppData, OrchestratorError> {
+    let live = state
+        .store
+        .live_session_on_workspace(&page.space_id)?
+        .is_some();
+    // The call state is read only while a session is live: a page open then costs one query.
+    let call_state = if live {
+        state.store.newest_call_state(&page.page_id)?
+    } else {
+        None
+    };
+    Ok(page_publish::AppData::pick(live, call_state))
 }
 
 async fn list_versions(

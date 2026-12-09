@@ -158,7 +158,7 @@ pub async fn handle(job: CallJob) -> Reply {
     .retry_after(RETRY_AFTER_SECS)
 }
 
-fn storage_unavailable() -> Reply {
+pub(crate) fn storage_unavailable() -> Reply {
     Reply::error(
         503,
         "Unavailable",
@@ -395,14 +395,14 @@ fn check_input_cap(input_bytes: i64) -> Result<(), Reply> {
     Ok(())
 }
 
-fn rate_limiter() -> &'static PerUserLimiter {
+pub(crate) fn rate_limiter() -> &'static PerUserLimiter {
     static LIMITER: OnceLock<PerUserLimiter> = OnceLock::new();
     LIMITER.get_or_init(PerUserLimiter::new)
 }
 
 /// 429 `rate_limited` with `Retry-After` past 30 calls a minute on one page by one user, burst
 /// 10 (AP-R16). The bucket is per user and page, in memory and per node.
-fn check_rate(
+pub(crate) fn check_rate(
     limiter: &PerUserLimiter,
     user_id: &str,
     page_id: &str,
@@ -429,7 +429,7 @@ fn check_rate(
 
 /// `page.json` from the version the page points at: the manifest pinned at publish, never the
 /// live file (design section 6).
-async fn pinned_manifest(
+pub(crate) async fn pinned_manifest(
     store: &SqliteWorkflowStore,
     page: &PageRow,
 ) -> Result<AppManifest, Reply> {

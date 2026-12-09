@@ -16,7 +16,9 @@ owner_approval: Roshan 2026-12-08 09:05Z (all design recommendations)
 new_routes:
   - POST /v1/pages/{page_id}/actions/{name}/start
   - POST /v1/pages/{page_id}/actions/confirm/{confirm_id}
-changed_routes: []   # page.json `effects` (lane 4 manifest slot) is filled here; no existing route changes shape
+changed_routes:
+  - GET /v1/pages/{id}   # version.effects: [name] (names only) for app pages, so the app knows which action names are outside effects (OA-R6); class B, Roshan 2026-12-09 03:45Z via coordinator
+# page.json `effects` (lane 4 manifest slot) is filled here
 depends_on_specs:
   - 6a result = go (else fallback per spike note), lane 4
   - page-actions-1-policy-spike.md (6a, code PS): host-started call through a live session's intent path (PS-R6 to PS-R8).
@@ -59,15 +61,15 @@ Status: pending
 
 **OA-R2** WHEN an `effects` entry lacks a `label`, has a `tool` other than `{connection, name}` or `{broker, name}`, or has a name outside `[a-z][a-z0-9_]{0,39}` THE SYSTEM SHALL refuse it with `manifest_invalid` and a JSON pointer.
 Proves: a-page-with-a-bad-effects-entry-is-refused
-Status: pending
+Status: met
 
 **OA-R3** WHEN an `effects` name equals an `actions` name THE SYSTEM SHALL refuse it with `manifest_invalid`.
 Proves: a-page-with-a-bad-effects-entry-is-refused
-Status: pending
+Status: met
 
 **OA-R4** WHEN an `args` string holds a `{value}` slot that is not the whole string, or names a value not declared in `values` THE SYSTEM SHALL refuse it with `manifest_invalid`.
 Proves: a-page-with-a-bad-effects-entry-is-refused
-Status: pending
+Status: met
 
 **OA-R5** WHEN `page_publish` compiles `page.blocks` THE SYSTEM SHALL accept a `Button` or `Form` action name found in `effects` as well as in `actions` (BK-R55), so it may name an outside action.
 Proves: an-outside-action-runs-after-the-owner-confirms
@@ -88,37 +90,37 @@ Status: pending
 
 **OA-R9** WHEN vamd builds the tool args THE SYSTEM SHALL take them only from the pinned manifest's `args`, putting each value into its whole-string slot, and nothing else from the frame.
 Proves: Unproven (unit test: vam-orchestrator outside action args build)
-Status: pending
+Status: met
 
 **OA-R10** WHEN a start repeats the body's `idempotency_key` for the same page and caller THE SYSTEM SHALL return the first confirm and write no second record.
 Proves: Unproven (unit test: vam-orchestrator outside action start idempotency)
 Contract: POST /v1/pages/{page_id}/actions/{name}/start, 200
-Status: pending
+Status: met
 
 **OA-R11** WHEN the caller of start is not the page owner THE SYSTEM SHALL answer 403 `owner_only`.
 Proves: only-the-owner-can-start-confirm-or-cancel-an-outside-action
 Contract: POST /v1/pages/{page_id}/actions/{name}/start, 403
-Status: pending
+Status: met
 
 **OA-R12** WHEN the page does not exist or the name is not in the pinned version's `effects` THE SYSTEM SHALL answer 404.
 Proves: an-outside-action-not-in-the-pinned-version-or-with-bad-values-is-refused
 Contract: POST /v1/pages/{page_id}/actions/{name}/start, 404
-Status: pending
+Status: met
 
 **OA-R13** WHEN the values fail the declared `values` shape or the tool's input schema in the pinned tool snapshot, or are over 16 KiB, THE SYSTEM SHALL answer 400 `input_invalid`.
 Proves: an-outside-action-not-in-the-pinned-version-or-with-bad-values-is-refused
 Contract: POST /v1/pages/{page_id}/actions/{name}/start, 400
-Status: pending
+Status: met
 
 **OA-R14** WHEN the connection is gone or `needs_reauth`, or the tool is not a host tool, THE SYSTEM SHALL answer 409 `FailedPrecondition` reason `connection_gone`, `needs_reauth` or `not_host_tool`.
 Proves: Unproven (unit test: vam-orchestrator outside action start preconditions)
 Contract: POST /v1/pages/{page_id}/actions/{name}/start, 409
-Status: pending
+Status: met
 
 **OA-R15** WHEN the caller is over lane 4's call rate cap for the page (AP-R16, shared with own-data calls) THE SYSTEM SHALL answer 429 with `Retry-After`.
 Proves: Unproven (unit test: vam-orchestrator outside action rate)
 Contract: POST /v1/pages/{page_id}/actions/{name}/start, 429
-Status: pending
+Status: met
 
 **OA-R16** WHEN start answers 200 THE SYSTEM SHALL have the app draw the confirm outside the frame, frame `inert`, the agent's label in quotes and every other line as given by vamd, with Confirm and Cancel only and no "do not ask again".
 Proves: the-app-draws-the-outside-action-confirm-with-host-wording
@@ -192,7 +194,7 @@ Status: pending
 
 **OA-R30** WHEN vamd starts THE SYSTEM SHALL add to lane 4's shared `page_app_calls` (AP-R7) kind `outside_action`, nullable columns `confirm_id` and `expires_at`, and statuses `awaiting_confirm`, `cancelled`, `expired`, `denied`, `pending_approval` and `done`.
 Proves: Unproven (unit test: vam-orchestrator outside_action call record kind)
-Status: pending
+Status: met
 
 **OA-R28** WHEN an outside action ends THE SYSTEM SHALL update its call record with page, tool, connection or broker, args digest, status, reason, bytes and time, and leave the normal decision row and journal row so it shows on the session's receipt.
 Proves: an-outside-action-runs-after-the-owner-confirms
@@ -222,3 +224,4 @@ Squrell-App `e2e/outside-actions.spec.ts`, Desktop Web, vamd mocked:
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-09 | OA-R11, OA-R12, OA-R13, OA-R18, OA-R24, OA-R33 (`Proves:` lines) | A | coordinator, under Roshan's standing approval | | 11 scenarios merged into 8, proof only |
+| 2026-12-09 | `GET /v1/pages/{id}` `version.effects` | B | Roshan 2026-12-09 03:45Z (via coordinator) | | App pages return `version.effects: [name]` (names only), so the app knows which action names are outside effects (OA-R6) |

@@ -16,4 +16,4 @@ body:
           - { target: "builtin:read_file", decision: allow }
           - { target: "builtin:write_file", decision: allow }
           - { target: "builtin:page_publish", decision: allow }
-          - { target: "mcp:mcp.linear.app/save_issue", decision: ask }
+          - { target: "mcp:mcp.linear.app/mcp/save_issue", decision: ask }

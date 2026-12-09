@@ -1805,6 +1805,119 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pages/{id}/actions/{name}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an outside-effect action of an app page
+         * @description The first half of a button press that acts in an outside system (design `pages-actions.md`
+         *     section 4). `name` must be an `effects` entry of the `page.json` pinned in the page's current
+         *     version. vamd builds the tool args from that entry's `args` and the checked `values` alone,
+         *     writes a call record of kind `outside_action` with status `awaiting_confirm`, and answers
+         *     with the confirm text; it sends nothing to the tool. The confirm is valid for 5 minutes
+         *     (`expires_at`). Only the owner of the Space may start, an org admin included (403
+         *     `owner_only`). Scope `sessions:write`; an App key is refused (403).
+         *
+         *     A repeat of `idempotency_key` for the same page and caller returns the first confirm and
+         *     writes no second record; the same key with another name or other values is 409
+         *     `idempotency_conflict`. The values are checked against the entry's `values` and the tool's
+         *     input schema in the pinned tool snapshot (400 `input_invalid`, at most 16 KiB). The call
+         *     rate is shared with own-data calls on the page (30 a minute, burst 10, else 429
+         *     `rate_limited` with `Retry-After`). Every error body is the VamError shape plus `errorCode`.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                    name: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["OutsideActionStartRequest"];
+                };
+            };
+            responses: {
+                /** @description The record was written (or this is the first answer to a repeated key). */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["OutsideActionStart"];
+                    };
+                };
+                /** @description `input_invalid` (with `field`: the values break the declared shape, the tool's input schema or the 16 KiB cap, or the body is wrong), `idempotency_key_missing` or `idempotency_key_invalid`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `sessions:write`, or an App key; `owner_only` (the caller is not the Space owner). */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `page_not_found`, `not_an_app` or `action_not_found` (the name is not in the pinned version's `effects`). */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description FailedPrecondition with `errorCode` `connection_gone`, `needs_reauth` or `not_host_tool`; or `idempotency_conflict`. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `rate_limited`. `Retry-After` is set. */
+                429: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pins": {
         parameters: {
             query?: never;
@@ -14880,6 +14993,8 @@ export interface components {
                 /** Format: date-time */
                 createdAt: string;
                 html: string;
+                /** @description App pages only: the names of the outside-effect actions in this version's `page.json` `effects` (names only, in manifest order), so the app knows which action names start a confirm (OA-R6). Empty when there are none. */
+                effects?: string[];
                 /** @description The lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings). */
                 clean: {
                     [key: string]: unknown;
@@ -14916,6 +15031,34 @@ export interface components {
             /** @description True when this call started the app's machine. */
             coldStart: boolean;
             durationMs: number;
+        };
+        OutsideActionStartRequest: {
+            /** @description The values the manifest entry declares. Nothing else from the page reaches the tool. */
+            values?: {
+                [key: string]: unknown;
+            };
+            idempotency_key: string;
+        };
+        OutsideActionStart: {
+            /** @description `oc_` and 26 characters. */
+            confirm_id: string;
+            /**
+             * Format: date-time
+             * @description Five minutes after the start.
+             */
+            expires_at: string;
+            confirm: {
+                /** @description The agent's label from `page.json`; show it quoted. Every other line is vamd's. */
+                action_label: string;
+                tool_label: string;
+                connection_label: string;
+                /** @enum {string} */
+                effect: "write";
+                args: {
+                    name: string;
+                    value: string;
+                }[];
+            };
         };
         AppCallError: {
             code: string;
