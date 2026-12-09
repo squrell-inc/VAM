@@ -570,6 +570,93 @@ fn attach_show_card_at(
     append_card_event(store, run_id, TYPE_OUTBOX_CARD, payload);
 }
 
+/// After a successful call of a read host tool that declares no skill `show` card (SR-R43): emit
+/// `outbox.card {source: "tool", template: "vam.data", tool, callId, skill, data, page}` with no
+/// `jig` or `ir`, or `card.skipped {tool, callId, reason}`. A tool that is not an MCP or broker
+/// export of the read class, or that declares `show`, emits nothing (SR-R46). Same first-sight
+/// and rate rules as skill cards; not gated on `human.jig`. The tool result is never changed.
+pub fn attach_data_card(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: &str,
+    call: Call<'_>,
+    result_text: &str,
+) {
+    attach_data_card_at(store, session_id, run_id, call, result_text, Instant::now())
+}
+
+/// The vendor tool name of a host tool's adapter id (`mcp:<connection>:<tool>` or
+/// `hosted:<broker>:<tool>`), the data card's title; `None` for any other adapter.
+fn host_tool_label(adapter_id: &str) -> Option<String> {
+    vam_spec::validation::parse_mcp_adapter_id(adapter_id)
+        .or_else(|| vam_spec::validation::parse_hosted_adapter_id(adapter_id))
+        .map(|(_, tool)| tool)
+}
+
+fn attach_data_card_at(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: &str,
+    call: Call<'_>,
+    result_text: &str,
+    now: Instant,
+) {
+    let Call {
+        tool,
+        id: call_id,
+        occurrence,
+    } = call;
+    if run_id.is_empty()
+        || crate::skill_cards::cards_for(session_id, tool).is_some_and(|c| c.declares_show)
+    {
+        return;
+    }
+    let Ok(Some(entry)) = store.get_tool(session_id, tool) else {
+        return;
+    };
+    let read = entry.side_effect == vam_spec::v1::SideEffectClass::ReadOnly as i32;
+    let Some(title) =
+        host_tool_label(&entry.entrypoint).filter(|_| entry.command == "host" && read)
+    else {
+        return;
+    };
+    let skip = |reason: &str| skip_card(store, run_id, tool, call_id, reason);
+    if !first_sight_of_call(run_id, call_id, occurrence) {
+        return skip("duplicate_call");
+    }
+    let body = vam_security::vendor_text::fenced_body(result_text);
+    let body = body.as_deref().unwrap_or(result_text);
+    if body.len() > trim::MAX_TRIM_SOURCE_BYTES {
+        return skip("result_too_large");
+    }
+    if !admit_at(run_id, now) {
+        return skip("rate_limited");
+    }
+    let shaped = data_card::shape(&title, body);
+    let theme = store
+        .node_theme()
+        .map(|(t, _)| {
+            let secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            vam_spec::blocks::Theme::new(&t.locale, &t.currency, secs)
+        })
+        .unwrap_or_default();
+    let mut payload = serde_json::json!({
+        "template": data_card::TEMPLATE_ID, "data": shaped.data,
+        "tool": tool, "callId": call_id, "skill": "", "source": "tool",
+    });
+    if let Some(page) = data_card::render_page(&payload["data"], &theme) {
+        payload["page"] = page;
+    }
+    if let Some(note) = shaped.trimmed {
+        payload["trimmed"] = note;
+    }
+    append_card_event(store, run_id, TYPE_OUTBOX_CARD, payload);
+}
+
+pub mod data_card;
 mod trim;
 
 #[cfg(test)]

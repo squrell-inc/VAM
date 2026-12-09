@@ -18,14 +18,14 @@ when:
   - chat: { text: "e2e-step:read Read my issues", agent: agent-that-reads-linear, as: org-member }
   - expect: { run: succeeded }
   - identity-request: { as: org-member, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: runa } }
-  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{runa}}", callId: mock_a-refresh-the-agent-may-no-longer-make-keeps-the-old-data_1_read_1 }, remember: { field: pinId, as: pina } }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{runa}}", callId: mock_a-refresh-the-agent-may-no-longer-make-keeps-the-old-data_1_read_0 }, remember: { field: pinId, as: pina } }
   - identity-request: { as: org-member, credential: key, method: put, path: "/v1/pins/{{pina}}/stored-call", status: 200, body: { consent: true, timer_minutes: null }, fields: { state: active } }
   - chat: { text: "e2e-step:ask Read my issues with approval", agent: agent-that-asks-before-reading-linear, as: org-member, wait: false }
   - expect: { approval: pending, tool: linear__list_issues }
   - approve: { as: org-member }
   - expect: { run: succeeded }
   - identity-request: { as: org-member, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: runb } }
-  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{runb}}", callId: mock_a-refresh-the-agent-may-no-longer-make-keeps-the-old-data_3_ask_1 }, remember: { field: pinId, as: pinb } }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{runb}}", callId: mock_a-refresh-the-agent-may-no-longer-make-keeps-the-old-data_3_ask_0 }, remember: { field: pinId, as: pinb } }
   - identity-request: { as: org-member, credential: key, method: put, path: "/v1/pins/{{pinb}}/stored-call", status: 200, body: { consent: true, timer_minutes: null }, fields: { state: active } }
   - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-that-reads-linear}}/access-policy", status: 200, body: { visibility: org, mode: approval } }
 then:
@@ -49,5 +49,8 @@ mock:
     reply: { text: Read. }
   - when: { step: ask, stepStart: true }
     reply: { toolCall: { name: linear__list_issues, args: {} } }
+  # After the approval the run resumes on a user message that carries no tool result.
+  - when: { step: ask }
+    reply: { text: Read. }
 status: pending
-expectFail: { step: when.5, class: product }
+expectFail: { step: then.0, class: product }

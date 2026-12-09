@@ -32,5 +32,4 @@ mock:
     reply: { toolCall: { name: mail_list, args: { messages: [ { from: ana@e2e.example, subject: Quarterly plan } ] } } }
   - when: { step: list, stepStart: true }
     reply: { toolCall: { name: load_skill, args: { skill: skill-mail-calendar-cards-a-card-from-a-guest-rest-connector-cannot-keep-fresh } } }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

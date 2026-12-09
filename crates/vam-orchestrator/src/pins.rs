@@ -58,6 +58,7 @@ pub(crate) fn delete_rows_of_space(
     conn: &Connection,
     space_id: &str,
 ) -> Result<(), OrchestratorError> {
+    crate::pin_stored_calls::delete_rows_of_space(conn, space_id)?;
     conn.execute(
         "DELETE FROM pins WHERE page_id IN (SELECT page_id FROM pages WHERE space_id = ?1)
             OR (kind = 'tool_card' AND space_id = ?1)",
@@ -71,6 +72,7 @@ pub(crate) fn delete_rows_of_page(
     conn: &Connection,
     page_id: &str,
 ) -> Result<(), OrchestratorError> {
+    crate::pin_stored_calls::delete_rows_of_page(conn, page_id)?;
     conn.execute("DELETE FROM pins WHERE page_id = ?1", params![page_id])?;
     Ok(())
 }
@@ -153,6 +155,10 @@ pub struct ToolCardEvent {
     pub jig: String,
     pub ir: Value,
     pub data: Value,
+    /// `vam.data` for the built-in data card (SR-R47), empty for a skill card.
+    pub template: String,
+    /// The data card's drawn page; `Null` for a skill card.
+    pub page: Value,
     /// Unix seconds, from the event's `time`.
     pub created_at: i64,
 }
@@ -179,6 +185,8 @@ fn tool_card_from_event(raw: &str) -> Option<ToolCardEvent> {
         jig: text("jig"),
         ir: data.get("ir").cloned().unwrap_or(Value::Null),
         data: data.get("data").cloned().unwrap_or(Value::Null),
+        template: text("template"),
+        page: data.get("page").cloned().unwrap_or(Value::Null),
         created_at,
     })
 }
@@ -318,11 +326,19 @@ impl SqliteWorkflowStore {
 
     /// Drops the pin and nothing else (DB-R14); `false` when `user` has no such pin.
     pub fn delete_pin(&self, user: &str, pin_id: &str) -> Result<bool, OrchestratorError> {
-        let conn = self.pins_conn()?;
-        let n = conn.execute(
-            "DELETE FROM pins WHERE pin_id = ?1 AND user_id = ?2",
-            params![pin_id, crate::owner::resolved_owner(user)],
+        let mut conn = self.pins_conn()?;
+        let tx = conn.transaction()?;
+        let owner = crate::owner::resolved_owner(user);
+        tx.execute(
+            "DELETE FROM pin_stored_calls WHERE pin_id = ?1
+               AND pin_id IN (SELECT pin_id FROM pins WHERE pin_id = ?1 AND user_id = ?2)",
+            params![pin_id, owner],
         )?;
+        let n = tx.execute(
+            "DELETE FROM pins WHERE pin_id = ?1 AND user_id = ?2",
+            params![pin_id, owner],
+        )?;
+        tx.commit()?;
         Ok(n > 0)
     }
 

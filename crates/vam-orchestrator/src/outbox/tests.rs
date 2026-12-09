@@ -2000,3 +2000,203 @@ fn guided_changes_are_approved_without_a_write_and_enabling_needs_an_admin() {
         "approved"
     );
 }
+
+// ---- the built-in data card (SR-R43 to SR-R46) -------------------------------------------------
+
+mod data_cards {
+    use super::*;
+    use crate::session::ToolCatalogEntry;
+
+    const READ: i32 = 1;
+    const WRITE: i32 = 3;
+
+    fn entry(name: &str, command: &str, entrypoint: &str, side_effect: i32) -> ToolCatalogEntry {
+        ToolCatalogEntry {
+            tool_name: name.into(),
+            command: command.into(),
+            entrypoint: entrypoint.into(),
+            digest: "d".into(),
+            side_effect,
+            skill_name: String::new(),
+            approval_required: false,
+        }
+    }
+
+    fn setup(session: &str) -> (SqliteWorkflowStore, String) {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        store
+            .create_session(
+                session,
+                None,
+                &format!("vm-{session}"),
+                "ws",
+                "storage-default",
+            )
+            .unwrap();
+        store
+            .record_tool_catalog(
+                session,
+                &[
+                    entry(
+                        "linear__list_issues",
+                        "host",
+                        "mcp:linear:list_issues",
+                        READ,
+                    ),
+                    entry("linear__save_issue", "host", "mcp:linear:save_issue", WRITE),
+                    entry("echo_find", "host", "hosted:echo:find_ticket", READ),
+                    entry("mail_list", "skill", "run.sh", READ),
+                    entry("write_file", "builtin", "write_file", READ),
+                ],
+            )
+            .unwrap();
+        (store, fresh_run())
+    }
+
+    fn call<'a>(tool: &'a str, id: &'a str) -> Call<'a> {
+        Call {
+            tool,
+            id,
+            occurrence: "",
+        }
+    }
+
+    fn cards(store: &SqliteWorkflowStore, run: &str, kind: &str) -> Vec<serde_json::Value> {
+        store
+            .read_outbox_for_run(run, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event_type == kind)
+            .map(|e| serde_json::from_str(&e.payload).unwrap())
+            .collect()
+    }
+
+    const RESULT: &str = r#"{"issues":[{"id":"A-1","title":"Plan"}]}"#;
+
+    #[test]
+    fn a_read_mcp_tool_gets_one_data_card_with_a_page_and_no_jig() {
+        let (store, run) = setup("dc-mcp");
+        attach_data_card(
+            &store,
+            "dc-mcp",
+            &run,
+            call("linear__list_issues", "c1"),
+            RESULT,
+        );
+        let c = cards(&store, &run, TYPE_OUTBOX_CARD);
+        assert_eq!(c.len(), 1);
+        let d = &c[0]["data"];
+        assert_eq!(d["template"], "vam.data");
+        assert_eq!(d["source"], "tool");
+        assert_eq!(d["tool"], "linear__list_issues");
+        assert_eq!(d["callId"], "c1");
+        assert_eq!(d["data"]["title"], "list_issues");
+        assert!(d["page"]["body"].as_str().unwrap().contains("Plan"));
+        assert!(d.get("jig").is_none() && d.get("ir").is_none());
+        // The same call again adds a skip, not a card.
+        attach_data_card(
+            &store,
+            "dc-mcp",
+            &run,
+            call("linear__list_issues", "c1"),
+            RESULT,
+        );
+        assert_eq!(cards(&store, &run, TYPE_OUTBOX_CARD).len(), 1);
+        assert_eq!(
+            cards(&store, &run, TYPE_CARD_SKIPPED)[0]["data"]["reason"],
+            "duplicate_call"
+        );
+    }
+
+    #[test]
+    fn a_read_broker_export_gets_a_card_and_the_fence_is_not_part_of_the_data() {
+        let (store, run) = setup("dc-broker");
+        let nonce = crate::host_tools::new_fence_nonce();
+        let fenced = vam_security::vendor_text::fence(
+            "hosted:echo",
+            vam_security::vendor_text::VendorTextKind::ToolResult,
+            &nonce,
+            RESULT,
+        )
+        .text;
+        attach_data_card(&store, "dc-broker", &run, call("echo_find", "c1"), &fenced);
+        let c = cards(&store, &run, TYPE_OUTBOX_CARD);
+        assert_eq!(c[0]["data"]["data"]["title"], "find_ticket");
+        assert_eq!(c[0]["data"]["data"]["total"], 1);
+        assert_eq!(c[0]["data"]["data"]["has_text"], false);
+    }
+
+    #[test]
+    fn no_data_card_for_a_write_tool_a_guest_tool_a_builtin_or_an_unknown_tool() {
+        let (store, run) = setup("dc-none");
+        for (i, tool) in ["linear__save_issue", "mail_list", "write_file", "nope"]
+            .iter()
+            .enumerate()
+        {
+            attach_data_card(
+                &store,
+                "dc-none",
+                &run,
+                call(tool, &format!("c{i}")),
+                RESULT,
+            );
+        }
+        assert!(store.read_outbox_for_run(&run, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_tool_with_a_show_card_keeps_its_skill_card_and_gets_no_data_card() {
+        let (session, _dir) = crate::skill_cards::tests_support::seeded("dc-show", true);
+        let (store, run) = setup(&session);
+        // `mail_list` declares show (the seeded skill); make it a read host tool of that name.
+        store
+            .record_tool_catalog(
+                &session,
+                &[entry("mail_list", "host", "mcp:mail:mail_list", READ)],
+            )
+            .unwrap();
+        let fit = r#"{"messages":[{"from":"a","subject":"Plan"}]}"#;
+        attach_show_card(&store, &session, &run, "mail_list", "c1", fit);
+        attach_data_card(&store, &session, &run, call("mail_list", "c1"), fit);
+        let c = cards(&store, &run, TYPE_OUTBOX_CARD);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["data"]["jig"], "mail.mail_list");
+        assert!(c[0]["data"].get("template").is_none());
+    }
+
+    #[test]
+    fn a_result_over_the_source_cap_is_skipped_as_too_large() {
+        let (store, run) = setup("dc-big");
+        let big = "x".repeat(trim::MAX_TRIM_SOURCE_BYTES + 1);
+        attach_data_card(
+            &store,
+            "dc-big",
+            &run,
+            call("linear__list_issues", "c1"),
+            &big,
+        );
+        assert!(cards(&store, &run, TYPE_OUTBOX_CARD).is_empty());
+        assert_eq!(
+            cards(&store, &run, TYPE_CARD_SKIPPED)[0]["data"]["reason"],
+            "result_too_large"
+        );
+    }
+
+    #[test]
+    fn plain_text_becomes_a_text_card() {
+        let (store, run) = setup("dc-text");
+        attach_data_card(
+            &store,
+            "dc-text",
+            &run,
+            call("linear__list_issues", "c1"),
+            "all quiet",
+        );
+        let c = cards(&store, &run, TYPE_OUTBOX_CARD);
+        assert_eq!(c[0]["data"]["data"]["text"], "all quiet");
+        assert!(c[0]["data"]["page"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("all quiet"));
+    }
+}

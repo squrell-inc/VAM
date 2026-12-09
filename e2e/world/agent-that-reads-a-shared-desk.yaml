@@ -1,0 +1,16 @@
+piece: agent-that-reads-a-shared-desk
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that reads issues from a desk the org shares, with no ask
+    description: Agent that reads issues from a desk the org shares, with no ask
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "mcp:mcp.bugwatch.example/mcp/list_issues", decision: allow }
