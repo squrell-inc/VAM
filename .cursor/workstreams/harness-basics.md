@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: harness-basics
-current_phase: 2
+current_phase: 3
 design_docs:
   - design/harness-basics.md
   - spec/features/harness-basics/
@@ -38,6 +38,7 @@ warm across runs and calls, and Claude keeps its thinking between tool calls. Ph
 | Phase | Name | Done |
 |---|---|---|
 | HB1 | Measure and room | 2026-12-09, VAM #386 (fb2e5c4), spec verified |
+| HB2 | Cache stays warm | 2026-12-09, VAM #387 (846ccf8), spec verified; paid check HB-R25 pending (manual) |
 
 ### Phase HB1 — Measure and room
 
