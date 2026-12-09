@@ -2170,7 +2170,7 @@ async fn handle_create_session(
 /// `guest_gone`: the machine was already dead when the end began (its VMM gone, or its guest
 /// unreachable). An app session (no run) that ended that way is settled like a dead tree at
 /// restart: the live tree is committed with each data folder replaced by its newest checkpoint
-/// (DF-R15/DF-R16, option B, pending the owner).
+/// (DF-R15/DF-R16, option B, approved by Roshan 2026-12-09).
 pub(crate) fn settle_and_report(
     store: &SqliteWorkflowStore,
     workspace_manager: &vam_storage::WorkspaceManager,

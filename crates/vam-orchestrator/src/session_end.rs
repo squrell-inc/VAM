@@ -879,7 +879,7 @@ pub fn plan_dead_tree_data(
 
 /// The end of an app session (no run) whose guest died while vamd was running: settled like a
 /// dead tree at restart (DF-R16), the live tree committed with each data folder replaced by its
-/// newest checkpoint. DF-R15/DF-R16 change, option B, pending the owner. `None` for a session a
+/// newest checkpoint. DF-R15/DF-R16 change, option B, approved by Roshan 2026-12-09. `None` for a session a
 /// run owns or one that is not an app session (a run's own end plans itself), and when there is
 /// no checkpoint to lay over the tree: the end is then committed as it always was. A checkpoint
 /// read still in flight is sealed first, so the pointer is read once and trusted.
@@ -2805,7 +2805,7 @@ mod app_data_end_tests {
         assert!(plan.prepared.data_kept == vec![DATA.to_string()]);
     }
 
-    // ---- DF-R15/DF-R16 option B (pending the owner): a dead app session ------------------
+    // ---- DF-R15/DF-R16 option B (approved 2026-12-09): a dead app session ------------------
 
     /// The rig's session `s1` as an app session: it has a row with `origin = 'app'` and the run
     /// is not bound to it.
