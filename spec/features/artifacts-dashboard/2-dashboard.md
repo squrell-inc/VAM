@@ -4,7 +4,8 @@ code: DB
 lane: feat/artifacts-dashboard
 phase: 2b
 title: Dashboard, pins and refresh
-status: approved
+status: verified
+verified_at: 2026-12-09 (all DB requirements met; VAM PRs 367, 368, 369, Squrell-App PR 86)
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-artifacts-dashboard.md on feat/artifacts-dashboard (sections 2 refresh, 3 pins, 4 pin routes and Squrell-App, 5, 6, 8 phase 2); https://claude.ai/artifact/S2p5MEa24avXwkeL1CnrFu
@@ -279,7 +280,7 @@ Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + 
 Proves: Unproven: Squrell-App dashboard tool card gone
 Status: met (Squrell-App PR 86, e2e/dashboard.spec.ts 4 of 4 with vamd mocked + unit tests; VAM routes in 2b W1/W2)
 
-## Scenarios to add (pending)
+## Scenarios (all active)
 
 VAM `e2e/scenarios/` (process):
 - `pinning-a-page-puts-it-on-the-dashboard-list`
