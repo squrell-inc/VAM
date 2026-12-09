@@ -528,12 +528,19 @@ async fn spawn_and_capture(
     #[cfg(target_os = "linux")]
     {
         let policy = crate::landlock::LandlockPolicy::from_configured_roots();
+        fn running_as_root() -> bool {
+            // SAFETY: geteuid has no preconditions and cannot fail.
+            unsafe { libc::geteuid() == 0 }
+        }
         let limits = crate::exec::ChildLimits {
             max_cpu_sec: 30,
             max_cpu_hard: 32,
             max_mem: 1024 * 1024 * 1024,
             limit_address_space: !is_jit,
-            max_procs: 64,
+            // RLIMIT_NPROC counts every process of the uid. In the guest the handler drops to
+            // uid 1000, which runs nothing else; a non-root caller (tests, a host process)
+            // keeps its own busy uid, so no limit there (0).
+            max_procs: if running_as_root() { 64 } else { 0 },
             max_files: 256,
             max_fsize: 100 * 1024 * 1024,
         };

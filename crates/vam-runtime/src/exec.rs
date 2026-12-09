@@ -1242,7 +1242,8 @@ pub(crate) fn apply_rlimits(l: &ChildLimits) -> std::io::Result<()> {
 /// limit counts every thread of that host UID; default and VM builds keep it.
 #[cfg(target_os = "linux")]
 fn nproc_limit(max_procs: u64) -> Option<libc::rlimit> {
-    if cfg!(feature = "process-guest") {
+    // 0 asks for no limit (a caller that does not drop to the guest's own uid).
+    if cfg!(feature = "process-guest") || max_procs == 0 {
         None
     } else {
         Some(libc::rlimit {
