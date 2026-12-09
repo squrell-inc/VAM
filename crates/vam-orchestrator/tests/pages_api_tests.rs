@@ -281,6 +281,48 @@ async fn another_member_reads_every_page_route_as_missing_and_delete_removes_it(
     );
 }
 
+/// An app page row (the template routes read the row only).
+fn publish_app(w: &World, owner: &str) -> String {
+    let stored = vam_orchestrator::page_publish::store_files(
+        &w.layout,
+        &w.space,
+        &[
+            (
+                "page.json".into(),
+                br#"{"v":1,"format":"blocks/1","page":"page.blocks","handler":{"command":["python3","h.py"],"timeoutSecs":5},"actions":{"ping":{"input":{}}},"schema":{"type":"object"}}"#.to_vec(),
+            ),
+            (
+                "page.blocks".into(),
+                b"root = Page(\"Counter\", [Text(\"Hello\")])".to_vec(),
+            ),
+        ],
+        2,
+    )
+    .unwrap();
+    w.store
+        .publish_page_version(&NewVersion {
+            owner_user_id: owner,
+            space_id: &w.space,
+            path: "apps/a/page.json",
+            kind: "app",
+            title: "Counter",
+            size: None,
+            refresh_note: None,
+            agent_urn: "urn:vam:agent:x",
+            agent_version: "1.0.0",
+            thread_id: "th_1",
+            manifest_hash: &stored.manifest_hash,
+            source_manifest: None,
+            run_id: "run-1",
+            call_id: "call-1",
+            bytes_total: stored.bytes_total,
+            asset_count: 1,
+            clean_report: "[]",
+        })
+        .unwrap()
+        .page_id
+}
+
 // ---- Share links -----------------------------------------------------------------------------
 
 async fn send_json(
@@ -807,4 +849,95 @@ async fn org_sharing_off_hides_org_pages_and_refuses_choosing_org() {
     let (s, ..) = send_json(&w, "PUT", &aud, &alice, r#"{"audience":"org"}"#).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(send(&w, "GET", &page, &bob).await.0, StatusCode::OK);
+}
+
+// AP-R39, AP-R41, AP-R42: mark, list and unmark a template.
+#[tokio::test]
+async fn template_delete_is_owner_or_admin_and_put_is_owner_only() {
+    let w = world();
+    let alice = key(&w, "alice", MEMBER_SCOPES);
+    let bob = key(&w, "bob", MEMBER_SCOPES);
+    let _ = w
+        .store
+        .create_user_with_role("root", "root", UserRole::OrgAdmin);
+    let admin = key(&w, "root", vam_orchestrator::keys::ORG_ADMIN_SCOPES);
+    let app = publish_app(&w, "alice");
+    let card = publish(&w, "alice", PNG1);
+    let uri = format!("/v1/pages/{app}/template");
+    let org = r#"{"scope":"org"}"#;
+
+    // Refusals: another member 403 owner_only, a card 422 not_an_app, a missing page 404.
+    let (s, v, _) = send_json(&w, "PUT", &uri, &bob, org).await;
+    assert_eq!(
+        (s, v["errorCode"].as_str()),
+        (StatusCode::FORBIDDEN, Some("owner_only"))
+    );
+    let (s, v, _) = send_json(
+        &w,
+        "PUT",
+        &format!("/v1/pages/{card}/template"),
+        &alice,
+        org,
+    )
+    .await;
+    assert_eq!(
+        (s, v["errorCode"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("not_an_app"))
+    );
+    assert_eq!(
+        send_json(&w, "PUT", "/v1/pages/pg_none/template", &alice, org)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send_json(&w, "PUT", &uri, &alice, r#"{"scope":"world"}"#)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // The owner marks it; the page and the list say so.
+    let (s, v, _) = send_json(&w, "PUT", &uri, &alice, org).await;
+    assert_eq!(
+        (s, v["templateScope"].as_str()),
+        (StatusCode::OK, Some("org"))
+    );
+    let (s, v, _) = send_json(&w, "GET", &format!("/v1/pages/{app}"), &alice, "").await;
+    assert_eq!(
+        (s, v["page"]["templateScope"].as_str()),
+        (StatusCode::OK, Some("org"))
+    );
+    let (_, v, _) = send_json(&w, "GET", &format!("/v1/pages/{card}"), &alice, "").await;
+    assert!(v["page"]["templateScope"].is_null());
+    let (s, v, _) = send_json(&w, "GET", "/v1/page-templates", &bob, "").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["templates"][0]["pageId"], app.as_str());
+    assert_eq!(v["templates"][0]["title"], "Counter");
+    assert_eq!(v["templates"].as_array().unwrap().len(), 1);
+
+    // DELETE: a member who is not the owner reads a missing page; the owner and an admin clear it.
+    assert_eq!(
+        send_json(&w, "DELETE", &uri, &bob, "").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send_json(&w, "DELETE", &uri, &admin, "").await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, v, _) = send_json(&w, "GET", "/v1/page-templates", &bob, "").await;
+    assert_eq!(v["templates"], serde_json::json!([]));
+    send_json(&w, "PUT", &uri, &alice, org).await;
+    assert_eq!(
+        send_json(&w, "DELETE", &uri, &alice, "").await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send_json(&w, "DELETE", "/v1/pages/pg_none/template", &alice, "")
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, v, _) = send_json(&w, "GET", &format!("/v1/pages/{app}"), &alice, "").await;
+    assert!(v["page"]["templateScope"].is_null());
 }

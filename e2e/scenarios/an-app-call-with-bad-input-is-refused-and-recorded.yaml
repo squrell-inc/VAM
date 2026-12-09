@@ -1,0 +1,194 @@
+# Proves: AP-R9, AP-R11, AP-R14, AP-R20
+id: an-app-call-with-bad-input-is-refused-and-recorded
+title: An app call with bad input is refused and the refusal is recorded
+description: >
+  With the counter app published, a call with no Idempotency-Key answers 400 idempotency_key_missing. A string that is not a number, a missing field and an unknown field answer 400 input_invalid naming the field; an unknown action answers 404 action_not_found, an unknown page 404 page_not_found and a document page 404 not_an_app. Repeating the refused call with its key returns the same answer, which shows the call was recorded.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-handler Write the handler", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Counter } }
+  - chat: "e2e-step:write-doc Write a note"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-doc Publish the note", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=document", status: 200, remember: { field: pages.0.pageId, as: doc } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 400, idempotencyKey: false, body: {"action": "add", "input": {"by": "2"}}, fields: { errorCode: idempotency_key_missing } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 400, idempotencyKey: k-x, body: {"action": "add", "input": {"by": "x"}}, fields: { errorCode: input_invalid, field: by } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 400, idempotencyKey: k-missing, body: {"action": "add", "input": {}}, fields: { errorCode: input_invalid, field: by } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 400, idempotencyKey: k-extra, body: {"action": "add", "input": {"by": "1", "extra": "1"}}, fields: { errorCode: input_invalid, field: extra } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 404, idempotencyKey: k-nope, body: {"action": "nope", "input": {}}, fields: { errorCode: action_not_found } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/pg_missing/calls", status: 404, idempotencyKey: k-nopage, body: { action: add, input: { by: "1" } }, fields: { errorCode: page_not_found } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{doc}}/calls", status: 404, idempotencyKey: k-doc, body: { action: add, input: { by: "1" } }, fields: { errorCode: not_an_app } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 400, idempotencyKey: k-x, body: {"action": "add", "input": {"by": "x"}}, fields: { errorCode: input_invalid, field: by } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-orchestrator/src/api/page_calls.rs
+  - vam:crates/vam-runtime/src/exec.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": {
+                "command": [
+                  "python3",
+                  "handler.py"
+                ],
+                "timeoutSecs": 10
+              },
+              "actions": {
+                "add": {
+                  "input": {
+                    "by": {
+                      "type": "integer",
+                      "required": true,
+                      "min": 0,
+                      "max": 1000
+                    }
+                  }
+                },
+                "fail": {
+                  "input": {}
+                },
+                "crash": {
+                  "input": {}
+                },
+                "junk": {
+                  "input": {}
+                },
+                "sleep": {
+                  "input": {}
+                },
+                "slow": {
+                  "input": {}
+                },
+                "probe": {
+                  "input": {}
+                }
+              },
+              "snapshot": "snapshot.json",
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "headline": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.blocks
+          content: |
+            root = Page("Counter", [Text(data.headline), Form("add", [Number("by", "By", required: true)]), Button("Fail", "fail")])
+  - when: { step: write-handler, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/handler.py
+          content: |
+            import json, os, socket, sys, time
+
+            req = json.load(sys.stdin)
+            action = req["action"]
+            try:
+                state = json.load(open("snapshot.json"))
+            except Exception:
+                state = {"count": 0}
+
+
+            def done(message, **extra):
+                state["headline"] = "Count is %d" % state["count"]
+                result = {"message": message}
+                result.update(extra)
+                sys.stdout.write(json.dumps({"ok": True, "result": result, "state": state}))
+
+
+            def dial(host, port):
+                s = socket.socket()
+                s.settimeout(2)
+                try:
+                    s.connect((host, port))
+                    return "connected"
+                except PermissionError:
+                    return "refused"
+                except OSError as e:
+                    return "error:" + type(e).__name__
+                finally:
+                    s.close()
+
+
+            if action == "add":
+                state["count"] += int(req["input"]["by"])
+                done("Added")
+            elif action == "fail":
+                sys.stdout.write(json.dumps({"ok": False, "error": {"code": "no_good", "message": "The counter said no"}}))
+            elif action == "crash":
+                sys.stderr.write("boom: the handler crashed\n")
+                sys.exit(3)
+            elif action == "junk":
+                sys.stdout.write("this is not json")
+            elif action == "sleep":
+                time.sleep(60)
+            elif action == "slow":
+                time.sleep(4)
+                state["count"] += 1
+                done("Added slowly")
+            elif action == "probe":
+                names = sorted(os.environ)
+                done(
+                    "Probed",
+                    envNames=names,
+                    proxyEnv=any("PROXY" in n.upper() for n in names),
+                    secretEnv=any(n.startswith("VAM_SECRET_") for n in names),
+                    connect=dial("93.184.216.34", 80),
+                    proxyDial=dial("127.0.0.1", 3128),
+                )
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/counter/page.json, kind: app, title: Counter } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { step: write-doc, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: note.html
+          content: |
+            <!doctype html>
+            <html lang="en"><head><title>Note</title>
+            </head>
+            <body><h1>Note</h1></body></html>
+  - when: { step: publish-doc, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: note.html, kind: document, title: Note } } }
+status: active

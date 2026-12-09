@@ -134,6 +134,15 @@ pub fn trial_suffix(scenario: &str, model: &str, n: u32) -> String {
     format!("k{n}{:04x}", h.finish() as u16)
 }
 
+/// Whether a scenario's mock script has the agent call `page_publish`.
+fn mock_publishes_pages(s: &Scenario) -> bool {
+    s.mock.iter().any(|rule| {
+        serde_yaml::to_string(rule)
+            .map(|text| text.contains("page_publish"))
+            .unwrap_or(false)
+    })
+}
+
 /// The user name of a created identity: `name` when vamd accepts it (at most 64 characters),
 /// else the alias cut short with a hash of the full name and the run tag.
 fn identity_name(name: &str, alias: &str, tag: &str) -> String {
@@ -317,6 +326,9 @@ pub struct Engine {
     /// A step wrote `/v1/node/theme` or a font under it; the teardown puts the default theme
     /// back and deletes the uploaded fonts.
     node_theme_touched: bool,
+    /// The scenario's mock script publishes a page (`page_publish`); the teardown deletes the
+    /// pages its identities own, so they do not outlive it (the bootstrap key's list is shared).
+    pages_published: bool,
     /// A step wrote `/v1/node/sharing`; the teardown puts org sharing back on.
     node_sharing_touched: bool,
     /// A scenario named a default gateway; the next scenario puts `vercel` back.
@@ -355,6 +367,7 @@ impl Engine {
             node_primary_touched: false,
             node_records_touched: false,
             node_theme_touched: false,
+            pages_published: false,
             node_sharing_touched: false,
             node_gateway_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
@@ -873,6 +886,7 @@ impl Engine {
     }
 
     fn arrange_inner(&mut self, s: &Scenario) -> Result<Arranged, Fail> {
+        self.pages_published = mock_publishes_pages(s);
         if self.prepare_error.is_some() {
             return Ok(Arranged::default());
         }
@@ -972,6 +986,47 @@ impl Engine {
         }
     }
 
+    /// Deletes the pages the scenario's identities own (the bootstrap key's and each `org`
+    /// piece's), so a page a run published does not outlive the scenario: the bootstrap key is
+    /// shared by every scenario of a run and `GET /v1/pages` lists the owner's own. This also
+    /// covers a scenario that ends red before its own steps could delete. Best effort, like the
+    /// other node cleanups; a missing route (404/405) or a refused delete is skipped.
+    fn cleanup_pages(&mut self) {
+        if !std::mem::take(&mut self.pages_published) {
+            return;
+        }
+        let mut keys: Vec<Option<String>> = vec![None];
+        keys.extend(self.ctx.identities.values().map(|k| Some(k.0.clone())));
+        for key in keys {
+            // A page that cannot be deleted stays in the list: stop when a pass deletes none.
+            for _ in 0..20 {
+                let Ok(list) = self.api.get_as(key.as_deref(), "/v1/pages?size=100") else {
+                    break;
+                };
+                if !list.ok() {
+                    break;
+                }
+                let v = list.json();
+                let mut deleted = 0;
+                for p in v["pages"].as_array().into_iter().flatten() {
+                    if let Some(id) = p["pageId"].as_str() {
+                        if let Ok(r) = self
+                            .api
+                            .delete_as(key.as_deref(), &format!("/v1/pages/{}", seg(id)))
+                        {
+                            if r.ok() {
+                                deleted += 1;
+                            }
+                        }
+                    }
+                }
+                if deleted == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
     /// Removes the operator's model records a scenario wrote, so a record it disabled does not
     /// outlive it. Best effort, like the default assistant.
     fn cleanup_node_records(&mut self) {
@@ -1006,6 +1061,7 @@ impl Engine {
         self.cleanup_node_primary();
         self.cleanup_node_records();
         self.cleanup_node_theme();
+        self.cleanup_pages();
         self.cleanup_node_sharing();
         self.cleanup_marketplaces();
         // The connection's credentials and host must not reach a later scenario's session.
@@ -2982,6 +3038,10 @@ impl Engine {
             Step::StartPlaybook(sp) => self.start_playbook(sp, s),
             Step::StopSession(r) => self.stop_session(r.agent.as_deref()),
             Step::RestartVamd(_) => self.restart_vamd(),
+            Step::Sleep(w) => {
+                std::thread::sleep(Duration::from_secs(w.secs));
+                Ok(())
+            }
             Step::Expect(e) => self.expect(e),
             Step::VerifyReceipt(v) => self.verify_receipt(v),
             Step::Send(m) => self.send(m, &s.id),
@@ -3595,6 +3655,10 @@ struct FloodSeen {
     /// `Retry-After` of every 429, as sent (None when the header was missing).
     retry_after: Vec<Option<String>>,
     reasons: std::collections::BTreeSet<String>,
+    /// Answers by (status, `errorCode`); the code is empty when the body names none.
+    by_code: std::collections::BTreeMap<(u16, String), u32>,
+    /// `GET`, or the method the step sent.
+    method: String,
 }
 
 impl FloodSeen {
@@ -3616,7 +3680,7 @@ impl FloodSeen {
                 )
             })
             .collect();
-        format!("GET {}: {}", self.path, parts.join(", "))
+        format!("{} {}: {}", self.method, self.path, parts.join(", "))
     }
 }
 
@@ -4020,17 +4084,37 @@ impl Engine {
     /// came back; `expect: { flood }` judges it.
     fn flood(&mut self, f: &crate::scenario::Flood) -> Result<(), Fail> {
         let key = self.key_of(f.as_.as_deref())?;
+        let method = f.method.as_deref().unwrap_or("get").to_ascii_uppercase();
+        let path = self.expand_draft_urns(&self.expand(&f.path, true)?, true)?;
+        let body =
+            match &f.body {
+                Some(b) => Some(serde_json::to_value(self.expand_value(b)?).map_err(|e| {
+                    Fail::new(Class::Scenario, "flood body", format!("not JSON: {e}"))
+                })?),
+                None => None,
+            };
         let answers = self
             .api
-            .flood_get(key.as_deref(), &f.path, f.count)
+            .flood_send(
+                key.as_deref(),
+                reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET),
+                &path,
+                body.as_ref(),
+                f.count,
+            )
             .map_err(conn)?;
         let mut seen = FloodSeen {
-            path: f.path.clone(),
+            path: path.clone(),
+            method: method.clone(),
             key: key.map(Secret),
             ..Default::default()
         };
         for a in &answers {
             *seen.by_status.entry(a.status).or_default() += 1;
+            *seen
+                .by_code
+                .entry((a.status, a.error_code.clone()))
+                .or_default() += 1;
             if a.status == 429 {
                 seen.retry_after.push(a.retry_after.clone());
             }
@@ -4042,7 +4126,7 @@ impl Engine {
         if silent as usize == answers.len() && !answers.is_empty() {
             return Err(Fail::new(
                 Class::Env,
-                format!("vamd answers GET {}", f.path),
+                format!("vamd answers {method} {path}"),
                 "no request was answered".to_string(),
             ));
         }
@@ -4061,6 +4145,9 @@ impl Engine {
                 x.retry_after
                     .as_ref()
                     .map(|_| "429 carries Retry-After".to_string()),
+                x.answers
+                    .as_ref()
+                    .map(|a| format!("{} answer counts match", a.len())),
                 x.recovers
                     .filter(|r| *r)
                     .map(|_| "answered again after Retry-After".to_string()),
@@ -4127,6 +4214,41 @@ impl Engine {
                         seen.counts()
                     ),
                 ));
+            }
+        }
+        if let Some(want) = &x.answers {
+            for w in want {
+                let got: u32 = seen
+                    .by_code
+                    .iter()
+                    .filter(|((st, code), _)| {
+                        *st == w.status && w.error_code.as_ref().is_none_or(|c| c == code)
+                    })
+                    .map(|(_, n)| *n)
+                    .sum();
+                if got != w.count {
+                    let code = w
+                        .error_code
+                        .as_ref()
+                        .map(|c| format!(" {c}"))
+                        .unwrap_or_default();
+                    let seen_codes: Vec<String> = seen
+                        .by_code
+                        .iter()
+                        .map(|((st, c), n)| format!("{n} x {st} {c}"))
+                        .collect();
+                    return Err(Fail::new(
+                        Class::Product,
+                        what,
+                        format!(
+                            "{got} answered {}{code}, wanted {}; {} ({})",
+                            w.status,
+                            w.count,
+                            seen.counts(),
+                            seen_codes.join(", ")
+                        ),
+                    ));
+                }
             }
         }
         if x.recovers == Some(true) {
@@ -5016,6 +5138,25 @@ mod tests {
             "waiting",
             &json!({"state":"STEP_STATE_PAUSED"})
         ));
+    }
+
+    #[test]
+    fn a_scenario_whose_mock_calls_page_publish_has_its_pages_deleted_at_teardown() {
+        let scenario = |mock: &str| -> Scenario {
+            serde_yaml::from_str(&format!(
+                "id: x\ntitle: x\ntags: [chat]\nneeds: process\nwhen: []\nthen: []\nstatus: active\nmock:\n{mock}"
+            ))
+            .unwrap()
+        };
+        let publishes = scenario(
+            "  - when: { step: p }\n    reply: { toolCall: { name: page_publish, args: { path: a/page.json, kind: app } } }\n",
+        );
+        assert!(mock_publishes_pages(&publishes));
+        let writes = scenario(
+            "  - when: { step: w }\n    reply: { toolCall: { name: write_file, args: { path: a.txt } } }\n",
+        );
+        assert!(!mock_publishes_pages(&writes));
+        assert!(!mock_publishes_pages(&scenario("  []\n")));
     }
 
     #[test]

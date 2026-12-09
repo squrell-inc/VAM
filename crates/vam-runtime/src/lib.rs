@@ -12,6 +12,7 @@ compile_error!(
 );
 
 pub mod agent;
+pub mod app_handler;
 pub mod compaction;
 pub mod context_window;
 pub mod denial_line;
@@ -30,6 +31,7 @@ pub mod outbox;
 pub mod pep;
 pub mod primitives;
 pub mod resample;
+pub mod seccomp;
 pub mod skill_index;
 pub mod skills;
 pub mod telemetry;

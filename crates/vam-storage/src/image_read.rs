@@ -745,6 +745,10 @@ pub struct MemoryReader {
     pub read_paths: Vec<String>,
     /// Directories whose path is in the only-list (so a caller can tell a folder from a gap).
     pub dirs: HashSet<String>,
+    /// Name and size of every regular file under [`list_under`](Self::list_under)'s folder,
+    /// read or not (a caller picks what to read from it).
+    pub listed: Vec<(String, u64)>,
+    list_prefix: Option<String>,
     total: u64,
 }
 
@@ -758,8 +762,17 @@ impl MemoryReader {
             too_large: Default::default(),
             read_paths: Vec::new(),
             dirs: HashSet::new(),
+            listed: Vec::new(),
+            list_prefix: None,
             total: 0,
         }
+    }
+
+    /// Also records the name and size (never the content) of every regular file whose image
+    /// path starts with `prefix` (a folder with a trailing `/`, such as `workspace/apps/x/`).
+    pub fn list_under(mut self, prefix: String) -> Self {
+        self.list_prefix = Some(prefix);
+        self
     }
 }
 
@@ -782,6 +795,14 @@ impl ImageVisitor for MemoryReader {
     ) -> Result<(), Drive9Error> {
         if entry.kind == ImageEntryKind::Dir && self.only.contains(&entry.path) {
             self.dirs.insert(entry.path.clone());
+        }
+        if entry.kind == ImageEntryKind::File
+            && self
+                .list_prefix
+                .as_deref()
+                .is_some_and(|p| entry.path.starts_with(p))
+        {
+            self.listed.push((entry.path.clone(), entry.size));
         }
         let (ImageEntryKind::File, Some(content)) = (entry.kind, content) else {
             return Ok(());

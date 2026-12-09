@@ -717,7 +717,7 @@ impl Engine {
             .collect()
     }
 
-    fn expand_value(&self, v: &serde_yaml::Value) -> Result<serde_yaml::Value, Fail> {
+    pub(super) fn expand_value(&self, v: &serde_yaml::Value) -> Result<serde_yaml::Value, Fail> {
         use serde_yaml::Value as Y;
         Ok(match v {
             Y::String(s) => Y::String(self.expand_draft_urns(&self.expand(s, false)?, false)?),

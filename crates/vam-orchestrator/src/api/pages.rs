@@ -1,11 +1,14 @@
 //! The page routes (PG-R22 to PG-R27, PG-R48 to PG-R50): list, read, versions, assets and delete
 //! for the pages `page_publish` stored. Scope `runs:write`; an App key is refused by the
 //! allowlist before it gets here; a page the caller may not reach is 404, exactly as a missing
-//! one. Reads come from the page manifest in the content store: no VM runs.
+//! one. The template routes (AP-R39, AP-R41) are in the same scope. Reads come from the page
+//! manifest in the content store: no VM runs.
 //!
 //! Share links (SL-R2 to SL-R21): a page and its assets are read by the owner or, through
 //! `page_share::page_access`, by the audience the owner set. A viewer gets a trimmed body and only
-//! the current version. The versions list, delete and the audience routes are owner only.
+//! the current version. The versions list, delete, the template routes and the audience routes are
+//! owner only. A page of kind `app` is read by its owner only: a viewer gets 404 (the app is drawn
+//! from the owner's call data, and its calls are the owner's).
 
 use std::collections::HashMap;
 
@@ -13,7 +16,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use axum::Router;
 use serde_json::{json, Value};
 use vam_spec::v1::VamErrorCode;
@@ -33,6 +36,10 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/pages", get(list_pages))
         .route("/v1/pages/{id}", get(get_page).delete(delete_page))
+        .route(
+            "/v1/pages/{id}/template",
+            put(put_template).delete(delete_template),
+        )
         .route("/v1/pages/{id}/versions", get(list_versions))
         .route(
             "/v1/pages/{id}/audience",
@@ -81,6 +88,7 @@ pub(crate) fn page_json(state: &AppState, row: &PageRow) -> Value {
         "originThreadId": row.origin_thread_id,
         "createdAt": rfc3339(row.created_at),
         "updatedAt": rfc3339(row.updated_at),
+        "templateScope": row.template_scope,
     })
 }
 
@@ -210,7 +218,7 @@ async fn get_page(
     let row = version_row(&state, &page, version)?;
     let layout = crate::manager::drive9_layout();
     let (space, hash) = (page.space_id.clone(), row.manifest_hash.clone());
-    // A Blocks card is drawn here, from its stored snapshot, with the org theme and the clock.
+    // A page is drawn here from its stored sources, with the org theme and the clock.
     let theme = state
         .store
         .node_theme()
@@ -225,25 +233,53 @@ async fn get_page(
             )
         })
         .unwrap_or_default();
-    let stored = page_publish::read_version_guarded(layout, space, hash, theme)
+    let is_app = page.kind == "app";
+    // A page of kind app is the owner's: a viewer gets the missing-page 404.
+    if is_app && viewer {
+        return Err(missing());
+    }
+    let (stored, files) = if is_app {
+        // An app is drawn from its pinned page.blocks with the newest data (AP-R35, PG-R47); a
+        // page open starts no machine.
+        let data = app_data(&state, &page)?;
+        let files = {
+            let (layout, space, hash) = (layout.clone(), space.clone(), hash.clone());
+            tokio::task::spawn_blocking(move || {
+                page_publish::read_app_files(&layout, &space, &hash)
+            })
+            .await
+            .map_err(|_| OrchestratorError::StorageUnavailable)?
+            .map_err(|e| {
+                tracing::warn!("page {id} version {version} not readable: {e}");
+                OrchestratorError::StorageUnavailable
+            })?
+        };
+        let stored = page_publish::read_app_rendered_guarded(
+            layout,
+            space,
+            hash,
+            page.path.clone(),
+            data,
+            theme,
+        )
         .await
         .map_err(|_| OrchestratorError::StorageUnavailable)?
         .map_err(|e| {
-            tracing::warn!("page {id} version {version} not readable: {e}");
+            tracing::warn!("page {id} version {version} not drawn: {e}");
             OrchestratorError::StorageUnavailable
         })?;
-    let assets: Vec<Value> = stored
-        .assets
-        .iter()
-        .map(|a| {
-            json!({
-                "path": a.path,
-                "contentType": a.content_type,
-                "bytes": a.bytes,
-                "sha256": a.sha256,
-            })
-        })
-        .collect();
+        (stored, Some(files))
+    } else {
+        let stored = page_publish::read_version_guarded(layout, space, hash, theme)
+            .await
+            .map_err(|_| OrchestratorError::StorageUnavailable)?
+            .map_err(|e| {
+                tracing::warn!("page {id} version {version} not readable: {e}");
+                OrchestratorError::StorageUnavailable
+            })?;
+        (stored, None)
+    };
+    let assets = asset_list(&stored);
     let mut clean = stored.clean;
     let mut body = if viewer {
         // The cleaner's warnings are the owner's to see (SL-R10).
@@ -271,7 +307,50 @@ async fn get_page(
         "clean": clean,
         "assets": assets,
     });
+    if let Some(files) = files {
+        body["version"]["files"] = files
+            .iter()
+            .map(|(path, bytes)| json!({ "path": path, "bytes": bytes }))
+            .collect::<Vec<_>>()
+            .into();
+    }
     Ok(json_http_response(StatusCode::OK, body.to_string()))
+}
+
+fn asset_list(stored: &page_publish::StoredVersion) -> Vec<Value> {
+    stored
+        .assets
+        .iter()
+        .map(|a| {
+            json!({
+                "path": a.path,
+                "contentType": a.content_type,
+                "bytes": a.bytes,
+                "sha256": a.sha256,
+            })
+        })
+        .collect()
+}
+
+/// The data an app page opens with (AP-R35). While a session is live in the Space (an app session
+/// or an agent run's) the `state` of the newest successful call on the page wins, as the guest's
+/// files are not read; otherwise, and when no call state is kept, the snapshot file at the
+/// workspace HEAD. With neither, the page draws its empty state.
+pub(crate) fn app_data(
+    state: &AppState,
+    page: &crate::pages::PageRow,
+) -> Result<page_publish::AppData, OrchestratorError> {
+    let live = state
+        .store
+        .live_session_on_workspace(&page.space_id)?
+        .is_some();
+    // The call state is read only while a session is live: a page open then costs one query.
+    let call_state = if live {
+        state.store.newest_call_state(&page.page_id)?
+    } else {
+        None
+    };
+    Ok(page_publish::AppData::pick(live, call_state))
 }
 
 async fn list_versions(
@@ -313,6 +392,10 @@ async fn get_asset(
         Access::Owner(page) => (page, false),
         Access::Viewer(page) => (page, true),
     };
+    // An app page has no assets route (the files of an app version are in the page body).
+    if page.kind == "app" {
+        return Err(missing());
+    }
     let version = version_query(&extra, page.current_version)?;
     if viewer && version != page.current_version {
         return Err(missing());
@@ -378,6 +461,75 @@ async fn delete_page(
             page_publish::delete_manifest(&layout, &space, &hash);
         }
     }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn refuse(status: u16, vam_code: &str, error_code: &str, message: &str) -> Response {
+    crate::api::page_calls::reply_response(crate::page_calls::Reply::error(
+        status, vam_code, error_code, message,
+    ))
+}
+
+/// `PUT /v1/pages/{id}/template {scope: "org"}` (AP-R39): the owner shares an app page as an org
+/// template. Another member's page is 403 `owner_only`, a page that is not an app 422
+/// `not_an_app`. The same call twice leaves the same page.
+async fn put_template(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "PutPageTemplate", SCOPE)?;
+    let value: Value = serde_json::from_str(&body).map_err(|_| bad("the body must be JSON"))?;
+    if value.get("scope").and_then(Value::as_str) != Some("org") {
+        return Err(bad("scope must be \"org\""));
+    }
+    let Some(page) = state.store.get_page_any_owner(&id)? else {
+        return Err(missing());
+    };
+    if crate::owner::resolved_owner(&page.owner_user_id)
+        != crate::owner::resolved_owner(auth.owner_user_id())
+    {
+        return Ok(refuse(
+            403,
+            "PermissionDenied",
+            "owner_only",
+            "only the owner of the page can make it a template",
+        ));
+    }
+    if page.kind != "app" {
+        return Ok(refuse(
+            422,
+            "InvalidArgument",
+            "not_an_app",
+            "only an app page can be a template",
+        ));
+    }
+    state.store.set_template_scope(&page.page_id, Some("org"))?;
+    let page = state.store.get_page_any_owner(&id)?.ok_or_else(missing)?;
+    Ok(json_http_response(
+        StatusCode::OK,
+        page_json(&state, &page).to_string(),
+    ))
+}
+
+/// `DELETE /v1/pages/{id}/template` (AP-R41): the owner or a `users:admin` caller stops sharing
+/// the page. Anyone else, and a missing page, is 404. A page that is no template is 204 too.
+async fn delete_template(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "DeletePageTemplate", SCOPE)?;
+    let page = state.store.get_page_any_owner(&id)?.ok_or_else(missing)?;
+    let is_owner = crate::owner::resolved_owner(&page.owner_user_id)
+        == crate::owner::resolved_owner(auth.owner_user_id());
+    if !is_owner && !auth.has_users_admin() {
+        return Err(missing());
+    }
+    state.store.set_template_scope(&page.page_id, None)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

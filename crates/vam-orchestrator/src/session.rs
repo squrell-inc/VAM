@@ -127,6 +127,24 @@ impl ObservedState {
     }
 }
 
+/// The live session that holds a workspace, as the call path reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSession {
+    pub session_id: String,
+    pub vm_id: String,
+    pub state: ObservedState,
+    /// `run` or `app` (`sessions.origin`).
+    pub origin: String,
+}
+
+/// Why [`SqliteWorkflowStore::create_app_session`] did not start a session.
+#[derive(Debug)]
+pub enum AppSessionError {
+    /// The node already holds its cap of live sessions.
+    NodeFull,
+    Store(OrchestratorError),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRecord {
     pub session_id: String,
@@ -224,6 +242,105 @@ impl SqliteWorkflowStore {
 
         transaction.commit()?;
         Ok(None)
+    }
+
+    /// A session vamd starts for an app call (`origin = 'app'`, AP-R22), counted in the node's
+    /// cap: with `live >= cap` nothing is inserted and the answer is
+    /// [`AppSessionError::NodeFull`] (AP-R23). The count and the insert share one lock, so two
+    /// calls cannot both take the last place.
+    pub fn create_app_session(
+        &self,
+        session_id: &str,
+        idempotency_key: &str,
+        vm_id: &str,
+        workspace_id: &str,
+        owner_user_id: &str,
+        cap: usize,
+    ) -> Result<(), AppSessionError> {
+        let owner = crate::owner::resolved_owner(owner_user_id);
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| AppSessionError::Store(OrchestratorError::StorageUnavailable))?;
+        let live: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE observed_state NOT IN ('TERMINATED', 'FAILED')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppSessionError::Store(e.into()))?;
+        if live >= cap as i64 {
+            return Err(AppSessionError::NodeFull);
+        }
+        let transaction = connection
+            .unchecked_transaction()
+            .map_err(|e| AppSessionError::Store(e.into()))?;
+        let now = unix_timestamp();
+        transaction
+            .execute(
+                "INSERT INTO sessions (
+                    session_id, idempotency_key, desired_state, observed_state,
+                    vm_id, workspace_id, storage_profile_id, lifecycle_generation,
+                    created_at, updated_at, owner_user_id, origin
+                ) VALUES (?1, ?2, 'CREATED', 'CREATING', ?3, ?4, 'default', 1, ?5, ?5, ?6, 'app')",
+                params![session_id, idempotency_key, vm_id, workspace_id, now, owner,],
+            )
+            .map_err(|e| AppSessionError::Store(e.into()))?;
+        crate::workflow::append_outbox(
+            &transaction,
+            session_id,
+            "vam.v1.session.created",
+            "CREATING",
+        )
+        .map_err(|e| AppSessionError::Store(e.into()))?;
+        transaction
+            .commit()
+            .map_err(|e| AppSessionError::Store(e.into()))?;
+        Ok(())
+    }
+
+    /// `run` or `app`: who started the session (`sessions.origin`).
+    pub fn session_origin(&self, session_id: &str) -> Result<String, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        connection
+            .query_row(
+                "SELECT origin FROM sessions WHERE session_id = ?1",
+                [session_id],
+                |row| row.get(0),
+            )
+            .map_err(OrchestratorError::Database)
+    }
+
+    /// The live (not terminated, not failed) session that holds a workspace, with its origin.
+    pub fn live_session_on_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Option<LiveSession>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let row: Option<(String, String, String, String)> = connection
+            .query_row(
+                "SELECT session_id, vm_id, observed_state, origin FROM sessions
+                 WHERE workspace_id = ?1 AND observed_state NOT IN ('TERMINATED', 'FAILED')
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [workspace_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        row.map(|(session_id, vm_id, state, origin)| {
+            Ok(LiveSession {
+                session_id,
+                vm_id,
+                state: ObservedState::parse(&state)?,
+                origin,
+            })
+        })
+        .transpose()
     }
 
     /// Lookup is `(owner_user_id, idempotency_key)` — keys are unique per user.
@@ -1096,6 +1213,13 @@ pub fn initialize_session_schema(connection: &Connection) -> Result<(), Orchestr
         CREATE INDEX IF NOT EXISTS idx_session_resource_digest ON session_resource_usage(script_digest);
         CREATE INDEX IF NOT EXISTS idx_session_resource_sess ON session_resource_usage(session_id);
         "
+    )?;
+    // AP-R46: who started the session. Added in place so an older database upgrades.
+    crate::spaces::add_column_if_missing(
+        connection,
+        "sessions",
+        "origin",
+        "TEXT NOT NULL DEFAULT 'run' CHECK (origin IN ('run', 'app'))",
     )?;
     Ok(())
 }

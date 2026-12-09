@@ -571,9 +571,9 @@ pub fn notifications_list_tool_spec() -> ToolSpec {
 pub fn page_publish_tool_spec() -> ToolSpec {
     ToolSpec {
         name: PAGE_PUBLISH_TOOL_NAME.to_string(),
-        description: "Publish a page you wrote in the workspace so the person can open it again. kind is `document` or `deck` (an HTML file; its images and fonts are the files it names) or `card`. The file must be saved in an earlier step: write it, then publish in your next step. title is 1 to 120 characters. size (`s`, `m` or `l`) is for cards only. refresh is an optional note, up to 1000 characters, on how to refresh the page. show (default true) posts the page in chat. Publishing the same path again adds a new version."
+        description: "Publish a page you wrote in the workspace so the person can open it again. kind is `document` or `deck` (an HTML file; its images and fonts are the files it names) `card`, or `app` (path names the app folder's `page.json`; its Blocks page, handler and files are published together). The file must be saved in an earlier step: write it, then publish in your next step. title is 1 to 120 characters. size (`s`, `m` or `l`) is for cards only. refresh is an optional note, up to 1000 characters, on how to refresh the page. show (default true) posts the page in chat. Publishing the same path again adds a new version."
             .to_string(),
-        input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
+        input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
             .to_string(),
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
             HostExecSpec {

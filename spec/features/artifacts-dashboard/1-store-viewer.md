@@ -6,7 +6,7 @@ phase: 2a
 title: Pages store and viewer
 status: shipped
 shipped_at: 2026-12-09
-verified_at: 2026-12-09 (all requirements met except PG-R47, which waits on lane 4 kind `app`)
+verified_at: 2026-12-09 (all requirements met; PG-R47 delivered by lane 4 AP-R35, met in VAM PR 370)
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-artifacts-dashboard.md on feat/artifacts-dashboard (sections 2, 3 pages and page_versions, 4 less pins, 5, 6, 8 phase 1, 9); scope https://claude.ai/artifact/PbQ5RYeWmLjGpPbu3YfmuK
@@ -170,9 +170,9 @@ Status: met
 
 **PG-R47** WHEN `GET /v1/pages/{id}` returns an app page version THE SYSTEM SHALL render its `html` with lane 1's renderer from the newest snapshot, as lane 4 (spec page-apps-1-page-apps.md, AP) defines it.
 Depends on: lane 4 (kind `app`).
-Proves: Unproven (unit tests: vam-orchestrator page GET app render uses newest snapshot)
+Proves: an-app-page-opens-with-its-newest-data-and-no-machine (unit tests: vam-orchestrator page_publish app render from HEAD, call state and empty state)
 Contract: GET /v1/pages/{id}, 200
-Status: pending
+Status: met
 
 **PG-R24** WHEN the owner sends `GET /v1/pages/{id}/versions` THE SYSTEM SHALL list `{version, createdAt, runId, bytesTotal}`.
 Proves: publishing-the-same-path-again-adds-a-version

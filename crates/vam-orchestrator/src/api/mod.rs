@@ -29,6 +29,8 @@ pub mod node_theme;
 pub mod notifications;
 pub mod org_secrets_admin;
 mod outcomes;
+pub mod page_calls;
+pub mod page_templates;
 pub mod pages;
 mod paging;
 pub mod people;
@@ -261,6 +263,8 @@ pub fn router(state: AppState) -> Router {
         .merge(node_sharing::routes())
         .merge(node_theme::routes())
         .merge(pages::routes())
+        .merge(page_calls::routes())
+        .merge(page_templates::routes())
         .merge(pins::routes())
         .merge(connectors::routes())
         .merge(marketplaces::routes())

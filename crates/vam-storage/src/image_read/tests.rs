@@ -734,3 +734,34 @@ fn a_memory_reader_reads_only_the_listed_files_under_its_caps() {
         assert_eq!(reader.too_large.len(), 1);
     }
 }
+
+#[test]
+fn a_memory_reader_lists_the_files_under_a_folder_without_reading_them() {
+    need_mke2fs!();
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir_all(src.join("workspace/apps/c/lib")).unwrap();
+    fs::create_dir_all(src.join("workspace/apps/cc")).unwrap();
+    fs::write(src.join("workspace/apps/c/page.json"), b"{}").unwrap();
+    fs::write(src.join("workspace/apps/c/lib/u.py"), b"x = 1").unwrap();
+    fs::write(src.join("workspace/apps/cc/other.txt"), b"sibling").unwrap();
+    fs::write(src.join("workspace/top.txt"), b"top").unwrap();
+    let image = dir.path().join("i.ext4");
+    build_image(&src, &image, STYLES[0], 8);
+
+    let only: HashSet<String> = ["workspace/apps/c/page.json".to_string()].into();
+    let mut reader =
+        MemoryReader::new(only, 1000, 1_000_000).list_under("workspace/apps/c/".to_string());
+    walk_ext4_image(&image, &limits(), &mut reader).unwrap();
+    let mut listed = reader.listed.clone();
+    listed.sort();
+    assert_eq!(
+        listed,
+        vec![
+            ("workspace/apps/c/lib/u.py".to_string(), 5),
+            ("workspace/apps/c/page.json".to_string(), 2),
+        ]
+    );
+    // Only the wanted file's content was read.
+    assert_eq!(reader.read_paths, vec!["workspace/apps/c/page.json"]);
+}
