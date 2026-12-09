@@ -2,6 +2,10 @@
 //! outside-effect action. It writes the `awaiting_confirm` record and answers with vamd's confirm
 //! text; it sends nothing to the tool. `outside_action.rs` does the work.
 //!
+//! `POST /v1/pages/{pageId}/actions/confirm/{confirmId}` (OA-R18 to OA-R28): the owner's
+//! decision. `outside_action_confirm.rs` does the work, in its own task so a caller who hangs up
+//! does not leave the action half done.
+//!
 //! Scope `sessions:write`, as for lane 4's call route. An App key is refused by the allowlist
 //! before it gets here. Errors carry the VamError shape plus `errorCode`.
 
@@ -17,13 +21,19 @@ use crate::api::error::ApiError;
 use crate::api::page_calls::reply_response;
 use crate::api::{ensure_ready, AppState};
 use crate::outside_action::{self, StartJob};
+use crate::outside_action_confirm::{self, ConfirmJob, Decision};
 use crate::page_calls::Reply;
 
 const SCOPE: &str = "sessions:write";
 const MAX_KEY_CHARS: usize = 255;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/v1/pages/{id}/actions/{name}/start", post(post_start))
+    Router::new()
+        .route("/v1/pages/{id}/actions/{name}/start", post(post_start))
+        .route(
+            "/v1/pages/{id}/actions/confirm/{confirm_id}",
+            post(post_confirm),
+        )
 }
 
 fn bad_request(code: &str, field: &str, message: &str) -> Response {
@@ -108,5 +118,50 @@ async fn post_start(
         key,
     })
     .await;
+    Ok(reply_response(reply))
+}
+
+async fn post_confirm(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((page_id, confirm_id)): Path<(String, String)>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "ConfirmPageAction", SCOPE)?;
+    let decision = serde_json::from_slice::<Value>(&body).ok().and_then(|v| {
+        v.get("decision")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
+    let decision = match decision.as_deref() {
+        Some("confirm") => Decision::Confirm,
+        Some("cancel") => Decision::Cancel,
+        _ => {
+            return Ok(bad_request(
+                "input_invalid",
+                "decision",
+                "decision must be `confirm` or `cancel`",
+            ))
+        }
+    };
+    let job = ConfirmJob {
+        store: state.store.clone(),
+        manager: state.manager.clone(),
+        vault: state.vault.clone(),
+        page_id,
+        caller: auth.owner_user_id().to_string(),
+        confirm_id,
+        decision,
+    };
+    let reply = match tokio::spawn(outside_action_confirm::confirm(job)).await {
+        Ok(reply) => reply,
+        Err(_) => Reply::error(
+            500,
+            "Internal",
+            "internal_error",
+            "the confirm stopped unexpectedly",
+        ),
+    };
     Ok(reply_response(reply))
 }

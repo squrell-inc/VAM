@@ -486,6 +486,173 @@ impl SqliteWorkflowStore {
             )
             .optional()?)
     }
+
+    /// The outside-action fields of a confirm id's row (OA-R18 to OA-R28).
+    pub fn outside_row(&self, confirm_id: &str) -> Result<Option<OutsideRow>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT call_id, confirm_id, page_id, version, space_id, user_id, action, status, \
+                 expires_at, tool, connection_id, broker_id, args_sha256, session_id \
+                 FROM page_app_calls WHERE confirm_id = ?1 AND kind = ?2",
+                params![confirm_id, KIND_OUTSIDE_ACTION],
+                |r| {
+                    Ok(OutsideRow {
+                        call_id: r.get(0)?,
+                        confirm_id: r.get(1)?,
+                        page_id: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        version: r.get::<_, Option<i64>>(3)?.unwrap_or_default(),
+                        space_id: r.get(4)?,
+                        user_id: r.get(5)?,
+                        action: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                        status: r.get(7)?,
+                        expires_at: r.get::<_, Option<i64>>(8)?.unwrap_or_default(),
+                        tool: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                        connection_id: r.get(10)?,
+                        broker_id: r.get(11)?,
+                        args_sha256: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
+                        session_id: r.get(13)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Moves an `awaiting_confirm` row that has not expired to `to` (`cancelled` or `running`).
+    /// One UPDATE with the condition in its WHERE, so of two racing decisions exactly one wins
+    /// (OA-R26). `true` when this call won.
+    pub fn decide_outside_action(
+        &self,
+        confirm_id: &str,
+        to: &str,
+        now: i64,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let changed = conn.execute(
+            "UPDATE page_app_calls SET status = ?2, \
+             finished_at = CASE WHEN ?2 = 'running' THEN NULL ELSE ?3 END \
+             WHERE confirm_id = ?1 AND kind = ?4 AND status = 'awaiting_confirm' \
+             AND expires_at > ?3",
+            params![confirm_id, to, now, KIND_OUTSIDE_ACTION],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// An `awaiting_confirm` row past its `expires_at` becomes `expired` (OA-R24). `true` when
+    /// this call changed it.
+    pub fn expire_outside_action(
+        &self,
+        confirm_id: &str,
+        now: i64,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let changed = conn.execute(
+            "UPDATE page_app_calls SET status = 'expired', error_code = 'confirm_expired', \
+             reason = 'confirm_expired', finished_at = ?2 \
+             WHERE confirm_id = ?1 AND kind = ?3 AND status = 'awaiting_confirm' \
+             AND expires_at <= ?2",
+            params![confirm_id, now, KIND_OUTSIDE_ACTION],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Moves a row from `from` to `to`, recording the session; `true` when this call changed it.
+    /// The approve path claims `pending_approval -> running` with it, so an approval runs the
+    /// tool once (OA-R21).
+    pub fn move_outside_action(
+        &self,
+        confirm_id: &str,
+        from: &str,
+        to: &str,
+        session_id: Option<&str>,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let changed = conn.execute(
+            "UPDATE page_app_calls SET status = ?3, session_id = COALESCE(?4, session_id) \
+             WHERE confirm_id = ?1 AND kind = ?5 AND status = ?2",
+            params![confirm_id, from, to, session_id, KIND_OUTSIDE_ACTION],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Writes how an outside action ended (OA-R28): status, reason, session, bytes, time and the
+    /// answer. Only a row still in `from` is changed (the first ending wins).
+    pub fn finish_outside_action(
+        &self,
+        confirm_id: &str,
+        from: &str,
+        end: &OutsideEnd<'_>,
+        reply: &Reply,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let changed = conn.execute(
+            "UPDATE page_app_calls SET status = ?3, error_code = ?4, reason = ?4, \
+             session_id = COALESCE(?5, session_id), bytes = ?6, response_json = ?7, \
+             finished_at = ?8 \
+             WHERE confirm_id = ?1 AND kind = ?9 AND status = ?2",
+            params![
+                confirm_id,
+                from,
+                end.status,
+                end.reason,
+                end.session_id,
+                end.bytes,
+                reply.to_stored(),
+                now_secs(),
+                KIND_OUTSIDE_ACTION
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// When the lease of an attempt runs out (seconds), so the approve path presents the
+    /// attempt's own lease again.
+    pub fn attempt_expires_at(
+        &self,
+        run_id: &str,
+        step_id: &str,
+        attempt_id: &str,
+    ) -> Result<Option<i64>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT expires_at FROM attempts \
+                 WHERE run_id = ?1 AND step_id = ?2 AND attempt_id = ?3",
+                params![run_id, step_id, attempt_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+}
+
+/// The outside-action fields of a call row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutsideRow {
+    pub call_id: String,
+    pub confirm_id: String,
+    pub page_id: String,
+    pub version: i64,
+    pub space_id: String,
+    /// The page owner, who started the action.
+    pub user_id: String,
+    pub action: String,
+    pub status: String,
+    /// Seconds.
+    pub expires_at: i64,
+    pub tool: String,
+    pub connection_id: Option<String>,
+    pub broker_id: Option<String>,
+    pub args_sha256: String,
+    pub session_id: Option<String>,
+}
+
+/// How an outside action ended, for [`SqliteWorkflowStore::finish_outside_action`].
+#[derive(Debug, Clone)]
+pub struct OutsideEnd<'a> {
+    pub status: &'a str,
+    pub reason: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub bytes: Option<i64>,
 }
 
 /// A call row's answer is kept this long, then `response_json` is set NULL (AP-R21).

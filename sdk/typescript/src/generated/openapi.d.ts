@@ -1918,6 +1918,115 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pages/{id}/actions/confirm/{confirm_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm or cancel an outside-effect action
+         * @description The owner's decision on a confirm the start route wrote (design `pages-actions.md` section
+         *     4). `cancel` sets the record `cancelled` and sends nothing. `confirm` runs the tool in the
+         *     Space's live session (starting one as a page-app call does) through the agent's policy:
+         *     AUTHORIZED runs it once through the effect journal, keyed from `confirm_id` (`done`);
+         *     an ask raises a normal approval request (`pending_approval`, the tool runs once on
+         *     approve, and a deny or timeout leaves it `denied`); a denial is `denied`; a session that
+         *     cannot start or a tool call that fails is `failed`. Only `done` sent the call.
+         *
+         *     An unknown `confirm_id`, one of another page, a deleted page or Space, and any caller who
+         *     is not the Space owner all get the same 404 and change nothing. A confirm past its
+         *     `expires_at` is 410; one already decided is 409, and nothing more is sent (two racing
+         *     decisions: one wins). Scope `sessions:write`; an App key is refused (403). Every error body
+         *     is the VamError shape plus `errorCode`.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                    confirm_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["OutsideActionConfirmRequest"];
+                };
+            };
+            responses: {
+                /** @description The decision was taken; `status` says how the action ended or that it waits on an approval. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["OutsideActionConfirm"];
+                    };
+                };
+                /** @description `input_invalid`: `decision` is not `confirm` or `cancel`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `sessions:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `confirm_not_found`: unknown, another page's, page or Space deleted, or the caller is not the owner. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `already_decided`: nothing more is sent. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `confirm_expired`: the confirm was not answered in time; nothing was sent. */
+                410: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pins": {
         parameters: {
             query?: never;
@@ -15038,6 +15147,20 @@ export interface components {
                 [key: string]: unknown;
             };
             idempotency_key: string;
+        };
+        OutsideActionConfirmRequest: {
+            /** @enum {string} */
+            decision: "confirm" | "cancel";
+        };
+        OutsideActionConfirm: {
+            /** @enum {string} */
+            status: "done" | "cancelled" | "pending_approval" | "denied" | "failed";
+            /** @description The call record of the action. */
+            record_id: string;
+            /** @description Set when `status` is `pending_approval`. */
+            approval_request_id?: string;
+            /** @description vamd's short text when `status` is `done`. */
+            result_summary?: string;
         };
         OutsideActionStart: {
             /** @description `oc_` and 26 characters. */

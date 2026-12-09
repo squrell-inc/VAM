@@ -56,7 +56,9 @@ impl SqliteWorkflowStore {
         Ok(changed == 1)
     }
 
-    /// How many published approvals of the run still wait for a decision.
+    /// How many published approvals of the run still wait for a decision. Here and below, an
+    /// outside action's approval (step `outside-action`) is never a wait of the run it is
+    /// recorded under: it resumes nothing and no resume is told about it (OA-R21).
     pub fn undecided_approval_count(&self, run_id: &str) -> Result<usize, OrchestratorError> {
         let connection = self
             .connection
@@ -65,7 +67,8 @@ impl SqliteWorkflowStore {
         let n: i64 = connection.query_row(
             "SELECT COUNT(*) FROM approvals
              WHERE run_id = ?1 AND published = 1 AND decision IS NULL
-               AND COALESCE(kind, 'tool_call') IN ('tool_call', 'gate', 'question')",
+               AND COALESCE(kind, 'tool_call') IN ('tool_call', 'gate', 'question')
+               AND step_id <> 'outside-action'",
             [run_id],
             |row| row.get(0),
         )?;
@@ -90,6 +93,7 @@ impl SqliteWorkflowStore {
                      WHERE run_id = ?1 AND published = 1
                        AND decision IN ('APPROVED', 'AMENDED', 'REJECTED', 'SUBMITTED')
                        AND COALESCE(kind, 'tool_call') IN ('tool_call', 'gate', 'question')
+                       AND step_id <> 'outside-action'
                        AND (resume_state IS NULL OR resume_state = ?2)
                      ORDER BY COALESCE(decided_at, 0), created_at, request_id",
                 )?;
@@ -134,7 +138,8 @@ impl SqliteWorkflowStore {
                 "SELECT request_id FROM approvals
                  WHERE run_id = ?1 AND published = 1 AND resume_state IS NULL
                    AND decision IN ('APPROVED', 'AMENDED', 'REJECTED', 'SUBMITTED')
-                   AND COALESCE(kind, 'tool_call') IN ('tool_call', 'gate', 'question')",
+                   AND COALESCE(kind, 'tool_call') IN ('tool_call', 'gate', 'question')
+                   AND step_id <> 'outside-action'",
             )?;
             let ids = stmt
                 .query_map([run_id], |row| row.get::<_, String>(0))?
@@ -207,6 +212,29 @@ mod tests {
         store.update_run_state(RUN, "SUCCEEDED").expect("done");
         assert!(!store.claim_parked_run(RUN).expect("finished run"));
         assert_eq!(store.get_run_state(RUN).expect("state"), "SUCCEEDED");
+    }
+
+    /// An outside action's approval recorded under a person's run is not a wait of that run: a
+    /// resume of the run is never told about it and never counts it (OA-R21).
+    #[test]
+    fn an_outside_action_approval_is_not_a_wait_of_the_run() {
+        let store = store();
+        approval(&store, "oa-waiting", "tool_call", None);
+        approval(&store, "oa-approved", "tool_call", Some("APPROVED"));
+        {
+            let connection = store.connection.lock().expect("connection");
+            connection
+                .execute(
+                    "UPDATE approvals SET step_id = 'outside-action' WHERE request_id LIKE 'oa-%'",
+                    [],
+                )
+                .expect("step");
+        }
+        assert_eq!(store.undecided_approval_count(RUN).expect("count"), 0);
+        let taken = store.take_recorded_decisions(RUN).expect("take");
+        assert!(taken.fresh.is_empty() && taken.late.is_empty());
+        assert!(store.mark_decisions_late(RUN).expect("late").is_empty());
+        assert_eq!(state_of(&store, "oa-approved"), None);
     }
 
     #[test]

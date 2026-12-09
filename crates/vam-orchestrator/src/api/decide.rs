@@ -166,10 +166,18 @@ pub async fn decide_as(
         stored = state.store.get_approval(&request_id.urn)?;
     }
     let is_gate = stored_kind == crate::hitl::APPROVAL_KIND_GATE;
+    // An outside action's approval belongs to no parked run: it may be recorded under a
+    // person's live run, and that run must never be resumed by it (OA-R21, OA-R31).
+    let is_outside_action = !is_gate
+        && crate::outside_action_confirm::is_outside_action_approval(
+            &state.store,
+            &record.request_id,
+        );
     // Which decisions resume a parked run: a gate's, a tool call's and a question's answer.
-    let resumes = is_gate
-        || matches!(decision, "APPROVED" | "AMENDED" | "REJECTED")
-        || (crate::hitl::is_answer_kind(&stored_kind) && decision == "SUBMITTED");
+    let resumes = !is_outside_action
+        && (is_gate
+            || matches!(decision, "APPROVED" | "AMENDED" | "REJECTED")
+            || (crate::hitl::is_answer_kind(&stored_kind) && decision == "SUBMITTED"));
     // One resume per parked run. The decision that moves the run PAUSED -> RUNNING owns it. A
     // decision that finds the run already resumed (or not waiting) is recorded and starts
     // nothing: the resume in flight reads it when it builds its inputs, or tells the task about
@@ -180,6 +188,18 @@ pub async fn decide_as(
             "[orchestrator] decision {} on run {} recorded without a second resume: the run is not parked (a resume of it is in flight)",
             record.request_id, record.run_id
         );
+    }
+
+    // An outside action waiting on this approval runs once on approve, or is denied
+    // (OA-R21, OA-R31). Nothing above resumed a run for it.
+    if is_outside_action {
+        tokio::spawn(crate::outside_action_confirm::after_approval(
+            state.store.clone(),
+            state.manager.clone(),
+            state.vault.clone(),
+            record.request_id.clone(),
+            decision.to_string(),
+        ));
     }
 
     let manager = state.manager.clone();

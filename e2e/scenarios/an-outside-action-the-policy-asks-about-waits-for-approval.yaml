@@ -30,7 +30,7 @@ then:
   - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, lacks: [tool=save_issue] } }
   - expect: { approval: pending, tool: linear__save_issue }
   - approve: { as: org-member }
-  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, has: [tool=save_issue], count: 1 } }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, with: "tool=save_issue", count: 1 } }
 guards:
   - vam:crates/vam-orchestrator/src/page_publish.rs
   - vam:crates/vam-orchestrator/src/api/pages.rs
@@ -121,5 +121,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-expectFail: { step: then.1, class: product }
-status: pending
+status: active

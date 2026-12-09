@@ -922,6 +922,60 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
 
+  /v1/pages/{id}/actions/confirm/{confirm_id}:
+    post:
+      summary: Confirm or cancel an outside-effect action
+      description: |
+        The owner's decision on a confirm the start route wrote (design `pages-actions.md` section
+        4). `cancel` sets the record `cancelled` and sends nothing. `confirm` runs the tool in the
+        Space's live session (starting one as a page-app call does) through the agent's policy:
+        AUTHORIZED runs it once through the effect journal, keyed from `confirm_id` (`done`);
+        an ask raises a normal approval request (`pending_approval`, the tool runs once on
+        approve, and a deny or timeout leaves it `denied`); a denial is `denied`; a session that
+        cannot start or a tool call that fails is `failed`. Only `done` sent the call.
+
+        An unknown `confirm_id`, one of another page, a deleted page or Space, and any caller who
+        is not the Space owner all get the same 404 and change nothing. A confirm past its
+        `expires_at` is 410; one already decided is 409, and nothing more is sent (two racing
+        decisions: one wins). Scope `sessions:write`; an App key is refused (403). Every error body
+        is the VamError shape plus `errorCode`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: confirm_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OutsideActionConfirmRequest" }
+      responses:
+        "200":
+          description: The decision was taken; `status` says how the action ended or that it waits on an approval.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OutsideActionConfirm" }
+        "400":
+          description: "`input_invalid`: `decision` is not `confirm` or `cancel`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `sessions:write`, or an App key." }
+        "404":
+          description: "`confirm_not_found`: unknown, another page's, page or Space deleted, or the caller is not the owner."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "409":
+          description: "`already_decided`: nothing more is sent."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "410":
+          description: "`confirm_expired`: the confirm was not answered in time; nothing was sent."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+
   /v1/pins:
     get:
       summary: List the caller's dashboard pins
@@ -10951,6 +11005,19 @@ components:
           additionalProperties: true
           description: The values the manifest entry declares. Nothing else from the page reaches the tool.
         idempotency_key: { type: string, minLength: 1, maxLength: 255 }
+    OutsideActionConfirmRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision: { type: string, enum: [confirm, cancel] }
+    OutsideActionConfirm:
+      type: object
+      required: [status, record_id]
+      properties:
+        status: { type: string, enum: [done, cancelled, pending_approval, denied, failed] }
+        record_id: { type: string, description: The call record of the action. }
+        approval_request_id: { type: string, description: "Set when `status` is `pending_approval`." }
+        result_summary: { type: string, description: "vamd's short text when `status` is `done`." }
     OutsideActionStart:
       type: object
       required: [confirm_id, expires_at, confirm]

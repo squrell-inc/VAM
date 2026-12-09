@@ -346,6 +346,9 @@ pub struct Engine {
     marketplace_root: Option<std::path::PathBuf>,
 }
 
+/// The step id vamd gives an app-page outside action's attempt (`outside_action_confirm.rs`).
+const OUTSIDE_ACTION_STEP: &str = "outside-action";
+
 impl Engine {
     pub fn new(api: Api, vamd: Box<dyn Vamd>, cfg: Cfg, pieces: Vec<WorldPiece>) -> Engine {
         Engine {
@@ -1890,6 +1893,32 @@ impl Engine {
         Ok(found)
     }
 
+    /// Pending approvals of app-page outside actions (step `outside-action`) listed for `key`
+    /// whose run this scenario did not start: vamd raises them under a system run, not a chat
+    /// run. Asked only when the scenario's own runs have none.
+    fn approvals_of_other_runs(&self, key: Option<&str>) -> Result<Vec<Value>, Fail> {
+        let known: std::collections::HashSet<&str> =
+            self.ctx.runs.iter().map(|r| r.run_id.as_str()).collect();
+        let mut found = Vec::new();
+        for v in self.approval_pages(key)? {
+            for a in v["approvals"].as_array().cloned().unwrap_or_default() {
+                let claims = if a.get("claims").is_some() {
+                    a["claims"].clone()
+                } else {
+                    a
+                };
+                let run = claims["runId"]["urn"].as_str().unwrap_or_default();
+                if !run.is_empty()
+                    && !known.contains(run)
+                    && claims["stepId"].as_str() == Some(OUTSIDE_ACTION_STEP)
+                {
+                    found.push(claims);
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// What a parked run waits on, when it has a pending approval or gate.
     fn parked_on(&self, run_id: &str, key: Option<&str>) -> Result<Option<String>, Fail> {
         Ok(self.listed_approvals(run_id, key)?.last().map(|c| {
@@ -1934,6 +1963,16 @@ impl Engine {
                     .rfind(|c| step.is_none_or(|st| c["stepId"].as_str() == Some(st)));
                 if let Some(c) = a {
                     found = Some((j, c));
+                    return Ok(Probe::Met);
+                }
+            }
+            if !gate && step.is_none() {
+                let key = match opts.as_.as_deref() {
+                    Some(a) => e.key_of(Some(a))?,
+                    None => e.run_key(last),
+                };
+                if let Some(c) = e.approvals_of_other_runs(key.as_deref())?.pop() {
+                    found = Some((last, c));
                     return Ok(Probe::Met);
                 }
             }
@@ -2682,7 +2721,10 @@ impl Engine {
                     }
                     let run_id = en.ctx.runs[i].run_id.clone();
                     let key = en.run_key(i);
-                    let all = en.pending_approvals(&run_id, gate, key.as_deref())?;
+                    let mut all = en.pending_approvals(&run_id, gate, key.as_deref())?;
+                    if all.is_empty() && !gate {
+                        all = en.approvals_of_other_runs(key.as_deref())?;
+                    }
                     *seen.borrow_mut() = all
                         .last()
                         .map(|c| c.to_string())

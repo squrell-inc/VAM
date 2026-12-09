@@ -511,8 +511,15 @@ pub async fn sweep_expired_approvals(
     let expired = store.expire_stale_approvals()?;
     let count = expired.len();
     // Expiry runs no finalizer, so the receipt is issued once the sessions are down.
-    let run_ids: Vec<String> = expired.iter().map(|a| a.run_id.clone()).collect();
+    let mut run_ids: Vec<String> = Vec::new();
     for approval in expired {
+        // An outside action's approval: the action is denied, and the session it waited in
+        // (an app session, or a person's live run) is left alone (OA-R31).
+        if crate::outside_action_confirm::is_outside_action_approval(store, &approval.request_id) {
+            crate::outside_action_confirm::after_approval_expired(store, &approval.request_id);
+            continue;
+        }
+        run_ids.push(approval.run_id.clone());
         let Some(session_id) = approval.session_id else {
             continue;
         };
