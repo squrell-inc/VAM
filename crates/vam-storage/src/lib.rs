@@ -4,6 +4,7 @@
 //! crate defines the barrier contract and a deterministic filesystem-backed
 //! implementation used by orchestration tests.
 
+pub mod app_data_state;
 pub mod backend;
 pub mod cache;
 pub mod cas;
@@ -48,7 +49,10 @@ pub use instruction_template::{
     SHIPPED_TEMPLATE_VERSION, SYSTEM_MD_REL_PATH,
 };
 pub use log_quota::{LogQuota, LogUsage, QuotaScope};
-pub use manifest::{ManifestFile, ManifestManager, MerkleManifest};
+pub use manifest::{
+    DataCheckpointError, DataLimits, DataUsage, ManifestFile, ManifestManager, MerkleManifest,
+    SubtreeCompose,
+};
 pub use owner_prefix::{
     agent_workspace_key, apply_agent_workspace_id, apply_owner_prefix, guest_id_suffix,
     owner_prefix_suffix, resolve_owned_workspace_id, IMPLICIT_OWNER_USER_ID, OWNER_PREFIX_SEP,
@@ -66,8 +70,8 @@ pub use vam_dir::{
 pub use workspace::{
     open_workspace_manager, open_workspace_manager_with, read_workspace_lock_holder,
     release_workspace_lock, skills_digest, skills_digest_from_dir, with_skills_writable,
-    Drive9Backend, DroppedEntry, DroppedSummary, EndBase, PreparedEnd, ReclaimReport,
-    WorkspaceManager, ROLLED_BACK_KEEP_CAP_BYTES,
+    DataCheckpoint, DataOverlay, Drive9Backend, DroppedEntry, DroppedSummary, EndBase, PreparedEnd,
+    ReclaimReport, WorkspaceManager, ROLLED_BACK_KEEP_CAP_BYTES,
 };
 pub use workspace_read::{
     list_workspace_files_from_head, normalize_workspace_file_path, read_workspace_file_from_head,

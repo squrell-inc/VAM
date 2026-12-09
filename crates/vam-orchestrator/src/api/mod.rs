@@ -24,6 +24,7 @@ pub mod me;
 pub mod models;
 pub mod node_notify;
 pub mod node_primary_agent;
+pub mod node_sharing;
 pub mod node_theme;
 pub mod notifications;
 pub mod org_secrets_admin;
@@ -261,6 +262,7 @@ pub fn router(state: AppState) -> Router {
         .merge(notifications::routes())
         .merge(contacts::routes())
         .merge(node_notify::routes())
+        .merge(node_sharing::routes())
         .merge(node_theme::routes())
         .merge(pages::routes())
         .merge(page_calls::routes())
@@ -3367,7 +3369,12 @@ async fn finalize_run_session(
         }
     };
     if let (Some(recorder), Some(summary)) = (recorder.as_ref(), end_summary.as_ref()) {
-        recorder.set_end_commit(&summary.files_hash, summary.base, &summary.dropped);
+        recorder.set_end_commit(
+            &summary.files_hash,
+            summary.base,
+            &summary.dropped,
+            &summary.kept_data,
+        );
     }
     let log_head = match recorder.as_ref() {
         Some(recorder) if stopped => recorder.record_stop().await,

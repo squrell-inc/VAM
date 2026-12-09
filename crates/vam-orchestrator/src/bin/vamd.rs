@@ -292,6 +292,10 @@ async fn main() {
         config.egress_passthrough_hosts.clone(),
     );
     vam_orchestrator::brokers::install_egress_max_bytes(config.egress_max_bytes);
+    vam_orchestrator::app_data::install_limits(vam_storage::DataLimits {
+        max_bytes: config.app_data_max_bytes,
+        max_entries: config.app_data_max_entries,
+    });
     vam_orchestrator::registry::install_registry_domains(registry_domains);
     let member_draft_agents_max = vam_orchestrator::member_draft::parse_member_draft_agents_max(
         std::env::var(vam_orchestrator::member_draft::ENV_MEMBER_DRAFT_AGENTS_MAX)
@@ -308,6 +312,11 @@ async fn main() {
     tracing::info!(
         egress_max_bytes = config.egress_max_bytes,
         "vamd per-session egress byte cap (0 = unlimited)"
+    );
+    tracing::info!(
+        app_data_max_bytes = config.app_data_max_bytes,
+        app_data_max_entries = config.app_data_max_entries,
+        "vamd data checkpoint limits"
     );
     // Scripted mock model for the E2E journeys (test only). Off unless
     // VAMD_E2E_MOCK_SCRIPTS names a directory; a bad directory stops vamd here.
@@ -1069,6 +1078,17 @@ async fn main() {
                 Ok(0) => {}
                 Ok(pruned) => tracing::info!("[vamd] pruned {} notification(s)", pruned),
                 Err(e) => tracing::error!("[vamd] notification prune error: {}", e),
+            }
+            // Share links (SL-R15): the read log keeps 90 days. An indexed delete on `day`.
+            match store_sweeper.prune_page_reads(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0),
+            ) {
+                Ok(0) => {}
+                Ok(pruned) => tracing::info!("[vamd] pruned {} page read log row(s)", pruned),
+                Err(e) => tracing::error!("[vamd] page read log prune error: {}", e),
             }
             match sweep_active_duration(&store_sweeper, &manager_sweeper, &sweeper_layout).await {
                 Ok(0) => {}

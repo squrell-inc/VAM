@@ -6,7 +6,7 @@ phase: 2a
 title: Pages store and viewer
 status: shipped
 shipped_at: 2026-12-09
-verified_at: 2026-12-09 (all requirements met; PG-R47 delivered by lane 4 AP-R35)
+verified_at: 2026-12-09 (all requirements met; PG-R47 delivered by lane 4 AP-R35, met in VAM PR 370)
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-artifacts-dashboard.md on feat/artifacts-dashboard (sections 2, 3 pages and page_versions, 4 less pins, 5, 6, 8 phase 1, 9); scope https://claude.ai/artifact/PbQ5RYeWmLjGpPbu3YfmuK

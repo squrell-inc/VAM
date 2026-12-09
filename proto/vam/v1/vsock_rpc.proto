@@ -348,6 +348,9 @@ message CommitTurnRequest {
   Digest checkpoint_digest = 2;
   uint32 round = 3;                       // Agent-loop round, 1-based
   bool wrote_files = 4;                   // A tool that may write files ran this round
+  // Data checkpoint: host reads only the session's data folders, no turn row,
+  // `round` ignored.
+  bool app_data = 5;
 }
 
 message CommitTurnResponse {

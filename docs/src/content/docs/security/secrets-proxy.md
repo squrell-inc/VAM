@@ -32,8 +32,13 @@ oversize-response-with-a-secret-never-reaches-the-guest`).
 | Storage | Each value is encrypted with AES-256-GCM under a 32-byte master key. | `crates/vam-orchestrator/src/secrets.rs:1223` |
 | Kinds | `inference` (model provider keys) and `egress` (keys swapped into outbound requests). | `secrets.rs:110-113` |
 | Scopes | Org scope and user scope. Environment import writes org scope only. | `secrets.rs:489-494` |
-| Master key | `VAMD_SECRETS_MASTER_KEY` (64 hex characters) if set. Otherwise a `secrets.key` file (0600) beside the state database, created on first start. | `secrets.rs:17`, `:1150-1182` |
+| Master key | `VAMD_SECRETS_MASTER_KEY` (64 hex characters) if set. Otherwise a `secrets.key` file (0600) beside the state database, created on first start. | `secrets.rs:17`, `:1474-1522` |
 | Import | With `VAMD_IMPORT_ENV_SECRETS=1`, well-known provider variables become org-scope secrets at start. A binding that already exists is skipped. | `secrets.rs:492-520` |
+
+In production, set `VAMD_SECRETS_MASTER_KEY` from your secret manager. The fallback key file sits
+beside the state database, so anyone who can copy the database can usually copy the key too; it is
+meant for development nodes. The key encrypts stored secrets only: app data folders (an app's
+`dataFolder`, kept across a stop) are workspace files and are not encrypted by it.
 
 The key file is the only copy of the key when the variable is unset. A lost key file means the
 stored values cannot be read. `crates/vam-orchestrator/tests/api_tests.rs` covers set, list, get and

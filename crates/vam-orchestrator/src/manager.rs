@@ -1202,6 +1202,7 @@ async fn handle_create_session(
     let storage_profile_id_clone2 = storage_profile_id.clone();
     let timer_materialize = timer.clone();
     let workspace_manager_materialize = workspace_manager.clone();
+    let store_app_data = store.clone();
     let seed_label = seed_label(&store, &session_id, &workspace_id);
     let seed_dir_for_materialize = resolve_seed_dir(&seed_label);
 
@@ -1337,6 +1338,24 @@ async fn handle_create_session(
                 })?;
 
             merge_shared(&timer_materialize, materialize_steps);
+
+            // The data folders HEAD's page.json files name, read once, under the workspace
+            // lease `materialize` took (DF-R3, DF-R5). Later code reads `app-data.json`.
+            // A failed read keeps no data folder (normal rollback, as before 5c) and
+            // does not fail the session start.
+            match crate::app_data::start_app_data(
+                &workspace_manager_materialize,
+                &workspace_id_clone2,
+                &session_id_clone2,
+            ) {
+                Ok(refused) => {
+                    crate::app_data::emit_refused(&store_app_data, &session_id_clone2, &refused)
+                }
+                Err(e) => tracing::warn!(
+                    session = %session_id_clone2,
+                    "app data folders not read at session start: {e}"
+                ),
+            }
 
             Ok(workspace_manager_materialize
                 .layout()
@@ -2154,24 +2173,51 @@ async fn handle_create_session(
 /// Settles a session's workspace and reports the outcome. A stop request is
 /// settled by rolling back to the last complete turn commit; every other end
 /// commits the live tree. A failed commit keeps the tree (never discards).
-fn settle_and_report(
+///
+/// `guest_gone`: the machine was already dead when the end began (its VMM gone, or its guest
+/// unreachable). An app session (no run) that ended that way is settled like a dead tree at
+/// restart: the live tree is committed with each data folder replaced by its newest checkpoint
+/// (DF-R15/DF-R16, option B, approved by Roshan 2026-12-09).
+pub(crate) fn settle_and_report(
     store: &SqliteWorkflowStore,
     workspace_manager: &vam_storage::WorkspaceManager,
     session_id: &str,
     workspace_id: &str,
+    guest_gone: bool,
 ) {
     let disposition = if store.session_ends.stop_requested(session_id) {
         crate::session_end::Disposition::Stopped
     } else {
         crate::session_end::Disposition::Live
     };
-    let outcome = crate::session_end::settle_workspace(
-        store,
-        workspace_manager,
-        session_id,
-        workspace_id,
-        disposition,
-    );
+    let dead_app_plan = (guest_gone && disposition == crate::session_end::Disposition::Live)
+        .then(|| {
+            crate::session_end::plan_dead_app_session(
+                store,
+                workspace_manager,
+                session_id,
+                workspace_id,
+            )
+        })
+        .flatten();
+    let outcome = match dead_app_plan {
+        Some(plan) => crate::session_end::settle_with_plan(
+            store,
+            workspace_manager,
+            session_id,
+            workspace_id,
+            disposition,
+            Some(plan),
+            false,
+        ),
+        None => crate::session_end::settle_workspace(
+            store,
+            workspace_manager,
+            session_id,
+            workspace_id,
+            disposition,
+        ),
+    };
     match &outcome {
         crate::session_end::SettleOutcome::Committed(hash) => println!(
             "[orchestrator] Committed workspace '{}' for session '{}' -> manifest {}",
@@ -2267,6 +2313,7 @@ async fn handle_terminate_session(
                     &workspace_manager,
                     &session_for_settle,
                     &workspace_id,
+                    false,
                 )
             })
             .await
@@ -2282,10 +2329,14 @@ async fn handle_terminate_session(
     let workspace_id = load_res.workspace_id.clone();
     let tap_device = load_res.tap_device.clone();
 
+    // A machine whose VMM is already gone is dead; a live one whose guest does not answer the
+    // shutdown is too (a guest crash with the VMM still up).
+    let mut guest_gone = load_res.vmm_pid.is_some() && !session_vm_is_live(&load_res);
     // Graceful guest shutdown: flush Drive9 before killing Firecracker.
     if session_vm_is_live(&load_res) {
         let vsock_path = vam_core::jail::vsock_uds_path(&vm_id);
         if let Err(e) = crate::driver::request_guest_shutdown(&vsock_path, 1).await {
+            guest_gone = true;
             eprintln!(
                 "[orchestrator] guest Shutdown RPC failed for session '{}': {} (proceeding with VMM kill)",
                 session_id, e
@@ -2384,6 +2435,7 @@ async fn handle_terminate_session(
                 &workspace_manager_shutdown,
                 &session_id_clone,
                 &workspace_id,
+                guest_gone,
             );
         }
 

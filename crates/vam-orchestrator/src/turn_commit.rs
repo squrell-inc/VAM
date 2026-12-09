@@ -87,6 +87,16 @@ pub struct TurnCommitRequest {
     pub wrote_files: bool,
 }
 
+/// What a committer needs to read a session's data folders into a checkpoint (DF-R8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataCheckpointRequest {
+    pub workspace_id: String,
+    pub session_id: String,
+    /// The session's data folders, from its `app-data.json` (never from HEAD): manifest paths.
+    pub dirs: Vec<String>,
+    pub limits: vam_storage::DataLimits,
+}
+
 /// Opaque handle to a snapshot taken by [`TurnCommitter::snapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotHandle(pub String);
@@ -121,6 +131,72 @@ pub trait TurnCommitter: Send + Sync {
 
     /// State of a recorded turn commit, if any.
     fn status(&self, run_id: &str, round: u32) -> Result<Option<TurnCommitState>, TurnCommitError>;
+
+    /// The data folders of a session, as `app-data.json` fixed them at its start (DF-R5). Empty
+    /// for a session with none. The default is unavailable (data checkpoints not enabled).
+    fn app_data_dirs(&self, _session_id: &str) -> Result<Vec<String>, TurnCommitError> {
+        Err(TurnCommitError::Unavailable(
+            "data checkpoints not enabled".into(),
+        ))
+    }
+
+    /// Reads the data folders into chunks and a manifest and stores them (DF-R8). The guest has
+    /// its filesystem frozen while this runs. Moves no pointer. Blocking.
+    fn checkpoint_data(
+        &self,
+        _request: &DataCheckpointRequest,
+    ) -> Result<vam_storage::DataCheckpoint, vam_storage::DataCheckpointError> {
+        Err(vam_storage::DataCheckpointError::ReadFailed(
+            vam_storage::Drive9Error::Layout("data checkpoints not enabled".into()),
+        ))
+    }
+
+    /// Moves the session's pointer in `app-data.json` to a manifest `checkpoint_data` stored
+    /// (DF-R9), under the session's lock. Blocking.
+    fn record_data_checkpoint(
+        &self,
+        _workspace_id: &str,
+        _session_id: &str,
+        _checkpoint: vam_storage::app_data_state::AppDataCheckpoint,
+    ) -> Result<(), TurnCommitError> {
+        Err(TurnCommitError::Unavailable(
+            "data checkpoints not enabled".into(),
+        ))
+    }
+}
+
+/// The data checkpoint methods of a committer that has a workspace manager.
+macro_rules! workspace_data_checkpoint {
+    () => {
+        fn app_data_dirs(&self, session_id: &str) -> Result<Vec<String>, TurnCommitError> {
+            vam_storage::app_data_state::read_app_data_state(self.workspaces.layout(), session_id)
+                .map(|state| state.dirs)
+                .map_err(|e| TurnCommitError::Snapshot(e.to_string()))
+        }
+
+        fn checkpoint_data(
+            &self,
+            request: &DataCheckpointRequest,
+        ) -> Result<vam_storage::DataCheckpoint, vam_storage::DataCheckpointError> {
+            self.workspaces.checkpoint_data(
+                &request.session_id,
+                &request.workspace_id,
+                &request.dirs,
+                &request.limits,
+            )
+        }
+
+        fn record_data_checkpoint(
+            &self,
+            workspace_id: &str,
+            session_id: &str,
+            checkpoint: vam_storage::app_data_state::AppDataCheckpoint,
+        ) -> Result<(), TurnCommitError> {
+            self.workspaces
+                .record_data_checkpoint(workspace_id, session_id, checkpoint)
+                .map_err(|e| TurnCommitError::Snapshot(e.to_string()))
+        }
+    };
 }
 
 /// Refuses every commit. The committer of backends that have none.
@@ -177,6 +253,8 @@ impl TurnCommitter for DirectoryTurnCommitter {
         // The snapshot already is a manifest.
         Box::pin(async move { Ok(handle.0) })
     }
+
+    workspace_data_checkpoint!();
 
     fn status(
         &self,
@@ -333,6 +411,8 @@ impl TurnCommitter for ImageTurnCommitter {
         Box::pin(async move { Ok(handle.0) })
     }
 
+    workspace_data_checkpoint!();
+
     fn status(
         &self,
         _run_id: &str,
@@ -358,6 +438,22 @@ pub fn resolve_stop_base(
     session_id: &str,
     workspace_id: &str,
 ) -> Result<Option<String>, vam_storage::Drive9Error> {
+    Ok(
+        resolve_stop_base_round(store, workspaces, run_id, session_id, workspace_id)?
+            .map(|(hash, _round)| hash),
+    )
+}
+
+/// [`resolve_stop_base`] with the round of the commit it settled on, which orders the base
+/// against a data checkpoint (DF-R9: the base is newer only when its round is higher than the
+/// checkpoint's `turn_round`).
+pub fn resolve_stop_base_round(
+    store: &SqliteWorkflowStore,
+    workspaces: &vam_storage::WorkspaceManager,
+    run_id: &str,
+    session_id: &str,
+    workspace_id: &str,
+) -> Result<Option<(String, u32)>, vam_storage::Drive9Error> {
     loop {
         let Some(row) = store
             .last_complete_turn_commit(run_id, session_id)
@@ -366,14 +462,14 @@ pub fn resolve_stop_base(
             return Ok(None);
         };
         let Some(round) = parse_image_token(&row.manifest_hash) else {
-            return Ok(Some(row.manifest_hash));
+            return Ok(Some((row.manifest_hash, row.round)));
         };
         match workspaces.resolve_turn_copy(session_id, workspace_id, round) {
             Ok(hash) => {
                 if let Err(e) = store.resolve_turn_commit_manifest(run_id, round, &hash) {
                     tracing::warn!("resolved manifest of {run_id}#{round} not stored: {e}");
                 }
-                return Ok(Some(hash));
+                return Ok(Some((hash, round)));
             }
             Err(vam_storage::Drive9Error::ImageCorrupt(why)) => {
                 tracing::error!(
@@ -868,7 +964,7 @@ impl SqliteWorkflowStore {
     }
 }
 
-fn refusal(code: i32, message: impl Into<String>) -> CommitTurnResponse {
+pub(crate) fn refusal(code: i32, message: impl Into<String>) -> CommitTurnResponse {
     CommitTurnResponse {
         accepted: false,
         error: Some(ErrorStatus {
@@ -902,6 +998,8 @@ impl ThreadLogHeads for NoLogHeads {
 
 /// Answer a guest `CommitTurn`.
 ///
+/// * With `app_data` set it is a data checkpoint, not a turn commit: see
+///   [`crate::app_data::handle_app_data_commit`]. It is answered before every check below.
 /// * The lease must belong to the run bound to `session_id`; the workspace and
 ///   thread come from the host's rows, never from the request.
 /// * `round` must be one the host recorder has seen a model request for, at
@@ -921,6 +1019,26 @@ pub async fn handle_commit_turn(
     session_id: &str,
     request: &CommitTurnRequest,
 ) -> CommitTurnResponse {
+    // A data checkpoint (DF-R8): not a turn commit. It runs before the digest, round and
+    // recorder checks, writes no `turn_commits` row and ignores `round`. It alone accepts an app
+    // session's lease (no run); every turn commit below needs a run's lease.
+    if request.app_data {
+        let run_id = match crate::run_checkpoint::bind_data_checkpoint_lease(
+            store,
+            session_id,
+            request.lease.as_ref(),
+        ) {
+            Ok(run_id) => run_id,
+            Err((code, message)) => return refusal(code, message),
+        };
+        return crate::app_data::handle_app_data_commit(
+            store,
+            committer,
+            session_id,
+            run_id.as_deref(),
+        )
+        .await;
+    }
     let bound = match bind_checkpoint_lease(store, session_id, request.lease.as_ref()) {
         Ok(bound) => bound,
         Err((code, message)) => return refusal(code, message),
