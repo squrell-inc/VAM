@@ -1,0 +1,59 @@
+# Proves: SL-R2, SL-R7, SL-R20
+id: an-org-page-reads-for-every-active-member
+title: An org page reads for every active member
+description: >
+  A member publishes a page, shares it with a named reader, then with the whole org (the named list is cleared). Another member reads it as a viewer. The bootstrap operator is never a reader and gets 404. The author reads it as owner.
+tags: [members]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages
+  - { piece: org-member, as: author }
+  - { piece: org-member, as: reader }
+when:
+  - chat: { text: "e2e-step:write-html Write the report", as: author }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-png Write the chart", thread: continue, as: author }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish the report", thread: continue, as: author }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: pageId } }
+  - identity-request: { as: author, credential: key, path: /v1/pages, status: 200, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: author, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, userIds: ["{reader.userId}"] } }
+  - identity-request: { as: author, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: org }, fields: { audience: org, users: [] } }
+then:
+  - identity-request: { as: reader, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { viewerMode: viewer } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 404 }
+  - identity-request: { as: author, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { viewerMode: owner } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run.
+  - identity-request: { as: author, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-orchestrator/src/pages.rs
+  - vam:crates/vam-orchestrator/src/page_share.rs
+  - vam:crates/vam-orchestrator/src/api/node_sharing.rs
+mock:
+  - when: { step: write-html, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: report.html
+          content: |
+            <!doctype html>
+            <html lang="en"><head><title>Q3 report</title>
+            <style>body{font-family:sans-serif}@media print{.noprint{display:none}}</style>
+            </head>
+            <body><h1>Q3 report</h1><img src="chart.png" alt="Revenue chart"><p class="noprint">Draft</p></body></html>
+  - when: { step: write-png, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args: { path: chart.png, content_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" }
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: report.html, kind: document, title: "Q3 report" } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

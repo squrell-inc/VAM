@@ -149,7 +149,7 @@ page-version GET) for waves 0b, 6 and 7 only. Both have approved specs and no co
 **Spec:** `spec/features/app-data/2-data-folder.md` (approved 2026-12-08, DF-R1 to DF-R31), design
 sections 2 to 6, 8 phase 5c and 9.
 **Plan:** approved 2026-12-08 10:41Z (coordinator, under Roshan's standing approval). Answers: Sonnet high for waves 1, 3, 4, 6 (Opus only after two stalls); main merges into feat/app-data need no owner word; open questions 3 to 5 as defaulted; class A flags accepted. DF-R15 change waits: settle with lane 4 at wave 4, then coordinator takes it to Roshan.
-**Status:** building. Merged into the lane: W0a PR 345, W1 PR 347, W2 PR 349, W3 PR 350 (2026-12-08). W4 (AD-5c.7, AD-5c.8) built on `claude/project-thread-r2rq2v`, awaiting merge. Group B waits for lanes 4 and 2a.
+**Status:** VERIFIED 2026-12-09. All 31 requirements met (spec status verified). Waves: W0a PR 345, W1 347, W2 349, W3 350, W4 351, W5 352, lane 4 catch-up 371, W0b+W6 375 (with a directory-backend cache fix in vam-storage: sessions no longer hardlink cache files), W7 with main merged in (lanes 1-4 released). Eight app data process scenarios green; the microVM guest-crash scenario stays pending on the image-backend publish issue lane 4's firecracker scenarios share. Spec changes approved by Roshan 2026-12-09: DF-R15/R16 option B, DF-R12 event on the publishing run, DF-R1 link wording. Ready for /release.
 **Follow-ups from reviews (minor, tracked):** (a) done in wave 4: `CallGuard` abandons an in-flight checkpoint read when the handler future is dropped, and `AppDataGate::seal` (called by `plan_end` for a `Stopped` end, before `app-data.json` is read) abandons a read in flight, waits for a pointer write that has begun and refuses later calls; (b) bound the guest's `guest_dial` while the frozen-section lock is held, so a hung dial can't block later sections; (c) early checkpoint failures (unreadable app-data.json, no thread scope, unavailable) write no `app_data_checkpoint_failed` event; (d) a fsync failure after the pointer rename reports ReadFailed though the pointer moved; (e) checkpoint lease bind needs a run, so app sessions without a run are refused (code 7) until wave 6. From the W4 review: (f) `app_data_kept` events fire in plan_end before the commit, so a failed commit can overstate them; (g) a corrupt app-data.json on the live dead-tree restart path commits with no event; (h) trailing-slash dir mismatch between data_kept and fell_back lists; (i) a gate entry made by seal() on a restart-path stop is never forgotten until vamd restarts. Item (a) done in W4.
 **Exit:** all nine scenarios below `active` and green (the firecracker one in the lane); every
 DF requirement `Proves` filled; docs note (DF-R27) merged.
@@ -317,14 +317,14 @@ Group B, after lanes 4 and 2a are on `feat/app-data`:
   session whose guest dies ends `Stopped` (open question 8). `storage/turn-commits.md`: one
   paragraph on data checkpoints. Acceptance: unit tests named in DF-R1, DF-R2, DF-R28, DF-R14;
   turns green the six lane 4 scenarios above, the firecracker one in the lane.
-- [ ] `AD-5c.11` Snapshot fields (DF-R22, DF-R23, DF-R24, DF-R25). Migration on lane 2a's `pages`:
+- [x] `AD-5c.11` Snapshot fields (DF-R22, DF-R23, DF-R24, DF-R25). Migration on lane 2a's `pages`:
   `snapshot_manifest TEXT NULL`, `snapshot_at INTEGER NULL`. After HEAD moves at a session end in
   a Space with app pages, read each app's snapshot file from the new HEAD; set both fields only
   for a JSON object within lane 4's 1 MiB cap, else keep the last good values. Lane 2a's page GET
   renders an app page with no live session from `snapshot_manifest` when set. Acceptance: unit
   tests "pages snapshot columns" and the refresh cases; turns green
   `a-bad-later-snapshot-keeps-the-last-good-one`.
-- [ ] `AD-5c.12` Template copy (DF-R26). Lane 4's copy writes no file under the copy's data
+- [x] `AD-5c.12` Template copy (DF-R26). Lane 4's copy writes no file under the copy's data
   folder and starts both snapshot fields null. Acceptance: unit test on the copy's fields; turns
   green `a-template-copy-starts-with-an-empty-data-folder` (open question 7).
 

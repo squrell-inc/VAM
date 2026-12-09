@@ -1025,7 +1025,7 @@ export interface paths {
         /**
          * List the caller's pages
          * @description The pages the caller owns, most recently updated first. Another member's page is never
-         *     listed. Filter by `spaceId` and `kind`. Scope `runs:write`; an App key is refused (403).
+         *     listed, and neither is a page shared with the caller. Filter by `spaceId` and `kind`. Scope `runs:write`; an App key is refused (403).
          *
          */
         get: {
@@ -1098,8 +1098,17 @@ export interface paths {
          * Read a page and one version
          * @description The page and its current version, or `?version=n`. `html` is the stored clean document;
          *     `clean` is the cleaner's page (css, body, fonts, actions, assets) that the frame mounts.
-         *     Read from the content store: no VM runs. A page the caller does not own is 404, as a
-         *     missing one is. Scope `runs:write`.
+         *     Read from the content store: no VM runs. Scope `runs:write`.
+         *
+         *     The owner reads any version and gets `viewerMode: owner` with `audience` and `shareUrl`
+         *     (`<appUrl>/p/<pageId>` from the node's `appUrl`, or null when none is set). Anyone else
+         *     reads only when the owner's audience lets them in: `audience` `users` and the caller is
+         *     named, or `org`, the node's `orgSharing` is on and the caller is an active user. They get
+         *     `viewerMode: viewer`, only the current version, and no `spaceId`, `path`, `audience`,
+         *     `shareUrl` or run id; `clean.warnings` is empty. A reader the check refuses, an
+         *     inactive owner and a missing page all answer the same 404. The audience is read fresh
+         *     on every call. A viewer's page read is counted once per reader per UTC day (assets are
+         *     not), shown to the owner on `GET /v1/pages/{id}/audience`.
          *
          */
         get: {
@@ -1145,7 +1154,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description No such page or version, or the caller does not own it. */
+                /** @description No such page or version, the caller is outside its audience, or a viewer asked for a version other than the current one. */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -1576,7 +1585,9 @@ export interface paths {
         /**
          * Fetch a page asset
          * @description The bytes of one asset of the current version, or of `?version=n`, with an allow-listed
-         *     `Content-Type` and `Cache-Control: private, immutable`. Scope `runs:write`.
+         *     `Content-Type` and `Cache-Control: private, immutable`. Scope `runs:write`. The owner and
+         *     the page's audience read it (the same check as `GET /v1/pages/{id}`, on every call); a
+         *     viewer gets only the current version.
          *
          */
         get: {
@@ -1632,7 +1643,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description No such page, version or asset, or the caller does not own it. */
+                /** @description No such page, version or asset, the caller is outside the audience, or a viewer asked for a version other than the current one. */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -1799,6 +1810,248 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/audience": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read who a page is shared with
+         * @description Owner only. The audience (`owner`, `users` or `org`), the named people, the node's
+         *     `orgSharing` switch, the share link and who opened the page in the last 90 days (one
+         *     entry per reader, most recent first, at most 200). Anyone else, and a missing page, is
+         *     404. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The audience. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageAudience"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set who a page is shared with
+         * @description Owner only. Stores the audience and answers the same body as `GET`. `owner` and `org`
+         *     delete the page's named people; `users` replaces them with `userIds` (1 to 50, an
+         *     active user each, never the owner, the seeded `operator` or `local`, or a `marketplace:`
+         *     row). A stored name deactivated since is dropped. It changes nothing on a run receipt.
+         *     `org` is refused with 403 `org_sharing_off` while the node's `orgSharing` switch is off.
+         *     Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutPageAudienceRequest"];
+                };
+            };
+            responses: {
+                /** @description The audience as stored. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageAudience"];
+                    };
+                };
+                /** @description `audience_invalid`: an unknown audience, `users` without 1 to 50 `userIds`, or an id that is unknown, deactivated, the owner's own, a seeded row or a `marketplace:` row. Nothing is changed. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, an App key, or `org_sharing_off`: `audience` is `org` while the node's `orgSharing` switch is off (the message starts `org_sharing_off`). Nothing is changed. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such page, or the caller does not own it. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/node/sharing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the node's sharing switch
+         * @description `orgSharing`, true until an org admin turns it off. While it is off a page shared with
+         *     the whole org reads as owner only and `PUT /v1/pages/{id}/audience` refuses `org`
+         *     (403 `org_sharing_off`); stored audiences are kept. Requires `users:admin`; an App key
+         *     is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The switch. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeSharing"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `users:admin`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set the node's sharing switch
+         * @description Stores `orgSharing` and answers as GET does. Requires `users:admin`. The body is exactly
+         *     `{orgSharing: bool}`. Idempotency-Key is required. An App key is refused (403).
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header: {
+                    /**
+                     * @description Unique UUID for safe request retries.
+                     * @example 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                     */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKeyHeader"];
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["NodeSharing"];
+                };
+            };
+            responses: {
+                /** @description The switch as stored. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NodeSharing"];
+                    };
+                };
+                /** @description The body is not JSON, or is not exactly `{orgSharing: bool}`, or the Idempotency-Key is missing. Nothing is changed. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `users:admin`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2125,6 +2378,114 @@ export interface paths {
                 };
             };
         };
+        trace?: never;
+    };
+    "/v1/pins/{id}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh a pinned card
+         * @description Starts a short agent run (`runs.source` `card_refresh:<pinId>`, at most 5 minutes) as the
+         *     pin's owner, and answers at once. A page pin runs the page's agent in its Space on the
+         *     page's refresh thread and republishes the same path; a tool card pin runs the pinned
+         *     run's agent in the pin's Space on a new thread and posts a new card from the same tool.
+         *     The pin shows `refresh.state` `running` until the run ends: `idle` with `refreshedAt`
+         *     when it published (or posted a new card), `failed` with a short `refresh.error` when it
+         *     failed, was stopped or ended without either. Scope `runs:write`.
+         *
+         *     Checks, in order: the pin is the caller's (404), it is not the Inbox (422), the
+         *     `Idempotency-Key` was not seen for this pin (it returns the first `{runId}`), the pin is
+         *     not already running (409), the per-card hourly cap (429), then the Space is free (409).
+         *     Every refusal starts nothing. `Idempotency-Key` is optional; without one each call is a
+         *     new attempt. If the owner may no longer use the agent the answer is the start refusal
+         *     (403 `agent_access_required`, or 404 for a hidden agent) and the pin is `failed` with
+         *     "agent no longer available".
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "Idempotency-Key"?: string;
+                };
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The refresh run started (or the first run of a repeated key). */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            runId: string;
+                        };
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, an App key, or `agent_access_required`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it (or the agent is hidden). */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `code` is `space_busy` (another run is live in the Space) or `refresh_running` (this pin is already refreshing). */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PinError"];
+                    };
+                };
+                /** @description `not_refreshable`: the Inbox tile has nothing to refresh. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `code` is `refresh_cap`: the pin has `VAMD_CARD_REFRESH_PER_HOUR` (default 4) refresh runs in the last hour. */
+                429: {
+                    headers: {
+                        /** @description Seconds until a refresh may start. */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PinError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/node/theme": {
@@ -14676,9 +15037,10 @@ export interface components {
             title: string;
             /** @enum {string|null} */
             size?: "s" | "m" | "l" | null;
-            spaceId: string;
-            /** @description The workspace path it was published from. */
-            path: string;
+            /** @description The owner's Space. Left out when a viewer reads the page. */
+            spaceId?: string;
+            /** @description The workspace path it was published from. Left out when a viewer reads the page. */
+            path?: string;
             agent: {
                 urn?: string;
                 name?: string;
@@ -14720,6 +15082,12 @@ export interface components {
             /** @enum {string} */
             size?: "s" | "m" | "l";
         };
+        PinError: {
+            /** @description `space_busy`, `refresh_running` or `refresh_cap`. */
+            code: string;
+            message: string;
+            retryable?: boolean;
+        };
         Pin: {
             /** @description `pn_` and 26 characters. */
             pinId: string;
@@ -14760,6 +15128,18 @@ export interface components {
             };
         };
         PageRead: {
+            /**
+             * @description `owner` for the page's owner, `viewer` for anyone else the audience lets in.
+             * @enum {string}
+             */
+            viewerMode: "owner" | "viewer";
+            /**
+             * @description Owner only; absent for a viewer.
+             * @enum {string}
+             */
+            audience?: "owner" | "users" | "org";
+            /** @description Owner only: `<appUrl>/p/<pageId>` from the node's `appUrl`, null when none is set. Absent for a viewer. */
+            shareUrl?: string | null;
             page: components["schemas"]["Page"];
             version: {
                 version: number;
@@ -14818,6 +15198,38 @@ export interface components {
             appMessage?: string;
             /** @description With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. */
             stderrTail?: string;
+        };
+        PageAudience: {
+            /** @enum {string} */
+            audience: "owner" | "users" | "org";
+            /** @description The active people the page is shared with by name (empty unless `audience` is `users`). */
+            users: components["schemas"]["Person"][];
+            /** @description The node switch. While it is off an `org` page reads as `owner`. */
+            orgSharing: boolean;
+            shareUrl: string | null;
+            /** @description Who opened the page in the last 90 days, one entry per reader, most recent first. */
+            readers: {
+                userId: string;
+                displayName: string;
+                /** Format: date-time */
+                firstAt: string;
+                /** Format: date-time */
+                lastAt: string;
+                /** @description Page reads in the window. */
+                count: number;
+                /** @description The version read last. */
+                version: number;
+            }[];
+        };
+        NodeSharing: {
+            /** @description Whether a page may be shared with the whole org. On by default. */
+            orgSharing: boolean;
+        };
+        PutPageAudienceRequest: {
+            /** @enum {string} */
+            audience: "owner" | "users" | "org";
+            /** @description Required for `users`; ignored for `owner` and `org`. */
+            userIds?: string[];
         };
         ThemeFont: {
             name: string;
