@@ -1352,6 +1352,104 @@ mod tests {
             .unwrap());
     }
 
+    /// OA-R19 (security): after a confirm seeded the owner's connector tools onto an app
+    /// session and bound a system run to it, guest code in that session (a page-app handler)
+    /// that asks port 52 for one of those tools is refused, even under a policy that allows it.
+    /// vamd's own confirm path, and a run's session, are decided by the policy as before.
+    #[test]
+    fn outside_action_app_session_guest_cannot_use_seeded_connector_tools() {
+        let w = world();
+        let app = "sess-app-guest";
+        let run_session = "sess-run-guest";
+        w.store
+            .create_user_with_role(OWNER, "owner", crate::users::UserRole::Member)
+            .unwrap();
+        w.store
+            .create_app_session(app, "k", "vm-app", &w.space_id, OWNER, 64)
+            .unwrap();
+        w.store
+            .create_session(run_session, None, "vm-run", "ws-run", "default")
+            .unwrap();
+        let entry = crate::session::ToolCatalogEntry {
+            tool_name: "linear__save_issue".to_string(),
+            command: "host".to_string(),
+            entrypoint: vam_spec::validation::mcp_adapter_id("linear", "save_issue"),
+            digest: String::new(),
+            side_effect: vam_spec::v1::SideEffectClass::MutableExternal as i32,
+            skill_name: String::new(),
+            approval_required: false,
+        };
+        let confirm_id = start(&w, "k-guest", 300);
+        for session in [app, run_session] {
+            let mut catalog = crate::session::builtin_tool_catalog();
+            catalog.push(entry.clone());
+            w.store.record_tool_catalog(session, &catalog).unwrap();
+        }
+        // As the confirm leaves the app session: a system run bound to it.
+        let run_id = bind_system_run(
+            &w.store,
+            app,
+            "urn:vam:agent:x",
+            &w.space_id,
+            OWNER,
+            &confirm_id,
+        )
+        .unwrap();
+        let ctx = |session: &str| {
+            crate::security::SessionSecurityContext::new(
+                session.to_string(),
+                "urn:vam:agent:x".to_string(),
+                "permit(principal, action, resource);",
+                vam_security::PolicyMode::Enforce,
+                1,
+                ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]),
+                None,
+                Arc::new(vam_inference::SessionBudget::new(None)),
+            )
+            .unwrap()
+        };
+        let request = |call_id: &str| ToolIntentRequest {
+            lease: Some(lease_for(&run_id, &confirm_id, now_secs() + 60)),
+            tool_name: "linear__save_issue".to_string(),
+            arguments: Some(prost_types::Struct::default()),
+            arguments_digest: None,
+            script_digest: None,
+            call_id: call_id.to_string(),
+        };
+        let clear = || crate::connector_park::ConnectorGate::Clear;
+        let disposition =
+            |r: &vam_spec::v1::ToolIntentResponse| Disposition::try_from(r.disposition).unwrap();
+
+        // The guest of the app session: refused, no token.
+        let guest = crate::brokers::guest_tool_intent(&ctx(app), &w.store, request("g-1"), clear());
+        assert_eq!(disposition(&guest), Disposition::Denied);
+        assert!(guest.capability_token.is_none());
+        assert!(crate::brokers::app_session_refuses(
+            &w.store,
+            app,
+            "linear__save_issue"
+        ));
+        // A built-in tool of the app session is decided as before.
+        assert!(!crate::brokers::app_session_refuses(
+            &w.store,
+            app,
+            "read_file"
+        ));
+
+        // The same policy authorizes vamd's own call after the owner confirmed (the leak the
+        // guard closes), and a run's session is unchanged.
+        let host = ctx(app).handle_tool_intent_request(&w.store, request("h-1"));
+        assert_eq!(disposition(&host), Disposition::Authorized);
+        let run =
+            crate::brokers::guest_tool_intent(&ctx(run_session), &w.store, request("r-1"), clear());
+        assert_eq!(disposition(&run), Disposition::Authorized);
+        assert!(!crate::brokers::app_session_refuses(
+            &w.store,
+            run_session,
+            "linear__save_issue"
+        ));
+    }
+
     /// OA-R27: once the journal row of a confirm is `sent`, a later execute with its token is
     /// answered from the row and never sent again (the session or VM ended in between).
     #[test]
