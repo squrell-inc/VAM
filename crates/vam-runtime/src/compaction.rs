@@ -129,7 +129,7 @@ impl Cut {
     }
 }
 
-/// Where to cut `messages` (system message first). `task_user` is the index of
+/// Where to cut `messages` (system messages first). `task_user` is the index of
 /// the current user message, if known. `window` is in tokens. `None` when
 /// there is nothing to summarise.
 pub fn plan_cut(
@@ -138,11 +138,13 @@ pub fn plan_cut(
     window: Option<u64>,
     keep_rounds: usize,
 ) -> Option<Cut> {
-    if messages.len() < 3 || messages.first().map(|m| m.role.as_str()) != Some("system") {
+    // The leading system messages (one or two, HB-R23) are the prompt: never summarised.
+    let lead = crate::instruction::leading_system_count(messages);
+    if lead == 0 || messages.len() < lead + 2 {
         return None;
     }
     // Valid boundaries: not a tool result, and something before it to summarise.
-    let boundaries: Vec<usize> = (2..messages.len())
+    let boundaries: Vec<usize> = (lead + 1..messages.len())
         .filter(|i| messages[*i].role != "tool")
         .collect();
     if boundaries.is_empty() {
@@ -228,15 +230,16 @@ pub fn cap_round_results(round: &mut [ChatMessage], window: Option<u64>) -> usiz
     cut
 }
 
-/// The messages after a compaction: the system message, the summary, the tail.
+/// The messages after a compaction: the system messages, the summary, the tail.
 pub fn compacted_messages(
     messages: &[ChatMessage],
     cut: Cut,
     summary_text: &str,
 ) -> Vec<ChatMessage> {
-    let summary = spec::summary_message(summary_text, &messages[1..cut.keep_from]);
-    let mut out = Vec::with_capacity(messages.len() - cut.keep_from + 2);
-    out.push(messages[0].clone());
+    let lead = crate::instruction::leading_system_count(messages);
+    let summary = spec::summary_message(summary_text, &messages[lead..cut.keep_from]);
+    let mut out = Vec::with_capacity(messages.len() - cut.keep_from + lead + 1);
+    out.extend_from_slice(&messages[..lead]);
     out.push(summary);
     out.extend_from_slice(&messages[cut.keep_from..]);
     out
@@ -511,5 +514,27 @@ mod tests {
         assert_eq!(req.len(), 4);
         assert!(spec::is_instruction(&req[3]));
         assert!(req[3].content.contains("- [ ] a"));
+    }
+
+    #[test]
+    fn compaction_keeps_both_system_messages() {
+        let mut messages = vec![
+            m("system", "STATIC"),
+            m("system", "PER RUN"),
+            m("user", "task"),
+        ];
+        for n in 0..6 {
+            messages.push(m("assistant", &format!("step {n} {}", "x".repeat(4000))));
+            messages.push(m("user", &format!("more {n}")));
+        }
+        let cut = plan_cut(&messages, Some(2), Some(2_000), 1).expect("a cut");
+        assert!(cut.keep_from > 2, "the cut never falls inside the prompt");
+        let out = compacted_messages(&messages, cut, "SUMMARY");
+        assert_eq!(out[0].content, "STATIC");
+        assert_eq!(out[1].content, "PER RUN");
+        assert_eq!(out[2].role, "user");
+        assert!(out[2].content.contains("SUMMARY"));
+        assert_eq!(out.iter().filter(|m| m.role == "system").count(), 2);
+        assert!(!out[2].content.contains("PER RUN"));
     }
 }

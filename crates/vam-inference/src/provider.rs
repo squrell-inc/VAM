@@ -1300,13 +1300,26 @@ fn build_anthropic_body_capped(
     max_output_tokens: u32,
 ) -> serde_json::Value {
     let explicit = plan.mode == CacheMode::ExplicitBreakpoints;
-    let system_text = request
+    // Each non-empty system message is its own block, in order (HB-R17): the static one and the
+    // per-run one cache apart.
+    let system_texts: Vec<&str> = request
         .messages
         .iter()
-        .filter(|m| m.role == "system")
+        .filter(|m| m.role == "system" && !m.content.is_empty())
         .map(|m| m.content.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n");
+        .collect();
+    // A recitation note on the note lane is not stored: the moving mark sits before it (HB-R18).
+    let note_lane = request
+        .context_hint
+        .as_ref()
+        .is_some_and(|h| h.lane == vam_spec::v1::context_hint::Lane::Note as i32);
+    let unstored_note = request
+        .messages
+        .last()
+        .filter(|m| note_lane && vam_spec::compaction::is_recitation_note(m))
+        .map(|m| m as *const vam_spec::v1::ChatMessage);
+    // (API message, block) of the last block that may carry the moving mark.
+    let mut moving_target: Option<(usize, usize)> = None;
 
     let mut messages: Vec<serde_json::Value> = Vec::new();
     fn push_blocks(
@@ -1329,6 +1342,14 @@ fn build_anthropic_body_capped(
     }
 
     for msg in request.messages.iter().filter(|m| m.role != "system") {
+        let is_note = unstored_note.is_some_and(|p| std::ptr::eq(p, msg));
+        let before = (
+            messages.len(),
+            messages
+                .last()
+                .and_then(|m| m["content"].as_array())
+                .map_or(0, Vec::len),
+        );
         match msg.role.as_str() {
             "assistant" => {
                 let mut blocks = Vec::new();
@@ -1370,6 +1391,11 @@ fn build_anthropic_body_capped(
                 push_blocks(&mut messages, "user", blocks);
             }
         }
+        if !is_note {
+            if let Some(found) = last_markable_since(&messages, before) {
+                moving_target = Some(found);
+            }
+        }
     }
 
     let max_tokens = output_cap(
@@ -1384,15 +1410,21 @@ fn build_anthropic_body_capped(
         "stream": true,
         "max_tokens": max_tokens,
     });
-    if !system_text.is_empty() {
-        body["system"] = serde_json::json!([{
-            "type": "text",
-            "text": system_text,
-        }]);
+    if !system_texts.is_empty() {
+        let mut blocks: Vec<serde_json::Value> = system_texts
+            .iter()
+            .map(|text| serde_json::json!({ "type": "text", "text": text }))
+            .collect();
         if explicit {
-            // Tools render before system, so this marker caches both.
-            body["system"][0]["cache_control"] = cache_marker(plan.static_ttl);
+            // Tools render before system, so the first marker caches both. The last block (the
+            // per-run one, frozen for the run) gets its own marker with the same TTL; any block
+            // between them gets none, so a body never carries more than 4 markers.
+            blocks[0]["cache_control"] = cache_marker(plan.static_ttl);
+            if let Some(last) = blocks.last_mut() {
+                last["cache_control"] = cache_marker(plan.static_ttl);
+            }
         }
+        body["system"] = serde_json::json!(blocks);
     }
     if !request.tools.is_empty() {
         let mut tools: Vec<serde_json::Value> = request
@@ -1406,7 +1438,7 @@ fn build_anthropic_body_capped(
                 })
             })
             .collect();
-        if explicit && system_text.is_empty() {
+        if explicit && system_texts.is_empty() {
             // No system block: the static marker goes on the last tool.
             if let Some(last) = tools.last_mut() {
                 last["cache_control"] = cache_marker(plan.static_ttl);
@@ -1415,18 +1447,53 @@ fn build_anthropic_body_capped(
         body["tools"] = serde_json::json!(tools);
     }
     if explicit {
-        // Moving breakpoint: the last block of the last message. The longer
-        // TTL (static) comes first in render order, as the API requires.
-        if let Some(block) = body["messages"]
-            .as_array_mut()
-            .and_then(|m| m.last_mut())
-            .and_then(|m| m["content"].as_array_mut())
-            .and_then(|c| c.last_mut())
-        {
-            block["cache_control"] = cache_marker(plan.moving_ttl);
+        // Moving breakpoint: the last markable block of the last stored message, never a
+        // recitation note or a thinking block (HB-R18). The longer TTL (static) comes first in
+        // render order, as the API requires.
+        if let Some((m, b)) = moving_target {
+            if let Some(block) = body["messages"]
+                .as_array_mut()
+                .and_then(|msgs| msgs.get_mut(m))
+                .and_then(|msg| msg["content"].as_array_mut())
+                .and_then(|c| c.get_mut(b))
+            {
+                block["cache_control"] = cache_marker(plan.moving_ttl);
+            }
         }
     }
     body
+}
+
+/// A block the moving cache mark may sit on: text, tool use or tool result (never thinking).
+fn is_markable_block(block: &serde_json::Value) -> bool {
+    matches!(
+        block["type"].as_str(),
+        Some("text" | "tool_use" | "tool_result")
+    )
+}
+
+/// The last markable block added since `before` (`(API messages, blocks in the last one)` as
+/// they were), searching back from the end.
+fn last_markable_since(
+    messages: &[serde_json::Value],
+    before: (usize, usize),
+) -> Option<(usize, usize)> {
+    let (before_len, before_blocks) = before;
+    let first = before_len.saturating_sub(1);
+    for m in (first..messages.len()).rev() {
+        let blocks = messages[m]["content"].as_array()?;
+        let start = if m + 1 == before_len {
+            before_blocks
+        } else {
+            0
+        };
+        for b in (start..blocks.len()).rev() {
+            if is_markable_block(&blocks[b]) {
+                return Some((m, b));
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -2766,6 +2833,167 @@ data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usa
 
     fn count_markers(v: &serde_json::Value) -> usize {
         v.to_string().matches("cache_control").count()
+    }
+
+    fn explicit_long() -> ModelCatalogEntry {
+        entry_with(
+            "anthropic",
+            CacheMode::ExplicitBreakpoints,
+            CacheRetention::Long,
+        )
+    }
+
+    /// `two_turn_request` with the prompt split into a static and a per-run system message.
+    fn split_request(per_run: &str) -> InferenceRequest {
+        let mut request = two_turn_request();
+        request.messages[0] = msg("system", "You are an agent.");
+        request.messages.insert(1, msg("system", per_run));
+        request
+    }
+
+    #[test]
+    fn anthropic_body_sends_each_system_message_as_a_marked_block() {
+        let entry = explicit_long();
+        let body = build_anthropic_body(
+            &split_request("\n\n## Pinned context\nA"),
+            "m",
+            &plan_for(&entry),
+        );
+        let system = body["system"].as_array().unwrap();
+        assert_eq!(system.len(), 2);
+        assert_eq!(system[0]["text"], "You are an agent.");
+        assert_eq!(system[1]["text"], "\n\n## Pinned context\nA");
+        let long = serde_json::json!({ "type": "ephemeral", "ttl": "1h" });
+        assert_eq!(system[0]["cache_control"], long);
+        assert_eq!(system[1]["cache_control"], long);
+        assert_eq!(
+            count_markers(&body),
+            3,
+            "two system marks and the moving one"
+        );
+        // More than two: each its own block, marks only on the first and the last.
+        let mut three = split_request("B");
+        three.messages.insert(2, msg("system", "C"));
+        let body = build_anthropic_body(&three, "m", &plan_for(&entry));
+        let system = body["system"].as_array().unwrap();
+        assert_eq!(system.len(), 3);
+        assert!(system[1].get("cache_control").is_none());
+        // The downgrade retry carries none.
+        let body = build_anthropic_body(&three, "m", &plan_for(&entry).downgraded());
+        assert_eq!(count_markers(&body), 0);
+        // No system message: the static mark stays on the last tool.
+        let mut bare = two_turn_request();
+        bare.messages.remove(0);
+        let body = build_anthropic_body(&bare, "m", &plan_for(&entry));
+        assert!(body.get("system").is_none());
+        assert!(body["tools"].as_array().unwrap().last().unwrap()["cache_control"].is_object());
+    }
+
+    #[test]
+    fn anthropic_body_never_carries_more_than_four_marks() {
+        let entry = explicit_long();
+        for n in 0..6 {
+            let mut request = two_turn_request();
+            for i in 0..n {
+                request
+                    .messages
+                    .insert(1, msg("system", &format!("extra {i}")));
+            }
+            let body = build_anthropic_body(&request, "m", &plan_for(&entry));
+            assert!(count_markers(&body) <= 4, "{n} extra system messages");
+        }
+    }
+
+    #[test]
+    fn two_people_send_the_same_static_block() {
+        let entry = explicit_long();
+        let ann = build_anthropic_body(
+            &split_request("\n\n## Pinned context\nAnn"),
+            "m",
+            &plan_for(&entry),
+        );
+        let bob = build_anthropic_body(
+            &split_request("\n\n## Pinned context\nBob"),
+            "m",
+            &plan_for(&entry),
+        );
+        assert_eq!(ann["system"][0].to_string(), bob["system"][0].to_string());
+        assert_eq!(ann["tools"].to_string(), bob["tools"].to_string());
+        assert_ne!(ann["system"][1], bob["system"][1]);
+    }
+
+    #[test]
+    fn moving_mark_sits_before_the_recitation_note() {
+        let entry = explicit_long();
+        let mut request = two_turn_request();
+        request
+            .messages
+            .push(vam_spec::compaction::recitation_note("1. read\n2. write"));
+        request.context_hint = Some(vam_spec::v1::ContextHint {
+            lane: vam_spec::v1::context_hint::Lane::Note as i32,
+            ..Default::default()
+        });
+        let body = build_anthropic_body(&request, "m", &plan_for(&entry));
+        let messages = body["messages"].as_array().unwrap();
+        // "Continue." and the note merge into one user message: the mark is on "Continue.".
+        let last = messages.last().unwrap()["content"].as_array().unwrap();
+        let note = last.last().unwrap();
+        assert!(note["text"].as_str().unwrap().contains("1. read"));
+        assert!(
+            note.get("cache_control").is_none(),
+            "the note is after the mark"
+        );
+        let before = &last[last.len() - 2];
+        assert_eq!(before["text"], "Continue.");
+        assert_eq!(
+            before["cache_control"],
+            serde_json::json!({ "type": "ephemeral" })
+        );
+        assert_eq!(count_markers(&body), 2);
+        // Without the note label the last block carries the mark, as before.
+        request.context_hint = None;
+        let body = build_anthropic_body(&request, "m", &plan_for(&entry));
+        let last = body["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(last.last().unwrap()["cache_control"].is_object());
+    }
+
+    #[test]
+    fn moving_mark_skips_thinking_blocks() {
+        let messages = vec![serde_json::json!({
+            "role": "assistant",
+            "content": [
+                { "type": "text", "text": "a" },
+                { "type": "tool_use", "id": "t", "name": "x", "input": {} },
+                { "type": "thinking", "thinking": "hm", "signature": "s" },
+                { "type": "redacted_thinking", "data": "d" }
+            ]
+        })];
+        assert_eq!(last_markable_since(&messages, (0, 0)), Some((0, 1)));
+        assert!(!is_markable_block(
+            &serde_json::json!({ "type": "thinking" })
+        ));
+        assert!(!is_markable_block(
+            &serde_json::json!({ "type": "redacted_thinking" })
+        ));
+        let only = vec![serde_json::json!({
+            "role": "assistant",
+            "content": [{ "type": "thinking", "thinking": "hm" }]
+        })];
+        assert_eq!(last_markable_since(&only, (0, 0)), None);
+    }
+
+    #[test]
+    fn openai_body_keeps_both_system_messages() {
+        let entry = entry_with("openrouter", CacheMode::Implicit, CacheRetention::Short);
+        let body = build_openai_body(&split_request("PER RUN"), &entry, &plan_for(&entry));
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[0]["content"], "You are an agent.");
+        assert_eq!(messages[1]["role"], "system");
+        assert_eq!(messages[1]["content"], "PER RUN");
     }
 
     #[test]

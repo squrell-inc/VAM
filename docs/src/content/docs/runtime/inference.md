@@ -13,6 +13,9 @@ proves:
   - crates/vam-inference/src/provider.rs::anthropic_max_tokens_comes_from_the_entry
   - crates/vam-inference/src/provider.rs::openai_compatible_keeps_4096_without_a_cap
   - crates/vam-inference/src/provider.rs::a_guest_value_never_exceeds_the_entry_cap
+  - crates/vam-inference/src/provider.rs::anthropic_body_sends_each_system_message_as_a_marked_block
+  - crates/vam-inference/src/provider.rs::moving_mark_sits_before_the_recitation_note
+  - the-pinned-brief-rides-in-the-second-system-message
   - crates/vam-inference/src/provider.rs::test_openai_sse_parsing
   - crates/vam-inference/src/provider.rs::test_anthropic_sse_parsing
   - crates/vam-inference/src/provider.rs::vercel_gateway_auto_sets_provider_options
@@ -87,6 +90,24 @@ recorded events are checked on recorded smoke runs by `crates/vam-e2e/tests/usag
 breakpoints for Anthropic (and Anthropic models through OpenRouter), a cache key for OpenAI, gateway `auto` for
 Anthropic and MiniMax models through Vercel, and nothing extra for any other provider. Proved by the unit test
 `default_modes`.
+
+The guest sends its system prompt as two `system` messages: a static one (the template, the agent's
+instructions, tools and skills inventory, the playbook offer) and a per-run one (the pinned context, then the
+memory map), the second only when it has text. Joined with nothing they are the single prompt older guests sent,
+so the host's system digest is unchanged. The Anthropic provider sends each system message as its own block, in
+order. Under explicit breakpoints the first and the last system block each carry a mark with the static TTL (tools
+render before system, so the first mark caches the tools too); blocks between them carry none, and a body never
+carries more than four marks. Two people running the same agent version, with the same tools, therefore send the
+same static block and can share its cache, unless the agent offers `delegate_run` or `ask_person`, whose text
+differs per person.
+
+The moving mark sits on the last block that may carry one (text, tool use or tool result, never a thinking
+block) of the last stored message. A todo recitation note on the note lane is not stored: the mark sits on the
+message before it, so the note always comes after the mark and never breaks the cache. The OpenAI-compatible
+provider sends both system messages as they are, with its own marking rule. Proved by the unit tests
+`anthropic_body_sends_each_system_message_as_a_marked_block`, `anthropic_body_never_carries_more_than_four_marks`,
+`two_people_send_the_same_static_block`, `moving_mark_sits_before_the_recitation_note` and
+`openai_body_keeps_both_system_messages`, and by the scenario `the-pinned-brief-rides-in-the-second-system-message`.
 
 ## The mock model
 

@@ -38,6 +38,9 @@
 //! - `offersTool`: the request offers a tool with this name (the request's tool list, not a
 //!   description).
 //! - `systemContains`: a substring of the `content` of any `system` message in the request.
+//! - `systemAt`: `{ index, contains, lacks }` (or a list of them): the `system` message at that
+//!   position, counted from 0 among system messages, holds every `contains` text and none of the
+//!   `lacks` texts. A missing message lacks everything.
 //! - `afterTool` / `notAfterTool`: a tool result from this tool does (or does not) appear among the
 //!   messages after the labelled message and before the last one. Without a labelled message the
 //!   scope is the whole conversation.
@@ -124,6 +127,54 @@ pub struct MockCondition {
     /// A substring of the `content` of any `system` message. A list holds several substrings,
     /// each of which must be in some `system` message.
     pub system_contains: Option<TextOrList>,
+    /// The `system` message at a position (counted from 0 among system messages) holds every
+    /// `contains` text and none of the `lacks` texts (HB2). A missing message holds nothing, so
+    /// it lacks everything. One entry or a list (all must hold).
+    pub system_at: Option<OneOrMany<MockSystemAt>>,
+}
+
+/// `systemAt`: see [`MockCondition::system_at`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MockSystemAt {
+    pub index: usize,
+    pub contains: Option<TextOrList>,
+    pub lacks: Option<TextOrList>,
+}
+
+impl MockSystemAt {
+    fn holds(&self, messages: &[ChatMessage]) -> bool {
+        let text = messages
+            .iter()
+            .filter(|m| m.role == "system")
+            .nth(self.index)
+            .map(|m| m.content.as_str());
+        let has = |needle: &String| text.is_some_and(|t| t.contains(needle.as_str()));
+        self.contains
+            .as_ref()
+            .is_none_or(|want| want.texts().iter().all(has))
+            && self
+                .lacks
+                .as_ref()
+                .is_none_or(|not| !not.texts().iter().any(has))
+    }
+}
+
+/// One value, or a list of them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum OneOrMany<T> {
+    One(T),
+    Many(Vec<T>),
+}
+
+impl<T> OneOrMany<T> {
+    pub fn items(&self) -> &[T] {
+        match self {
+            OneOrMany::One(t) => std::slice::from_ref(t),
+            OneOrMany::Many(v) => v,
+        }
+    }
 }
 
 /// One text, or a list of texts (all must hold).
@@ -502,6 +553,19 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
             return Err("systemContains must not be empty".to_string());
         }
     }
+    if let Some(at) = &when.system_at {
+        for a in at.items() {
+            let texts = || {
+                a.contains
+                    .iter()
+                    .chain(a.lacks.iter())
+                    .flat_map(|l| l.texts().iter())
+            };
+            if texts().next().is_none() || texts().any(|t| t.is_empty()) {
+                return Err("systemAt needs a non-empty contains or lacks".to_string());
+            }
+        }
+    }
     if let Some(d) = &when.tool_described {
         if d.tool.is_empty() || d.contains.is_empty() {
             return Err("toolDescribed needs a tool and a non-empty contains".to_string());
@@ -756,6 +820,10 @@ fn condition_holds(
                     .any(|m| m.role == "system" && m.content.contains(needle.as_str()))
             })
         })
+        && when
+            .system_at
+            .as_ref()
+            .is_none_or(|at| at.items().iter().all(|a| a.holds(messages)))
         && when.tool_described.as_ref().is_none_or(|want| {
             tools
                 .iter()
@@ -1693,6 +1761,39 @@ mod tests {
         assert!(MockScripts::from_scripts(vec![bad]).is_err());
         let bad = script(
             r#"{"id":"b","rules":[{"when":{"systemContains":["a",""]},"reply":{"text":"x"}}]}"#,
+        );
+        assert!(MockScripts::from_scripts(vec![bad]).is_err());
+    }
+
+    #[test]
+    fn system_at_reads_one_system_message_by_position() {
+        let s = script(
+            r###"{"id":"p","rules":[
+              {"when":{"systemAt":[{"index":0,"lacks":"## Pinned context"},{"index":1,"contains":["## Pinned context","German"]}]},"reply":{"text":"second"}},
+              {"when":{"systemAt":{"index":1,"lacks":"## Pinned context"}},"reply":{"text":"absent"}},
+              {"reply":{"text":"other"}}]}"###,
+        );
+        MockScripts::from_scripts(vec![s.clone()]).expect("valid");
+        let text = |msgs: &[ChatMessage]| plan_reply(&s, &[], msgs).unwrap().text;
+        let split = [
+            message("system", "STATIC"),
+            message("system", "## Pinned context\nGerman"),
+            message("user", "hi"),
+        ];
+        let joined = [
+            message("system", "STATIC ## Pinned context\nGerman"),
+            message("user", "hi"),
+        ];
+        let none = [message("system", "STATIC"), message("user", "hi")];
+        assert_eq!(text(&split), "second");
+        assert_eq!(
+            text(&joined),
+            "absent",
+            "no second message: it lacks everything"
+        );
+        assert_eq!(text(&none), "absent");
+        let bad = script(
+            r#"{"id":"b","rules":[{"when":{"systemAt":{"index":0}},"reply":{"text":"x"}}]}"#,
         );
         assert!(MockScripts::from_scripts(vec![bad]).is_err());
     }

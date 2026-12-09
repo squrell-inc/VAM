@@ -49,47 +49,47 @@ None. No new route, tool, event kind or proto field. The guest sends two `system
 
 **HB-R15.** WHEN the guest builds its system prompt at run start, follow-up or resume, THE SYSTEM SHALL send it as two `system` messages at the head of the list. The first (static) holds the rendered template and the playbook offer section, in today's order. The second (per run) holds the pinned context section and then the memory map section (`instruction.rs:652-686`). The two texts joined with nothing SHALL equal today's single prompt. When the per-run text is empty, only the first message is sent.
 Scenario: `the-pinned-brief-rides-in-the-second-system-message` (new); unit test `system_prompt_splits_into_static_and_per_run` (new)
-Status: pending
+Status: met
 
 **HB-R16.** WHEN two different people each run the same agent version, with the same tools and image, and the agent offers neither `delegate_run` nor `ask_person`, THE SYSTEM SHALL send byte-identical first system blocks and different second blocks when their pinned briefs differ.
 Unproven in CI: request bodies are not visible to a scenario. Unit test on recorded Anthropic bodies `two_people_send_the_same_static_block` (new). Real check: `two-people-share-the-static-block-on-haiku` (HB-R25).
-Status: pending
+Status: met
 
 **HB-R17.** WHEN the Anthropic provider builds a body, THE SYSTEM SHALL send each non-empty `system` message as its own text block, in order, instead of joining them (`provider.rs:1264-1270`). Under explicit breakpoints, the first and the last system blocks each SHALL carry a mark with the plan's `static_ttl`; the per-run block is frozen for the run, so it gets the long TTL when the entry has one. Any blocks between them carry no mark. With no system message, the static mark stays on the last tool, as today. With more than two system messages, each is its own block in order and only the first and last carry marks; the host does not refuse them. A body never carries more than 4 marks, and the downgrade retry carries none, as today.
 Unproven: provider wire; unit tests `anthropic_body_sends_each_system_message_as_a_marked_block`, `anthropic_body_never_carries_more_than_four_marks` (new)
-Status: pending
+Status: met
 
 **HB-R18.** WHEN the Anthropic provider places the moving mark, THE SYSTEM SHALL put it on the last block that may carry a mark (text, tool use or tool result; never a thinking or redacted thinking block) of the last stored message. WHEN the request's context hint lane is `Note` and its last message is a recitation note (`vam_spec::compaction::is_recitation_note`), the note is not stored: THE SYSTEM SHALL put the mark on the last markable block built from the message before it (which may be in the same API message, since consecutive user content is merged) and SHALL leave the note's block unmarked, so a note always sits after the mark.
 Unproven: marks are not visible to scenarios; unit tests `moving_mark_sits_before_the_recitation_note` and `moving_mark_skips_thinking_blocks` (new). `todo-is-recited-each-turn-when-enabled` (existing) is a no-regression check only.
-Status: pending
+Status: met
 
 **HB-R19.** WHEN the OpenAI-compatible provider builds a body, THE SYSTEM SHALL send both `system` messages as they are, in order, with today's marking rule.
 Unproven: provider wire; unit test `openai_body_keeps_both_system_messages` (new)
-Status: pending
+Status: met
 
 ### Skill loads append
 
 **HB-R20.** WHEN `load_skill` succeeds, THE SYSTEM SHALL leave both system messages unchanged and return today's result text, `Loaded skill '<id>'.` followed by the skill's text.
 Scenario: `a-loaded-skill-comes-back-in-the-tool-result-not-the-system-prompt` (new); unit test `load_skill_does_not_rewrite_the_system_messages` (new)
-Status: pending
+Status: met
 
 **HB-R21.** WHEN `load_skill` succeeds, THE SYSTEM SHALL keep every tool already offered in the same position and order, including `start_playbook`, `step_complete`, `run_step` and `task_complete`. It SHALL then append the newly loaded skill's tools that pass the advertised-tools filter after every tool already offered, `task_complete` included, sorted by name among themselves. So `task_complete` is no longer last after a load (the `agent.rs` ~3390 invariant changes). A repeat load or a failed load leaves the list unchanged.
 Scenario: `a-loaded-skill-comes-back-in-the-tool-result-not-the-system-prompt` (new; `offersTool`), `host-tool-output-fits-frame` (existing, still passes); unit test `skill_tools_append_after_offered_tools` (new)
-Status: pending
+Status: met
 
 **HB-R22.** WHEN a loaded skill declares a tool the host did not advertise, THE SYSTEM SHALL not add it to the list, and Cedar SHALL still decide every call to an added tool.
 Scenario: `denied-tool-tells-the-model-who-can-allow-it` (existing, still passes); unit test `appended_skill_tools_still_pass_the_advertised_filter` (new)
-Status: pending
+Status: met
 
 ### Resume and history
 
 **HB-R23.** WHEN the guest compacts, checkpoints or resumes, THE SYSTEM SHALL treat the leading system messages (one or two) as the prompt: compaction keeps both and never summarises them, the checkpoint stores neither, and resume replaces both with freshly built ones. WHEN the host records an exchange, THE SYSTEM SHALL take all leading system messages as the system part, digest their text joined with nothing, and never record them as thread turns.
 Scenario: `follow-up-after-compaction`, `compaction-keeps-an-early-correction`, `a-pinned-fact-is-in-the-next-threads-prompt` (existing, still pass); unit tests `compaction_keeps_both_system_messages`, `checkpoint_drops_both_system_messages`, `recorder_digests_all_leading_system_messages` (new)
-Status: pending
+Status: met
 
 **HB-R24.** WHEN a run starts or resumes with skills already loaded, or `start_playbook` succeeds, THE SYSTEM SHALL build both system messages and the tool list as today: loaded skills' text in the first block (`skill_extensions`) and tools in boot order (resume rebuilds in boot order, so its list differs from the live run's only by the appended tools). A resume or a playbook start may therefore break the cached prefix once.
 Unproven: an accepted, unchanged behaviour; unit tests `resume_rebuilds_both_system_messages_with_loaded_skills`, `resume_tool_order_differs_only_by_appended_tools` (new)
-Status: pending
+Status: met
 
 ### Proof and docs
 
@@ -99,7 +99,7 @@ Status: pending
 
 **HB-R26.** WHEN HB2 ships, THE SYSTEM SHALL document the two system blocks, the marks and the note rule in `docs/src/content/docs/runtime/inference.md` (Prompt caching), and that skill text comes back in the `load_skill` result in `docs/src/content/docs/runtime/agent.md`.
 Unproven: docs; checked by the docs build (`vam-e2e check`) and the spec review.
-Status: pending
+Status: met
 
 ## Scenarios
 

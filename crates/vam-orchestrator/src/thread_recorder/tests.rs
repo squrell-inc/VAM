@@ -2956,3 +2956,34 @@ async fn task_start_without_source_has_no_source_key() {
     let records = f.records();
     assert!(records[0].body.as_ref().unwrap().get("source").is_none());
 }
+
+#[test]
+fn recorder_digests_all_leading_system_messages() {
+    let msg = |role: &str, content: &str| ChatMessage {
+        role: role.into(),
+        content: content.into(),
+        tool_calls: vec![],
+        tool_call_id: String::new(),
+    };
+    let two = vec![
+        msg("system", "STATIC"),
+        msg("system", "PER RUN"),
+        msg("user", "hi"),
+    ];
+    let one = vec![msg("system", "STATICPER RUN"), msg("user", "hi")];
+    let (sys_two, rest_two) = split_system(&two);
+    let (sys_one, rest_one) = split_system(&one);
+    // Both system messages are the system part, joined with nothing: the same digest as one.
+    assert_eq!(sys_two.as_deref(), Some("STATICPER RUN"));
+    assert_eq!(
+        sys_two.as_ref().map(|s| sha256_hex(s.as_bytes())),
+        sys_one.as_ref().map(|s| sha256_hex(s.as_bytes()))
+    );
+    // Neither is a thread turn.
+    assert_eq!(rest_two.len(), 1);
+    assert_eq!(rest_two[0].role, "user");
+    assert_eq!(rest_one, rest_two);
+    let (none, all) = split_system(&two[2..]);
+    assert!(none.is_none());
+    assert_eq!(all.len(), 1);
+}

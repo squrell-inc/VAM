@@ -73,7 +73,29 @@ bodies touches only guest requests (no host-side caller builds an inference requ
 
 ### Phase HB2 — Cache stays warm
 
-Spec `spec/features/harness-basics/2-*`. Not started.
+**Goal:** two system blocks (static, per run) with their own cache marks; the moving mark before
+the recitation note; `load_skill` appends instead of rewriting the system prompt.  
+**Plan:** approved 2026-12-09 (coordinator for Roshan); waves folded into one PR  
+**Spec:** `spec/features/harness-basics/2-cache-stays-warm.md` (HB-R15..R26)
+
+**Scenario delta**
+
+| Scenario | Change | Layer | Given | Proves |
+|---|---|---|---|---|
+| `the-pinned-brief-rides-in-the-second-system-message` | new | process | `agent-that-remembers`, `org-member` | HB-R15 |
+| `a-loaded-skill-comes-back-in-the-tool-result-not-the-system-prompt` | new | process | `agent-with-host-fixtures` | HB-R20, R21 |
+| `two-people-share-the-static-block-on-haiku` | new, manual, real model | bench | two identities | HB-R25 (paid check after merge) |
+
+**Items**
+
+- [x] HB2-0 — mock rule `systemAt: { index, contains, lacks }` (one or a list); the two scenarios.
+- [x] HB2-1 — guest: `SystemPrompt { fixed, per_run }`, two leading system messages; compaction,
+  checkpoint, resume and playbook start handle one or two; host recorder joins them. HB-R15, R23, R24.
+- [x] HB2-2 — Anthropic: one block per system message, marks on first and last, moving mark on the
+  last markable block of the last stored message (before a note). HB-R16..R19.
+- [x] HB2-3 — `load_skill` keeps the system messages, appends new tools after offered ones. HB-R20..R22.
+- [x] HB2-4 — docs `runtime/inference.md`, `runtime/agent.md`. HB-R26.
+- [ ] HB2-5 — paid check HB-R25 (one Haiku 5.5 run, two people).
 
 ### Phase HB3 — Claude keeps its thinking
 
