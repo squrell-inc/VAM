@@ -609,6 +609,7 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         ("POST", "/v1/pins".into()),
         ("PUT", "/v1/pins/order".into()),
         ("PATCH", "/v1/pins/pn_x".into()),
+        ("POST", "/v1/pins/pn_x/refresh".into()),
         ("DELETE", "/v1/pins/pn_x".into()),
         ("GET", "/v1/agents".into()),
         ("GET", "/v1/apps".into()),

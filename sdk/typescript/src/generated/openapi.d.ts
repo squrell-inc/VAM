@@ -1688,6 +1688,114 @@ export interface paths {
         };
         trace?: never;
     };
+    "/v1/pins/{id}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh a pinned card
+         * @description Starts a short agent run (`runs.source` `card_refresh:<pinId>`, at most 5 minutes) as the
+         *     pin's owner, and answers at once. A page pin runs the page's agent in its Space on the
+         *     page's refresh thread and republishes the same path; a tool card pin runs the pinned
+         *     run's agent in the pin's Space on a new thread and posts a new card from the same tool.
+         *     The pin shows `refresh.state` `running` until the run ends: `idle` with `refreshedAt`
+         *     when it published (or posted a new card), `failed` with a short `refresh.error` when it
+         *     failed, was stopped or ended without either. Scope `runs:write`.
+         *
+         *     Checks, in order: the pin is the caller's (404), it is not the Inbox (422), the
+         *     `Idempotency-Key` was not seen for this pin (it returns the first `{runId}`), the pin is
+         *     not already running (409), the per-card hourly cap (429), then the Space is free (409).
+         *     Every refusal starts nothing. `Idempotency-Key` is optional; without one each call is a
+         *     new attempt. If the owner may no longer use the agent the answer is the start refusal
+         *     (403 `agent_access_required`, or 404 for a hidden agent) and the pin is `failed` with
+         *     "agent no longer available".
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "Idempotency-Key"?: string;
+                };
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The refresh run started (or the first run of a repeated key). */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            runId: string;
+                        };
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, an App key, or `agent_access_required`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such pin, or the caller does not own it (or the agent is hidden). */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `code` is `space_busy` (another run is live in the Space) or `refresh_running` (this pin is already refreshing). */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PinError"];
+                    };
+                };
+                /** @description `not_refreshable`: the Inbox tile has nothing to refresh. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `code` is `refresh_cap`: the pin has `VAMD_CARD_REFRESH_PER_HOUR` (default 4) refresh runs in the last hour. */
+                429: {
+                    headers: {
+                        /** @description Seconds until a refresh may start. */
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PinError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/node/theme": {
         parameters: {
             query?: never;
@@ -14267,6 +14375,12 @@ export interface components {
             callId?: string;
             /** @enum {string} */
             size?: "s" | "m" | "l";
+        };
+        PinError: {
+            /** @description `space_busy`, `refresh_running` or `refresh_cap`. */
+            code: string;
+            message: string;
+            retryable?: boolean;
         };
         Pin: {
             /** @description `pn_` and 26 characters. */

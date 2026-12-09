@@ -526,7 +526,7 @@ mock); `GET /v1/pages` remembers `pages.0.pageId`.
   `args_json` copied from the run's thread log `ToolUse.arguments` with `id == callId` (16 KiB per the
   design; larger: question 7). `GET` reads `jig`, `ir`, `data`, `createdAt` from the event; run or
   event gone: `toolCard` absent. Tests: args copied byte-exact, no IR in `pins`, gone run.
-- [ ] **DB-2b.4** (W2; DB-R17, R18, R19, R20, R21, R22, R23, R49) `POST /v1/pins/{pin_id}/refresh`: order
+- [x] **DB-2b.4** (W2; DB-R17, R18, R19, R20, R21, R22, R23, R49) `POST /v1/pins/{pin_id}/refresh`: order
   of checks: owner (404), `inbox` (422 `not_refreshable`), idempotency (an `Idempotency-Key` seen for
   this pin returns the first `{runId}`: the run's key is `card_refresh:<pinId>:<key>` through
   `start_run`'s existing lookup; no key, no dedupe: question 9), `refresh_state = running` (409
@@ -535,7 +535,7 @@ mock); `GET /v1/pages` remembers `pages.0.pageId`.
   leaves the hour), then start with `skip_if_busy` (Skipped: 409 `space_busy`). Started: set
   `refresh_state = running`, `refresh_run_id`, clear `refresh_error`; 202 `{runId}`. OpenAPI for the
   route. Tests: each refusal starts nothing; cap ignores `broker:` runs.
-- [ ] **DB-2b.5** (W2; DB-R24, R25, R26, R27, R28, R32, R33) The run: `RunSource::CardRefresh {pin_id}`
+- [x] **DB-2b.5** (W2; DB-R24, R25, R26, R27, R28, R32, R33) The run: `RunSource::CardRefresh {pin_id}`
   (`card_refresh:<pinId>`, surface system); caller built from the pin's user (not the HTTP key's App);
   page pin: the page's agent and Space, on `refresh_thread_id` (create a thread on the first refresh and
   store it on the page); host prompt with title, path, `refresh_note` and "update the data, then call
@@ -544,7 +544,7 @@ mock); `GET /v1/pages` remembers `pages.0.pageId`.
   refused at start: no run, `refresh_state = failed`, `refresh_error` "agent no longer available"
   (the route answers per question 10). Tests: prompts, thread reuse, access refusal, max duration on
   the spec, `notifications_list` refused in a `card_refresh` run, cap ignores `broker:`.
-- [ ] **DB-2b.6** (W2; DB-R29, R30, R31) Outcome: `page_publish` after `publish_page_version` (`:496`):
+- [x] **DB-2b.6** (W2; DB-R29, R30, R31) Outcome: `page_publish` after `publish_page_version` (`:496`):
   when the run's source is `card_refresh:<pinId>` and that pin's page is the published page, set
   `idle`, `refreshed_at` (the list body, so the ETag, changes). `pins::on_run_state` beside
   `delegation::on_run_state`: on a terminal state of a pin's `refresh_run_id` still `running`: a tool
@@ -590,7 +590,7 @@ infrastructure failure. Four PRs: three VAM, one Squrell-App (the W0 draft, made
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 0 | DB-2b.0, 2b.0b | none (13 red, right reason) | none | VAM PR + Squrell-App draft PR (stays open for W3) | Sonnet 5.5 low (scenarios, one world piece, a small harness field, mocks in existing styles) | no | ~200K tokens, 75 min | approval; 2a W2 and W3 merged | VAM `CI: scenarios=pinning-a-page-puts-it-on-the-dashboard-list,pinning-the-same-page-twice-is-refused,a-skill-tool-card-is-pinned-with-its-arguments,reordering-pins-needs-every-pin-once,unpinning-leaves-the-page,refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version,a-fifth-refresh-in-an-hour-is-refused,a-refresh-that-does-not-publish-marks-the-pin-failed,a-refresh-while-the-space-is-busy-is-refused` (pending); App: draft, no run | [ ] | VAM #367 |
 | 1 | DB-2b.1 to 2b.3 | 5 VAM process scenarios (pin, twice, tool card, reorder, unpin) | R1 to R6, R8 to R16, R47, R48 | VAM | Sonnet 5.5 medium (new table, five routes with ETag, OpenAPI and SDK, thread log and outbox reads) | no (orchestrator and API only) | ~400K tokens, 180 min | 0 | `CI: scenarios=pinning-a-page-puts-it-on-the-dashboard-list,pinning-the-same-page-twice-is-refused,a-skill-tool-card-is-pinned-with-its-arguments,reordering-pins-needs-every-pin-once,unpinning-leaves-the-page` | [x] | VAM W1 PR (this branch) |
-| 2 | DB-2b.4 to 2b.6 | 4 VAM refresh scenarios | R17 to R33, R49 | VAM | Sonnet 5.5 medium (new run source through `start_run`, run end hook, publish hook: changes the run state handling) | yes (starts and stops agent runs on the Space VM; max run time sweep) | ~400K tokens, 180 min | 1 | `CI: scenarios=refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version,a-fifth-refresh-in-an-hour-is-refused,a-refresh-that-does-not-publish-marks-the-pin-failed,a-refresh-while-the-space-is-busy-is-refused,pinning-a-page-puts-it-on-the-dashboard-list lane=yes` | [ ] | |
+| 2 | DB-2b.4 to 2b.6 | 4 VAM refresh scenarios | R17 to R33, R49 | VAM | Sonnet 5.5 medium (new run source through `start_run`, run end hook, publish hook: changes the run state handling) | yes (starts and stops agent runs on the Space VM; max run time sweep) | ~400K tokens, 180 min | 1 | `CI: scenarios=refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version,a-fifth-refresh-in-an-hour-is-refused,a-refresh-that-does-not-publish-marks-the-pin-failed,a-refresh-while-the-space-is-busy-is-refused,pinning-a-page-puts-it-on-the-dashboard-list lane=yes` | [ ] PR open, 4 refresh scenarios and the 5 pin scenarios green locally | VAM W2 PR |
 | 3 | DB-2b.7 to 2b.10 | 4 Squrell-App titles | R34 to R46, R50 to R52 | Squrell-App (the W0 draft PR, marked ready) | Sonnet 5.5 medium (new route and board, grid and drag, polling, tiles across chat and board) | no | ~450K tokens, 200 min | 1 (pin shape), 2 (refresh answers); mocked, so may start after W1 if the orchestrator allows (different repo, no shared file) | `CI: e2e=pinning-a-card-from-chat-adds-it-to-the-dashboard,the-dashboard-shows-pinned-tiles-in-their-sizes,a-stale-tile-refreshes-when-the-dashboard-opens,the-inbox-tile-lists-pending-approvals unit=src/services/pins.test.ts,src/components/pinboard/` | [ ] | |
 
 Decide lines (playbook §11):
@@ -662,3 +662,4 @@ failed refresh, Inbox tile click); release on the owner's word, after lane 1.
 | 2026-12-08 | 2a W2 | PG-2a.5 and 2a.6 built: microVM read through `walk_ext4_image` with an only-list (`vam_storage::MemoryReader`, entry pass then a pass per set of named files), rate limit, caps, orphan sweep, prune past 20, retention erase, App-owner rule; PG-R2 scenario active (mock `alsoToolCalls` in `vam-inference`); a Space has one owner, so no owner check on republish (test `two_owners_never_share_a_space_id`) |
 | 2026-12-08 | 2b | 2b breakdown written (4 waves, 4 PRs; 13 scenarios) |
 | 2026-12-09 | 2b W1 | DB-2b.1 to 2b.3 built: `pins` table and store (`pins.rs`), five pin routes with SHA-256 ETag and 304 (`api/pins.rs`), tool card pins from the run's card event and thread log arguments, page delete and App erase drop pins, OpenAPI and TS SDK, App key 403 in the sweep; `originThreadId` on `Page` (class A row); 5 VAM scenarios active and green; Pin timestamps are unix seconds (the app client's shape), refusal bodies carry `code: already_pinned` / `order_mismatch` |
+| 2026-12-09 | 2b W2 | DB-2b.4 to 2b.6 built: `POST /v1/pins/{id}/refresh` (`api/pin_refresh.rs`), `RunSource::CardRefresh` (`card_refresh:<pinId>`, system surface), `card_refresh.rs` (prompts, hourly cap, 300 s), pin state hooks (`pins::on_run_state` beside `delegation::on_run_state`; publish hook in `page_publish`); OpenAPI and TS SDK; 4 refresh scenarios active and green. The pin takes `running` and the run id before the run starts (one conditional UPDATE, so two refreshes together start one run), every later change is a conditional UPDATE on the run id (a stale run never flips a newer refresh; publish then fail stays idle). Scenario mock fix: the busy scenario's `slow` and `refresh` steps got a text fallback rule for the resumed turn after an approval. Open: a vamd crash between the claim and the run row leaves a pin `running` with no run (no spec rule; reported); no `run.finished` notification rule for refresh runs (spec silent). Class A rows: DB-R18 (no key, no dedupe), DB-R27 (route returns the start refusal) |
