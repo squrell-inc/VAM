@@ -712,9 +712,26 @@ impl Engine {
         f.iter()
             .map(|(k, v)| {
                 let k = self.expand_draft_urns(&self.expand(k, false)?, false)?;
-                Ok((k, self.expand_value(v)?))
+                Ok((k, self.expand_field_value(v)?))
             })
             .collect()
+    }
+
+    /// A field value that is one placeholder alone (`"{{at}}"`) and expands to a whole number
+    /// is compared as that number: a remembered field is kept as text, so a remembered number
+    /// would otherwise never match the number it came from. Every other value expands as text.
+    fn expand_field_value(&self, v: &serde_yaml::Value) -> Result<serde_yaml::Value, Fail> {
+        let out = self.expand_value(v)?;
+        if let (Some(raw), Some(text)) = (v.as_str(), out.as_str()) {
+            let lone =
+                raw.starts_with("{{") && raw.ends_with("}}") && raw.matches("{{").count() == 1;
+            if lone {
+                if let Ok(n) = text.parse::<i64>() {
+                    return Ok(serde_yaml::Value::Number(n.into()));
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub(super) fn expand_value(&self, v: &serde_yaml::Value) -> Result<serde_yaml::Value, Fail> {

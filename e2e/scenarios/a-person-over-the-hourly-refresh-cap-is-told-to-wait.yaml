@@ -38,5 +38,4 @@ mock:
     reply: { text: Read. }
   - when: { step: read, stepStart: true }
     reply: { toolCall: { name: linear__list_issues, args: {} } }
-status: pending
-expectFail: { step: when.8, class: product }
+status: active

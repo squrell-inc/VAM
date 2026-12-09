@@ -1,5 +1,9 @@
 //! `POST /v1/pins/{id}/refresh` (DB-R17 to DB-R27, DB-R49): starts a card refresh run.
 //!
+//! One route, two paths (SR-R13, SR-R14): right after the owner check, a pin with a stored-call
+//! row refreshes from that call with no run and answers 200 (`stored_refresh.rs`); any other pin
+//! takes the agent-run refresh below, unchanged, and answers 202.
+//!
 //! Order of checks: the pin is the caller's (404), it is not the Inbox (422 `not_refreshable`),
 //! the `Idempotency-Key` was not seen for this pin (the first `{runId}` again), the pin is not
 //! already `running` (409 `refresh_running`), the hourly cap (429 `refresh_cap`), then the start
@@ -9,6 +13,7 @@
 //! The pin takes the run id before the run starts (`claim_refresh`), so two refreshes that arrive
 //! together start one run, and a run that ends or publishes at once finds the pin already its own.
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
@@ -23,6 +28,7 @@ use crate::api::error::ApiError;
 use crate::card_refresh as cr;
 use crate::error::OrchestratorError;
 use crate::pins::PinRow;
+use crate::stored_refresh as sr;
 
 const SCOPE: &str = "runs:write";
 
@@ -142,11 +148,17 @@ pub(crate) async fn refresh_pin(
     auth: AuthContext,
     Path(id): Path<String>,
     headers: HeaderMap,
+    raw: Bytes,
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "RefreshPin", SCOPE)?;
     let user = auth.owner_user_id().to_string();
     let pin = state.store.get_pin(&user, &id)?.ok_or_else(missing)?;
+    // A pin with a stored call refreshes from it, with no run (SR-R13, SR-R14); any other pin
+    // takes the agent-run refresh below, unchanged.
+    if let Some(row) = state.store.get_stored_call(&pin.pin_id)? {
+        return stored_refresh(&state, &auth, &pin, &row, &raw).await;
+    }
     if !cr::refreshable(&pin) {
         return Err(not_refreshable("the Inbox tile has nothing to refresh"));
     }
@@ -258,6 +270,74 @@ pub(crate) async fn refresh_pin(
             Err(err)
         }
     }
+}
+
+/// The stored-call path: 200 `{status, reason?, data, data_at, next_allowed_at}` (with the data
+/// card's `template` and `page`), or 429 `ResourceExhausted` with `Retry-After` (SR-R14, SR-R17).
+async fn stored_refresh(
+    state: &AppState,
+    auth: &AuthContext,
+    pin: &PinRow,
+    row: &crate::pin_stored_calls::StoredCallRow,
+    raw: &Bytes,
+) -> Result<Response, ApiError> {
+    let trigger = sr::parse_trigger(raw)
+        .map_err(|m| ApiError::from(OrchestratorError::InvalidContract(m.to_string())))?;
+    let user = auth.owner_user_id();
+    let outcome = sr::refresh(
+        &state.store,
+        Some(state.vault.as_ref()),
+        pin,
+        row,
+        user,
+        auth.has_users_admin(),
+        trigger,
+    )
+    .await?;
+    if let sr::Outcome::Capped { retry_after_secs } = outcome {
+        let mut resp = json_http_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({
+                "code": "ResourceExhausted",
+                "message": "ResourceExhausted: you refreshed cards too often in the last hour; try again later",
+                "retryable": true,
+                "reason": "refresh_cap",
+            })
+            .to_string(),
+        );
+        if let Ok(v) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        return Ok(resp);
+    }
+    let now_row = state
+        .store
+        .get_stored_call(&pin.pin_id)?
+        .unwrap_or_else(|| row.clone());
+    let event = match (pin.run_id.as_deref(), pin.call_id.as_deref()) {
+        (Some(run), Some(call)) => state.store.find_tool_card_event(run, call).ok().flatten(),
+        _ => None,
+    };
+    let view = sr::answer_view(&state.store, event.as_ref(), &now_row);
+    let floor = crate::pin_stored_calls::floor_secs() as i64;
+    let next_allowed_at = now_row
+        .last_call_at
+        .map(|ms| ms / 1000 + floor)
+        .unwrap_or_else(crate::catalog::unix_timestamp);
+    let mut body = json!({
+        "status": outcome.status(),
+        "reason": outcome.reason(),
+        "data": view.data,
+        "data_at": (view.at > 0).then_some(view.at),
+        "next_allowed_at": next_allowed_at,
+    });
+    if let Some(ev) = event.as_ref().filter(|e| !e.template.is_empty()) {
+        body["template"] = json!(ev.template);
+    }
+    if let Some(page) = view.page {
+        body["page"] = page;
+    }
+    Ok(json_http_response(StatusCode::OK, body.to_string()))
 }
 
 fn running() -> Response {

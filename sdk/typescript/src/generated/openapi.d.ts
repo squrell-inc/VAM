@@ -2376,6 +2376,15 @@ export interface paths {
          *     (403 `agent_access_required`, or 404 for a hidden agent) and the pin is `failed` with
          *     "agent no longer available".
          *
+         *     A pin whose owner agreed to a stored call (`PUT /v1/pins/{id}/stored-call`) refreshes
+         *     from that call instead, right after the owner check, with no run and no model, and
+         *     answers 200: vamd re-checks consent, the arguments' digest, the connection, the tool's
+         *     read class, sign-in, the connection's `ask_tools`, the broker, the person's access to the
+         *     agent and the agent's current policy, in that order, then the floor between vendor calls
+         *     of the pin (`VAMD_PIN_REFRESH_FLOOR_SECS`, default 300, `fresh`) and the person's hourly
+         *     cap across their stored calls (`VAMD_STORED_REFRESH_PER_HOUR`, default 120, 429). Any
+         *     failed check makes no vendor call and answers `kept` with `reason` and the old data.
+         *
          */
         post: {
             parameters: {
@@ -2388,8 +2397,40 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            /** @description Stored-call path only: what started the refresh (default `click`). */
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        trigger?: "open" | "click" | "timer";
+                    };
+                };
+            };
             responses: {
+                /** @description Stored-call path: the refresh answer. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string} */
+                            status: "refreshed" | "fresh" | "kept";
+                            /** @enum {string|null} */
+                            reason?: "tool_not_read" | "connection_gone" | "args_changed" | "needs_reauth" | "agent_lost_tool" | "agent_access_revoked" | "broker_disabled" | "tool_error" | null;
+                            /** @description The card's data: the stored result (a data card's shaped data), or the pinned card's own until one is stored. */
+                            data: unknown;
+                            /** @description Unix seconds of `data`. */
+                            data_at?: number | null;
+                            /** @description Unix seconds when the floor next allows a vendor call. */
+                            next_allowed_at: number;
+                            /** @description `vam.data` for the built-in data card. */
+                            template?: string;
+                            /** @description A data card's page, drawn from `data`. */
+                            page?: Record<string, never>;
+                        };
+                    };
+                };
                 /** @description The refresh run started (or the first run of a repeated key). */
                 202: {
                     headers: {
@@ -2400,6 +2441,13 @@ export interface paths {
                             runId: string;
                         };
                     };
+                };
+                /** @description Stored-call path: the body is not JSON or `trigger` is not open, click or timer. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 /** @description Missing or invalid bearer token. */
                 401: {
@@ -2438,7 +2486,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description `code` is `refresh_cap`: the pin has `VAMD_CARD_REFRESH_PER_HOUR` (default 4) refresh runs in the last hour. */
+                /** @description Agent-run path: `code` is `refresh_cap`, the pin has `VAMD_CARD_REFRESH_PER_HOUR` (default 4) refresh runs in the last hour. Stored-call path: `code` is `ResourceExhausted`, the person made `VAMD_STORED_REFRESH_PER_HOUR` (default 120) vendor calls in the last hour. */
                 429: {
                     headers: {
                         /** @description Seconds until a refresh may start. */

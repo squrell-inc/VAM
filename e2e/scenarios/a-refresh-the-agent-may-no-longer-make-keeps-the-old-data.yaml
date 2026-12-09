@@ -52,5 +52,4 @@ mock:
   # After the approval the run resumes on a user message that carries no tool result.
   - when: { step: ask }
     reply: { text: Read. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

@@ -65,7 +65,22 @@ fn parse_body(raw: &Bytes) -> Result<Value, ApiError> {
 /// gone (DB-R10, DB-R11).
 pub(crate) fn tool_card_json(state: &AppState, row: &PinRow) -> Option<Value> {
     let (run, call) = (row.run_id.as_deref()?, row.call_id.as_deref()?);
-    let ev = state.store.find_tool_card_event(run, call).ok().flatten()?;
+    let mut ev = state.store.find_tool_card_event(run, call).ok().flatten()?;
+    // A stored call's last result replaces the run's (SR-R32); a data card is re-shaped and its
+    // page drawn again from it (SR-R48).
+    if let Some(view) = state
+        .store
+        .get_stored_call(&row.pin_id)
+        .ok()
+        .flatten()
+        .and_then(|sc| crate::stored_refresh::stored_view(&state.store, &ev.template, &sc))
+    {
+        ev.data = view.data;
+        ev.created_at = view.at;
+        if let Some(page) = view.page {
+            ev.page = page;
+        }
+    }
     if ev.template == crate::outbox::data_card::TEMPLATE_ID {
         // The built-in data card: its template, data and drawn page, no `jig` or `ir` (SR-R47).
         return Some(json!({

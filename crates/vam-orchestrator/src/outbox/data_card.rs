@@ -109,11 +109,117 @@ pub struct Shaped {
     pub trimmed: Option<Value>,
 }
 
+/// A JSON value whose objects keep the vendor's key order (SR-R44: "the first 6 keys", "up to 20
+/// fields"). The workspace's `serde_json` sorts object keys, so the result is read once more,
+/// for shaping only, through this order-keeping form.
+#[derive(Debug, Clone)]
+enum Ordered {
+    Object(Vec<(String, Ordered)>),
+    Array(Vec<Ordered>),
+    Scalar(Value),
+}
+
+impl Ordered {
+    fn parse(text: &str) -> Option<Ordered> {
+        serde_json::from_str(text).ok()
+    }
+
+    fn get(&self, key: &str) -> Option<&Ordered> {
+        match self {
+            Ordered::Object(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn is_object(&self) -> bool {
+        matches!(self, Ordered::Object(_))
+    }
+
+    /// Compact JSON with the keys in their order.
+    fn to_json(&self) -> String {
+        match self {
+            Ordered::Scalar(v) => v.to_string(),
+            Ordered::Array(items) => {
+                let inner: Vec<String> = items.iter().map(Ordered::to_json).collect();
+                format!("[{}]", inner.join(","))
+            }
+            Ordered::Object(pairs) => {
+                let inner: Vec<String> = pairs
+                    .iter()
+                    .map(|(k, v)| format!("{}:{}", Value::String(k.clone()), v.to_json()))
+                    .collect();
+                format!("{{{}}}", inner.join(","))
+            }
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Ordered {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Ordered;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::Bool(v)))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(json!(v)))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(json!(v)))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(json!(v)))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::String(v.to_string())))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::String(v)))
+            }
+            fn visit_unit<E>(self) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::Null))
+            }
+            fn visit_none<E>(self) -> Result<Ordered, E> {
+                Ok(Ordered::Scalar(Value::Null))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> Result<Ordered, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = a.next_element()? {
+                    items.push(item);
+                }
+                Ok(Ordered::Array(items))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> Result<Ordered, A::Error> {
+                let mut pairs: Vec<(String, Ordered)> = Vec::new();
+                while let Some((k, v)) = a.next_entry::<String, Ordered>()? {
+                    // A repeated key keeps its first place and its last value, as a map would.
+                    match pairs.iter_mut().find(|(old, _)| *old == k) {
+                        Some(slot) => slot.1 = v,
+                        None => pairs.push((k, v)),
+                    }
+                }
+                Ok(Ordered::Object(pairs))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 /// One value as card text: a string as is, anything else as compact JSON; at most 200 characters.
-fn cell(v: &Value) -> String {
+fn cell(v: &Ordered) -> String {
     let text = match v {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
+        Ordered::Scalar(Value::String(s)) => s.clone(),
+        other => other.to_json(),
     };
     clip(&text, MAX_CELL_CHARS)
 }
@@ -127,9 +233,11 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
-fn is_row_list(v: &Value) -> Option<&Vec<Value>> {
-    v.as_array()
-        .filter(|a| !a.is_empty() && a.iter().all(Value::is_object))
+fn is_row_list(v: &Ordered) -> Option<&Vec<Ordered>> {
+    match v {
+        Ordered::Array(a) if !a.is_empty() && a.iter().all(Ordered::is_object) => Some(a),
+        _ => None,
+    }
 }
 
 /// The base of every card: all keys the template reads, with empty values.
@@ -155,21 +263,24 @@ fn base(title: &str) -> Map<String, Value> {
 /// Shapes a tool result into the data card's `data` (SR-R44, SR-R45). `result` is the result text
 /// without the host's fence. The caller has already refused a result over the source cap.
 pub fn shape(title: &str, result: &str) -> Shaped {
-    let value: Option<Value> = serde_json::from_str(result).ok();
+    let value = Ordered::parse(result);
     let mut fields: Vec<Value> = Vec::new();
-    let mut list: Option<&Vec<Value>> = None;
+    let mut list: Option<&Vec<Ordered>> = None;
     if let Some(v) = &value {
         if let Some(rows) = is_row_list(v) {
             list = Some(rows);
-        } else if let Some(obj) = v.as_object() {
-            for (k, v) in obj {
+        } else if let Ordered::Object(pairs) = v {
+            for (k, v) in pairs {
                 if fields.len() < MAX_FIELDS
-                    && matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_))
+                    && matches!(
+                        v,
+                        Ordered::Scalar(Value::String(_) | Value::Number(_) | Value::Bool(_))
+                    )
                 {
                     fields.push(json!({ "label": clip(k, MAX_CELL_CHARS), "value": cell(v) }));
                 }
             }
-            list = obj.values().find_map(is_row_list);
+            list = pairs.iter().find_map(|(_, v)| is_row_list(v));
         }
     }
     let mut m = base(title);
@@ -188,10 +299,14 @@ pub fn shape(title: &str, result: &str) -> Shaped {
     let mut total = 0;
     if let Some(list) = list {
         total = list.len();
-        let columns: Vec<String> = list[0]
-            .as_object()
-            .map(|o| o.keys().take(MAX_COLUMNS).cloned().collect())
-            .unwrap_or_default();
+        let columns: Vec<String> = match &list[0] {
+            Ordered::Object(pairs) => pairs
+                .iter()
+                .take(MAX_COLUMNS)
+                .map(|(k, _)| k.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
         for (i, name) in columns.iter().enumerate() {
             m.insert(format!("col{i}"), json!(clip(name, MAX_CELL_CHARS)));
         }

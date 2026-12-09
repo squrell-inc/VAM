@@ -593,6 +593,20 @@ fn host_tool_label(adapter_id: &str) -> Option<String> {
         .map(|(_, tool)| tool)
 }
 
+/// The node theme a data card is drawn with (SR-R43), now.
+pub(crate) fn card_theme(store: &SqliteWorkflowStore) -> vam_spec::blocks::Theme {
+    store
+        .node_theme()
+        .map(|(t, _)| {
+            let secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            vam_spec::blocks::Theme::new(&t.locale, &t.currency, secs)
+        })
+        .unwrap_or_default()
+}
+
 fn attach_data_card_at(
     store: &SqliteWorkflowStore,
     session_id: &str,
@@ -640,16 +654,7 @@ fn attach_data_card_at(
         return skip("rate_limited");
     }
     let shaped = data_card::shape(&title, body);
-    let theme = store
-        .node_theme()
-        .map(|(t, _)| {
-            let secs = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            vam_spec::blocks::Theme::new(&t.locale, &t.currency, secs)
-        })
-        .unwrap_or_default();
+    let theme = card_theme(store);
     let mut payload = serde_json::json!({
         "template": data_card::TEMPLATE_ID, "data": shaped.data,
         "tool": tool, "callId": call_id, "skill": "", "source": "tool",

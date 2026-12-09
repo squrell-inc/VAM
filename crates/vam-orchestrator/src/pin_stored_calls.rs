@@ -5,7 +5,7 @@
 //! keep its card fresh: the pinning person agrees once, and vamd stores the call (source, connection
 //! or broker, tool, arguments and their SHA-256) to run again as them. This module holds the row,
 //! the answer of `GET /v1/pins/{id}/stored-call` and the order PUT refuses in. The refresh itself
-//! is the next wave. Times in the row are unix milliseconds; the routes answer unix seconds, as
+//! and its claim are `stored_refresh.rs`. Times in the row are unix milliseconds; the routes answer unix seconds, as
 //! the pin routes do.
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -168,6 +168,32 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+const HOUR_MS: i64 = 3_600_000;
+
+/// What [`SqliteWorkflowStore::claim_vendor_call`] decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Claim {
+    /// This refresh makes the vendor call; it is already counted.
+    Go,
+    /// The pin's last vendor call is inside the floor (or another trigger just took it).
+    Fresh,
+    /// The person's hourly cap is used up.
+    Capped { retry_after_secs: u64 },
+    /// The row went or stopped meanwhile.
+    Gone,
+}
+
+/// One `stored_refresh` record: the row it is about and how the refresh was answered.
+#[derive(Debug, Clone)]
+pub struct RefreshRecord<'a> {
+    pub row: &'a StoredCallRow,
+    pub space_id: &'a str,
+    pub trigger: &'a str,
+    pub status: &'a str,
+    pub reason: Option<&'a str>,
+    pub bytes: Option<i64>,
+}
+
 /// What a PUT stores, taken from the pin and the host tool it resolved to.
 #[derive(Debug, Clone)]
 pub struct NewStoredCall<'a> {
@@ -250,6 +276,105 @@ impl SqliteWorkflowStore {
             "UPDATE pin_stored_calls SET state = 'stopped', stopped_reason = ?2 WHERE pin_id = ?1",
             params![pin_id, reason],
         )? > 0)
+    }
+
+    /// Claims the one vendor call of a refresh, or says why there is none (SR-R16, SR-R17,
+    /// SR-R40). Floor, cap and count are one step under the store lock, and the count is one
+    /// conditional UPDATE on `last_call_at`, so of triggers that arrive together exactly one per
+    /// floor window wins; the others answer `fresh`.
+    pub fn claim_vendor_call(
+        &self,
+        pin_id: &str,
+        now_ms: i64,
+        floor_ms: i64,
+        cap: i64,
+    ) -> Result<Claim, OrchestratorError> {
+        let conn = self.stored_calls_conn()?;
+        let row: Option<(String, String, Option<i64>)> = conn
+            .query_row(
+                "SELECT user_id, state, last_call_at FROM pin_stored_calls WHERE pin_id = ?1",
+                params![pin_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((user, state, last)) = row else {
+            return Ok(Claim::Gone);
+        };
+        if state != STATE_ACTIVE {
+            return Ok(Claim::Gone);
+        }
+        if last.is_some_and(|t| now_ms - t < floor_ms) {
+            return Ok(Claim::Fresh);
+        }
+        let window = now_ms - HOUR_MS;
+        let (used, oldest): (i64, Option<i64>) = conn.query_row(
+            "SELECT COALESCE(SUM(calls_this_hour), 0), MIN(hour_started_at) FROM pin_stored_calls
+             WHERE user_id = ?1 AND hour_started_at > ?2",
+            params![user, window],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if used >= cap {
+            let wait_ms = oldest.map_or(HOUR_MS, |t| t + HOUR_MS - now_ms);
+            return Ok(Claim::Capped {
+                retry_after_secs: (wait_ms.max(1000) as u64).div_ceil(1000),
+            });
+        }
+        let won = conn.execute(
+            "UPDATE pin_stored_calls SET
+                last_call_at = ?2,
+                calls_this_hour = CASE WHEN hour_started_at IS NULL OR hour_started_at <= ?3
+                    THEN 1 ELSE calls_this_hour + 1 END,
+                hour_started_at = CASE WHEN hour_started_at IS NULL OR hour_started_at <= ?3
+                    THEN ?2 ELSE hour_started_at END
+             WHERE pin_id = ?1 AND state = 'active'
+               AND (last_call_at IS NULL OR last_call_at <= ?2 - ?4)",
+            params![pin_id, now_ms, window, floor_ms],
+        )?;
+        Ok(if won == 1 { Claim::Go } else { Claim::Fresh })
+    }
+
+    /// Stores a refreshed result (already redacted, at most 256 KiB) and its time (SR-R19).
+    pub fn store_stored_result(
+        &self,
+        pin_id: &str,
+        result: &str,
+        now_ms: i64,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.stored_calls_conn()?;
+        conn.execute(
+            "UPDATE pin_stored_calls SET last_result_json = ?2, last_ok_at = ?3 WHERE pin_id = ?1",
+            params![pin_id, result, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// One `stored_refresh` call record (SR-R30, SR-R31): page, session and version null.
+    pub fn record_stored_refresh(&self, r: &RefreshRecord<'_>) -> Result<(), OrchestratorError> {
+        let conn = self.stored_calls_conn()?;
+        let now = now_ms() / 1000;
+        conn.execute(
+            "INSERT INTO page_app_calls (call_id, kind, pin_id, space_id, user_id, status, tool,
+                connection_id, broker_id, args_sha256, refresh_trigger, reason, bytes, created_at,
+                finished_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+            params![
+                crate::spaces::mint_id(crate::page_calls::CALL_PREFIX),
+                crate::page_calls::KIND_STORED_REFRESH,
+                r.row.pin_id,
+                r.space_id,
+                r.row.user_id,
+                r.status,
+                r.row.tool,
+                r.row.connection_id,
+                r.row.broker_id,
+                r.row.args_digest,
+                r.trigger,
+                r.reason,
+                r.bytes,
+                now
+            ],
+        )?;
+        Ok(())
     }
 
     /// Deletes the stored call of a pin (SR-R11); `false` when it had none.

@@ -69,7 +69,7 @@ Status: met
 **SR-R2** WHEN the pinning person sends `GET /v1/pins/{pin_id}/stored-call` THE SYSTEM SHALL answer `{state, reason?, tool_label, connection_label, timer_minutes, floor_minutes, last_ok_at}`, `state` one of `eligible`, `active`, `stopped`, `not_eligible`.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine
 Contract: GET /v1/pins/{pin_id}/stored-call, 200
-Status: pending
+Status: met
 
 **SR-R3** WHEN anyone but the pinning person sends a stored-call route or the stored-call refresh for a pin THE SYSTEM SHALL answer 404 `NotFound`.
 Proves: Unproven (unit test: vam-orchestrator stored call owner only)
@@ -78,7 +78,7 @@ Status: met
 
 **SR-R4** WHEN the pinning person sends `PUT /v1/pins/{pin_id}/stored-call` `{consent: true, timer_minutes}` for an eligible or stopped pin THE SYSTEM SHALL store the row from the pin (agent, source `mcp` or `broker`, connection or broker, tool, `args_json`, SHA-256 `args_digest`, `timer_minutes`).
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine
-Status: pending
+Status: met
 
 **SR-R38** WHEN that PUT has stored the row THE SYSTEM SHALL set `state` `active` and `consented_at`, clear `stopped_reason`, and answer 200 in the GET shape.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine; a-stopped-card-says-why-and-asks-for-consent-again
@@ -93,7 +93,7 @@ Status: met
 **SR-R6** WHEN the pinned tool is not read class (MCP not owner-confirmed class 1, or broker `side_effect` not read) THE SYSTEM SHALL answer 409 `FailedPrecondition` reason `not_read_only`.
 Proves: a-stored-call-whose-tool-turns-to-write-stops-and-says-why
 Contract: PUT /v1/pins/{pin_id}/stored-call, 409
-Status: pending
+Status: met
 
 **SR-R7** WHEN the pinned tool is not a host tool (a guest REST connector or a builtin) THE SYSTEM SHALL answer 409 `FailedPrecondition` reason `not_host_tool`.
 Proves: a-card-from-a-guest-rest-connector-cannot-keep-fresh
@@ -133,78 +133,78 @@ Status: met
 **SR-R14** WHEN the refresh route takes the stored-call path THE SYSTEM SHALL accept an optional body `{trigger: "open"|"click"|"timer"}`, default `click`, and answer 200 `{status, reason?, data, data_at, next_allowed_at}`.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine
 Contract: POST /v1/pins/{pin_id}/refresh, 200
-Status: pending
+Status: met
 
 **SR-R15** WHEN a stored-call refresh starts THE SYSTEM SHALL run the checks of design section 5 in that order and make no vendor call if any fails.
 Proves: Unproven (unit test: vam-orchestrator stored call check order)
-Status: pending
+Status: met
 
 **SR-R16** WHEN the last vendor call for the pin is under `VAMD_PIN_REFRESH_FLOOR_SECS` (default 300) ago, for any trigger, THE SYSTEM SHALL answer `fresh` with `last_result_json` as `data` and make no vendor call.
 Proves: a-refresh-inside-the-floor-returns-the-cached-data
 Contract: POST /v1/pins/{pin_id}/refresh, 200
-Status: pending
+Status: met
 
 **SR-R17** WHEN the person has made 120 vendor calls in the last hour across all their stored calls (a node setting) THE SYSTEM SHALL answer 429 `ResourceExhausted` with `Retry-After` and make no vendor call.
 Proves: a-person-over-the-hourly-refresh-cap-is-told-to-wait
 Contract: POST /v1/pins/{pin_id}/refresh, 429
-Status: pending
+Status: met
 
 **SR-R18** WHEN every check passes THE SYSTEM SHALL call `invoke_mcp_tool` or the broker export through `invoke_admitted` as the pinning person on their own connection with the stored args, and count the call in `calls_this_hour`.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine
-Status: pending
+Status: met
 
 **SR-R19** WHEN the call succeeds within 256 KiB THE SYSTEM SHALL store the redacted result in `last_result_json`, set `last_call_at` and `last_ok_at`, and answer `refreshed` with that data.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine
 Contract: POST /v1/pins/{pin_id}/refresh, 200
-Status: pending
+Status: met
 
 **SR-R20** WHEN a stored-call result is stored or returned THE SYSTEM SHALL apply the same secret redaction as `invoke_mcp_tool` and never give it to a model or write it to a workspace or thread log.
 Proves: Unproven (unit test: vam-orchestrator stored call redaction and no model)
-Status: pending
+Status: met
 
 **SR-R21** WHEN the tool is no longer read class THE SYSTEM SHALL set the row `stopped` with `stopped_reason` `tool_not_read` and answer `kept` with that reason and the old data.
 Proves: a-stored-call-whose-tool-turns-to-write-stops-and-says-why
-Status: pending
+Status: met
 
 **SR-R22** WHEN the connection is deleted or no longer visible to the caller THE SYSTEM SHALL set the row `stopped` and answer `kept` reason `connection_gone`.
 Proves: Unproven (unit test: vam-orchestrator stored call connection gone)
-Status: pending
+Status: met
 
 **SR-R23** WHEN the connection is `needs_reauth` THE SYSTEM SHALL answer `kept` reason `needs_reauth` and leave the row `active`.
 Proves: Unproven (unit test: vam-orchestrator stored call needs reauth)
-Status: pending
+Status: met
 
 **SR-R24** WHEN the broker is not approved, disabled, web-labelled or `host_only` THE SYSTEM SHALL answer `kept` reason `broker_disabled`.
 Proves: Unproven (unit test: vam-orchestrator stored call broker disabled)
-Status: pending
+Status: met
 
 **SR-R25** WHEN the caller may no longer use the agent THE SYSTEM SHALL answer `kept` reason `agent_access_revoked`.
 Proves: a-refresh-the-agent-may-no-longer-make-keeps-the-old-data
-Status: pending
+Status: met
 
 **SR-R26** WHEN the host session check from 6a (or the spike's fallback rule) does not allow the tool with no ask THE SYSTEM SHALL answer `kept` reason `agent_lost_tool`.
 Proves: a-refresh-the-agent-may-no-longer-make-keeps-the-old-data
-Status: pending
+Status: met
 
 **SR-R39** WHEN the connection's `ask_tools` names the stored tool THE SYSTEM SHALL answer `kept` reason `agent_lost_tool` and make no vendor call.
 Proves: Unproven (unit test: vam-orchestrator stored call ask_tools)
-Status: pending
+Status: met
 
 **SR-R27** WHEN the stored `args_json` no longer matches `args_digest` THE SYSTEM SHALL set the row `stopped` with reason `args_changed` and answer `kept`.
 Proves: Unproven (unit test: vam-orchestrator stored call digest)
-Status: pending
+Status: met
 
 **SR-R28** WHEN the vendor call errors, passes the connection's timeout, or returns over 256 KiB THE SYSTEM SHALL answer `kept` reason `tool_error`, keep the old `last_result_json`, and count the call toward the cap.
 Proves: Unproven (unit test: vam-orchestrator stored call tool error)
-Status: pending
+Status: met
 
 **SR-R29** WHEN vamd restarts during a stored-call refresh THE SYSTEM SHALL resume nothing and let the next trigger try again.
 Proves: Unproven (unit test: vam-orchestrator stored call restart)
-Status: pending
+Status: met
 
 **SR-R30** WHEN a stored-call refresh is answered (`refreshed`, `fresh`, `kept` or 429) THE SYSTEM SHALL write a call record of kind `stored_refresh` with pin, tool, connection or broker, args digest, trigger, status, reason, bytes and time.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine
-Status: pending
+Status: met
 
 **SR-R31** WHEN vamd starts THE SYSTEM SHALL add kind `stored_refresh` and the nullable columns for the fields of SR-R30 to lane 4's shared `page_app_calls` (AP-R7), with rows keyed by pin and `page_id`, `session_id` and `version` null.
 Proves: Unproven (unit test: vam-orchestrator stored_refresh call record kind)
@@ -212,7 +212,7 @@ Status: met
 
 **SR-R40** WHEN a vendor call is counted and `hour_started_at` is null or more than an hour old THE SYSTEM SHALL set `calls_this_hour` to 0 and `hour_started_at` to now before counting it.
 Proves: a-person-over-the-hourly-refresh-cap-is-told-to-wait
-Status: pending
+Status: met
 
 **SR-R41** WHEN `GET /v1/pins/{pin_id}/stored-call` answers `stopped` THE SYSTEM SHALL return the row's `stopped_reason` as `reason`, one of `tool_not_read`, `connection_gone` or `args_changed`.
 Proves: a-stopped-card-says-why-and-asks-for-consent-again
@@ -251,7 +251,7 @@ Status: pending
 
 **SR-R43** WHEN a call of a read host tool (an MCP tool whose connection owner confirmed `readOnlyHint`, class 1, or a broker export whose `side_effect` is read) succeeds in a run and the tool declares no skill `show` card THE SYSTEM SHALL append, where `attach_show_card` runs (`host_tools.rs:624`, `thread_recorder.rs:943`), one `outbox.card` event `{source: "tool", template: "vam.data", tool, callId, skill, data, page}` with no `jig` or `ir`, where `page` is the one built-in Blocks template `spec/page/blocks/builtin/data-card.blocks` rendered by `vam_spec::blocks::render` from `data` with the node theme, under the same first-sight and rate rules as skill cards and not gated on `human.jig`.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine (MCP tool); a-refresh-inside-the-floor-returns-the-cached-data (broker export); unit test vam-orchestrator data card template passes blocks check
-Status: pending
+Status: met
 
 **SR-R44** WHEN a data card is built from a JSON result THE SYSTEM SHALL shape `data` as `{title, fields, columns, rows, total}`: `title` the tool label; `fields` up to 20 top-level scalar fields as label and text value; `rows` the result itself if it is a list, else its first list of objects, at most 50 rows; `columns` the first 6 keys of the first row; every value as text of at most 200 characters (nested values as compact JSON); `total` the row count before the cut; and keep shaped `data` within 16 KiB by dropping rows, setting `trimmed {path, total, kept}` as for skill cards.
 Proves: Unproven (unit test: vam-orchestrator data card shape and caps)
@@ -263,12 +263,12 @@ Status: met
 
 **SR-R46** WHEN the host tool is not read class, is a guest REST connector or builtin, or declares a skill `show` card THE SYSTEM SHALL emit no data card; a `show` card SHALL be attached exactly as today, and no Jig card changes.
 Proves: a-stored-call-whose-tool-turns-to-write-stops-and-says-why (a call after the turn to write shows no new card); unit test vam-orchestrator data card not for write tools and skill cards unchanged
-Status: pending
+Status: met
 
 **SR-R47** WHEN the owner pins a data card (`{kind: "tool_card", runId, callId}`) THE SYSTEM SHALL store it as DB-R6 does, and `GET /v1/pins` SHALL return its `toolCard` with `template`, `data` and `page` read from the stored event instead of `jig` and `ir`.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine
 Contract: GET /v1/pins, 200
-Status: pending
+Status: met
 
 **SR-R48** WHEN a stored-call refresh answers with data (SR-R14), or `GET /v1/pins` returns a stored result (SR-R32), for a data card pin THE SYSTEM SHALL shape `last_result_json` by SR-R44 and SR-R45 and return the template rendered from it as `page` beside `data`.
 Proves: a-pinned-read-card-refreshes-from-its-stored-call-with-no-machine; a-person-agrees-to-keep-a-card-fresh-and-the-timer-refreshes-it

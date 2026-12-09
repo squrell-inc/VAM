@@ -603,7 +603,7 @@ fn bind_system_run(
 /// The session's catalog with the owner's MCP plan, and its targets for the run's agent, as a
 /// session start writes them (`manager.rs` catalog seed). The MCP manifests go to a scratch
 /// folder nobody mounts.
-fn seed_targets(
+pub(crate) fn seed_targets(
     store: &SqliteWorkflowStore,
     session_id: &str,
     skills_dir: &std::path::Path,
@@ -638,7 +638,7 @@ fn seed_targets(
 /// The session's policy, from the same functions a session start uses (`brokers.rs`): the
 /// run's agent, the session's policy and mode, the node's key for this session, the session's
 /// budget and the App limit.
-fn security_context(
+pub(crate) fn security_context(
     store: &SqliteWorkflowStore,
     session_id: &str,
 ) -> Result<crate::security::SessionSecurityContext, String> {
