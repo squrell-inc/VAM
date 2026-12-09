@@ -4,7 +4,8 @@ code: PG
 lane: feat/artifacts-dashboard
 phase: 2a
 title: Pages store and viewer
-status: approved
+status: verified
+verified_at: 2026-12-09 (all requirements met except PG-R47, which waits on lane 4 kind `app`)
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-artifacts-dashboard.md on feat/artifacts-dashboard (sections 2, 3 pages and page_versions, 4 less pins, 5, 6, 8 phase 1, 9); scope https://claude.ai/artifact/PbQ5RYeWmLjGpPbu3YfmuK
@@ -66,7 +67,7 @@ Proves: Unit tests: page_publish::tests::the_path_is_normalised_and_cannot_leave
 Status: met
 
 **PG-R4** WHEN `kind` is `app` or unknown THE SYSTEM SHALL answer `kind_not_supported`.
-Proves: Unit tests: page_publish::tests::app_and_unknown_kinds_are_not_supported_and_card_waits
+Proves: Unit tests: page_publish::tests::app_and_unknown_kinds_are_not_supported_and_a_card_is_accepted
 Status: met
 
 **PG-R5** WHEN `title` is not 1 to 120 chars THE SYSTEM SHALL refuse the call with a tool error naming the field.
@@ -265,7 +266,7 @@ Status: met
 Proves: Unproven (Squrell-App unit tests: pages viewer keeps loaded version after prune)
 Status: met (Squrell-App PR 83, e2e/pages.spec.ts 3 of 3 + unit tests)
 
-## Scenarios to add (pending)
+## Scenarios (all active)
 
 VAM `e2e/scenarios/` (process):
 - `an-agent-publishes-a-document-and-the-owner-reads-it-back`
