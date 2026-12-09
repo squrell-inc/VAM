@@ -236,15 +236,15 @@ Status: met
 
 **AP-R36** WHEN the app page sends bridge `action` THE SYSTEM SHALL have Squrell-App post the call with a new `Idempotency-Key`, answer `result {clickId, ok, message}` with `result.message` as text, then re-read the page-version GET and rebuild the frame with `restore`.
 Proves: an-app-button-shows-a-tick-and-the-new-data
-Status: pending
+Status: met (Squrell-App PR 84)
 
 **AP-R37** WHEN `action` is sent THE SYSTEM SHALL have the runtime show a tick at once, keep it on `ok: true` and roll it back on `ok: false`.
 Proves: an-app-error-rolls-back-the-tick-and-shows-under-the-frame
-Status: pending
+Status: met (Squrell-App PR 84)
 
 **AP-R38** WHEN a call fails THE SYSTEM SHALL have Squrell-App show the code and message as plain text under the frame, with "Details" holding `stderr_tail` for the owner.
 Proves: an-app-error-rolls-back-the-tick-and-shows-under-the-frame
-Status: pending
+Status: met (Squrell-App PR 84)
 
 **AP-R39** WHEN the page owner sends `PUT /v1/pages/{pageId}/template` with `{scope: "org"}` THE SYSTEM SHALL set `template_scope` and return the page with `templateScope`; not owner 403 `owner_only`; not an app 422 `not_an_app`.
 Proves: an-owner-marks-an-app-as-an-org-template-and-a-member-copies-it
@@ -253,7 +253,7 @@ Status: met
 
 **AP-R40** WHEN the owner marks a template THE SYSTEM SHALL have Squrell-App show the list of files that will be shared before it sends the PUT.
 Proves: an-owner-sees-the-files-a-template-will-share
-Status: pending
+Status: met (Squrell-App PR 84)
 
 **AP-R41** WHEN the owner or a `users:admin` caller sends `DELETE /v1/pages/{pageId}/template` THE SYSTEM SHALL clear `template_scope` with 204.
 Proves: Unproven (unit tests: vam-orchestrator template delete)
@@ -277,11 +277,11 @@ Status: met
 
 **AP-R45** WHEN a user presses "Use this copy" on a template THE SYSTEM SHALL have Squrell-App copy it and open the new app with empty data.
 Proves: a-member-uses-a-template-and-asks-for-a-change
-Status: pending
+Status: met (Squrell-App PR 84)
 
 **AP-R51** WHEN a user presses "Change this" on their copy THE SYSTEM SHALL have Squrell-App open a normal run on the new Space with the message pre-filled.
 Proves: a-member-uses-a-template-and-asks-for-a-change
-Status: pending
+Status: met (Squrell-App PR 84)
 
 ## Scenarios to add (pending)
 
@@ -323,3 +323,6 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-09 | AP-R26 | B | coordinator 2026-12-09 02:01Z (operational cleanup; listed for Roshan) | W4 | A graceful vamd stop commits and ends every live app session, so app sessions do not outlive the node. The e2e runner deletes the pages a publishing scenario's identities own at teardown (the shared org-admin key lists app pages). |
 | 2026-12-09 | AP-R17 | A | lane thread (wording, no behaviour beyond the requirement) | W4 | "each for at most 15 s" counts from when a waiting call is next in line, so the fourth waiting call can wait up to about 60 s in all; scenario `app-calls-over-the-queue-are-refused-as-busy` relies on it. A graceful stop also refuses a new app session (`machine_unavailable`) once it has begun. |
 | 2026-12-09 | AP-R43 | A | lane thread (wording) | W5 | "the pinned version" is the template page's current version at copy time; republishing the template changes what later copies get. |
+| 2026-12-09 | AP-R35 | A | lane thread (wording) | W6 (VAM PR 370) | "A session is live" means any session in the Space (an app session or an agent run's). While live with no kept call state, the page renders from the HEAD snapshot, then the empty state. |
+| 2026-12-09 | AP-R36, AP-R37 | A | lane thread (wording) | SA (Squrell-App PR 84) | The app re-reads the page and rebuilds the frame after a failed call too (about 800 ms after the answer, so the message stays readable); scenario `an-app-error-rolls-back-the-tick-and-shows-under-the-frame` expects the field back at its saved value. |
+| 2026-12-09 | AP-R51 | A | lane thread (wording) | SA (Squrell-App PR 84) | "Change this" shows on any app page the user owns (the API does not mark copies; pages are owner-only, so a viewer is always the owner). |
