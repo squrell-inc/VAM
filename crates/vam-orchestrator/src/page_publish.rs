@@ -2498,7 +2498,10 @@ mod tests {
             &app_manifest(),
             APP_PAGE,
             &[
-                ("apps/c/data/snapshot.json", br#"{"count":1,"headline":"x"}"#),
+                (
+                    "apps/c/data/snapshot.json",
+                    br#"{"count":1,"headline":"x"}"#,
+                ),
                 ("apps/c/data/rows.json", b"[]"),
                 ("apps/c/lib/util.py", b"x = 1"),
                 ("other/file.txt", b"not in the app"),
@@ -2574,7 +2577,10 @@ mod tests {
         let (_, out) = publish_app(
             &m,
             APP_PAGE,
-            &[("apps/c/data/snapshot.json", br#"{"count":0,"headline":"h"}"#)],
+            &[(
+                "apps/c/data/snapshot.json",
+                br#"{"count":0,"headline":"h"}"#,
+            )],
         )
         .await;
         out.unwrap();
@@ -2776,7 +2782,10 @@ mod tests {
             ("apps/c/page.json", manifest.as_bytes()),
             ("apps/c/page.blocks", APP_PAGE.as_bytes()),
             ("apps/c/handler.py", b"print('{}')"),
-            ("apps/c/data/snapshot.json", br#"{"count":1,"headline":"x"}"#),
+            (
+                "apps/c/data/snapshot.json",
+                br#"{"count":1,"headline":"x"}"#,
+            ),
             ("apps/c/data/rows.json", b"[]"),
             ("apps/c/lib/util.py", b"x = 1"),
             ("other/file.txt", b"not in the app"),

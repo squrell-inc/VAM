@@ -877,6 +877,28 @@ pub fn plan_dead_tree_data(
     })
 }
 
+/// The end of an app session (no run) whose guest died while vamd was running: settled like a
+/// dead tree at restart (DF-R16), the live tree committed with each data folder replaced by its
+/// newest checkpoint. DF-R15/DF-R16 change, option B, pending the owner. `None` for a session a
+/// run owns or one that is not an app session (a run's own end plans itself), and when there is
+/// no checkpoint to lay over the tree: the end is then committed as it always was. A checkpoint
+/// read still in flight is sealed first, so the pointer is read once and trusted.
+pub fn plan_dead_app_session(
+    store: &SqliteWorkflowStore,
+    wm: &WorkspaceManager,
+    session_id: &str,
+    workspace_id: &str,
+) -> Option<EndPlan> {
+    if !matches!(store.find_run_id_for_session(session_id), Ok(None)) {
+        return None;
+    }
+    if !matches!(store.session_origin(session_id).as_deref(), Ok("app")) {
+        return None;
+    }
+    store.app_data.seal(session_id, CHECKPOINT_SEAL_WAIT);
+    plan_dead_tree_data(store, wm, session_id, workspace_id)
+}
+
 /// Commits (or, if that fails, keeps) the session's tree and releases the
 /// workspace lock. Blocking: callers run it on a blocking thread.
 ///
@@ -2781,6 +2803,121 @@ mod app_data_end_tests {
         // The end used the pointer it found.
         assert_eq!(summary.kept_data.len(), 1);
         assert!(plan.prepared.data_kept == vec![DATA.to_string()]);
+    }
+
+    // ---- DF-R15/DF-R16 option B (pending the owner): a dead app session ------------------
+
+    /// The rig's session `s1` as an app session: it has a row with `origin = 'app'` and the run
+    /// is not bound to it.
+    fn make_app_session(r: &Rig) {
+        let connection = r.store.connection.lock().expect("lock");
+        connection
+            .execute(
+                "INSERT INTO sessions (session_id, desired_state, observed_state, vm_id,
+                    workspace_id, storage_profile_id, created_at, updated_at, origin)
+                 VALUES ('s1', 'RUNNING', 'RUNNING', 'vm-s1', 'ws', 'profile', 0, 0, 'app')",
+                [],
+            )
+            .expect("session row");
+        connection
+            .execute(
+                "UPDATE runs SET session_id = 'elsewhere' WHERE run_id = ?1",
+                [RUN],
+            )
+            .expect("unbind the run");
+    }
+
+    #[test]
+    fn a_dead_app_session_commits_the_live_tree_with_each_data_folder_from_its_checkpoint() {
+        let r = rig();
+        session(&r, 1);
+        make_app_session(&r);
+        crate::manager::settle_and_report(&r.store, &r.wm, "s1", "ws", true);
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/b.txt"), "{paths:?}");
+        assert!(!has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
+        assert!(!has(&paths, "workspace/app/data/a.txt"), "{paths:?}");
+        // Outside the folder the live tree is committed, as for a dead tree at restart.
+        assert!(has(&paths, "workspace/partial.txt"), "{paths:?}");
+        assert!(has(&paths, "workspace/note.txt"), "{paths:?}");
+        assert_eq!(r.wm.lock_holder("ws").expect("lock"), None);
+    }
+
+    #[test]
+    fn an_app_session_that_ends_with_its_guest_alive_commits_the_live_data_as_ever() {
+        let r = rig();
+        session(&r, 1);
+        make_app_session(&r);
+        crate::manager::settle_and_report(&r.store, &r.wm, "s1", "ws", false);
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
+        assert!(has(&paths, "workspace/app/data/b.txt"), "{paths:?}");
+    }
+
+    #[test]
+    fn a_dead_app_session_with_no_checkpoint_commits_the_live_tree_unchanged() {
+        let r = rig();
+        let tree = session(&r, 1);
+        start_state(&r);
+        put(&tree, "workspace/app/data/live.txt", b"live");
+        make_app_session(&r);
+        assert!(plan_dead_app_session(&r.store, &r.wm, "s1", "ws").is_none());
+        crate::manager::settle_and_report(&r.store, &r.wm, "s1", "ws", true);
+        let paths = head_paths(&r);
+        assert!(has(&paths, "workspace/app/data/late.txt"), "{paths:?}");
+        assert!(has(&paths, "workspace/app/data/live.txt"), "{paths:?}");
+    }
+
+    #[test]
+    fn a_dead_run_session_or_a_session_that_is_not_an_app_is_not_planned_here() {
+        // A session a run owns: the run's own end plans it.
+        let r = rig();
+        session(&r, 1);
+        assert!(plan_dead_app_session(&r.store, &r.wm, "s1", "ws").is_none());
+        // No run, but not an app session either.
+        let r = rig();
+        session(&r, 1);
+        {
+            let connection = r.store.connection.lock().expect("lock");
+            connection
+                .execute(
+                    "INSERT INTO sessions (session_id, desired_state, observed_state, vm_id,
+                        workspace_id, storage_profile_id, created_at, updated_at)
+                     VALUES ('s1', 'RUNNING', 'RUNNING', 'vm-s1', 'ws', 'profile', 0, 0)",
+                    [],
+                )
+                .expect("session row");
+            connection
+                .execute(
+                    "UPDATE runs SET session_id = 'elsewhere' WHERE run_id = ?1",
+                    [RUN],
+                )
+                .expect("unbind");
+        }
+        assert!(plan_dead_app_session(&r.store, &r.wm, "s1", "ws").is_none());
+    }
+
+    #[test]
+    fn a_dead_app_session_seals_the_gate_so_a_late_checkpoint_cannot_move_the_pointer() {
+        let r = rig();
+        session(&r, 1);
+        make_app_session(&r);
+        let before = vam_storage::app_data_state::read_app_data_state(r.wm.layout(), "s1")
+            .expect("state")
+            .checkpoint
+            .expect("checkpoint");
+        r.store.app_data.mark_handler_ran("s1");
+        let ticket = r.store.app_data.begin("s1").expect("ticket");
+        assert!(plan_dead_app_session(&r.store, &r.wm, "s1", "ws").is_some());
+        assert!(
+            !r.store.app_data.claim_write("s1", ticket),
+            "the read in flight lost the right to move the pointer"
+        );
+        let after = vam_storage::app_data_state::read_app_data_state(r.wm.layout(), "s1")
+            .expect("state")
+            .checkpoint
+            .expect("checkpoint");
+        assert_eq!(before.manifest_hash, after.manifest_hash);
     }
 
     fn dead(r: &Rig) -> Vec<crate::reconcile::DeadTree> {
