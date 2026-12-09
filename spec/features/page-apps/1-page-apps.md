@@ -4,7 +4,8 @@ code: AP
 lane: feat/page-apps
 phase: 4
 title: Page apps
-status: approved
+status: verified
+verified_at: 2026-12-09
 approved_by: Roshan 2026-12-08 09:05Z (all design recommendations and the Blocks research); spec checked by the coordinator on his behalf
 approved_at: 2026-12-08T09:50Z
 design: design/pages-apps.md on feat/page-apps (sections 2, 3, 4.1, 4.2, 4.4 to 4.6, 5, 6, 8 phase 1, 9); https://claude.ai/artifact/GVKBpvn7iYbtUGxhswQHH5
@@ -169,8 +170,8 @@ Proves: an-owner-presses-an-app-button-and-the-data-changes
 Status: met
 
 **AP-R49** WHEN vamd starts an app session THE SYSTEM SHALL give it no egress grant.
-Proves: an-app-handler-cannot-reach-the-network-or-secrets
-Status: pending
+Proves: Unproven (unit tests: vam-orchestrator brokers an_app_sessions_authorizer_allows_nothing); scenario an-app-handler-cannot-reach-the-network-or-secrets stays pending
+Status: met (unit tests; microVM scenario pending, follow-up)
 
 **AP-R50** WHEN a call had to start the app session THE SYSTEM SHALL mark the call `cold_start` and answer `coldStart: true`.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
@@ -199,12 +200,12 @@ Proves: an-owner-presses-an-app-button-and-the-data-changes
 Status: met
 
 **AP-R28** WHEN the guest runs a handler THE SYSTEM SHALL use the `exec.rs` subprocess path (uid 1000, `env_clear`, rlimits, Landlock, group kill) with no proxy variables and no `VAM_SECRET_*` or placeholder variables.
-Proves: an-app-handler-cannot-reach-the-network-or-secrets
-Status: pending
+Proves: Unproven (unit tests: vam-runtime app_handler the_environment_is_exactly_path_home_lang_tmpdir, a_handler_cannot_create_any_socket_but_a_unix_socketpair_works); scenario an-app-handler-cannot-reach-the-network-or-secrets stays pending
+Status: met (unit tests; microVM scenario pending, follow-up)
 
 **AP-R29** WHEN a handler runs THE SYSTEM SHALL deny it TCP connect with a Landlock network rule (ABI 4), and refuse the call with `machine_unavailable` if the guest kernel lacks it.
-Proves: an-app-call-in-a-live-run-cannot-dial-the-guest-proxy
-Status: pending
+Proves: Unproven (unit tests: vam-runtime app_handler a_handler_cannot_create_any_socket_but_a_unix_socketpair_works, a_handler_cannot_connect_to_a_unix_socket_in_tmp, a_handler_cannot_use_io_uring, a_handler_cannot_reach_into_another_process); scenario an-app-call-in-a-live-run-cannot-dial-the-guest-proxy stays pending
+Status: met (unit tests; microVM scenario pending, follow-up)
 
 **AP-R30** WHEN the handler exits 0 with `ok: true` and a `state` object and the manifest names a `snapshot` THE SYSTEM SHALL have the guest write `state` to it by temp file and rename.
 Proves: an-owner-presses-an-app-button-and-the-data-changes
@@ -326,3 +327,4 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-09 | AP-R35 | A | lane thread (wording) | W6 (VAM PR 370) | "A session is live" means any session in the Space (an app session or an agent run's). While live with no kept call state, the page renders from the HEAD snapshot, then the empty state. |
 | 2026-12-09 | AP-R36, AP-R37 | A | lane thread (wording) | SA (Squrell-App PR 84) | The app re-reads the page and rebuilds the frame after a failed call too (about 800 ms after the answer, so the message stays readable); scenario `an-app-error-rolls-back-the-tick-and-shows-under-the-frame` expects the field back at its saved value. |
 | 2026-12-09 | AP-R51 | A | lane thread (wording) | SA (Squrell-App PR 84) | "Change this" shows on any app page the user owns (the API does not mark copies; pages are owner-only, so a viewer is always the owner). |
+| 2026-12-09 | AP-R28, AP-R29, AP-R49 | A | coordinator 03:50Z | close | Proved by unit tests that run for real on the CI kernel (Landlock TCP deny, seccomp socket and io_uring deny, env scrub, deny-all egress authorizer). The two microVM scenarios stay pending: on the microVM lane a page published in a live session is not listed until the VM commits (follow-up with lane 2's microVM publish). |

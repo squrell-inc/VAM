@@ -1,7 +1,7 @@
 # Workstream: page-apps (Pages lane 4)
 
 ```yaml
-status: active
+status: verified
 slug: page-apps
 current_phase: 4
 design_docs:
@@ -408,3 +408,4 @@ owner's word, after lanes 1 and 2.
 | 2026-12-08 | 4 | W3 call path: `POST /v1/pages/{id}/calls` (`api/page_calls.rs`, `app_call.rs`, `page_calls.rs`), app sessions with `origin = 'app'` and no egress grant; scenarios 1, 3, 4, 5, 7, 8 green (process), 15 active (microVM lane); AP-R8 to R14, R18 to R20, R22, R23, R27, R30 to R33, R48, R50 met |
 | 2026-12-09 | 4 | W4 per-Space queue (`app_queue.rs`: one running, 4 waiting, 15 s once next in line, `app_busy`), caps and rate limit in the gate (413 `input_too_large`, 30 a minute burst 10, `rate_limited`), call into a live run's session listed on its receipt (`receipt.appCalls`), run start ends and commits an app session first (`app_idle.rs`), idle sweep every 10 s (`VAMD_APP_IDLE_SECS`), retention sweep, `running` rows failed at start; scenarios 6, 9, 10, 11 green; AP-R15 to R17, R21, R24 to R26, R34 met |
 | 2026-12-09 | 4 | W0 VAM #362; W1-W5 VAM #365 (call path, templates); W6 VAM #370 (render at open, PG-R47); Squrell-App #84 (buttons, errors, templates). AP-R28, R29, R49 wait on the microVM proof (image-backend publish in a live microVM session). |
+| 2026-12-09 | 4 | Phase 4 VERIFIED (spec status verified). Follow-ups: microVM proof scenarios for AP-R28/R49 (lane 2 microVM publish); live agent run editing the snapshot file shows older data until it commits. Release after lane 3. |
