@@ -1,0 +1,16 @@
+piece: agent-that-reads-linear
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that reads Linear issues with no ask
+    description: Agent that reads Linear issues with no ask
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "mcp:mcp.linear.app/mcp/list_issues", decision: allow }

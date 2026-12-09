@@ -729,3 +729,28 @@ fn a_page_remembers_its_refresh_thread_once_the_first_refresh_made_it() {
         Some("th_refresh")
     );
 }
+
+#[test]
+fn the_startup_sweep_fails_a_pin_whose_refresh_run_is_missing_and_keeps_a_live_one() {
+    let s = store();
+    // Claimed, then vamd died before the run row was written.
+    let page = s
+        .publish_page_version(&new_version("sp_a", "orphan.html", "h9"))
+        .unwrap();
+    let orphan = s.insert_pin(&page_pin(&page.page_id)).unwrap();
+    s.claim_refresh("local", &orphan.pin_id, "run-gone")
+        .unwrap()
+        .unwrap();
+    // A refresh whose run is still live.
+    let (live, _) = refreshing_page_pin(&s, "run-live");
+    assert_eq!(s.fail_orphan_refreshes().unwrap(), 1);
+    let got = pin_now(&s, &orphan);
+    assert_eq!(got.refresh_state, "failed");
+    assert_eq!(got.refresh_error.as_deref(), Some(REASON_FAILED));
+    assert_eq!(pin_now(&s, &live).refresh_state, "running");
+    // A failed pin can be refreshed again.
+    assert!(s
+        .claim_refresh("local", &orphan.pin_id, "run-next")
+        .unwrap()
+        .is_some());
+}

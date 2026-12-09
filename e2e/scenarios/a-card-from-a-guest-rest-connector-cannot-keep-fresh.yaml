@@ -1,0 +1,36 @@
+# Proves: SR-R7, SR-R42
+id: a-card-from-a-guest-rest-connector-cannot-keep-fresh
+title: A card from a skill tool that is not a host tool cannot keep fresh
+description: >
+  The agent lists mail through a skill tool (a guest connector, not a host tool) and the owner pins its card. The stored call reads not_eligible with reason not_host_tool, agreeing is refused with 409 not_host_tool, and no data card event was made for the skill tool.
+tags: [connectors]
+needs: process
+given:
+  - org-admin
+  - agent-with-mail-calendar-cards
+when:
+  - publish-skill: { piece: skill-mail-calendar-cards }
+  - chat: "e2e-step:list List my mail"
+  - expect: { run: succeeded }
+  - expect: { event: outbox.card, fields: { data.tool: mail_list, data.callId: mock_a-card-from-a-guest-rest-connector-cannot-keep-fresh_1_list_1 } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{run}}", callId: mock_a-card-from-a-guest-rest-connector-cannot-keep-fresh_1_list_1 }, remember: { field: pinId, as: pin } }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pins/{{pin}}/stored-call", status: 200, fields: { state: not_eligible, reason: not_host_tool } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pins/{{pin}}/stored-call", status: 409, contains: not_host_tool, body: { consent: true, timer_minutes: null } }
+  - identity-request: { as: org-admin, credential: key, path: /v1/pins, status: 200, fields: { pins.0.toolCard.template: { absent: true } } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run; pins are the owner's own.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{pin}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+mock:
+  - when: { step: list, toolName: mail_list }
+    reply: { text: Listed. }
+  - when: { step: list, toolName: load_skill }
+    reply: { toolCall: { name: mail_list, args: { messages: [ { from: ana@e2e.example, subject: Quarterly plan } ] } } }
+  - when: { step: list, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-mail-calendar-cards-a-card-from-a-guest-rest-connector-cannot-keep-fresh } } }
+status: pending
+expectFail: { step: then.0, class: product }

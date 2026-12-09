@@ -1,0 +1,37 @@
+# Proves: SR-R16
+id: a-refresh-inside-the-floor-returns-the-cached-data
+title: A refresh inside the floor returns the cached data and calls nothing
+description: >
+  The agent reads a ticket through a read broker export and the run carries a data card. The owner pins it and agrees. The first refresh calls the broker and answers refreshed. A second refresh straight after, by click or by open, is inside the five-minute floor: it answers 200 fresh with the same data and time, and the broker's ledger holds no third call.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-admin
+  - agent-with-effect-tools
+  - effects-test-broker
+when:
+  - chat: "e2e-step:find Look up the Q4 plan ticket"
+  - expect: { run: succeeded }
+  - expect: { event: outbox.card, fields: { data.template: vam.data, data.callId: mock_a-refresh-inside-the-floor-returns-the-cached-data_1_find_1 } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/pins, status: 201, body: { kind: tool_card, runId: "{{run}}", callId: mock_a-refresh-inside-the-floor-returns-the-cached-data_1_find_1 }, fields: { toolCard.template: vam.data }, remember: { field: pinId, as: pin } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pins/{{pin}}/stored-call", status: 200, body: { consent: true, timer_minutes: null }, fields: { state: active } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pins/{{pin}}/refresh", status: 200, body: { trigger: click }, fields: { status: refreshed, data_at: { present: true } }, remember: { field: data_at, as: at } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pins/{{pin}}/refresh", status: 200, body: { trigger: open }, fields: { status: fresh, data_at: "{{at}}", data: { present: true }, next_allowed_at: { present: true } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pins/{{pin}}/refresh", status: 200, body: { trigger: click }, fields: { status: fresh, data_at: "{{at}}" } }
+  - expect: { ledger: { piece: effects-test-broker, tool: echo_find_ticket, count: 2 } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run; pins are the owner's own.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{pin}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pin_refresh.rs
+  - vam:crates/vam-orchestrator/src/hsp_registry.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+mock:
+  - when: { step: find, toolName: echo_find_ticket }
+    reply: { text: Found. }
+  - when: { step: find, stepStart: true }
+    reply: { toolCall: { name: echo_find_ticket, args: { title: Q4 plan } } }
+status: pending
+expectFail: { step: when.2, class: product }
