@@ -1,0 +1,20 @@
+piece: agent-with-shell-and-steps
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent offered read_file, write_file, run and playbook steps
+    description: Agent offered read_file, write_file, run and the playbook step tools
+    role: Tester
+    systemInstructions: Use read_file, write_file and run when asked. Finish each playbook step with step_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:run", decision: allow }
+          - { target: "builtin:step_complete", decision: allow }
+          - { target: "builtin:check_playbook_finish", decision: allow }

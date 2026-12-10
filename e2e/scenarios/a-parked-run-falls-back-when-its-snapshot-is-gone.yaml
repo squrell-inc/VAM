@@ -7,7 +7,7 @@ needs: firecracker
 nodeEnv: { VAMD_SUSPEND: "1" }
 given:
   - org-admin
-  - agent-with-shell
+  - agent-with-shell-and-steps
   - playbook-with-short-keep-warm-gate
 when:
   - start-playbook: { playbook: playbook-with-short-keep-warm-gate, label: run }
