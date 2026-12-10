@@ -54,7 +54,7 @@ None.
 
 **TB-R59.** THE SYSTEM SHALL have task set `0.5.0` (= `0.4.0` plus `tb6-plan-off` and `tb6-plan-on`) in `e2e/task-sets.yaml`, and two bench scenarios, `planned-task-finishes-every-step` (`tb6-plan-off`) and `planned-task-finishes-every-step-with-recitation` (`tb6-plan-on`). The two are identical except for `harness: { context: { reciteTodo: false | true } }` on every chat step. Each one uses `needs: firecracker` and world piece `agent-with-todo-list`, and sends one message asking the agent to plan and then do a six-part job: six input files, from a world piece the build adds, each turned into a stated output file. Pass rule: the run succeeded, each of the six output files `equals` its expected text, and `.vam/agent/todos.json` is present. Mock replies let the mock lane prove both for free.
 Check: `cargo run -p vam-e2e -- check`; `scripts/e2e/run.sh --firecracker --bench --mock --task-set-version 0.5.0 --scenarios planned-task-finishes-every-step,planned-task-finishes-every-step-with-recitation -k 1` passes 2/2
-Status: approved
+Status: met
 
 **TB-R60.** WHEN Roshan has given his explicit OK for this run in the lane thread (quoted in the tracker progress log with its date) THE SYSTEM SHALL be measured by exactly one run on the Mac's Lima microVM lane (`e2e/README.md` "Real-model benchmark runs", steps 1 to 6 done):
 `vamlima scripts/e2e/run.sh --firecracker --bench --real --provider vercel --model anthropic/claude-haiku-5.5 --task-set-version 0.5.0 --scenarios planned-task-finishes-every-step,planned-task-finishes-every-step-with-recitation -k 5 --max-usd 0.5 --state-dir /root/vam-bench-node --budget 30m --out /root/bench-tb6`

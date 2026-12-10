@@ -3,7 +3,7 @@ feature: Task board
 code: TB
 lane: task-board (branch feat/task-board, VAM and Squrell-App)
 phase: TB5
-status: approved
+status: built
 approved_by: coordinator for Roshan (owner), 2026-12-10, under Roshan's harness delegation
 design: design/task-board.md (§2 flow, §4 outcomes, §9 "App (Squrell-App)", GET /v1/stream and GET /v1/runs/{id}/status, §10, §11 rows 3 and 7, §5 TB5; questions 1, 4 and 5)
 depends_on: [TB3, TB4]   # their JSON, not their builds: scenarios run against a mocked vamd
@@ -81,55 +81,55 @@ None new. Reads `GET /v1/workspaces/{id}/threads/{thread}` (`plan`), `GET /v1/st
 
 **TB-R48.** WHEN the thread read carries `plan {seq, items[]}` THE SYSTEM SHALL read it into `ThreadRead.plan` (`parseThreadRead`): per item `id`, `content`, `status` and, when present, `assignee`, `note`, `agentState`, `link {kind, id}`. Items without `id` or `content`, or with a status outside the six board states, are skipped. A malformed `plan` means no plan, and the rest of the read still loads.
 Unit tests: `src/services/threadRead.test.ts` "reads the board plan", "skips malformed plan items" (new)
-Status: approved
+Status: met
 
 **TB-R49.** WHEN the open thread has a plan with at least one item THE SYSTEM SHALL show a pinned board panel in the chat header strip with the title `Plan · {completed} of {total} done` and one row per step in order. Each row shows a mark for its state, the content, and a label for who does it: `agent:<name>` shows the name, `person:<id>` shows "a colleague", `background` shows "background", `self` shows no label. A `blocked` step also shows its note. A step whose `agentState` differs from its state adds "agent says {agentState}". The panel opens and closes with one toggle. All board text is plain text, never markdown or HTML. With no plan there is no panel.
 Scenario: `a-planned-thread-shows-its-pinned-board` (new); unit tests `src/components/chat/ThreadBoardPanel.test.tsx` (new)
-Status: approved
+Status: met
 
 ### Stream client
 
 **TB-R50.** WHEN a person is signed in on the web or mobile-web build THE SYSTEM SHALL open one `GET /v1/stream` for the whole app with `fetch` streaming, sending `Authorization: Bearer`, `Accept: text/event-stream`, `X-Vam-Surface: app` and `X-Instance-Url` as REST calls do. The stream is mounted once per sign-in, beside `WorkspaceChatProvider` (`src/App.tsx:355`, keyed by `sessionEpoch`), and closed on sign-out. Tauri builds open no stream.
 Unit tests: `src/services/liveStream.test.ts` "opens one stream with the bearer header", "opens none under Tauri" (new)
-Status: approved
+Status: met
 
 **TB-R51.** WHEN stream bytes arrive THE SYSTEM SHALL parse server-sent events: `id`, `event`, `data` (multi-line `data` joined with newlines), ignoring comment lines (heartbeats) and events with `data` that is not JSON `{runId, payload}`. An event over 256 KiB drops the connection.
 Unit tests: `liveStream.test.ts` "parses ids, types and multi-line data", "ignores heartbeats and bad data" (new)
-Status: approved
+Status: met
 
 **TB-R52.** WHEN the stream ends or fails THE SYSTEM SHALL reopen it with `Last-Event-ID` set to the last id seen. Retries wait 1, 2, 4, 8, 16, then 30 s, and the wait resets only after a connection has lived 60 s. The stream reopens at once when the page becomes visible again. 45 s with no event and no heartbeat counts as a drop.
 Scenario: `a-dropped-stream-resumes-from-its-last-id` (new); unit tests `liveStream.test.ts` "backs off and resumes with Last-Event-ID", "treats 45 s of silence as a drop" (new, fake timers)
-Status: approved
+Status: met
 
 **TB-R53.** WHEN opening the stream answers 404 (a node without it) or 403 (App key or missing scope) THE SYSTEM SHALL not reopen it for this sign-in. A 401 SHALL reopen with the retry waits, using the current token. After 3 401s in a row the stream stops. The app SHALL expose the stream state as `live`, `down` or `off`.
 Unit test: `liveStream.test.ts` "stops on 404 and 403, retries 401 three times" (new)
-Status: approved
+Status: met
 
 **TB-R54.** WHEN a `stream.reset` event arrives THE SYSTEM SHALL take `data.latest` as the last id and re-read the open thread (board and status line), then go on with live events.
 Scenario: `a-stream-reset-reloads-the-board` (new)
-Status: approved
+Status: met
 
 ### Live board and fall-back
 
 **TB-R55.** WHEN a `vam.v1.plan.snapshot` arrives with the open thread's `threadId` and a `runId` that the app's run list places in the open Space THE SYSTEM SHALL replace the board with its steps, but only if `version` is greater than the board's shown `seq` (an older or equal version is ignored). When the `threadId` matches but the run is not in the list, it SHALL re-read the thread instead. For a `vam.v1.plan.step` on the open thread it SHALL show the event's `line` under the panel title as the latest change, in plain text. The run-id form is checked at /build against `RunStatusSummary.runId.urn`.
 Scenario: `the-board-moves-live-from-the-stream` (new; asserts no second thread read)
-Status: approved
+Status: met
 
 **TB-R56.** WHILE the stream is not `live` and the open thread has an active run THE SYSTEM SHALL re-read the thread every 10 s and on window focus (`useThreadRead`), and once more when the run ends. Run polling (`pollRunUntilTerminal`, `workspaces.ts:1420`) and the 60-s notification poll (`src/services/notifications.ts:233`) stay as they are, whether or not the stream is live.
 Scenario: `without-the-stream-the-board-still-updates` (new; stream answers 404)
-Status: approved
+Status: met
 
 ### Where are you
 
 **TB-R57.** WHEN the open thread has a live run THE SYSTEM SHALL show a "Where are you?" button, on the panel or above the composer when there is no plan. Pressing it reads `GET /v1/runs/{id}/status` (`apiGet` with `vamd_get`) and shows its `lines[]` (at most 10) as plain text. While the lines are shown, they re-read on each `plan.step` of that run, at most once per 5 s. A failed read shows "Status not available" and is not retried on its own. Pressing the button SHALL never post a message, steer or question to the run.
 Scenario: `where-are-you-shows-host-lines-without-a-message` (new; asserts no `POST /v1/runs/{id}/messages`); unit tests `src/services/runStatus.test.ts` (new)
-Status: approved
+Status: met
 
 ### Tests
 
 **TB-R58.** WHEN TB5 ships THE SYSTEM SHALL keep every mocked spec in `E2E_SPECS` (`.github/workflows/pr-tests.yml:26-39`) green: every shared vamd mock in `e2e/fixtures/` that records unmocked calls answers `GET /v1/stream` with 404, as an older node would. `e2e/task-board.spec.ts` SHALL be added to `E2E_SPECS`.
 Check: Squrell-App PR tests CI
-Status: approved
+Status: met
 
 ## Scenarios (new, `e2e/task-board.spec.ts`, Desktop Web)
 
