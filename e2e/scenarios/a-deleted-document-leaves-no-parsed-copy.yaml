@@ -51,5 +51,4 @@ mock:
       toolCall:
         name: read_file
         args: {"path": ".vam/docs/ab54d1057aed7ee6ee5327b33f1043ed2e26f20376b18f91e4d0c7ef17539bb6/card.md"}
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

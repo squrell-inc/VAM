@@ -78,5 +78,4 @@ mock:
       toolCall:
         name: read_file
         args: {"path": ".vam/docs/index.json"}
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

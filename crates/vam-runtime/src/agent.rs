@@ -162,6 +162,8 @@ async fn run_react_loop(
         );
     }
     let ws_root = crate::primitives::workspace_root();
+    // Parsed document copies whose source is gone or changed go at session start (RA-R13).
+    crate::docs::sweep(&ws_root);
     let mut system_prompt = build_agent_system_prompt(
         &ws_root,
         inputs,

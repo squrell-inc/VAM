@@ -61,7 +61,7 @@ if [ "$fc" -eq 1 ]; then
     exit 2
   fi
 elif [ -z "${VAM_E2E_SKIP_BUILD:-}" ]; then
-  cargo build -q -p vam-orchestrator -p vam-runtime -p vam-cli -p vam-e2e -p vam-schedule -p vam-memory -p vam-web \
+  cargo build -q -p vam-orchestrator -p vam-runtime -p vam-doc -p vam-cli -p vam-e2e -p vam-schedule -p vam-memory -p vam-web \
     --features vam-orchestrator/process-guest,vam-runtime/process-guest,vam-cli/upgrade-seam
   # The fake-transport notification broker is built on its own and last: a build of the same
   # package without the feature would replace target/debug/vam-notify-broker.
@@ -69,6 +69,8 @@ elif [ -z "${VAM_E2E_SKIP_BUILD:-}" ]; then
   mkdir -p "$bin_dir"
   cp -f "$target_dir/debug/vamd" "$bin_dir/vamd"
   cp -f "$target_dir/debug/vam-runtime" "$bin_dir/vam-runtime"
+  # read_file's document reader, found next to the guest binary (read-anything RA-R15).
+  cp -f "$target_dir/debug/vam-doc" "$bin_dir/vam-doc"
   # The built `vam` (with the `upgrade-seam` test feature: `vam upgrade` reaches the fixture release
   # server through VAM_UPGRADE_API_URL), for the verify-receipt and upgrade steps.
   cp -f "$target_dir/debug/vam" "$bin_dir/vam"

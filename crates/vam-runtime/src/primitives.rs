@@ -221,6 +221,12 @@ pub fn resolve_jailed_path(path: &str, for_write: bool) -> Result<PathBuf, Strin
             rel.display()
         ));
     }
+    if for_write && rel.starts_with(crate::docs::DOCS_DIR) {
+        return Err(format!(
+            "writes to '{}' are forbidden (parsed document copies are read-only)",
+            rel.display()
+        ));
+    }
 
     let root = workspace_root();
     let candidate = root.join(&rel);
@@ -283,26 +289,40 @@ pub fn execute_builtin(
     })
 }
 
+/// A string selector; a number (`pages: 7`) is read as its decimal text.
+fn get_selector(args: &Struct, key: &str) -> Option<String> {
+    get_string(args, key)
+        .or_else(|| get_i64(args, key).map(|n| n.to_string()))
+        .filter(|s| !s.trim().is_empty())
+}
+
 fn read_file(args: &Struct) -> Result<String, String> {
     let path = get_string(args, "path")
         .or_else(|| get_string(args, "filepath"))
         .ok_or_else(|| "read_file requires 'path'".to_string())?;
     let offset = get_i64(args, "offset").unwrap_or(1).max(1) as usize;
     let limit = get_i64(args, "limit").map(|l| l.max(1) as usize);
+    let pages = get_selector(args, "pages");
+    let sheet = get_selector(args, "sheet");
+    let range = get_selector(args, "range");
+    let has_selector = pages.is_some() || sheet.is_some() || range.is_some();
 
     let resolved = resolve_read_path(&path)?;
     let guest_source = guest_visible_skills_path(&resolved);
     let bytes = fs::read(&resolved).map_err(|e| format!("failed to read '{}': {}", path, e))?;
     let content = match String::from_utf8(bytes) {
-        Ok(text) => text,
+        Ok(text) => {
+            if has_selector {
+                return Err(vam_doc::DocError::BadSelector(
+                    "pages, sheet and range are for PDF, Office and spreadsheet files; this is a text file, so use offset and limit".to_string(),
+                )
+                .for_path(&path));
+            }
+            text
+        }
         Err(e) => {
             let bytes = e.into_bytes();
-            return Ok(format!(
-                "[binary file: {}, {}, {} bytes]",
-                path,
-                binary_mime(&bytes, &path),
-                bytes.len()
-            ));
+            return read_binary(&path, &resolved, &bytes, pages, sheet, range);
         }
     };
 
@@ -340,6 +360,109 @@ fn read_file(args: &Struct) -> Result<String, String> {
     }
 
     Ok(out)
+}
+
+/// `read_file` on a file that is not UTF-8: a document card or part (RA-R1 to RA-R7), an image's
+/// binary line plus its size (RA-R14), or the binary line plus "not supported" (RA-R14).
+fn read_binary(
+    path: &str,
+    resolved: &Path,
+    bytes: &[u8],
+    pages: Option<String>,
+    sheet: Option<String>,
+    range: Option<String>,
+) -> Result<String, String> {
+    let mime = binary_mime(bytes, path);
+    let line = format!("[binary file: {}, {}, {} bytes]", path, mime, bytes.len());
+    if let Some(kind) = vam_doc::Kind::from_mime(mime) {
+        let sel = vam_doc::render::Selector::from_args(pages, sheet, range)
+            .map_err(|e| e.for_path(path))?;
+        let ws = workspace_root();
+        return Ok(
+            crate::docs::read_document(&ws, path, resolved, bytes, kind, &sel)?.unwrap_or(line),
+        );
+    }
+    if pages.is_some() || sheet.is_some() || range.is_some() {
+        return Err(vam_doc::DocError::UnsupportedType(format!(
+            "{mime} files are not read by pages, sheet or range; read_file reads PDF, DOCX, PPTX, XLSX, XLS and ODS"
+        ))
+        .for_path(path));
+    }
+    if mime.starts_with("image/") {
+        let size = match image_dimensions(bytes) {
+            Some((w, h)) => format!("Image size: {w}x{h} pixels"),
+            None => "Image size: unknown (the image header could not be read)".to_string(),
+        };
+        return Ok(format!("{line}\n{size}"));
+    }
+    Ok(format!("{line}\nReading this type is not supported."))
+}
+
+fn be16(b: &[u8], i: usize) -> Option<u32> {
+    Some(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?]) as u32)
+}
+
+fn le16(b: &[u8], i: usize) -> Option<u32> {
+    Some(u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?]) as u32)
+}
+
+fn le24(b: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from_le_bytes([
+        *b.get(i)?,
+        *b.get(i + 1)?,
+        *b.get(i + 2)?,
+        0,
+    ]))
+}
+
+/// Width and height of a PNG, JPEG, GIF or WebP, from its header.
+fn image_dimensions(b: &[u8]) -> Option<(u32, u32)> {
+    if b.starts_with(&[0x89, b'P', b'N', b'G']) && b.get(12..16) == Some(b"IHDR") {
+        let w = u32::from_be_bytes(b.get(16..20)?.try_into().ok()?);
+        let h = u32::from_be_bytes(b.get(20..24)?.try_into().ok()?);
+        return Some((w, h));
+    }
+    if b.starts_with(b"GIF8") {
+        return Some((le16(b, 6)?, le16(b, 8)?));
+    }
+    if b.len() >= 16 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        return match &b[12..16] {
+            b"VP8 " => Some((le16(b, 26)? & 0x3FFF, le16(b, 28)? & 0x3FFF)),
+            b"VP8L" => {
+                let (b1, b2, b3, b4) = (
+                    *b.get(21)? as u32,
+                    *b.get(22)? as u32,
+                    *b.get(23)? as u32,
+                    *b.get(24)? as u32,
+                );
+                Some((
+                    1 + (b1 | ((b2 & 0x3F) << 8)),
+                    1 + ((b2 >> 6) | (b3 << 2) | ((b4 & 0x0F) << 10)),
+                ))
+            }
+            b"VP8X" => Some((1 + le24(b, 24)?, 1 + le24(b, 27)?)),
+            _ => None,
+        };
+    }
+    if b.starts_with(&[0xFF, 0xD8]) {
+        let mut i = 2;
+        while i + 3 < b.len() {
+            if b[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let m = b[i + 1];
+            if m == 0xFF || m == 0x01 || (0xD0..=0xD8).contains(&m) {
+                i += if m == 0xFF { 1 } else { 2 };
+                continue;
+            }
+            if (0xC0..=0xCF).contains(&m) && m != 0xC4 && m != 0xC8 && m != 0xCC {
+                return Some((be16(b, i + 7)?, be16(b, i + 5)?));
+            }
+            i += 2 + be16(b, i + 2)? as usize;
+        }
+    }
+    None
 }
 
 fn write_file(args: &Struct) -> Result<String, String> {
@@ -384,9 +507,9 @@ fn decode_content_base64(encoded: &str) -> Result<Vec<u8>, String> {
 
 /// The agent user's ids in the guest (`/etc/passwd`), as guest init hands the workspace over.
 #[cfg(unix)]
-const AGENT_UID: u32 = 1000;
+pub(crate) const AGENT_UID: u32 = 1000;
 #[cfg(unix)]
-const AGENT_GID: u32 = 100;
+pub(crate) const AGENT_GID: u32 = 100;
 
 /// Workspace folders `path` needs that do not exist yet, outermost first.
 fn missing_parent_dirs(path: &str) -> Vec<PathBuf> {
@@ -434,7 +557,7 @@ fn hand_to_agent_user(path: &str, file: &Path, created_dirs: &[PathBuf]) {
 #[cfg(not(unix))]
 fn hand_to_agent_user(_path: &str, _file: &Path, _created_dirs: &[PathBuf]) {}
 
-const OFFICE_MIMES: [(&str, &str); 3] = [
+const OFFICE_MIMES: [(&str, &str); 4] = [
     (
         "docx",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -447,6 +570,7 @@ const OFFICE_MIMES: [(&str, &str); 3] = [
         "pptx",
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ),
+    ("ods", "application/vnd.oasis.opendocument.spreadsheet"),
 ];
 
 /// Type of a non-text file: magic bytes first, then the extension, else octet-stream.
@@ -469,6 +593,8 @@ fn binary_mime(bytes: &[u8], path: &str) -> &'static str {
         "image/webp"
     } else if bytes.starts_with(b"%PDF-") {
         "application/pdf"
+    } else if ext == "xls" && bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        "application/vnd.ms-excel"
     } else if bytes.starts_with(b"PK\x03\x04")
         || bytes.starts_with(b"PK\x05\x06")
         || bytes.starts_with(b"PK\x07\x08")
@@ -544,6 +670,8 @@ fn delete_file(args: &Struct) -> Result<String, String> {
         ));
     }
     fs::remove_file(&resolved).map_err(|e| format!("failed to delete '{}': {}", path, e))?;
+    // A parsed copy whose source is gone goes too (RA-R13).
+    crate::docs::sweep(&workspace_root());
     Ok(format!("Deleted {}", path))
 }
 
@@ -782,8 +910,8 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
         .map(|name| {
             let (description, schema, side_effect) = match *name {
                 "read_file" => (
-                    "Read a file from the workspace. Optional offset (1-based line) and limit.",
-                    r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}"#,
+                    "Read a file from the workspace. Optional offset (1-based line) and limit for text files. For a PDF, Word (DOCX), PowerPoint (PPTX) or spreadsheet (XLSX, XLS, ODS) file, path alone returns a short outline card; then pages (\"7\" or \"3-9\", at most 20) reads PDF pages, slides or Word parts, and sheet with an optional A1 range (such as \"A1:H40\") reads spreadsheet cells, at most 50 rows a call.",
+                    r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"},"pages":{"type":"string","description":"Documents only: PDF pages, PPTX slides or DOCX parts, \"7\" or \"3-9\", at most 20"},"sheet":{"type":"string","description":"Spreadsheets only: sheet name from the card"},"range":{"type":"string","description":"Spreadsheets only, with sheet: A1 range such as \"A1:H40\"; default the first 50 rows"}},"required":["path"]}"#,
                     SideEffectClass::ReadOnly as i32,
                 ),
                 "write_file" => (
@@ -1406,20 +1534,21 @@ mod tests {
             &[("path", "pic.png"), ("content_base64", PNG_B64)],
         )
         .unwrap();
+        // RA-R14: images keep the FU line unchanged, then their size.
         assert_eq!(
             call("read_file", &[("path", "pic.png")]).unwrap(),
-            "[binary file: pic.png, image/png, 70 bytes]"
+            "[binary file: pic.png, image/png, 70 bytes]\nImage size: 1x1 pixels"
         );
         // Magic bytes win over the extension.
         fs::write(ws.join("real.pdf"), b"\x89PNG\r\n\x1a\n\xff\xfe").unwrap();
         assert_eq!(
             call("read_file", &[("path", "real.pdf")]).unwrap(),
-            "[binary file: real.pdf, image/png, 10 bytes]"
+            "[binary file: real.pdf, image/png, 10 bytes]\nImage size: unknown (the image header could not be read)"
         );
         fs::write(ws.join("noext"), [0xff, 0xfe, 0x00]).unwrap();
         assert_eq!(
             call("read_file", &[("path", "noext")]).unwrap(),
-            "[binary file: noext, application/octet-stream, 3 bytes]"
+            "[binary file: noext, application/octet-stream, 3 bytes]\nReading this type is not supported."
         );
     }
 
@@ -1537,6 +1666,49 @@ mod tests {
         assert_eq!(schema["properties"]["content"]["type"], "string");
         assert_eq!(schema["properties"]["content_base64"]["type"], "string");
         assert!(spec.description.contains("content_base64"));
+    }
+
+    /// RA-R17: read_file's schema has the new optional selectors and keeps path, offset and
+    /// limit; the builtin digest is unchanged.
+    #[test]
+    fn test_read_file_schema_lists_document_selectors() {
+        let spec = builtin_tool_specs()
+            .into_iter()
+            .find(|t| t.name == "read_file")
+            .unwrap();
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert_eq!(schema["required"], serde_json::json!(["path"]));
+        assert_eq!(schema["properties"]["path"]["type"], "string");
+        assert_eq!(schema["properties"]["offset"]["type"], "integer");
+        assert_eq!(schema["properties"]["limit"]["type"], "integer");
+        for key in ["pages", "sheet", "range"] {
+            assert_eq!(schema["properties"][key]["type"], "string", "{key}");
+            assert!(spec.description.contains(key), "{key}");
+        }
+        assert_eq!(
+            builtin_digest("read_file"),
+            vam_spec::validation::builtin_tool_digest("read_file")
+        );
+    }
+
+    #[test]
+    fn test_image_dimensions() {
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(PNG_B64)
+            .unwrap();
+        assert_eq!(image_dimensions(&png), Some((1, 1)));
+        let gif = b"GIF89a\x0a\x00\x14\x00rest";
+        assert_eq!(image_dimensions(gif), Some((10, 20)));
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00,
+            0x30, 0x00, 0x40, 0x03,
+        ];
+        assert_eq!(image_dimensions(&jpeg), Some((64, 48)));
+        let mut webp = b"RIFF\x00\x00\x00\x00WEBPVP8X".to_vec();
+        webp.extend_from_slice(&[0; 8]);
+        webp.extend_from_slice(&[99, 0, 0, 49, 0, 0]);
+        assert_eq!(image_dimensions(&webp), Some((100, 50)));
     }
 
     #[test]

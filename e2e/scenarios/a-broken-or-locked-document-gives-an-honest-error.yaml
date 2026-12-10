@@ -80,5 +80,4 @@ mock:
       toolCall:
         name: read_file
         args: {"path": "scan.pdf", "pages": "2"}
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

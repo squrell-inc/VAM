@@ -1,0 +1,31 @@
+[package]
+name = "vam-doc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Guest document reader for VAM: outline cards and page text for PDF, Office and spreadsheet files"
+
+[[bin]]
+name = "vam-doc"
+path = "src/main.rs"
+required-features = ["parse"]
+
+[features]
+# The parsers. vam-runtime depends on this crate without them, for the shared card,
+# page and sheet rendering, so no document is ever parsed inside the runtime (RA-R10).
+default = ["parse"]
+parse = ["dep:lopdf", "dep:calamine", "dep:zip", "dep:quick-xml"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0"
+thiserror.workspace = true
+# Pure-Rust parsers only (RA-R18).
+# lopdf without its default features (no rayon, no chrono, no font crates): pdf_oxide and
+# pdf-extract both pull in ttf-parser, which `cargo deny` flags as unmaintained (RUSTSEC-2026-0192).
+lopdf = { version = "0.48", default-features = false, optional = true }
+calamine = { version = "0.40", optional = true }
+zip = { version = "9.9", default-features = false, features = ["deflate"], optional = true }
+quick-xml = { version = "0.42", optional = true }
