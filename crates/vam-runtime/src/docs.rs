@@ -85,28 +85,20 @@ fn sha256_file(path: &Path) -> Option<String> {
 /// Run `vam-doc export <kind>` with the file on stdin, in its own process group, with an
 /// address-space limit and a wall limit; the whole group is killed when it ends or times out.
 /// Returns the result and the child's process group id.
+///
+/// The child gets the very bytes that were hashed (on a pipe), never the path, so a file swapped
+/// after the hash cannot be parsed in its place.
 pub(crate) fn run_vam_doc(
     bin: &Path,
-    file: &Path,
+    bytes: &[u8],
     kind: Kind,
     wall: Duration,
 ) -> (Result<Doc, DocError>, i32) {
-    let input = match fs::File::open(file) {
-        Ok(f) => f,
-        Err(e) => {
-            return (
-                Err(DocError::ParseFailed(format!(
-                    "the file could not be opened ({e})"
-                ))),
-                0,
-            )
-        }
-    };
     let mut cmd = Command::new(bin);
     cmd.arg("export")
         .arg(kind.as_str())
         .env_clear()
-        .stdin(Stdio::from(input))
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(unix)]
@@ -159,6 +151,14 @@ pub(crate) fn run_vam_doc(
         }
     };
     let pgid = child.id() as i32;
+    let writer = child.stdin.take().map(|mut stdin| {
+        let data = bytes.to_vec();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            // A child that stops early closes the pipe; that error is expected.
+            let _ = stdin.write_all(&data);
+        })
+    });
     let reader = child.stdout.take().map(|out| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -180,6 +180,9 @@ pub(crate) fn run_vam_doc(
     };
     // Anything the child left in its group goes too, so the stdout pipe closes.
     kill_group(pgid);
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
     let out = reader.and_then(|r| r.join().ok()).unwrap_or_default();
     let result = match status {
         None => Err(DocError::ParseTimeout),
@@ -347,7 +350,7 @@ pub(crate) fn read_document(
     let Some(bin) = find_vam_doc() else {
         return Ok(None);
     };
-    let (result, _) = run_vam_doc(&bin, resolved, kind, CHILD_WALL);
+    let (result, _) = run_vam_doc(&bin, bytes, kind, CHILD_WALL);
     // A failed parse writes nothing; the next read tries again (RA-R8).
     let doc = result.map_err(|e| e.for_path(path))?;
     match store(ws, &sha, &doc, &recorded, bytes.len() as u64) {
@@ -458,11 +461,12 @@ pub(crate) fn enforce_cap(docs: &Path, keep: Option<&str>, cap: u64) {
 pub fn sweep(ws: &Path) {
     let docs = ws.join(DOCS_DIR);
     let _guard = CACHE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let Ok(meta) = fs::symlink_metadata(&docs) else {
-        return;
-    };
-    if !meta.is_dir() {
-        return;
+    // Never delete through a link: both `.vam` and `.vam/docs` must be plain folders.
+    for dir in [ws.join(".vam"), docs.clone()] {
+        match fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+            _ => return,
+        }
     }
     let old = load_index(&docs);
     let mut index = Index::new();
@@ -672,7 +676,12 @@ mod tests {
 
         let hang = script(dir.path(), "hang", "sleep 30 &\nsleep 30");
         let started = Instant::now();
-        let (r, pgid) = run_vam_doc(&hang, &file, Kind::Pdf, Duration::from_millis(500));
+        let (r, pgid) = run_vam_doc(
+            &hang,
+            &fs::read(&file).unwrap_or_default(),
+            Kind::Pdf,
+            Duration::from_millis(500),
+        );
         assert_eq!(r.unwrap_err(), DocError::ParseTimeout);
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(pgid > 1);
@@ -686,12 +695,22 @@ mod tests {
         );
 
         let abort = script(dir.path(), "abort", "kill -ABRT $$");
-        let (r, pgid) = run_vam_doc(&abort, &file, Kind::Pdf, Duration::from_secs(5));
+        let (r, pgid) = run_vam_doc(
+            &abort,
+            &fs::read(&file).unwrap_or_default(),
+            Kind::Pdf,
+            Duration::from_secs(5),
+        );
         assert_eq!(r.unwrap_err().code(), "parse_failed");
         assert!(live_in_group(pgid).is_empty());
 
         let garbage = script(dir.path(), "garbage", "echo not json");
-        let (r, _) = run_vam_doc(&garbage, &file, Kind::Pdf, Duration::from_secs(5));
+        let (r, _) = run_vam_doc(
+            &garbage,
+            &fs::read(&file).unwrap_or_default(),
+            Kind::Pdf,
+            Duration::from_secs(5),
+        );
         assert_eq!(r.unwrap_err().code(), "parse_failed");
 
         // Through read_file: the typed error, and no parsed copy.
@@ -726,7 +745,12 @@ mod tests {
                 out.display()
             ),
         );
-        let _ = run_vam_doc(&s, &file, Kind::Pdf, Duration::from_secs(5));
+        let _ = run_vam_doc(
+            &s,
+            &fs::read(&file).unwrap_or_default(),
+            Kind::Pdf,
+            Duration::from_secs(5),
+        );
         let text = fs::read_to_string(&out).unwrap();
         let mut lines = text.lines();
         let kib: u64 = lines.next().unwrap().trim().parse().unwrap();
@@ -788,6 +812,27 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("read-only"));
+        // A link inside the workspace does not reach the cache either (review of #396).
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(ws.join(DOCS_DIR), ws.join("alias")).unwrap();
+            let via = format!("alias/{}/card.md", sha256_hex(PDF_BYTES));
+            for (tool, extra) in [
+                ("write_file", ("content", "x")),
+                ("edit_file", ("old_string", "pages")),
+                ("delete_file", ("x", "y")),
+            ] {
+                let err = call(tool, &[("path", &via), extra, ("new_string", "y")]).unwrap_err();
+                assert!(err.contains("read-only"), "{tool} via link: {err}");
+            }
+            let err = call(
+                "write_file",
+                &[("path", "alias/new/x.md"), ("content", "x")],
+            )
+            .unwrap_err();
+            assert!(err.contains("read-only"), "new file via link: {err}");
+            assert!(!ws.join(DOCS_DIR).join("new").exists());
+        }
         std::env::remove_var("VAM_DOC_BIN");
     }
 

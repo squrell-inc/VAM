@@ -213,7 +213,55 @@ fn search_root_from_args(args: &Struct) -> Result<PathBuf, String> {
 }
 
 /// Resolve a user-supplied path against the workspace jail.
+///
+/// For writes the protected-path checks run on the path as given and again on where it really
+/// lands (after links), so a link inside the workspace cannot reach a protected path (RA-R12).
 pub fn resolve_jailed_path(path: &str, for_write: bool) -> Result<PathBuf, String> {
+    if for_write {
+        let root = workspace_root();
+        let root_canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+        let rel = normalize_rel_path(path)?;
+        // The deepest part of the path that exists already, resolved, before anything is created.
+        let mut probe = root.join(&rel);
+        while !probe.exists() {
+            match probe.parent() {
+                Some(p) => probe = p.to_path_buf(),
+                None => break,
+            }
+        }
+        if let Ok(real) = probe.canonicalize() {
+            check_real_write_target(&real, &root_canonical, path)?;
+        }
+    }
+    let resolved = resolve_jailed_path_unchecked(path, for_write)?;
+    if for_write {
+        let root = workspace_root();
+        let root_canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+        check_real_write_target(&resolved, &root_canonical, path)?;
+    }
+    Ok(resolved)
+}
+
+/// Refuse a write whose real target is a protected path or the parsed-document cache.
+fn check_real_write_target(real: &Path, root_canonical: &Path, path: &str) -> Result<(), String> {
+    if let Ok(rel) = real.strip_prefix(root_canonical) {
+        if rel.starts_with(crate::docs::DOCS_DIR) {
+            return Err(format!(
+                "writes to '{}' are forbidden (parsed document copies are read-only)",
+                path
+            ));
+        }
+        if is_protected_write_path(rel) {
+            return Err(format!(
+                "writes to '{}' are forbidden (it resolves to a protected path)",
+                path
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_jailed_path_unchecked(path: &str, for_write: bool) -> Result<PathBuf, String> {
     let rel = normalize_rel_path(path)?;
     if for_write && is_protected_write_path(&rel) {
         return Err(format!(
