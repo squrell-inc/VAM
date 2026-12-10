@@ -438,7 +438,9 @@ pub fn sweep(
     now: i64,
 ) -> Result<usize, OrchestratorError> {
     let connection = lock(store)?;
-    let expired = run_ids_where(&connection, "expires_at <= ?1", now)?;
+    // Only kept snapshots expire here: a `WRITING` or `RESUMING` row belongs to a park or resume
+    // in progress, which deletes its own files; a crash leaves it to the startup cleanup.
+    let expired = run_ids_where(&connection, "state = 'SUSPENDED' AND expires_at <= ?1", now)?;
     let rows = drop_rows(&connection, drive9_root, &expired)?;
     Ok(rows + sweep_orphan_folders(&connection, drive9_root)?)
 }
@@ -477,15 +479,21 @@ fn hkdf_sha256(
     Ok(())
 }
 
-/// The per-snapshot key: HKDF-SHA256(master key, salt = run hash, info = a fixed label).
-pub fn snapshot_key(master_key: &[u8; 32], run_id: &str) -> Result<[u8; 32], OrchestratorError> {
+/// Random bytes written after the magic of every encrypted file and mixed into its key.
+const FILE_SALT_BYTES: usize = 32;
+
+/// The per-snapshot key: HKDF-SHA256(master key, salt = run hash || the file's random salt,
+/// info = a fixed label). The random salt makes every snapshot's key unique, even when one run
+/// is suspended more than once, so the counter nonces are never reused under one key.
+pub fn snapshot_key(
+    master_key: &[u8; 32],
+    run_id: &str,
+    file_salt: &[u8; FILE_SALT_BYTES],
+) -> Result<[u8; 32], OrchestratorError> {
+    let mut salt = run_hash(run_id).into_bytes();
+    salt.extend_from_slice(file_salt);
     let mut key = [0u8; 32];
-    hkdf_sha256(
-        master_key,
-        run_hash(run_id).as_bytes(),
-        b"vam suspend snapshot v1",
-        &mut key,
-    )?;
+    hkdf_sha256(master_key, &salt, b"vam suspend snapshot v1", &mut key)?;
     Ok(key)
 }
 
@@ -540,7 +548,9 @@ fn encrypt_file(
     plain: &Path,
     enc: &Path,
 ) -> Result<u64, OrchestratorError> {
-    let key = snapshot_key(master_key, run_id)?;
+    let mut file_salt = [0u8; FILE_SALT_BYTES];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut file_salt);
+    let key = snapshot_key(master_key, run_id, &file_salt)?;
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
     let tmp = enc.with_extension("enc.tmp");
@@ -553,7 +563,8 @@ fn encrypt_file(
             .mode(0o600)
             .open(&tmp)?;
         output.write_all(MAGIC)?;
-        let mut written = MAGIC.len() as u64;
+        output.write_all(&file_salt)?;
+        let mut written = (MAGIC.len() + FILE_SALT_BYTES) as u64;
         let mut current = vec![0u8; CHUNK_BYTES];
         let mut next = vec![0u8; CHUNK_BYTES];
         let mut current_len = read_full(&mut input, &mut current)?;
@@ -621,14 +632,18 @@ fn decrypt_file(
     enc: &Path,
     out: &Path,
 ) -> Result<u64, OrchestratorError> {
-    let key = snapshot_key(master_key, run_id)?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
-        .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
     let mut input = fs::File::open(enc)?;
     let mut magic = [0u8; 8];
     if read_full(&mut input, &mut magic)? != magic.len() || &magic != MAGIC {
         return Err(crypto_error("not a snapshot file"));
     }
+    let mut file_salt = [0u8; FILE_SALT_BYTES];
+    if read_full(&mut input, &mut file_salt)? != FILE_SALT_BYTES {
+        return Err(crypto_error("truncated"));
+    }
+    let key = snapshot_key(master_key, run_id, &file_salt)?;
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
     let mut output = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -946,5 +961,30 @@ mod tests {
         );
         // Nothing to do on a second start.
         assert_eq!(startup_cleanup(&store, root.path()).unwrap(), 0);
+    }
+
+    #[test]
+    fn suspending_one_run_twice_uses_two_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = [7u8; 32];
+        let mut sealed = Vec::new();
+        for _ in 0..2 {
+            fs::write(dir.path().join(MEMORY_FILE), MARKER).unwrap();
+            encrypt_memory_file(&master, "run-twice", dir.path()).unwrap();
+            sealed.push(fs::read(dir.path().join(MEMORY_ENC_FILE)).unwrap());
+        }
+        assert_ne!(
+            sealed[0], sealed[1],
+            "same run, same plaintext: ciphertexts must differ"
+        );
+        let out = dir.path().join("plain.out");
+        decrypt_memory_file(
+            &master,
+            "run-twice",
+            &dir.path().join(MEMORY_ENC_FILE),
+            &out,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&out).unwrap(), MARKER);
     }
 }
