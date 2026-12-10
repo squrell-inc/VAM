@@ -280,6 +280,10 @@ pub const TODO_CONTENT_MAX: usize = 500;
 pub const TODO_NOTE_MAX: usize = 200;
 /// Most steps a board holds (TB-R5).
 pub const TODO_STEPS_MAX: usize = 50;
+/// What the guest's `todo_write` result starts with when it applied the call. The guest builds its
+/// result from it and the host's rollback rebuild (`task_board::fold_log_steps`) keeps only the
+/// calls whose result starts with it, so the two cannot drift apart (TB-R13).
+pub const TODO_WRITE_OK_PREFIX: &str = "Merged ";
 /// Longest `agent:<name>` name and `person:<user id>` id, in chars (TB-R4).
 pub const TODO_ASSIGNEE_PART_MAX: usize = 64;
 

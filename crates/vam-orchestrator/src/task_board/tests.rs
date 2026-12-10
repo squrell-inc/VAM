@@ -335,7 +335,8 @@ fn rollback(seq: u64, to: u64) -> Record {
 #[test]
 fn rollback_rebuilds_the_board() {
     let store = SqliteWorkflowStore::in_memory().unwrap();
-    let ok = "Merged 3 todo item(s) into .vam/agent/todos.json";
+    let ok = format!("{TODO_WRITE_OK_PREFIX}3 todo item(s) into .vam/agent/todos.json");
+    let ok = ok.as_str();
     let mut log = Vec::new();
     log.extend(call(
         1,
@@ -547,5 +548,61 @@ fn plan_for_read_falls_back_when_there_are_no_rows() {
     assert_eq!(
         plan_for_read(&store, "sp_other", "t", || from_log.clone()),
         from_log
+    );
+}
+
+/// The fold keeps a call only if its result starts with the guest's success text. This ties the
+/// fold to the guest's real `todo_write` result, so rewording the guest's answer cannot make a
+/// rollback rebuild silently drop every call and wipe the board.
+#[test]
+fn the_guests_real_todo_write_result_is_what_the_fold_keeps() {
+    use prost_types::{value::Kind, ListValue, Struct, Value as PbValue};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::env::set_var("VAM_WORKSPACE_ROOT", &ws);
+
+    let string = |text: &str| PbValue {
+        kind: Some(Kind::StringValue(text.into())),
+    };
+    let item = Struct {
+        fields: [
+            ("id".to_string(), string("1")),
+            ("content".to_string(), string("collect")),
+            ("status".to_string(), string("pending")),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let args = Struct {
+        fields: [(
+            "todos".to_string(),
+            PbValue {
+                kind: Some(Kind::ListValue(ListValue {
+                    values: vec![PbValue {
+                        kind: Some(Kind::StructValue(item)),
+                    }],
+                })),
+            },
+        )]
+        .into_iter()
+        .collect(),
+    };
+    let result = vam_runtime::primitives::execute_builtin("todo_write", Some(&args)).unwrap();
+    let text = String::from_utf8(result.stdout).unwrap();
+    std::env::remove_var("VAM_WORKSPACE_ROOT");
+
+    let calls = json!({"todos": [{"id": "1", "content": "collect", "status": "pending"}]});
+    let folded = fold_log_steps(&call(1, "c1", calls.clone(), &text));
+    assert_eq!(
+        folded.len(),
+        1,
+        "the guest's real result {text:?} must be kept by the fold"
+    );
+    assert_eq!(folded[0].id, "1");
+    // The same call with the text a refused call gets is not kept.
+    assert!(
+        fold_log_steps(&call(1, "c1", calls, "invalid arguments for todo_write: x")).is_empty()
     );
 }

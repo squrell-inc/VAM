@@ -1,11 +1,11 @@
 # Proves: TB-R14
 id: space-erase-removes-the-board
-title: Erasing a Space removes the board of its threads
+title: Erasing a Space that has a board succeeds
 tags: [apps, workspace]
 needs: process
 status: active
 description: >
-  A shared App's run in its Space writes a plan (the `plan.snapshot` event shows the board was written; the personal thread read answers 404 for an App's Space, so the board is not read back through it). The App key deletes the Space (200); a read of it answers 404 and a new Space under the same ref has a different id. That no `run_plans` row is left is proved by the unit test `erase_space_rows_removes_run_plans`.
+  Smoke test: it proves the erase succeeds with a board present. A shared App's run in its Space writes a plan (the `plan.snapshot` event shows the board was written; the personal thread read answers 404 for an App's Space, so the board is not read back through it). The App key deletes the Space (200); a read of it answers 404 and a new Space under the same ref has a different id. That the `run_plans` rows are deleted is proved by the unit test `erase_space_rows_removes_run_plans`, not here.
 given:
   - org-admin
   - org-publisher

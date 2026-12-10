@@ -61,7 +61,7 @@ Status: met
 Scenario: `old-todo-calls-still-work` (new; uses `pending`, `in_progress`, `completed`, `done`); unit test `todo_status_aliases_map` (new)
 Status: met
 
-**TB-R3.** WHEN `status` is any other value, including `failed`, THE SYSTEM SHALL refuse the whole call at the host call check with a tool error naming the five allowed states, and write nothing to the board or the guest file.
+**TB-R3.** WHEN `status` is any other value, including `failed`, THE SYSTEM SHALL refuse the whole call with a tool error naming the five allowed states, and write nothing to the board or the guest file. The check runs in the guest and again in vamd as a gate refusal (a denial with the normal audit and telemetry records), so a call that skips the guest check still writes nothing to the board.
 Scenario: `a-bad-todo-state-is-refused-and-the-board-is-unchanged` (new)
 Status: met
 
@@ -83,15 +83,16 @@ Status: met
 Unit test: `run_plans_table_created` (new)
 Status: met
 
-**TB-R8.** WHEN Cedar allows a `todo_write` call and the call check passes THE SYSTEM SHALL, in one transaction, upsert one row per item into the board of the run's Space and thread (from the session's bound run), set `agent_state` to the item's state, set `state` to the same unless the row has a `link_kind` (then `state` is kept), give new steps the next `position` in call order, bump the thread's board `version` by 1 on every written row, and record `run_id` and `updated_at`.
+**TB-R8.** WHEN Cedar allows a `todo_write` call and the call check passes THE SYSTEM SHALL, in one transaction, upsert one row per item into the board of the run's Space and thread (from the session's bound run), set `agent_state` to the item's state, set `state` to the same unless the row has a `link_kind` (then `state` is kept), give new steps the next `position` in call order, bump the thread's board `version` by 1 per write (not per row), and record `run_id` and `updated_at`. A call that changes no step (every item already equals its row) writes nothing: no version bump and no events. A board write that fails in vamd is logged and does not block the call, so the board can lag the guest file; the next write merges again.
 Scenario: `a-planned-task-shows-its-board-on-the-thread` (new); unit tests `board_upsert_merges_by_id`, `linked_step_keeps_host_state` (new)
 Status: met
 
-**TB-R9.** WHEN Cedar denies `todo_write`, or the call check refuses it, THE SYSTEM SHALL write no board row and emit no plan event.
+**TB-R9.** WHEN Cedar denies `todo_write`, or the call check refuses it, THE SYSTEM SHALL write no board row and emit no plan event. A call refused by the call check is refused in the guest and again as a vamd gate refusal (with the normal audit and telemetry denial records); a refused or denied call writes nothing either way.
+Unit tests: `a_cedar_deny_writes_nothing_and_emits_no_plan_event`, `a_bad_state_is_a_gate_refusal_that_writes_nothing`, `a_bad_assignee_is_a_gate_refusal_that_writes_nothing`, `a_51st_step_is_a_gate_refusal_that_writes_nothing` (new, `security.rs`)
 Scenario: `a-denied-todo-write-leaves-no-board` (new)
 Status: met
 
-**TB-R10.** WHEN the board of a thread is written THE SYSTEM SHALL append to the run's outbox `vam.v1.plan.snapshot` `{threadId, version, steps: [{id, content, state, assignee, note, agentState}]}` in `position` order.
+**TB-R10.** WHEN the board of a thread is written THE SYSTEM SHALL append to the run's outbox, once per write that changed a step (not per row), `vam.v1.plan.snapshot` `{threadId, version, steps: [{id, content, state, assignee, note, agentState}]}` in `position` order.
 Scenario: `a-planned-task-shows-its-board-on-the-thread` (new; expects the event)
 Status: met
 
@@ -103,12 +104,12 @@ Status: met
 Scenario: `a-planned-task-shows-its-board-on-the-thread` (new), `old-thread-plan-still-reads-from-the-log` (new; seeded log, no rows)
 Status: met
 
-**TB-R13.** WHEN a Stop with rollback removes `todo_write` calls from the main lane THE SYSTEM SHALL rebuild that thread's board from the remaining log (the `plan_from_records` fold, now reading `assignee` and `note`), keeping link columns of steps that remain, deleting rows for steps no longer present, and emit one `plan.snapshot`.
-Unit test: `rollback_rebuilds_the_board` (new)
+**TB-R13.** WHEN a Stop with rollback removes `todo_write` calls from the main lane THE SYSTEM SHALL rebuild that thread's board from the remaining log, folding only `todo_write` calls whose result is the guest's merged result (it starts with `TODO_WRITE_OK_PREFIX`) and whose items pass the call check, so a denied or refused call never reaches the board (plain `plan_from_records` stays the read fallback for a thread with no rows), keeping link columns of steps that remain, deleting rows for steps no longer present, and emit one `plan.snapshot`.
+Unit tests: `rollback_rebuilds_the_board`, `the_guests_real_todo_write_result_is_what_the_fold_keeps` (new)
 Status: met
 
 **TB-R14.** WHEN a Space is erased (`app_retention::erase_space_rows`) THE SYSTEM SHALL delete its `run_plans` rows in the same erase.
-Scenario: `space-erase-removes-the-board` (new); unit test `erase_space_rows_removes_run_plans` (new)
+Scenario: `space-erase-removes-the-board` (new, smoke: the erase succeeds); unit test `erase_space_rows_removes_run_plans` (new)
 Status: met
 
 **TB-R15.** THE SYSTEM SHALL never use board text (content, note, assignee name) to decide anything: no permission, routing or link is read from it; the thread read returns it as data.
@@ -126,10 +127,17 @@ Status: met
 - `a-bad-todo-state-is-refused-and-the-board-is-unchanged`: `failed` refused, bad assignee refused, board unchanged.
 - `a-denied-todo-write-leaves-no-board`: a policy denies WriteFile on the todo path; no rows, no events.
 - `old-thread-plan-still-reads-from-the-log`: a thread without rows keeps today's `plan`.
-- `space-erase-removes-the-board`: erase a Space with a board; thread read has no plan rows left.
+- `space-erase-removes-the-board`: smoke test, the erase of a Space with a board succeeds; row deletion is proved by the unit test `erase_space_rows_removes_run_plans`.
 
 Existing scenarios that must stay green: `todo-is-recited-each-turn-when-enabled`, `steer-changes-the-running-task`.
 
 ## Spec changes
 
-None yet.
+| date | requirement | class | approved by | PR | note |
+|---|---|---|---|---|---|
+| 2026-12-10 | TB-R8, TB-R10 | A | coordinator | 398 | Board `version` bumps by 1 per write, not per row. A call that changes no step writes nothing: no version bump, no events (a task resumed after an approval repeats its call). |
+| 2026-12-10 | TB-R8 | A | coordinator | 398 | A board write that fails in vamd is logged and does not block the call, so the board can lag the guest file. |
+| 2026-12-10 | TB-R3, TB-R9 | A | coordinator | 398 | The call check runs in the guest and again in vamd as a gate refusal, with the normal audit and telemetry denial records. |
+| 2026-12-10 | TB-R13 | A | coordinator | 398 | The rebuild folds only `todo_write` calls whose result is the guest's merged result and whose items pass the call check; plain `plan_from_records` stays the no-rows read fallback. |
+
+No class B change.

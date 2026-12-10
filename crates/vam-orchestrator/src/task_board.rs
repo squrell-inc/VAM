@@ -22,6 +22,7 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use vam_spec::call_check::{
     check_todo_items, todo_board_full_error, CallError, TodoStep, TODO_STEPS_MAX,
+    TODO_WRITE_OK_PREFIX,
 };
 use vam_storage::thread_log::{records_without_rollbacks, Part, Record, MAIN_LANE};
 
@@ -35,9 +36,6 @@ pub const EVENT_STEP: &str = "vam.v1.plan.step";
 
 /// The longest piece of step text a plan line carries, in chars (TB-R11).
 const LINE_TEXT_MAX: usize = 120;
-/// What the guest's `todo_write` answers a call it applied with. The rebuild after a rollback
-/// keeps only calls that got it (a refused or denied call has another result).
-const TODO_WRITE_OK_PREFIX: &str = "Merged ";
 
 /// The board a call writes to, all of it from host records.
 #[derive(Debug, Clone, PartialEq, Eq)]

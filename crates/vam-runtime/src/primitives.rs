@@ -724,7 +724,8 @@ fn todo_write(args: &Struct) -> Result<String, String> {
         .map_err(|e| format!("failed to write todos file: {}", e))?;
 
     Ok(format!(
-        "Merged {} todo item(s) into {}",
+        "{}{} todo item(s) into {}",
+        vam_spec::call_check::TODO_WRITE_OK_PREFIX,
         merged.len(),
         TODO_FILE
     ))
