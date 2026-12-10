@@ -56,7 +56,7 @@ fall-back. Later phases: suspend between runs (SU2), smaller snapshots (SU3), wa
 **Items** (each cites the requirements it delivers)
 
 - [x] `SU-1.1` store and files (`crates/vam-orchestrator/src/suspend.rs`, new): `run_suspend` table, states, chunked AES-256-GCM with HKDF key from the secrets master key, folder 0700, delete helpers, startup cleanup, orphan and expiry sweep wired into vamd's sweeper (pattern: `hook_context.rs`). SU-R3, R4, R12, R13.
-- [ ] `SU-1.2` park: in `sweep_keep_warm` (`manager.rs`), with `VAMD_SUSPEND` and the eligibility checks: pause, `create_snapshot`, move the session image, kill the VMM, settle at the last complete turn commit, release and reserve as today; any failure parks the old way. SU-R1, R2, R5, R14.
+- [x] `SU-1.2` park: in `sweep_keep_warm` (`manager.rs`), with `VAMD_SUSPEND` and the eligibility checks: pause, `create_snapshot`, move the session image, kill the VMM, settle at the last complete turn commit, release and reserve as today; any failure parks the old way. SU-R1, R2, R5, R14.
 - [ ] `SU-1.3` resume: when the decision boots the new session, try the run's snapshot before golden (`golden.rs` restore path, RR1 slot), kept disk, vsock override, reseed, `bootPath: suspended`; each fall-back reason deletes and boots as today; receipt lines. Guest change in `vam-runtime` only if the reseed needs it. SU-R6, R7, R8, R9.
 - [ ] `SU-1.4` drops and docs: delete on every terminal state, run delete, Space erase (`app_retention::erase_space_rows`) and recorded memory forget; docs and settings; scenarios to `active`. SU-R10, R11, R15.
 
@@ -66,7 +66,7 @@ fall-back. Later phases: suspend between runs (SU2), smaller snapshots (SU3), wa
 |---|---|---|---|---|---|---|---|---|
 | 0 | scenarios | — (pending) | vam | Sonnet low | 30 min | — | [x] | |
 | 1 | SU-1.1 | hermetic tests R3, R4, R12, R13 | vam | Sonnet medium | 60 min | 0 | [x] | |
-| 2 | SU-1.2 | hermetic tests R1, R2, R5, R14 | vam | Sonnet high (VM lifecycle) | 90 min | 1 | [ ] | |
+| 2 | SU-1.2 | hermetic tests R1, R2, R5, R14 | vam | Sonnet high (VM lifecycle) | 90 min | 1 | [x] | |
 | 3 | SU-1.3 | resume and fall-back scenarios; tests R6-R9 | vam | Sonnet high (VM lifecycle) | 90 min | 2, RR1 on main | [ ] | |
 | 4 | SU-1.4 + runner steps (remove snapshot folder, `suspend/` empty) | stop scenario (written here); tests R10, R11; docs R15 | vam | Sonnet medium | 60 min | 3 | [ ] | |
 

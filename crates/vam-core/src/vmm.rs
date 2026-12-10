@@ -164,6 +164,11 @@ pub struct MockVmm {
     history: Arc<Mutex<Vec<String>>>,
     pub pid: Option<u32>,
     pub configure_error: Option<String>,
+    /// When set, `create_snapshot` fails with this message (nothing is written).
+    pub snapshot_error: Option<String>,
+    /// When set, `create_snapshot` writes `(memory file, state file)` with these bytes, so a
+    /// caller can check what it does with the files a real VMM would have written.
+    pub snapshot_files: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Default for MockVmm {
@@ -178,6 +183,8 @@ impl MockVmm {
             history: Arc::new(Mutex::new(Vec::new())),
             pid: Some(12345),
             configure_error: None,
+            snapshot_error: None,
+            snapshot_files: None,
         }
     }
 
@@ -186,6 +193,8 @@ impl MockVmm {
             history,
             pid: Some(12345),
             configure_error: None,
+            snapshot_error: None,
+            snapshot_files: None,
         }
     }
 
@@ -254,6 +263,14 @@ impl Vmm for MockVmm {
             mem_file_path.display(),
             snapshot_path.display()
         ));
+        if let Some(err) = &self.snapshot_error {
+            return Err(VamCoreError::SnapshotFailed(err.clone()));
+        }
+        if let Some((mem, state)) = &self.snapshot_files {
+            std::fs::write(mem_file_path, mem)
+                .and_then(|()| std::fs::write(snapshot_path, state))
+                .map_err(|e| VamCoreError::SnapshotFailed(e.to_string()))?;
+        }
         Ok(())
     }
 
