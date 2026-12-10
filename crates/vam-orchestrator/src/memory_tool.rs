@@ -2412,16 +2412,25 @@ mod tests {
             },
         )
         .unwrap();
-        store
+        let changed = store
             .connection
             .lock()
             .unwrap()
             .execute(
-                "UPDATE runs SET spec_json = ?2 WHERE run_id = 'r-none'",
+                "UPDATE runs SET spec_json = ?1 WHERE run_id = 'r-none'",
                 params![json],
             )
-            .unwrap_or(0);
-        assert!(recall(&store, "r-none", "space").await.is_err());
+            .unwrap();
+        assert_eq!(changed, 1);
+        for kind in ["space", "personal"] {
+            let e = recall(&store, "r-none", kind).await.unwrap_err();
+            assert!(e.starts_with("memory_kind_unavailable:"), "{e}");
+        }
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "only the offered personal read dialed"
+        );
     }
 
     #[tokio::test]
