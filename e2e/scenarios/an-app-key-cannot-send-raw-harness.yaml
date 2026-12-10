@@ -1,0 +1,22 @@
+id: an-app-key-cannot-send-raw-harness
+title: An App key cannot send raw harness settings with a run
+description: >
+  An App key's run that carries inputs.harness is refused with 400 and starts nothing; the same run without it starts.
+tags: [apps]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 400, contains: "inputs.harness is for the bench; App keys use inputs.surface", body: { spec: { spaceId: "{{sp}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model, harness: { profile: base } } } } }
+  - chat: { text: "e2e-step:hi Hello", app: shared-app, space: "{{sp}}", wait: true }
+then:
+  - expect: { run: succeeded }
+guards:
+  - vam:crates/vam-orchestrator/src/api/app_runs.rs
+mock:
+  - when: { step: hi }
+    reply: { text: Hello. }
+status: active

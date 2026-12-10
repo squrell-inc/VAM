@@ -606,7 +606,7 @@ impl CheckpointUpload {
     /// stored in `run_checkpoints`.
     pub async fn accept_chunk_with_log(
         &mut self,
-        store: &SqliteWorkflowStore,
+        store: &std::sync::Arc<SqliteWorkflowStore>,
         session_id: &str,
         request: &UploadRunCheckpointRequest,
     ) -> UploadRunCheckpointResponse {
@@ -622,6 +622,7 @@ impl CheckpointUpload {
                             // The tail names the last steer the task applied.
                             crate::inbox::ack_through(
                                 store,
+                                session_id,
                                 &upload.tail.run_id,
                                 upload.tail.state.inbox_seq,
                                 Some(recorder.rounds()),
@@ -1568,7 +1569,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_suspend_tail_needs_the_sessions_recorder_and_a_well_formed_body() {
-        let store = store_with_run();
+        let store = std::sync::Arc::new(store_with_run());
         // No recorder registered for the session.
         let body = suspend_tail_bytes();
         let digest = sha256_hex(&body);

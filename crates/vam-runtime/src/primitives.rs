@@ -213,11 +213,65 @@ fn search_root_from_args(args: &Struct) -> Result<PathBuf, String> {
 }
 
 /// Resolve a user-supplied path against the workspace jail.
+///
+/// For writes the protected-path checks run on the path as given and again on where it really
+/// lands (after links), so a link inside the workspace cannot reach a protected path (RA-R12).
 pub fn resolve_jailed_path(path: &str, for_write: bool) -> Result<PathBuf, String> {
+    if for_write {
+        let root = workspace_root();
+        let root_canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+        let rel = normalize_rel_path(path)?;
+        // The deepest part of the path that exists already, resolved, before anything is created.
+        let mut probe = root.join(&rel);
+        while !probe.exists() {
+            match probe.parent() {
+                Some(p) => probe = p.to_path_buf(),
+                None => break,
+            }
+        }
+        if let Ok(real) = probe.canonicalize() {
+            check_real_write_target(&real, &root_canonical, path)?;
+        }
+    }
+    let resolved = resolve_jailed_path_unchecked(path, for_write)?;
+    if for_write {
+        let root = workspace_root();
+        let root_canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+        check_real_write_target(&resolved, &root_canonical, path)?;
+    }
+    Ok(resolved)
+}
+
+/// Refuse a write whose real target is a protected path or the parsed-document cache.
+fn check_real_write_target(real: &Path, root_canonical: &Path, path: &str) -> Result<(), String> {
+    if let Ok(rel) = real.strip_prefix(root_canonical) {
+        if rel.starts_with(crate::docs::DOCS_DIR) {
+            return Err(format!(
+                "writes to '{}' are forbidden (parsed document copies are read-only)",
+                path
+            ));
+        }
+        if is_protected_write_path(rel) {
+            return Err(format!(
+                "writes to '{}' are forbidden (it resolves to a protected path)",
+                path
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_jailed_path_unchecked(path: &str, for_write: bool) -> Result<PathBuf, String> {
     let rel = normalize_rel_path(path)?;
     if for_write && is_protected_write_path(&rel) {
         return Err(format!(
             "writes to '{}' are forbidden (host timeline metadata)",
+            rel.display()
+        ));
+    }
+    if for_write && rel.starts_with(crate::docs::DOCS_DIR) {
+        return Err(format!(
+            "writes to '{}' are forbidden (parsed document copies are read-only)",
             rel.display()
         ));
     }
@@ -270,6 +324,9 @@ pub fn execute_builtin(
         "glob" => glob_search(&args)?,
         "grep" => grep_search(&args)?,
         "todo_write" => todo_write(&args)?,
+        // The text line only: the agent loop runs `view_page` itself to attach the image part
+        // and apply the live-image limit (`crate::view_page`).
+        "view_page" => crate::view_page::run(&args, 0)?.text,
         other => return Err(format!("unknown builtin tool '{}'", other)),
     };
 
@@ -283,26 +340,40 @@ pub fn execute_builtin(
     })
 }
 
+/// A string selector; a number (`pages: 7`) is read as its decimal text.
+fn get_selector(args: &Struct, key: &str) -> Option<String> {
+    get_string(args, key)
+        .or_else(|| get_i64(args, key).map(|n| n.to_string()))
+        .filter(|s| !s.trim().is_empty())
+}
+
 fn read_file(args: &Struct) -> Result<String, String> {
     let path = get_string(args, "path")
         .or_else(|| get_string(args, "filepath"))
         .ok_or_else(|| "read_file requires 'path'".to_string())?;
     let offset = get_i64(args, "offset").unwrap_or(1).max(1) as usize;
     let limit = get_i64(args, "limit").map(|l| l.max(1) as usize);
+    let pages = get_selector(args, "pages");
+    let sheet = get_selector(args, "sheet");
+    let range = get_selector(args, "range");
+    let has_selector = pages.is_some() || sheet.is_some() || range.is_some();
 
     let resolved = resolve_read_path(&path)?;
     let guest_source = guest_visible_skills_path(&resolved);
     let bytes = fs::read(&resolved).map_err(|e| format!("failed to read '{}': {}", path, e))?;
     let content = match String::from_utf8(bytes) {
-        Ok(text) => text,
+        Ok(text) => {
+            if has_selector {
+                return Err(vam_doc::DocError::BadSelector(
+                    "pages, sheet and range are for PDF, Office and spreadsheet files; this is a text file, so use offset and limit".to_string(),
+                )
+                .for_path(&path));
+            }
+            text
+        }
         Err(e) => {
             let bytes = e.into_bytes();
-            return Ok(format!(
-                "[binary file: {}, {}, {} bytes]",
-                path,
-                binary_mime(&bytes, &path),
-                bytes.len()
-            ));
+            return read_binary(&path, &resolved, &bytes, pages, sheet, range);
         }
     };
 
@@ -340,6 +411,109 @@ fn read_file(args: &Struct) -> Result<String, String> {
     }
 
     Ok(out)
+}
+
+/// `read_file` on a file that is not UTF-8: a document card or part (RA-R1 to RA-R7), an image's
+/// binary line plus its size (RA-R14), or the binary line plus "not supported" (RA-R14).
+fn read_binary(
+    path: &str,
+    resolved: &Path,
+    bytes: &[u8],
+    pages: Option<String>,
+    sheet: Option<String>,
+    range: Option<String>,
+) -> Result<String, String> {
+    let mime = binary_mime(bytes, path);
+    let line = format!("[binary file: {}, {}, {} bytes]", path, mime, bytes.len());
+    if let Some(kind) = vam_doc::Kind::from_mime(mime) {
+        let sel = vam_doc::render::Selector::from_args(pages, sheet, range)
+            .map_err(|e| e.for_path(path))?;
+        let ws = workspace_root();
+        return Ok(
+            crate::docs::read_document(&ws, path, resolved, bytes, kind, &sel)?.unwrap_or(line),
+        );
+    }
+    if pages.is_some() || sheet.is_some() || range.is_some() {
+        return Err(vam_doc::DocError::UnsupportedType(format!(
+            "{mime} files are not read by pages, sheet or range; read_file reads PDF, DOCX, PPTX, XLSX, XLS and ODS"
+        ))
+        .for_path(path));
+    }
+    if mime.starts_with("image/") {
+        let size = match image_dimensions(bytes) {
+            Some((w, h)) => format!("Image size: {w}x{h} pixels"),
+            None => "Image size: unknown (the image header could not be read)".to_string(),
+        };
+        return Ok(format!("{line}\n{size}"));
+    }
+    Ok(format!("{line}\nReading this type is not supported."))
+}
+
+fn be16(b: &[u8], i: usize) -> Option<u32> {
+    Some(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?]) as u32)
+}
+
+fn le16(b: &[u8], i: usize) -> Option<u32> {
+    Some(u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?]) as u32)
+}
+
+fn le24(b: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from_le_bytes([
+        *b.get(i)?,
+        *b.get(i + 1)?,
+        *b.get(i + 2)?,
+        0,
+    ]))
+}
+
+/// Width and height of a PNG, JPEG, GIF or WebP, from its header.
+fn image_dimensions(b: &[u8]) -> Option<(u32, u32)> {
+    if b.starts_with(&[0x89, b'P', b'N', b'G']) && b.get(12..16) == Some(b"IHDR") {
+        let w = u32::from_be_bytes(b.get(16..20)?.try_into().ok()?);
+        let h = u32::from_be_bytes(b.get(20..24)?.try_into().ok()?);
+        return Some((w, h));
+    }
+    if b.starts_with(b"GIF8") {
+        return Some((le16(b, 6)?, le16(b, 8)?));
+    }
+    if b.len() >= 16 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        return match &b[12..16] {
+            b"VP8 " => Some((le16(b, 26)? & 0x3FFF, le16(b, 28)? & 0x3FFF)),
+            b"VP8L" => {
+                let (b1, b2, b3, b4) = (
+                    *b.get(21)? as u32,
+                    *b.get(22)? as u32,
+                    *b.get(23)? as u32,
+                    *b.get(24)? as u32,
+                );
+                Some((
+                    1 + (b1 | ((b2 & 0x3F) << 8)),
+                    1 + ((b2 >> 6) | (b3 << 2) | ((b4 & 0x0F) << 10)),
+                ))
+            }
+            b"VP8X" => Some((1 + le24(b, 24)?, 1 + le24(b, 27)?)),
+            _ => None,
+        };
+    }
+    if b.starts_with(&[0xFF, 0xD8]) {
+        let mut i = 2;
+        while i + 3 < b.len() {
+            if b[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let m = b[i + 1];
+            if m == 0xFF || m == 0x01 || (0xD0..=0xD8).contains(&m) {
+                i += if m == 0xFF { 1 } else { 2 };
+                continue;
+            }
+            if (0xC0..=0xCF).contains(&m) && m != 0xC4 && m != 0xC8 && m != 0xCC {
+                return Some((be16(b, i + 7)?, be16(b, i + 5)?));
+            }
+            i += 2 + be16(b, i + 2)? as usize;
+        }
+    }
+    None
 }
 
 fn write_file(args: &Struct) -> Result<String, String> {
@@ -384,9 +558,9 @@ fn decode_content_base64(encoded: &str) -> Result<Vec<u8>, String> {
 
 /// The agent user's ids in the guest (`/etc/passwd`), as guest init hands the workspace over.
 #[cfg(unix)]
-const AGENT_UID: u32 = 1000;
+pub(crate) const AGENT_UID: u32 = 1000;
 #[cfg(unix)]
-const AGENT_GID: u32 = 100;
+pub(crate) const AGENT_GID: u32 = 100;
 
 /// Workspace folders `path` needs that do not exist yet, outermost first.
 fn missing_parent_dirs(path: &str) -> Vec<PathBuf> {
@@ -434,7 +608,7 @@ fn hand_to_agent_user(path: &str, file: &Path, created_dirs: &[PathBuf]) {
 #[cfg(not(unix))]
 fn hand_to_agent_user(_path: &str, _file: &Path, _created_dirs: &[PathBuf]) {}
 
-const OFFICE_MIMES: [(&str, &str); 3] = [
+const OFFICE_MIMES: [(&str, &str); 4] = [
     (
         "docx",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -447,10 +621,11 @@ const OFFICE_MIMES: [(&str, &str); 3] = [
         "pptx",
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ),
+    ("ods", "application/vnd.oasis.opendocument.spreadsheet"),
 ];
 
 /// Type of a non-text file: magic bytes first, then the extension, else octet-stream.
-fn binary_mime(bytes: &[u8], path: &str) -> &'static str {
+pub(crate) fn binary_mime(bytes: &[u8], path: &str) -> &'static str {
     let ext = Path::new(path)
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -469,6 +644,8 @@ fn binary_mime(bytes: &[u8], path: &str) -> &'static str {
         "image/webp"
     } else if bytes.starts_with(b"%PDF-") {
         "application/pdf"
+    } else if ext == "xls" && bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        "application/vnd.ms-excel"
     } else if bytes.starts_with(b"PK\x03\x04")
         || bytes.starts_with(b"PK\x05\x06")
         || bytes.starts_with(b"PK\x07\x08")
@@ -544,6 +721,8 @@ fn delete_file(args: &Struct) -> Result<String, String> {
         ));
     }
     fs::remove_file(&resolved).map_err(|e| format!("failed to delete '{}': {}", path, e))?;
+    // A parsed copy whose source is gone goes too (RA-R13).
+    crate::docs::sweep(&workspace_root());
     Ok(format!("Deleted {}", path))
 }
 
@@ -678,14 +857,17 @@ struct TodoItem {
     id: String,
     content: String,
     status: String,
+    /// `self` when absent; a file written before the task board has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 fn todo_write(args: &Struct) -> Result<String, String> {
-    let todos_val = args.fields.get("todos").ok_or_else(|| {
-        "todo_write requires 'todos' array with objects {id, content, status}".to_string()
-    })?;
-
-    let items = parse_todo_items(todos_val)?;
+    // The same check vamd runs before it mirrors the call onto the board (TB-R1 to R5): a bad
+    // state, assignee or size refuses the whole call and nothing is written.
+    let items = parse_todo_items(args).map_err(|e| e.message().to_string())?;
     let todo_path = resolve_jailed_path(TODO_FILE, true)?;
     if let Some(parent) = todo_path.parent() {
         fs::create_dir_all(parent)
@@ -703,8 +885,18 @@ fn todo_write(args: &Struct) -> Result<String, String> {
         }
     }
 
+    // The file is per workspace, so threads of one Space share it while the host board is per
+    // thread (TB-R5). The cap applies to net growth only: a call that adds no new id is always
+    // allowed, even when another thread (or an older build) left the file over the cap.
+    let mut adds_new_id = false;
     for item in items {
+        adds_new_id |= !existing.contains_key(&item.id);
         existing.insert(item.id.clone(), item);
+    }
+    if adds_new_id && existing.len() > vam_spec::call_check::TODO_STEPS_MAX {
+        return Err(vam_spec::call_check::todo_board_full_error(existing.len())
+            .message()
+            .to_string());
     }
 
     let mut merged: Vec<TodoItem> = existing.into_values().collect();
@@ -716,65 +908,35 @@ fn todo_write(args: &Struct) -> Result<String, String> {
         .map_err(|e| format!("failed to write todos file: {}", e))?;
 
     Ok(format!(
-        "Merged {} todo item(s) into {}",
+        "{}{} todo item(s) into {}",
+        vam_spec::call_check::TODO_WRITE_OK_PREFIX,
         merged.len(),
         TODO_FILE
     ))
 }
 
-fn parse_todo_items(value: &prost_types::Value) -> Result<Vec<TodoItem>, String> {
-    let list = match &value.kind {
-        Some(prost_types::value::Kind::ListValue(l)) => &l.values,
-        _ => {
-            return Err("'todos' must be an array".to_string());
-        }
-    };
-
-    let mut items = Vec::new();
-    for entry in list {
-        let fields = match &entry.kind {
-            Some(prost_types::value::Kind::StructValue(s)) => &s.fields,
-            _ => return Err("each todo must be an object".to_string()),
-        };
-        let id = fields
-            .get("id")
-            .and_then(|v| {
-                if let Some(prost_types::value::Kind::StringValue(s)) = &v.kind {
-                    Some(s.clone())
-                } else {
-                    None
-                }
-            })
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "todo item requires non-empty 'id'".to_string())?;
-        let content = fields
-            .get("content")
-            .and_then(|v| {
-                if let Some(prost_types::value::Kind::StringValue(s)) = &v.kind {
-                    Some(s.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_default();
-        let status = fields
-            .get("status")
-            .and_then(|v| {
-                if let Some(prost_types::value::Kind::StringValue(s)) = &v.kind {
-                    Some(s.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| "pending".to_string());
-        items.push(TodoItem {
-            id,
-            content,
-            status,
-        });
-    }
-    Ok(items)
+fn parse_todo_items(args: &Struct) -> Result<Vec<TodoItem>, vam_spec::call_check::CallError> {
+    let value = vam_spec::harness::struct_to_json(args);
+    let steps = vam_spec::call_check::check_todo_items(&value)?;
+    Ok(steps
+        .into_iter()
+        .map(|step| TodoItem {
+            id: step.id,
+            content: step.content,
+            status: step.status.to_string(),
+            assignee: (step.assignee != "self").then_some(step.assignee),
+            note: step.note,
+        })
+        .collect())
 }
+
+/// Tool text for `todo_write` (TB-R6): when to plan and how to keep the list.
+const TODO_WRITE_DESCRIPTION: &str = "Keep your task list in .vam/agent/todos.json, merged by id. \
+Plan with it when the job has 3 or more steps, several asks or long work. Keep one step \
+`in_progress` at a time and tick each step as it ends. `status` is pending, in_progress, blocked, \
+completed or canceled. Set `assignee` (self, background, agent:<name> or person:<user id>) when \
+someone else does a step. Use `blocked` with a `note` saying what it waits on. A step's `content` \
+is at most 500 characters, its `note` at most 200, and the list holds at most 50 steps.";
 
 pub fn builtin_tool_specs() -> Vec<ToolSpec> {
     reserved_builtin_tool_names()
@@ -782,8 +944,8 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
         .map(|name| {
             let (description, schema, side_effect) = match *name {
                 "read_file" => (
-                    "Read a file from the workspace. Optional offset (1-based line) and limit.",
-                    r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}"#,
+                    "Read a file from the workspace. Optional offset (1-based line) and limit for text files. For a PDF, Word (DOCX), PowerPoint (PPTX) or spreadsheet (XLSX, XLS, ODS) file, path alone returns a short outline card; then pages (\"7\" or \"3-9\", at most 20) reads PDF pages, slides or Word parts, and sheet with an optional A1 range (such as \"A1:H40\") reads spreadsheet cells, at most 50 rows a call.",
+                    r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"},"pages":{"type":"string","description":"Documents only: PDF pages, PPTX slides or DOCX parts, \"7\" or \"3-9\", at most 20"},"sheet":{"type":"string","description":"Spreadsheets only: sheet name from the card"},"range":{"type":"string","description":"Spreadsheets only, with sheet: A1 range such as \"A1:H40\"; default the first 50 rows"}},"required":["path"]}"#,
                     SideEffectClass::ReadOnly as i32,
                 ),
                 "write_file" => (
@@ -822,9 +984,14 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     SideEffectClass::MutableLocal as i32,
                 ),
                 "todo_write" => (
-                    "Merge todos by id into .vam/agent/todos.json.",
-                    r#"{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"content":{"type":"string"},"status":{"type":"string"}},"required":["id","content","status"]}}},"required":["todos"]}"#,
+                    TODO_WRITE_DESCRIPTION,
+                    r#"{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"content":{"type":"string","maxLength":500},"status":{"type":"string","description":"pending, in_progress, blocked, completed or canceled"},"assignee":{"type":"string","description":"self, background, agent:<name> or person:<user id>"},"note":{"type":"string","maxLength":200}},"required":["id","content","status"]}}},"required":["todos"]}"#,
                     SideEffectClass::MutableLocal as i32,
+                ),
+                "view_page" => (
+                    "Look at one page of a PDF, or at a PNG, JPEG, GIF or WebP image, as a picture (long edge at most 1568 px). Use it for charts, scans and pages read_file says have no text. At most 5 images are open at once.",
+                    r#"{"type":"object","properties":{"path":{"type":"string"},"page":{"type":"integer","description":"PDF page number, default 1; ignored for images"}},"required":["path"]}"#,
+                    SideEffectClass::ReadOnly as i32,
                 ),
                 _ => unreachable!(),
             };
@@ -1406,20 +1573,21 @@ mod tests {
             &[("path", "pic.png"), ("content_base64", PNG_B64)],
         )
         .unwrap();
+        // RA-R14: images keep the FU line unchanged, then their size.
         assert_eq!(
             call("read_file", &[("path", "pic.png")]).unwrap(),
-            "[binary file: pic.png, image/png, 70 bytes]"
+            "[binary file: pic.png, image/png, 70 bytes]\nImage size: 1x1 pixels"
         );
         // Magic bytes win over the extension.
         fs::write(ws.join("real.pdf"), b"\x89PNG\r\n\x1a\n\xff\xfe").unwrap();
         assert_eq!(
             call("read_file", &[("path", "real.pdf")]).unwrap(),
-            "[binary file: real.pdf, image/png, 10 bytes]"
+            "[binary file: real.pdf, image/png, 10 bytes]\nImage size: unknown (the image header could not be read)"
         );
         fs::write(ws.join("noext"), [0xff, 0xfe, 0x00]).unwrap();
         assert_eq!(
             call("read_file", &[("path", "noext")]).unwrap(),
-            "[binary file: noext, application/octet-stream, 3 bytes]"
+            "[binary file: noext, application/octet-stream, 3 bytes]\nReading this type is not supported."
         );
     }
 
@@ -1539,11 +1707,232 @@ mod tests {
         assert!(spec.description.contains("content_base64"));
     }
 
+    /// RA-R17: read_file's schema has the new optional selectors and keeps path, offset and
+    /// limit; the builtin digest is unchanged.
+    #[test]
+    fn test_read_file_schema_lists_document_selectors() {
+        let spec = builtin_tool_specs()
+            .into_iter()
+            .find(|t| t.name == "read_file")
+            .unwrap();
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert_eq!(schema["required"], serde_json::json!(["path"]));
+        assert_eq!(schema["properties"]["path"]["type"], "string");
+        assert_eq!(schema["properties"]["offset"]["type"], "integer");
+        assert_eq!(schema["properties"]["limit"]["type"], "integer");
+        for key in ["pages", "sheet", "range"] {
+            assert_eq!(schema["properties"][key]["type"], "string", "{key}");
+            assert!(spec.description.contains(key), "{key}");
+        }
+        assert_eq!(
+            builtin_digest("read_file"),
+            vam_spec::validation::builtin_tool_digest("read_file")
+        );
+    }
+
+    #[test]
+    fn test_image_dimensions() {
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(PNG_B64)
+            .unwrap();
+        assert_eq!(image_dimensions(&png), Some((1, 1)));
+        let gif = b"GIF89a\x0a\x00\x14\x00rest";
+        assert_eq!(image_dimensions(gif), Some((10, 20)));
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00,
+            0x30, 0x00, 0x40, 0x03,
+        ];
+        assert_eq!(image_dimensions(&jpeg), Some((64, 48)));
+        let mut webp = b"RIFF\x00\x00\x00\x00WEBPVP8X".to_vec();
+        webp.extend_from_slice(&[0; 8]);
+        webp.extend_from_slice(&[99, 0, 0, 49, 0, 0]);
+        assert_eq!(image_dimensions(&webp), Some((100, 50)));
+    }
+
     #[test]
     fn test_builtin_digest_constant() {
         assert_eq!(
             builtin_digest("read_file"),
             vam_spec::validation::builtin_tool_digest("read_file")
         );
+    }
+
+    fn todo_call(items: Vec<Vec<(&str, &str)>>) -> Struct {
+        let values = items
+            .into_iter()
+            .map(|fields| Value {
+                kind: Some(prost_types::value::Kind::StructValue(Struct {
+                    fields: fields
+                        .into_iter()
+                        .map(|(k, v)| string_field(k, v))
+                        .collect(),
+                })),
+            })
+            .collect();
+        let mut args = Struct::default();
+        args.fields.insert(
+            "todos".into(),
+            Value {
+                kind: Some(prost_types::value::Kind::ListValue(
+                    prost_types::ListValue { values },
+                )),
+            },
+        );
+        args
+    }
+
+    fn stored_todos(ws: &std::path::Path) -> Vec<TodoItem> {
+        serde_json::from_str(&fs::read_to_string(ws.join(".vam/agent/todos.json")).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn todo_write_accepts_assignee_and_note() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let args = todo_call(vec![
+            vec![("id", "1"), ("content", "first"), ("status", "pending")],
+            vec![
+                ("id", "2"),
+                ("content", "second"),
+                ("status", "blocked"),
+                ("assignee", "agent:finance"),
+                ("note", "waits on the export"),
+            ],
+        ]);
+        execute_builtin("todo_write", Some(&args)).unwrap();
+        let stored = stored_todos(&ws);
+        assert_eq!(stored[0].assignee, None);
+        assert_eq!(stored[1].assignee.as_deref(), Some("agent:finance"));
+        assert_eq!(stored[1].note.as_deref(), Some("waits on the export"));
+        assert_eq!(stored[1].status, "blocked");
+    }
+
+    #[test]
+    fn todo_write_stores_the_canonical_state_and_refuses_a_bad_call_whole() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let args = todo_call(vec![
+            vec![("id", "1"), ("content", "a"), ("status", "done")],
+            vec![("id", "2"), ("content", "b"), ("status", "cancelled")],
+            vec![("id", "3"), ("content", "c"), ("status", "todo")],
+        ]);
+        execute_builtin("todo_write", Some(&args)).unwrap();
+        let states: Vec<String> = stored_todos(&ws).into_iter().map(|t| t.status).collect();
+        assert_eq!(states, ["completed", "canceled", "pending"]);
+
+        // One bad item: nothing of the call is written.
+        let before = fs::read_to_string(ws.join(".vam/agent/todos.json")).unwrap();
+        let bad = todo_call(vec![
+            vec![("id", "1"), ("content", "changed"), ("status", "pending")],
+            vec![("id", "9"), ("content", "x"), ("status", "failed")],
+        ]);
+        let err = execute_builtin("todo_write", Some(&bad)).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("in_progress, blocked, completed, canceled"));
+        assert_eq!(
+            fs::read_to_string(ws.join(".vam/agent/todos.json")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn todo_write_caps_the_merged_file_at_50_steps() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let ids: Vec<String> = (0..50).map(|n| n.to_string()).collect();
+        let args = todo_call(
+            ids.iter()
+                .map(|id| vec![("id", id.as_str()), ("content", "c"), ("status", "pending")])
+                .collect(),
+        );
+        execute_builtin("todo_write", Some(&args)).unwrap();
+        // Updating an existing step stays inside the cap; a 51st step does not.
+        let update = todo_call(vec![vec![
+            ("id", "7"),
+            ("content", "d"),
+            ("status", "completed"),
+        ]]);
+        execute_builtin("todo_write", Some(&update)).unwrap();
+        let extra = todo_call(vec![vec![
+            ("id", "x"),
+            ("content", "c"),
+            ("status", "pending"),
+        ]]);
+        let err = execute_builtin("todo_write", Some(&extra)).unwrap_err();
+        assert!(err.to_string().contains("limited to 50 steps"), "{err}");
+        assert_eq!(stored_todos(&ws).len(), 50);
+    }
+
+    #[test]
+    fn todo_write_over_cap_file_allows_updates_of_existing_ids_only() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        // A file another thread (or an older build) left with 52 steps.
+        let seeded: Vec<TodoItem> = (0..52)
+            .map(|n| TodoItem {
+                id: format!("{n:02}"),
+                content: "c".into(),
+                status: "pending".into(),
+                assignee: None,
+                note: None,
+            })
+            .collect();
+        fs::create_dir_all(ws.join(".vam/agent")).unwrap();
+        fs::write(
+            ws.join(".vam/agent/todos.json"),
+            serde_json::to_string_pretty(&seeded).unwrap(),
+        )
+        .unwrap();
+        // Completing or canceling an id already in the file is allowed, and keeps every other step.
+        let update = todo_call(vec![
+            vec![("id", "03"), ("content", "d"), ("status", "completed")],
+            vec![("id", "04"), ("content", "d"), ("status", "canceled")],
+        ]);
+        execute_builtin("todo_write", Some(&update)).unwrap();
+        let stored = stored_todos(&ws);
+        assert_eq!(stored.len(), 52);
+        assert_eq!(stored[3].status, "completed");
+        assert_eq!(stored[4].status, "canceled");
+        // A call that adds a new id is refused, even beside an update of an existing id.
+        let grow = todo_call(vec![
+            vec![("id", "05"), ("content", "d"), ("status", "completed")],
+            vec![("id", "new"), ("content", "c"), ("status", "pending")],
+        ]);
+        let err = execute_builtin("todo_write", Some(&grow)).unwrap_err();
+        assert!(err.to_string().contains("limited to 50 steps"), "{err}");
+        let stored = stored_todos(&ws);
+        assert_eq!(stored.len(), 52, "a refused call writes nothing");
+        assert_eq!(stored[5].status, "pending");
+    }
+
+    #[test]
+    fn todo_write_description_has_plan_rules() {
+        let spec = builtin_tool_specs()
+            .into_iter()
+            .find(|s| s.name == "todo_write")
+            .unwrap();
+        for phrase in [
+            "3 or more steps",
+            "several asks",
+            "long work",
+            "one step",
+            "in_progress",
+            "tick each step",
+            "assignee",
+            "blocked",
+            "note",
+        ] {
+            assert!(spec.description.contains(phrase), "missing '{phrase}'");
+        }
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        let props = &schema["properties"]["todos"]["items"]["properties"];
+        assert!(props.get("assignee").is_some() && props.get("note").is_some());
+        let required = schema["properties"]["todos"]["items"]["required"]
+            .as_array()
+            .unwrap();
+        assert_eq!(required.len(), 3, "assignee and note stay optional");
     }
 }

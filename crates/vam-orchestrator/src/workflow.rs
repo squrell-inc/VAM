@@ -434,6 +434,8 @@ pub struct SqliteWorkflowStore {
     >,
     /// vamd's one shared model list, built from the `models` table (`model_records.rs`).
     pub(crate) model_catalog: std::sync::RwLock<std::sync::Arc<vam_inference::ModelCatalog>>,
+    /// The open `GET /v1/stream` connections of each person (TB-R45).
+    pub streams: std::sync::Arc<crate::stream::Streams>,
 }
 
 /// Marks the `intended` journal row that waits on `approval_id` as failed (`denied` or
@@ -654,6 +656,7 @@ impl SqliteWorkflowStore {
             model_catalog: std::sync::RwLock::new(std::sync::Arc::new(
                 vam_inference::ModelCatalog::from_records(Vec::new()),
             )),
+            streams: std::sync::Arc::default(),
         };
         store.initialize_users_schema()?;
         store.initialize_api_keys_schema()?;
@@ -708,6 +711,9 @@ impl SqliteWorkflowStore {
             crate::agent_access::initialize_schema(&connection)?;
             crate::session_image::initialize_schema(&connection)?;
             crate::hook_context::initialize_schema(&connection)?;
+            crate::task_board::initialize_schema(&connection)?;
+            crate::stream::initialize_schema(&connection)?;
+            crate::run_status::initialize_schema(&connection)?;
             crate::pages::initialize_schema(&connection)?;
             crate::pins::initialize_schema(&connection)?;
             crate::pin_stored_calls::initialize_schema(&connection)?;
@@ -3160,9 +3166,11 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        // `at` (unix seconds) is what the status route's `lastTool.at` reads (TB-R33); only these
+        // trajectory rows carry it, an older or other row reads null.
         connection.execute(
-            "INSERT INTO workflow_outbox (run_id, event_type, payload) VALUES (?1, ?2, ?3)",
-            params![run_id, event_type, payload],
+            "INSERT INTO workflow_outbox (run_id, event_type, payload, at) VALUES (?1, ?2, ?3, ?4)",
+            params![run_id, event_type, payload, unix_timestamp()],
         )?;
         let seq = connection.last_insert_rowid();
 

@@ -52,7 +52,7 @@ pub fn handle_pull_inbox(
         return refusal(3, "after_seq and ack_seq must not be negative");
     }
     let round = store.thread_recorder(session_id).map(|r| r.rounds());
-    ack_through(store, &bound.run_id, request.ack_seq, round);
+    ack_through(store, session_id, &bound.run_id, request.ack_seq, round);
     match store.pending_steers_after(&bound.run_id, request.after_seq, PULL_REPLY_BUDGET) {
         Ok(rows) => PullInboxResponse {
             messages: rows
@@ -70,13 +70,33 @@ pub fn handle_pull_inbox(
 }
 
 /// Mark the run's steers up to `seq` delivered and say so. A failure is logged:
-/// the next acknowledgement retries it.
-pub fn ack_through(store: &SqliteWorkflowStore, run_id: &str, seq: i64, round: Option<u64>) {
-    if seq <= 0 {
-        return;
+/// the next acknowledgement retries it. Each steer's text is read before it is cleared and handed
+/// to steer ingest, a spawned task, so the caller is never delayed by it (TB-R17, TB-R20).
+pub fn ack_through(
+    store: &Arc<SqliteWorkflowStore>,
+    session_id: &str,
+    run_id: &str,
+    seq: i64,
+    round: Option<u64>,
+) {
+    for steer in ack_collect(store, run_id, seq, round) {
+        spawn_steer_ingest(store, session_id, run_id, steer);
     }
-    match store.mark_steers_delivered(run_id, seq) {
-        Ok(seqs) if !seqs.is_empty() => {
+}
+
+/// The marking, the event and the steers read before their text was cleared.
+pub(crate) fn ack_collect(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    seq: i64,
+    round: Option<u64>,
+) -> Vec<crate::inbox_store::DeliveredSteer> {
+    if seq <= 0 {
+        return Vec::new();
+    }
+    match store.mark_steers_delivered_with_text(run_id, seq) {
+        Ok(steers) if !steers.is_empty() => {
+            let seqs: Vec<i64> = steers.iter().map(|s| s.seq).collect();
             let mut payload = serde_json::json!({ "seqs": seqs });
             if let Some(round) = round {
                 payload["round"] = serde_json::json!(round);
@@ -87,10 +107,30 @@ pub fn ack_through(store: &SqliteWorkflowStore, run_id: &str, seq: i64, round: O
                 TYPE_INBOX_DELIVERED,
                 &payload,
             );
+            steers
         }
-        Ok(_) => {}
-        Err(err) => tracing::warn!("inbox acknowledgement for {run_id} failed: {err}"),
+        Ok(_) => Vec::new(),
+        Err(err) => {
+            tracing::warn!("inbox acknowledgement for {run_id} failed: {err}");
+            Vec::new()
+        }
     }
+}
+
+/// Steer ingest off the reply path. With no runtime there is nothing to spawn on: not ingested.
+fn spawn_steer_ingest(
+    store: &Arc<SqliteWorkflowStore>,
+    session_id: &str,
+    run_id: &str,
+    steer: crate::inbox_store::DeliveredSteer,
+) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let (store, session_id, run_id) = (store.clone(), session_id.to_string(), run_id.to_string());
+    handle.spawn(async move {
+        crate::memory_ingest::after_steer(&store, &run_id, &session_id, &steer).await;
+    });
 }
 
 /// `inbox.received {seq, mode}`: never the text.
@@ -776,6 +816,7 @@ mod tests {
                 content: text.into(),
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             };
             let mut rec = NewRecord::new(
                 "message",

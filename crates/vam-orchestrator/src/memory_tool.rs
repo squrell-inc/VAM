@@ -58,6 +58,8 @@ pub struct Offer {
     pub agents: bool,
     pub personal: bool,
     pub space: bool,
+    /// HP-R21: the person's pages in this Space; not on App runs, needs a Space.
+    pub pages: bool,
 }
 
 /// MS-R1: the kinds this run is offered. `personal` and `space` need broker `vam.memory`
@@ -78,6 +80,7 @@ pub fn offer(
         agents: agents_kind,
         personal: broker && !shared_app_run,
         space: broker && !space_id.trim().is_empty(),
+        pages: !shared_app_run && !space_id.trim().is_empty(),
     }
 }
 
@@ -98,6 +101,9 @@ pub fn insert_kinds(inputs: Option<Struct>, offer: Offer) -> Option<Struct> {
     }
     if offer.space {
         kinds.push("space");
+    }
+    if offer.pages {
+        kinds.push("pages");
     }
     let mut merged = inputs.unwrap_or_default();
     merged.fields.insert(
@@ -400,6 +406,7 @@ pub fn unavailable_text(kind: &str) -> String {
                  person if you need the detail"
             }
             "space" => "Space memory is not available right now; carry on without it",
+            "pages" => "the page list is not available right now; carry on without it",
             _ => "agent search is not available right now; try again later",
         },
     )
@@ -677,6 +684,102 @@ fn kind_unavailable() -> String {
         "kind_unavailable",
         "this kind of memory is not available in this run",
     )
+}
+
+/// Pages listed at most (HP-R23).
+pub const MAX_PAGES: usize = 20;
+
+/// True for a `kind: "pages"` call (HP-R23).
+pub fn is_pages_call(args: &Struct) -> bool {
+    matches!(args.fields.get("kind").and_then(|v| v.kind.as_ref()), Some(Kind::StringValue(k)) if k == "pages")
+}
+
+/// HP-R23, HP-R24: the run person's pages in the run's Space, newest first, answered live from
+/// the `pages` and `pins` tables. Read from the leased run alone: an App run, a run with no Space
+/// or one not offered `pages` answers `memory_kind_unavailable:` and reads nothing.
+pub fn answer_pages(store: &SqliteWorkflowStore, run_id: &str, args: &Struct) -> String {
+    let refused = kind_unavailable;
+    if run_id.trim().is_empty() {
+        return refused();
+    }
+    let Some(spec) = store
+        .get_run_spec_context(run_id)
+        .ok()
+        .and_then(|(json, _, _)| json)
+        .filter(|json| !json.trim().is_empty())
+        .and_then(|json| {
+            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
+        })
+    else {
+        return refused();
+    };
+    let offered = spec
+        .inputs
+        .as_ref()
+        .and_then(|i| i.fields.get(KINDS_FIELD))
+        .and_then(|v| match &v.kind {
+            Some(Kind::StringValue(s)) => Some(s.split(',').any(|w| w.trim() == "pages")),
+            _ => None,
+        })
+        .unwrap_or(false);
+    if !offered || !spec.app_id.is_empty() || spec.space_id.trim().is_empty() {
+        return refused();
+    }
+    let Some(owner) = store
+        .run_owner_user_id(run_id)
+        .ok()
+        .filter(|o| !o.trim().is_empty())
+    else {
+        return refused();
+    };
+    let query = match args.fields.get("query").and_then(|v| v.kind.as_ref()) {
+        Some(Kind::StringValue(q)) => q.to_lowercase(),
+        _ => String::new(),
+    };
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let filter = crate::pages::PageFilter {
+        space_id: Some(spec.space_id.as_str()),
+        kind: None,
+        after: None,
+    };
+    let Ok(mut rows) = store.list_pages(&owner, &filter, 500) else {
+        return unavailable_text("pages");
+    };
+    rows.retain(|r| {
+        let title = r.title.to_lowercase();
+        words.iter().all(|w| title.contains(w))
+    });
+    rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.seq.cmp(&a.seq)));
+    let pinned: std::collections::BTreeSet<String> = store
+        .list_pins(&owner)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.page_id)
+        .collect();
+    let mut more = rows.len() > MAX_PAGES;
+    rows.truncate(MAX_PAGES);
+    let mut items: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "pageId": r.page_id,
+                "title": r.title,
+                "kind": r.kind,
+                "path": r.path,
+                "version": r.current_version,
+                "updatedAt": r.updated_at,
+                "pinned": pinned.contains(&r.page_id),
+            })
+        })
+        .collect();
+    loop {
+        let text = serde_json::json!({"pages": items, "more": more}).to_string();
+        if text.len() <= MAX_ANSWER_BYTES || items.is_empty() {
+            return text;
+        }
+        items.pop();
+        more = true;
+    }
 }
 
 /// The kind of a `personal` or `space` call; `None` for any other kind (the `agents` path).
@@ -959,6 +1062,7 @@ mod tests {
                 .map(|(call, args)| (call.to_string(), "memory".to_string(), args.to_string()))
                 .collect(),
             tool_call_id: id.into(),
+            images: Vec::new(),
         };
         let mut r = NewRecord::new(
             record_kind::MESSAGE,
@@ -1815,22 +1919,26 @@ mod tests {
         };
         let store = world();
         // No broker: neither kind, whatever the run is.
+        // HP-R21: `pages` needs no broker, only a Space and no App.
         let none = offer(&store, false, false, "sp_1");
-        assert_eq!(text(&insert_kinds(None, none)), "run");
+        assert_eq!(text(&insert_kinds(None, none)), "run,pages");
         approve_memory_broker(&store);
         // A person's run in a Space: both, after run and agents.
         let both = offer(&store, true, false, "sp_1");
-        assert_eq!(text(&insert_kinds(None, both)), "run,agents,personal,space");
+        assert_eq!(
+            text(&insert_kinds(None, both)),
+            "run,agents,personal,space,pages"
+        );
         let both = offer(&store, false, false, "sp_1");
-        assert_eq!(text(&insert_kinds(None, both)), "run,personal,space");
-        // A shared-App run: Space only.
+        assert_eq!(text(&insert_kinds(None, both)), "run,personal,space,pages");
+        // A shared-App run: Space only (no pages on App runs, HP-R21).
         let app = offer(&store, false, true, "sp_1");
         assert_eq!(text(&insert_kinds(None, app)), "run,space");
         // No Space id: personal only.
         let nospace = offer(&store, false, false, "");
         assert_eq!(text(&insert_kinds(None, nospace)), "run,personal");
         let nospace = offer(&store, false, false, "  ");
-        assert!(!nospace.space);
+        assert!(!nospace.space && !nospace.pages);
         // A caller-supplied value is dropped first.
         let mut inputs = Struct::default();
         inputs.fields.insert(
@@ -1839,7 +1947,7 @@ mod tests {
                 kind: Some(Kind::StringValue("run,personal,space".into())),
             },
         );
-        assert_eq!(text(&insert_kinds(Some(inputs), none)), "run");
+        assert_eq!(text(&insert_kinds(Some(inputs), none)), "run,pages");
         // A disabled approval is no approval.
         store
             .connection
@@ -1850,7 +1958,13 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert_eq!(offer(&store, false, false, "sp_1"), Offer::default());
+        assert_eq!(
+            offer(&store, false, false, "sp_1"),
+            Offer {
+                pages: true,
+                ..Offer::default()
+            }
+        );
     }
 
     #[test]
@@ -2189,6 +2303,7 @@ mod tests {
                 .map(|(id, name, args, _)| (id.to_string(), name.to_string(), args.to_string()))
                 .collect(),
             tool_call_id: String::new(),
+            images: Vec::new(),
         });
         for (id, _, _, result) in calls {
             push(WireMessage {
@@ -2196,6 +2311,7 @@ mod tests {
                 content: result.to_string(),
                 tool_calls: vec![],
                 tool_call_id: id.to_string(),
+                images: Vec::new(),
             });
         }
         tree.append("t1", records).unwrap();
@@ -2726,5 +2842,203 @@ mod tests {
             .await
             .unwrap();
         assert!(!text.contains(KEY), "{text}");
+    }
+
+    // ---- HP3: the pages kind ----
+
+    fn pages_spec(store: &SqliteWorkflowStore, run_id: &str, space_id: &str, kinds: &str) {
+        let mut inputs = Struct::default();
+        inputs.fields.insert(
+            KINDS_FIELD.into(),
+            prost_types::Value {
+                kind: Some(Kind::StringValue(kinds.into())),
+            },
+        );
+        let spec = vam_spec::v1::RunSpec {
+            space_id: space_id.to_string(),
+            inputs: Some(inputs),
+            ..Default::default()
+        };
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET spec_json = ?2 WHERE run_id = ?1",
+                params![run_id, json],
+            )
+            .unwrap();
+    }
+
+    fn page(
+        store: &SqliteWorkflowStore,
+        owner: &str,
+        space: &str,
+        path: &str,
+        title: &str,
+    ) -> String {
+        store
+            .publish_page_version(&crate::pages::NewVersion {
+                owner_user_id: owner,
+                space_id: space,
+                path,
+                kind: "card",
+                title,
+                size: Some("m"),
+                refresh_note: None,
+                agent_urn: ASSISTANT,
+                agent_version: "1.0.0",
+                thread_id: "th-1",
+                manifest_hash: "h",
+                source_manifest: None,
+                run_id: "run-x",
+                call_id: path,
+                bytes_total: 1,
+                asset_count: 0,
+                clean_report: "[]",
+            })
+            .unwrap()
+            .page_id
+    }
+
+    fn pages_call(query: Option<&str>) -> Struct {
+        let mut s = Struct::default();
+        s.fields.insert(
+            "kind".into(),
+            prost_types::Value {
+                kind: Some(Kind::StringValue("pages".into())),
+            },
+        );
+        if let Some(q) = query {
+            s.fields.insert(
+                "query".into(),
+                prost_types::Value {
+                    kind: Some(Kind::StringValue(q.into())),
+                },
+            );
+        }
+        s
+    }
+
+    #[test]
+    fn pages_kind_offered_off_apps_with_a_space() {
+        let store = world();
+        assert!(offer(&store, false, false, "sp_1").pages);
+        assert!(!offer(&store, false, true, "sp_1").pages);
+        assert!(!offer(&store, false, false, " ").pages);
+        let kinds = insert_kinds(None, offer(&store, false, false, "sp_1")).unwrap();
+        assert!(matches!(
+            &kinds.fields[KINDS_FIELD].kind,
+            Some(Kind::StringValue(s)) if s == "run,pages"
+        ));
+    }
+
+    #[test]
+    fn pages_answer_lists_own_pages_in_this_space() {
+        let store = world();
+        add_run(&store, "run-1", None);
+        pages_spec(&store, "run-1", "sp_1", "run,pages");
+        let sales = page(
+            &store,
+            "u1",
+            "sp_1",
+            "cards/sales/page.blocks",
+            "Sales this week",
+        );
+        page(&store, "u1", "sp_1", "cards/hr/page.blocks", "Open roles");
+        page(
+            &store,
+            "u1",
+            "sp_2",
+            "cards/other/page.blocks",
+            "Sales elsewhere",
+        );
+        page(
+            &store,
+            "u2",
+            "sp_1",
+            "cards/theirs/page.blocks",
+            "Sales of u2",
+        );
+        store
+            .insert_pin(&crate::pins::NewPin {
+                user_id: "u1",
+                kind: "page",
+                size: "m",
+                page_id: Some(&sales),
+                run_id: None,
+                call_id: None,
+                tool: None,
+                skill: None,
+                args_json: None,
+                space_id: None,
+            })
+            .unwrap();
+        let all: Value =
+            serde_json::from_str(&answer_pages(&store, "run-1", &pages_call(None))).unwrap();
+        let titles: Vec<&str> = all["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles.len(), 2, "{all}");
+        assert!(titles.contains(&"Sales this week") && titles.contains(&"Open roles"));
+        assert_eq!(all["more"], false);
+        let only: Value = serde_json::from_str(&answer_pages(
+            &store,
+            "run-1",
+            &pages_call(Some("SALES week")),
+        ))
+        .unwrap();
+        let pages = only["pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0]["pageId"], sales.as_str());
+        assert_eq!(pages[0]["pinned"], true);
+        assert_eq!(pages[0]["kind"], "card");
+        assert_eq!(pages[0]["path"], "cards/sales/page.blocks");
+        assert_eq!(pages[0]["version"], 1);
+    }
+
+    #[test]
+    fn pages_answer_refuses_unoffered_runs() {
+        let store = world();
+        add_run(&store, "run-1", None);
+        let refused = |s: String| assert!(s.starts_with("memory_kind_unavailable:"), "{s}");
+        // No spec yet.
+        refused(answer_pages(&store, "run-1", &pages_call(None)));
+        // Not offered pages.
+        pages_spec(&store, "run-1", "sp_1", "run,space");
+        refused(answer_pages(&store, "run-1", &pages_call(None)));
+        // No Space.
+        pages_spec(&store, "run-1", "", "run,pages");
+        refused(answer_pages(&store, "run-1", &pages_call(None)));
+        // An App run.
+        let mut spec = vam_spec::v1::RunSpec {
+            space_id: "sp_1".into(),
+            app_id: "app-1".into(),
+            ..Default::default()
+        };
+        let mut inputs = Struct::default();
+        inputs.fields.insert(
+            KINDS_FIELD.into(),
+            prost_types::Value {
+                kind: Some(Kind::StringValue("run,pages".into())),
+            },
+        );
+        spec.inputs = Some(inputs);
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET spec_json = ?2 WHERE run_id = ?1",
+                params!["run-1", json],
+            )
+            .unwrap();
+        refused(answer_pages(&store, "run-1", &pages_call(None)));
+        refused(answer_pages(&store, "", &pages_call(None)));
     }
 }

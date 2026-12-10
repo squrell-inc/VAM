@@ -238,7 +238,7 @@ pub fn environment_guidance_with(tools: &[ToolSpec], reminders: bool) -> String 
 }
 
 /// One line, only when `post_message` is in the tool list.
-const PROGRESS_GUIDANCE: &str = "## Progress\n\nOn a long task, post a short progress message with `post_message` now and then, so the user can follow along.";
+const PROGRESS_GUIDANCE: &str = "## Progress\n\nPost a short `post_message` when something surprising turns up. vamd shows your step changes itself, so you do not need to post each one.";
 
 fn environment_guidance_base(tools: &[ToolSpec], reminders: bool) -> String {
     let has_file = has_file_tool(tools);
@@ -632,6 +632,16 @@ pub fn hook_context_section(inputs: Option<&Struct>) -> String {
     )
 }
 
+/// The chat section (AS-R30): the host-only `surface_note` input, written by vamd from a
+/// shared App's stamped switches, under `## This chat`. Empty when absent or empty.
+pub fn surface_note_section(inputs: Option<&Struct>) -> String {
+    let text = field_str(inputs, "surface_note");
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    format!("\n\n## This chat\n{}\n", text.trim_end())
+}
+
 pub fn build_system_prompt(
     workspace_root: &Path,
     inputs: Option<&Struct>,
@@ -695,6 +705,7 @@ pub fn build_system_parts_with(
     let mut fixed = render_template(&template, &ctx);
     fixed.push_str(&playbook_offer_section(inputs, tools));
     let mut per_run = hook_context_section(inputs);
+    per_run.push_str(&surface_note_section(inputs));
     let remember = tools.iter().any(|t| t.name == "remember");
     per_run.push_str(&memory_map_section(
         &crate::memory::kinds_in_tools(tools),
@@ -733,6 +744,7 @@ impl SystemPrompt {
             content: content.to_string(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         };
         let mut out = vec![message(&self.fixed)];
         if !self.per_run.is_empty() {
@@ -844,6 +856,34 @@ mod tests {
         let first = build_system_parts_with(&dir, Some(&inputs), &tools, "", "", true);
         assert_eq!(other.fixed, first.fixed);
         assert_ne!(other.per_run, first.per_run);
+    }
+
+    #[test]
+    fn surface_note_section_is_rendered() {
+        let dir = std::env::temp_dir();
+        let tools = crate::primitives::builtin_tool_specs();
+        let mut inputs = hook_inputs("PINNED");
+        inputs.fields.insert(
+            "surface_note".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue(
+                    "You can't make pages here; answer in text.".to_string(),
+                )),
+            },
+        );
+        let section = surface_note_section(Some(&inputs));
+        assert_eq!(
+            section,
+            "\n\n## This chat\nYou can't make pages here; answer in text.\n"
+        );
+        let prompt = build_system_prompt(&dir, Some(&inputs), &tools, "", "");
+        let pinned = hook_context_section(Some(&inputs));
+        assert!(
+            prompt.contains(&format!("{pinned}{section}")),
+            "after pinned context"
+        );
+        assert_eq!(surface_note_section(None), "");
+        assert_eq!(surface_note_section(Some(&hook_inputs("x"))), "");
     }
 
     #[test]

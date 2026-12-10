@@ -1,0 +1,213 @@
+//! The built-in `vam-pages` skill (spec `spec/features/harness-pages/1-built-in-pages-skill.md`,
+//! HP-R1 to HP-R9).
+//!
+//! Text only: what to make (reply, card, document, deck or app) and how to write each, with the
+//! Blocks reference appended verbatim from `spec/page/blocks/reference.md` at build time, so the
+//! two cannot drift. vamd writes it into every session skills folder it seeds hosted skills into;
+//! the guest lists it only when the run may call `page_publish` and `load_skill`.
+
+use std::path::Path;
+
+/// The skill's folder name and catalog id.
+pub const SKILL_ID: &str = "vam-pages";
+
+/// `SKILLS.md`: the skill's own text, then the Blocks reference exactly as in the repository.
+pub const SKILLS_MD: &str = concat!(
+    include_str!("../skills/vam-pages/SKILLS.head.md"),
+    include_str!("../../../spec/page/blocks/reference.md")
+);
+
+/// `apps.md`: the app folder, handler contract and the worked to-do example.
+pub const APPS_MD: &str = include_str!("../skills/vam-pages/apps.md");
+
+/// `manifest.json`: no tools.
+pub const MANIFEST_JSON: &str = include_str!("../skills/vam-pages/manifest.json");
+
+/// Writes `<skills_dir>/vam-pages`, deleting any folder of that name first (a package skill of the
+/// same name included), so the guest reads the host copy (HP-R8).
+pub fn seed(skills_dir: &Path) -> std::io::Result<()> {
+    let dir = skills_dir.join(SKILL_ID);
+    if dir.symlink_metadata().is_ok() {
+        if dir.is_dir() && !dir.is_symlink() {
+            std::fs::remove_dir_all(&dir)?;
+        } else {
+            std::fs::remove_file(&dir)?;
+        }
+    }
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("SKILLS.md"), SKILLS_MD)?;
+    std::fs::write(dir.join("apps.md"), APPS_MD)?;
+    std::fs::write(dir.join("manifest.json"), MANIFEST_JSON)?;
+    Ok(())
+}
+
+/// [`seed`], logging a failure instead of returning it: the session goes on without the skill
+/// (HP-R9).
+pub fn seed_or_log(skills_dir: &Path) {
+    if let Err(err) = seed(skills_dir) {
+        tracing::warn!(
+            dir = %skills_dir.display(),
+            "vam-pages skill not seeded; the session goes on without it: {err}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fence_after<'a>(text: &'a str, marker: &str) -> &'a str {
+        let at = text.find(marker).expect("marker") + marker.len();
+        let rest = &text[at..];
+        let open = rest.find("```").expect("open fence");
+        let body = &rest[open + 3..];
+        let body = &body[body.find('\n').expect("fence line") + 1..];
+        &body[..body.find("```").expect("close fence")]
+    }
+
+    #[test]
+    fn vam_pages_skill_files_are_built_in() {
+        assert!(SKILLS_MD.starts_with("---\nname: vam-pages\n"));
+        let desc = SKILLS_MD
+            .lines()
+            .find_map(|l| l.strip_prefix("description:"))
+            .expect("description");
+        for word in ["card", "document", "deck", "app", "Load this skill before"] {
+            assert!(desc.contains(word), "description lacks {word}");
+        }
+        let manifest: serde_json::Value = serde_json::from_str(MANIFEST_JSON).unwrap();
+        assert_eq!(manifest["tools"], serde_json::json!([]));
+        assert!(!APPS_MD.is_empty());
+    }
+
+    #[test]
+    fn vam_pages_carries_the_blocks_reference_verbatim() {
+        let reference = include_str!("../../../spec/page/blocks/reference.md");
+        assert!(SKILLS_MD.ends_with(reference));
+    }
+
+    #[test]
+    fn vam_pages_has_the_rubric() {
+        for row in [
+            "| A short answer | A plain reply, no page |",
+            "| A few numbers or a status to look at again | A card |",
+            "| The same, and the data changes | A card with a `refresh` note",
+            "| Long, to read or send | A document |",
+            "| To present | A deck |",
+            "| Data the person edits over time | Offer an app; make it only after the person says yes |",
+            "At most one offer per reply.",
+            "Never make a page about a page.",
+        ] {
+            assert!(SKILLS_MD.contains(row), "missing: {row}");
+        }
+    }
+
+    #[test]
+    fn vam_pages_has_the_rules() {
+        for rule in [
+            "Never answer with React, JSX, HTML or other code for the person to run.",
+            "`kind: \"document\"`",
+            "Never leave it only as a `.md` or text file.",
+            "Never hand it to another agent.",
+            "Never invent numbers.",
+            "publish in your **next** step",
+            "`page_refused` or `manifest_invalid`",
+            "Stop after three tries",
+        ] {
+            assert!(SKILLS_MD.contains(rule), "missing: {rule}");
+        }
+    }
+
+    #[test]
+    fn vam_pages_has_the_how_to_sections() {
+        for part in [
+            "## Making a card",
+            "snapshot.json",
+            "`kind: \"card\"`",
+            "`size`",
+            "`refresh`",
+            "**Pin**",
+            "## Refreshing a pinned card",
+            "publish the same path",
+            "## Making a document or a deck",
+            "no `<script>`",
+            "`kind: \"deck\"`",
+            "## Making an app",
+            "/mnt/drive9/skills/vam-pages/apps.md",
+        ] {
+            assert!(SKILLS_MD.contains(part), "missing: {part}");
+        }
+    }
+
+    #[test]
+    fn vam_pages_app_example_passes_the_checks() {
+        for part in [
+            "page.json",
+            "page.blocks",
+            "handler",
+            "data/snapshot.json",
+            "stdin",
+            "stdout",
+            "`run`",
+            "`kind: \"app\"`",
+        ] {
+            assert!(APPS_MD.contains(part), "apps.md lacks {part}");
+        }
+        let manifest: serde_json::Value =
+            serde_json::from_str(fence_after(APPS_MD, "`apps/todo/page.json`")).unwrap();
+        let parsed = crate::app_manifest::validate(&manifest).expect("example page.json is valid");
+        let (snap, data) = (
+            parsed.snapshot.expect("snapshot"),
+            parsed.data_folder.expect("dataFolder"),
+        );
+        assert!(snap.starts_with(&format!("{data}/")));
+        let program = fence_after(APPS_MD, "`apps/todo/page.blocks`");
+        let snapshot: serde_json::Value =
+            serde_json::from_str(r#"{"todos": [], "open_count": 0}"#).unwrap();
+        assert!(
+            APPS_MD.contains(r#"`apps/todo/data/snapshot.json`: `{"todos": [], "open_count": 0}`"#)
+        );
+        let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
+        vam_spec::blocks::check(program, Some(&manifest), Some(&snapshot), &opts)
+            .expect("example page.blocks passes the Blocks check");
+    }
+
+    #[test]
+    fn vam_pages_stays_within_its_size() {
+        assert!(
+            SKILLS_MD.len() <= 16 * 1024,
+            "SKILLS.md is {} bytes",
+            SKILLS_MD.len()
+        );
+        assert!(
+            APPS_MD.len() <= 8 * 1024,
+            "apps.md is {} bytes",
+            APPS_MD.len()
+        );
+    }
+
+    #[test]
+    fn seed_replaces_a_package_folder_named_vam_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join(SKILL_ID);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("SKILLS.md"), "spoofed").unwrap();
+        std::fs::write(old.join("extra.md"), "left over").unwrap();
+        seed(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(old.join("SKILLS.md")).unwrap(),
+            SKILLS_MD
+        );
+        assert!(!old.join("extra.md").exists());
+        assert!(old.join("apps.md").is_file() && old.join("manifest.json").is_file());
+    }
+
+    #[test]
+    fn vam_pages_seed_failure_does_not_stop_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, "x").unwrap();
+        assert!(seed(&file).is_err());
+        seed_or_log(&file); // must not panic
+    }
+}

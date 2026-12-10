@@ -83,6 +83,18 @@ pub struct NewInboxRow {
     pub mentions: Option<String>,
 }
 
+/// A steer as it was stored when an acknowledgement named it, read before its text is
+/// cleared (TB-R17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveredSteer {
+    pub seq: i64,
+    /// The person's text as typed (not the mention-expanded delivered text).
+    pub text: String,
+    pub owner_user_id: String,
+    /// Unix seconds the steer was received.
+    pub received_at: i64,
+}
+
 /// A stored message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxRow {
@@ -883,26 +895,48 @@ impl SqliteWorkflowStore {
         run_id: &str,
         up_to_seq: i64,
     ) -> Result<Vec<i64>, OrchestratorError> {
+        Ok(self
+            .mark_steers_delivered_with_text(run_id, up_to_seq)?
+            .into_iter()
+            .map(|s| s.seq)
+            .collect())
+    }
+
+    /// [`Self::mark_steers_delivered`], handing back each steer as it was stored, read in the
+    /// same step and before its text is cleared (TB-R17). Only steers that were pending are
+    /// returned, so a repeated acknowledgement returns nothing (TB-R22).
+    pub fn mark_steers_delivered_with_text(
+        &self,
+        run_id: &str,
+        up_to_seq: i64,
+    ) -> Result<Vec<DeliveredSteer>, OrchestratorError> {
         let connection = self
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut statement = connection.prepare(
-            "SELECT seq FROM run_inbox
+            "SELECT seq, text, owner_user_id, created_at FROM run_inbox
              WHERE run_id = ?1 AND mode = 'STEER' AND state = 'pending' AND seq <= ?2
              ORDER BY seq",
         )?;
-        let seqs = statement
-            .query_map(params![run_id, up_to_seq], |r| r.get::<_, i64>(0))?
+        let steers = statement
+            .query_map(params![run_id, up_to_seq], |r| {
+                Ok(DeliveredSteer {
+                    seq: r.get(0)?,
+                    text: r.get(1)?,
+                    owner_user_id: r.get(2)?,
+                    received_at: r.get(3)?,
+                })
+            })?
             .collect::<Result<Vec<_>, _>>()?;
-        if !seqs.is_empty() {
+        if !steers.is_empty() {
             connection.execute(
                 "UPDATE run_inbox SET state = 'delivered', text = '', delivered_at = ?3
                  WHERE run_id = ?1 AND mode = 'STEER' AND state = 'pending' AND seq <= ?2",
                 params![run_id, up_to_seq, crate::catalog::unix_timestamp()],
             )?;
         }
-        Ok(seqs)
+        Ok(steers)
     }
 
     /// The run's messages in `seq` order.

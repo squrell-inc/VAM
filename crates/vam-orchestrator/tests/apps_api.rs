@@ -953,7 +953,8 @@ async fn the_route_sweep_finds_the_routes_and_an_app_key_reaches_none_but_its_ow
                 } else if method == "GET"
                     && (path == allowed
                         || path == format!("{allowed}/spaces")
-                        || path == format!("{allowed}/usage"))
+                        || path == format!("{allowed}/usage")
+                        || path == format!("{allowed}/surface"))
                 {
                     assert_eq!(s, StatusCode::OK, "{method} {path}: {text}");
                 } else if method == "POST"
@@ -1016,7 +1017,7 @@ async fn an_app_key_reads_a_run_status_and_events_but_not_a_receipt_through_an_e
     let k = keyed();
     let run = "urn%3Avam%3Arun%3Alocal.vam.dev%2Facme%2Frun-1";
     // A run that does not exist (or is not this App's) is a plain 404, not the App key refusal.
-    for suffix in ["", "/events"] {
+    for suffix in ["", "/events", "/status"] {
         let (s, text) = k.app_key("GET", &format!("/v1/runs/{run}{suffix}")).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{suffix}: {text}");
         assert!(!text.contains(REFUSAL), "{suffix}: {text}");
@@ -1038,13 +1039,16 @@ async fn an_app_key_reads_a_run_status_and_events_but_not_a_receipt_through_an_e
     }
 }
 
-/// `/v1/runs/{id}` or `/v1/runs/{id}/events` with a plain id segment: the two run reads an App
-/// key may make.
+/// `/v1/runs/{id}`, `/v1/runs/{id}/events` or `/v1/runs/{id}/status` with a plain id segment: the
+/// three run reads an App key may make.
 fn is_run_read(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/v1/runs/") else {
         return false;
     };
-    let id = rest.strip_suffix("/events").unwrap_or(rest);
+    let id = rest
+        .strip_suffix("/events")
+        .or_else(|| rest.strip_suffix("/status"))
+        .unwrap_or(rest);
     !id.is_empty()
         && id
             .bytes()
@@ -1626,4 +1630,52 @@ async fn an_app_key_cannot_tag_people_or_list_them() {
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{text}");
     assert!(text.contains("cannot tag people"), "{text}");
+}
+
+/// `GET /v1/runs/{id}/status` for an App key (TB-R33): its own App's run answers 200, a run
+/// stamped with another App or with none is a plain 404, and the other read-only run views stay
+/// refused.
+#[tokio::test]
+async fn an_app_key_reads_the_status_of_its_own_apps_runs_only() {
+    let k = keyed();
+    let mut paths = Vec::new();
+    for (name, app) in [
+        ("own", Some(k.app_id.clone())),
+        ("other", Some(k.other_app.clone())),
+        ("none", None),
+    ] {
+        let run = format!("urn:vam:run:local.vam.dev/acme/run-{name}");
+        k.w.store
+            .persist_run_spec_with_owner(
+                &run,
+                "{}",
+                None,
+                "urn:vam:agent:x",
+                None,
+                "User::\"dev\"",
+                "dev",
+            )
+            .unwrap();
+        if let Some(app) = app {
+            k.sql(&format!(
+                "UPDATE runs SET app_id = '{app}' WHERE run_id = '{run}'"
+            ));
+        }
+        paths.push(format!(
+            "/v1/runs/{}/status",
+            run.replace(':', "%3A").replace('/', "%2F")
+        ));
+    }
+    let (s, text) = k.app_key("GET", &paths[0]).await;
+    assert_eq!(s, StatusCode::OK, "{text}");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["runId"], "urn:vam:run:local.vam.dev/acme/run-own");
+    for path in &paths[1..] {
+        let (s, text) = k.app_key("GET", path).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{path}: {text}");
+        assert!(!text.contains(REFUSAL), "{path}: {text}");
+    }
+    let (s, text) = k.app_key("POST", &paths[0]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{text}");
+    assert!(text.contains(REFUSAL), "{text}");
 }

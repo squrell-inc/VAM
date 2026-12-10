@@ -10,6 +10,15 @@ proves:
   - host-tool-output-fits-frame
   - progress-shows-while-the-task-runs
   - question-waits-for-an-answer-and-resumes
+  - a-delegated-step-ticks-itself-off
+  - a-step-asked-of-a-colleague-ticks-itself-off
+  - a-hand-off-to-an-unknown-step-goes-ahead
+  - a-planned-task-shows-its-board-on-the-thread
+  - old-todo-calls-still-work
+  - a-bad-todo-state-is-refused-and-the-board-is-unchanged
+  - a-denied-todo-write-leaves-no-board
+  - old-thread-plan-still-reads-from-the-log
+  - space-erase-removes-the-board
   - crates/vam-orchestrator/tests/mcp_connections_tests.rs
   - skill-cannot-send-a-secret-to-an-unpinned-host
   - guest-cannot-use-an-mcp-token-placeholder
@@ -38,7 +47,7 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `read_file`, `write_file`, `edit_file`, `delete_file` | file access under the workspace; writes to protected paths are refused (`primitives.rs:139,220`) |
 | `glob`, `grep` | search file names and file contents |
 | `run` | run a shell command through the process supervisor (below) |
-| `todo_write` | keep the todo list in `.vam/agent/todos.json` |
+| `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |
 | `load_skill` | read a skill ([Agent loop](/runtime/agent/)) |
 
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
@@ -48,6 +57,80 @@ of these goes to the host or to MCP.
 
 Proved by `thread-history-lists-tool-results` (results appear in the thread) and
 `tool-call-first-try-saves-a-draft`.
+
+## `todo_write` and the task board
+
+`todo_write {todos: [...]}` merges steps by `id` into the agent's own note, `.vam/agent/todos.json`. Each item has
+`id` (non-empty), `content` (at most 500 characters) and `status`, and optionally `assignee` and `note` (at most 200
+characters). A call replaces the whole item with the same `id`; a step the call does not name stays as it was. A
+list holds at most 50 steps.
+
+| Field | Accepts |
+|---|---|
+| `status` | `pending`, `in_progress`, `blocked`, `completed`, `canceled`. Also `done` (stored as `completed`), `todo` (`pending`) and `cancelled` (`canceled`). Any other value, `failed` included, refuses the whole call with a tool error that names the five states. |
+| `assignee` | `self` (the default when it is missing), `background`, `agent:<name>` (1 to 64 characters, no spaces) or `person:<user id>` (1 to 64 characters). Anything else refuses the whole call with a tool error that names these forms. |
+| `note` | Free text. Use it with `blocked` to say what the step waits on. |
+
+The tool text tells the model to plan when the job has 3 or more steps, several asks or long work, to keep one step
+`in_progress`, to tick each step as it ends, to set `assignee` when someone else does a step, and to use `blocked`
+with a `note`. The system prompt's progress line asks for a `post_message` only when something surprising turns up,
+and says that vamd shows step changes itself.
+
+**The board.** After Cedar allows the call and the call check passes (`crates/vam-spec/src/call_check.rs`, run in
+the guest and again in vamd), vamd writes the steps to the thread's task board: table `run_plans`, one row per step,
+keyed by Space, thread and step id, in one transaction. A refused or denied call writes nothing and sends no event.
+A step's `agentState` is what the agent last said; `state` is what the board shows, and is the same unless vamd
+moved a step it linked to other work. The board is the agent's own text kept as data: vamd never reads a
+permission, a route or a link from it. It is kept with the thread and erased with its Space.
+
+**Reading it.** `GET /v1/workspaces/{id}/threads/{thread}` and its `/messages` carry `plan`: `seq` is the board
+version (up from 1 on each write), and `items` follow the order the agent first named the steps, each with `id`,
+`content`, `status`, `assignee`, `agentState` and, when set, `note` and `link`. A thread with no board rows (one
+that ran before the board) keeps the older reading, folded from the thread's `todo_write` calls. A Stop with
+rollback that removes `todo_write` calls rebuilds the board from the calls that remain.
+
+**Events.** Each write appends `vam.v1.plan.snapshot` and one `vam.v1.plan.step` per step that started, finished,
+was blocked or was canceled ([Event catalog](/telemetry/event-catalog/)).
+
+### Hand-offs and the board
+
+`delegate_run` and `ask_person` take one more optional argument, `step`: the id of a step on this thread's board.
+A call without it behaves as before. When the step is on the board and the hand-off is recorded, vamd, in the same
+store step:
+
+- links the step to the hand-off (`link` on the thread read's plan item: kind `delegation` with the child run id, or
+  `request` with the request id) and keeps the step id on the hand-off's own row (`plan_step`);
+- sets the step `in_progress`, and sets its assignee to `agent:<agent label>` or `person:<user id>` when the agent
+  left it `self` (white space in a label becomes `_`);
+- bumps the board version and appends `vam.v1.plan.snapshot` and a `vam.v1.plan.step` with `by: "host"` to the asking
+  run's outbox.
+
+A step id that is not on the board never blocks the call: the hand-off goes ahead unlinked and the tool result gains
+the line `step "<id>" is not on the board, not linked`. If a later hand-off names a step that is already linked, the
+step follows the newer one; the older hand-off's row is left as it was and no longer moves the step.
+
+A linked step moves only from vamd's own rows. The agent's `todo_write` on it is kept as `agentState` and never
+changes the step's state or its assignee, so the host state stays shown.
+
+| When | The step becomes | `plan.step` line |
+|---|---|---|
+| The child run reports `done` | `completed` | `Step {n} done by {agent label}` |
+| The delegation fails or never starts | `failed` | `Step {n} failed: {agent label} {reason}` (reason is vamd's short reason, at most 80 characters, such as `timed out`) |
+| The child is queued behind a busy Space | `in_progress` | `Step {n} waiting: {agent label} is busy` |
+| The colleague replies | `completed` | `Step {n}: {display name} replied` |
+| The colleague declines | `blocked` | `Step {n} blocked: {display name} declined` |
+| The request expires (14 days) | `blocked` | `Step {n} blocked: {display name} request expired` |
+| The request is closed (the colleague can no longer receive it) | unchanged | none |
+
+A host tick leaves `agentState` as it was and bumps the board version. Its events go to the asking run's outbox, or,
+when that run has ended, to the run that last wrote the board. No text from the child's report, the colleague's reply
+or a decline reason is ever put in a line. Proved by `a-delegated-step-ticks-itself-off`,
+`a-step-asked-of-a-colleague-ticks-itself-off` and `a-hand-off-to-an-unknown-step-goes-ahead`.
+
+### Where are you? `GET /v1/runs/{id}/status`
+
+The status route answers from stored rows, with no model call and without waking the guest. It is on
+[Sessions and runs](/orchestrator/session/#where-is-a-run).
 
 ## A bad call
 
@@ -63,7 +146,7 @@ A skill can carry its own tools, and `run` starts shell commands. Both go throug
 
 1. clears the environment (`exec.rs:543`) and starts a new session;
 2. sets limits for CPU time, address space, processes, open files, file size and core size;
-3. applies a Landlock file-access policy (`src/landlock.rs`), which is built only for x86_64 Linux and falls back
+3. applies a Landlock file-access policy (`src/landlock.rs`), which is built for x86_64 and aarch64 Linux and falls back
    when the guest kernel does not support it;
 4. drops to gid 100 and uid 1000 (`exec.rs:708,711`).
 
@@ -78,7 +161,8 @@ the workspace, only that these calls are made.
 
 An agent the owner has opted in (a permission rule naming `builtin:delegate_run`) gets one more host tool,
 `delegate_run`, which hands a job to another agent the person may use. Its arguments are `agentUrn`, `title` (1 to 80
-characters, one line), `message` (1 to 32 KiB) and an optional `threadId` to continue an earlier child thread. The
+characters, one line), `message` (1 to 32 KiB), an optional `threadId` to continue an earlier child thread and an
+optional `step` that links a board step to the hand-off ([Hand-offs and the board](#hand-offs-and-the-board)). The
 host takes the person, the Space and the asking task from the leased run, never from the arguments; the agent list in
 the schema is a hint only: `agentUrn` accepts any URN (the schema has no `enum`), the list names at most 5 recently used agents, and the description says to find others with `memory`. A call is refused, with nothing recorded, for a bad shape, the assistant itself, an agent
 the person may not use, a thread that is not theirs, or a fifth delegation in one task (the limit is

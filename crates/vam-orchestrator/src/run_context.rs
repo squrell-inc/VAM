@@ -50,12 +50,14 @@ const HOST_INPUT_FIELDS: &[&str] = &[
     crate::mentions::MENTIONED_PEOPLE_FIELD,
     crate::memory_tool::KINDS_FIELD,
     crate::hook_context::FIELD,
+    crate::app_surface::INPUT_KEY,
+    crate::app_surface::NOTE_FIELD,
 ];
 
 /// Run-input string with the task model's context window in tokens (host-owned).
 pub const CONTEXT_WINDOW_FIELD: &str = "context_window";
 /// The model a guest asks for when the run names none.
-const DEFAULT_GUEST_MODEL: &str = "mock-model";
+pub(crate) const DEFAULT_GUEST_MODEL: &str = "mock-model";
 
 /// Context window of `model` in the node's catalog, if the catalog knows it.
 pub fn context_window_for(catalog: &vam_inference::ModelCatalog, model: &str) -> Option<i32> {

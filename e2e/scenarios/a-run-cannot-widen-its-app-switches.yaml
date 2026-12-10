@@ -1,0 +1,35 @@
+id: a-run-cannot-widen-its-app-switches
+title: A run can only narrow its App's switches, and only App runs may send them
+description: >
+  A personal run that sends switches is refused. On an App set to the assistant preset, a run that turns a switch on that the App has off, names an unknown or later switch, or names the preset is refused and starts nothing. A run that turns asking off starts, and its receipt says it narrowed the switches.
+tags: [apps]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: org-publisher, credential: key, method: post, path: /v1/runs, status: 400, contains: "inputs.surface is for shared App runs", body: { spec: { agentRef: { resourceId: { urn: "{{urn:agent-plain}}" } }, workspaceRefUri: "volume://widen", threadRef: widen, inputs: { prompt: "e2e-step:hi Hello", model: mock-model, surface: { delegate: false } } } } }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, body: { preset: assistant } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 400, contains: "surface.delegate can only narrow the App's setting", body: { spec: { spaceId: "{{sp}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model, surface: { delegate: true } } } } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 400, contains: "zz_switch", body: { spec: { spaceId: "{{sp}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model, surface: { zz_switch: false } } } } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 400, contains: "web", body: { spec: { spaceId: "{{sp}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model, surface: { web: false } } } } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: /v1/runs, status: 400, contains: "preset", body: { spec: { spaceId: "{{sp}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model, surface: { preset: answer } } } } }
+  - chat: { text: "e2e-step:hi Hello", app: shared-app, space: "{{sp}}", inputs: { surface: { ask_user: false } }, wait: true }
+  - expect: { run: succeeded }
+then:
+  - expect:
+      receipt:
+        fields:
+          receipt.surface.preset: assistant
+          receipt.surface.narrowed: true
+          receipt.surface.switches.ask_user: false
+guards:
+  - vam:crates/vam-orchestrator/src/api/app_runs.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/app_surface.rs
+mock:
+  - when: { step: hi }
+    reply: { text: Hello. }
+status: active

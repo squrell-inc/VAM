@@ -1066,7 +1066,7 @@ pub fn builtin_tool_catalog() -> Vec<ToolCatalogEntry> {
         .iter()
         .map(|name| {
             let side_effect = match *name {
-                "read_file" | "glob" | "grep" => 1,
+                "read_file" | "glob" | "grep" | "view_page" => 1,
                 _ => 2,
             };
             ToolCatalogEntry {
@@ -1080,6 +1080,51 @@ pub fn builtin_tool_catalog() -> Vec<ToolCatalogEntry> {
             }
         })
         .collect()
+}
+
+/// Whether the model `session_id`'s run names reads images: its catalog entry's `input_image`
+/// (from the model record, read-anything RA-R25). False when the run, its model or the entry
+/// cannot be found.
+pub fn session_model_reads_images(store: &SqliteWorkflowStore, session_id: &str) -> bool {
+    let Some(run_id) = store.find_run_id_for_session(session_id).ok().flatten() else {
+        return false;
+    };
+    let Some(spec_json) = store
+        .get_run_spec_context(&run_id)
+        .ok()
+        .and_then(|(spec, _, _)| spec)
+    else {
+        return false;
+    };
+    let model = serde_json::from_str::<serde_json::Value>(&spec_json)
+        .ok()
+        .and_then(|v| {
+            v.get("inputs")
+                .and_then(|i| i.get("model"))
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| crate::run_context::DEFAULT_GUEST_MODEL.to_string());
+    let catalog = store.model_catalog();
+    catalog
+        .get(&model)
+        .map(|entry| entry.input_image)
+        .or_else(|| catalog.gateway_entry(&model).map(|entry| entry.input_image))
+        .unwrap_or(false)
+}
+
+/// Leaves `view_page` out of a session's catalog when its model reads text only (RA-R26): with
+/// no catalog row the tool is not advertised, the guest does not offer it, and the PEP denies a
+/// call to it as it denies any tool the session does not have.
+pub fn gate_image_tools(
+    builtins: &mut Vec<ToolCatalogEntry>,
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) {
+    if !session_model_reads_images(store, session_id) {
+        builtins.retain(|entry| entry.tool_name != "view_page");
+    }
 }
 
 /// Merge runtime builtins with skill and hosted tools; fail-closed on name collision.
@@ -1433,7 +1478,7 @@ mod tests {
     #[test]
     fn test_builtin_tool_catalog_digest() {
         let catalog = builtin_tool_catalog();
-        assert_eq!(catalog.len(), 9);
+        assert_eq!(catalog.len(), 10);
         assert!(catalog
             .iter()
             .any(|e| e.tool_name == "read_file" && e.command == "builtin"));
@@ -1478,7 +1523,7 @@ mod tests {
             approval_required: false,
         }];
         let merged = merge_tool_catalog(builtins, skills, vec![]).unwrap();
-        assert_eq!(merged.len(), 10);
+        assert_eq!(merged.len(), 11);
     }
 
     #[test]

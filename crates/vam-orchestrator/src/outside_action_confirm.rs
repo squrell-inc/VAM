@@ -637,9 +637,11 @@ pub(crate) fn seed_targets(
     let web_enabled = crate::web_admission::session_web_enabled(store, session_id, None);
     std::fs::create_dir_all(skills_dir).map_err(|_| "catalog_not_seeded".to_string())?;
     crate::hsp_store::seed_hsp_skills(skills_dir, store, web_enabled).map_err(fail)?;
+    crate::pages_skill::seed_or_log(skills_dir);
     let mcp_plan = crate::mcp_registry::seed_mcp_skills(skills_dir, store, session_id, &owner)
         .map_err(fail)?;
     let mut builtins = crate::session::builtin_tool_catalog();
+    crate::session::gate_image_tools(&mut builtins, store, session_id);
     builtins.extend(crate::outbox::catalog_entries());
     builtins.push(crate::memory_tool::catalog_entry());
     builtins.push(crate::page_publish::catalog_entry());

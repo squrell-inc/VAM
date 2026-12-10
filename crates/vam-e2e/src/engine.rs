@@ -246,6 +246,8 @@ struct Ctx {
     cli_brokers: Vec<String>,
     /// Marketplace steps (`marketplace.rs`).
     mkt: marketplace::MktState,
+    /// Open `stream-open` connections by name (`stream.rs`); dropped with the scenario.
+    streams: HashMap<String, stream::Handle>,
 }
 
 type Check = Box<dyn Fn(&mut Engine) -> Result<Probe, Fail>>;
@@ -296,6 +298,8 @@ pub mod outcomes;
 pub mod schedule;
 #[path = "steer.rs"]
 pub mod steer;
+#[path = "stream.rs"]
+pub mod stream;
 #[path = "triggers.rs"]
 pub mod triggers;
 
@@ -860,7 +864,7 @@ impl Engine {
     }
 
     /// The key to act as: `None` is the bootstrap key. `alias` must name an `org` piece.
-    fn key_of(&self, alias: Option<&str>) -> Result<Option<String>, Fail> {
+    pub(super) fn key_of(&self, alias: Option<&str>) -> Result<Option<String>, Fail> {
         let Some(a) = alias else { return Ok(None) };
         match self.ctx.pieces.get(a) {
             Some(p) if p.kind == PieceKind::Org => {
@@ -1784,16 +1788,49 @@ impl Engine {
             .iter()
             .filter_map(|m| serde_json::to_value(m).ok())
             .collect();
-        self.ctx.threads += 1;
-        let thread = self.thread_name(self.ctx.threads);
+        // `thread: continue` sends the newest App run's thread id, so a live task is steered.
+        let continued = match c.thread_sel() {
+            Some(ThreadSel::Mode(ThreadMode::Continue)) => {
+                match self.ctx.runs.iter().rev().find(|r| {
+                    r.app_run && r.identity.as_deref() == Some(app) && r.space_id == space
+                }) {
+                    Some(r) => Some(r.thread_id.clone()),
+                    None => {
+                        return Err(Fail::new(
+                            Class::Scenario,
+                            "an earlier App chat to continue",
+                            "none",
+                        ))
+                    }
+                }
+            }
+            _ => None,
+        };
+        let thread = if continued.is_some() {
+            String::new()
+        } else {
+            self.ctx.threads += 1;
+            self.thread_name(self.ctx.threads)
+        };
         let prompt = self.chat_prompt(c.text(), s)?;
         let mut body = self.run_body("", "", &thread, &prompt, None, None);
         if let Some(spec) = body["spec"].as_object_mut() {
             spec.remove("agentRef");
             spec.remove("workspaceRefUri");
             spec.insert("spaceId".into(), json!(space));
+            if let Some(id) = &continued {
+                spec.insert("threadId".into(), json!(id));
+            }
         }
-        put_harness(&mut body, c.harness(), self.profile.as_deref());
+        // Run inputs such as `surface` (App switches narrowed for this run).
+        for (k, v) in c.inputs().into_iter().flatten() {
+            body["spec"]["inputs"][k] = serde_json::to_value(v).unwrap_or(Value::Null);
+        }
+        // An App key may not send `inputs.harness` (AS-R32): only a step that names one sends
+        // it, never the bench profile.
+        if c.harness().is_some() {
+            put_harness(&mut body, c.harness(), None);
+        }
         put_model(&mut body, c.model());
         let budget = self.cfg.step_budget;
         let r = self.start_and_wait(app, Some(app), body, budget, c.refused(), c.wait());
@@ -2459,7 +2496,7 @@ impl Engine {
     }
 
     /// `expand_chat_text` over every string of a matcher value.
-    fn expand_chat_words_in(&self, v: &mut serde_yaml::Value) -> Result<(), Fail> {
+    pub(super) fn expand_chat_words_in(&self, v: &mut serde_yaml::Value) -> Result<(), Fail> {
         match v {
             serde_yaml::Value::String(s) => *s = self.expand_chat_text(s)?,
             serde_yaml::Value::Mapping(m) => {
@@ -3106,6 +3143,9 @@ impl Engine {
             Step::RenameThread(x) => self.rename_thread(x),
             Step::WaitScheduledRun(w) => self.wait_scheduled_run(w),
             Step::WaitRun(w) => self.wait_run(w),
+            Step::StreamOpen(x) => self.stream_open(x),
+            Step::StreamExpect(x) => self.stream_expect(x),
+            Step::StreamClose(x) => self.stream_close(x),
             Step::StopBroker(x) => self.stop_broker(x),
             Step::StartBroker(x) => self.start_broker(x),
             Step::NotificationMark(m) => self.notification_mark(m),

@@ -1,0 +1,33 @@
+id: an-app-that-denies-approvals-never-waits-for-one
+title: An App that denies approvals is not offered a guarded tool and never waits for an approval
+description: >
+  A shared App with nothing set denies approvals. Its agent's write_file waits for approval, so the run is not offered it. A call made anyway is denied at once with the App's message, no approval is raised and the run finishes.
+tags: [apps, approval]
+needs: process
+given:
+  - org-publisher
+  - agent-with-guarded-tool
+  - shared-app-guarded
+when:
+  - identity-request: { as: shared-app-guarded, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-guarded}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:ask Write the note", app: shared-app-guarded, space: "{{sp}}", wait: true }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "This App does not take approvals, so write_file can't run here. Say what you would have done." } }
+  - expect: { event: policy.decided, tool: write_file, fields: { disposition: DENY } }
+  - expect: { event: run.completed, fields: { answer: "not waiting" } }
+  - expect: { event: tool.completed, absent: true, tool: write_file }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-security/src/app_limit.rs
+  - vam:crates/vam-orchestrator/src/app_surface.rs
+mock:
+  - when: { step: ask, stepStart: true, offersTool: write_file }
+    reply: { text: "the guarded tool was offered" }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: e2e }, unoffered: true } }
+  - when: { step: ask, lastRole: tool, contains: "This App does not take approvals, so write_file can't run here. Say what you would have done." }
+    reply: { text: "not waiting" }
+  - when: { step: ask }
+    reply: { text: "something else happened" }
+status: active

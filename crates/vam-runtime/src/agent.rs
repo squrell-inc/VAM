@@ -127,7 +127,6 @@ async fn run_react_loop(
     // MCP connections are marked `preloaded`: their tools are offered on turn
     // 1 and no `load_skill` call is needed. Cedar still filters the list.
     skills_runtime.preload();
-    let skills_catalog = format_skills_catalog(&SkillsRuntime::scan_catalog());
     let mut playbook_procedure = playbook_procedure_from_inputs(inputs);
     // Playbooks the model may start. Offered only while none is bound.
     let mut offer_start = playbook_procedure.trim().is_empty()
@@ -145,6 +144,13 @@ async fn run_react_loop(
             Vec::new()
         }
     };
+    // HP-R10, HP-R11: the built-in `vam-pages` skill is listed (and loadable) only when the run
+    // may call both `page_publish` and `load_skill`; an unreadable list hides it (fail closed).
+    let pages_offered = skills::pages_skill_offered(&allowed_names);
+    let skills_catalog = format_skills_catalog(&skills::catalog_for_run(
+        SkillsRuntime::scan_catalog(),
+        pages_offered,
+    ));
     let mut tools_list = rebuild_tools_list(
         &skills_runtime,
         &allowed_names,
@@ -162,6 +168,8 @@ async fn run_react_loop(
         );
     }
     let ws_root = crate::primitives::workspace_root();
+    // Parsed document copies whose source is gone or changed go at session start (RA-R13).
+    crate::docs::sweep(&ws_root);
     let mut system_prompt = build_agent_system_prompt(
         &ws_root,
         inputs,
@@ -191,6 +199,7 @@ async fn run_react_loop(
         content: instruction.clone(),
         tool_calls: vec![],
         tool_call_id: String::new(),
+        images: Vec::new(),
     });
     // The call an approval just ran on resume: its result is this task's, not restored history.
     let mut approved_call_id: Option<String> = None;
@@ -270,6 +279,7 @@ async fn run_react_loop(
                     arguments: tool_args_json,
                 }],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             });
             messages.push(ChatMessage {
                 role: "tool".to_string(),
@@ -279,6 +289,7 @@ async fn run_react_loop(
                 ),
                 tool_calls: vec![],
                 tool_call_id: tool_call_id.clone(),
+                images: Vec::new(),
             });
             let denied_nudge = hitl_denied_note(inputs).unwrap_or_else(default_hitl_denied_nudge);
             messages.push(ChatMessage {
@@ -286,6 +297,7 @@ async fn run_react_loop(
                 content: denied_nudge,
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             });
             force_finalize = true;
         }
@@ -506,6 +518,7 @@ async fn run_react_loop(
         .collect();
     let mut forced_compaction: Option<&'static str> = None;
     let mut limit_retry_used = false;
+    let mut image_retry_used = false;
 
     'rounds: for iteration in 0..max_iterations {
         let start_iter = std::time::Instant::now();
@@ -681,6 +694,12 @@ async fn run_react_loop(
                         forced_compaction = Some(vam_spec::compaction::REASON_PROVIDER_LIMIT);
                         continue 'rounds;
                     }
+                    // The provider refused an image: each part becomes a note and the request
+                    // is sent again, once (RA-R33).
+                    if !image_retry_used && replace_rejected_images(&mut messages, &err.message) {
+                        image_retry_used = true;
+                        continue 'rounds;
+                    }
                     // Host-side inference failures (missing API key, unroutable
                     // model, exhausted budget) are not recoverable by retrying.
                     return Ok(inference_failed_outcome(lease, err));
@@ -735,6 +754,7 @@ async fn run_react_loop(
                         content: text_response.clone(),
                         tool_calls: tool_calls.clone(),
                         tool_call_id: String::new(),
+                        images: Vec::new(),
                     });
                     for tc in &tool_calls {
                         messages.push(ChatMessage {
@@ -745,6 +765,7 @@ async fn run_react_loop(
                                     .to_string(),
                             tool_calls: vec![],
                             tool_call_id: tc.id.clone(),
+                            images: Vec::new(),
                         });
                     }
                     messages.push(ChatMessage {
@@ -752,6 +773,7 @@ async fn run_react_loop(
                         content: FORCE_FINALIZE_NUDGE.to_string(),
                         tool_calls: vec![],
                         tool_call_id: String::new(),
+                        images: Vec::new(),
                     });
                     continue;
                 }
@@ -810,6 +832,7 @@ async fn run_react_loop(
                 content: text_response.clone(),
                 tool_calls: tool_calls.clone(),
                 tool_call_id: String::new(),
+                images: Vec::new(),
             });
             let round_may_write = tool_calls
                 .iter()
@@ -851,6 +874,7 @@ async fn run_react_loop(
                             content: message.clone(),
                             tool_calls: vec![],
                             tool_call_id: tc.id.clone(),
+                            images: Vec::new(),
                         });
                         if let Some(detector) = loop_detector.as_mut() {
                             detector.observe(tool_name, args_json.trim(), &message);
@@ -902,6 +926,7 @@ async fn run_react_loop(
                             content: STEER_BEFORE_COMPLETE.to_string(),
                             tool_calls: vec![],
                             tool_call_id: tc.id.clone(),
+                            images: Vec::new(),
                         });
                         continue;
                     }
@@ -924,6 +949,7 @@ async fn run_react_loop(
                                 content: observation,
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
+                                images: Vec::new(),
                             });
                             continue;
                         }
@@ -945,6 +971,7 @@ async fn run_react_loop(
                                 content: refusal,
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
+                                images: Vec::new(),
                             });
                             continue;
                         }
@@ -1002,6 +1029,7 @@ async fn run_react_loop(
                                 content: denied_observation(tool_name, &diag, resp.error.as_ref()),
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
+                                images: Vec::new(),
                             });
                             continue;
                         }
@@ -1041,7 +1069,7 @@ async fn run_react_loop(
                                 messages: messages[tail_start..]
                                     .iter()
                                     .filter(|m| m.role == "tool")
-                                    .map(crate::context_window::chat_to_wire)
+                                    .map(crate::context_window::chat_to_checkpoint_wire)
                                     .collect(),
                                 pending: vam_spec::thread_context::PendingCall {
                                     tool_call_id: pending_tool_call_id.clone(),
@@ -1151,6 +1179,7 @@ async fn run_react_loop(
                                 ),
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
+                                images: Vec::new(),
                             });
                             continue;
                         }
@@ -1159,10 +1188,12 @@ async fn run_react_loop(
 
                 append_tool_observation(&ws_root, tool_name, observation_disposition, "executing");
 
+                // Image parts of this result: only `view_page` sets them (RA-R21).
+                let mut tool_images: Vec<vam_spec::v1::ImagePart> = Vec::new();
                 let tool_output = if let Some(recorded) = replayed_output {
                     recorded
                 } else if tool_name == "load_skill" {
-                    match execute_load_skill(&mut skills_runtime, &args_struct) {
+                    match execute_load_skill(&mut skills_runtime, &args_struct, pages_offered) {
                         Ok(msg) => {
                             // HB-R20, R21: the system messages stay as they are (the skill's text
                             // is in this result) and the new tools go after the offered ones.
@@ -1230,6 +1261,43 @@ async fn run_react_loop(
                         tool_name,
                         lease_urn,
                         answer.starts_with("memory_"),
+                        started.elapsed(),
+                        trace_context,
+                        &answer,
+                    );
+                    answer
+                } else if tool_name == crate::view_page::TOOL_NAME {
+                    // At most 5 parts live in the context (RA-R29); the child helpers run off
+                    // the async workers and are charged to the round.
+                    let live = vam_spec::image_part::count_parts(&messages);
+                    let view_args = args_struct.clone();
+                    let started = std::time::Instant::now();
+                    let viewed = budget
+                        .guest_step(tokio::task::spawn_blocking(move || {
+                            crate::view_page::run(&view_args, live)
+                        }))
+                        .await;
+                    let answer = match viewed {
+                        Ok(Ok(Ok(view))) => {
+                            tool_images.push(view.part);
+                            view.text
+                        }
+                        Ok(Ok(Err(e))) => e,
+                        Ok(Err(e)) => format!("render_failed: view_page stopped ({e})"),
+                        Err(_) => {
+                            return Ok(step_timeout_outcome(
+                                lease,
+                                step_timeout_secs,
+                                round,
+                                &total_tokens,
+                            ));
+                        }
+                    };
+                    let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
+                    crate::exec::record_local_tool_exec(
+                        tool_name,
+                        lease_urn,
+                        tool_images.is_empty(),
                         started.elapsed(),
                         trace_context,
                         &answer,
@@ -1337,6 +1405,7 @@ async fn run_react_loop(
                     content: tool_output.clone(),
                     tool_calls: vec![],
                     tool_call_id: tc.id.clone(),
+                    images: tool_images,
                 });
                 append_tool_observation(
                     &ws_root,
@@ -1368,6 +1437,7 @@ async fn run_react_loop(
                             content: observation,
                             tool_calls: vec![],
                             tool_call_id: String::new(),
+                            images: Vec::new(),
                         });
                     }
                     crate::loop_detect::Verdict::Stop(kind, detail) => {
@@ -1418,6 +1488,7 @@ async fn run_react_loop(
                         content: text_response.clone(),
                         tool_calls: vec![],
                         tool_call_id: String::new(),
+                        images: Vec::new(),
                     });
                 }
                 messages.push(ChatMessage {
@@ -1425,6 +1496,7 @@ async fn run_react_loop(
                     content: FORCE_FINALIZE_NUDGE.to_string(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    images: Vec::new(),
                 });
                 continue;
             }
@@ -1436,6 +1508,7 @@ async fn run_react_loop(
                     content: empty_nudge.to_string(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    images: Vec::new(),
                 });
                 continue;
             }
@@ -1451,12 +1524,14 @@ async fn run_react_loop(
                     content: text_response.clone(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    images: Vec::new(),
                 });
                 messages.push(ChatMessage {
                     role: "user".to_string(),
                     content: claim_reprompt().to_string(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    images: Vec::new(),
                 });
                 continue;
             }
@@ -1474,6 +1549,7 @@ async fn run_react_loop(
                     content: text_response.clone(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    images: Vec::new(),
                 });
                 continue;
             }
@@ -1501,12 +1577,14 @@ async fn run_react_loop(
                         content: answer_text,
                         tool_calls: vec![],
                         tool_call_id: String::new(),
+                        images: Vec::new(),
                     });
                     messages.push(ChatMessage {
                         role: "user".to_string(),
                         content: observation,
                         tool_calls: vec![],
                         tool_call_id: String::new(),
+                        images: Vec::new(),
                     });
                     continue;
                 }
@@ -1551,6 +1629,7 @@ fn apply_steer(
         content: text,
         tool_calls: vec![],
         tool_call_id: String::new(),
+        images: Vec::new(),
     });
     if let Some(detector) = loop_detector.as_mut() {
         detector.clear();
@@ -1692,6 +1771,11 @@ fn checked_tool_args(
     tools_list: &[vam_spec::v1::ToolSpec],
 ) -> Result<serde_json::Value, vam_spec::call_check::CallError> {
     let value = vam_spec::call_check::parse_args(tool_name, raw_args)?;
+    // The board's rules are not a schema switch: a bad state or assignee is refused with or
+    // without `calls.validate` (TB-R3, R4, R5). vamd runs the same check before it mirrors.
+    if tool_name == "todo_write" {
+        vam_spec::call_check::check_todo_items(&value)?;
+    }
     if crate::outbox::is_tool(tool_name) {
         // The host rebuilds the authorized arguments from the post, so the fields
         // must be exactly the ones it knows; the type check follows the schema.
@@ -1730,6 +1814,20 @@ fn checked_tool_args(
         }
     }
     Ok(value)
+}
+
+/// After a typed `image_rejected` error, replaces every image part in `messages` with the
+/// "not accepted by the model" note. Returns whether anything changed (RA-R33).
+fn replace_rejected_images(messages: &mut [ChatMessage], error: &str) -> bool {
+    if !error.starts_with(vam_spec::image_part::IMAGE_REJECTED) {
+        return false;
+    }
+    let mut changed = false;
+    for message in messages.iter_mut().filter(|m| !m.images.is_empty()) {
+        vam_spec::image_part::replace_parts(message, vam_spec::image_part::rejected_note);
+        changed = true;
+    }
+    changed
 }
 
 fn remaining_iterations(cap: usize, used: usize) -> usize {
@@ -2432,6 +2530,7 @@ fn apply_hitl_resume_fallback(
         content: instruction.to_string(),
         tool_calls: vec![],
         tool_call_id: String::new(),
+        images: Vec::new(),
     });
     messages.push(ChatMessage {
         role: "assistant".to_string(),
@@ -2442,12 +2541,14 @@ fn apply_hitl_resume_fallback(
             arguments: tool_args_json.to_string(),
         }],
         tool_call_id: String::new(),
+        images: Vec::new(),
     });
     messages.push(ChatMessage {
         role: "tool".to_string(),
         content: observation.clone(),
         tool_calls: vec![],
         tool_call_id,
+        images: Vec::new(),
     });
     if !resume_nudge.is_empty() {
         messages.push(ChatMessage {
@@ -2455,6 +2556,7 @@ fn apply_hitl_resume_fallback(
             content: resume_nudge.to_string(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         });
     }
     if !observation.trim().is_empty() && !vam_spec::outbox::parks_for_answer(tool_name) {
@@ -2895,7 +2997,11 @@ async fn execute_hitl_approved_tool_observation(
     Ok(tool_output)
 }
 
-fn execute_load_skill(runtime: &mut SkillsRuntime, args: &Struct) -> Result<String, String> {
+fn execute_load_skill(
+    runtime: &mut SkillsRuntime,
+    args: &Struct,
+    pages_offered: bool,
+) -> Result<String, String> {
     let skill_id = args
         .fields
         .get("skill")
@@ -2908,6 +3014,7 @@ fn execute_load_skill(runtime: &mut SkillsRuntime, args: &Struct) -> Result<Stri
         })
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "load_skill requires 'skill'".to_string())?;
+    skills::check_pages_skill_offered(&skill_id, pages_offered)?;
     runtime.load(&skill_id)
 }
 
@@ -3549,6 +3656,39 @@ mod prompt_tests {
     use crate::skills::{format_skills_catalog, SkillCatalogEntry, SkillsRuntime};
 
     #[test]
+    fn a_refused_image_becomes_a_note_once_per_typed_error() {
+        let mut messages = vec![ChatMessage {
+            role: "tool".into(),
+            content: "Image photo.png, 1568x1045 px.".into(),
+            images: vec![vam_spec::v1::ImagePart {
+                media_type: "image/png".into(),
+                data: vec![1],
+                sha256: "a".into(),
+            }],
+            ..Default::default()
+        }];
+        // Any other provider error leaves the parts alone.
+        assert!(!replace_rejected_images(
+            &mut messages,
+            "Provider error: overloaded"
+        ));
+        assert_eq!(messages[0].images.len(), 1);
+        assert!(replace_rejected_images(
+            &mut messages,
+            "image_rejected: the model did not accept an image (400: Could not process image)"
+        ));
+        assert!(messages[0].images.is_empty());
+        assert!(messages[0]
+            .content
+            .ends_with("[image of Image photo.png, 1568x1045 px not accepted by the model]"));
+        // Nothing left to replace: the guest does not retry again.
+        assert!(!replace_rejected_images(
+            &mut messages,
+            "image_rejected: again"
+        ));
+    }
+
+    #[test]
     fn max_iterations_accepts_string_and_number() {
         let mut fields = std::collections::BTreeMap::new();
         fields.insert(
@@ -3787,6 +3927,7 @@ mod prompt_tests {
             content: content.into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         };
         let summary = vam_spec::compaction::summary_message("earlier work", &[]);
         let two = vec![
@@ -3905,6 +4046,7 @@ mod prompt_tests {
             content: "task".into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         });
         // A playbook start swaps both system messages and keeps the rest.
         let fresh = crate::instruction::SystemPrompt {
@@ -4494,6 +4636,7 @@ mod tests {
             content: text.into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         }
     }
 
@@ -5407,6 +5550,7 @@ mod tests {
             content: content.into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         };
         let mut calls = msg("assistant", "");
         calls.tool_calls = ["c1", "c2"]
@@ -5642,6 +5786,7 @@ mod tests {
                 )
                 .collect(),
             tool_call_id: id.into(),
+            images: Vec::new(),
         }
     }
 
@@ -5977,12 +6122,14 @@ mod tests {
                 content: String::new(),
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             },
             ChatMessage {
                 role: "tool".into(),
                 content: "ok".into(),
                 tool_calls: vec![],
                 tool_call_id: "call-1".into(),
+                images: Vec::new(),
             },
         ]
     }
@@ -6079,6 +6226,7 @@ mod tests {
             content: content.into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         };
         let mut call = msg("assistant", "");
         call.tool_calls = vec![WireToolCall {
@@ -6989,6 +7137,7 @@ mod tests {
             content: "ok".to_string(),
             tool_calls: vec![],
             tool_call_id: "c1".to_string(),
+            images: Vec::new(),
         }];
         apply_steer(&mut messages, "new plan".to_string(), &mut detector);
         let last = messages.last().unwrap();
@@ -7878,6 +8027,7 @@ mod tests {
             content: "sys".to_string(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         }];
         let mut last_answer_candidate = String::new();
         let mut force_finalize = false;
@@ -8043,12 +8193,14 @@ mod tests {
                 content: "SYSTEM PROMPT v1".to_string(),
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             },
             ChatMessage {
                 role: "user".to_string(),
                 content: long_user.clone(),
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             },
             ChatMessage {
                 role: "assistant".to_string(),
@@ -8059,6 +8211,7 @@ mod tests {
                     arguments: "{}".to_string(),
                 }],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             },
         ];
         let continuation = HitlContinuation {
@@ -8337,6 +8490,7 @@ mod tests {
             content: content.into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         };
         let ctx = ThreadContext {
             format: THREAD_CONTEXT_FORMAT.into(),

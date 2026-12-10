@@ -1,0 +1,32 @@
+id: app-switches-are-refused-for-personal-apps-and-other-owners
+title: Switches are refused for personal Apps, and other people cannot read or set them
+description: >
+  A member's personal App has no switches: reading or setting them is 400. The member cannot read or set the switches of a shared App another person owns (404). Another App's key cannot reach this App's switches.
+tags: [apps, permissions]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - { piece: org-member, as: member }
+  - agent-plain
+  - shared-app
+  - { piece: shared-app, as: other }
+when:
+  - chat: { text: "e2e-step:hi Hello", agent: agent-plain, as: member }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, method: get, path: /v1/apps, status: 200, remember: { field: apps.0.appId, as: pa } }
+then:
+  - identity-request: { as: member, credential: key, method: get, path: "/v1/apps/{{pa}}/surface", status: 400, contains: "personal App has no switches" }
+  - identity-request: { as: member, credential: key, method: put, path: "/v1/apps/{{pa}}/surface", status: 400, contains: "personal App has no switches", body: { preset: agent } }
+  - identity-request: { as: member, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/surface", status: 404 }
+  - identity-request: { as: member, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 404, body: { preset: agent } }
+  - identity-request: { as: other, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/surface", status: 403 }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, fields: { isDefault: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+mock:
+  - when: { step: hi, stepStart: true }
+    reply: { text: Hello. }
+status: active

@@ -9,6 +9,7 @@ given:
   - agent-with-guarded-tool
   - shared-app-guarded
 when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-guarded}}/surface", status: 200, body: { preset: agent } }
   - node-script: { script: sdk/typescript/e2e/approve.mjs, as: shared-app-guarded, ownerAs: org-publisher, exit: ok, sends: [ask], contains: ["approval pending write_file", "app key refused 403", "decided by owner", "run SUCCEEDED", "tool completed write_file"] }
 then:
   - identity-request: { as: org-publisher, credential: key, method: get, path: /v1/approvals, status: 200, lacks: write_file }

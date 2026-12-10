@@ -1,5 +1,6 @@
 import { toError, VamError } from "./errors.ts";
 import { refuseInBrowser } from "./guard.ts";
+import { mergeSurface, type SurfaceNarrowing, type SurfaceRecord } from "./surface.ts";
 import {
   TERMINAL_STATES,
   type ApprovalRequest,
@@ -28,6 +29,11 @@ export interface ClientOptions {
   ownerToken?: string;
   /** For tests and proxies; defaults to the global `fetch`. */
   fetch?: typeof fetch;
+  /**
+   * Switches narrowed for every run this client starts. They can only narrow what the App's
+   * owner set; vamd refuses a wider value with 400.
+   */
+  surface?: SurfaceNarrowing;
 }
 
 export interface StartRunOptions {
@@ -36,6 +42,8 @@ export interface StartRunOptions {
   /** Replaying the same key returns the same run. A fresh one is made when omitted. */
   idempotencyKey?: string;
   model?: string;
+  /** Switches narrowed for this run only, merged with the client's: the narrower value wins. */
+  surface?: SurfaceNarrowing;
 }
 
 export interface FollowOptions {
@@ -57,6 +65,7 @@ export class AppClient {
   readonly #appId: string;
   readonly #owner: string | undefined;
   readonly #fetch: typeof fetch;
+  readonly #surface: SurfaceNarrowing | undefined;
 
   constructor(opts: ClientOptions) {
     if (!opts.baseUrl || !opts.appKey || !opts.appId) {
@@ -67,6 +76,7 @@ export class AppClient {
     this.#appId = opts.appId;
     this.#owner = opts.ownerToken;
     this.#fetch = opts.fetch ?? globalThis.fetch.bind(globalThis);
+    this.#surface = opts.surface ? { ...opts.surface } : undefined;
   }
 
   /** Never prints the key, whatever logs the client. */
@@ -152,8 +162,10 @@ export class AppClient {
    * task takes the message into that task (`steered: true`) instead of starting a new run.
    */
   async startRun(o: StartRunOptions): Promise<RunHandle> {
-    const inputs: Record<string, string> = { prompt: o.prompt };
+    const inputs: Record<string, unknown> = { prompt: o.prompt };
     if (o.model !== undefined) inputs["model"] = o.model;
+    const surface = mergeSurface(this.#surface, o.surface);
+    if (surface !== undefined) inputs["surface"] = surface;
     const key = o.idempotencyKey ?? crypto.randomUUID();
     const { status, data } = await this.#call<{
       status?: { runId?: { urn?: string }; state?: string };
@@ -165,6 +177,11 @@ export class AppClient {
     const runId = data.status?.runId?.urn ?? data.inbox?.runId;
     if (!runId) throw new VamError(status, "UNKNOWN", "vamd started a run but named no run id", false);
     return { runId, state: data.status?.state ?? "", steered: data.inbox !== undefined };
+  }
+
+  /** The App's switches: what its runs may do, as its owner set them (or the answer preset). */
+  async surface(): Promise<SurfaceRecord> {
+    return (await this.#call<SurfaceRecord>("GET", this.#appPath("/surface"))).data;
   }
 
   async getRun(runId: string, signal?: AbortSignal): Promise<{ runId: string; state: string }> {

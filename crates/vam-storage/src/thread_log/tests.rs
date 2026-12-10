@@ -12,6 +12,7 @@ fn wire(role: &str, content: &str) -> WireMessage {
         content: content.into(),
         tool_calls: vec![],
         tool_call_id: String::new(),
+        images: Vec::new(),
     }
 }
 
@@ -56,6 +57,7 @@ fn wire_messages_round_trip_through_typed_parts() {
                 "{\"path\": \"a b\"}".into(),
             )],
             tool_call_id: String::new(),
+            images: Vec::new(),
         },
         WireMessage {
             role: "assistant".into(),
@@ -65,6 +67,7 @@ fn wire_messages_round_trip_through_typed_parts() {
                 ("c2".into(), "b".into(), " {\"x\":1} ".into()),
             ],
             tool_call_id: String::new(),
+            images: Vec::new(),
         },
         wire("assistant", ""),
         WireMessage {
@@ -72,12 +75,14 @@ fn wire_messages_round_trip_through_typed_parts() {
             content: String::new(),
             tool_calls: vec![],
             tool_call_id: "c1".into(),
+            images: Vec::new(),
         },
         WireMessage {
             role: "tool".into(),
             content: "kiwi-42\n".into(),
             tool_calls: vec![],
             tool_call_id: "c2".into(),
+            images: Vec::new(),
         },
     ];
     for case in cases {
@@ -388,12 +393,14 @@ fn assembly_applies_compaction_rollback_and_stop_results() {
         content: String::new(),
         tool_calls: vec![("c9".into(), "write_file".into(), "{}".into())],
         tool_call_id: String::new(),
+        images: Vec::new(),
     };
     let result = WireMessage {
         role: "tool".into(),
         content: "Not run: the task was stopped.".into(),
         tool_calls: vec![],
         tool_call_id: "c9".into(),
+        images: Vec::new(),
     };
     let mut stop_result = msg_record(2, &result);
     stop_result.src = "host".into();

@@ -9,6 +9,7 @@ given:
   - agent-with-guarded-tool
   - shared-app-guarded
 when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-guarded}}/surface", status: 200, body: { preset: agent } }
   - identity-request: { as: shared-app-guarded, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-guarded}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
   - chat: { text: "e2e-step:ask Write the note", app: shared-app-guarded, space: "{{sp}}", wait: true }
   - expect: { approval: pending, tool: write_file }

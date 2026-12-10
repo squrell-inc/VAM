@@ -1217,6 +1217,7 @@ async fn handle_create_session(
         // guest catalog can `load_skill` them (seed_hsp after materialize is host-only).
         let web_enabled = crate::web_admission::session_web_enabled(&store, &session_id, None);
         crate::hsp_store::seed_hsp_skills(&overlay_root, &store, web_enabled)?;
+        crate::pages_skill::seed_or_log(&overlay_root);
         crate::mcp_registry::seed_mcp_skills(
             &overlay_root,
             &store,
@@ -1399,6 +1400,7 @@ async fn handle_create_session(
             // for these rewrites (a non-root vamd gets EACCES otherwise; root does not).
             let mcp_plan = vam_storage::with_skills_writable(&skills_dir, || {
                 crate::hsp_store::seed_hsp_skills(&skills_dir, &store_catalog, web_enabled)?;
+                crate::pages_skill::seed_or_log(&skills_dir);
                 crate::mcp_registry::seed_mcp_skills(
                     &skills_dir,
                     &store_catalog,
@@ -1410,6 +1412,7 @@ async fn handle_create_session(
             // `post_message` and `show` join the builtins, so a skill or MCP tool of the
             // same name fails closed in the merge.
             let mut builtins = crate::session::builtin_tool_catalog();
+            crate::session::gate_image_tools(&mut builtins, &store_catalog, &session_id_catalog);
             builtins.extend(crate::outbox::catalog_entries());
             // In the catalog only for an agent with an explicit allow rule (a same-name skill tool fails closed); a permission
             // rule on `builtin:notifications_list` decides whether it is offered.

@@ -1,0 +1,83 @@
+id: a-broken-or-locked-document-gives-an-honest-error
+title: A truncated, a locked and a scanned document each give an honest answer and the run goes on
+description: >
+  The agent saves a truncated PDF, a PDF locked with a password, and a PDF whose page 2 is only a picture. The truncated one gives parse_failed, the locked one gives encrypted,
+  and reading page 2 of the scan says it has no text layer instead of empty text. Every run still succeeds.
+tags: [workspace]
+needs: process
+given:
+  - org-admin
+  - agent-with-file-tools
+when:
+  - chat: "e2e-step:write-truncated Save truncated.pdf"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-locked Save locked.pdf", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-scan Save scan.pdf", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:truncated Read truncated.pdf", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:locked Read locked.pdf", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:scan-card Read scan.pdf", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:scan-second-page Read scan.pdf", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "parse_failed" } }
+  - expect: { thread: { role: tool, contains: "encrypted" } }
+  - expect: { thread: { role: tool, contains: "[Page 2 has no text layer: it may be a scan. Reading scans is not supported yet.]" } }
+guards:
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-doc
+mock:
+  - when: { step: write-truncated, afterTool: write_file }
+    reply: { text: done }
+  - when: { step: write-truncated }
+    reply:
+      toolCall:
+        name: write_file
+        args: {"path": "truncated.pdf", "content_base64": "JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovUHJvZHVjZXIgKHZhbVwwNTVmaXh0dXJlcykKL1RpdGxlIChGaXh0dXJlIHJlcG9ydCkKL0NyZWF0aW9uRGF0ZSAoRFwwNzIyMDI2MDEwMTAwMDAwMFopCj4+CmVuZG9iagoyIDAgb2JqCjw8Ci9UeXBlIC9QYWdlcwovQ291bnQgMwovS2lkcyBbIDQgMCBSIDggMCBSIDEwIDAgUiBdCj4+CmVuZG9iagozIDAgb2JqCjw8Ci9UeXBlIC9DYXRhbG9nCi9QYWdlcyAyIDAgUgovT3V0bGluZXMgMTQgMCBSCj4+CmVuZG9iago0IDAgb2JqCjw8Ci9Db250ZW50cyA1IDAgUgovTWVkaWFCb3ggWyAwIDAgNTk1LjI3NTYgODQxLjg4OTggXQovUmVzb3VyY2VzIDw8Ci9Gb250IDYgMCBSCi9Qcm9jU2V0IFsgL1BERiAvVGV4dCAvSW1hZ2VCIC9JbWFnZUMgL0ltYWdlSSBdCj4+Ci9Sb3RhdGUgMAovVHJhbnMgPDwKPj4KL1R5cGUgL1BhZ2UKL1BhcmVudCAyIDAgUgo+PgplbmRvYmoKNSAwIG9iago8PAovTGVuZ3RoIDExOQo+PgpzdHJlYW0KMSAwIDAgMSAwIDAgY20gIEJUIC9GMSAxMiBUZiAxNC40IFRMIEVUCkJUIDEgMCAwIDEgNzIgNzIwIFRtIChBbHBoYSBwYWdlIG9uZSB0ZXh0OiBxdWFydGVybHkgcmV2ZW51ZSBncmV3LikgVGogVCogRVQKIAoKZW5kc3RyZWFtCmVuZG9iago2IDAgb2JqCjw8Ci9GMSA3IDAgUgo+PgplbmRvYmoKNyAwIG9iago8PAovQmFzZUZvbnQgL0hlbHZldGljYQovRW5jb2RpbmcgL1dpbkFuc2lFbmNvZGluZwovTmFtZSAvRjEKL1N1YnR5cGUgL1R5cGUxCi9UeXBlIC9Gb250Cj4+CmVuZG9iago4IDAgb2JqCjw8Ci9Db250ZW50cyA5IDAgUgovTWVkaWFCb3ggWyAwIDAgNTk1LjI3NTYgODQxLjg4OTggXQovUmVzb3VyY2VzIDw8Ci9Gb250IDYgMCBSCi9Qcm9jU2V0IFsgL1BERiAvVGV4dCAvSW1hZ2VCIC9JbWFnZUMgL0ltYWdlSSBdCj4+Ci9Sb3RhdGUgMAovVHJhbnMgPDwKPj4KL1R5cGUgL1BhZ2UKL1BhcmVudCAyIDAgUgo+PgplbmRvYmoKOSAwIG9iago8PAovTGVuZ3RoIDEyMQo+PgpzdHJlYW0KMSAwIDAgMSAwIDAgY20gIEJUIC9GMSAxMiBUZiAxNC40IFRMIEVUCkJUIDEgMCAwIDEgNzIgNzIwIFRtIChCcmF2byBwYWdlIHR3byB0ZXh0OiBjaHVybiBmZWxsIGluIHRoZSBzcHJpbmcuKSBUaiBUKiBFVAogCgplbmRzdHJlYW0KZW5kb2I="}
+  - when: { step: write-locked, afterTool: write_file }
+    reply: { text: done }
+  - when: { step: write-locked }
+    reply:
+      toolCall:
+        name: write_file
+        args: {"path": "locked.pdf", "content_base64": "JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovUHJvZHVjZXIgPDA1N2MyMTFhNGU+Cj4+CmVuZG9iagoyIDAgb2JqCjw8Ci9UeXBlIC9QYWdlcwovQ291bnQgMwovS2lkcyBbIDQgMCBSIDggMCBSIDEwIDAgUiBdCj4+CmVuZG9iagozIDAgb2JqCjw8Ci9UeXBlIC9DYXRhbG9nCi9QYWdlcyAyIDAgUgo+PgplbmRvYmoKNCAwIG9iago8PAovQ29udGVudHMgNSAwIFIKL01lZGlhQm94IFsgMCAwIDU5NS4yNzU2IDg0MS44ODk4IF0KL1Jlc291cmNlcyA8PAovRm9udCA2IDAgUgovUHJvY1NldCBbIC9QREYgL1RleHQgL0ltYWdlQiAvSW1hZ2VDIC9JbWFnZUkgXQo+PgovUm90YXRlIDAKL1RyYW5zIDw8Cj4+Ci9UeXBlIC9QYWdlCi9QYXJlbnQgMiAwIFIKPj4KZW5kb2JqCjUgMCBvYmoKPDwKL0xlbmd0aCAxMTkKPj4Kc3RyZWFtCsqVgRzWazJrknnR5YnNw6i7artEkjr7MfUq/zlQc7oX/wx7HpIzXTBjsYJbXvhEo92sRVUysZSAG1oI7Yq8WIvELNXK31DmYM/upvBdnD2InUCT69tem8l78cA83PWQw9wza4/aQngtHyo1I2f21iA3Ckg6Td1rCmVuZHN0cmVhbQplbmRvYmoKNiAwIG9iago8PAovRjEgNyAwIFIKPj4KZW5kb2JqCjcgMCBvYmoKPDwKL0Jhc2VGb250IC9IZWx2ZXRpY2EKL0VuY29kaW5nIC9XaW5BbnNpRW5jb2RpbmcKL05hbWUgL0YxCi9TdWJ0eXBlIC9UeXBlMQovVHlwZSAvRm9udAo+PgplbmRvYmoKOCAwIG9iago8PAovQ29udGVudHMgOSAwIFIKL01lZGlhQm94IFsgMCAwIDU5NS4yNzU2IDg0MS44ODk4IF0KL1Jlc291cmNlcyA8PAovRm9udCA2IDAgUgovUHJvY1NldCBbIC9QREYgL1RleHQgL0ltYWdlQiAvSW1hZ2VDIC9JbWFnZUkgXQo+PgovUm90YXRlIDAKL1RyYW5zIDw8Cj4+Ci9UeXBlIC9QYWdlCi9QYXJlbnQgMiAwIFIKPj4KZW5kb2JqCjkgMCBvYmoKPDwKL0xlbmd0aCAxMjEKPj4Kc3RyZWFtCvhZBw83DfdHjhGQUt0e5QWuANicRtipoG2QAuCBtvCgTCdWJp+jjywM1537n0fltUO6LCT/YBKkFCYLGVR8twx+xD2dcQNkrIJAL6jP0RTQxHv3h9CKCZ6ONMKDguNlWc1sdE8rnl74fdff77CrXSjTisjHaoBEAc0KZW5kc3RyZWFtCmVuZG9iagoxMCAwIG9iago8PAovQ29udGVudHMgMTEgMCBSCi9NZWRpYUJveCBbIDAgMCA1OTUuMjc1NiA4NDEuODg5OCBdCi9SZXNvdXJjZXMgPDwKL0ZvbnQgNiAwIFIKL1Byb2NTZXQgWyAvUERGIC9UZXh0IC9JbWFnZUIgL0ltYWdlQyAvSW1hZ2VJIF0KPj4KL1JvdGF0ZSAwCi9UcmFucyA8PAo+PgovVHlwZSAvUGFnZQovUGFyZW50IDIgMCBSCj4+CmVuZG9iagoxMSAwIG9iago8PAovTGVuZ3RoIDEyMwo+PgpzdHJlYW0KLh5hJpt63GOonuQbgy9nvCbIY5VcDcQ5qizTP2gApl+Kl+Zdq66gvApnJ3rMKR4eX1Gy8Px19sFcFI2EmBDUD5KeuvxUINlk30y9JlOyaGETR1EhoqWciss5re6w2Ytu+7coqveXUDbeBmQGW5XKr1fdX5vLlaKtA1TPCmVuZHN0cmVhbQplbmRvYmoKMTIgMCBvYmoKPDwKL1YgMgovUiAzCi9MZW5ndGggMTI4Ci9QIDQyOTQ5NjcyOTIKL0ZpbHRlciAvU3RhbmRhcmQKL08gPDBkYjU4NTVmYzUzMjY1NjllNzY1OTA2Y2FmNjRlNDQyOWE0YzIwZDZlOTk2ZmRlZjk2M2U5YjUwODBmOWUwODM+Ci9VIDxkNDQwZTJiMzVmMTMyODdiY2JhYzI1Yzk0ZDAxNDYzNDI4YmY0ZTVlNGU3NThhNDE2NDAwNGU1NmZmZmEwMTA4Pgo+PgplbmRvYmoKeHJlZgowIDEzCjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAxNSAwMDAwMCBuIAowMDAwMDAwMDU5IDAwMDAwIG4gCjAwMDAwMDAxMzEgMDAwMDAgbiAKMDAwMDAwMDE4MCAwMDAwMCBuIAowMDAwMDAwMzc5IDAwMDAwIG4gCjAwMDAwMDA1NDkgMDAwMDAgbiAKMDAwMDAwMDU4MCAwMDAwMCBuIAowMDAwMDAwNjg3IDAwMDAwIG4gCjAwMDAwMDA4ODYgMDAwMDAgbiAKMDAwMDAwMTA1OCAwMDAwMCBuIAowMDAwMDAxMjU5IDAwMDAwIG4gCjAwMDAwMDE0MzQgMDAwMDAgbiAKdHJhaWxlcgo8PAovU2l6ZSAxMwovUm9vdCAzIDAgUgovSW5mbyAxIDAgUgovSUQgWyA8MzIzMzYyMzYzNTY0MzM2NDM4NjUzNzM5NjY2MjMwNjM2MjM2NjM2NTYxMzQzNzY0MzE2MjM1MzU2MjM1MzIzOD4gPDMyMzM2MjM2MzU2NDMzNjQzODY1MzczOTY2NjIzMDYzNjIzNjYzNjU2MTM0Mzc2NDMxNjIzNTM1NjIzNTMyMzg+IF0KL0VuY3J5cHQgMTIgMCBSCj4+CnN0YXJ0eHJlZgoxNjUwCiUlRU9GCg=="}
+  - when: { step: write-scan, afterTool: write_file }
+    reply: { text: done }
+  - when: { step: write-scan }
+    reply:
+      toolCall:
+        name: write_file
+        args: {"path": "scan.pdf", "content_base64": "JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovUHJvZHVjZXIgKHZhbVwwNTVmaXh0dXJlcykKL0NyZWF0aW9uRGF0ZSAoRFwwNzIyMDI2MDEwMTAwMDAwMFopCj4+CmVuZG9iagoyIDAgb2JqCjw8Ci9UeXBlIC9QYWdlcwovQ291bnQgMgovS2lkcyBbIDQgMCBSIDggMCBSIF0KPj4KZW5kb2JqCjMgMCBvYmoKPDwKL1R5cGUgL0NhdGFsb2cKL1BhZ2VzIDIgMCBSCj4+CmVuZG9iago0IDAgb2JqCjw8Ci9Db250ZW50cyA1IDAgUgovTWVkaWFCb3ggWyAwIDAgNTk1LjI3NTYgODQxLjg4OTggXQovUmVzb3VyY2VzIDw8Ci9Gb250IDYgMCBSCi9Qcm9jU2V0IFsgL1BERiAvVGV4dCAvSW1hZ2VCIC9JbWFnZUMgL0ltYWdlSSBdCj4+Ci9Sb3RhdGUgMAovVHJhbnMgPDwKPj4KL1R5cGUgL1BhZ2UKL1BhcmVudCAyIDAgUgo+PgplbmRvYmoKNSAwIG9iago8PAovTGVuZ3RoIDEwNAo+PgpzdHJlYW0KMSAwIDAgMSAwIDAgY20gIEJUIC9GMSAxMiBUZiAxNC40IFRMIEVUCkJUIDEgMCAwIDEgNzIgNzIwIFRtIChEZWx0YSBwYWdlIG9uZSBoYXMgcmVhbCB0ZXh0LikgVGogVCogRVQKIAoKZW5kc3RyZWFtCmVuZG9iago2IDAgb2JqCjw8Ci9GMSA3IDAgUgo+PgplbmRvYmoKNyAwIG9iago8PAovQmFzZUZvbnQgL0hlbHZldGljYQovRW5jb2RpbmcgL1dpbkFuc2lFbmNvZGluZwovTmFtZSAvRjEKL1N1YnR5cGUgL1R5cGUxCi9UeXBlIC9Gb250Cj4+CmVuZG9iago4IDAgb2JqCjw8Ci9Db250ZW50cyA5IDAgUgovTWVkaWFCb3ggWyAwIDAgNTk1LjI3NTYgODQxLjg4OTggXQovUmVzb3VyY2VzIDw8Ci9Gb250IDYgMCBSCi9Qcm9jU2V0IFsgL1BERiAvVGV4dCAvSW1hZ2VCIC9JbWFnZUMgL0ltYWdlSSBdCi9YT2JqZWN0IDw8Ci9Gb3JtWG9iLmYyNDFjZWFkMjQxYmYxZDgyYzA5ZDM5MTg2OWMyYzJhIDEwIDAgUgo+Pgo+PgovUm90YXRlIDAKL1RyYW5zIDw8Cj4+Ci9UeXBlIC9QYWdlCi9QYXJlbnQgMiAwIFIKPj4KZW5kb2JqCjkgMCBvYmoKPDwKL0xlbmd0aCAxMTQKPj4Kc3RyZWFtCjEgMCAwIDEgMCAwIGNtICBCVCAvRjEgMTIgVGYgMTQuNCBUTCBFVApxCjEwMCAwIDAgMTAwIDEwMCA2MDAgY20KL0Zvcm1Yb2IuZjI0MWNlYWQyNDFiZjFkODJjMDlkMzkxODY5YzJjMmEgRG8KUQogCgplbmRzdHJlYW0KZW5kb2JqCjEwIDAgb2JqCjw8Ci9CaXRzUGVyQ29tcG9uZW50IDgKL0NvbG9yU3BhY2UgL0RldmljZUdyYXkKL0ZpbHRlciBbIC9BU0NJSTg1RGVjb2RlIC9GbGF0ZURlY29kZSBdCi9IZWlnaHQgNDAKL1N1YnR5cGUgL0ltYWdlCi9UeXBlIC9YT2JqZWN0Ci9XaWR0aCA0MAovTGVuZ3RoIDI5Cj4+CnN0cmVhbQpHYXJQXyheNltCJ1RAV0AwRkM+VSElP1BEL2N+PgplbmRzdHJlYW0KZW5kb2JqCnhyZWYKMCAxMQowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDEwMSAwMDAwMCBuIAowMDAwMDAwMTY2IDAwMDAwIG4gCjAwMDAwMDAyMTUgMDAwMDAgbiAKMDAwMDAwMDQxNCAwMDAwMCBuIAowMDAwMDAwNTY5IDAwMDAwIG4gCjAwMDAwMDA2MDAgMDAwMDAgbiAKMDAwMDAwMDcwNyAwMDAwMCBuIAowMDAwMDAwOTcwIDAwMDAwIG4gCjAwMDAwMDExMzUgMDAwMDAgbiAKdHJhaWxlcgo8PAovU2l6ZSAxMQovUm9vdCAzIDAgUgovSW5mbyAxIDAgUgo+PgpzdGFydHhyZWYKMTM1MQolJUVPRgo="}
+  - when: { step: truncated, afterTool: read_file }
+    reply: { text: done }
+  - when: { step: truncated }
+    reply:
+      toolCall:
+        name: read_file
+        args: {"path": "truncated.pdf"}
+  - when: { step: locked, afterTool: read_file }
+    reply: { text: done }
+  - when: { step: locked }
+    reply:
+      toolCall:
+        name: read_file
+        args: {"path": "locked.pdf"}
+  - when: { step: scan-card, afterTool: read_file }
+    reply: { text: done }
+  - when: { step: scan-card }
+    reply:
+      toolCall:
+        name: read_file
+        args: {"path": "scan.pdf"}
+  - when: { step: scan-second-page, afterTool: read_file }
+    reply: { text: done }
+  - when: { step: scan-second-page }
+    reply:
+      toolCall:
+        name: read_file
+        args: {"path": "scan.pdf", "pages": "2"}
+status: active

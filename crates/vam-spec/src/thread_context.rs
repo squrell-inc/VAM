@@ -36,6 +36,21 @@ pub struct WireMessage {
     pub tool_calls: Vec<WireToolCall>,
     #[serde(default)]
     pub tool_call_id: String,
+    /// Image parts (read-anything RA2). The thread log keeps media type and sha256 only; a
+    /// context the host hands a guest also carries the bytes (`data`, base64), so the guest can
+    /// send the part again. Absent for a message with no parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<WireImage>,
+}
+
+/// One image part in the wire shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireImage {
+    pub media_type: String,
+    pub sha256: String,
+    /// Standard base64 of the bytes; empty where only the reference is kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data: String,
 }
 
 /// Where the guest puts a block.
@@ -197,6 +212,7 @@ impl ThreadContext {
             content: b.text.clone(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         };
         let mut out: Vec<WireMessage> = self
             .blocks
@@ -310,7 +326,14 @@ pub fn trailing_tool_results(messages: &[WireMessage]) -> &[WireMessage] {
 pub fn tool_may_write_files(name: &str) -> bool {
     !matches!(
         name,
-        "read_file" | "glob" | "grep" | "load_skill" | "task_complete" | "post_message" | "show"
+        "read_file"
+            | "view_page"
+            | "glob"
+            | "grep"
+            | "load_skill"
+            | "task_complete"
+            | "post_message"
+            | "show"
     )
 }
 
@@ -335,6 +358,7 @@ mod tests {
             content: content.into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         }
     }
 
@@ -360,6 +384,7 @@ mod tests {
             content: text.into(),
             tool_calls: vec![],
             tool_call_id: id.into(),
+            images: Vec::new(),
         }
     }
 

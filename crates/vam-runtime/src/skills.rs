@@ -13,6 +13,35 @@ pub const START_PLAYBOOK_TOOL_NAME: &str = "start_playbook";
 /// Name of the read-only notification list tool.
 pub const NOTIFICATIONS_LIST_TOOL_NAME: &str = "notifications_list";
 pub const PAGE_PUBLISH_TOOL_NAME: &str = "page_publish";
+/// The built-in pages skill vamd seeds into every session (HP-R8).
+pub const PAGES_SKILL_ID: &str = "vam-pages";
+
+/// HP-R10: the pages skill is offered only when the run may call both `page_publish` and
+/// `load_skill`. An empty list (the host list could not be read) offers nothing.
+pub fn pages_skill_offered(advertised: &[String]) -> bool {
+    let has = |name: &str| advertised.iter().any(|n| n == name);
+    has(PAGE_PUBLISH_TOOL_NAME) && has("load_skill")
+}
+
+/// The catalog this run lists: `vam-pages` left out unless it is offered (HP-R11).
+pub fn catalog_for_run(
+    entries: Vec<SkillCatalogEntry>,
+    pages_offered: bool,
+) -> Vec<SkillCatalogEntry> {
+    entries
+        .into_iter()
+        .filter(|e| pages_offered || e.skill_id != PAGES_SKILL_ID)
+        .collect()
+}
+
+/// HP-R11: loading `vam-pages` when it is not offered answers as a missing skill, before any
+/// other check (already loaded included).
+pub fn check_pages_skill_offered(skill_id: &str, pages_offered: bool) -> Result<(), String> {
+    if skill_id == PAGES_SKILL_ID && !pages_offered {
+        return Err(format!("unknown skill '{}'", skill_id));
+    }
+    Ok(())
+}
 /// Name of the host tool that hands a job to another agent (PA-R201).
 pub const DELEGATE_RUN_TOOL_NAME: &str = "delegate_run";
 /// Run input with the agents `delegate_run` offers (host-written JSON `[{urn, label}]`).
@@ -571,7 +600,7 @@ pub fn notifications_list_tool_spec() -> ToolSpec {
 pub fn page_publish_tool_spec() -> ToolSpec {
     ToolSpec {
         name: PAGE_PUBLISH_TOOL_NAME.to_string(),
-        description: "Publish a page you wrote in the workspace so the person can open it again. kind is `document` or `deck` (an HTML file; its images and fonts are the files it names) `card`, or `app` (path names the app folder's `page.json`; its Blocks page, handler and files are published together). The file must be saved in an earlier step: write it, then publish in your next step. title is 1 to 120 characters. size (`s`, `m` or `l`) is for cards only. refresh is an optional note, up to 1000 characters, on how to refresh the page. show (default true) posts the page in chat. Publishing the same path again adds a new version."
+        description: "Load the `vam-pages` skill before writing a card, document, deck or app; then publish the page you wrote in the workspace so the person can open it again. kind is `document` or `deck` (an HTML file; its images and fonts are the files it names), `card`, or `app` (path names the app folder's `page.json`; its Blocks page, handler and files are published together). The file must be saved in an earlier step: write it, then publish in your next step. title is 1 to 120 characters. size (`s`, `m` or `l`) is for cards only. refresh is an optional note, up to 1000 characters, on how to refresh the page. show (default true) posts the page in chat. Publishing the same path again adds a new version."
             .to_string(),
         input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
             .to_string(),
@@ -629,6 +658,11 @@ fn current_delegate_agents() -> Vec<OfferedAgent> {
         .unwrap_or_default()
 }
 
+/// What the optional `step` argument of `delegate_run` and `ask_person` says (TB-R25): the id of a
+/// step on this thread's task board. vamd links it and ticks it itself; an id that is not on the
+/// board never blocks the call.
+const STEP_ARG_DESCRIPTION: &str = "Optional: the id of the step on your to-do list (todo_write) that this hand-off is for. The host marks that step in progress now and done, failed or blocked when the answer, failure or decline comes back, so you do not tick it yourself. An id that is not on the list does not stop the call; it only goes unlinked.";
+
 /// Host-exec tool that hands a job to another agent the user may use (PA-R201). The host
 /// decides whether it is offered (a rule naming `builtin:delegate_run`), asks the user first
 /// by default, and checks every argument again: the agent list is a hint only.
@@ -638,7 +672,7 @@ pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
         "description": "URN of the agent to hand the job to."
     });
     let mut description = String::from(
-        "Hand a job to another agent the user may use. It runs as the user in that agent's own Space, in a new thread (or the earlier child thread named by threadId), and its result comes back to this thread later as a report. The user may be asked to approve first. After it answers, end your turn.",
+        "Hand a job to another agent the user may use. It runs as the user in that agent's own Space, in a new thread (or the earlier child thread named by threadId), and its result comes back to this thread later as a report. The user may be asked to approve first. If the job is a step of your to-do list, pass its id as `step` and the host ticks it for you. After it answers, end your turn.",
     );
     if !agents.is_empty() {
         description.push_str(" Agents you may hand work to:");
@@ -662,7 +696,9 @@ pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
             "message": {"type": "string", "maxLength": 32768,
                         "description": "The job, as the other agent's user message."},
             "threadId": {"type": "string",
-                         "description": "Optional: an earlier child thread of that agent to continue."}
+                         "description": "Optional: an earlier child thread of that agent to continue."},
+            "step": {"type": "string",
+                     "description": STEP_ARG_DESCRIPTION}
         },
         "required": ["agentUrn", "title", "message"]
     });
@@ -758,7 +794,7 @@ fn neutralise_label(text: &str) -> String {
 /// this list, and the host line of that message carries the id.
 pub fn ask_person_tool_spec(people: &[MentionedPerson]) -> ToolSpec {
     let mut description = String::from(
-        "Ask a colleague the user tagged in this task. The user is shown the exact text and must approve it first; the colleague gets it as a request in her own assistant. Only people tagged in this task can be asked (their user id is in the `[vam: mentioned ...]` line after the user's message). It is not an answer: after it answers, end your turn.",
+        "Ask a colleague the user tagged in this task. The user is shown the exact text and must approve it first; the colleague gets it as a request in her own assistant. Only people tagged in this task can be asked (their user id is in the `[vam: mentioned ...]` line after the user's message). It is not an answer: after it answers, end your turn. If the question is a step of your to-do list, pass its id as `step` and the host ticks it for you.",
     );
     if !people.is_empty() {
         description.push_str(" People tagged in the first message:");
@@ -784,7 +820,9 @@ pub fn ask_person_tool_spec(people: &[MentionedPerson]) -> ToolSpec {
             "toUserId": {"type": "string",
                          "description": "User id of the tagged colleague to ask."},
             "message": {"type": "string", "minLength": 1, "maxLength": 4096,
-                        "description": "The request, in your user's words, as the colleague will read it."}
+                        "description": "The request, in your user's words, as the colleague will read it."},
+            "step": {"type": "string",
+                     "description": STEP_ARG_DESCRIPTION}
         },
         "required": ["toUserId", "message"]
     });
@@ -1520,6 +1558,43 @@ mod tests {
         assert!(delegate_agents_from_inputs(None).is_empty());
     }
     #[test]
+    fn hand_off_schemas_accept_step() {
+        // TB-R25: an optional string `step` on both hand-off tools, never required, and a
+        // call with one passes the guest's call check while a non-string one does not.
+        for spec in [delegate_run_tool_spec(&[]), ask_person_tool_spec(&[])] {
+            let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+            assert_eq!(
+                schema["properties"]["step"]["type"], "string",
+                "{}",
+                spec.name
+            );
+            assert!(!schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r == "step"));
+            assert!(spec.description.contains("`step`"), "{}", spec.name);
+            assert!(schema["properties"]["step"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("to-do list"));
+        }
+        let check = |spec: &ToolSpec, args: &str| {
+            let args: serde_json::Value = serde_json::from_str(args).unwrap();
+            vam_spec::call_check::check_args(&spec.name, &args, &spec.input_schema_json, false)
+        };
+        let delegate = delegate_run_tool_spec(&[]);
+        let base = r#""agentUrn":"urn:vam:agent:h/n/a","title":"T","message":"M""#;
+        assert!(check(&delegate, &format!("{{{base},\"step\":\"2\"}}")).is_ok());
+        assert!(check(&delegate, &format!("{{{base}}}")).is_ok());
+        assert!(check(&delegate, &format!("{{{base},\"step\":2}}")).is_err());
+        let ask = ask_person_tool_spec(&[]);
+        assert!(check(&ask, r#"{"toUserId":"u","message":"M","step":"1"}"#).is_ok());
+        assert!(check(&ask, r#"{"toUserId":"u","message":"M"}"#).is_ok());
+        assert!(check(&ask, r#"{"toUserId":"u","message":"M","step":["1"]}"#).is_err());
+    }
+
+    #[test]
     fn ask_person_description_neutralises_labels() {
         let people = vec![MentionedPerson {
             user_id: "usr_a".into(),
@@ -1637,5 +1712,76 @@ mod tests {
         let boot = boot_candidate_tools(&[], "", false);
         assert!(boot.iter().any(|t| t.name == REQUEST_REPLY_TOOL_NAME));
         assert!(boot.iter().any(|t| t.name == REQUEST_DECLINE_TOOL_NAME));
+    }
+
+    #[test]
+    fn page_publish_description_names_vam_pages() {
+        let spec = page_publish_tool_spec();
+        let first = spec.description.split(';').next().unwrap();
+        assert!(first.contains("Load the `vam-pages` skill"));
+        assert!(spec.description.contains("names), `card`, or `app`"));
+        for rule in [
+            "title is 1 to 120 characters",
+            "size (`s`, `m` or `l`) is for cards only",
+            "show (default true)",
+            "Publishing the same path again adds a new version",
+        ] {
+            assert!(spec.description.contains(rule), "lost: {rule}");
+        }
+        assert_eq!(
+            spec.input_schema_json,
+            r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
+        );
+    }
+
+    fn entry(id: &str) -> SkillCatalogEntry {
+        SkillCatalogEntry {
+            skill_id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            preloaded: false,
+        }
+    }
+
+    #[test]
+    fn pages_skill_offered_needs_both_tools() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(pages_skill_offered(&s(&[
+            "load_skill",
+            "page_publish",
+            "read_file"
+        ])));
+        assert!(!pages_skill_offered(&s(&["page_publish"])));
+        assert!(!pages_skill_offered(&s(&["load_skill"])));
+        let listed = catalog_for_run(vec![entry("a"), entry(PAGES_SKILL_ID)], true);
+        assert_eq!(listed.len(), 2);
+    }
+
+    #[test]
+    fn vam_pages_hidden_without_load_skill() {
+        let advertised = vec!["page_publish".to_string()];
+        let offered = pages_skill_offered(&advertised);
+        let listed = catalog_for_run(vec![entry("a"), entry(PAGES_SKILL_ID)], offered);
+        assert_eq!(
+            listed
+                .iter()
+                .map(|e| e.skill_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a"]
+        );
+        assert_eq!(
+            check_pages_skill_offered(PAGES_SKILL_ID, offered).unwrap_err(),
+            "unknown skill 'vam-pages'"
+        );
+        assert!(check_pages_skill_offered("a", offered).is_ok());
+    }
+
+    #[test]
+    fn vam_pages_hidden_when_advertise_fails() {
+        // A failed host list is an empty allowlist (fail closed).
+        let offered = pages_skill_offered(&[]);
+        assert!(!offered);
+        assert!(catalog_for_run(vec![entry(PAGES_SKILL_ID)], offered).is_empty());
+        assert!(check_pages_skill_offered(PAGES_SKILL_ID, offered).is_err());
     }
 }

@@ -105,7 +105,7 @@ pub(super) fn queued_run_id(reply: &Value) -> Option<String> {
 impl Engine {
     pub(super) fn send(&mut self, m: &Send, scenario_id: &str) -> Result<(), Fail> {
         let i = self.last_run()?;
-        let (alias, identity, thread, space_id, thread_id) = {
+        let (alias, identity, thread, space_id, thread_id, app_run) = {
             let r = &self.ctx.runs[i];
             (
                 r.agent.clone(),
@@ -113,14 +113,26 @@ impl Engine {
                 r.thread_ref.clone(),
                 r.space_id.clone(),
                 r.thread_id.clone(),
+                r.app_run,
             )
         };
-        let (_, urn) = self.agent_of(Some(&alias))?;
+        // An App's run names no agent or workspace: the host resolves them from its Space.
+        let urn = if app_run {
+            String::new()
+        } else {
+            self.agent_of(Some(&alias))?.1
+        };
         let key = match m.as_.as_deref() {
             Some(a) => self.key_of(Some(a))?,
+            // The person is the App's own caller in its Space: its key, not the owner's.
+            None if app_run => self.key_of(identity.as_deref())?,
             None => self.run_key(i),
         };
-        let slug = self.workspace_slug(&urn, identity.as_deref(), None);
+        let slug = if app_run {
+            String::new()
+        } else {
+            self.workspace_slug(&urn, identity.as_deref(), None)
+        };
         // A queued message becomes a run prompt, so it carries the mock marker; a steer is
         // plain text for the task that is running.
         let text = self.expand_chat_text(&m.text)?;
@@ -130,6 +142,12 @@ impl Engine {
         };
         let mut body = self.run_body(&urn, &slug, &thread, &prompt, None, None);
         self.put_mentions(&mut body, &m.mentions)?;
+        if app_run {
+            if let Some(spec) = body["spec"].as_object_mut() {
+                spec.remove("agentRef");
+                spec.remove("workspaceRefUri");
+            }
+        }
         body["spec"]["inboxMode"] = json!(mode);
         // The message goes to the run's Space and thread by id.
         body["spec"]["spaceId"] = json!(space_id);
@@ -173,6 +191,7 @@ impl Engine {
                 thread_ref: thread,
                 space_id,
                 thread_id,
+                app_run,
                 ..Default::default()
             });
         }

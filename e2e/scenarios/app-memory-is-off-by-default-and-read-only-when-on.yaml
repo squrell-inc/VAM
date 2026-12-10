@@ -1,0 +1,37 @@
+id: app-memory-is-off-by-default-and-read-only-when-on
+title: A shared App's memory is off until its owner sets it to read, and it never saves
+description: >
+  The memory broker's rules let the App use Space memory. With nothing set, the run is offered no Space memory and no remember tool. After the owner sets memory to read, the run is offered Space memory, still without remember.
+tags: [apps, context]
+needs: process
+given:
+  - org-publisher
+  - agent-that-remembers
+  - memory-broker-shared-app-memory
+  - shared-app-that-remembers
+when:
+  - identity-request: { as: shared-app-that-remembers, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-remembers}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:off What do you know?", app: shared-app-that-remembers, space: "{{sp}}", wait: true }
+  - expect: { event: run.completed, fields: { answer: "space memory absent" } }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-that-remembers}}/surface", status: 200, body: { memory: read } }
+  - chat: { text: "e2e-step:read What do you know?", app: shared-app-that-remembers, space: "{{sp}}", wait: true }
+then:
+  - expect: { event: run.completed, fields: { answer: "space memory offered" } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/app_surface.rs
+mock:
+  - when: { step: off, offersTool: remember }
+    reply: { text: "remember was offered" }
+  - when: { step: off, systemContains: "- space:" }
+    reply: { text: "space memory was offered" }
+  - when: { step: off }
+    reply: { text: "space memory absent" }
+  - when: { step: read, offersTool: remember }
+    reply: { text: "remember was offered" }
+  - when: { step: read, systemContains: "- space:" }
+    reply: { text: "space memory offered" }
+  - when: { step: read }
+    reply: { text: "space memory missing" }
+status: active

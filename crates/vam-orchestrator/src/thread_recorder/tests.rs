@@ -76,6 +76,7 @@ fn msg(role: &str, content: &str) -> ChatMessage {
         content: content.into(),
         tool_calls: vec![],
         tool_call_id: String::new(),
+        images: Vec::new(),
     }
 }
 
@@ -93,6 +94,7 @@ fn assistant_calls(content: &str, calls: Vec<ToolCall>) -> ChatMessage {
         content: content.into(),
         tool_calls: calls,
         tool_call_id: String::new(),
+        images: Vec::new(),
     }
 }
 
@@ -102,6 +104,7 @@ fn tool_msg(id: &str, content: &str) -> ChatMessage {
         content: content.into(),
         tool_calls: vec![],
         tool_call_id: id.into(),
+        images: Vec::new(),
     }
 }
 
@@ -824,6 +827,7 @@ fn tail(pending: &str, results: &[(&str, &str)]) -> SuspendTail {
                 content: (*text).into(),
                 tool_calls: vec![],
                 tool_call_id: (*id).into(),
+                images: Vec::new(),
             })
             .collect(),
         pending: PendingCall {
@@ -2964,6 +2968,7 @@ fn recorder_digests_all_leading_system_messages() {
         content: content.into(),
         tool_calls: vec![],
         tool_call_id: String::new(),
+        images: Vec::new(),
     };
     let two = vec![
         msg("system", "STATIC"),
@@ -2986,4 +2991,84 @@ fn recorder_digests_all_leading_system_messages() {
     let (none, all) = split_system(&two[2..]);
     assert!(none.is_none());
     assert_eq!(all.len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Image parts (read-anything RA-R31)
+
+fn image_tool(id: &str, bytes: &[u8]) -> ChatMessage {
+    let mut m = tool_msg(id, "Image photo.png, 4x4 px.");
+    m.images.push(vam_spec::v1::ImagePart {
+        media_type: "image/png".into(),
+        data: bytes.to_vec(),
+        sha256: sha256_hex(bytes),
+    });
+    m
+}
+
+#[tokio::test]
+async fn an_image_is_stored_once_by_sha256_and_the_log_keeps_only_its_reference() {
+    let f = fixture();
+    let (rec, usage) = quota_recorder(&f, 1 << 30, 1 << 30);
+    let bytes = b"\x89PNG-IMAGE-BYTES-5c1e";
+    let u = msg("user", "look twice");
+    let call1 = assistant_calls("", vec![call("c1", "view_page", "{}")]);
+    let call2 = assistant_calls("", vec![call("c2", "view_page", "{}")]);
+    let first = vec![u.clone(), call1.clone(), image_tool("c1", bytes)];
+    rec.on_request(request(1, "SYS", first.clone(), vec![]))
+        .await
+        .unwrap();
+    rec.on_response(response(1, "", vec![call("c2", "view_page", "{}")]))
+        .await;
+    let before = usage.used();
+    let mut second = first.clone();
+    second.extend([call2, image_tool("c2", bytes)]);
+    rec.on_request(request(2, "SYS", second.clone(), vec![]))
+        .await
+        .unwrap();
+    // The same image a second time adds no stored bytes (the log grew, the store did not).
+    let scope = f.scope_for(THREAD);
+    let sha = sha256_hex(bytes);
+    assert_eq!(
+        scope.prompts.get(PromptKind::Image, &sha).unwrap().unwrap(),
+        bytes
+    );
+    let images: Vec<_> = std::fs::read_dir(f.dir.path().join("drive9/workspaces/ws-1/prompts"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".image"))
+        .collect();
+    assert_eq!(images.len(), 1);
+    assert!(usage.used() > before);
+    // The log holds the reference, never the bytes, and both requests matched it (no rollback).
+    let tree = String::from_utf8_lossy(&all_bytes_under(&f.root())).into_owned();
+    assert!(!tree.contains("PNG-IMAGE-BYTES"));
+    assert!(tree.contains(&sha));
+    assert!(f.records().iter().all(|r| r.kind != kind::ROLLBACK));
+    let assembled = f.assembled();
+    assert_eq!(
+        assembled[2].images,
+        vec![("image/png".to_string(), sha.clone())]
+    );
+}
+
+#[tokio::test]
+async fn image_bytes_count_against_the_workspace_limit() {
+    let f = fixture();
+    let (rec, _) = quota_recorder(&f, 1 << 30, 4000);
+    let big = vec![7u8; 5000];
+    let refusal = rec
+        .on_request(request(
+            1,
+            "SYS",
+            vec![
+                msg("user", "look"),
+                assistant_calls("", vec![call("c1", "view_page", "{}")]),
+                image_tool("c1", &big),
+            ],
+            vec![],
+        ))
+        .await
+        .expect_err("the image does not fit");
+    assert_eq!(refusal.reason, REFUSAL_QUOTA);
 }

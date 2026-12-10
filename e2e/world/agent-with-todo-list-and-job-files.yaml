@@ -1,0 +1,24 @@
+piece: agent-with-todo-list-and-job-files
+kind: agent
+release: true
+requires: [skill-six-part-job]
+# agent-with-todo-list plus the six input files of the planned-task benchmark pair.
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that keeps a todo list and has six job files
+    description: Agent offered read_file, write_file and todo_write, with six input files to work from
+    role: Tester
+    systemInstructions: "Keep your plan with todo_write. Use read_file and write_file when asked. The input files are part-1.txt to part-6.txt under /mnt/drive9/skills/{{name:skill-six-part-job}}/inputs/. Finish with task_complete."
+    allowAnyPlaybook: true
+    skillRefs:
+      - resourceId: { urn: "{{urn:skill-six-part-job}}" }
+        version: { major: 1, minor: 0, patch: 0 }
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:todo_write", decision: allow }
+          - { target: "builtin:load_skill", decision: allow }

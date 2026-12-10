@@ -1,0 +1,32 @@
+id: an-agent-that-may-publish-is-offered-the-pages-skill
+title: An agent that may publish pages is offered the built-in pages skill
+description: >
+  The agent may call load_skill and page_publish. Its system prompt lists the built-in vam-pages
+  skill; the model loads it and the tool result carries the "what to make" rubric and the Blocks
+  reference. The next request still offers page_publish and the run ends with "pages-skill-loaded".
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages-with-skills
+when:
+  - chat: "e2e-step:pages Make a card of this week's numbers"
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "## What to make" } }
+  - expect: { thread: { role: tool, contains: "# Blocks (format blocks/1)" } }
+  - expect: { thread: { role: assistant, contains: pages-skill-loaded } }
+guards:
+  - vam:crates/vam-orchestrator/src/pages_skill.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: pages, toolName: load_skill, offersTool: page_publish }
+    reply: { text: pages-skill-loaded }
+  - when: { step: pages, toolName: load_skill }
+    reply: { text: page_publish missing after load }
+  - when: { step: pages, stepStart: true, systemContains: "**vam-pages** (`vam-pages`)" }
+    reply: { toolCall: { name: load_skill, args: { skill: vam-pages } } }
+  - when: { step: pages, stepStart: true }
+    reply: { text: pages skill not listed }
+status: active
