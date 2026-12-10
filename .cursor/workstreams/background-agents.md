@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: background-agents
-current_phase: BG1 verified (#416 #419 #422 #433); BG2 verified (#435); BG3 building (Squrell-App #103)
+current_phase: BG1 verified (#416 #419 #422 #433); BG2 verified (#435); BG3 verified (Squrell-App #103); lane ready for release
 design_docs:
   - design/background-agents.md
   - spec/features/background-agents/
@@ -45,7 +45,7 @@ Do not re-litigate without editing this list.
 |---|---|---|
 | BG1 Start, review, apply | `1-start-review-apply.md` (BG-R1..R38) | verified (W0 #416, W1 #419, W2 #422, W3 #433) |
 | BG2 Ask for changes | `2-ask-for-changes.md` (BG-R39..R51, R67) | verified (#435, merge 46941b8) |
-| BG3 App review card | `3-app-review-card.md` (BG-R52..R66) | built, Squrell-App PR #103 in review |
+| BG3 App review card | `3-app-review-card.md` (BG-R52..R66) | verified (Squrell-App #103, merge bb0be07) |
 
 ### BG1 wave plan (draft 2026-12-10)
 
@@ -147,3 +147,4 @@ Spec `spec/features/background-agents/2-ask-for-changes.md`. Scenarios `asking-a
 | 2026-12-10 | BG1 verified: all 38 requirements met, 8 scenarios active (W3 #433 merged); BG2/BG3 specs approved (defa592) | 8/8 | — |
 | 2026-12-10 | BG2 built (BG-2.0 to BG-2.5): Ask for changes, rebuilt copy, new run on the same thread, record and board tick, docs; R39 to R51 and R67 met | 11/11 background scenarios (the 9 BG1 and the 2 new) | 0 |
 | 2026-12-10 | BG2 verified: #435 merged (46941b8), CI green, spec review no blockers; route's 16 KiB response cap now checked first | 11/11 | 0 |
+| 2026-12-10 | BG3 verified: Squrell-App #103 merged into its lane (bb0be07), PR tests green, spec review no blockers; bg3 fixtures matched JSON printed by a VAM unit test | 7/7 app e2e | 0 |
