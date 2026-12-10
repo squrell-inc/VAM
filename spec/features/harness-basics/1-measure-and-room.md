@@ -3,7 +3,8 @@ feature: Harness basics
 code: HB
 lane: harness-basics (branch fix/harness-basics)
 phase: HB1
-status: verified
+status: shipped
+shipped_at: 2026-12-10
 approved_by: coordinator for Roshan (owner), 2026-12-09 20:18Z, under Roshan's 2026-12-09 delegation for the harness lanes
 design: design/harness-basics.md (§2 logic items 1 and 2, §3 Data rows run_models, ModelCatalogEntry and sampling, §4 Interfaces receipt bullet, §6 row "Provider gives no cache fields", §8 HB1, §9 answers 1 and 2)
 tracker: .cursor/workstreams/harness-basics.md (to be created at breakdown)
