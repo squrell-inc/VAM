@@ -7116,7 +7116,7 @@ components:
         approvals: { type: string, enum: [owner, deny] }
         delegate: { type: boolean }
         make: { type: boolean }
-        memory: { type: string, enum: ["off", read] }
+        memory: { type: string, enum: ["off", read, read_write] }
         tools:
           oneOf:
             - { type: string, enum: [all, read_only] }
@@ -7143,7 +7143,7 @@ components:
         approvals: { type: string, enum: [owner, deny] }
         delegate: { type: boolean }
         make: { type: boolean }
-        memory: { type: string, enum: ["off", read] }
+        memory: { type: string, enum: ["off", read, read_write] }
         tools:
           oneOf:
             - { type: string, enum: [all, read_only] }

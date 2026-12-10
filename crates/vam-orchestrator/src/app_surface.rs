@@ -54,6 +54,9 @@ pub struct Surface {
     pub make: bool,
     /// `true` for `read`, `false` for `off`.
     pub memory_read: bool,
+    /// `memory: read_write`: `remember` is not forbidden, and the memory broker's own rules
+    /// decide each save (a shared App's broker rules are off unless an admin turns them on).
+    pub memory_write: bool,
     pub tools: Tools,
     /// Subset of [`SHOW_VALUES`], in canonical order.
     pub show: Vec<String>,
@@ -76,6 +79,7 @@ impl Surface {
                 delegate: false,
                 make: true,
                 memory_read: true,
+                memory_write: false,
                 tools: Tools::All,
                 show: show(&["markdown", "cards", "asks"]),
             },
@@ -87,6 +91,7 @@ impl Surface {
                 delegate: true,
                 make: true,
                 memory_read: true,
+                memory_write: false,
                 tools: Tools::All,
                 show: show(&["markdown", "cards", "asks"]),
             },
@@ -109,6 +114,7 @@ impl Surface {
             delegate: false,
             make: false,
             memory_read: false,
+            memory_write: false,
             tools: Tools::ReadOnly,
             show: show(&["markdown"]),
         }
@@ -155,15 +161,15 @@ impl Surface {
                 }
             }
             "memory" => {
-                self.memory_read = match value.as_str() {
-                    Some("read") => true,
-                    Some("off") => false,
-                    Some("read_write") => {
+                (self.memory_read, self.memory_write) = match value.as_str() {
+                    Some("read_write") => (true, true),
+                    Some("read") => (true, false),
+                    Some("off") => (false, false),
+                    _ => {
                         return Err(
-                            "memory 'read_write' is not available for shared Apps yet".into()
+                            "switch 'memory' must be \"off\", \"read\" or \"read_write\"".into(),
                         )
                     }
-                    _ => return Err("switch 'memory' must be \"off\" or \"read\"".into()),
                 }
             }
             "tools" => self.tools = parse_tools(value)?,
@@ -187,7 +193,14 @@ impl Surface {
         m.insert("make".into(), Value::Bool(self.make));
         m.insert(
             "memory".into(),
-            Value::String(if self.memory_read { "read" } else { "off" }.into()),
+            Value::String(
+                match (self.memory_read, self.memory_write) {
+                    (_, true) => "read_write",
+                    (true, false) => "read",
+                    _ => "off",
+                }
+                .into(),
+            ),
         );
         m.insert(
             "tools".into(),
@@ -420,7 +433,10 @@ impl Surface {
                 "delegate" => !next.delegate || s.delegate,
                 "make" => !next.make || s.make,
                 "approvals" => next.approvals_deny || !s.approvals_deny,
-                "memory" => !next.memory_read || s.memory_read,
+                "memory" => {
+                    let level = |x: &Surface| u8::from(x.memory_read) + u8::from(x.memory_write);
+                    level(&next) <= level(&s)
+                }
                 "show" => next.show.iter().all(|v| s.show.contains(v)),
                 "tools" => match (&s.tools, &next.tools) {
                     (Tools::Named(have), Tools::Named(want)) => {
@@ -495,7 +511,7 @@ impl Surface {
             ("delegate", self.delegate, "delegate_run"),
             ("make", self.make, "page_publish"),
             ("show", self.shows("cards"), "show"),
-            ("memory", false, "remember"),
+            ("memory", self.memory_write, "remember"),
         ] {
             if !on {
                 out.push((reason(switch), tool(name)));
@@ -612,7 +628,7 @@ mod tests {
         assert!(err(json!({"tools":["bad name"]})).contains("tools"));
         assert!(err(json!({"web":true})).contains("switch 'web' is not built on this version"));
         assert!(err(json!({"show":["markdown","streaming"]})).contains("not built on this version"));
-        assert!(err(json!({"memory":"read_write"})).contains("read_write"));
+        assert!(err(json!({"memory":"write"})).contains("read_write"));
         assert!(err(json!({"preset":"agent","show":["pages"]})).contains("can't show pages yet"));
         assert!(err(json!({"ask_user":"yes"})).contains("ask_user"));
         assert!(err(json!([1])).contains("object"));
@@ -724,6 +740,13 @@ mod tests {
             .map(|(_, t)| t)
             .collect();
         assert!(agent.contains("Tool::\"remember\""));
+        // read_write leaves remember to the memory broker's own rules; a run may narrow it.
+        let rw = Surface::apply_put(&Surface::preset("agent").unwrap(), &json!({"memory":"read_write"})).unwrap();
+        let rw_text: String = rw.forbids(app, &catalog).into_iter().map(|(_, t)| t).collect();
+        assert!(!rw_text.contains("Tool::\"remember\""));
+        assert_eq!(rw.to_json()["memory"], "read_write");
+        assert!(rw.narrow(&json!({"memory":"read"})).is_ok());
+        assert!(Surface::preset("agent").unwrap().narrow(&json!({"memory":"read_write"})).is_err());
         assert!(!agent.contains("delegate_run") && !agent.contains("hitl_approved"));
         let listed = Surface::apply_put(&Surface::preset("agent").unwrap(), &json!({"tools": ["kb.search"]})).unwrap();
         let text: String = listed.forbids(app, &catalog).into_iter().map(|(_, t)| t).collect();

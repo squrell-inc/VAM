@@ -32,7 +32,7 @@ the record only: runs do not act on it until AS2.
 - SDK changes (AS3). Any Squrell App change.
 - A history route (design answer 6: history is stored, not served).
 - Later-list switches (`web`, `schedules`, `fix_cards`, `background`) and show values
-  `streaming`, `files`, `progress`; `memory: read_write`; `show: pages` on shared Apps.
+  `streaming`, `files`, `progress`; `show: pages` on shared Apps.
 
 ## Allowed routes
 
@@ -104,7 +104,7 @@ Scenario: `bad-app-switches-are-refused-and-nothing-is-saved` (new)
 Contract: openapi `PUT /v1/apps/{id}/surface` (400)
 Status: met
 
-**AS-R8.** WHEN the body names a later-list switch (`web`, `schedules`, `fix_cards`, `background`) or a show value `streaming`, `files` or `progress`, or `memory: "read_write"`, THE SYSTEM SHALL answer 400 `switch '<name>' is not built on this version` (`memory 'read_write' is not available for shared Apps yet` for memory) and save nothing.
+**AS-R8.** WHEN the body names a later-list switch (`web`, `schedules`, `fix_cards`, `background`) or a show value `streaming`, `files` or `progress`, THE SYSTEM SHALL answer 400 `switch '<name>' is not built on this version` and save nothing. (`memory: read_write` is accepted since AS2, owner decision.)
 Scenario: `bad-app-switches-are-refused-and-nothing-is-saved` (new)
 Status: met
 

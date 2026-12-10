@@ -213,7 +213,7 @@ pub struct SurfaceSetArgs {
     /// Approvals: owner or deny.
     #[arg(long)]
     pub approvals: Option<String>,
-    /// Memory: off or read.
+    /// Memory: off, read or read_write.
     #[arg(long)]
     pub memory: Option<String>,
     /// Tools: all, read_only, or a comma list of tool names.

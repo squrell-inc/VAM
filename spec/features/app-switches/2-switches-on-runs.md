@@ -38,7 +38,7 @@ unchanged.
 
 - SDK changes (AS3). Any Squrell App change.
 - Later-list switches and show values (AS1 refuses them).
-- `memory: read_write`, page reads for App keys, developer escalation text.
+- page reads for App keys, developer escalation text.
 - Any change to the App limit routes, Cedar schema, or to personal and non-App runs beyond the
   `inputs.surface` refusal (AS-R17).
 
@@ -86,7 +86,7 @@ Status: met
 
 ### Enforcement
 
-**AS-R24.** WHEN a session of a shared-App run starts, THE SYSTEM SHALL build, from the stamped switches, forbid statements each scoped `principal in App::"<app id>"`: `ExecuteTool` on `Tool::"ask_user"` when `ask_user` is off; on `Tool::"ask_person"` when `ask_person` is off; on `Tool::"delegate_run"` when `delegate` is off; on `Tool::"page_publish"` when `make` is off; on `Tool::"show"` per AS-R22; on `Tool::"remember"` always (memory is `off` or `read`); and, when `approvals` is `deny`, on any tool when `context has hitl_approved && context.hitl_approved == true`. Every generated set SHALL pass `validate_app_limit` for that App.
+**AS-R24.** WHEN a session of a shared-App run starts, THE SYSTEM SHALL build, from the stamped switches, forbid statements each scoped `principal in App::"<app id>"`: `ExecuteTool` on `Tool::"ask_user"` when `ask_user` is off; on `Tool::"ask_person"` when `ask_person` is off; on `Tool::"delegate_run"` when `delegate` is off; on `Tool::"page_publish"` when `make` is off; on `Tool::"show"` per AS-R22; on `Tool::"remember"` unless `memory` is `read_write` (then the memory broker's own rules decide each save); and, when `approvals` is `deny`, on any tool when `context has hitl_approved && context.hitl_approved == true`. Every generated set SHALL pass `validate_app_limit` for that App.
 Unproven: unit tests `generated_switch_forbids_pass_the_limit_check` and `each_switch_yields_its_forbid` (new).
 Status: met
 
@@ -106,7 +106,7 @@ Status: met
 Scenario: `an-app-that-denies-approvals-never-waits-for-one` (new)
 Status: met
 
-**AS-R29.** WHEN `memory` is `off`, THE SYSTEM SHALL not offer the `space` memory kind for the run; WHEN it is `read`, THE SYSTEM SHALL offer `space` as today (broker approved and a Space id present); in both, `remember` SHALL be forbidden (AS-R24), and the `run` kind SHALL stay.
+**AS-R29.** WHEN `memory` is `off`, THE SYSTEM SHALL not offer the `space` memory kind for the run; WHEN it is `read`, THE SYSTEM SHALL offer `space` as today (broker approved and a Space id present); in both, `remember` SHALL be forbidden (AS-R24); WHEN it is `read_write`, as `read` and `remember` is left to the memory broker's rules; the `run` kind SHALL stay in all three.
 Scenario: `app-memory-is-off-by-default-and-read-only-when-on` (new)
 Status: met
 
