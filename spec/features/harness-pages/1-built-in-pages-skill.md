@@ -43,69 +43,69 @@ None.
 
 **HP-R1.** THE SYSTEM SHALL build into vamd (at compile time, from files in the repository) a skill `vam-pages` made of `SKILLS.md`, `apps.md` and a `manifest.json` that declares no tools, where `SKILLS.md` has front matter `name: vam-pages` and a one-line `description` that names cards, documents, decks and apps and says to load the skill before writing any of them (the design's catalog line).
 Unproven: build content; unit test `vam_pages_skill_files_are_built_in` (new).
-Status: pending
+Status: met
 
 **HP-R2.** THE SYSTEM SHALL end `SKILLS.md` with the text of `spec/page/blocks/reference.md` exactly as it is in the repository at build time, so the two cannot drift.
 Unproven: build content; unit test `vam_pages_carries_the_blocks_reference_verbatim` (new).
-Status: pending
+Status: met
 
 **HP-R3.** THE SYSTEM SHALL give `SKILLS.md` a "what to make" rubric with these rows: short answer → plain reply; a few numbers or a status to look at again → card; the same when the data changes → card with a `refresh` note; long, to read or send → document; to present → deck; data the person edits over time → offer an app and make it only after the person says yes; plus the rules "at most one offer per reply" and "never make a page about a page".
 Unproven: skill text; unit test `vam_pages_has_the_rubric` (new) checks each row and rule is present.
-Status: pending
+Status: met
 
 **HP-R4.** THE SYSTEM SHALL give `SKILLS.md` these rules: never answer with React, JSX, HTML or other code for the person to run; a document, report or "artifact" is published as a page with `kind: "document"`, never left only as a `.md` or text file; build an app yourself with `page_publish kind app`, never hand it to another agent; never invent numbers, fetch them or ask; write the files, then publish in the next step; on `page_refused` or `manifest_invalid` apply every `Fix:` and publish again, at most three tries.
 Unproven: skill text; unit test `vam_pages_has_the_rules` (new).
-Status: pending
+Status: met
 
 **HP-R5.** THE SYSTEM SHALL give `SKILLS.md` short how-to sections for a card (folder, `snapshot.json`, `page.blocks`, `page_publish` with `kind: "card"`, `size`, `refresh` note, reply in one line naming Pin), a document or deck (one HTML file with `<style>`, no script, local images and fonts, `kind: "document"` or `"deck"`), a pinned card refresh run (fetch again, rewrite `snapshot.json`, publish the same path), and an app (one paragraph that says to read `vam-pages/apps.md` with `read_file` before building one).
 Unproven: skill text; unit test `vam_pages_has_the_how_to_sections` (new).
-Status: pending
+Status: met
 
 **HP-R5a.** THE SYSTEM SHALL carry into `vam-pages` the app-building guidance squrell-pa 1.5.0's `squrell-pages` skill holds (vam-marketplace PR 37: app folder, handler contract, testing with `run`, the to-do example), adapted to the split between `SKILLS.md` and `apps.md`, so HP4 can drop the listing copy without losing guidance.
 Unproven: skill text; covered by `vam_pages_app_example_passes_the_checks` (new) and a review against the listing file.
-Status: pending
+Status: met
 
 **HP-R6.** THE SYSTEM SHALL give `apps.md` the app folder (`page.json`, `page.blocks`, handler, `data/` with the snapshot inside it), the handler's stdin and stdout JSON contract, testing the handler with `run` before publishing, publishing with `path` set to `page.json` and `kind: "app"`, and one worked to-do app example whose `page.json` passes `vam_orchestrator::app_manifest::validate` (snapshot inside `dataFolder`) and whose `page.blocks` passes `vam_spec::blocks::check` against the example's starting `data/snapshot.json`.
 Unproven: skill text; unit test `vam_pages_app_example_passes_the_checks` (new, in vam-orchestrator, reading the example from the built-in files).
-Status: pending
+Status: met
 
 **HP-R7.** (Spec choice, see Spec changes.) THE SYSTEM SHALL keep `SKILLS.md` at or under 16 KiB and `apps.md` at or under 8 KiB.
 Unproven: size; unit test `vam_pages_stays_within_its_size` (new).
-Status: pending
+Status: met
 
 ### Seeding
 
 **HP-R8.** WHEN vamd seeds host skills into a session's skills folder (every call of `hsp_store::seed_hsp_skills` today: `manager.rs` about 1219 and 1401, `outside_action_confirm.rs` about 639), THE SYSTEM SHALL also write the `vam-pages` folder there, deleting any folder of that name first (including one from an installed package) and writing a sealed folder through `vam_storage::with_skills_writable` as the hosted seed does, so the host copy is the one the guest reads.
 Scenario: `an-agent-that-may-publish-is-offered-the-pages-skill` (new); unit test `seed_replaces_a_package_folder_named_vam_pages` (new)
-Status: pending
+Status: met
 
 **HP-R9.** WHEN writing the `vam-pages` folder fails, THE SYSTEM SHALL log it and go on with the session without the skill.
 Unproven: failure path; unit test `vam_pages_seed_failure_does_not_stop_the_session` (new).
-Status: pending
+Status: met
 
 ### Offering
 
 **HP-R10.** WHEN the guest builds the skills catalog for a run and the run's advertised tools include both `page_publish` and `load_skill`, THE SYSTEM SHALL list `vam-pages` in the catalog with its front matter description. The guest builds the catalog after it reads the advertised list (today `agent.rs` builds it at about line 130, before `list_advertised_tools` at about 135), and decides with one pure function `pages_skill_offered(advertised: &[String]) -> bool`.
 Scenario: `an-agent-that-may-publish-is-offered-the-pages-skill` (new); unit test `pages_skill_offered_needs_both_tools` (new)
-Status: pending
+Status: met
 
 **HP-R11.** WHEN the run's advertised tools lack `page_publish` or `load_skill`, or the guest could not read the advertised list (fail closed), THE SYSTEM SHALL leave `vam-pages` out of the catalog, and a `load_skill` call for `vam-pages` SHALL answer exactly `unknown skill 'vam-pages'` (the text `skill_dir_at` gives a missing skill), checked before the already-loaded branch of `load_at`; the load handler receives the advertised list (or the result of `pages_skill_offered`).
 Scenario: `an-agent-that-may-not-publish-is-not-offered-the-pages-skill` (new); unit tests `vam_pages_hidden_without_load_skill` and `vam_pages_hidden_when_advertise_fails` (new)
-Status: pending
+Status: met
 
 **HP-R12.** WHEN the agent calls `load_skill` with `vam-pages` and it is offered, THE SYSTEM SHALL return the whole `SKILLS.md` body in the tool result (as for any skill since HB2), register no tools, and leave every other offered tool unchanged.
 Scenario: `an-agent-that-may-publish-is-offered-the-pages-skill` (new; the tool result contains the Blocks reference heading and the next request offers the same tools plus none new)
-Status: pending
+Status: met
 
 **HP-R13.** THE SYSTEM SHALL leave every Cedar decision unchanged: `vam-pages` grants no tool, and an agent with `page_publish` denied is still denied.
 Scenario: `an-agent-that-may-not-publish-is-not-offered-the-pages-skill` (new); `a-bad-audience-is-refused` (existing) still passes
-Status: pending
+Status: met
 
 ### Tool description
 
 **HP-R14.** THE SYSTEM SHALL change the `page_publish` tool description to say, in its first sentence, to load the `vam-pages` skill before writing a card, document, deck or app, keeping the argument rules it states today (with the missing comma before `card` fixed) and the same input schema string, and SHALL correct the stale module comment in `page_publish.rs` that says `app` is not supported.
 Unproven: description text; unit test `page_publish_description_names_vam_pages` (new; also asserts the schema string is unchanged).
-Status: pending
+Status: met
 
 ## Scenarios (new)
 

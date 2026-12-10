@@ -127,7 +127,6 @@ async fn run_react_loop(
     // MCP connections are marked `preloaded`: their tools are offered on turn
     // 1 and no `load_skill` call is needed. Cedar still filters the list.
     skills_runtime.preload();
-    let skills_catalog = format_skills_catalog(&SkillsRuntime::scan_catalog());
     let mut playbook_procedure = playbook_procedure_from_inputs(inputs);
     // Playbooks the model may start. Offered only while none is bound.
     let mut offer_start = playbook_procedure.trim().is_empty()
@@ -145,6 +144,13 @@ async fn run_react_loop(
             Vec::new()
         }
     };
+    // HP-R10, HP-R11: the built-in `vam-pages` skill is listed (and loadable) only when the run
+    // may call both `page_publish` and `load_skill`; an unreadable list hides it (fail closed).
+    let pages_offered = skills::pages_skill_offered(&allowed_names);
+    let skills_catalog = format_skills_catalog(&skills::catalog_for_run(
+        SkillsRuntime::scan_catalog(),
+        pages_offered,
+    ));
     let mut tools_list = rebuild_tools_list(
         &skills_runtime,
         &allowed_names,
@@ -1162,7 +1168,7 @@ async fn run_react_loop(
                 let tool_output = if let Some(recorded) = replayed_output {
                     recorded
                 } else if tool_name == "load_skill" {
-                    match execute_load_skill(&mut skills_runtime, &args_struct) {
+                    match execute_load_skill(&mut skills_runtime, &args_struct, pages_offered) {
                         Ok(msg) => {
                             // HB-R20, R21: the system messages stay as they are (the skill's text
                             // is in this result) and the new tools go after the offered ones.
@@ -2895,7 +2901,11 @@ async fn execute_hitl_approved_tool_observation(
     Ok(tool_output)
 }
 
-fn execute_load_skill(runtime: &mut SkillsRuntime, args: &Struct) -> Result<String, String> {
+fn execute_load_skill(
+    runtime: &mut SkillsRuntime,
+    args: &Struct,
+    pages_offered: bool,
+) -> Result<String, String> {
     let skill_id = args
         .fields
         .get("skill")
@@ -2908,6 +2918,7 @@ fn execute_load_skill(runtime: &mut SkillsRuntime, args: &Struct) -> Result<Stri
         })
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "load_skill requires 'skill'".to_string())?;
+    skills::check_pages_skill_offered(&skill_id, pages_offered)?;
     runtime.load(&skill_id)
 }
 
