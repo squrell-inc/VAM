@@ -39,6 +39,19 @@ sets:
       - u4-progress
       - u5-kill-mid-task
       - toolchain
+  # 0.4.0 plus the two recitation tasks (a planned six-part job with the todo recitation off and on).
+  - version: 0.5.0
+    tasks:
+      - first-try-tool-use
+      - playbook-match
+      - playbook-no-match
+      - playbook-injected
+      - u3-mid-run-correction
+      - u4-progress
+      - u5-kill-mid-task
+      - toolchain
+      - tb6-plan-off
+      - tb6-plan-on
   # Proves the runner lane on the mock. Not a benchmark, not publishable.
   - version: 0.0.0-lane
     tasks:
