@@ -1,0 +1,31 @@
+id: an-agent-that-may-not-publish-is-not-offered-the-pages-skill
+title: An agent that may not publish pages is not offered the pages skill
+description: >
+  The agent may call load_skill but page_publish is denied. Its system prompt does not list
+  vam-pages, loading it answers "unknown skill 'vam-pages'", and the agent is still not offered
+  page_publish.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-that-loads-skills-but-may-not-publish
+when:
+  - chat: "e2e-step:hidden Make a card"
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "unknown skill 'vam-pages'" } }
+  - expect: { thread: { role: assistant, contains: pages-skill-hidden } }
+guards:
+  - vam:crates/vam-orchestrator/src/pages_skill.rs
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: hidden, toolName: load_skill, offersTool: page_publish }
+    reply: { text: page_publish offered }
+  - when: { step: hidden, toolName: load_skill }
+    reply: { text: pages-skill-hidden }
+  - when: { step: hidden, stepStart: true, systemContains: "**vam-pages** (`vam-pages`)" }
+    reply: { text: pages skill listed }
+  - when: { step: hidden, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: vam-pages } } }
+status: active

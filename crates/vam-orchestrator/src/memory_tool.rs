@@ -1,7 +1,8 @@
 //! The `memory` agent tool, host side (MC-1.2, MD-2.1).
 //!
-//! The `run` kind runs in the guest, over the run's own context; the host only advertises
-//! the tool and counts its answered calls for the receipt. The `agents` kind is forwarded by the
+//! The `run` kind runs in the guest, over the run's own context; when the VM has no copy the
+//! guest forwards it and vamd answers from the run's thread log (run recall, RC1). The host also
+//! advertises the tool and counts its answered calls for the receipt. The `agents` kind is forwarded by the
 //! guest as a host tool call and answered here, from the live catalog and the agent access
 //! rule, for the person and admin flag of the leased run. It is read-only and never asks. It is
 //! decided like any other built-in: a `builtin:memory` deny rule, or `default: deny` with no
@@ -58,6 +59,8 @@ pub struct Offer {
     pub agents: bool,
     pub personal: bool,
     pub space: bool,
+    /// HP-R21: the person's pages in this Space; not on App runs, needs a Space.
+    pub pages: bool,
 }
 
 /// MS-R1: the kinds this run is offered. `personal` and `space` need broker `vam.memory`
@@ -78,6 +81,7 @@ pub fn offer(
         agents: agents_kind,
         personal: broker && !shared_app_run,
         space: broker && !space_id.trim().is_empty(),
+        pages: !shared_app_run && !space_id.trim().is_empty(),
     }
 }
 
@@ -98,6 +102,9 @@ pub fn insert_kinds(inputs: Option<Struct>, offer: Offer) -> Option<Struct> {
     }
     if offer.space {
         kinds.push("space");
+    }
+    if offer.pages {
+        kinds.push("pages");
     }
     let mut merged = inputs.unwrap_or_default();
     merged.fields.insert(
@@ -332,6 +339,57 @@ pub fn agents_facts(events: &[crate::error::OutboxEvent], facts: &mut crate::rec
     }
 }
 
+/// The records of `run_id`'s thread: the live session tree first (a run whose session is still
+/// up), else the workspace's committed head. `None` for a run with no session or thread; a read
+/// of the committed head that fails is an error. Shared by the receipt (MC-R13) and run recall
+/// (RC-R6).
+fn run_thread_records(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<Option<Vec<Record>>, OrchestratorError> {
+    match run_thread_location(store, run_id) {
+        Some(location) => read_thread_records(&location).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Where `run_id`'s thread lives: its session, workspace and thread id. `None` for a run with no
+/// session or thread. Only quick store reads, so the log read itself can move off the executor.
+fn run_thread_location(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Option<(String, String, String)> {
+    // A run with no session (a NULL column reads as an error here) has no thread to read.
+    let session = store.get_run_session_id(run_id).ok().flatten()?;
+    let (workspace_id, thread) =
+        crate::run_checkpoint::thread_scope_for_session(store, &session, run_id).ok()?;
+    Some((session, workspace_id, thread))
+}
+
+/// The thread's records: the live session tree first, else the committed head (an error if that
+/// read fails).
+fn read_thread_records(
+    (session, workspace_id, thread): &(String, String, String),
+) -> Result<Vec<Record>, OrchestratorError> {
+    let unreadable = |e: &dyn std::fmt::Display| {
+        OrchestratorError::Core(format!("memory receipt facts unreadable: {e}"))
+    };
+    let layout = crate::manager::drive9_layout();
+    let live = layout.session_dir(session).join("materialized");
+    if live.is_dir() {
+        if let Ok((records, _)) = read_all_records(&TreeThreadStore::new(&live), thread) {
+            if !records.is_empty() {
+                return Ok(records);
+            }
+        }
+    }
+    let chunks = vam_storage::ChunkStore::new(layout.clone());
+    let manifests = vam_storage::ManifestManager::new(layout, chunks.clone());
+    let reader = HeadThreadReader::new(&manifests, &chunks, workspace_id.clone());
+    let (records, _) = read_all_records(&reader, thread).map_err(|e| unreadable(&e))?;
+    Ok(records)
+}
+
 /// The receipt's memory facts for a run: the run kind from the thread log (it is answered only
 /// in the VM), the agents kind from vamd's own events. The session's own tree is gone once the
 /// run ends, so the thread is read from the workspace's committed head (the live tree first, for
@@ -341,37 +399,9 @@ pub fn receipt_facts(
     store: &SqliteWorkflowStore,
     run_id: &str,
 ) -> Result<crate::receipt::MemoryFacts, OrchestratorError> {
-    let unreadable = |e: &dyn std::fmt::Display| {
-        OrchestratorError::Core(format!("memory receipt facts unreadable: {e}"))
-    };
     let mut facts = crate::receipt::MemoryFacts::default();
-    // A run with no session (a NULL column reads as an error here) has no thread to read.
-    if let Some(session) = store.get_run_session_id(run_id).ok().flatten() {
-        if let Ok((workspace_id, thread)) =
-            crate::run_checkpoint::thread_scope_for_session(store, &session, run_id)
-        {
-            let layout = crate::manager::drive9_layout();
-            let live = layout.session_dir(&session).join("materialized");
-            let mut from_live = None;
-            if live.is_dir() {
-                if let Ok((records, _)) = read_all_records(&TreeThreadStore::new(&live), &thread) {
-                    if !records.is_empty() {
-                        from_live = Some(memory_facts(&records, run_id));
-                    }
-                }
-            }
-            facts = match from_live {
-                Some(f) => f,
-                None => {
-                    let chunks = vam_storage::ChunkStore::new(layout.clone());
-                    let manifests = vam_storage::ManifestManager::new(layout, chunks.clone());
-                    let reader = HeadThreadReader::new(&manifests, &chunks, workspace_id);
-                    let (records, _) =
-                        read_all_records(&reader, &thread).map_err(|e| unreadable(&e))?;
-                    memory_facts(&records, run_id)
-                }
-            };
-        }
+    if let Some(records) = run_thread_records(store, run_id)? {
+        facts = memory_facts(&records, run_id);
     }
     let events = store.read_outbox_for_run(run_id, 0)?;
     agents_facts(&events, &mut facts);
@@ -400,6 +430,7 @@ pub fn unavailable_text(kind: &str) -> String {
                  person if you need the detail"
             }
             "space" => "Space memory is not available right now; carry on without it",
+            "pages" => "the page list is not available right now; carry on without it",
             _ => "agent search is not available right now; try again later",
         },
     )
@@ -679,6 +710,106 @@ fn kind_unavailable() -> String {
     )
 }
 
+/// Pages listed at most (HP-R23).
+pub const MAX_PAGES: usize = 20;
+
+/// True for a `kind: "pages"` call (HP-R23).
+pub fn is_pages_call(args: &Struct) -> bool {
+    matches!(args.fields.get("kind").and_then(|v| v.kind.as_ref()), Some(Kind::StringValue(k)) if k == "pages")
+}
+
+/// HP-R23, HP-R24: the run person's pages in the run's Space, newest first, answered live from
+/// the `pages` and `pins` tables. Read from the leased run alone: an App run, a run with no Space
+/// or one not offered `pages` answers `memory_kind_unavailable:` and reads nothing.
+pub fn answer_pages(store: &SqliteWorkflowStore, run_id: &str, args: &Struct) -> String {
+    let refused = kind_unavailable;
+    if run_id.trim().is_empty() {
+        return refused();
+    }
+    let Some(spec) = store
+        .get_run_spec_context(run_id)
+        .ok()
+        .and_then(|(json, _, _)| json)
+        .filter(|json| !json.trim().is_empty())
+        .and_then(|json| {
+            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
+        })
+    else {
+        return refused();
+    };
+    if !kind_offered(&spec, "pages") || !spec.app_id.is_empty() || spec.space_id.trim().is_empty() {
+        return refused();
+    }
+    let Some(owner) = store
+        .run_owner_user_id(run_id)
+        .ok()
+        .filter(|o| !o.trim().is_empty())
+    else {
+        return refused();
+    };
+    let query = match args.fields.get("query").and_then(|v| v.kind.as_ref()) {
+        Some(Kind::StringValue(q)) => q.to_lowercase(),
+        _ => String::new(),
+    };
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let filter = crate::pages::PageFilter {
+        space_id: Some(spec.space_id.as_str()),
+        kind: None,
+        after: None,
+    };
+    let Ok(mut rows) = store.list_pages(&owner, &filter, 500) else {
+        return unavailable_text("pages");
+    };
+    rows.retain(|r| {
+        let title = r.title.to_lowercase();
+        words.iter().all(|w| title.contains(w))
+    });
+    rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.seq.cmp(&a.seq)));
+    let pinned: std::collections::BTreeSet<String> = store
+        .list_pins(&owner)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.page_id)
+        .collect();
+    let mut more = rows.len() > MAX_PAGES;
+    rows.truncate(MAX_PAGES);
+    let mut items: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "pageId": r.page_id,
+                "title": r.title,
+                "kind": r.kind,
+                "path": r.path,
+                "version": r.current_version,
+                "updatedAt": r.updated_at,
+                "pinned": pinned.contains(&r.page_id),
+            })
+        })
+        .collect();
+    loop {
+        let text = serde_json::json!({"pages": items, "more": more}).to_string();
+        if text.len() <= MAX_ANSWER_BYTES || items.is_empty() {
+            return text;
+        }
+        items.pop();
+        more = true;
+    }
+}
+
+/// Whether the run's host-written `memory_kinds` input offers `kind`. A run with no such input,
+/// or one that is not text, is offered nothing here (fail closed).
+fn kind_offered(spec: &vam_spec::v1::RunSpec, kind: &str) -> bool {
+    spec.inputs
+        .as_ref()
+        .and_then(|i| i.fields.get(KINDS_FIELD))
+        .and_then(|v| match &v.kind {
+            Some(Kind::StringValue(s)) => Some(s.split(',').any(|w| w.trim() == kind)),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 /// The kind of a `personal` or `space` call; `None` for any other kind (the `agents` path).
 pub fn recall_kind(args: &Struct) -> Option<&'static str> {
     match args.fields.get("kind").and_then(|v| v.kind.as_ref()) {
@@ -723,6 +854,11 @@ fn recheck(
         vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &spec_json)
             .map_err(|_| kind_unavailable())?;
     if kind == "space" && spec.space_id.trim().is_empty() {
+        return Err(kind_unavailable());
+    }
+    // TC-R3: the kind was offered to this run at its start (a shared App with `memory: off` is
+    // offered no `space`). The guest makes the same check; the host's own rows decide.
+    if !kind_offered(&spec, kind) {
         return Err(kind_unavailable());
     }
     // Every id the broker keys on comes from this stamp (MS-R15); an unreadable run or App is an
@@ -922,6 +1058,293 @@ pub async fn answer_recall(
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Run recall (RC1): the `run` kind answered from the thread log when the VM has no copy.
+
+/// Bytes of one `open` page, as the guest pages its own copies (MC-R7, RC-R2).
+pub const RUN_PAGE_BYTES: usize = 16 * 1024;
+/// Snippet length of a `query` result, in chars (MC-R8, RC-R7).
+pub const RUN_SNIPPET_CHARS: usize = 200;
+/// At most this many bytes of tool results, newest first, are searched (RC-R10).
+pub const RUN_SCAN_BYTES: usize = 64 * 1024 * 1024;
+/// What stands in for an image part of a recalled result (RC-R9).
+pub const IMAGE_LEFT_OUT: &str = "[image left out]";
+/// The prefix of a clearing placeholder: such a result is not an original (RC-R6).
+const CLEARED_PREFIX: &str = "[Cleared ";
+
+/// Whether a host call is the `run` kind (RC1).
+pub fn is_run_kind(args: &Struct) -> bool {
+    matches!(
+        args.fields.get("kind").and_then(|v| v.kind.as_ref()),
+        Some(Kind::StringValue(kind)) if kind == "run"
+    )
+}
+
+/// A checked `run` call.
+#[derive(Debug, PartialEq, Eq)]
+enum RunRequest {
+    Open { call_id: String, offset: usize },
+    Query { query: String, limit: usize },
+}
+
+fn whole_number(args: &Struct, key: &str, min: f64, max: f64) -> Result<Option<usize>, String> {
+    match args.fields.get(key).and_then(|v| v.kind.as_ref()) {
+        None | Some(Kind::NullValue(_)) => Ok(None),
+        Some(Kind::NumberValue(n))
+            if n.is_finite() && n.fract() == 0.0 && *n >= min && *n <= max =>
+        {
+            Ok(Some(*n as usize))
+        }
+        Some(_) => Err(refuse(
+            "bad_request",
+            format!("{key} must be a whole number from {min} to {max}"),
+        )),
+    }
+}
+
+/// RC-R15: the checks the guest makes (MC-R10), made again before any read.
+fn parse_run_args(args: &Struct) -> Result<RunRequest, String> {
+    let text = |key: &str| match args.fields.get(key).and_then(|v| v.kind.as_ref()) {
+        None | Some(Kind::NullValue(_)) => Ok(None),
+        Some(Kind::StringValue(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(refuse("bad_request", format!("{key} must be a string"))),
+    };
+    let open = text("open")?;
+    let query = text("query")?;
+    let offset = whole_number(args, "offset", 0.0, 9.0e15)?;
+    let limit = whole_number(args, "limit", 1.0, MAX_LIMIT as f64)?;
+    match (open, query) {
+        (Some(_), Some(_)) | (None, None) => {
+            Err(refuse("bad_request", "give exactly one of query and open"))
+        }
+        (Some(call_id), None) => {
+            if call_id.trim().is_empty() {
+                return Err(refuse("bad_request", "open must name a call id"));
+            }
+            if limit.is_some() {
+                return Err(refuse("bad_request", "limit is only for query"));
+            }
+            Ok(RunRequest::Open {
+                call_id,
+                offset: offset.unwrap_or(0),
+            })
+        }
+        (None, Some(query)) => {
+            if query.trim().is_empty() || query.chars().count() > MAX_QUERY_CHARS {
+                return Err(refuse(
+                    "bad_request",
+                    format!("query must be a string of 1 to {MAX_QUERY_CHARS} characters"),
+                ));
+            }
+            if offset.is_some() {
+                return Err(refuse("bad_request", "offset is only for open"));
+            }
+            Ok(RunRequest::Query {
+                query,
+                limit: limit.unwrap_or(DEFAULT_LIMIT),
+            })
+        }
+    }
+}
+
+/// One original tool result found in the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Original {
+    call_id: String,
+    tool: String,
+    text: String,
+}
+
+/// RC-R5, RC-R6, RC-R9, RC-R10: the original tool results of every task of the thread, main lane
+/// only, newest first, each call id once (the newest original wins). Rolled-back records are
+/// read too: a clearing pass rolls back the originals and re-appends placeholders, so the
+/// originals live only before a `rollback`. Placeholders, redacted bodies (no message), the
+/// memory tool's own answers and anything past [`RUN_SCAN_BYTES`] are left out; only `ToolResult`
+/// parts are read, never a person's turn, an assistant message or reasoning.
+fn originals(records: &[Record]) -> Vec<Original> {
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    let mut found: Vec<Original> = Vec::new();
+    for record in records {
+        if record.lane != MAIN_LANE || record.kind != record_kind::MESSAGE {
+            continue;
+        }
+        let Some(message) = record.message() else {
+            continue;
+        };
+        for part in &message.parts {
+            match part {
+                Part::ToolUse { id, name, .. } => {
+                    names.insert(id.clone(), name.clone());
+                }
+                Part::ToolResult {
+                    tool_use_id,
+                    content,
+                } => {
+                    let tool = names.get(tool_use_id).cloned().unwrap_or_default();
+                    if tool == TOOL {
+                        continue;
+                    }
+                    let mut text = String::new();
+                    for piece in content {
+                        match piece {
+                            Part::Text { text: t } => text.push_str(t),
+                            Part::Image { .. } => {
+                                if !text.is_empty() && !text.ends_with('\n') {
+                                    text.push('\n');
+                                }
+                                text.push_str(IMAGE_LEFT_OUT);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if text.trim_start().starts_with(CLEARED_PREFIX) {
+                        continue;
+                    }
+                    found.push(Original {
+                        call_id: tool_use_id.clone(),
+                        tool,
+                        text,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut scanned = 0usize;
+    let mut newest_first = Vec::new();
+    for original in found.into_iter().rev() {
+        if seen.contains(&original.call_id) {
+            continue;
+        }
+        if scanned + original.text.len() > RUN_SCAN_BYTES {
+            break;
+        }
+        seen.insert(original.call_id.clone());
+        scanned += original.text.len();
+        newest_first.push(original);
+    }
+    newest_first
+}
+
+fn floor_boundary(text: &str, mut i: usize) -> usize {
+    while i > 0 && !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn ceil_boundary(text: &str, mut i: usize) -> usize {
+    while i < text.len() && !text.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+fn run_snippet(text: &str, words: &[String]) -> String {
+    let lower = text.to_lowercase();
+    let hit = if lower.len() == text.len() {
+        words.iter().filter_map(|w| lower.find(w.as_str())).min()
+    } else {
+        None
+    }
+    .unwrap_or(0);
+    let start = floor_boundary(text, hit.saturating_sub(RUN_SNIPPET_CHARS / 4));
+    text[start..].chars().take(RUN_SNIPPET_CHARS).collect()
+}
+
+/// Answers a checked `run` request from the thread's records (RC-R2, RC-R7, RC-R8).
+fn answer_run_from(records: &[Record], request: &RunRequest) -> Result<String, String> {
+    let found = originals(records);
+    match request {
+        RunRequest::Open { call_id, offset } => {
+            let Some(original) = found.iter().find(|o| &o.call_id == call_id) else {
+                return Err(refuse(
+                    "not_found",
+                    format!(
+                        "no original result for call {call_id} in this conversation; re-run the \
+                         tool to get it again"
+                    ),
+                ));
+            };
+            let text = original.text.as_str();
+            if *offset > 0 && *offset >= text.len() {
+                return Err(refuse(
+                    "bad_request",
+                    format!("offset {offset} is past the end ({} bytes)", text.len()),
+                ));
+            }
+            let start = ceil_boundary(text, *offset);
+            let end = if text.len() - start <= RUN_PAGE_BYTES {
+                text.len()
+            } else {
+                floor_boundary(text, start + RUN_PAGE_BYTES)
+            };
+            let mut out = text[start..end].to_string();
+            if end < text.len() {
+                out.push_str(&format!("\n[more: offset {end}]"));
+            }
+            Ok(out)
+        }
+        RunRequest::Query { query, limit } => {
+            let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+            let results: Vec<Value> = found
+                .iter()
+                .filter(|o| {
+                    let tool = o.tool.to_lowercase();
+                    let text = o.text.to_lowercase();
+                    words
+                        .iter()
+                        .all(|w| tool.contains(w.as_str()) || text.contains(w.as_str()))
+                })
+                .take(*limit)
+                .map(|o| {
+                    serde_json::json!({
+                        "call": o.call_id,
+                        "tool": o.tool,
+                        "bytes": o.text.len(),
+                        "snippet": run_snippet(&o.text, &words),
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({ "results": results }).to_string())
+        }
+    }
+}
+
+/// RC1: vamd's answer to a forwarded `memory {kind: run}` call. The thread comes from the leased
+/// run, never from the arguments (RC-R6). `Ok` is data the guest fences (RC-R14); `Err` is a
+/// typed `memory_` refusal. A log that cannot be read is `memory_unavailable:` (RC-R10).
+pub async fn answer_run(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    args: &Struct,
+) -> Result<String, String> {
+    let request = parse_run_args(args)?;
+    let Some(location) = run_thread_location(store, run_id) else {
+        return answer_run_from(&[], &request);
+    };
+    // The log read runs off the executor and is bounded here too (RC-R10); a read past the
+    // limit is left to finish on its blocking thread, and the answer is unavailable.
+    let read = tokio::task::spawn_blocking(move || {
+        read_thread_records(&location)
+            .map_err(|_| run_unavailable_text())
+            .and_then(|records| answer_run_from(&records, &request))
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(RECALL_TIMEOUT_SECS), read).await {
+        Ok(Ok(answer)) => answer,
+        _ => Err(run_unavailable_text()),
+    }
+}
+
+/// The `memory_unavailable:` text of the run kind: says to re-run the tool (RC-R10, RC-R11).
+pub fn run_unavailable_text() -> String {
+    refuse(
+        "unavailable",
+        "the conversation log could not be read right now; re-run the tool to get the result again",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -959,6 +1382,7 @@ mod tests {
                 .map(|(call, args)| (call.to_string(), "memory".to_string(), args.to_string()))
                 .collect(),
             tool_call_id: id.into(),
+            images: Vec::new(),
         };
         let mut r = NewRecord::new(
             record_kind::MESSAGE,
@@ -1745,8 +2169,21 @@ mod tests {
 
     /// The run's spec as vamd stored it at the start: its Space.
     fn set_space(store: &SqliteWorkflowStore, run_id: &str, space_id: &str) {
+        set_space_kinds(store, run_id, space_id, "run,personal,space");
+    }
+
+    /// A run's spec with a Space and the host-written `memory_kinds` input.
+    fn set_space_kinds(store: &SqliteWorkflowStore, run_id: &str, space_id: &str, kinds: &str) {
+        let mut inputs = Struct::default();
+        inputs.fields.insert(
+            KINDS_FIELD.into(),
+            prost_types::Value {
+                kind: Some(Kind::StringValue(kinds.into())),
+            },
+        );
         let spec = vam_spec::v1::RunSpec {
             space_id: space_id.to_string(),
+            inputs: Some(inputs),
             ..Default::default()
         };
         let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).unwrap();
@@ -1815,22 +2252,26 @@ mod tests {
         };
         let store = world();
         // No broker: neither kind, whatever the run is.
+        // HP-R21: `pages` needs no broker, only a Space and no App.
         let none = offer(&store, false, false, "sp_1");
-        assert_eq!(text(&insert_kinds(None, none)), "run");
+        assert_eq!(text(&insert_kinds(None, none)), "run,pages");
         approve_memory_broker(&store);
         // A person's run in a Space: both, after run and agents.
         let both = offer(&store, true, false, "sp_1");
-        assert_eq!(text(&insert_kinds(None, both)), "run,agents,personal,space");
+        assert_eq!(
+            text(&insert_kinds(None, both)),
+            "run,agents,personal,space,pages"
+        );
         let both = offer(&store, false, false, "sp_1");
-        assert_eq!(text(&insert_kinds(None, both)), "run,personal,space");
-        // A shared-App run: Space only.
+        assert_eq!(text(&insert_kinds(None, both)), "run,personal,space,pages");
+        // A shared-App run: Space only (no pages on App runs, HP-R21).
         let app = offer(&store, false, true, "sp_1");
         assert_eq!(text(&insert_kinds(None, app)), "run,space");
         // No Space id: personal only.
         let nospace = offer(&store, false, false, "");
         assert_eq!(text(&insert_kinds(None, nospace)), "run,personal");
         let nospace = offer(&store, false, false, "  ");
-        assert!(!nospace.space);
+        assert!(!nospace.space && !nospace.pages);
         // A caller-supplied value is dropped first.
         let mut inputs = Struct::default();
         inputs.fields.insert(
@@ -1839,7 +2280,7 @@ mod tests {
                 kind: Some(Kind::StringValue("run,personal,space".into())),
             },
         );
-        assert_eq!(text(&insert_kinds(Some(inputs), none)), "run");
+        assert_eq!(text(&insert_kinds(Some(inputs), none)), "run,pages");
         // A disabled approval is no approval.
         store
             .connection
@@ -1850,7 +2291,13 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert_eq!(offer(&store, false, false, "sp_1"), Offer::default());
+        assert_eq!(
+            offer(&store, false, false, "sp_1"),
+            Offer {
+                pages: true,
+                ..Offer::default()
+            }
+        );
     }
 
     #[test]
@@ -1937,6 +2384,53 @@ mod tests {
         add_run(&bare, "r1", None);
         set_space(&bare, "r1", "sp_1");
         refused(recall(&bare, "r1", "personal").await);
+    }
+
+    /// TC-R3: a kind the run was not offered is refused by the host, and nothing is dialed. This
+    /// is the shared App with `memory: off` (no `space` in `memory_kinds`), whatever the guest sends.
+    #[tokio::test]
+    async fn a_kind_the_run_was_not_offered_is_refused_by_the_host() {
+        let (store, seen, _dir) = memory_world(|_| Ok(ok_answer(good())));
+        add_run(&store, "r-off", None);
+        set_space_kinds(&store, "r-off", "sp_app", "run");
+        app_run(&store, "r-off");
+        let e = recall(&store, "r-off", "space").await.unwrap_err();
+        assert!(e.starts_with("memory_kind_unavailable:"), "{e}");
+        // A personal run offered only `personal` reads no Space memory either.
+        add_run(&store, "r-personal", None);
+        set_space_kinds(&store, "r-personal", "sp_1", "run,personal");
+        assert!(recall(&store, "r-personal", "space").await.is_err());
+        assert_eq!(seen.lock().unwrap().len(), 0, "nothing was dialed");
+        assert!(recall(&store, "r-personal", "personal").await.is_ok());
+        // A spec with no `memory_kinds` input at all is offered nothing.
+        add_run(&store, "r-none", None);
+        let json = vam_spec::encoding::proto_to_json(
+            "vam.v1.RunSpec",
+            &vam_spec::v1::RunSpec {
+                space_id: "sp_1".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let changed = store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET spec_json = ?1 WHERE run_id = 'r-none'",
+                params![json],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        for kind in ["space", "personal"] {
+            let e = recall(&store, "r-none", kind).await.unwrap_err();
+            assert!(e.starts_with("memory_kind_unavailable:"), "{e}");
+        }
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "only the offered personal read dialed"
+        );
     }
 
     #[tokio::test]
@@ -2189,6 +2683,7 @@ mod tests {
                 .map(|(id, name, args, _)| (id.to_string(), name.to_string(), args.to_string()))
                 .collect(),
             tool_call_id: String::new(),
+            images: Vec::new(),
         });
         for (id, _, _, result) in calls {
             push(WireMessage {
@@ -2196,6 +2691,7 @@ mod tests {
                 content: result.to_string(),
                 tool_calls: vec![],
                 tool_call_id: id.to_string(),
+                images: Vec::new(),
             });
         }
         tree.append("t1", records).unwrap();
@@ -2726,5 +3222,498 @@ mod tests {
             .await
             .unwrap();
         assert!(!text.contains(KEY), "{text}");
+    }
+
+    // ---- Run recall (RC1) ----
+
+    use serde_json::json;
+
+    fn msg_record(run: &str, lane: &str, role: &str, parts: Vec<Part>) -> NewRecord {
+        use vam_storage::thread_log::{message_body, LogMessage};
+        let mut r = NewRecord::new(
+            record_kind::MESSAGE,
+            "broker",
+            message_body(
+                &LogMessage {
+                    role: role.into(),
+                    parts,
+                },
+                None,
+            ),
+        );
+        r.run = run.into();
+        r.lane = lane.into();
+        r
+    }
+
+    fn call(run: &str, id: &str, tool: &str) -> NewRecord {
+        msg_record(
+            run,
+            MAIN_LANE,
+            "assistant",
+            vec![Part::ToolUse {
+                id: id.into(),
+                name: tool.into(),
+                arguments: "{}".into(),
+            }],
+        )
+    }
+
+    fn result(run: &str, id: &str, text: &str) -> NewRecord {
+        msg_record(
+            run,
+            MAIN_LANE,
+            "tool",
+            vec![Part::ToolResult {
+                tool_use_id: id.into(),
+                content: vec![Part::Text { text: text.into() }],
+            }],
+        )
+    }
+
+    fn log(records: Vec<NewRecord>) -> Vec<Record> {
+        use vam_storage::thread_log::ThreadStore;
+        let dir = tempfile::tempdir().unwrap();
+        let tree = TreeThreadStore::new(dir.path());
+        tree.append("t1", records).unwrap();
+        read_all_records(&tree, "t1").unwrap().0
+    }
+
+    fn run_args(pairs: &[(&str, Value)]) -> Struct {
+        let mut v = serde_json::Map::new();
+        v.insert("kind".into(), Value::String("run".into()));
+        for (k, val) in pairs {
+            v.insert(k.to_string(), val.clone());
+        }
+        crate::playbook_activation::json_to_struct(&Value::Object(v)).unwrap()
+    }
+
+    #[test]
+    fn run_open_pages_the_original_from_the_log() {
+        // RC-R2: the original before the clearing placeholder, paged at 16 KB.
+        let big = "x".repeat(RUN_PAGE_BYTES + 100);
+        let records = log(vec![
+            call("r1", "c1", "read_file"),
+            result("r1", "c1", &big),
+            result("r1", "c1", "[Cleared read_file result (16484 bytes, call c1). Open it with memory {kind: run, open: c1} if needed]"),
+        ]);
+        let req = parse_run_args(&run_args(&[("open", "c1".into())])).unwrap();
+        let first = answer_run_from(&records, &req).unwrap();
+        assert!(first.starts_with("xxx"));
+        assert!(
+            first.ends_with(&format!("\n[more: offset {RUN_PAGE_BYTES}]")),
+            "paged"
+        );
+        let next = parse_run_args(&run_args(&[
+            ("open", "c1".into()),
+            ("offset", json!(RUN_PAGE_BYTES)),
+        ]))
+        .unwrap();
+        assert_eq!(answer_run_from(&records, &next).unwrap(), "x".repeat(100));
+        let past = parse_run_args(&run_args(&[
+            ("open", "c1".into()),
+            ("offset", json!(RUN_PAGE_BYTES * 3)),
+        ]))
+        .unwrap();
+        assert!(answer_run_from(&records, &past)
+            .unwrap_err()
+            .starts_with("memory_bad_request:"));
+    }
+
+    #[test]
+    fn run_recall_uses_only_original_tool_results() {
+        // RC-R5 (every task of the thread), RC-R6 (main lane, tool results only, no memory answers).
+        let records = log(vec![
+            msg_record(
+                "r0",
+                MAIN_LANE,
+                "user",
+                vec![Part::Text {
+                    text: "zebra said by a person".into(),
+                }],
+            ),
+            call("r0", "c0", "grep"),
+            result("r0", "c0", "zebra from an earlier task"),
+            msg_record(
+                "r1",
+                MAIN_LANE,
+                "assistant",
+                vec![
+                    Part::Text {
+                        text: "zebra the assistant wrote".into(),
+                    },
+                    Part::Reasoning {
+                        text: "zebra in reasoning".into(),
+                        signature: None,
+                    },
+                ],
+            ),
+            call("r1", "c1", "memory"),
+            result("r1", "c1", "zebra in a memory answer"),
+            msg_record(
+                "r1",
+                "sub",
+                "assistant",
+                vec![Part::ToolUse {
+                    id: "c2".into(),
+                    name: "grep".into(),
+                    arguments: "{}".into(),
+                }],
+            ),
+            msg_record(
+                "r1",
+                "sub",
+                "tool",
+                vec![Part::ToolResult {
+                    tool_use_id: "c2".into(),
+                    content: vec![Part::Text {
+                        text: "zebra in a child lane".into(),
+                    }],
+                }],
+            ),
+        ]);
+        let req = parse_run_args(&run_args(&[("query", "zebra".into())])).unwrap();
+        let out: Value = serde_json::from_str(&answer_run_from(&records, &req).unwrap()).unwrap();
+        let results = out["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1, "{out}");
+        assert_eq!(results[0]["call"], "c0");
+        assert_eq!(results[0]["tool"], "grep");
+        for gone in ["c1", "c2"] {
+            let open = parse_run_args(&run_args(&[("open", gone.into())])).unwrap();
+            assert!(answer_run_from(&records, &open)
+                .unwrap_err()
+                .starts_with("memory_not_found:"));
+        }
+    }
+
+    #[test]
+    fn run_query_scores_log_results() {
+        // RC-R7: every word, case ignored, newest first, at most limit, short snippets.
+        let long = format!("{} Alpha beta {}", "a".repeat(400), "b".repeat(400));
+        let records = log(vec![
+            call("r1", "c1", "grep"),
+            result("r1", "c1", "alpha beta one"),
+            call("r1", "c2", "read_file"),
+            result("r1", "c2", &long),
+            call("r1", "c3", "grep"),
+            result("r1", "c3", "alpha only"),
+        ]);
+        let req = parse_run_args(&run_args(&[("query", "ALPHA beta".into())])).unwrap();
+        let out: Value = serde_json::from_str(&answer_run_from(&records, &req).unwrap()).unwrap();
+        let calls: Vec<&str> = out["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["call"].as_str().unwrap())
+            .collect();
+        assert_eq!(calls, vec!["c2", "c1"]);
+        let snippet = out["results"][0]["snippet"].as_str().unwrap();
+        assert!(snippet.chars().count() <= RUN_SNIPPET_CHARS && snippet.contains("Alpha beta"));
+        let one =
+            parse_run_args(&run_args(&[("query", "alpha".into()), ("limit", json!(1))])).unwrap();
+        let out: Value = serde_json::from_str(&answer_run_from(&records, &one).unwrap()).unwrap();
+        assert_eq!(out["results"][0]["call"], "c3");
+        let none = parse_run_args(&run_args(&[("query", "zebra".into())])).unwrap();
+        assert_eq!(
+            answer_run_from(&records, &none).unwrap(),
+            r#"{"results":[]}"#
+        );
+    }
+
+    #[test]
+    fn a_redacted_result_is_not_found() {
+        // RC-R8: a removed body, or a call never run, is not found and says to re-run.
+        let mut records = log(vec![call("r1", "c1", "grep"), result("r1", "c1", "secret")]);
+        records[1].body = None;
+        for id in ["c1", "nope"] {
+            let req = parse_run_args(&run_args(&[("open", id.into())])).unwrap();
+            let err = answer_run_from(&records, &req).unwrap_err();
+            assert!(
+                err.starts_with("memory_not_found:") && err.contains("re-run the tool"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_recall_leaves_images_out() {
+        // RC-R9: text parts kept, each image replaced, no bytes or refs.
+        let records = log(vec![
+            call("r1", "c1", "view_page"),
+            msg_record(
+                "r1",
+                MAIN_LANE,
+                "tool",
+                vec![Part::ToolResult {
+                    tool_use_id: "c1".into(),
+                    content: vec![
+                        Part::Text {
+                            text: "page 2 of the deck".into(),
+                        },
+                        Part::Image {
+                            reference: "abc123".into(),
+                            media_type: "image/png".into(),
+                        },
+                    ],
+                }],
+            ),
+        ]);
+        let req = parse_run_args(&run_args(&[("open", "c1".into())])).unwrap();
+        let out = answer_run_from(&records, &req).unwrap();
+        assert_eq!(out, format!("page 2 of the deck\n{IMAGE_LEFT_OUT}"));
+        assert!(!out.contains("abc123"));
+    }
+
+    #[test]
+    fn run_recall_refuses_bad_arguments() {
+        // RC-R15: the guest's checks, again, before any read.
+        for pairs in [
+            vec![],
+            vec![("open", json!("c1")), ("query", json!("x"))],
+            vec![("open", json!(""))],
+            vec![("query", json!(""))],
+            vec![("query", json!("x".repeat(MAX_QUERY_CHARS + 1)))],
+            vec![("query", json!("x")), ("offset", json!(0))],
+            vec![("open", json!("c1")), ("limit", json!(3))],
+            vec![("query", json!("x")), ("limit", json!(11))],
+            vec![("open", json!("c1")), ("offset", json!(-1))],
+            vec![("open", json!("c1")), ("offset", json!(1.5))],
+            vec![("open", json!(7))],
+        ] {
+            let err = parse_run_args(&run_args(&pairs)).unwrap_err();
+            assert!(err.starts_with("memory_bad_request:"), "{pairs:?}: {err}");
+        }
+        assert!(is_run_kind(&run_args(&[])));
+    }
+
+    /// RC1's measurement (spec: time to answer `open` on a 64 MB thread log; RC2 only if over
+    /// 1 s). Ignored by default: `cargo test -p vam-orchestrator --lib run_recall_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn run_recall_timing_on_a_64_mb_log() {
+        use vam_storage::thread_log::ThreadStore;
+        let dir = tempfile::tempdir().unwrap();
+        let tree = TreeThreadStore::new(dir.path());
+        let chunk = "lorem ipsum dolor sit amet ".repeat(1024 * 1024 / 27);
+        for i in 0..64 {
+            let id = format!("c{i}");
+            tree.append(
+                "t1",
+                vec![call("r1", &id, "read_file"), result("r1", &id, &chunk)],
+            )
+            .unwrap();
+        }
+        let started = std::time::Instant::now();
+        let (records, _) = read_all_records(&tree, "t1").unwrap();
+        let read = started.elapsed();
+        let req = parse_run_args(&run_args(&[("open", "c0".into())])).unwrap();
+        let out = answer_run_from(&records, &req).unwrap();
+        let total = started.elapsed();
+        assert!(out.starts_with("lorem"));
+        let q = parse_run_args(&run_args(&[("query", "amet zebra".into())])).unwrap();
+        let qs = std::time::Instant::now();
+        answer_run_from(&records, &q).unwrap();
+        println!(
+            "64 MB log: read {read:?}, read + open {total:?}, query {:?}",
+            qs.elapsed()
+        );
+    }
+
+    // ---- HP3: the pages kind ----
+
+    fn pages_spec(store: &SqliteWorkflowStore, run_id: &str, space_id: &str, kinds: &str) {
+        let mut inputs = Struct::default();
+        inputs.fields.insert(
+            KINDS_FIELD.into(),
+            prost_types::Value {
+                kind: Some(Kind::StringValue(kinds.into())),
+            },
+        );
+        let spec = vam_spec::v1::RunSpec {
+            space_id: space_id.to_string(),
+            inputs: Some(inputs),
+            ..Default::default()
+        };
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET spec_json = ?2 WHERE run_id = ?1",
+                params![run_id, json],
+            )
+            .unwrap();
+    }
+
+    fn page(
+        store: &SqliteWorkflowStore,
+        owner: &str,
+        space: &str,
+        path: &str,
+        title: &str,
+    ) -> String {
+        store
+            .publish_page_version(&crate::pages::NewVersion {
+                owner_user_id: owner,
+                space_id: space,
+                path,
+                kind: "card",
+                title,
+                size: Some("m"),
+                refresh_note: None,
+                agent_urn: ASSISTANT,
+                agent_version: "1.0.0",
+                thread_id: "th-1",
+                manifest_hash: "h",
+                source_manifest: None,
+                run_id: "run-x",
+                call_id: path,
+                bytes_total: 1,
+                asset_count: 0,
+                clean_report: "[]",
+            })
+            .unwrap()
+            .page_id
+    }
+
+    fn pages_call(query: Option<&str>) -> Struct {
+        let mut s = Struct::default();
+        s.fields.insert(
+            "kind".into(),
+            prost_types::Value {
+                kind: Some(Kind::StringValue("pages".into())),
+            },
+        );
+        if let Some(q) = query {
+            s.fields.insert(
+                "query".into(),
+                prost_types::Value {
+                    kind: Some(Kind::StringValue(q.into())),
+                },
+            );
+        }
+        s
+    }
+
+    #[test]
+    fn pages_kind_offered_off_apps_with_a_space() {
+        let store = world();
+        assert!(offer(&store, false, false, "sp_1").pages);
+        assert!(!offer(&store, false, true, "sp_1").pages);
+        assert!(!offer(&store, false, false, " ").pages);
+        let kinds = insert_kinds(None, offer(&store, false, false, "sp_1")).unwrap();
+        assert!(matches!(
+            &kinds.fields[KINDS_FIELD].kind,
+            Some(Kind::StringValue(s)) if s == "run,pages"
+        ));
+    }
+
+    #[test]
+    fn pages_answer_lists_own_pages_in_this_space() {
+        let store = world();
+        add_run(&store, "run-1", None);
+        pages_spec(&store, "run-1", "sp_1", "run,pages");
+        let sales = page(
+            &store,
+            "u1",
+            "sp_1",
+            "cards/sales/page.blocks",
+            "Sales this week",
+        );
+        page(&store, "u1", "sp_1", "cards/hr/page.blocks", "Open roles");
+        page(
+            &store,
+            "u1",
+            "sp_2",
+            "cards/other/page.blocks",
+            "Sales elsewhere",
+        );
+        page(
+            &store,
+            "u2",
+            "sp_1",
+            "cards/theirs/page.blocks",
+            "Sales of u2",
+        );
+        store
+            .insert_pin(&crate::pins::NewPin {
+                user_id: "u1",
+                kind: "page",
+                size: "m",
+                page_id: Some(&sales),
+                run_id: None,
+                call_id: None,
+                tool: None,
+                skill: None,
+                args_json: None,
+                space_id: None,
+            })
+            .unwrap();
+        let all: Value =
+            serde_json::from_str(&answer_pages(&store, "run-1", &pages_call(None))).unwrap();
+        let titles: Vec<&str> = all["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles.len(), 2, "{all}");
+        assert!(titles.contains(&"Sales this week") && titles.contains(&"Open roles"));
+        assert_eq!(all["more"], false);
+        let only: Value = serde_json::from_str(&answer_pages(
+            &store,
+            "run-1",
+            &pages_call(Some("SALES week")),
+        ))
+        .unwrap();
+        let pages = only["pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0]["pageId"], sales.as_str());
+        assert_eq!(pages[0]["pinned"], true);
+        assert_eq!(pages[0]["kind"], "card");
+        assert_eq!(pages[0]["path"], "cards/sales/page.blocks");
+        assert_eq!(pages[0]["version"], 1);
+    }
+
+    #[test]
+    fn pages_answer_refuses_unoffered_runs() {
+        let store = world();
+        add_run(&store, "run-1", None);
+        let refused = |s: String| assert!(s.starts_with("memory_kind_unavailable:"), "{s}");
+        // No spec yet.
+        refused(answer_pages(&store, "run-1", &pages_call(None)));
+        // Not offered pages.
+        pages_spec(&store, "run-1", "sp_1", "run,space");
+        refused(answer_pages(&store, "run-1", &pages_call(None)));
+        // No Space.
+        pages_spec(&store, "run-1", "", "run,pages");
+        refused(answer_pages(&store, "run-1", &pages_call(None)));
+        // An App run.
+        let mut spec = vam_spec::v1::RunSpec {
+            space_id: "sp_1".into(),
+            app_id: "app-1".into(),
+            ..Default::default()
+        };
+        let mut inputs = Struct::default();
+        inputs.fields.insert(
+            KINDS_FIELD.into(),
+            prost_types::Value {
+                kind: Some(Kind::StringValue("run,pages".into())),
+            },
+        );
+        spec.inputs = Some(inputs);
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET spec_json = ?2 WHERE run_id = ?1",
+                params!["run-1", json],
+            )
+            .unwrap();
+        refused(answer_pages(&store, "run-1", &pages_call(None)));
+        refused(answer_pages(&store, "", &pages_call(None)));
     }
 }

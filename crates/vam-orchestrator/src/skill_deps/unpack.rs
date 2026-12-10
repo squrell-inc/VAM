@@ -1257,8 +1257,10 @@ mod tests {
         // A tarball: the gzip stream is tiny, the expansion is not. The counting reader stops it.
         let zeros = vec![0u8; 200_000];
         let tarball = build_tgz(&[tf("package/zeros.bin", &zeros)]);
+        // The bound depends on the gzip backend (zlib-rs, pulled in by calamine through zip's
+        // `deflate` feature, writes a little over 2,000 bytes); 200 KB from under 4 KiB is a bomb.
         assert!(
-            tarball.len() < 2000,
+            tarball.len() < 4096,
             "a bomb: {} compressed bytes",
             tarball.len()
         );

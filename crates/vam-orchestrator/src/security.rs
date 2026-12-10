@@ -566,7 +566,8 @@ fn resolve_permissions_session_policy(
 
 fn fs_path_limb_action(tool_name: &str) -> Option<&'static str> {
     match tool_name {
-        "read_file" | "glob" | "grep" => Some("ReadFile"),
+        // `view_page` reads a file as `read_file` does (read-anything RA-R26).
+        "read_file" | "glob" | "grep" | "view_page" => Some("ReadFile"),
         "write_file" | "edit_file" | "delete_file" | "todo_write" => Some("WriteFile"),
         _ => None,
     }
@@ -643,7 +644,7 @@ fn resolve_fs_path_for_tool(tool_name: &str, args: &serde_json::Value) -> Result
                 Ok(format!("{WORKSPACE_MOUNT}/"))
             }
         }
-        "read_file" | "write_file" | "edit_file" | "delete_file" => {
+        "read_file" | "view_page" | "write_file" | "edit_file" | "delete_file" => {
             let raw = extract_raw_path_arg(args).ok_or_else(|| {
                 format!(
                     "{} requires a path argument for filesystem authorization",

@@ -34,6 +34,8 @@ tokio = { version = "1.34", features = ["net", "time", "io-util", "rt", "macros"
 tracing = "0.1"
 vam-security.workspace = true
 vam-spec.workspace = true
+# Card, page and sheet rendering only; the parsers run in the vam-doc child (RA-R10).
+vam-doc = { path = "../vam-doc", default-features = false }
 vam-vsock = { path = "../vam-vsock", default-features = false, features = ["guest"] }
 regex = "1.10"
 walkdir = "2"

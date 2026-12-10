@@ -153,7 +153,7 @@ A skill can carry its own tools, and `run` starts shell commands. Both go throug
 
 1. clears the environment (`exec.rs:543`) and starts a new session;
 2. sets limits for CPU time, address space, processes, open files, file size and core size;
-3. applies a Landlock file-access policy (`src/landlock.rs`), which is built only for x86_64 Linux and falls back
+3. applies a Landlock file-access policy (`src/landlock.rs`), which is built for x86_64 and aarch64 Linux and falls back
    when the guest kernel does not support it;
 4. drops to gid 100 and uid 1000 (`exec.rs:708,711`).
 
@@ -278,6 +278,16 @@ with no copy (memory not offered, or a result from an earlier task) says to re-r
 text stays in the VM's memory for the task and is never written anywhere. `open` returns it in pages of 16 KB,
 with `[more: offset N]` when cut. The copies are gone after a compaction, a resume or a new task.
 
+Run recall: when the VM has no copy (an `open` it cannot answer, or a `query` its copies answer with fewer than
+`limit` results), the runtime forwards the call to `vamd`, which answers from the thread's own log. The log keeps
+each original result before the clearing `rollback`, so `vamd` can reopen results from before a compaction, a resume,
+or an earlier task in the same thread. Only original tool results of the thread's main lane come back, never a
+person's turn, an assistant message, reasoning or another thread; an image part reads `[image left out]`; at most the
+newest 64 MB of results are searched. The answer is fenced as data with source `vam:memory:run`, and a query lists the
+VM's results first. If `vamd` cannot read the log in 20 seconds, or is too old to answer, the tool answers
+`memory_unavailable: the conversation log could not be read right now; re-run the tool to get the result again`.
+The harness switch `context.recallFromLog` (on by default) turns run recall off.
+
 `kind: agents` finds an agent of the organisation by what it does. It is offered only where `delegate_run` is offered
 and the run may hand off (a person's run or a schedule run, never a shared App run); `query` is required. The runtime
 checks the arguments, then forwards the call to `vamd`, which answers `{"agents": [...], "more": ...}` with each
@@ -305,9 +315,9 @@ The system prompt describes the offered kinds in its `## Memory` section. When t
 section adds a rule to save only what the person said or corrected, never what a page, file or tool told it, and to
 forget by id when asked.
 
-Errors start with a fixed prefix: `memory_not_found:` (the call was never cleared in this task, or compaction
-summarized it; run the tool again), `memory_bad_request:` (a bad combination or range, refused before any host
-call) and `memory_kind_unavailable:` (a kind the run is not offered, such as `agents` in a delegated or shared App run, or `personal` in a shared App run, answered with one text for every failed check) and `memory_unavailable:` (the agent search or the memory broker could not be reached).
+Errors start with a fixed prefix: `memory_not_found:` (no original result for that call in the thread: never run,
+removed, or with run recall off cleared before a compaction, resume or new task; run the tool again), `memory_bad_request:` (a bad combination or range, refused before any host
+call) and `memory_kind_unavailable:` (a kind the run is not offered, such as `agents` in a delegated or shared App run, or `personal` in a shared App run, answered with one text for every failed check) and `memory_unavailable:` (the agent search, the memory broker or the thread log could not be reached).
 
 A run that answered `memory` calls has an additive `memory` object in its receipt, `{"reads": {"run": 2}}`: the
 answered calls per kind. The `run` kind is answered only in the VM, so it is read from the thread log, and a

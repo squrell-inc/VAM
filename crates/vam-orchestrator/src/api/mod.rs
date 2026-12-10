@@ -3752,7 +3752,8 @@ fn prepare_thread_context(
     vam_storage::ensure_thread_json(materialized, thread_ref, agent_urn, agent_digest)
         .map_err(|e| OrchestratorError::Core(e.to_string()))?;
     let sources: Vec<Box<dyn crate::thread_context::ContextSource>> = vec![Box::new(
-        crate::thread_context::ThreadLogSource::new(materialized, thread_ref),
+        crate::thread_context::ThreadLogSource::new(materialized, thread_ref)
+            .with_images(crate::thread_context::image_store(workspace_id)),
     )];
     let built = crate::thread_context::build_context(run_id, &sources)
         .map_err(|e| OrchestratorError::Core(e.to_string()))?;
@@ -3866,7 +3867,8 @@ fn attach_log_resume_context(
         return;
     }
     let sources: Vec<Box<dyn crate::thread_context::ContextSource>> = vec![Box::new(
-        crate::thread_context::ThreadLogSource::new(&materialized, thread_ref),
+        crate::thread_context::ThreadLogSource::new(&materialized, thread_ref)
+            .with_images(crate::thread_context::image_store_for_run(store, run_id)),
     )];
     let built = match crate::thread_context::build_context_with(run_id, &sources, Some(suspend)) {
         Ok(built) => built,
@@ -7279,6 +7281,7 @@ mod thread_start_tests {
             content: text.into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         });
         let mut r = NewRecord::new(kind::MESSAGE, "broker", message_body(&m, None));
         r.run = run.into();
@@ -7439,6 +7442,7 @@ mod thread_start_tests {
             content: String::new(),
             tool_calls: vec![("c1".into(), "write_file".into(), "{}".into())],
             tool_call_id: String::new(),
+            images: Vec::new(),
         });
         let mut call = NewRecord::new(kind::MESSAGE, "broker", message_body(&assistant, None));
         call.run = RUN.into();

@@ -1,9 +1,10 @@
-//! The `memory` tool, guest side (memory lane M1). One read-only tool; in M1 it
-//! has one kind, `run`: tool results of this task that a clearing pass took out
-//! of view. The originals live in [`CopyStore`], in the VM only, for the task
-//! the VM holds. A new run, a resume after a crash or park, and a compaction all
-//! start with an empty store, so those results answer `memory_not_found:`.
-//! Host side (catalog entry, receipt) is vamd's.
+//! The `memory` tool, guest side (memory lane M1). One read-only tool; its `run`
+//! kind is tool results that a clearing pass took out of view. The originals live
+//! in [`CopyStore`], in the VM only, for the task the VM holds. A new run, a resume
+//! after a crash or park, and a compaction all start with an empty store; then the
+//! call is forwarded and vamd answers it from the thread log (run recall, RC1),
+//! unless the harness lever `context.recallFromLog` is off.
+//! Host side (catalog entry, receipt, the log read) is vamd's.
 
 use serde_json::Value;
 use vam_spec::v1::{SideEffectClass, ToolSpec};
@@ -25,6 +26,8 @@ pub enum Kind {
     Agents,
     Personal,
     Space,
+    /// HP-R22: the person's pages in this Space, answered by vamd.
+    Pages,
 }
 
 impl Kind {
@@ -34,6 +37,7 @@ impl Kind {
             Kind::Agents => "agents",
             Kind::Personal => "personal",
             Kind::Space => "space",
+            Kind::Pages => "pages",
         }
     }
 
@@ -48,6 +52,7 @@ impl Kind {
             "agents" => Some(Kind::Agents),
             "personal" => Some(Kind::Personal),
             "space" => Some(Kind::Space),
+            "pages" => Some(Kind::Pages),
             _ => None,
         }
     }
@@ -87,12 +92,26 @@ pub fn kinds_from_inputs(inputs: Option<&prost_types::Struct>) -> Vec<Kind> {
         })
         .unwrap_or("");
     let mut kinds = vec![Kind::Run];
-    for kind in [Kind::Agents, Kind::Personal, Kind::Space] {
+    for kind in [Kind::Agents, Kind::Personal, Kind::Space, Kind::Pages] {
         if text.split(',').any(|w| w.trim() == kind.as_str()) {
             kinds.push(kind);
         }
     }
     kinds
+}
+
+/// Run recall (RC1) for the current task: the harness lever `context.recallFromLog`, set at each
+/// task start (a warm VM can serve another run). On unless a task turned it off.
+static RECALL_FROM_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Remember the task's `context.recallFromLog` lever (RC-R12).
+pub fn set_recall_from_log(on: bool) {
+    RECALL_FROM_LOG.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the current task forwards run-kind misses to vamd (RC-R1, RC-R4, RC-R12).
+pub fn recall_from_log() -> bool {
+    RECALL_FROM_LOG.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The kinds the host offers the current task. Set at each task start (a warm VM can serve another run).
@@ -165,9 +184,15 @@ pub fn tool_spec(kinds: &[Kind]) -> Option<ToolSpec> {
 }
 
 fn description_for(kinds: &[Kind]) -> String {
-    let mut text = String::from(
-        "Look up what VAM knows beyond this view. kind run: tool results of this task that were cleared from view; pass query to search them or open (a call id) to read one.",
-    );
+    description_with(kinds, recall_from_log())
+}
+
+fn description_with(kinds: &[Kind], recall: bool) -> String {
+    let mut text = String::from(if recall {
+        "Look up what VAM knows beyond this view. kind run: tool results of this conversation that were cleared from view, also from before a summary or a restart; pass query to search them or open (a call id) to read one."
+    } else {
+        "Look up what VAM knows beyond this view. kind run: tool results of this task that were cleared from view; pass query to search them or open (a call id) to read one."
+    });
     if kinds.contains(&Kind::Agents) {
         text.push_str(
             " kind agents: find an agent of the organisation by what it does; pass query (required).",
@@ -181,6 +206,11 @@ fn description_for(kinds: &[Kind]) -> String {
     if kinds.contains(&Kind::Space) {
         text.push_str(
             " kind space: what people in this Space told any agent here, readable by everyone in the Space; pass query (required).",
+        );
+    }
+    if kinds.contains(&Kind::Pages) {
+        text.push_str(
+            " kind pages: the person's pages in this Space, newest first; pass query to filter by title, or no query to list them.",
         );
     }
     text.push_str(" Read-only.");
@@ -278,6 +308,8 @@ pub fn unavailable_text(kind: Kind) -> &'static str {
     match kind {
         Kind::Personal => "memory_unavailable: personal memory is not available right now; carry on without it and ask the person if you need the detail",
         Kind::Space => "memory_unavailable: Space memory is not available right now; carry on without it",
+        Kind::Run => RUN_UNAVAILABLE,
+        Kind::Pages => "memory_unavailable: the page list is not available right now; carry on without it",
         _ => "memory_unavailable: agent search is not available right now; try again later",
     }
 }
@@ -374,7 +406,9 @@ pub fn check_args(args: &Value, offered: &[Kind]) -> Result<Request, String> {
         Some(Value::String(id)) if !id.is_empty() => Some(id.clone()),
         Some(_) => return Err(bad("open must be a call id")),
     };
-    if query.is_some() == open.is_some() {
+    // HP-R22: `pages` may list with no query.
+    let list_pages = kind == Kind::Pages && query.is_none() && open.is_none();
+    if query.is_some() == open.is_some() && !list_pages {
         return Err(bad("give exactly one of query and open"));
     }
     let offset = int_arg(args, "offset", 0, i64::MAX)?;
@@ -408,8 +442,82 @@ pub fn check_args(args: &Value, offered: &[Kind]) -> Result<Request, String> {
             query,
             limit: limit.unwrap_or(DEFAULT_LIMIT),
         },
-        _ => unreachable!("exactly one of open and query"),
+        (None, None) => Request::Host {
+            kind,
+            query: String::new(),
+            limit: limit.unwrap_or(DEFAULT_LIMIT),
+        },
     })
+}
+
+/// The run kind's `memory_unavailable:` text (RC-R10, RC-R11): never the agents text.
+pub const RUN_UNAVAILABLE: &str = "memory_unavailable: the conversation log could not be read right now; re-run the tool to get the result again";
+
+/// RC-R1, RC-R4: whether a checked run-kind call needs vamd, with recall on. An `open` the VM has
+/// no copy of does; a `query` does when the VM's copies give fewer than `limit` results.
+pub fn wants_host(store: &CopyStore, request: &Request) -> bool {
+    wants_host_with(store, request, recall_from_log())
+}
+
+fn wants_host_with(store: &CopyStore, request: &Request, recall: bool) -> bool {
+    if !recall {
+        return false;
+    }
+    match request {
+        Request::Open { call_id, .. } => !store.copies.iter().any(|c| &c.call_id == call_id),
+        Request::Query { query, limit } => local_matches(store, query, *limit).len() < *limit,
+        Request::Host { .. } => false,
+    }
+}
+
+/// The text the model sees for a run-kind call vamd answered (RC-R1, RC-R4, RC-R10, RC-R11,
+/// RC-R14). `memory_not_found:` and `memory_bad_request:` pass through; any other refusal or a
+/// failure is the run kind's own unavailable text. An opened page is fenced as data; a query's
+/// results follow the VM's own, repeats by call id dropped, at most `limit`, and the list is
+/// fenced when vamd added to it.
+pub fn recall_answer(store: &CopyStore, request: &Request, host: Result<String, String>) -> String {
+    let text = match host {
+        Err(_) => return RUN_UNAVAILABLE.to_string(),
+        Ok(text) => text,
+    };
+    if text.starts_with("memory_") {
+        if text.starts_with("memory_not_found:") || text.starts_with("memory_bad_request:") {
+            return text;
+        }
+        return RUN_UNAVAILABLE.to_string();
+    }
+    match request {
+        Request::Query { query, limit } => {
+            let mut results = local_matches(store, query, *limit);
+            let host_results: Vec<Value> = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v.get("results").and_then(Value::as_array).cloned())
+                .unwrap_or_default();
+            let mut added = false;
+            for item in host_results {
+                if results.len() >= *limit {
+                    break;
+                }
+                let call = item.get("call").and_then(Value::as_str).unwrap_or_default();
+                if call.is_empty()
+                    || results
+                        .iter()
+                        .any(|r| r.get("call").and_then(Value::as_str) == Some(call))
+                {
+                    continue;
+                }
+                results.push(item);
+                added = true;
+            }
+            let list = serde_json::json!({ "results": results }).to_string();
+            if added {
+                host_answer(Kind::Run, Ok(list))
+            } else {
+                list
+            }
+        }
+        _ => host_answer(Kind::Run, Ok(text)),
+    }
 }
 
 fn floor_boundary(text: &str, mut i: usize) -> usize {
@@ -480,9 +588,10 @@ fn snippet(text: &str, words: &[String]) -> String {
         .replace(['\n', '\r'], " ")
 }
 
-fn query_results(store: &CopyStore, query: &str, limit: usize) -> String {
+/// The VM copies matching every query word (case ignored), newest first, at most `limit`.
+fn local_matches(store: &CopyStore, query: &str, limit: usize) -> Vec<Value> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let results: Vec<Value> = store
+    store
         .copies
         .iter()
         .rev()
@@ -502,8 +611,11 @@ fn query_results(store: &CopyStore, query: &str, limit: usize) -> String {
                 "snippet": snippet(&c.text, &words),
             })
         })
-        .collect();
-    serde_json::json!({ "results": results }).to_string()
+        .collect()
+}
+
+fn query_results(store: &CopyStore, query: &str, limit: usize) -> String {
+    serde_json::json!({ "results": local_matches(store, query, limit) }).to_string()
 }
 
 #[cfg(test)]
@@ -838,5 +950,126 @@ mod tests {
             .unwrap()
             .description
             .contains("agents"));
+    }
+
+    #[test]
+    fn an_open_miss_is_forwarded_to_the_host() {
+        // RC-R1, RC-R3: no copy (a resume, a compaction, an earlier task) asks vamd.
+        let empty = CopyStore::default();
+        let open = check(json!({"kind":"run","open":"c1"})).unwrap();
+        assert!(wants_host_with(&empty, &open, true));
+        let s = store_with(&[("c1", "grep", "alpha")]);
+        assert!(!wants_host_with(&s, &open, true), "a VM copy answers first");
+        let out = recall_answer(&empty, &open, Ok("ledger line from the log".into()));
+        assert!(out.contains("ledger line from the log"), "{out}");
+        assert!(!out.starts_with("memory_"), "{out}");
+        // A query asks vamd only when the VM's copies give fewer than limit.
+        let q = check(json!({"kind":"run","query":"alpha","limit":1})).unwrap();
+        assert!(!wants_host_with(&s, &q, true));
+        let q2 = check(json!({"kind":"run","query":"alpha","limit":2})).unwrap();
+        assert!(wants_host_with(&s, &q2, true));
+    }
+
+    #[test]
+    fn a_failed_run_recall_is_unavailable_and_says_rerun() {
+        // RC-R10: a timeout or host failure.
+        let open = check(json!({"kind":"run","open":"c1"})).unwrap();
+        let out = recall_answer(&CopyStore::default(), &open, Err("timed out".into()));
+        assert_eq!(out, RUN_UNAVAILABLE);
+        assert!(out.starts_with("memory_unavailable:") && out.contains("re-run the tool"));
+        assert_eq!(unavailable_text(Kind::Run), RUN_UNAVAILABLE);
+    }
+
+    #[test]
+    fn an_old_host_refusing_run_says_rerun() {
+        // RC-R11: an older vamd answers the agents text; the model never sees it.
+        let open = check(json!({"kind":"run","open":"c1"})).unwrap();
+        let empty = CopyStore::default();
+        let old = "memory_unavailable: agent search is not available right now; try again later";
+        assert_eq!(
+            recall_answer(&empty, &open, Ok(old.into())),
+            RUN_UNAVAILABLE
+        );
+        let kind = "memory_kind_unavailable: agents is not available in this run";
+        assert_eq!(
+            recall_answer(&empty, &open, Ok(kind.into())),
+            RUN_UNAVAILABLE
+        );
+        // A typed not-found or bad request passes through.
+        let nf = "memory_not_found: no original result for call c1 in this conversation";
+        assert_eq!(recall_answer(&empty, &open, Ok(nf.into())), nf);
+        let bad = "memory_bad_request: offset 9 is past the end (3 bytes)";
+        assert_eq!(recall_answer(&empty, &open, Ok(bad.into())), bad);
+    }
+
+    #[test]
+    fn the_recall_lever_off_keeps_todays_behaviour() {
+        // RC-R12: never forwarded, today's text.
+        let empty = CopyStore::default();
+        let open = check(json!({"kind":"run","open":"c1"})).unwrap();
+        let q = check(json!({"kind":"run","query":"x"})).unwrap();
+        assert!(!wants_host_with(&empty, &open, false));
+        assert!(!wants_host_with(&empty, &q, false));
+        assert!(description_with(&[Kind::Run], false).contains("tool results of this task"));
+        // RC-R13: on, the description reaches past a summary or a restart.
+        let on = description_with(&[Kind::Run], true);
+        assert!(
+            on.contains("of this conversation") && on.contains("before a summary or a restart")
+        );
+    }
+
+    #[test]
+    fn a_run_recall_answer_is_fenced() {
+        // RC-R14 for an opened page; RC-R4: the VM's hits first, repeats dropped, at most limit.
+        let empty = CopyStore::default();
+        let open = check(json!({"kind":"run","open":"c1"})).unwrap();
+        let fenced = recall_answer(&empty, &open, Ok("the original".into()));
+        assert_ne!(fenced, "the original", "fenced as data");
+        assert!(fenced.contains("vam:memory:run"), "{fenced}");
+        let s = store_with(&[("c1", "grep", "alpha one")]);
+        let q = check(json!({"kind":"run","query":"alpha","limit":3})).unwrap();
+        let host = json!({"results": [
+            {"call": "c1", "tool": "grep", "bytes": 9, "snippet": "alpha one"},
+            {"call": "c2", "tool": "read_file", "bytes": 9, "snippet": "alpha two"}
+        ]})
+        .to_string();
+        let out = recall_answer(&s, &q, Ok(host));
+        assert!(out.contains("vam:memory:run"), "{out}");
+        assert_eq!(out.matches("\"call\":\"c1\"").count(), 1, "{out}");
+        assert!(
+            out.find("\"c1\"").unwrap() < out.find("\"c2\"").unwrap(),
+            "{out}"
+        );
+        // Nothing added by vamd: the VM's list, unfenced, as today.
+        let only = recall_answer(&s, &q, Ok(json!({"results": []}).to_string()));
+        assert!(only.starts_with("{\"results\""), "{only}");
+    }
+
+    #[test]
+    fn pages_kind_takes_an_optional_query() {
+        let offered = [Kind::Run, Kind::Pages];
+        assert!(matches!(
+            check_args(&json!({"kind":"pages"}), &offered),
+            Ok(Request::Host {
+                kind: Kind::Pages,
+                ..
+            })
+        ));
+        assert!(matches!(
+            check_args(&json!({"kind":"pages","query":"sales"}), &offered),
+            Ok(Request::Host {
+                kind: Kind::Pages,
+                ..
+            })
+        ));
+        assert!(check_args(&json!({"kind":"pages","open":"c1"}), &offered).is_err());
+        assert!(check_args(&json!({"kind":"run"}), &offered).is_err());
+        let unoffered = check_args(&json!({"kind":"pages"}), &[Kind::Run]).unwrap_err();
+        assert!(unoffered.starts_with("memory_kind_unavailable"));
+        let spec = tool_spec(&offered).unwrap();
+        assert!(spec.input_schema_json.contains("\"pages\""));
+        assert!(spec
+            .description
+            .contains("kind pages: the person's pages in this Space"));
     }
 }

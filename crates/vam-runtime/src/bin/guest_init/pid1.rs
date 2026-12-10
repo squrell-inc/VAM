@@ -566,15 +566,57 @@ pub fn remount_drive9_after_snapshot() {
 #[cfg(not(target_os = "linux"))]
 pub fn remount_drive9_after_snapshot() {}
 
+/// `RNDADDENTROPY`: mix bytes into the kernel's pool and credit them (`_IOW('R', 0x03, int[2])`).
+#[cfg(target_os = "linux")]
+const RNDADDENTROPY: libc::c_ulong = 0x4008_5203;
+/// `RNDRESEEDCRNG`: reseed the kernel's generator from the pool now (`_IO('R', 0x07)`).
+#[cfg(target_os = "linux")]
+const RNDRESEEDCRNG: libc::c_ulong = 0x5207;
+
+/// The `rand_pool_info` header and its bytes, as `RNDADDENTROPY` reads them: the bits to credit,
+/// the byte count, then the bytes (padded to whole words).
+#[cfg(any(target_os = "linux", test))]
+fn rand_pool_info(entropy: &[u8]) -> Vec<u32> {
+    let mut words = vec![0u32; 2 + entropy.len().div_ceil(4)];
+    words[0] = (entropy.len() * 8) as u32;
+    words[1] = entropy.len() as u32;
+    for (i, chunk) in entropy.chunks(4).enumerate() {
+        let mut word = [0u8; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        words[2 + i] = u32::from_ne_bytes(word);
+    }
+    words
+}
+
+/// Gives a restored guest its own random state. Every VM restored from one snapshot starts with
+/// the same kernel generator, and a plain write to `/dev/urandom` is mixed in without a reseed,
+/// so two restores could hand out the same "random" bytes until the kernel reseeds by itself.
+/// The host's bytes are credited with `RNDADDENTROPY` and the generator is reseeded at once with
+/// `RNDRESEEDCRNG`. An error here fails the resume, and the host boots the session cold.
 #[cfg(target_os = "linux")]
 pub fn write_entropy_to_urandom(entropy: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
+    use std::os::fd::AsRawFd;
+    let f = std::fs::OpenOptions::new()
         .write(true)
         .open("/dev/urandom")
         .map_err(|e| format!("open /dev/urandom: {}", e))?;
-    f.write_all(entropy)
-        .map_err(|e| format!("write /dev/urandom: {}", e))
+    let info = rand_pool_info(entropy);
+    // SAFETY: `info` is a live buffer laid out as `struct rand_pool_info` with `buf_size` bytes
+    // after its two-int header; the fd is open for the whole call.
+    if unsafe { libc::ioctl(f.as_raw_fd(), RNDADDENTROPY as _, info.as_ptr()) } != 0 {
+        return Err(format!(
+            "RNDADDENTROPY: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: the request takes no argument.
+    if unsafe { libc::ioctl(f.as_raw_fd(), RNDRESEEDCRNG as _) } != 0 {
+        return Err(format!(
+            "RNDRESEEDCRNG: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -861,6 +903,19 @@ where
 
 #[cfg(test)]
 mod tests {
+    /// The buffer `RNDADDENTROPY` reads: bits credited, byte count, then the bytes.
+    #[test]
+    fn rand_pool_info_layout() {
+        let info = super::rand_pool_info(&[0xAA; 256]);
+        assert_eq!(info.len(), 2 + 64);
+        assert_eq!((info[0], info[1]), (2048, 256));
+        assert!(info[2..].iter().all(|w| *w == 0xAAAA_AAAA));
+        // A length that is not a whole number of words is padded, never cut.
+        let odd = super::rand_pool_info(&[1, 2, 3, 4, 5]);
+        assert_eq!((odd[0], odd[1], odd.len()), (40, 5, 4));
+        assert_eq!(odd[3].to_ne_bytes(), [5, 0, 0, 0]);
+    }
+
     use super::*;
 
     #[cfg(target_os = "linux")]

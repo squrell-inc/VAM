@@ -1217,6 +1217,7 @@ async fn handle_create_session(
         // guest catalog can `load_skill` them (seed_hsp after materialize is host-only).
         let web_enabled = crate::web_admission::session_web_enabled(&store, &session_id, None);
         crate::hsp_store::seed_hsp_skills(&overlay_root, &store, web_enabled)?;
+        crate::pages_skill::seed_or_log(&overlay_root);
         crate::mcp_registry::seed_mcp_skills(
             &overlay_root,
             &store,
@@ -1399,6 +1400,7 @@ async fn handle_create_session(
             // for these rewrites (a non-root vamd gets EACCES otherwise; root does not).
             let mcp_plan = vam_storage::with_skills_writable(&skills_dir, || {
                 crate::hsp_store::seed_hsp_skills(&skills_dir, &store_catalog, web_enabled)?;
+                crate::pages_skill::seed_or_log(&skills_dir);
                 crate::mcp_registry::seed_mcp_skills(
                     &skills_dir,
                     &store_catalog,
@@ -1410,6 +1412,7 @@ async fn handle_create_session(
             // `post_message` and `show` join the builtins, so a skill or MCP tool of the
             // same name fails closed in the merge.
             let mut builtins = crate::session::builtin_tool_catalog();
+            crate::session::gate_image_tools(&mut builtins, &store_catalog, &session_id_catalog);
             builtins.extend(crate::outbox::catalog_entries());
             // In the catalog only for an agent with an explicit allow rule (a same-name skill tool fails closed); a permission
             // rule on `builtin:notifications_list` decides whether it is offered.
@@ -1568,35 +1571,19 @@ async fn handle_create_session(
         }
     };
 
-    // 2. Allocate guest CID. A golden restore runs on the baked CID, which is
-    // reserved in the allocator like any other so a cold session never gets it
-    // (sessions.guest_cid is UNIQUE). A second concurrent golden restore finds it
-    // taken and boots cold instead.
-    let golden_candidate = match golden_candidate {
-        Some(golden) => match cid_allocator.reserve(golden.guest_cid) {
-            Ok(()) => Some(golden),
-            Err(e) => {
-                eprintln!(
-                    "[orchestrator] session '{}' boot path: cold (golden CID {} unavailable: {})",
-                    session_id, golden.guest_cid, e
-                );
-                None
-            }
-        },
-        None => None,
-    };
+    // 2. Allocate the session's slot (RR-R1). Every session, golden or cold, takes a
+    // free CID from the allocator; it keys `sessions.guest_cid` (UNIQUE among live
+    // rows) and the TAP subnet. A golden-restored guest keeps the CID baked into the
+    // snapshot inside the VM: the host never reaches a guest by CID (each VM has its
+    // own vsock socket, loaded with `vsock_override`), so many restores can run at once.
     // Hold the snapshot against eviction until the restore is done.
     let golden_lease = golden_candidate
         .as_ref()
         .map(|g| crate::golden::lease(&g.meta.key));
-    let cid = if let Some(ref golden) = golden_candidate {
-        golden.guest_cid
-    } else {
-        cid_allocator.allocate().map_err(|e| {
-            let _ = store.update_observed_state(&session_id, crate::session::ObservedState::Failed);
-            OrchestratorError::Core(format!("CID allocation failed: {}", e))
-        })?
-    };
+    let cid = cid_allocator.allocate().map_err(|e| {
+        let _ = store.update_observed_state(&session_id, crate::session::ObservedState::Failed);
+        OrchestratorError::Core(format!("CID allocation failed: {}", e))
+    })?;
     let cid_allocated = true;
 
     // --- Network Plane Setup (Milestone N11) ---
@@ -1819,6 +1806,7 @@ async fn handle_create_session(
         let drive9_clone = drive9_image_path.clone();
         let vsock_clone = vsock_uds_path.clone();
         let vmm_factory_restore = vmm_factory.clone();
+        let slot = cid;
         let restore_res = tokio::task::spawn_blocking(move || -> Result<(), OrchestratorError> {
             let _lease = golden_lease;
             let mut vmm = vmm_factory_restore(&vm_id_restore, golden_clone.guest_cid);
@@ -1837,12 +1825,8 @@ async fn handle_create_session(
             } else {
                 crate::reconcile::get_process_start_time(pid)?
             };
-            store_restore.record_vmm(
-                &session_id_restore,
-                pid,
-                start_time,
-                golden_clone.guest_cid,
-            )?;
+            // RR-R3: the row keeps the host slot; the guest runs the baked CID.
+            store_restore.record_vmm(&session_id_restore, pid, start_time, slot)?;
             vmm.detach();
             Ok(())
         })

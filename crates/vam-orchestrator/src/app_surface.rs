@@ -405,6 +405,12 @@ pub const OWN_TOOLS: &[&str] = &[
 /// The read-only side-effect class of a catalog entry (`SIDE_EFFECT_CLASS_READ_ONLY`).
 const SIDE_EFFECT_READ_ONLY: i32 = 1;
 
+/// Whether a tool name can be written between quotes in a generated forbid. The session's gate
+/// builder refuses a catalog that holds a name this rejects (TC-R5), so nothing is skipped.
+pub fn policy_safe_name(name: &str) -> bool {
+    !name.contains('"') && !name.contains('\\')
+}
+
 fn tools_rank(t: &Tools) -> u8 {
     match t {
         Tools::All => 0,
@@ -544,7 +550,7 @@ impl Surface {
                     }
             })
             .map(|(name, _)| name.as_str())
-            .filter(|name| !name.contains('"') && !name.contains('\\'))
+            .filter(|name| policy_safe_name(name))
             .collect();
         names.sort_unstable();
         names.dedup();
