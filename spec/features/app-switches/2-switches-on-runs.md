@@ -64,7 +64,7 @@ Status: met
 Scenario: `a-run-cannot-widen-its-app-switches` (new)
 Status: met
 
-**AS-R19.** WHEN a value in `inputs.surface` is wider than the App's (off → on, deny → owner, off → read for memory, a tool or show value the App does not allow, `read_only` → `all`, `read_only` → a list, a list → `read_only` or `all`), THE SYSTEM SHALL refuse with 400 `surface.<switch> can only narrow the App's setting` and start nothing. Narrowing is: on → off; owner → deny; read → off; `all` → `read_only`; `all` → a list; a list → a sub-list; `show` → a subset. (A list is checked by name only, so from `read_only` it could name a tool that changes things; spec change from the AS2 review, pending owner.)
+**AS-R19.** WHEN a value in `inputs.surface` is wider than the App's (off → on, deny → owner, off → read for memory, a tool or show value the App does not allow, `read_only` → `all`, `read_only` → a list, a list → `read_only` or `all`), THE SYSTEM SHALL refuse with 400 `surface.<switch> can only narrow the App's setting` and start nothing. Narrowing is: on → off; owner → deny; read → off; `all` → `read_only`; `all` → a list; a list → a sub-list; `show` → a subset. (A list is checked by name only, so from `read_only` it could name a tool that changes things; spec change from the AS2 review, approved by Roshan 2026-12-10.)
 Scenario: `a-run-cannot-widen-its-app-switches` (new)
 Status: met
 
