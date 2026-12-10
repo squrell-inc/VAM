@@ -461,6 +461,73 @@ fn erase_space_rows_removes_run_plans() {
 }
 
 #[test]
+fn erase_space_rows_removes_plan_events_of_the_space_only() {
+    let store = SqliteWorkflowStore::in_memory().unwrap();
+    {
+        let conn = store.connection.lock().unwrap();
+        crate::spaces::add_column_if_missing(&conn, "runs", "space_id", "TEXT").unwrap();
+        for (run, space) in [("run-1", "sp_1"), ("run-2", "sp_2")] {
+            conn.execute(
+                "INSERT INTO runs (run_id, state, revision, space_id) VALUES (?1, 'RUNNING', 1, ?2)",
+                params![run, space],
+            )
+            .unwrap();
+        }
+    }
+    let item = json!([{"id": "1", "content": "secret step text", "status": "in_progress", "note": "secret note"}]);
+    write(&store, "t", item.clone());
+    apply_todo_write(
+        &store,
+        &BoardScope {
+            space_id: "sp_2".into(),
+            run_id: "run-2".into(),
+            ..scope("t")
+        },
+        &steps(item),
+    )
+    .unwrap();
+    store
+        .append_outbox_event("run-1", "vam.v1.tool.invoked", "{\"tool\":\"todo_write\"}")
+        .unwrap();
+    assert!(!events(&store, EVENT_SNAPSHOT).is_empty());
+    assert!(!events(&store, EVENT_STEP).is_empty());
+    {
+        let conn = store.connection.lock().unwrap();
+        crate::app_retention::erase_space_rows(&conn, "sp_1").unwrap();
+    }
+    let outbox = store.read_outbox(0).unwrap();
+    let of = |run: &str, ty: &str| {
+        outbox
+            .iter()
+            .filter(|e| e.run_id == run && e.event_type == ty)
+            .count()
+    };
+    assert_eq!(of("run-1", EVENT_SNAPSHOT), 0, "no snapshot left");
+    assert_eq!(of("run-1", EVENT_STEP), 0, "no step event left");
+    assert!(
+        outbox
+            .iter()
+            .all(|e| !e.payload.contains("secret") || e.run_id == "run-2"),
+        "no plan text of the erased Space"
+    );
+    assert_eq!(of("run-1", "vam.v1.tool.invoked"), 1, "other events stay");
+    assert!(
+        of("run-2", EVENT_SNAPSHOT) > 0,
+        "other Space keeps its events"
+    );
+    assert!(of("run-2", EVENT_STEP) > 0);
+    let conn = store.connection.lock().unwrap();
+    let runs: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM runs WHERE space_id = 'sp_1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(runs, 1, "run state stays");
+}
+
+#[test]
 fn board_text_is_not_parsed() {
     let store = SqliteWorkflowStore::in_memory().unwrap();
     // Text that looks like a link, a state, a route or a grant is only text.

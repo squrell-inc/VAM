@@ -97,11 +97,21 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     Ok(())
 }
 
-/// Deletes the board rows of a Space (same transaction as the Space's other rows, TB-R14).
+/// Deletes the board rows of a Space (same transaction as the Space's other rows, TB-R14), and
+/// the plan events its runs left in the outbox: they carry the step text and notes, and the
+/// run-events endpoint would still serve them. The run rows and every other event stay.
 pub(crate) fn delete_rows_of_space(
     connection: &Connection,
     space_id: &str,
 ) -> Result<(), OrchestratorError> {
+    // Before the board rows go: `run_plans.run_id` also names the runs that wrote them.
+    connection.execute(
+        "DELETE FROM workflow_outbox
+         WHERE event_type IN (?2, ?3)
+           AND (run_id IN (SELECT run_id FROM runs WHERE space_id = ?1)
+                OR run_id IN (SELECT run_id FROM run_plans WHERE space_id = ?1))",
+        params![space_id, EVENT_SNAPSHOT, EVENT_STEP],
+    )?;
     connection.execute(
         "DELETE FROM run_plans WHERE space_id = ?1",
         params![space_id],

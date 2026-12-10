@@ -139,5 +139,6 @@ Existing scenarios that must stay green: `todo-is-recited-each-turn-when-enabled
 | 2026-12-10 | TB-R8 | A | coordinator | 398 | A board write that fails in vamd is logged and does not block the call, so the board can lag the guest file. |
 | 2026-12-10 | TB-R3, TB-R9 | A | coordinator | 398 | The call check runs in the guest and again in vamd as a gate refusal, with the normal audit and telemetry denial records. |
 | 2026-12-10 | TB-R13 | A | coordinator | 398 | The rebuild folds only `todo_write` calls whose result is the guest's merged result and whose items pass the call check; plain `plan_from_records` stays the no-rows read fallback. |
+| 2026-12-10 | TB-R5 | A | coordinator | 411 | The guest's 50-step cap on `.vam/agent/todos.json` applies to net growth only: a call is refused when the merged file would exceed 50 steps and the call adds an id not already in the file. A call that only updates existing ids is always allowed, even on a file over 50 (threads of a Space share the file; the host board stays per thread). No per-thread guest scope without a protocol change. |
 
 No class B change.

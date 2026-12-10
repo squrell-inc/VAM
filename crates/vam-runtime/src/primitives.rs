@@ -706,10 +706,15 @@ fn todo_write(args: &Struct) -> Result<String, String> {
         }
     }
 
+    // The file is per workspace, so threads of one Space share it while the host board is per
+    // thread (TB-R5). The cap applies to net growth only: a call that adds no new id is always
+    // allowed, even when another thread (or an older build) left the file over the cap.
+    let mut adds_new_id = false;
     for item in items {
+        adds_new_id |= !existing.contains_key(&item.id);
         existing.insert(item.id.clone(), item);
     }
-    if existing.len() > vam_spec::call_check::TODO_STEPS_MAX {
+    if adds_new_id && existing.len() > vam_spec::call_check::TODO_STEPS_MAX {
         return Err(vam_spec::call_check::todo_board_full_error(existing.len())
             .message()
             .to_string());
@@ -1631,6 +1636,48 @@ mod tests {
         let err = execute_builtin("todo_write", Some(&extra)).unwrap_err();
         assert!(err.to_string().contains("limited to 50 steps"), "{err}");
         assert_eq!(stored_todos(&ws).len(), 50);
+    }
+
+    #[test]
+    fn todo_write_over_cap_file_allows_updates_of_existing_ids_only() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        // A file another thread (or an older build) left with 52 steps.
+        let seeded: Vec<TodoItem> = (0..52)
+            .map(|n| TodoItem {
+                id: format!("{n:02}"),
+                content: "c".into(),
+                status: "pending".into(),
+                assignee: None,
+                note: None,
+            })
+            .collect();
+        fs::create_dir_all(ws.join(".vam/agent")).unwrap();
+        fs::write(
+            ws.join(".vam/agent/todos.json"),
+            serde_json::to_string_pretty(&seeded).unwrap(),
+        )
+        .unwrap();
+        // Completing or canceling an id already in the file is allowed, and keeps every other step.
+        let update = todo_call(vec![
+            vec![("id", "03"), ("content", "d"), ("status", "completed")],
+            vec![("id", "04"), ("content", "d"), ("status", "canceled")],
+        ]);
+        execute_builtin("todo_write", Some(&update)).unwrap();
+        let stored = stored_todos(&ws);
+        assert_eq!(stored.len(), 52);
+        assert_eq!(stored[3].status, "completed");
+        assert_eq!(stored[4].status, "canceled");
+        // A call that adds a new id is refused, even beside an update of an existing id.
+        let grow = todo_call(vec![
+            vec![("id", "05"), ("content", "d"), ("status", "completed")],
+            vec![("id", "new"), ("content", "c"), ("status", "pending")],
+        ]);
+        let err = execute_builtin("todo_write", Some(&grow)).unwrap_err();
+        assert!(err.to_string().contains("limited to 50 steps"), "{err}");
+        let stored = stored_todos(&ws);
+        assert_eq!(stored.len(), 52, "a refused call writes nothing");
+        assert_eq!(stored[5].status, "pending");
     }
 
     #[test]
