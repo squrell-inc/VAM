@@ -4,6 +4,7 @@ description: How a new session gets a running microVM, what is measured, and wha
 status: shipped
 proves:
   - vm-restores-from-the-golden-snapshot
+  - two-sessions-restore-from-the-golden-snapshot-at-once
   - crates/vam-orchestrator/src/golden.rs::bake_waits_for_the_real_guest
 ---
 
@@ -58,6 +59,14 @@ candidate, or the reason to boot cold (`ColdBootReason`, `golden.rs:378`):
 
 On restore, Firecracker loads the snapshot, the session's own image replaces the data drive and the
 guest remounts it (`image_fits_golden_disk`, `golden.rs:426`).
+
+Many sessions can restore at the same time. Each session takes its own slot from the node's CID
+allocator, golden or cold, and `sessions.guest_cid` records that slot. A restored guest keeps the
+guest CID baked into the snapshot (3) inside its VM; the host never reaches a guest by CID, because
+each VM's vsock is its own Unix socket and the restore loads onto the session's socket
+(`vsock_override`). Before RR1 a restore reserved the baked CID itself, so a second session started
+while one was running booted cold. The scenario `two-sessions-restore-from-the-golden-snapshot-at-once`
+starts a second session while the first is still running; both report `data.bootPath: restore`.
 
 ## What was measured
 

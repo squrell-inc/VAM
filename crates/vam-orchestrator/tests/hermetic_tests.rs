@@ -1455,6 +1455,195 @@ async fn test_golden_restore_skips_registration_handshake() {
     let _ = std::fs::remove_dir_all(&drive9);
 }
 
+/// Starts a hermetic manager on a fake golden snapshot; the factory hands out `MockVmm`s that
+/// share `history`, failing `load_snapshot` when `fail_restore` is set.
+fn golden_manager(
+    store: Arc<SqliteWorkflowStore>,
+    cid_allocator: Arc<CidAllocator>,
+    history: Arc<std::sync::Mutex<Vec<String>>>,
+    fail_restore: bool,
+) -> (SessionManager, tokio::task::JoinHandle<()>) {
+    // `sessions.vmm_pid` is unique among live rows, so the second VMM needs a pid of its
+    // own; the test process is a real pid whose start time the manager can read.
+    let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let vmm_factory: VmmFactory = Arc::new(move |_, _| {
+        let mut vmm = MockVmm::with_shared_history(history.clone());
+        if made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            vmm.pid = Some(std::process::id());
+        }
+        if fail_restore {
+            vmm.load_snapshot_error = Some("simulated restore failure".to_string());
+        }
+        Box::new(vmm)
+    });
+    let (manager, cmd_rx) =
+        SessionManager::new(store.clone(), cid_allocator.clone(), vmm_factory.clone());
+    let (workspace_manager, catalog_cache) = drive9_runtime().expect("drive9");
+    let handle = tokio::spawn(run_manager_loop(
+        store.clone(),
+        SecretsVault::for_tests(store),
+        cid_allocator,
+        vmm_factory,
+        workspace_manager,
+        catalog_cache,
+        Arc::new(NetResourcePool::for_tests()),
+        cmd_rx,
+        vam_telemetry::TelemetryCapture::default(),
+    ));
+    (manager, handle)
+}
+
+/// RR-R1, RR-R2, RR-R3, RR-R5: a second session started while a golden-restored one is
+/// still running restores too, on its own slot, and each is reseeded before Running.
+#[tokio::test]
+async fn two_golden_restores_run_at_once() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let drive9 = drive9_guard.path().to_path_buf();
+    std::env::set_var("VAM_DRIVE9_ROOT", &drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    std::env::remove_var("VAM_GOLDEN_GEOMETRY");
+    std::env::set_var("VAM_TIMING", "1");
+    install_fake_golden_snapshot(&drive9);
+
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let cid_allocator = Arc::new(CidAllocator::default());
+    let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (manager, manager_handle) =
+        golden_manager(store.clone(), cid_allocator.clone(), history.clone(), false);
+
+    let mut cids = Vec::new();
+    for n in ["a", "b"] {
+        let session_id = format!("session-rr-{n}");
+        let vm_id = format!("vm-rr-{n}");
+        let vsock_uds_path = format!("/tmp/vam-vsock-{}.socket", vm_id);
+        for port in 52..=55 {
+            let _ = std::fs::remove_file(format!("{}_{port}", vsock_uds_path));
+        }
+        tokio::spawn(mock_vsock_guest_for_restore(vsock_uds_path));
+        let timer = vam_orchestrator::timing::PhaseTimer::shared(
+            format!("run-rr-{n}"),
+            session_id.clone(),
+            format!("workspace-rr-{n}"),
+        );
+        manager
+            .create_session(
+                session_id.clone(),
+                None,
+                vm_id,
+                format!("workspace-rr-{n}"),
+                "default".to_string(),
+                Some(timer.clone()),
+            )
+            .await
+            .unwrap();
+        // Session a stays Running while b starts: nothing terminates it.
+        let record = store.load_session(&session_id).unwrap();
+        assert_eq!(
+            record.observed_state,
+            ObservedState::Running,
+            "{session_id}"
+        );
+        let steps = timer.lock().unwrap().step_labels();
+        assert!(
+            steps.contains(&"snapshot_reseed"),
+            "{session_id} not reseeded"
+        );
+        cids.push(record.guest_cid.expect("slot recorded"));
+    }
+
+    let hist = history.lock().unwrap().clone();
+    assert_eq!(
+        hist.iter()
+            .filter(|h| h.starts_with("load_snapshot:"))
+            .count(),
+        2,
+        "both sessions restore: {hist:?}"
+    );
+    assert!(
+        !hist.iter().any(|h| h == "configure_hardware"),
+        "no cold boot"
+    );
+    assert_ne!(cids[0], cids[1], "each live session has its own slot");
+    assert!(cids.iter().all(|c| cid_allocator.is_allocated(*c)));
+
+    drop(manager);
+    manager_handle.await.unwrap();
+}
+
+/// RR-R4: a failed restore boots cold on the slot it already took; no second slot.
+#[tokio::test]
+async fn failed_restore_boots_cold_on_the_same_slot() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let drive9 = drive9_guard.path().to_path_buf();
+    std::env::set_var("VAM_DRIVE9_ROOT", &drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    std::env::remove_var("VAM_GOLDEN_GEOMETRY");
+    install_fake_golden_snapshot(&drive9);
+
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let cid_allocator = Arc::new(CidAllocator::default());
+    let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (manager, manager_handle) =
+        golden_manager(store.clone(), cid_allocator.clone(), history.clone(), true);
+
+    let session_id = "session-rr-fail";
+    let vm_id = "vm-rr-fail";
+    let vsock_uds_path_with_port = format!("/tmp/vam-vsock-{}.socket_52", vm_id);
+    let _ = std::fs::remove_file(&vsock_uds_path_with_port);
+    tokio::spawn(async move {
+        let mut stream = None;
+        for _ in 0..200 {
+            if let Ok(s) = UnixStream::connect(&vsock_uds_path_with_port).await {
+                stream = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let stream = stream.expect("handshake connect");
+        vam_vsock::run_guest_registration(stream, "vm-rr-fail", 3)
+            .await
+            .expect("registration");
+    });
+
+    manager
+        .create_session(
+            session_id.to_string(),
+            None,
+            vm_id.to_string(),
+            "workspace-rr-fail".to_string(),
+            "default".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let record = store.load_session(session_id).unwrap();
+    assert_eq!(record.observed_state, ObservedState::Running);
+    let hist = history.lock().unwrap().clone();
+    assert!(
+        hist.iter().any(|h| h.starts_with("load_snapshot:")),
+        "restore tried"
+    );
+    assert!(
+        hist.iter().any(|h| h == "configure_hardware"),
+        "then cold boot"
+    );
+    let slot = record.guest_cid.expect("slot recorded");
+    assert!(cid_allocator.is_allocated(slot));
+    // A fresh allocator hands out its lowest free CID first; one slot only.
+    assert!(
+        !cid_allocator.is_allocated(slot + 1),
+        "no second slot taken"
+    );
+
+    drop(manager);
+    manager_handle.await.unwrap();
+}
+
 #[tokio::test]
 async fn test_geometry_mismatch_falls_back_to_cold_boot() {
     let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
