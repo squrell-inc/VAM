@@ -4779,8 +4779,31 @@ async fn resume_run_after_hitl_decision(
     if let Err(message) =
         settle_park_write(store.as_ref(), &record.run_id, &record.session_id).await
     {
-        fail_parked_resume(&manager, store.as_ref(), &record.run_id, None, &message).await;
-        return Err(OrchestratorError::Core(message));
+        // Every suspend failure falls back (SU-R8): take the paused VM down, drop the snapshot
+        // and resume on a fresh VM as today.
+        tracing::warn!(
+            "[suspend] run '{}': {message}; taking the VM down and resuming the old way",
+            record.run_id
+        );
+        if let Err(e) = manager.terminate_session(record.session_id.clone()).await {
+            tracing::warn!(
+                "[suspend] run '{}': could not take the parked VM down: {e}",
+                record.run_id
+            );
+        }
+        if let Err(e) =
+            crate::suspend::delete(store.as_ref(), &crate::suspend::node_root(), &record.run_id)
+        {
+            tracing::warn!(
+                "[suspend] run '{}': could not drop the snapshot: {e}",
+                record.run_id
+            );
+        }
+        crate::suspend::add_note_logged(
+            store.as_ref(),
+            &record.run_id,
+            "suspend fell back: the park was still saving the machine",
+        );
     }
 
     let prior = store.load_session(&record.session_id)?;

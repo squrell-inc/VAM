@@ -185,7 +185,7 @@ async fn prepare_suspended_boot(
     let mem_dir = workspace_manager
         .layout()
         .session_dir(session_id)
-        .join("suspend-resume");
+        .join(crate::suspend::RESUME_MEMORY_DIR);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

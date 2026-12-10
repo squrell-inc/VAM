@@ -441,7 +441,36 @@ pub fn startup_cleanup(
     drop(statement);
     let rows = drop_rows(&connection, drive9_root, &half_done)?;
     let ended = drop_finished_runs(&connection)?;
-    Ok(rows + ended + sweep_orphan_folders(&connection, drive9_root)?)
+    let plain = remove_decrypted_leftovers(drive9_root);
+    Ok(rows + ended + plain + sweep_orphan_folders(&connection, drive9_root)?)
+}
+
+/// The folder a resume decrypts the memory file into, inside the new session's folder.
+pub const RESUME_MEMORY_DIR: &str = "suspend-resume";
+
+/// Deletes every `suspend-resume` folder under `sessions/*` and `kept/*`: a decrypted memory
+/// file a crashed resume left there must not outlive the restart (it runs before the dead
+/// session trees are settled, so a failed settle never keeps one under `kept/`).
+fn remove_decrypted_leftovers(drive9_root: &Path) -> usize {
+    let mut removed = 0;
+    for parent in [drive9_root.join("sessions"), drive9_root.join("kept")] {
+        let Ok(entries) = fs::read_dir(&parent) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path().join(RESUME_MEMORY_DIR);
+            if dir.is_dir() {
+                match fs::remove_dir_all(&dir) {
+                    Ok(()) => removed += 1,
+                    Err(e) => tracing::warn!(
+                        "[suspend] could not delete decrypted leftovers {}: {e}",
+                        dir.display()
+                    ),
+                }
+            }
+        }
+    }
+    removed
 }
 
 /// In each sweeper pass: deletes snapshots past `expires_at` (row and folder) and folders with no
@@ -1759,5 +1788,25 @@ mod tests {
                 "resumed from suspend (snapshot age 0 s)".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn startup_cleanup_removes_decrypted_memory_left_by_a_crashed_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        for parent in ["sessions/s1", "kept/k1"] {
+            let dir = root.path().join(parent).join(RESUME_MEMORY_DIR);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(MEMORY_FILE), MARKER).unwrap();
+        }
+        fs::write(root.path().join("sessions/s1/drive9.ext4"), b"disk").unwrap();
+        startup_cleanup(&store, root.path()).unwrap();
+        assert!(!root
+            .path()
+            .join("sessions/s1")
+            .join(RESUME_MEMORY_DIR)
+            .exists());
+        assert!(!root.path().join("kept/k1").join(RESUME_MEMORY_DIR).exists());
+        assert!(root.path().join("sessions/s1/drive9.ext4").exists());
     }
 }
