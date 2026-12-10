@@ -39,6 +39,7 @@ warm across runs and calls, and Claude keeps its thinking between tool calls. Ph
 |---|---|---|
 | HB1 | Measure and room | 2026-12-09, VAM #386 (fb2e5c4), spec verified |
 | HB2 | Cache stays warm | 2026-12-09, VAM #387 (846ccf8), spec verified; paid check HB-R25 pending (manual) |
+| HB3 | Claude keeps its thinking | 2026-12-10, VAM #389 (4e1f019), spec verified; paid check HB-R40 pending (manual) |
 
 ### Phase HB1 — Measure and room
 
