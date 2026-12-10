@@ -702,7 +702,17 @@ pub async fn sweep_keep_warm_with(
             }
         }
 
-        match store.workspace_reservation(&candidate.workspace_id)? {
+        let reservation = match store.workspace_reservation(&candidate.workspace_id) {
+            Ok(r) => r,
+            Err(e) => {
+                // No plaintext memory may outlive this pass under a WRITING row.
+                if written.is_some() {
+                    drop_snapshot(store, &candidate.run_id);
+                }
+                return Err(e);
+            }
+        };
+        match reservation {
             Some(existing) if existing.run_id == candidate.run_id => {
                 if let (Some(park), Some(snapshot)) = (suspend, written) {
                     suspend_finish(store, park, &candidate.run_id, snapshot).await;
@@ -726,11 +736,16 @@ pub async fn sweep_keep_warm_with(
             None => {}
         }
 
-        store.reserve_workspace(
+        if let Err(e) = store.reserve_workspace(
             &candidate.workspace_id,
             &candidate.run_id,
             candidate.reservation_expires_at,
-        )?;
+        ) {
+            if written.is_some() {
+                drop_snapshot(store, &candidate.run_id);
+            }
+            return Err(e);
+        }
         // Encrypt and seal the snapshot last: the run is parked either way, so a failure here
         // only costs the snapshot (SU-R14).
         if let (Some(park), Some(snapshot)) = (suspend, written) {

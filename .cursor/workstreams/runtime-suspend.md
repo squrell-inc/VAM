@@ -76,3 +76,6 @@ CI lines: waves 1-2 `CI: tests=vam-orchestrator`; waves 3-4 `CI: scenarios=a-par
 
 - Where the receipt lines go: default, the existing receipt notes list, no new receipt field.
 - If the guest needs a change for the reseed (wave 3): default, make it with a guest unit test and add "rebuild the guest image" to the deploy note.
+- Wave 3 must handle a decision that arrives while the park is writing (row `WRITING`, VM paused): wait for the park to finish, then resume from the snapshot, or fall back; never resume into the paused VM the sweeper is about to kill. The suspend write also runs inline in the manager loop; keep it short or move it off the loop.
+- Wave 3 must persist the `suspend skipped: <reason>` reason for the receipt (wave 2 only logs it; no receipt notes list exists).
+- Background-work eligibility is a stub (`background_work: false`): no background process or worker state exists yet (design/long-work.md is design only). Wire it when that lands.
