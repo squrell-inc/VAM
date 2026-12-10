@@ -41,6 +41,9 @@
 //! - `systemAt`: `{ index, contains, lacks }` (or a list of them): the `system` message at that
 //!   position, counted from 0 among system messages, holds every `contains` text and none of the
 //!   `lacks` texts. A missing message lacks everything.
+//! - `replayedThinking` / `effort` (HB3): the request replays a thinking block with this signature, or
+//!   carries this `output_config.effort` (`none`: carries none). They read the wire options of a mock that
+//!   stands in for a `claude-*` model on the Anthropic path (a node that serves such a model as the mock).
 //! - `afterTool` / `notAfterTool`: a tool result from this tool does (or does not) appear among the
 //!   messages after the labelled message and before the last one. Without a labelled message the
 //!   scope is the whole conversation.
@@ -55,6 +58,9 @@
 //! rule index counted from zero, `<step>` the active label (`nostep` when none) and `<n>` the number
 //! of assistant tool calls already in the request, so repeated runs of one script produce the same
 //! ids and no two calls of a thread share one.
+//!
+//! On that path a reply may also set `thinking {text, signature, fillerBytes}`, `redactedThinking` and
+//! `inputTransformations`: they ride host-only, exactly like the Anthropic provider's parsed blocks.
 //!
 //! **Trace.** Each scripted request reports one `MockTrace` (rule matched, or why nothing matched)
 //! to the callback set with `MockProvider::with_trace`; vamd turns it into a run event.
@@ -131,6 +137,20 @@ pub struct MockCondition {
     /// `contains` text and none of the `lacks` texts (HB2). A missing message holds nothing, so
     /// it lacks everything. One entry or a list (all must hold).
     pub system_at: Option<OneOrMany<MockSystemAt>>,
+    /// The request replays a thinking block with this signature (HB3). Only a mock standing in
+    /// for a Claude model on the Anthropic path (`claude-*`) ever replays one.
+    pub replayed_thinking: Option<String>,
+    /// The request carries this `output_config.effort`; `none` holds when it carries none (HB3).
+    pub effort: Option<String>,
+}
+
+/// What a request's wire options say, for the conditions that read them (HB3).
+#[derive(Debug, Clone, Default)]
+pub struct WireFacts {
+    /// Signatures of the thinking blocks the request replays.
+    pub replayed_signatures: Vec<String>,
+    /// The `output_config.effort` the request carries.
+    pub effort: Option<String>,
 }
 
 /// `systemAt`: see [`MockCondition::system_at`].
@@ -220,6 +240,23 @@ pub struct MockReply {
     pub reasoning: Option<String>,
     /// What the reply reports as usage, in place of the estimate (HB1 cache scenarios).
     pub usage: Option<MockUsage>,
+    /// A thinking block with a signature, on a Claude-path mock (HB3). Kept on the host only.
+    pub thinking: Option<MockThinking>,
+    /// A redacted thinking block with this `data` (HB3).
+    pub redacted_thinking: Option<String>,
+    /// The `input_transformations` the response reports (HB3), e.g. `{"type": "thinking_dropped"}`.
+    #[serde(default)]
+    pub input_transformations: Vec<serde_json::Value>,
+}
+
+/// `thinking`: the text and signature of the reply's thinking block. `fillerBytes` pads the text.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MockThinking {
+    pub text: String,
+    pub signature: String,
+    #[serde(default)]
+    pub filler_bytes: usize,
 }
 
 /// `usage`: `promptTokens` replaces the estimate; `cacheReadTokens` and `cacheWriteTokens` are
@@ -380,7 +417,19 @@ pub fn plan_with_trace_for(
     resampled: bool,
     model: Option<&str>,
 ) -> (Result<MockPlan, MockMatchError>, MockTrace) {
-    let planned = plan_reply_for(script, tools, messages, resampled, model);
+    plan_with_trace_with(script, tools, messages, resampled, model, None)
+}
+
+/// As [`plan_with_trace_for`], with what the request's wire options say (HB3).
+pub fn plan_with_trace_with(
+    script: &MockScript,
+    tools: &[ToolSpec],
+    messages: &[ChatMessage],
+    resampled: bool,
+    model: Option<&str>,
+    facts: Option<&WireFacts>,
+) -> (Result<MockPlan, MockMatchError>, MockTrace) {
+    let planned = plan_reply_with(script, tools, messages, resampled, model, facts);
     let trace = match &planned {
         Ok(plan) => MockTrace::RuleMatched {
             script: script.id.clone(),
@@ -428,6 +477,10 @@ pub struct MockPlan {
     pub cache_write_tokens: i32,
     /// The reply reports no cache fields.
     pub cache_unknown: bool,
+    /// The thinking block, redacted block and reported transformations of a Claude-path reply.
+    pub thinking: Option<MockThinking>,
+    pub redacted_thinking: Option<String>,
+    pub input_transformations: Vec<serde_json::Value>,
 }
 
 impl MockScripts {
@@ -590,6 +643,9 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
             || reply.filler_bytes.is_some()
             || reply.reasoning.is_some()
             || reply.delay_ms.is_some()
+            || reply.thinking.is_some()
+            || reply.redacted_thinking.is_some()
+            || !reply.input_transformations.is_empty()
         {
             return Err(
                 "fail is the whole reply; it cannot be combined with other keys".to_string(),
@@ -599,6 +655,14 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
     }
     if reply.reasoning.as_deref() == Some("") {
         return Err("reasoning must not be empty".to_string());
+    }
+    if let Some(t) = &reply.thinking {
+        if t.signature.is_empty() {
+            return Err("thinking needs a signature".to_string());
+        }
+    }
+    if reply.redacted_thinking.as_deref() == Some("") {
+        return Err("redactedThinking must not be empty".to_string());
     }
     if reply.text.is_none() && reply.tool_call.is_none() && reply.filler_bytes.is_none() {
         return Err("reply sets no text, toolCall or fillerBytes".to_string());
@@ -678,9 +742,22 @@ pub fn plan_reply_for(
     resampled: bool,
     model: Option<&str>,
 ) -> Result<MockPlan, MockMatchError> {
+    plan_reply_with(script, tools, messages, resampled, model, None)
+}
+
+/// As [`plan_reply_for`], with what the request's wire options say (HB3).
+pub fn plan_reply_with(
+    script: &MockScript,
+    tools: &[ToolSpec],
+    messages: &[ChatMessage],
+    resampled: bool,
+    model: Option<&str>,
+    facts: Option<&WireFacts>,
+) -> Result<MockPlan, MockMatchError> {
     let mut history = History::new(messages);
     history.resampled = resampled;
     history.model = model;
+    history.facts = facts;
     let last = messages.last();
     for (index, rule) in script.rules.iter().enumerate() {
         if condition_holds(&rule.when, &history, messages, tools, last) {
@@ -710,6 +787,8 @@ struct History<'a> {
     resampled: bool,
     /// The model the request is for, when the caller knows it.
     model: Option<&'a str>,
+    /// What the request's wire options say (HB3), when the caller knows it.
+    facts: Option<&'a WireFacts>,
 }
 
 impl<'a> History<'a> {
@@ -749,6 +828,7 @@ impl<'a> History<'a> {
             earlier_tools,
             resampled: false,
             model: None,
+            facts: None,
         }
     }
 }
@@ -820,6 +900,19 @@ fn condition_holds(
                     .any(|m| m.role == "system" && m.content.contains(needle.as_str()))
             })
         })
+        && when.replayed_thinking.as_deref().is_none_or(|sig| {
+            history
+                .facts
+                .is_some_and(|f| f.replayed_signatures.iter().any(|s| s == sig))
+        })
+        && when.effort.as_deref().is_none_or(|want| {
+            let sent = history.facts.and_then(|f| f.effort.as_deref());
+            if want == "none" {
+                sent.is_none()
+            } else {
+                sent == Some(want)
+            }
+        })
         && when
             .system_at
             .as_ref()
@@ -854,6 +947,9 @@ fn build_plan(
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             cache_unknown: false,
+            thinking: None,
+            redacted_thinking: None,
+            input_transformations: Vec::new(),
         });
     }
     let mut text = reply.text.clone().unwrap_or_default();
@@ -935,6 +1031,9 @@ fn build_plan(
             usage.cache_write_tokens.max(0)
         },
         cache_unknown,
+        thinking: reply.thinking.clone(),
+        redacted_thinking: reply.redacted_thinking.clone(),
+        input_transformations: reply.input_transformations.clone(),
     })
 }
 

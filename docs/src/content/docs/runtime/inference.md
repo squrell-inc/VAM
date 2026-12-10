@@ -109,6 +109,38 @@ provider sends both system messages as they are, with its own marking rule. Prov
 `two_people_send_the_same_static_block`, `moving_mark_sits_before_the_recitation_note` and
 `openai_body_keeps_both_system_messages`, and by the scenario `the-pinned-brief-rides-in-the-second-system-message`.
 
+## Claude keeps its thinking
+
+Claude thinks between tool calls, and the Messages API requires the assistant's earlier content blocks to be sent
+back unchanged. The Anthropic provider reads every block of a reply (thinking, redacted thinking, text, tool use)
+in order and leaves the list in a host-only slot; nothing about it goes to the guest, the thread, the receipt or
+any log, and the broker treats the thinking blocks as opaque bytes. The broker stores each reply in memory, per
+session (at most 32 replies of 64 KiB each, oldest first out), found again by the digest of the reply as the guest
+saw it or by a call id. The next request sends the stored blocks in place of the rebuilt message. A reply with no
+thinking is stored the same way and replays as the same bytes the rebuild would have written.
+
+Every such request carries `thinking: {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior":
+"drop_block"}}` and the header `anthropic-beta: thinking-binding-controls-2026-08-01`, always together. VAM edits
+its own history (compaction, clearing, a resumed run), and with `drop_block` the API drops a stored block whose
+prefix changed instead of failing. The response lists each drop in `input_transformations`, and
+`inference.completed` carries the count as the note `thinking_dropped:n`. If the endpoint answers 400 naming the
+header, `block_binding` or `thinking`, the request goes once more without them and without replayed blocks, the
+model is remembered for the life of the vamd process, and the note is `thinking_binding_downgraded`.
+
+Notes on `inference.completed` (field `adapterNotes`): `reply_too_large` (the reply was over 64 KiB and not
+stored), `reasoning_missing:n` (n assistant messages were rebuilt because nothing was stored, for example after a
+vamd restart), `thinking_dropped:n`, `thinking_binding_downgraded`, `thinking_off_unsupported` and
+`effort_unsupported`. `reasoningMode` is `keep` on every such request, and `reasoningBytes` is the size of the stored
+thinking blocks. `adapter.thinking: off` cannot be honoured on Claude 5.5 (the API refuses to disable thinking), so
+the request goes as normal and the note says so. `adapter.effort` `low`, `medium` and `high` go out as
+`output_config.effort`; `default` sends nothing and any other value is not sent (`effort_unsupported`). Gateway and
+OpenAI-compatible requests, Claude through a gateway included, are unchanged. Proved by the scenarios
+`claude-thinking-is-replayed-on-the-next-request`, `claude-thinking-never-reaches-the-guest`,
+`a-claude-reply-too-large-to-keep-is-noted-and-the-run-goes-on`, `dropped-claude-thinking-is-counted-on-the-event`,
+`claude-effort-is-sent-only-when-the-run-sets-it` and `claude-thinking-off-is-noted-and-still-replayed` (the test
+node serves a `claude-*` model from the scripted mock on this same path), and by unit tests in `provider.rs` and
+`wire.rs`.
+
 ## The mock model
 
 A node started for tests reads scripted replies from `VAMD_E2E_MOCK_SCRIPTS`
@@ -119,5 +151,5 @@ The benchmark runner can run on it; a mock result proves the runner, not a model
 
 ## Not proved
 
-- The Anthropic and OpenAI providers against the live APIs: no test calls them.
+- The Anthropic and OpenAI providers against the live APIs: no test calls them. One run by hand does for Claude thinking (`claude-thinking-survives-a-real-tool-loop`).
 - The adapter behaviour of each open-weight model: only the profile name on the receipt is proved.
