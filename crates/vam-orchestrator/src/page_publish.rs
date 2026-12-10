@@ -1506,6 +1506,7 @@ pub fn page_card_offers(kind: &str, schedule_offered: bool) -> Vec<&'static str>
 
 /// The `outbox.card` event of a published page (PG-R21): the host's own card, so a republish in
 /// the same run replaces it where it stands (`card_id`).
+#[allow(clippy::too_many_arguments)]
 pub fn append_page_card(
     store: &SqliteWorkflowStore,
     run_id: &str,
