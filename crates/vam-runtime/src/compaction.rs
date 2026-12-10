@@ -120,16 +120,18 @@ impl UsageTracker {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cut {
     pub keep_from: usize,
+    /// Leading system messages (one or two): the host indexes the messages after them.
+    pub lead: usize,
 }
 
 impl Cut {
-    /// The index the host's hint uses: among the messages after the system one.
+    /// The index the host's hint uses: among the messages after the system ones.
     pub fn hint_index(&self) -> u32 {
-        (self.keep_from - 1) as u32
+        (self.keep_from - self.lead) as u32
     }
 }
 
-/// Where to cut `messages` (system message first). `task_user` is the index of
+/// Where to cut `messages` (system messages first). `task_user` is the index of
 /// the current user message, if known. `window` is in tokens. `None` when
 /// there is nothing to summarise.
 pub fn plan_cut(
@@ -138,11 +140,13 @@ pub fn plan_cut(
     window: Option<u64>,
     keep_rounds: usize,
 ) -> Option<Cut> {
-    if messages.len() < 3 || messages.first().map(|m| m.role.as_str()) != Some("system") {
+    // The leading system messages (one or two, HB-R23) are the prompt: never summarised.
+    let lead = crate::instruction::leading_system_count(messages);
+    if lead == 0 || messages.len() < lead + 2 {
         return None;
     }
     // Valid boundaries: not a tool result, and something before it to summarise.
-    let boundaries: Vec<usize> = (2..messages.len())
+    let boundaries: Vec<usize> = (lead + 1..messages.len())
         .filter(|i| messages[*i].role != "tool")
         .collect();
     if boundaries.is_empty() {
@@ -177,7 +181,10 @@ pub fn plan_cut(
             None => break,
         }
     }
-    Some(Cut { keep_from: start })
+    Some(Cut {
+        keep_from: start,
+        lead,
+    })
 }
 
 /// The tool results of one round together may take at most this share of the
@@ -228,15 +235,16 @@ pub fn cap_round_results(round: &mut [ChatMessage], window: Option<u64>) -> usiz
     cut
 }
 
-/// The messages after a compaction: the system message, the summary, the tail.
+/// The messages after a compaction: the system messages, the summary, the tail.
 pub fn compacted_messages(
     messages: &[ChatMessage],
     cut: Cut,
     summary_text: &str,
 ) -> Vec<ChatMessage> {
-    let summary = spec::summary_message(summary_text, &messages[1..cut.keep_from]);
-    let mut out = Vec::with_capacity(messages.len() - cut.keep_from + 2);
-    out.push(messages[0].clone());
+    let lead = crate::instruction::leading_system_count(messages);
+    let summary = spec::summary_message(summary_text, &messages[lead..cut.keep_from]);
+    let mut out = Vec::with_capacity(messages.len() - cut.keep_from + lead + 1);
+    out.extend_from_slice(&messages[..lead]);
     out.push(summary);
     out.extend_from_slice(&messages[cut.keep_from..]);
     out
@@ -357,6 +365,22 @@ mod tests {
         assert_eq!(cut.keep_from, 2 + 2 * 2);
         assert_ne!(msgs[cut.keep_from].role, "tool");
         assert_eq!(cut.hint_index() as usize, cut.keep_from - 1);
+    }
+
+    #[test]
+    fn the_hint_index_skips_both_leading_system_messages() {
+        let mut msgs = vec![
+            m("system", "static"),
+            m("system", "per run"),
+            m("user", "task"),
+        ];
+        for i in 0..6 {
+            msgs.push(call(&format!("c{i}")));
+            msgs.push(result(&format!("c{i}"), "ok"));
+        }
+        let cut = plan_cut(&msgs, Some(2), Some(100_000), KEEP_ROUNDS).unwrap();
+        assert_eq!(cut.lead, 2);
+        assert_eq!(cut.hint_index() as usize, cut.keep_from - 2);
     }
 
     #[test]
@@ -494,7 +518,10 @@ mod tests {
             m("assistant", "ok"),
             m("user", "now"),
         ];
-        let cut = Cut { keep_from: 3 };
+        let cut = Cut {
+            keep_from: 3,
+            lead: 1,
+        };
         let out = compacted_messages(&msgs, cut, "Summary: ok.");
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].role, "system");
@@ -511,5 +538,27 @@ mod tests {
         assert_eq!(req.len(), 4);
         assert!(spec::is_instruction(&req[3]));
         assert!(req[3].content.contains("- [ ] a"));
+    }
+
+    #[test]
+    fn compaction_keeps_both_system_messages() {
+        let mut messages = vec![
+            m("system", "STATIC"),
+            m("system", "PER RUN"),
+            m("user", "task"),
+        ];
+        for n in 0..6 {
+            messages.push(m("assistant", &format!("step {n} {}", "x".repeat(4000))));
+            messages.push(m("user", &format!("more {n}")));
+        }
+        let cut = plan_cut(&messages, Some(2), Some(2_000), 1).expect("a cut");
+        assert!(cut.keep_from > 2, "the cut never falls inside the prompt");
+        let out = compacted_messages(&messages, cut, "SUMMARY");
+        assert_eq!(out[0].content, "STATIC");
+        assert_eq!(out[1].content, "PER RUN");
+        assert_eq!(out[2].role, "user");
+        assert!(out[2].content.contains("SUMMARY"));
+        assert_eq!(out.iter().filter(|m| m.role == "system").count(), 2);
+        assert!(!out[2].content.contains("PER RUN"));
     }
 }

@@ -11,6 +11,8 @@ proves:
   - receipt-shows-an-effect-settled-by-a-check
   - receipt-counts-an-unknown-effect-it-could-not-check
   - receipt-names-the-isolation-the-run-had
+  - a-run-receipt-shows-cache-read-write-and-hit-ratio
+  - a-run-without-cache-fields-has-no-hit-ratio
   - node-reports-the-isolation-it-runs
   - crates/vam-cli/tests/receipt_cli.rs
   - crates/vam-orchestrator/tests/node_signing_keys_tests.rs
@@ -120,9 +122,33 @@ ids, agent URNs, states and digests, never a message or a reply.
 `{"loop": {"detect": true}}`; absent when none). The digest is the SHA-256 of the
 canonical form of the profile, version and the full switch tree, which stays on
 the run record, so a changed switch changes the digest. `vam receipt show` prints
-`Harness: base v0.1.0 (overrides: loop.detect=true)`. The field is signed like the
+`Harness: base v0.1.1 (overrides: loop.detect=true)`. The field is signed like the
 rest of the host tier; a receipt issued before this field existed has no
 `harness` key and still verifies.
+
+## Prompt cache metering
+
+Each served model in `receipt.model[]` carries `cacheReadTokens` and `cacheWriteTokens`: the
+prompt tokens the provider read from its cache and wrote to it, summed over the run's calls to
+that model. `metering` carries the run's totals under the same names. A provider that reports
+nothing about the cache adds 0.
+
+`metering.cacheHitPermille` is `floor(cacheReadTokens x 1000 / promptTokens)`, an integer from 0
+to 1000. Prompt tokens already include cache reads and writes, so it is a true share. It is left
+out when no call of the run reported cache fields, or when the run has no prompt tokens: a missing
+ratio means "not known", never 0. The node counts the calls that reported cache fields to tell a
+reported 0 from no report; rows written before this field read as not reported.
+
+```json
+"metering": {"promptTokens": 20000, "completionTokens": 12, "approvals": 0, "turns": 1,
+             "cacheReadTokens": 15120, "cacheWriteTokens": 1230, "cacheHitPermille": 756}
+```
+
+`vam receipt show` adds one line to its Metering section when the ratio is present, the percent
+rounded down and the counts with thousands separators:
+`Cache: 75% (read 15,120 / written 1,230)`. With no ratio there is no cache line. The fields are
+signed like the rest of the host tier and were added without changing any other field, so
+receipts issued before them still verify.
 
 ## Show a receipt
 

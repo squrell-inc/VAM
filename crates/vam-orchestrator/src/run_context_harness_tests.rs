@@ -47,7 +47,7 @@ fn a_run_without_harness_gets_the_base_record() {
     resolve_harness(&mut spec).expect("resolve");
     let rec = stored(&spec);
     assert_eq!(rec["profile"], "base");
-    assert_eq!(rec["version"], "0.1.0");
+    assert_eq!(rec["version"], "0.1.1");
     assert!(rec["digest"].as_str().unwrap().starts_with("sha256:"));
     assert!(rec.get("overrides").is_none());
     let read = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).expect("guest");
@@ -149,7 +149,7 @@ fn a_named_profile_is_stored_with_its_values_and_its_own_digest() {
     resolve_harness(&mut spec).expect("resolve");
     let rec = stored(&spec);
     assert_eq!(rec["profile"], "open-small");
-    assert_eq!(rec["version"], "0.1.0");
+    assert_eq!(rec["version"], "0.1.1");
     assert!(rec.get("overrides").is_none());
     assert_ne!(rec["digest"], stored(&base)["digest"]);
     let read = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref()).expect("guest");

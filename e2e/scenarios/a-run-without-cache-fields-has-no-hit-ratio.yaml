@@ -1,0 +1,33 @@
+# Proves: HB-R3, HB-R5, HB-R7
+id: a-run-without-cache-fields-has-no-hit-ratio
+title: A run whose model reports no cache fields has cache counts of 0, no hit ratio and no cache line
+tags: [chat]
+needs: process
+description: >
+  The mock model reports usage with no cache fields at all. The receipt's served model and its
+  metering read 0 for cache read and write, metering has no cacheHitPermille, and
+  `vam receipt show` prints no cache line.
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: "e2e-step:uncached Say hi"
+  - expect: { run: succeeded }
+then:
+  - expect:
+      receipt:
+        fields:
+          receipt.model.0.cacheReadTokens: 0
+          receipt.model.0.cacheWriteTokens: 0
+          receipt.metering.cacheReadTokens: 0
+          receipt.metering.cacheWriteTokens: 0
+          receipt.metering.cacheHitPermille: { absent: true }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+  - cli: { as: org-admin, args: [receipt, show, "{{run}}"], root: { from: version/empty }, exit: ok, contains: ["## Metering"], absent: ["Cache:"] }
+guards:
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-cli/src/cmd/receipt.rs
+mock:
+  - when: { step: uncached }
+    reply: { text: hi, usage: { cacheFields: false } }
+status: active

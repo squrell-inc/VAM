@@ -6,7 +6,7 @@
 //! replaces the caller's object in the stored `RunSpec.inputs.harness`:
 //!
 //! ```json
-//! {"profile":"base","version":"0.1.0","digest":"sha256:...",
+//! {"profile":"base","version":"0.1.1","digest":"sha256:...",
 //!  "overrides":{"loop":{"detect":true}},
 //!  "switches":{"adapter":{...},"tools":{...},...,"sampling":{...}}}
 //! ```
@@ -55,10 +55,10 @@ pub const PROFILE_BASE: &str = "base";
 pub const PROFILE_OPEN_STRONG: &str = "open-strong";
 /// Third default profile, for small open-weight models (Qwen).
 pub const PROFILE_OPEN_SMALL: &str = "open-small";
-/// Version of the `base` profile: today's behaviour.
-pub const BASE_VERSION: &str = "0.1.0";
-/// Version of both open profiles.
-pub const OPEN_VERSION: &str = "0.1.0";
+/// Version of the `base` profile. 0.1.1 (HB1): output room is the model's cap.
+pub const BASE_VERSION: &str = "0.1.1";
+/// Version of both open profiles. 0.1.1 (HB1): they start from the default sampling.
+pub const OPEN_VERSION: &str = "0.1.1";
 /// The run-input key.
 pub const INPUT_KEY: &str = "harness";
 
@@ -96,7 +96,7 @@ pub enum HarnessError {
     Canon(String),
 }
 
-/// Every switch, with today's values as the default (profile `base` 0.1.0).
+/// Every switch, with today's values as the default (profile `base` 0.1.1).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct Harness {
@@ -109,7 +109,8 @@ pub struct Harness {
     pub process: Process,
     pub reliability: Reliability,
     pub human: Human,
-    /// Recorded as fixed (Q9): `agent.rs` sends temperature 0.1 and 4096 output tokens.
+    /// Recorded as fixed (Q9): `agent.rs` sends temperature 0.1 and output tokens 0, "the model's
+    /// cap", which the broker fills in from the catalog (HB1).
     pub sampling: Sampling,
 }
 
@@ -345,7 +346,8 @@ impl Default for Sampling {
     fn default() -> Self {
         Self {
             temperature_milli: 100,
-            max_output_tokens: 4096,
+            // 0 = the model's cap (HB-R13).
+            max_output_tokens: 0,
         }
     }
 }
@@ -433,12 +435,12 @@ impl Profile {
     }
 }
 
-/// `base` 0.1.0: today's behaviour. The digest of this profile is pinned by test.
+/// `base` 0.1.1: today's behaviour. The digest of this profile is pinned by test.
 fn profile_base() -> Harness {
     Harness::default()
 }
 
-/// `open-strong` 0.1.0: `base` plus the open-model levers (Q4).
+/// `open-strong` 0.1.1: `base` plus the open-model levers (Q4).
 fn profile_open_strong() -> Harness {
     let mut h = Harness::default();
     h.adapter.thinking = "catalog".into();
@@ -450,7 +452,7 @@ fn profile_open_strong() -> Harness {
     h
 }
 
-/// `open-small` 0.1.0: `open-strong` with a smaller repair budget and an earlier compaction.
+/// `open-small` 0.1.1: `open-strong` with a smaller repair budget and an earlier compaction.
 fn profile_open_small() -> Harness {
     let mut h = profile_open_strong();
     h.calls.repair_budget = 2;
@@ -770,7 +772,7 @@ mod tests {
         assert!(h.process.playbook && h.process.guards && h.process.gates);
         assert!(h.process.evidence && h.process.exit_check);
         assert_eq!(h.sampling.temperature_milli, 100);
-        assert_eq!(h.sampling.max_output_tokens, 4096);
+        assert_eq!(h.sampling.max_output_tokens, 0);
         assert!(!h.tools.rank && h.reliability.journal && !h.human.jig);
     }
 
@@ -781,7 +783,7 @@ mod tests {
         assert!(r.overrides.is_empty());
         let rec = Harness::record(&r).unwrap();
         assert_eq!(rec["profile"], "base");
-        assert_eq!(rec["version"], "0.1.0");
+        assert_eq!(rec["version"], "0.1.1");
         assert!(rec.get("overrides").is_none());
         assert!(rec["digest"].as_str().unwrap().starts_with("sha256:"));
     }
@@ -1122,15 +1124,27 @@ mod tests {
     }
 
     #[test]
+    fn sampling_default_is_the_models_cap() {
+        let h = Harness::default();
+        assert_eq!(h.sampling.max_output_tokens, 0);
+        // Still fixed: another value is refused, and the default is recorded.
+        assert!(resolve(json!({"sampling": {"maxOutputTokens": 4096}})).is_err());
+        let rec = Harness::record(&resolve(json!({})).unwrap()).unwrap();
+        assert_eq!(rec["switches"]["sampling"]["maxOutputTokens"], 0);
+        assert_eq!(rec["version"], BASE_VERSION);
+        assert_eq!((BASE_VERSION, OPEN_VERSION), ("0.1.1", "0.1.1"));
+    }
+
+    #[test]
     fn base_digest_is_the_published_one() {
-        // Changed when `reliability.journal` became fixed `true` (the effect journal is always on)
-        // and when `human.proposeChange` was added (self-aware S3); runs recorded before keep the
-        // digest they ran under.
+        // Changed when `reliability.journal` became fixed `true` (the effect journal is always on),
+        // when `human.proposeChange` was added (self-aware S3) and when `sampling.maxOutputTokens`
+        // became 0, the model's cap (HB1); runs recorded before keep the digest they ran under.
         let r = resolve(json!({})).unwrap();
         let rec = Harness::record(&r).unwrap();
         assert_eq!(
             rec["digest"],
-            "sha256:74507df1e11fc9270701c19cd6aa43fda0370068cf7c437b8f1ebd3609647fea"
+            "sha256:9fd05b9bf45d48562ca4415dce1955f3d9c39f1e65a992ebc800957bdbc76741"
         );
         let named = resolve(json!({"profile": "base"})).unwrap();
         assert_eq!(Harness::record(&named).unwrap()["digest"], rec["digest"]);
@@ -1145,7 +1159,7 @@ mod tests {
             assert!(r.overrides.is_empty(), "{name}");
             let rec = Harness::record(&r).unwrap();
             assert_eq!(rec["profile"], name);
-            assert_eq!(rec["version"], "0.1.0");
+            assert_eq!(rec["version"], "0.1.1");
             assert!(rec.get("overrides").is_none());
             digests.push(rec["digest"].to_string());
         }
