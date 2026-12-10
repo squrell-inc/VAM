@@ -336,6 +336,8 @@ pub(crate) fn erase_space_rows(
     crate::hook_context::delete_rows_of_space(conn, space_id)?;
     // Gap notes name the Space only so this delete can find them (GN-R10).
     crate::gap_notes::delete_rows_of_space(conn, space_id)?;
+    // The task boards of the Space's threads (TB-R14).
+    crate::task_board::delete_rows_of_space(conn, space_id)?;
     conn.execute(
         "UPDATE runs SET spec_json = NULL, result_json = NULL WHERE space_id = ?1",
         params![space_id],

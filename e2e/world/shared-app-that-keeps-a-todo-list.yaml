@@ -1,0 +1,7 @@
+piece: shared-app-that-keeps-a-todo-list
+kind: app
+# A shared App owned by the publisher on an agent offered todo_write.
+requires: [org-publisher, agent-with-todo-list]
+agent: agent-with-todo-list
+body:
+  name: "{{name}}"

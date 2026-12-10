@@ -269,6 +269,199 @@ fn check_nested_required(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// todo_write (task board, TB-R1..R5)
+
+/// The five states a `todo_write` step can be in (TB-R2). `failed` is vamd's alone.
+pub const TODO_STATES: [&str; 5] = ["pending", "in_progress", "blocked", "completed", "canceled"];
+/// Longest step `content`, in chars (TB-R5).
+pub const TODO_CONTENT_MAX: usize = 500;
+/// Longest step `note`, in chars (TB-R5).
+pub const TODO_NOTE_MAX: usize = 200;
+/// Most steps a board holds (TB-R5).
+pub const TODO_STEPS_MAX: usize = 50;
+/// What the guest's `todo_write` result starts with when it applied the call. The guest builds its
+/// result from it and the host's rollback rebuild (`task_board::fold_log_steps`) keeps only the
+/// calls whose result starts with it, so the two cannot drift apart (TB-R13).
+pub const TODO_WRITE_OK_PREFIX: &str = "Merged ";
+/// Longest `agent:<name>` name and `person:<user id>` id, in chars (TB-R4).
+pub const TODO_ASSIGNEE_PART_MAX: usize = 64;
+
+/// One `todo_write` item after the check: state in its canonical name, assignee defaulted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoStep {
+    pub id: String,
+    pub content: String,
+    pub status: &'static str,
+    pub assignee: String,
+    pub note: Option<String>,
+}
+
+/// The canonical state for a `status` the model sent: the five states and the aliases `done`,
+/// `todo` and `cancelled` (TB-R2). Anything else, `failed` included, is `None`.
+pub fn canonical_todo_status(raw: &str) -> Option<&'static str> {
+    match raw {
+        "pending" | "todo" => Some("pending"),
+        "in_progress" => Some("in_progress"),
+        "blocked" => Some("blocked"),
+        "completed" | "done" => Some("completed"),
+        "canceled" | "cancelled" => Some("canceled"),
+        _ => None,
+    }
+}
+
+/// Whether `raw` is an assignee form (TB-R4): `self`, `background`, `agent:<name>` (1 to 64 chars,
+/// no whitespace) or `person:<user id>` (1 to 64 chars).
+pub fn is_todo_assignee(raw: &str) -> bool {
+    let part_ok = |part: &str, no_space: bool| {
+        let n = part.chars().count();
+        (1..=TODO_ASSIGNEE_PART_MAX).contains(&n)
+            && !(no_space && part.chars().any(char::is_whitespace))
+            && !part.chars().any(char::is_control)
+    };
+    match raw {
+        "self" | "background" => true,
+        _ => match (raw.strip_prefix("agent:"), raw.strip_prefix("person:")) {
+            (Some(name), _) => part_ok(name, true),
+            (_, Some(id)) => part_ok(id, false),
+            _ => false,
+        },
+    }
+}
+
+fn todo_error(field: &str, expected: &str, got: &str, detail: String) -> CallError {
+    CallError::custom("todo_write", field, expected, got, &detail)
+}
+
+/// Check a `todo_write` call's items (TB-R1 to R5): the same rules in the guest tool and in vamd,
+/// before anything is written. Returns the items with canonical states, in call order. The first
+/// bad item refuses the whole call. The merged-board cap needs the board and is checked by the
+/// caller (`TODO_STEPS_MAX`).
+pub fn check_todo_items(args: &Value) -> Result<Vec<TodoStep>, CallError> {
+    let Some(list) = args.get("todos").and_then(Value::as_array) else {
+        return Err(todo_error(
+            "todos",
+            "array",
+            "missing",
+            "'todos' must be an array of {id, content, status}".to_string(),
+        ));
+    };
+    let states = TODO_STATES.join(", ");
+    let mut steps = Vec::with_capacity(list.len());
+    for (index, item) in list.iter().enumerate() {
+        let Some(fields) = item.as_object() else {
+            return Err(todo_error(
+                &format!("todos[{index}]"),
+                "object",
+                kind_of(item),
+                format!("todos[{index}] must be an object"),
+            ));
+        };
+        let text = |key: &str| -> Result<Option<&str>, CallError> {
+            match fields.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.as_str())),
+                Some(other) => Err(todo_error(
+                    &format!("todos[{index}].{key}"),
+                    "string",
+                    kind_of(other),
+                    format!(
+                        "field 'todos[{index}].{key}' must be string, got {}",
+                        kind_of(other)
+                    ),
+                )),
+            }
+        };
+        let id = text("id")?.filter(|s| !s.is_empty()).ok_or_else(|| {
+            todo_error(
+                &format!("todos[{index}].id"),
+                "non-empty string",
+                "missing",
+                format!("todos[{index}] requires a non-empty 'id'"),
+            )
+        })?;
+        let content = text("content")?.unwrap_or_default();
+        if content.chars().count() > TODO_CONTENT_MAX {
+            return Err(todo_error(
+                &format!("todos[{index}].content"),
+                &format!("at most {TODO_CONTENT_MAX} chars"),
+                &format!("{} chars", content.chars().count()),
+                format!(
+                    "field 'todos[{index}].content' is over the limit of {TODO_CONTENT_MAX} chars. \
+                     Shorten it."
+                ),
+            ));
+        }
+        let status = match text("status")? {
+            None => "pending",
+            Some(raw) => canonical_todo_status(raw).ok_or_else(|| {
+                todo_error(
+                    &format!("todos[{index}].status"),
+                    &format!("one of [{states}]"),
+                    raw,
+                    format!(
+                        "field 'todos[{index}].status' must be one of {states} (also accepted: \
+                         done, todo, cancelled); got '{}'",
+                        raw.chars().take(40).collect::<String>()
+                    ),
+                )
+            })?,
+        };
+        let assignee = match text("assignee")? {
+            None => "self".to_string(),
+            Some(raw) if is_todo_assignee(raw) => raw.to_string(),
+            Some(raw) => {
+                return Err(todo_error(
+                    &format!("todos[{index}].assignee"),
+                    "self, background, agent:<name> or person:<user id>",
+                    raw,
+                    format!(
+                        "field 'todos[{index}].assignee' must be self, background, agent:<name> \
+                         (1 to {TODO_ASSIGNEE_PART_MAX} chars, no spaces) or person:<user id> \
+                         (1 to {TODO_ASSIGNEE_PART_MAX} chars); got '{}'",
+                        raw.chars().take(40).collect::<String>()
+                    ),
+                ))
+            }
+        };
+        let note = text("note")?.filter(|s| !s.is_empty());
+        if let Some(note) = note {
+            if note.chars().count() > TODO_NOTE_MAX {
+                return Err(todo_error(
+                    &format!("todos[{index}].note"),
+                    &format!("at most {TODO_NOTE_MAX} chars"),
+                    &format!("{} chars", note.chars().count()),
+                    format!(
+                        "field 'todos[{index}].note' is over the limit of {TODO_NOTE_MAX} chars. \
+                         Shorten it."
+                    ),
+                ));
+            }
+        }
+        steps.push(TodoStep {
+            id: id.to_string(),
+            content: content.to_string(),
+            status,
+            assignee,
+            note: note.map(str::to_string),
+        });
+    }
+    Ok(steps)
+}
+
+/// The refusal for a merged board over [`TODO_STEPS_MAX`] steps (TB-R5).
+pub fn todo_board_full_error(merged: usize) -> CallError {
+    todo_error(
+        "todos",
+        &format!("at most {TODO_STEPS_MAX} steps on the board"),
+        &format!("{merged} steps"),
+        format!(
+            "the board is limited to {TODO_STEPS_MAX} steps and this call would make it {merged}. \
+             Cancel steps you no longer need or merge them into fewer steps."
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,5 +614,114 @@ mod tests {
         let schema = r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}"#;
         assert!(check_args("task_complete", &json!({}), schema, true).is_ok());
         assert!(check_args("task_complete", &json!({"summary":3}), schema, true).is_err());
+    }
+
+    #[test]
+    fn call_check_todo_write_new_fields() {
+        let ok = json!({"todos":[
+            {"id":"1","content":"a","status":"pending"},
+            {"id":"2","content":"b","status":"blocked","assignee":"agent:finance","note":"waits on the export"}
+        ]});
+        let steps = check_todo_items(&ok).unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].assignee, "self");
+        assert_eq!(steps[0].note, None);
+        assert_eq!(steps[1].assignee, "agent:finance");
+        assert_eq!(steps[1].note.as_deref(), Some("waits on the export"));
+        // The advertised schema still passes the new fields (it is checked, not closed).
+        assert!(check("todo_write", TODO, ok).is_ok());
+        // One bad item refuses the whole call.
+        let bad = json!({"todos":[
+            {"id":"1","content":"a","status":"pending"},
+            {"id":"2","content":"b","status":"failed"}
+        ]});
+        let msg = check_todo_items(&bad).unwrap_err().message().to_string();
+        assert!(
+            msg.starts_with("invalid arguments for todo_write:"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("pending, in_progress, blocked, completed, canceled"),
+            "{msg}"
+        );
+        assert!(
+            check_todo_items(&json!({"todos":[{"id":"","content":"a","status":"pending"}]}))
+                .is_err()
+        );
+        assert!(check_todo_items(&json!({"todos":"x"})).is_err());
+        assert!(check_todo_items(&json!({"todos":[{"id":"1","content":"a","note":5}]})).is_err());
+    }
+
+    #[test]
+    fn todo_status_aliases_map() {
+        for (raw, canonical) in [
+            ("pending", "pending"),
+            ("in_progress", "in_progress"),
+            ("blocked", "blocked"),
+            ("completed", "completed"),
+            ("canceled", "canceled"),
+            ("done", "completed"),
+            ("todo", "pending"),
+            ("cancelled", "canceled"),
+        ] {
+            assert_eq!(canonical_todo_status(raw), Some(canonical), "{raw}");
+            let args = json!({"todos":[{"id":"1","content":"c","status":raw}]});
+            assert_eq!(check_todo_items(&args).unwrap()[0].status, canonical);
+        }
+        for bad in ["failed", "open", "Done", "", "in progress"] {
+            assert_eq!(canonical_todo_status(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn todo_assignee_forms() {
+        for ok in [
+            "self",
+            "background",
+            "agent:finance",
+            "person:u_123",
+            "person:Ann Lee",
+        ] {
+            assert!(is_todo_assignee(ok), "{ok}");
+        }
+        let long = "x".repeat(65);
+        for bad in [
+            "Bob",
+            "",
+            "agent:",
+            "agent:two words",
+            "person:",
+            "Self",
+            "agent:\tx",
+            &format!("agent:{long}"),
+            &format!("person:{long}"),
+        ] {
+            assert!(!is_todo_assignee(bad), "{bad:?}");
+        }
+        assert!(is_todo_assignee(&format!("agent:{}", "x".repeat(64))));
+        let args = json!({"todos":[{"id":"1","content":"c","status":"pending","assignee":"Bob"}]});
+        let msg = check_todo_items(&args).unwrap_err().message().to_string();
+        assert!(msg.contains("person:<user id>"), "{msg}");
+    }
+
+    #[test]
+    fn todo_content_and_note_caps() {
+        let item = |content: String, note: String| json!({"todos":[{"id":"1","content":content,"status":"pending","note":note}]});
+        assert!(check_todo_items(&item("c".repeat(500), "n".repeat(200))).is_ok());
+        // Chars, not bytes.
+        assert!(check_todo_items(&item("é".repeat(500), "é".repeat(200))).is_ok());
+        let msg = check_todo_items(&item("c".repeat(501), String::new()))
+            .unwrap_err()
+            .message()
+            .to_string();
+        assert!(msg.contains("limit of 500"), "{msg}");
+        let msg = check_todo_items(&item("c".into(), "n".repeat(201)))
+            .unwrap_err()
+            .message()
+            .to_string();
+        assert!(msg.contains("limit of 200"), "{msg}");
+        assert!(todo_board_full_error(51)
+            .message()
+            .contains("limited to 50 steps"));
     }
 }

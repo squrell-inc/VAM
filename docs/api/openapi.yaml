@@ -5318,10 +5318,13 @@ paths:
       summary: Get one thread
       description: |
         Thread metadata, the full-chain `integrity` (`ok` or `broken_at:<seq>`), the log
-        head, and `plan`: the latest plan, folded from every `todo_write` call on the main
-        lane in log order (merged by id, sorted by id, rolled-back calls excluded; `seq` is
-        the last call's). A failed `todo_write` call cannot be told from a good one. `plan`
-        is null when the agent never wrote one.
+        head, and `plan`. For a thread with task board rows (`run_plans`, written by vamd after
+        an allowed `todo_write`) `plan` is the board: `seq` is the board version and `items`
+        follow the order the agent named the steps. For a thread with no rows it is the older
+        reading: the latest plan, folded from every `todo_write` call on the main lane in log
+        order (merged by id, sorted by id, rolled-back calls excluded; `seq` is the last call's;
+        a failed call cannot be told from a good one), with no `agentState`. `plan` is null when
+        the agent never wrote one.
       parameters:
         - name: id
           in: path
@@ -5380,7 +5383,24 @@ paths:
                           properties:
                             id: { type: string }
                             content: { type: string }
-                            status: { type: string }
+                            status:
+                              type: string
+                              description: The board state; with a board, one of `pending`, `in_progress`, `blocked`, `completed`, `canceled`.
+                            assignee:
+                              type: string
+                              description: "`self`, `background`, `agent:<name>` or `person:<user id>`. Board rows only."
+                            note:
+                              type: string
+                              description: At most 200 characters. Agent text, shown as data.
+                            agentState:
+                              type: string
+                              description: The state the agent last wrote for the step; differs from `status` only when vamd moved a linked step. Board rows only.
+                            link:
+                              type: object
+                              description: Set by vamd when the step is tied to other work.
+                              properties:
+                                kind: { type: string, description: "`delegation` or `request`." }
+                                id: { type: string }
         "400":
           description: Invalid thread id.
         "404":
@@ -5813,6 +5833,82 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /v1/stream:
+    get:
+      summary: Stream the signed-in person's run events (server-sent events)
+      description: |
+        One long-lived `text/event-stream` of the caller's own runs, for the signed-in app. Read it
+        with `fetch` and a streaming body and the bearer header (a browser `EventSource` cannot send
+        `Authorization`). Polling `GET /v1/runs/{urn}/events` and `GET /v1/notifications/summary`
+        keeps working and is the fall-back when the stream cannot open.
+
+        People only: a user token (login session or personal key) holding the scope that reads runs
+        (`runs:write`, as `GET /v1/runs/{urn}/events` needs). An App key is refused with 403
+        `app_keys_not_supported`. The stream never carries another person's run, and never a run of a
+        shared App.
+
+        Each stored event of the caller's runs is one message: `id` is the event's outbox sequence
+        (the same `sequence` the events read returns), `event` is its type (`vam.v1.plan.snapshot`),
+        and `data` is `{"runId": "<run urn>", "payload": <stored payload>}` (the payload parsed as
+        JSON when it is JSON, otherwise one string). A change to one of the caller's notifications
+        is a live-only `notifications.changed` message with no `id` and `data` `{}`; re-read
+        `GET /v1/notifications/summary` on it and after every reconnect. A comment line
+        (`: keep-alive`) goes out every 20 seconds.
+
+        Resume: send `Last-Event-ID: <last id seen>` (or `?after=<seq>`; the header wins). The
+        stream first sends the caller's stored events after that sequence in order, then live
+        events, each once. With no cursor it carries live events only. If more than 1,000 events
+        are waiting, the first is older than 24 hours, or the cursor is beyond the end of the
+        outbox, the stream sends one `stream.reset` message (`id` and `data.latest` are the newest
+        sequence) instead of the replay; reload with REST, then read on. A client that reads too
+        slowly gets the same message and its backlog is dropped.
+
+        A person holds at most 4 open streams; opening a 5th closes the oldest. A token that
+        expires or is revoked ends its stream at the next event or heartbeat.
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          description: Resume after this event id. `Last-Event-ID` wins when both are sent.
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          description: The last event id the client saw.
+      responses:
+        "200":
+          description: "An open event stream (`Cache-Control: no-cache`)."
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                : open
+
+                id: 812
+                event: vam.v1.plan.snapshot
+                data: {"runId":"urn:vam:run:local.vam.dev/acme/run-1","payload":{"threadId":"t1","version":1,"steps":[]}}
+
+                event: notifications.changed
+                data: {}
+
+                : keep-alive
+
+                id: 990
+                event: stream.reset
+                data: {"latest":990}
+        "400":
+          description: '`Last-Event-ID` or `after` is not an event id.'
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: The token lacks the run-read scope, or is an App key (`app_keys_not_supported`).
+
   /v1/runs:
     post:
       summary: Trigger an Agent Run
@@ -5939,6 +6035,122 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GetRunResponse"
+
+  /v1/runs/{urn}/status:
+    get:
+      summary: Where is a run
+      description: |
+        "Where are you?" answered from stored rows, with no model call: the run's state, its current
+        board step, its last tool, what it waits on, its spend and a few fixed lines. The guest is never
+        started, woken or messaged. Same auth, scope and visibility as `GET /v1/runs/{urn}`: a person
+        reads only their own runs, an App key only runs of its own App; anything else is 401, 403 or 404
+        as for the run read. A run that has ended answers with its final state, its board, `currentStep`
+        and `lastTool` as last known, and an empty `waitingOn`.
+
+        Every line is a fixed template over stored rows (a state, an assignee label, a time or a count).
+        A line never carries a tool result, model text or a board note; a step's `content` is cut to 120
+        characters.
+      parameters:
+        - name: urn
+          in: path
+          required: true
+          schema:
+            type: string
+          example: "urn:vam:run:local.vam.dev/acme/run-20260826-001"
+      responses:
+        "200":
+          description: The run's status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runId, state, elapsedSec, currentStep, lastTool, waitingOn, spend, steps, lines]
+                properties:
+                  runId: { type: string }
+                  state:
+                    type: string
+                    description: "`PENDING`, `RUNNING`, `PAUSED`, `SUCCEEDED`, `FAILED`, `CANCELLED`, `TIMED_OUT`, `EXPIRED` or `REJECTED`."
+                  elapsedSec:
+                    type: integer
+                    description: Active seconds; time parked on an approval is not counted.
+                  currentStep:
+                    type: object
+                    nullable: true
+                    description: The first `in_progress` step of the run's thread board, or null.
+                    properties:
+                      id: { type: string }
+                      content: { type: string }
+                      since: { type: string, format: date-time }
+                  lastTool:
+                    type: object
+                    nullable: true
+                    description: The run's last `tool.invoked` event, or null.
+                    properties:
+                      name: { type: string }
+                      at:
+                        type: string
+                        format: date-time
+                        nullable: true
+                        description: Null for an event written before this route existed.
+                  waitingOn:
+                    type: array
+                    description: Oldest first. Empty for a run that has ended.
+                    items:
+                      type: object
+                      properties:
+                        kind:
+                          type: string
+                          enum: [approval, question, request, delegation]
+                        id: { type: string }
+                        label:
+                          type: string
+                          description: The tool name, the person's display name or the agent's label.
+                        since: { type: string, format: date-time }
+                  spend:
+                    type: object
+                    properties:
+                      costMicros: { type: integer }
+                      tokens: { type: integer, description: Prompt plus completion tokens. }
+                  steps:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        content: { type: string }
+                        state:
+                          type: string
+                          description: "`pending`, `in_progress`, `blocked`, `completed`, `canceled` or `failed`."
+                        assignee: { type: string }
+                        line:
+                          type: string
+                          description: A fixed template over the step's state, assignee label and time.
+                  lines:
+                    type: array
+                    maxItems: 10
+                    description: The current step's line, then one line per `waitingOn` entry.
+                    items: { type: string }
+              example:
+                runId: "urn:vam:run:local.vam.dev/acme/run-20260826-001"
+                state: RUNNING
+                elapsedSec: 812
+                currentStep: { id: "2", content: Vendor check, since: "2026-08-26T10:02:00Z" }
+                lastTool: { name: read_file, at: "2026-08-26T10:14:00Z" }
+                waitingOn:
+                  - { kind: delegation, id: "urn:vam:run:local.vam.dev/acme/run-20260826-002", label: Finance agent, since: "2026-08-26T10:03:00Z" }
+                spend: { costMicros: 41200, tokens: 18300 }
+                steps:
+                  - { id: "1", content: Pull invoices, state: completed, assignee: self, line: "Done by the agent, 10:02 UTC" }
+                  - { id: "2", content: Vendor check, state: in_progress, assignee: "agent:Finance_agent", line: "In progress, Finance agent, 12 min" }
+                lines:
+                  - "Step 2 of 2: Vendor check, Finance agent, running 12 min"
+                  - "Waiting for Finance agent to report back, 11 min"
+        "401":
+          description: No credentials.
+        "403":
+          description: The key lacks the scope, or an App key asked for another App's run.
+        "404":
+          description: Unknown run, or a run that is not yours.
 
   /v1/runs/{urn}/events:
     get:

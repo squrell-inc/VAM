@@ -1,0 +1,17 @@
+piece: skill-six-part-job
+kind: skill
+# Six small input files for the planned-task benchmark pair. The skill has no tool: the agent reads
+# the files with read_file under /mnt/drive9/skills/<skill name>/inputs/.
+files:
+  inputs/part-1.txt: six-part-job/part-1.txt
+  inputs/part-2.txt: six-part-job/part-2.txt
+  inputs/part-3.txt: six-part-job/part-3.txt
+  inputs/part-4.txt: six-part-job/part-4.txt
+  inputs/part-5.txt: six-part-job/part-5.txt
+  inputs/part-6.txt: six-part-job/part-6.txt
+body:
+  spec:
+    resourceId: { urn: "urn:vam:skill:local.vam.dev/e2e/{{name}}" }
+    version: { major: 1, minor: 0, patch: 0 }
+    description: Six one-word input files for a six-part job (test nodes only)
+    tools: []

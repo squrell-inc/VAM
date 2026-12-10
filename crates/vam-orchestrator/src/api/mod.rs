@@ -58,6 +58,7 @@ pub mod skill_packages;
 pub mod space_upgrade;
 pub mod spaces;
 mod stop;
+pub mod stream;
 pub mod telemetry_stream;
 pub mod threads;
 pub mod users_admin;
@@ -282,6 +283,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/terminate", post(terminate_session))
         .route("/v1/sessions/{id}/snapshots", post(create_snapshot))
         .route("/v1/sessions/restore", post(restore_session))
+        .route("/v1/stream", get(stream::get_stream))
         .route("/v1/runs", post(create_run).get(list_runs))
         // Catch-all so run URNs with slashes (`urn:vam:run:registry/ns/name`) match.
         // Axum 0.6 wildcards must be the last path segment, so /events and /cancel
@@ -1628,6 +1630,8 @@ async fn create_run(
 
 enum RunPathKind {
     Status,
+    /// `GET /v1/runs/{id}/status`: where the run is, from stored rows (TB-R33).
+    StatusLines,
     Events,
     Evidence,
     Trajectory,
@@ -1641,6 +1645,8 @@ fn parse_run_path(rest: &str) -> (String, RunPathKind) {
     let rest = rest.trim_start_matches('/');
     let (raw_id, kind) = if let Some(id) = rest.strip_suffix("/events") {
         (id, RunPathKind::Events)
+    } else if let Some(id) = rest.strip_suffix("/status") {
+        (id, RunPathKind::StatusLines)
     } else if let Some(id) = rest.strip_suffix("/evidence") {
         (id, RunPathKind::Evidence)
     } else if let Some(id) = rest.strip_suffix("/trajectory") {
@@ -1681,13 +1687,19 @@ async fn run_wildcard_get(
     let (id, kind) = parse_run_path(&rest);
     // An App key reads a run's status and events only. The allowlist admits one encoded segment
     // (`%2F` decodes to `/` here), so a suffix such as `/receipt` must be refused in this layer.
-    if auth.app_key().is_some() && !matches!(kind, RunPathKind::Status | RunPathKind::Events) {
+    if auth.app_key().is_some()
+        && !matches!(
+            kind,
+            RunPathKind::Status | RunPathKind::StatusLines | RunPathKind::Events
+        )
+    {
         return Err(
             OrchestratorError::PermissionDenied(crate::api::auth::APP_KEY_REFUSAL.into()).into(),
         );
     }
     match kind {
         RunPathKind::Status => get_run_by_id(&state, &auth, &id).await,
+        RunPathKind::StatusLines => get_run_status_lines_by_id(&state, &auth, &id),
         RunPathKind::Events => {
             list_run_events_by_id(&state, &auth, &id, q.after.unwrap_or(0)).await
         }
@@ -1737,6 +1749,19 @@ fn authorize_run_read(state: &AppState, auth: &AuthContext, id: &str) -> Result<
             Ok(())
         }
     }
+}
+
+/// `GET /v1/runs/{id}/status` (TB-R33, R37): who may read it is who may read the run. The answer is
+/// built from stored rows only: no model call, and the guest is never touched.
+fn get_run_status_lines_by_id(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+) -> Result<Response, ApiError> {
+    authorize_run_read(state, auth, id)?;
+    let now = crate::catalog::unix_timestamp();
+    let body = crate::run_status::status_json(&state.store, id, now).map_err(ApiError::from)?;
+    Ok(json_http_response(StatusCode::OK, body.to_string()))
 }
 
 async fn get_run_by_id(

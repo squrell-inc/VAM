@@ -1299,3 +1299,7 @@ publishes, with a warning, and the capability summary sets `writesByPrefix` on t
 `POST /v1.0/me/events` and `POST …/events/{id}/forward`, all logged with `method=` and `bearer=`. The send and forward routes
 are accepted on purpose, so a refusal comes from the envelope and not from a missing route.
 `mock-provider: { piece, hold: true }` makes `sendMail` log the request and then wait; `hold: false` releases it.
+
+### Streams
+
+`stream-open: { name, as, lastEventId, after, status }` opens `GET /v1/stream` in the background (a `curl -N` child; the bearer goes to curl on stdin). On 200 it checks `text/event-stream` and `Cache-Control: no-cache`. `stream-expect: { name, event, fields, count, absent, within, remember }` waits for frames; `fields` are dotted paths over `{ id, event, data }` (`data.runId`, `data.payload.version`); `count` means exactly that many; `absent` means none within `within` (3 s default); `remember: { field, as }` keeps the first match's field (default `id`) as `{{as}}`, for `lastEventId`. `stream-close: { name }` drops the connection. Streams end with the scenario.

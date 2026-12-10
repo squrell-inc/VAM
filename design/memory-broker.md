@@ -166,7 +166,7 @@ writes one summary event. The hot tier never goes into the prompt; the brief sta
 ```mermaid
 flowchart TD
   A1["remember {text, kind, pin?, replaces?}"] --> S["vamd stamps CallerContext"]
-  A2["Person turn ends: vamd calls host-only ingest {person text, time}"] --> S
+  A2["Person turn ends, or a steer is delivered: vamd calls host-only ingest {person text, time}"] --> S
   A3["Hand-off finished: vamd routing event"] --> S
   S --> LG{"Locked gate: person present, not secret, scope allowed"}
   LG -->|no| R["Refused, reason named"]
@@ -393,6 +393,8 @@ Run M7 straight after M6, so every later phase has a number before and after.
    *data* databases the agent searches directly.
 3. **Automatic episodic ingest (M8).** New host behaviour: vamd sends the person's message text
    to the broker after each turn. Scope said memory learns only from `remember`, routing and picks.
+   Steers sent to a running task are ingested the same way when the guest has applied them (task
+   board TB2, locked decision N4): same gates, key `ingest:<run_id>:steer:<seq>`, event `source: steer`.
    No proto change (host-only Invoke export, as P2). Not in triggered runs; never tool or web text;
    personal episodes never in shared Apps.
 4. **P6 retention.** "90 days unused, 200 facts per scope" replaced by strength tiers and per-kind

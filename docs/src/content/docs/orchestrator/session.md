@@ -8,6 +8,7 @@ proves:
   - queued-message-runs-after-the-task
   - stop-ends-a-running-task-cleanly
   - stop-denies-a-pending-approval
+  - where-are-you-is-answered-without-a-model-call
   - oversize-response-with-a-secret-never-reaches-the-guest
   - crates/vam-orchestrator/tests/api_tests.rs
   - crates/vam-orchestrator/tests/workspace_pin_tests.rs
@@ -66,6 +67,30 @@ A workspace remembers the agent version of its first run, and later runs on it u
 
 Proved: stop by `stop-ends-a-running-task-cleanly` and `stop-denies-a-pending-approval`. Cancel
 and terminate are read from the code and covered by `api_tests.rs` only in part.
+
+## Where is a run?
+
+`GET /v1/runs/{id}/status` answers "where are you?" from stored rows: no model call, and the guest is not started,
+woken or messaged. It has the same auth, scope and visibility as `GET /v1/runs/{id}`: a person reads only their own
+runs, an App key only runs of its own App, and anything else is 401, 403 or 404 as for the run read. It reads the run
+row, the thread's task board, the run's last `tool.invoked` event, its pending approvals and questions, its open
+requests, its live delegations and its model usage, and never the thread log.
+
+| Field | Content |
+|---|---|
+| `runId`, `state`, `elapsedSec` | The run, its state (`RUNNING`, `PAUSED`, `SUCCEEDED` and so on) and its active seconds (time parked on an approval is not counted). |
+| `currentStep` | The first `in_progress` step (`id`, `content`, `since`), or null. |
+| `lastTool` | `name` and `at` of the run's last `tool.invoked` event, or null. `at` is null for an event written before the route existed. |
+| `waitingOn[]` | Oldest first: `approval`, `question`, `request` and `delegation`, each with `id`, `label` (the tool name, the person's display name or the agent's label) and `since`. |
+| `spend` | `costMicros` and `tokens` (prompt plus completion) from the run's model rows. |
+| `steps[]` | The thread's board: `id`, `content`, `state`, `assignee` and a fixed `line`. |
+| `lines[]` | At most 10 fixed lines: the current step (`Step 2 of 5: vendor check, Finance agent, running 12 min`), then one line per `waitingOn` entry (`Waiting for Finance agent to report back, 3 min`). |
+
+Every line is a template over those rows: a state, an assignee label, a time or a count. A line never carries a tool
+result, model text or a board note; the only agent text is a step's `content`, cut to 120 characters. A run that has
+ended answers with its final state, its board, `currentStep` and `lastTool` as last known, and an empty `waitingOn`.
+Proved by `where-are-you-is-answered-without-a-model-call` (two answers, no change in `spend`) and the unit tests in
+`run_status/tests.rs`.
 
 ## Talking to a running task
 
