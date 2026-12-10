@@ -396,6 +396,8 @@ pub struct Input {
     pub result_json: Option<String>,
     pub trajectory_digest: Option<String>,
     pub harness: Option<HarnessFact>,
+    /// The App switches stamped on a shared-App run (spec AS2, AS-R31); `None` for any other run.
+    pub surface: Option<Value>,
     /// The run's effect journal rows, oldest first. `None` for a run created before the
     /// node first started with the effects section (the Phase 1 object is written).
     pub effects: Option<Vec<EffectRow>>,
@@ -414,6 +416,22 @@ fn version_label(v: &vam_spec::v1::Version) -> String {
         format!("{}.{}.{}", v.major, v.minor, v.patch)
     } else {
         format!("{}.{}.{}-{}", v.major, v.minor, v.patch, v.prerelease)
+    }
+}
+
+/// The App switches record stamped on the spec (`app_surface`), if the run has one.
+fn surface_fact(spec: &vam_spec::v1::RunSpec) -> Option<Value> {
+    use prost_types::value::Kind;
+    match spec
+        .inputs
+        .as_ref()?
+        .fields
+        .get(crate::app_surface::INPUT_KEY)?
+    {
+        prost_types::Value {
+            kind: Some(Kind::StructValue(s)),
+        } => Some(vam_spec::harness::struct_to_json(s)),
+        _ => None,
     }
 }
 
@@ -529,6 +547,7 @@ pub fn gather(
         result_json: rows.result_json,
         trajectory_digest: trajectory,
         harness: spec.as_ref().and_then(harness_fact),
+        surface: spec.as_ref().and_then(surface_fact),
         effects,
         delegation: crate::delegation::receipt_facts(store, run_id),
         memory: crate::memory_tool::receipt_facts(store, run_id)?,
@@ -1155,6 +1174,10 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
         put(&mut harness, "overrides", h.overrides.clone());
         r.insert("harness".into(), Value::Object(harness));
     }
+    // The App switches a shared-App run ran under (AS-R31).
+    if let Some(s) = &input.surface {
+        r.insert("surface".into(), s.clone());
+    }
 
     r.insert(
         "model".into(),
@@ -1529,6 +1552,7 @@ mod tests {
             result_json: Some(r#"{"answer":"hi there"}"#.into()),
             trajectory_digest: Some("t".into()),
             harness: None,
+            surface: None,
             effects: None,
             delegation: DelegationFacts::default(),
             memory: MemoryFacts::default(),

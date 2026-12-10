@@ -268,6 +268,31 @@ fn pin_line(p: &Value) -> String {
     parts.join(" ")
 }
 
+/// `switches <preset> <digest prefix>` plus the switches that are off (AS-R31).
+fn switches_line(s: &Value) -> String {
+    let preset = s.get("preset").and_then(Value::as_str).unwrap_or("?");
+    let digest = s.get("digest").and_then(Value::as_str).unwrap_or("");
+    let short: String = digest.trim_start_matches("sha256:").chars().take(12).collect();
+    let mut line = format!("switches {} {}", super::access::clean(preset), short);
+    let sw = s.get("switches").cloned().unwrap_or(Value::Null);
+    let mut off: Vec<&str> = Vec::new();
+    for key in ["ask_user", "ask_person", "delegate", "make"] {
+        if sw.get(key).and_then(Value::as_bool) == Some(false) {
+            off.push(key);
+        }
+    }
+    if sw.get("approvals").and_then(Value::as_str) == Some("deny") {
+        off.push("approvals");
+    }
+    if sw.get("memory").and_then(Value::as_str) == Some("off") {
+        off.push("memory");
+    }
+    if !off.is_empty() {
+        line.push_str(&format!(", off: {}", off.join(", ")));
+    }
+    line
+}
+
 /// `base v0.1.0`, then `(overrides: loop.detect=true)` when the run changed any switch.
 fn harness_line(h: &Value) -> String {
     let mut line = get(h, "profile").unwrap_or_default();
@@ -342,6 +367,10 @@ pub fn render_markdown(doc: &Value) -> String {
         out.push_str("\n## Harness\n\n");
         field(&mut out, "Harness", Some(harness_line(h)));
         field(&mut out, "Harness digest", get(h, "digest"));
+    }
+
+    if let Some(s) = r.get("surface").filter(|s| s.is_object()) {
+        field(&mut out, "Switches", Some(switches_line(s)));
     }
 
     if let Some(models) = r.get("model").and_then(Value::as_array) {

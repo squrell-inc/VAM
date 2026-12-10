@@ -1595,7 +1595,8 @@ impl SessionSecurityContext {
         // What made the decision, for the run's record. Evidence only.
         let mut decided_by = crate::run_facts::decided_by::CEDAR_RULE;
         if matches!(&outcome, DecisionOutcome::Deny { matching_policies, .. }
-            if matching_policies.iter().any(|p| p == vam_security::app_limit::APP_LIMIT_POLICY_ID))
+            if matching_policies.iter().any(|p| p == vam_security::app_limit::APP_LIMIT_POLICY_ID
+                || p == vam_security::app_limit::APP_SWITCH_POLICY_ID))
         {
             decided_by = crate::run_facts::decided_by::APP_LIMIT;
         }
@@ -1611,7 +1612,22 @@ impl SessionSecurityContext {
                 context: shadow_ctx,
                 entities: eval_request.entities.clone(),
             };
-            if let DecisionOutcome::Allow { .. } = self.pdp.evaluate(&shadow_request) {
+            let shadow = self.pdp.evaluate(&shadow_request);
+            // An App that denies approvals (AS-R27, R28): the shadow pass is refused by the
+            // App's switch, so the call is denied with the switch's own text and never parks.
+            if let DecisionOutcome::Deny {
+                matching_policies, ..
+            } = &shadow
+            {
+                if matching_policies
+                    .iter()
+                    .any(|p| p == vam_security::app_limit::APP_SWITCH_POLICY_ID)
+                {
+                    decided_by = crate::run_facts::decided_by::APP_LIMIT;
+                    outcome = shadow.clone();
+                }
+            }
+            if let DecisionOutcome::Allow { .. } = shadow {
                 // A guard blocks the call before HITL. Registering a suspend
                 // would ask a human to approve a tool the playbook still denies.
                 if let Some(reason) = guard_denial.as_ref() {
@@ -1899,7 +1915,7 @@ impl SessionSecurityContext {
                     target_row.as_ref(),
                     &outcome,
                 );
-                crate::denials::policy_denial(
+                let mut d = crate::denials::policy_denial(
                     store,
                     &self.session_id,
                     &self.agent_urn,
@@ -1907,7 +1923,22 @@ impl SessionSecurityContext {
                     decided_by,
                     &scope,
                     target_row.as_ref(),
-                )
+                );
+                // A denial by an App switch tells the model which switch, in its own words
+                // (AS-R27); the App limit keeps the built-in sentence.
+                if let DecisionOutcome::Deny {
+                    diagnostic_message,
+                    matching_policies,
+                } = &outcome
+                {
+                    if matching_policies
+                        .iter()
+                        .any(|p| p == vam_security::app_limit::APP_SWITCH_POLICY_ID)
+                    {
+                        d.text = diagnostic_message.clone();
+                    }
+                }
+                d
             });
         let denial_event = denial
             .as_ref()
