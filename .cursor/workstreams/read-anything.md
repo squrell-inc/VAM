@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: read-anything
-current_phase: RA2
+current_phase: release
 branch: feat/read-anything
 design_docs:
   - design/read-anything.md          # approved 2026-12-10
@@ -43,7 +43,7 @@ Do not re-litigate without editing this list.
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
 | RA1 | Read documents | M | main | verified 2026-12-10 (VAM #391, #396) |
-| RA2 | See pages and images | M | RA1, harness basics on main | breakdown below, awaiting coordinator OK (main merged into the lane c4a65dc) |
+| RA2 | See pages and images | M | RA1, harness basics on main | verified 2026-12-10 (VAM #400, #404) |
 
 ### Phase RA1 — Read documents
 
@@ -172,7 +172,21 @@ Sonnet 5.5 high for W1 (untrusted bytes cross the boundary there).
 | Date | Phase | Note |
 |---|---|---|
 | 2026-12-10 | RA1 | Tracker opened; design 2109bde, specs dcb7d0d on the lane; breakdown approved by the coordinator |
-| 2026-12-10 | RA2 | main (harness basics, #392) merged into the lane (c4a65dc); RA2 breakdown sent to the coordinator |
+| 2026-12-10 | RA2 | main (harness basics, #392) merged into the lane (c4a65dc); RA2 breakdown approved by the coordinator |
+| 2026-12-10 | RA2 | W0 #400 merged; W1 and W2 folded into #404 (merged): 4/4 scenarios active and green, smoke 460/0 locally, RA-R19..R35 met, spec verified. PDFium chromium/8206 in a separate glibc vam-doc-render (8.2 MiB lib). Review fix in #404: image gates also apply to a fallback model. Lane ready for release. |
+
+### Follow-ups (RA2)
+
+- Host decodes every image on every request (up to 5): cache checks by sha256 or move to spawn_blocking.
+- Image helper output cap is the RA1 128 MiB; lower it for image helpers. `cached_page` reads before the 2 MiB check.
+- aarch64 rootfs builds don't exist yet (PDFium pin ready). Deprecated minimal image has no renderer.
+- Erase test for stored images (prompts/<sha>.image) not written; R31 stores per workspace, not per thread (change table).
+- Coordinator acceptance of the class A change-table rows is noted in the thread; the rows still say "pending (coordinator)" because the session can't record an approval from a relayed note.
+
+### Team checklist (deploy RA2, with the lane release)
+
+- Rebuild the guest image: vam-doc, vam-doc-render and libpdfium.so under /usr/local; roll out vamd (wire field 5, host image checks).
+- After rollout: attach a PDF with a chart and a photo; with a Claude model ask what the chart shows; with a text-only model check it says it can't see images.
 | 2026-12-10 | RA1 | W0 #391 merged (5 scenarios red at then.0). W1 #396 merged: 5/5 active and green plus the FU binary scenario unchanged, RA-R1..R18 met, spec verified. PDF crate lopdf (pdf_oxide pulls ttf-parser, RUSTSEC-2026-0192). Review fixes in #396: link bypass of the .vam/docs write guard, parser fed the hashed bytes on a pipe, sweep never follows a linked .vam. One fix cycle on CI: calamine turns flate2 to zlib-rs workspace-wide, so the skill-deps gzip bomb bound moved from 2,000 to 4,096 bytes. |
 
 ### Follow-ups (RA1)
