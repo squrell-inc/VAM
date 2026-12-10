@@ -711,6 +711,7 @@ impl SqliteWorkflowStore {
             crate::agent_access::initialize_schema(&connection)?;
             crate::session_image::initialize_schema(&connection)?;
             crate::hook_context::initialize_schema(&connection)?;
+            crate::suspend::initialize_schema(&connection)?;
             crate::task_board::initialize_schema(&connection)?;
             crate::stream::initialize_schema(&connection)?;
             crate::run_status::initialize_schema(&connection)?;

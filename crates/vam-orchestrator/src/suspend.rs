@@ -1,0 +1,950 @@
+//! Suspend store: the `run_suspend` rows and snapshot folders of parked runs (SU-R3, R4, R12, R13).
+//!
+//! A run that parks with `VAMD_SUSPEND` on may keep its machine's memory file on disk, so the
+//! resume can start where it stopped. This module owns what lives on the host:
+//!
+//! - one `run_suspend` row per run (the primary key is the run id), with a state of `WRITING`,
+//!   `SUSPENDED` or `RESUMING`;
+//! - one folder `<drive9 root>/suspend/<run hash>/`, mode 0700, created by vamd (so owned by
+//!   vamd's uid, never a jail uid). `<run hash>` is the hex SHA-256 of the run id;
+//! - the memory file, encrypted in chunks with AES-256-GCM under a per-snapshot key,
+//!   HKDF-SHA256(node master key, salt = run hash). The plaintext is removed once the encrypted
+//!   file is in place.
+//!
+//! Nothing here is called from park or resume yet, and nothing changes while `VAMD_SUSPEND` is off.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use hmac::{Hmac, Mac};
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
+
+use crate::error::OrchestratorError;
+use crate::SqliteWorkflowStore;
+
+/// Name of the folder under the drive9 root that holds every snapshot folder.
+pub const SUSPEND_DIR: &str = "suspend";
+/// Name of the encrypted memory file inside a snapshot folder.
+pub const MEMORY_ENC_FILE: &str = "vm_mem.bin.enc";
+/// Name of the plaintext memory file the VMM writes (removed once encrypted).
+pub const MEMORY_FILE: &str = "vm_mem.bin";
+
+const ENV_ENABLED: &str = "VAMD_SUSPEND";
+const ENV_TTL: &str = "VAMD_SUSPEND_TTL_SECS";
+const ENV_MAX_BYTES: &str = "VAMD_SUSPEND_MAX_BYTES";
+const DEFAULT_TTL_SECS: i64 = 86_400;
+const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+
+const MAGIC: &[u8; 8] = b"VAMSUS1\0";
+/// Plaintext bytes per encrypted chunk.
+const CHUNK_BYTES: usize = 1024 * 1024;
+const TAG_BYTES: usize = 16;
+
+type HmacSha256 = Hmac<Sha256>;
+
+// ---- settings --------------------------------------------------------------------------------
+
+/// The operator's suspend settings, read once from the environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub enabled: bool,
+    pub ttl_secs: i64,
+    pub max_bytes: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ttl_secs: DEFAULT_TTL_SECS,
+            max_bytes: DEFAULT_MAX_BYTES,
+        }
+    }
+}
+
+impl Settings {
+    /// `VAMD_SUSPEND` (off unless `1`, `true`, `yes` or `on`), `VAMD_SUSPEND_TTL_SECS` (default
+    /// 86400) and `VAMD_SUSPEND_MAX_BYTES` (default 20 GiB). An unparsable number keeps its default.
+    pub fn from_env() -> Self {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        let defaults = Self::default();
+        Self {
+            enabled: get(ENV_ENABLED)
+                .map(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    )
+                })
+                .unwrap_or(false),
+            ttl_secs: get(ENV_TTL)
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(defaults.ttl_secs),
+            max_bytes: get(ENV_MAX_BYTES)
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(defaults.max_bytes),
+        }
+    }
+
+    /// `min(park time + TTL, reservation expiry)`; the reservation clamp applies when it is known.
+    pub fn expires_at(&self, parked_at: i64, reservation_expires_at: Option<i64>) -> i64 {
+        let by_ttl = parked_at.saturating_add(self.ttl_secs);
+        match reservation_expires_at {
+            Some(reservation) => by_ttl.min(reservation),
+            None => by_ttl,
+        }
+    }
+}
+
+// ---- row and paths ---------------------------------------------------------------------------
+
+/// The state of a snapshot row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Writing,
+    Suspended,
+    Resuming,
+}
+
+impl State {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Writing => "WRITING",
+            State::Suspended => "SUSPENDED",
+            State::Resuming => "RESUMING",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "WRITING" => Some(State::Writing),
+            "SUSPENDED" => Some(State::Suspended),
+            "RESUMING" => Some(State::Resuming),
+            _ => None,
+        }
+    }
+}
+
+/// One `run_suspend` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuspendRow {
+    pub run_id: String,
+    pub state: State,
+    pub golden_key: String,
+    pub workspace_head: String,
+    pub vm_size: String,
+    pub dir: String,
+    pub bytes: i64,
+    pub expires_at: i64,
+    pub created_at: i64,
+}
+
+/// What a caller gives to open a snapshot (`created_at` is the call's `now`).
+#[derive(Debug, Clone)]
+pub struct NewSnapshot<'a> {
+    pub run_id: &'a str,
+    pub golden_key: &'a str,
+    pub workspace_head: &'a str,
+    pub vm_size: &'a str,
+    pub expires_at: i64,
+}
+
+pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS run_suspend (
+            run_id TEXT PRIMARY KEY NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('WRITING','SUSPENDED','RESUMING')),
+            golden_key TEXT NOT NULL,
+            workspace_head TEXT NOT NULL,
+            vm_size TEXT NOT NULL,
+            dir TEXT NOT NULL,
+            bytes INTEGER NOT NULL DEFAULT 0,
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+/// The hex SHA-256 of the run id: the folder name and the HKDF salt.
+pub fn run_hash(run_id: &str) -> String {
+    Sha256::digest(run_id.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The node's drive9 root (the same one the workspaces live under).
+pub fn node_root() -> PathBuf {
+    crate::manager::drive9_root()
+}
+
+/// `<drive9 root>/suspend`.
+pub fn suspend_root(drive9_root: &Path) -> PathBuf {
+    drive9_root.join(SUSPEND_DIR)
+}
+
+/// `<drive9 root>/suspend/<run hash>`.
+pub fn snapshot_dir(drive9_root: &Path, run_id: &str) -> PathBuf {
+    suspend_root(drive9_root).join(run_hash(run_id))
+}
+
+fn create_private_dir(path: &Path) -> Result<(), OrchestratorError> {
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    // The umask can only remove bits, but an existing folder may have looser ones.
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<(SuspendRow, String)> {
+    let state: String = row.get(1)?;
+    Ok((
+        SuspendRow {
+            run_id: row.get(0)?,
+            state: State::Writing,
+            golden_key: row.get(2)?,
+            workspace_head: row.get(3)?,
+            vm_size: row.get(4)?,
+            dir: row.get(5)?,
+            bytes: row.get(6)?,
+            expires_at: row.get(7)?,
+            created_at: row.get(8)?,
+        },
+        state,
+    ))
+}
+
+const ROW_COLUMNS: &str =
+    "run_id, state, golden_key, workspace_head, vm_size, dir, bytes, expires_at, created_at";
+
+fn lock(
+    store: &SqliteWorkflowStore,
+) -> Result<std::sync::MutexGuard<'_, Connection>, OrchestratorError> {
+    store
+        .connection
+        .lock()
+        .map_err(|_| OrchestratorError::StorageUnavailable)
+}
+
+/// The run's row, when it has one.
+pub fn get(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<Option<SuspendRow>, OrchestratorError> {
+    let connection = lock(store)?;
+    let found = connection
+        .query_row(
+            &format!("SELECT {ROW_COLUMNS} FROM run_suspend WHERE run_id = ?1"),
+            params![run_id],
+            row_from,
+        )
+        .optional()?;
+    match found {
+        None => Ok(None),
+        Some((mut row, state)) => {
+            row.state = State::parse(&state)
+                .ok_or_else(|| OrchestratorError::CorruptState(format!("run_suspend {state}")))?;
+            Ok(Some(row))
+        }
+    }
+}
+
+/// Opens the run's snapshot: one `WRITING` row and its folder (mode 0700). A run never holds more
+/// than one snapshot, so a second call for the same run is refused with `Conflict` and creates
+/// nothing. Returns the folder path.
+pub fn begin_write(
+    store: &SqliteWorkflowStore,
+    drive9_root: &Path,
+    snapshot: &NewSnapshot<'_>,
+    now: i64,
+) -> Result<PathBuf, OrchestratorError> {
+    let dir = snapshot_dir(drive9_root, snapshot.run_id);
+    // The connection lock is held across the folder creation so a sweep never sees the folder
+    // without its row.
+    let connection = lock(store)?;
+    let inserted = connection.execute(
+        "INSERT OR IGNORE INTO run_suspend
+            (run_id, state, golden_key, workspace_head, vm_size, dir, bytes, expires_at, created_at)
+         VALUES (?1, 'WRITING', ?2, ?3, ?4, ?5, 0, ?6, ?7)",
+        params![
+            snapshot.run_id,
+            snapshot.golden_key,
+            snapshot.workspace_head,
+            snapshot.vm_size,
+            dir.to_string_lossy(),
+            snapshot.expires_at,
+            now
+        ],
+    )?;
+    if inserted == 0 {
+        return Err(OrchestratorError::Conflict(format!(
+            "run {} already has a suspend snapshot",
+            snapshot.run_id
+        )));
+    }
+    let made =
+        create_private_dir(&suspend_root(drive9_root)).and_then(|()| create_private_dir(&dir));
+    if let Err(e) = made {
+        let _ = connection.execute(
+            "DELETE FROM run_suspend WHERE run_id = ?1",
+            params![snapshot.run_id],
+        );
+        return Err(e);
+    }
+    Ok(dir)
+}
+
+/// `WRITING` to `SUSPENDED`, with the size of what was kept. False when the run has no `WRITING` row.
+pub fn mark_suspended(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    bytes: u64,
+) -> Result<bool, OrchestratorError> {
+    let connection = lock(store)?;
+    let changed = connection.execute(
+        "UPDATE run_suspend SET state = 'SUSPENDED', bytes = ?2
+         WHERE run_id = ?1 AND state = 'WRITING'",
+        params![run_id, i64::try_from(bytes).unwrap_or(i64::MAX)],
+    )?;
+    Ok(changed == 1)
+}
+
+/// `SUSPENDED` to `RESUMING`. False when the run has no `SUSPENDED` row (so one resume at a time).
+pub fn mark_resuming(store: &SqliteWorkflowStore, run_id: &str) -> Result<bool, OrchestratorError> {
+    let connection = lock(store)?;
+    let changed = connection.execute(
+        "UPDATE run_suspend SET state = 'RESUMING' WHERE run_id = ?1 AND state = 'SUSPENDED'",
+        params![run_id],
+    )?;
+    Ok(changed == 1)
+}
+
+fn remove_dir_quietly(dir: &Path) {
+    if let Err(e) = fs::remove_dir_all(dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!("[suspend] could not remove {}: {e}", dir.display());
+        }
+    }
+}
+
+/// Deletes the run's folder and row. Safe to call for a run with neither.
+pub fn delete(
+    store: &SqliteWorkflowStore,
+    drive9_root: &Path,
+    run_id: &str,
+) -> Result<(), OrchestratorError> {
+    let connection = lock(store)?;
+    remove_dir_quietly(&snapshot_dir(drive9_root, run_id));
+    connection.execute("DELETE FROM run_suspend WHERE run_id = ?1", params![run_id])?;
+    Ok(())
+}
+
+/// Deletes the folders of a set of rows and the rows.
+fn drop_rows(
+    connection: &Connection,
+    drive9_root: &Path,
+    run_ids: &[String],
+) -> Result<usize, OrchestratorError> {
+    for run_id in run_ids {
+        remove_dir_quietly(&snapshot_dir(drive9_root, run_id));
+        connection.execute("DELETE FROM run_suspend WHERE run_id = ?1", params![run_id])?;
+    }
+    Ok(run_ids.len())
+}
+
+fn run_ids_where(
+    connection: &Connection,
+    clause: &str,
+    bind: i64,
+) -> rusqlite::Result<Vec<String>> {
+    let mut statement =
+        connection.prepare(&format!("SELECT run_id FROM run_suspend WHERE {clause}"))?;
+    let rows = statement.query_map(params![bind], |row| row.get::<_, String>(0))?;
+    rows.collect()
+}
+
+/// Deletes every folder under `suspend/` that no row names. Returns how many went.
+fn sweep_orphan_folders(
+    connection: &Connection,
+    drive9_root: &Path,
+) -> Result<usize, OrchestratorError> {
+    let root = suspend_root(drive9_root);
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e.into()),
+    };
+    let mut known = std::collections::HashSet::new();
+    let mut statement = connection.prepare("SELECT run_id FROM run_suspend")?;
+    for run_id in statement.query_map([], |row| row.get::<_, String>(0))? {
+        known.insert(run_hash(&run_id?));
+    }
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if known.contains(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let result = if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        match result {
+            Ok(()) => removed += 1,
+            Err(e) => tracing::warn!("[suspend] could not remove {}: {e}", path.display()),
+        }
+    }
+    Ok(removed)
+}
+
+/// At vamd start: deletes the files and rows of `WRITING` and `RESUMING` snapshots (a run whose
+/// resume was cut short is taken by the crash resume as today), keeps `SUSPENDED` ones, and
+/// deletes folders with no row. Returns how many rows and folders went.
+pub fn startup_cleanup(
+    store: &SqliteWorkflowStore,
+    drive9_root: &Path,
+) -> Result<usize, OrchestratorError> {
+    let connection = lock(store)?;
+    let mut statement = connection
+        .prepare("SELECT run_id FROM run_suspend WHERE state IN ('WRITING','RESUMING')")?;
+    let half_done: Vec<String> = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
+    drop(statement);
+    let rows = drop_rows(&connection, drive9_root, &half_done)?;
+    Ok(rows + sweep_orphan_folders(&connection, drive9_root)?)
+}
+
+/// In each sweeper pass: deletes snapshots past `expires_at` (row and folder) and folders with no
+/// row. Returns how many went. A run whose snapshot is gone resumes the old way.
+pub fn sweep(
+    store: &SqliteWorkflowStore,
+    drive9_root: &Path,
+    now: i64,
+) -> Result<usize, OrchestratorError> {
+    let connection = lock(store)?;
+    let expired = run_ids_where(&connection, "expires_at <= ?1", now)?;
+    let rows = drop_rows(&connection, drive9_root, &expired)?;
+    Ok(rows + sweep_orphan_folders(&connection, drive9_root)?)
+}
+
+// ---- encryption ------------------------------------------------------------------------------
+
+fn hmac(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], OrchestratorError> {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(key)
+        .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
+    for part in parts {
+        mac.update(part);
+    }
+    Ok(mac.finalize().into_bytes().into())
+}
+
+/// HKDF-SHA256 (RFC 5869) filling `out`, which holds at most 255 * 32 bytes.
+fn hkdf_sha256(
+    ikm: &[u8],
+    salt: &[u8],
+    info: &[u8],
+    out: &mut [u8],
+) -> Result<(), OrchestratorError> {
+    if out.len() > 255 * 32 {
+        return Err(OrchestratorError::SecretsMasterKey(
+            "hkdf output too long".into(),
+        ));
+    }
+    let prk = hmac(salt, &[ikm])?;
+    let mut previous: Vec<u8> = Vec::new();
+    for (index, block) in out.chunks_mut(32).enumerate() {
+        let counter = [(index + 1) as u8];
+        let t = hmac(&prk, &[&previous, info, &counter])?;
+        block.copy_from_slice(&t[..block.len()]);
+        previous = t.to_vec();
+    }
+    Ok(())
+}
+
+/// The per-snapshot key: HKDF-SHA256(master key, salt = run hash, info = a fixed label).
+pub fn snapshot_key(master_key: &[u8; 32], run_id: &str) -> Result<[u8; 32], OrchestratorError> {
+    let mut key = [0u8; 32];
+    hkdf_sha256(
+        master_key,
+        run_hash(run_id).as_bytes(),
+        b"vam suspend snapshot v1",
+        &mut key,
+    )?;
+    Ok(key)
+}
+
+fn chunk_nonce(index: u64) -> [u8; 12] {
+    let mut nonce = [0u8; 12];
+    nonce[4..].copy_from_slice(&index.to_be_bytes());
+    nonce
+}
+
+/// The chunk's index and whether it is the last one are bound in, so a dropped, reordered or
+/// truncated chunk fails to decrypt.
+fn chunk_aad(index: u64, last: bool) -> [u8; 9] {
+    let mut aad = [0u8; 9];
+    aad[..8].copy_from_slice(&index.to_be_bytes());
+    aad[8] = u8::from(last);
+    aad
+}
+
+fn crypto_error(what: &str) -> OrchestratorError {
+    OrchestratorError::SecretDecryptFailed(format!("suspend snapshot: {what}"))
+}
+
+fn read_full(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = reader.read(&mut buf[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
+}
+
+/// Encrypts `<dir>/vm_mem.bin` to `<dir>/vm_mem.bin.enc` (mode 0600, written under a temporary
+/// name and renamed) and removes the plaintext, on success and on failure. Returns the size of
+/// the encrypted file.
+pub fn encrypt_memory_file(
+    master_key: &[u8; 32],
+    run_id: &str,
+    dir: &Path,
+) -> Result<u64, OrchestratorError> {
+    let plain = dir.join(MEMORY_FILE);
+    let result = encrypt_file(master_key, run_id, &plain, &dir.join(MEMORY_ENC_FILE));
+    let _ = fs::remove_file(&plain);
+    result
+}
+
+fn encrypt_file(
+    master_key: &[u8; 32],
+    run_id: &str,
+    plain: &Path,
+    enc: &Path,
+) -> Result<u64, OrchestratorError> {
+    let key = snapshot_key(master_key, run_id)?;
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
+    let tmp = enc.with_extension("enc.tmp");
+    let outcome = (|| -> Result<u64, OrchestratorError> {
+        let mut input = fs::File::open(plain)?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        output.write_all(MAGIC)?;
+        let mut written = MAGIC.len() as u64;
+        let mut current = vec![0u8; CHUNK_BYTES];
+        let mut next = vec![0u8; CHUNK_BYTES];
+        let mut current_len = read_full(&mut input, &mut current)?;
+        let mut index = 0u64;
+        loop {
+            // Look one chunk ahead to know which chunk is the last (a full chunk then EOF too).
+            let next_len = if current_len == CHUNK_BYTES {
+                read_full(&mut input, &mut next)?
+            } else {
+                0
+            };
+            let last = next_len == 0;
+            let sealed = cipher
+                .encrypt(
+                    Nonce::from_slice(&chunk_nonce(index)),
+                    Payload {
+                        msg: &current[..current_len],
+                        aad: &chunk_aad(index, last),
+                    },
+                )
+                .map_err(|_| crypto_error("encrypt failed"))?;
+            output.write_all(&(sealed.len() as u32).to_be_bytes())?;
+            output.write_all(&sealed)?;
+            written += 4 + sealed.len() as u64;
+            if last {
+                break;
+            }
+            std::mem::swap(&mut current, &mut next);
+            current_len = next_len;
+            index += 1;
+        }
+        output.sync_all()?;
+        Ok(written)
+    })();
+    match outcome {
+        Ok(size) => {
+            fs::rename(&tmp, enc)?;
+            Ok(size)
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// Decrypts the encrypted memory file `enc` to `out` (mode 0600). A wrong key, a changed byte, a
+/// dropped chunk or a truncated file is an error and leaves no `out` behind.
+pub fn decrypt_memory_file(
+    master_key: &[u8; 32],
+    run_id: &str,
+    enc: &Path,
+    out: &Path,
+) -> Result<u64, OrchestratorError> {
+    let result = decrypt_file(master_key, run_id, enc, out);
+    if result.is_err() {
+        let _ = fs::remove_file(out);
+    }
+    result
+}
+
+fn decrypt_file(
+    master_key: &[u8; 32],
+    run_id: &str,
+    enc: &Path,
+    out: &Path,
+) -> Result<u64, OrchestratorError> {
+    let key = snapshot_key(master_key, run_id)?;
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
+    let mut input = fs::File::open(enc)?;
+    let mut magic = [0u8; 8];
+    if read_full(&mut input, &mut magic)? != magic.len() || &magic != MAGIC {
+        return Err(crypto_error("not a snapshot file"));
+    }
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(out)?;
+    let mut total = 0u64;
+    let mut index = 0u64;
+    let mut sealed = vec![0u8; CHUNK_BYTES + TAG_BYTES];
+    // The length prefix of the chunk to read next; the file must hold at least one chunk.
+    let mut prefix = [0u8; 4];
+    if read_full(&mut input, &mut prefix)? != 4 {
+        return Err(crypto_error("truncated"));
+    }
+    loop {
+        let len = u32::from_be_bytes(prefix) as usize;
+        if !(TAG_BYTES..=CHUNK_BYTES + TAG_BYTES).contains(&len) {
+            return Err(crypto_error("bad chunk length"));
+        }
+        if read_full(&mut input, &mut sealed[..len])? != len {
+            return Err(crypto_error("truncated"));
+        }
+        // A chunk is the last one when the file ends right after it.
+        let last = match read_full(&mut input, &mut prefix)? {
+            0 => true,
+            4 => false,
+            _ => return Err(crypto_error("truncated")),
+        };
+        let plain = cipher
+            .decrypt(
+                Nonce::from_slice(&chunk_nonce(index)),
+                Payload {
+                    msg: &sealed[..len],
+                    aad: &chunk_aad(index, last),
+                },
+            )
+            .map_err(|_| crypto_error("decrypt failed"))?;
+        output.write_all(&plain)?;
+        total += plain.len() as u64;
+        if last {
+            break;
+        }
+        index += 1;
+    }
+    output.sync_all()?;
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    const MARKER: &[u8] = b"PLAINTEXT-MARKER-0123456789-abcdefghij";
+
+    fn store() -> SqliteWorkflowStore {
+        SqliteWorkflowStore::in_memory().unwrap()
+    }
+
+    fn snapshot<'a>(run_id: &'a str, expires_at: i64) -> NewSnapshot<'a> {
+        NewSnapshot {
+            run_id,
+            golden_key: "golden-1",
+            workspace_head: "head-1",
+            vm_size: "2x1024",
+            expires_at,
+        }
+    }
+
+    /// Three full chunks and a bit, with the marker repeated through it.
+    fn memory_bytes() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while bytes.len() < 3 * CHUNK_BYTES + 777 {
+            bytes.extend_from_slice(MARKER);
+        }
+        bytes
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn hkdf_matches_rfc_5869_case_1() {
+        let ikm = [0x0b; 22];
+        let salt: Vec<u8> = (0x00..=0x0c).collect();
+        let info: Vec<u8> = (0xf0..=0xf9).collect();
+        let mut okm = [0u8; 42];
+        hkdf_sha256(&ikm, &salt, &info, &mut okm).unwrap();
+        let expected =
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865";
+        let got: String = okm.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn snapshot_memory_is_encrypted_at_rest() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        let master = [7u8; 32];
+        let dir = begin_write(&store, root.path(), &snapshot("run-1", 10), 1).unwrap();
+
+        // The folder is private and vamd's own.
+        let meta = fs::metadata(&dir).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        assert_eq!(meta.uid(), unsafe { libc::geteuid() });
+        assert_eq!(
+            fs::metadata(suspend_root(root.path()))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(dir, snapshot_dir(root.path(), "run-1"));
+
+        let plain = memory_bytes();
+        fs::write(dir.join(MEMORY_FILE), &plain).unwrap();
+        let size = encrypt_memory_file(&master, "run-1", &dir).unwrap();
+
+        // No plaintext file, and the ciphertext holds no trace of the marker.
+        assert!(!dir.join(MEMORY_FILE).exists());
+        let enc = fs::read(dir.join(MEMORY_ENC_FILE)).unwrap();
+        assert_eq!(enc.len() as u64, size);
+        assert!(!contains(&enc, MARKER));
+        assert_eq!(
+            fs::metadata(dir.join(MEMORY_ENC_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![MEMORY_ENC_FILE.to_string()]);
+
+        // The right key round-trips; a wrong master key or another run's key fails.
+        let out = dir.join("round-trip");
+        assert_eq!(
+            decrypt_memory_file(&master, "run-1", &dir.join(MEMORY_ENC_FILE), &out).unwrap(),
+            plain.len() as u64
+        );
+        assert_eq!(fs::read(&out).unwrap(), plain);
+        fs::remove_file(&out).unwrap();
+        for (key, run) in [([8u8; 32], "run-1"), (master, "run-2")] {
+            assert!(decrypt_memory_file(&key, run, &dir.join(MEMORY_ENC_FILE), &out).is_err());
+            assert!(!out.exists(), "a failed decrypt leaves no output");
+        }
+
+        // A changed byte and a truncated file fail too.
+        let mut tampered = enc.clone();
+        tampered[enc.len() / 2] ^= 1;
+        fs::write(dir.join("tampered"), &tampered).unwrap();
+        assert!(decrypt_memory_file(&master, "run-1", &dir.join("tampered"), &out).is_err());
+        let first_chunk_end = 8 + 4 + CHUNK_BYTES + TAG_BYTES;
+        fs::write(dir.join("short"), &enc[..first_chunk_end]).unwrap();
+        assert!(decrypt_memory_file(&master, "run-1", &dir.join("short"), &out).is_err());
+    }
+
+    #[test]
+    fn empty_and_exact_chunk_files_round_trip() {
+        let root = tempfile::tempdir().unwrap();
+        let master = [3u8; 32];
+        for len in [0usize, 1, CHUNK_BYTES, 2 * CHUNK_BYTES] {
+            let dir = root.path().join(format!("d{len}"));
+            fs::create_dir(&dir).unwrap();
+            let plain = vec![0xA5u8; len];
+            fs::write(dir.join(MEMORY_FILE), &plain).unwrap();
+            encrypt_memory_file(&master, "run", &dir).unwrap();
+            let out = dir.join("out");
+            decrypt_memory_file(&master, "run", &dir.join(MEMORY_ENC_FILE), &out).unwrap();
+            assert_eq!(fs::read(&out).unwrap(), plain, "length {len}");
+        }
+    }
+
+    #[test]
+    fn a_run_has_one_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        begin_write(&store, root.path(), &snapshot("run-1", 10), 1).unwrap();
+        let second = begin_write(&store, root.path(), &snapshot("run-1", 99), 2);
+        assert!(matches!(second, Err(OrchestratorError::Conflict(_))));
+        let row = get(&store, "run-1").unwrap().unwrap();
+        assert_eq!(row.state, State::Writing);
+        assert_eq!(row.expires_at, 10);
+        assert_eq!(row.created_at, 1);
+        assert_eq!(row.golden_key, "golden-1");
+        assert_eq!(row.workspace_head, "head-1");
+        assert_eq!(row.vm_size, "2x1024");
+        assert_eq!(fs::read_dir(suspend_root(root.path())).unwrap().count(), 1);
+
+        assert!(mark_suspended(&store, "run-1", 4096).unwrap());
+        assert!(!mark_suspended(&store, "run-1", 1).unwrap());
+        assert_eq!(get(&store, "run-1").unwrap().unwrap().bytes, 4096);
+        assert!(mark_resuming(&store, "run-1").unwrap());
+        assert!(!mark_resuming(&store, "run-1").unwrap());
+
+        // The table itself refuses a state outside the three.
+        let connection = store.connection.lock().unwrap();
+        let bad = connection.execute(
+            "INSERT INTO run_suspend VALUES ('x','DONE','g','h','v','d',0,0,0)",
+            [],
+        );
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn delete_removes_the_row_and_the_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        let dir = begin_write(&store, root.path(), &snapshot("run-1", 10), 1).unwrap();
+        fs::write(dir.join(MEMORY_ENC_FILE), b"x").unwrap();
+        delete(&store, root.path(), "run-1").unwrap();
+        assert!(!dir.exists());
+        assert!(get(&store, "run-1").unwrap().is_none());
+        delete(&store, root.path(), "run-1").unwrap();
+    }
+
+    #[test]
+    fn settings_read_the_environment() {
+        let none = Settings::from_lookup(|_| None);
+        assert_eq!(none, Settings::default());
+        assert!(!none.enabled);
+        assert_eq!(none.ttl_secs, 86_400);
+        assert_eq!(none.max_bytes, 20 * 1024 * 1024 * 1024);
+        let set = Settings::from_lookup(|name| match name {
+            ENV_ENABLED => Some("1".into()),
+            ENV_TTL => Some("60".into()),
+            ENV_MAX_BYTES => Some("1000".into()),
+            _ => None,
+        });
+        assert!(set.enabled);
+        assert_eq!((set.ttl_secs, set.max_bytes), (60, 1000));
+        let bad = Settings::from_lookup(|_| Some("junk".into()));
+        assert!(!bad.enabled);
+        assert_eq!(bad.ttl_secs, 86_400);
+    }
+
+    #[test]
+    fn expired_snapshots_are_swept() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        let settings = Settings::from_lookup(|name| (name == ENV_TTL).then(|| "100".into()));
+
+        // TTL alone, and the reservation clamp when the reservation ends first.
+        assert_eq!(settings.expires_at(1000, None), 1100);
+        assert_eq!(settings.expires_at(1000, Some(5000)), 1100);
+        assert_eq!(settings.expires_at(1000, Some(1050)), 1050);
+
+        let old = begin_write(
+            &store,
+            root.path(),
+            &snapshot("old", settings.expires_at(1000, None)),
+            1000,
+        )
+        .unwrap();
+        let clamped = begin_write(
+            &store,
+            root.path(),
+            &snapshot("clamped", settings.expires_at(1000, Some(1050))),
+            1000,
+        )
+        .unwrap();
+        let fresh = begin_write(&store, root.path(), &snapshot("fresh", 5000), 1000).unwrap();
+        for dir in [&old, &clamped, &fresh] {
+            fs::write(dir.join(MEMORY_ENC_FILE), b"x").unwrap();
+        }
+        for run in ["old", "clamped", "fresh"] {
+            mark_suspended(&store, run, 1).unwrap();
+        }
+
+        assert_eq!(sweep(&store, root.path(), 1049).unwrap(), 0);
+        assert!(clamped.exists());
+        assert_eq!(sweep(&store, root.path(), 1050).unwrap(), 1);
+        assert!(!clamped.exists() && get(&store, "clamped").unwrap().is_none());
+        assert_eq!(sweep(&store, root.path(), 1100).unwrap(), 1);
+        assert!(!old.exists() && get(&store, "old").unwrap().is_none());
+        assert!(fresh.exists() && get(&store, "fresh").unwrap().is_some());
+
+        // A folder with no row goes in the same sweep.
+        let orphan = suspend_root(root.path()).join("orphan");
+        fs::create_dir(&orphan).unwrap();
+        assert_eq!(sweep(&store, root.path(), 1101).unwrap(), 1);
+        assert!(!orphan.exists() && fresh.exists());
+    }
+
+    #[test]
+    fn startup_cleans_half_written_snapshots() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        let writing = begin_write(&store, root.path(), &snapshot("writing", 9999), 1).unwrap();
+        fs::write(writing.join(MEMORY_FILE), MARKER).unwrap();
+        let resuming = begin_write(&store, root.path(), &snapshot("resuming", 9999), 1).unwrap();
+        fs::write(resuming.join(MEMORY_ENC_FILE), b"x").unwrap();
+        let kept = begin_write(&store, root.path(), &snapshot("kept", 9999), 1).unwrap();
+        fs::write(kept.join(MEMORY_ENC_FILE), b"x").unwrap();
+        mark_suspended(&store, "resuming", 1).unwrap();
+        mark_resuming(&store, "resuming").unwrap();
+        mark_suspended(&store, "kept", 1).unwrap();
+        let orphan = suspend_root(root.path()).join("orphan");
+        fs::create_dir(&orphan).unwrap();
+        fs::write(orphan.join(MEMORY_FILE), MARKER).unwrap();
+
+        assert_eq!(startup_cleanup(&store, root.path()).unwrap(), 3);
+        assert!(!writing.exists() && get(&store, "writing").unwrap().is_none());
+        assert!(!resuming.exists() && get(&store, "resuming").unwrap().is_none());
+        assert!(!orphan.exists());
+        assert!(kept.join(MEMORY_ENC_FILE).exists());
+        assert_eq!(
+            get(&store, "kept").unwrap().unwrap().state,
+            State::Suspended
+        );
+        // Nothing to do on a second start.
+        assert_eq!(startup_cleanup(&store, root.path()).unwrap(), 0);
+    }
+}

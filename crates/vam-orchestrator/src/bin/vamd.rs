@@ -707,6 +707,16 @@ async fn main() {
         Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
         Err(e) => tracing::warn!("[vamd] hook context sweep failed: {e}"),
     }
+    // Suspend snapshots: files of half-written or half-resumed ones go, kept ones stay, and a
+    // folder with no row goes (SU-R13).
+    match vam_orchestrator::suspend::startup_cleanup(
+        &store,
+        &vam_orchestrator::suspend::node_root(),
+    ) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("[vamd] removed {n} stale suspend snapshot(s)"),
+        Err(e) => tracing::warn!("[vamd] suspend cleanup failed: {e}"),
+    }
     // Pins left `running` by a refresh whose run is missing or ended while vamd was down.
     match store.fail_orphan_refreshes() {
         Ok(0) => {}
@@ -1056,6 +1066,16 @@ async fn main() {
                 Ok(0) => {}
                 Ok(n) => tracing::info!("[vamd] removed {n} finished run hook context row(s)"),
                 Err(e) => tracing::error!("[vamd] hook context sweeper error: {e}"),
+            }
+            // Expired suspend snapshots and folders with no row (SU-R12, R13).
+            match vam_orchestrator::suspend::sweep(
+                &store_sweeper,
+                &vam_orchestrator::suspend::node_root(),
+                vam_orchestrator::spaces::now(),
+            ) {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("[vamd] removed {n} expired suspend snapshot(s)"),
+                Err(e) => tracing::error!("[vamd] suspend sweeper error: {e}"),
             }
             // Page app call rows keep their answer 24 h and their stderr tail 7 days (AP-R21).
             let now = std::time::SystemTime::now()

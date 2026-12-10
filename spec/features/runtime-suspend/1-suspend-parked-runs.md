@@ -54,7 +54,7 @@ Status: approved
 
 **SU-R3.** WHEN a snapshot is written, THE SYSTEM SHALL encrypt the memory file with AES-256-GCM in chunks under a per-snapshot key derived (HKDF-SHA256, salt = run hash) from the node's secrets master key (`VAMD_SECRETS_MASTER_KEY` or its key file, `secrets.rs`), SHALL create the folder mode 0700 owned by vamd's uid (never a jail uid), and SHALL leave no plaintext memory file on disk once the write ends.
 Unproven: hermetic test `snapshot_memory_is_encrypted_at_rest` (new; no plaintext file left, ciphertext does not contain a marker the mock guest memory held, wrong key fails to decrypt, folder mode is 0700 and owned by vamd's uid)
-Status: approved
+Status: met
 
 **SU-R4.** WHEN a snapshot is being written or is kept, THE SYSTEM SHALL hold one `run_suspend` row for the run with `state` (`WRITING`, `SUSPENDED`, `RESUMING`), `golden_key`, `workspace_head`, `vm_size`, `dir`, `bytes`, `expires_at` and `created_at`, (a new table created by vamd's schema setup, `run_id` the primary key), and SHALL never hold more than one snapshot per run.
 Unproven: hermetic test `keep_warm_end_writes_a_snapshot` (row fields asserted; a second write for the same run is refused and leaves one folder)
@@ -90,11 +90,11 @@ Status: approved
 
 **SU-R12.** WHEN a snapshot passes `expires_at` (park time plus `VAMD_SUSPEND_TTL_SECS`, default 86400, never later than the workspace reservation's expiry), THE SYSTEM SHALL delete it in a sweep, and the run SHALL later resume the old way.
 Unproven: hermetic test `expired_snapshots_are_swept` (new; also asserts `expires_at` is clamped to the reservation's expiry when that is sooner)
-Status: approved
+Status: met
 
 **SU-R13.** WHEN vamd starts, THE SYSTEM SHALL delete files of rows in `WRITING` or `RESUMING` and leave `SUSPENDED` rows in place; at start and in each expiry sweep it SHALL delete folders under `suspend/` with no row; a run whose resume was cut short SHALL be taken by today's crash resume.
 Unproven: hermetic test `startup_cleans_half_written_snapshots` (new)
-Status: approved
+Status: met
 
 **SU-R14.** WHEN writing a snapshot fails (disk full, VMM error), THE SYSTEM SHALL delete the partial files and row and park the run the old way.
 Unproven: hermetic test `failed_write_parks_the_old_way` (new; mock VMM fails `create_snapshot`)
