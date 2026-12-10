@@ -115,6 +115,21 @@ fi
 want="$(cat scripts/build-rootfs.sh scripts/release/build-guest.sh | sha256sum | cut -d' ' -f1)-$(git ls-files crates/vam-runtime Cargo.lock | xargs cat | sha256sum | cut -d' ' -f1)-$(git ls-files scripts/base scripts/images | xargs cat | sha256sum | cut -d' ' -f1)-${VAM_BASE}-${VAM_EXTRA_IMAGES}"
 if [ -f "$ROOTFS" ] && [ -f "$BASE_MANIFEST" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$want" ]; then
   echo "rootfs up to date"
+  # A cached assets folder also holds images that earlier lane runs built (`vam image build`
+  # writes them into VAMD_IMAGES_DIR). Keep only the curated extra images, so a scenario that
+  # watches a build start sees it build again instead of finding it ready.
+  if [ -n "$VAM_EXTRA_IMAGES" ] && [ -d "$assets/images" ]; then
+    for dir in "${assets:?}/images"/* "${assets:?}/images"/.[!.]*; do
+      [ -e "$dir" ] || continue
+      name="$(basename "$dir")"
+      keep=0
+      for img in ${VAM_EXTRA_IMAGES//,/ }; do [ "$name" = "vam-$img" ] && keep=1; done
+      if [ "$keep" -eq 0 ] && [ -n "$name" ]; then
+        echo "dropping built image $name"
+        rm -rf "${assets:?}/images/${name:?}"
+      fi
+    done
+  fi
 else
   # The standard base carries Bun (pinned); the minimal "before" image stays Bun-free as it was.
   skip_bun=0; [ "$VAM_BASE" = minimal ] && skip_bun=1
