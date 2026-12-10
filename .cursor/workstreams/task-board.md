@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: task-board
-current_phase: TB1 + TB2 (wave plan awaiting coordinator OK)
+current_phase: TB3 + TB4 (TB1 and TB2 verified; wave plans next)
 design_docs:
   - design/task-board.md
   - spec/features/task-board/
@@ -35,8 +35,8 @@ Do not re-litigate without editing this list.
 
 | Phase | Spec | Status |
 |---|---|---|
-| TB1 Board record | `1-board-record.md` (TB-R1..R16) | W1 built (PR open), wave plan below |
-| TB2 Steer ingest | `2-steer-ingest.md` (TB-R17..R23) | approved, wave plan below |
+| TB1 Board record | `1-board-record.md` (TB-R1..R16) | verified (W0 #393, W1 #398) |
+| TB2 Steer ingest | `2-steer-ingest.md` (TB-R17..R23) | verified (W2 #397) |
 | TB3 Hand-offs and status | `3-hand-offs-and-status.md` (TB-R24..R38) | approved |
 | TB4 Live stream | `4-live-stream.md` (TB-R39..R47) | approved |
 | TB5 App board | not written | — |
@@ -84,3 +84,4 @@ Reviewer: Sonnet 5.5 high on W1 (security path), medium on W0 and W2. One PR per
 |---|---|---|---|
 | 2026-12-10 | Design + TB1-TB4 specs committed (3da87e2) | — | — |
 | 2026-12-10 | W1 (TB1, TB-R1..R16) built: guest `todo_write` states/assignee/note, call check (vam-spec), `run_plans` board mirror after Cedar allow, `plan.snapshot`/`plan.step`, thread `plan` from the board, rollback rebuild, Space erase, docs + openapi; 6 TB1 scenarios + 2 kept scenarios green locally | 8/8 green | 3 (mock `afterTool` to `toolName`; event fields without `data.`; erase scenario drops the personal thread read) |
+| 2026-12-10 | W0 #393, W2 (TB2, TB-R17..R23) #397 and W1 #398 merged into the lane; TB1 and TB2 specs set to verified. W1 review fixes: host gate tests, shared "Merged " constant, class A spec wording; SDK types regenerated; legacy permission test given a valid todo list. Advisory microVM lane red only on image-build scenarios (parked image lane, not this lane) | 8/8 new + 7 kept green in CI smoke | 2 (SDK types; legacy test) |

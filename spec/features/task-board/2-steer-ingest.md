@@ -3,7 +3,7 @@ feature: Task board
 code: TB
 lane: task-board (branch feat/task-board)
 phase: TB2
-status: approved
+status: verified
 approved_by: coordinator for Roshan (owner), 2026-12-10, under Roshan's harness delegation; Roshan confirmed in thread 2026-12-10 03:53Z
 design: design/task-board.md (§2 sequence "ingest", §9 Steer ingest, §10 last bullet, §11 row "Memory broker down", §12 row MEI, §5 TB2)
 depends_on: [M8 (shipped)]
