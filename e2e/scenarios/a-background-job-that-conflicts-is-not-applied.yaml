@@ -72,4 +72,4 @@ mock:
   - when: { step: bg, stepStart: true }
     reply: { toolCall: { name: write_file, args: { path: shared.txt, content: "background change" } } }
 status: pending
-expectFail: { step: when.1, class: product }
+expectFail: { step: when.5, class: product }

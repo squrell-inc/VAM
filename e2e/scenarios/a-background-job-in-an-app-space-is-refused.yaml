@@ -28,4 +28,4 @@ mock:
   - when: { step: go, stepStart: true }
     reply: { toolCall: { name: background_start, args: { title: "App job", message: "e2e-step:bg Write the report. mock-script:a-background-job-in-an-app-space-is-refused" } } }
 status: pending
-expectFail: { step: then.0, class: product }
+expectFail: { step: when.2, class: product }
