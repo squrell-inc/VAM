@@ -949,24 +949,26 @@ pub fn role_plan_for(spec: &RunSpec, serve_as_mock: bool) -> Option<vam_inferenc
     if run_model.is_empty() {
         return None;
     }
-    let helper = spec
-        .inputs
-        .as_ref()
-        .and_then(|i| i.fields.get(INPUT_MODEL_ROLES))
-        .and_then(|v| match &v.kind {
-            Some(prost_types::value::Kind::StructValue(s)) => s.fields.get("helper"),
-            _ => None,
-        })
-        .and_then(|v| match &v.kind {
-            Some(prost_types::value::Kind::StringValue(s)) if !s.trim().is_empty() => {
-                Some(s.trim().to_string())
-            }
-            _ => None,
-        });
+    let role = |name: &str| {
+        spec.inputs
+            .as_ref()
+            .and_then(|i| i.fields.get(INPUT_MODEL_ROLES))
+            .and_then(|v| match &v.kind {
+                Some(prost_types::value::Kind::StructValue(s)) => s.fields.get(name),
+                _ => None,
+            })
+            .and_then(|v| match &v.kind {
+                Some(prost_types::value::Kind::StringValue(s)) if !s.trim().is_empty() => {
+                    Some(s.trim().to_string())
+                }
+                _ => None,
+            })
+    };
     Some(vam_inference::RolePlan {
         run_model: run_model.to_string(),
         run_provider: input_string(spec, "model_provider").unwrap_or_default(),
-        helper,
+        helper: role("helper"),
+        advisor: role("advisor"),
         serve_as_mock,
     })
 }
@@ -993,15 +995,30 @@ pub fn role_notes(spec: &RunSpec) -> Vec<String> {
 
 impl SqliteWorkflowStore {
     /// [`role_plan_for`] for the run now bound to `session_id`. `None` on any failure to read it.
-    pub fn role_plan_for_session(&self, session_id: &str) -> Option<vam_inference::RolePlan> {
-        let run_id = self.find_run_id_for_session(session_id).ok().flatten()?;
-        let (json, _, _) = self.get_run_spec_context(&run_id).ok()?;
-        let spec = vam_spec::encoding::json_to_proto::<RunSpec>("vam.v1.RunSpec", &json?).ok()?;
+    /// The run's model and roles for `session_id` (JA-R21): `NoRun` when no run is bound,
+    /// `Unreadable` when one is bound but its spec or model cannot be read.
+    pub fn role_plan_for_session(&self, session_id: &str) -> vam_inference::RoleLookup {
+        use vam_inference::RoleLookup;
+        let run_id = match self.find_run_id_for_session(session_id) {
+            Ok(Some(run_id)) => run_id,
+            Ok(None) => return RoleLookup::NoRun,
+            Err(_) => return RoleLookup::Unreadable,
+        };
+        let Some(spec) = self
+            .get_run_spec_context(&run_id)
+            .ok()
+            .and_then(|(json, _, _)| json)
+            .and_then(|json| {
+                vam_spec::encoding::json_to_proto::<RunSpec>("vam.v1.RunSpec", &json).ok()
+            })
+        else {
+            return RoleLookup::Unreadable;
+        };
         #[cfg(feature = "process-guest")]
         let as_mock = crate::process_mode::is_active();
         #[cfg(not(feature = "process-guest"))]
         let as_mock = false;
-        role_plan_for(&spec, as_mock)
+        role_plan_for(&spec, as_mock).map_or(RoleLookup::Unreadable, RoleLookup::Plan)
     }
 }
 

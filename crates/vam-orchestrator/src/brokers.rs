@@ -966,6 +966,7 @@ pub async fn spawn_session_brokers(
                             cache_write_tokens: if cache.unknown { 0 } else { cache.written },
                             cache_reported: !cache.unknown,
                             role: extras.role.as_deref().unwrap_or("main"),
+                            review: extras.review.as_deref(),
                         })
                     {
                         tracing::warn!(run_id = bound, %error, "could not record the served model");
@@ -1128,6 +1129,8 @@ pub async fn spawn_session_brokers(
                     cache_write_tokens: 0,
                     cache_reported: false,
                     role,
+                    // A failed judge call reads as `error` on the receipt (JA-R27, JA-R28).
+                    review: (role == vam_inference::ROLE_JUDGE).then_some("error"),
                 }) {
                     tracing::warn!(run_id, %error, "could not record the failed role call");
                 }

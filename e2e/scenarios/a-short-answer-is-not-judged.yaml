@@ -1,0 +1,28 @@
+id: a-short-answer-is-not-judged
+title: With verify-before-finish on, a short answer with no page and no plan finishes unjudged
+description: >
+  The run turns verifyBeforeFinish on, but the task publishes no page and keeps no plan, so no
+  judge request is sent and the answer is final. The receipt shows no judge calls.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:ask What is two plus two?", harness: { loop: { verifyBeforeFinish: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.review.judgeCalls: { absent: true }, receipt.review.judgeVerdict: { absent: true } } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/review.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/run_context.rs
+mock:
+  - when: { systemContains: "[vam judge]" }
+    reply: { text: '{"verdict":"fail","reasons":["must never be asked"]}' }
+  - when: { step: ask }
+    reply: { text: "Four." }
+status: active

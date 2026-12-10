@@ -197,6 +197,7 @@ pub fn record_usage(
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 role: "main",
+                review: None,
                 cache_reported: false,
             },
             None => ModelUsage {
@@ -211,6 +212,7 @@ pub fn record_usage(
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
                 role: "main",
+                review: None,
                 cache_reported: false,
             },
         };
