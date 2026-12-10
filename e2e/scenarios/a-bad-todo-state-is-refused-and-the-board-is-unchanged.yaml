@@ -37,4 +37,4 @@ mock:
     reply: { text: refused }
   - when: { step: badassignee }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "2", content: changed-by-a-bad-call-5, status: pending, assignee: Bob } ] } } }
-expectFail: { step: when.3, class: product }
+expectFail: { step: when.4, class: product }
