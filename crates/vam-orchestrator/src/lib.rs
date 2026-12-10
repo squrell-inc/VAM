@@ -155,6 +155,7 @@ pub mod stored_refresh;
 pub mod ttl;
 pub mod vm_size;
 pub use vam_security::ssrf_guard;
+pub mod task_board;
 pub mod thread_context;
 pub mod thread_recorder;
 pub mod timing;

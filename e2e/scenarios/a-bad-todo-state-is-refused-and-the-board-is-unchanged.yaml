@@ -3,7 +3,7 @@ id: a-bad-todo-state-is-refused-and-the-board-is-unchanged
 title: A todo_write call with a bad state or assignee is refused and the board is unchanged
 tags: [chat]
 needs: process
-status: pending
+status: active
 description: >
   A good call writes one step. A second call that sets `failed` is refused with a tool error naming the five states; a third that sets assignee `Bob` is refused with an error naming the assignee forms. The thread's plan still holds the first step, as written, at `seq` 1, and the guest file is unchanged. Red today: both calls are accepted and the plan shows `failed` and the new text.
 given:
@@ -25,16 +25,15 @@ guards:
   - vam:crates/vam-spec/src/call_check.rs
   - vam:crates/vam-orchestrator/src/security.rs
 mock:
-  - when: { step: good, afterTool: todo_write }
+  - when: { step: good, toolName: todo_write }
     reply: { text: planned }
   - when: { step: good }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: keep-the-board-5, status: pending } ] } } }
-  - when: { step: badstate, afterTool: todo_write }
+  - when: { step: badstate, toolName: todo_write }
     reply: { text: refused }
   - when: { step: badstate }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: changed-by-a-bad-call-5, status: failed } ] } } }
-  - when: { step: badassignee, afterTool: todo_write }
+  - when: { step: badassignee, toolName: todo_write }
     reply: { text: refused }
   - when: { step: badassignee }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "2", content: changed-by-a-bad-call-5, status: pending, assignee: Bob } ] } } }
-expectFail: { step: when.4, class: product }

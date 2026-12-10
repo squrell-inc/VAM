@@ -2195,6 +2195,14 @@ impl ThreadRecorder {
                     .is_some_and(|name| vam_spec::thread_context::tool_may_write_files(name))
         });
 
+        // A rollback that hides `todo_write` calls leaves the task board out of step with the log:
+        // it is rebuilt once the rollback record is written (TB-R13).
+        let rolled_back_todo = wrote_after_floor
+            && floor.is_some()
+            && after.iter().any(|(_, m)| {
+                m.role == "assistant"
+                    && m.tool_calls.iter().any(|(_, name, _)| name == "todo_write")
+            });
         let round = self.round.load(Ordering::Relaxed);
         let mut batch = self.with_carried_gap(&scope, &mut st, Vec::new());
         let mut host_results: Vec<String> = Vec::new();
@@ -2315,6 +2323,9 @@ impl ThreadRecorder {
                     if wrote_after_floor && floor.is_some() {
                         self.rollbacks.fetch_add(1, Ordering::Relaxed);
                     }
+                    if rolled_back_todo {
+                        self.rebuild_board(&scope).await;
+                    }
                     st.head = Some(receipt.head.clone());
                     st.carried_gap = None;
                     Some(receipt.head)
@@ -2355,6 +2366,9 @@ impl ThreadRecorder {
                 if wrote_after_floor && floor.is_some() {
                     self.rollbacks.fetch_add(1, Ordering::Relaxed);
                 }
+                if rolled_back_todo {
+                    self.rebuild_board(&scope).await;
+                }
                 st.head = Some(receipt.head.clone());
                 st.carried_gap = None;
                 Some(receipt.head)
@@ -2364,6 +2378,34 @@ impl ThreadRecorder {
                     .await;
                 None
             }
+        }
+    }
+}
+
+impl ThreadRecorder {
+    /// Rebuilds the thread's task board from the log that is left after a rollback (TB-R13).
+    /// Needs the store the recorder commits through; a recorder without one has no board.
+    async fn rebuild_board(&self, scope: &RecorderScope) {
+        let Some(store) = self.commits.clone() else {
+            return;
+        };
+        let tree = self.tree.clone();
+        let thread = scope.thread_ref.clone();
+        let board_scope = crate::task_board::BoardScope {
+            space_id: scope.workspace_id.clone(),
+            thread_id: scope.thread_ref.clone(),
+            run_id: scope.run_id.clone(),
+        };
+        let done = tokio::task::spawn_blocking(move || {
+            let page = tree
+                .read(&thread, 0, usize::MAX)
+                .map_err(|e| e.to_string())?;
+            crate::task_board::rebuild_after_rollback(&store, &board_scope, &page.records);
+            Ok::<(), String>(())
+        })
+        .await;
+        if !matches!(done, Ok(Ok(()))) {
+            tracing::warn!(run_id = %scope.run_id, "task board not rebuilt after a rollback");
         }
     }
 }

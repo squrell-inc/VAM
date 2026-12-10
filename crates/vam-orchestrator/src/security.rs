@@ -1813,6 +1813,19 @@ impl SessionSecurityContext {
             }
         }
 
+        // todo_write: Cedar (and the WriteFile limb) allowed the call. The host runs the call
+        // check on the items before the board may be written (TB-R3 to R5, R9). It only adds a
+        // refusal; it never allows what Cedar refused.
+        if tool_name == "todo_write" && outcome.is_allowed() {
+            if let Some(reason) = self.refuse_bad_todo_write(store, &canonical_args_json) {
+                decided_by = crate::run_facts::decided_by::GATE;
+                outcome = DecisionOutcome::Deny {
+                    diagnostic_message: reason,
+                    matching_policies: vec![],
+                };
+            }
+        }
+
         // Deny-only, after Cedar. A Cedar deny (including the FS limb) is left
         // as-is, so a satisfied guard cannot grant what Cedar refused.
         if !outcome.is_denied() {
@@ -1994,6 +2007,11 @@ impl SessionSecurityContext {
 
         match outcome {
             DecisionOutcome::Allow { .. } => {
+                // The board is written only here: Cedar allowed the call, every gate and guard
+                // passed, and the call check passed (TB-R8, R9).
+                if tool_name == "todo_write" {
+                    self.mirror_todo_write(store, &canonical_args_json);
+                }
                 let now_secs = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
@@ -2524,6 +2542,38 @@ impl SessionSecurityContext {
 
     /// Decide an `ask_user` call after Cedar allowed it: refuse (with a message
     /// the model can act on) or park it as a question approval.
+    /// The call check of `todo_write` on the host side (TB-R3 to R5): the same check the guest
+    /// runs, plus the 50-step cap against the stored board. `Some(message)` refuses the call.
+    fn refuse_bad_todo_write(
+        &self,
+        store: &SqliteWorkflowStore,
+        args: &serde_json::Value,
+    ) -> Option<String> {
+        let steps = match vam_spec::call_check::check_todo_items(args) {
+            Ok(steps) => steps,
+            Err(e) => return Some(e.message().to_string()),
+        };
+        let scope = crate::task_board::scope_for_session(store, &self.session_id)?;
+        crate::task_board::check_board_cap(store, &scope, &steps)
+            .err()
+            .map(|e| e.message().to_string())
+    }
+
+    /// Mirrors an allowed `todo_write` onto the thread's task board (TB-R8, R10, R11). A failure
+    /// is logged and never blocks the call: the board is "what the agent says", the next call
+    /// merges again, and the guest's own file is untouched.
+    fn mirror_todo_write(&self, store: &SqliteWorkflowStore, args: &serde_json::Value) {
+        let Ok(steps) = vam_spec::call_check::check_todo_items(args) else {
+            return;
+        };
+        let Some(scope) = crate::task_board::scope_for_session(store, &self.session_id) else {
+            return;
+        };
+        if let Err(e) = crate::task_board::apply_todo_write(store, &scope, &steps) {
+            tracing::warn!(session = %self.session_id, "task board not written: {e:?}");
+        }
+    }
+
     fn gate_ask_user(
         &self,
         store: &SqliteWorkflowStore,

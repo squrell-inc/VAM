@@ -3,9 +3,9 @@ id: space-erase-removes-the-board
 title: Erasing a Space removes the board of its threads
 tags: [apps, workspace]
 needs: process
-status: pending
+status: active
 description: >
-  A shared App's run in its Space writes a plan; the thread read shows the board (`agentState` is set, a field only board rows have). The App key deletes the Space (200); a read of it answers 404 and a new Space under the same ref has a different id. Red today: the board is missing. That no `run_plans` row is left is proved by the unit test `erase_space_rows_removes_run_plans`.
+  A shared App's run in its Space writes a plan (the `plan.snapshot` event shows the board was written; the personal thread read answers 404 for an App's Space, so the board is not read back through it). The App key deletes the Space (200); a read of it answers 404 and a new Space under the same ref has a different id. That no `run_plans` row is left is proved by the unit test `erase_space_rows_removes_run_plans`.
 given:
   - org-admin
   - org-publisher
@@ -15,8 +15,7 @@ when:
   - identity-request: { as: shared-app-that-keeps-a-todo-list, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-keeps-a-todo-list}}/spaces", status: 201, body: { ref: cust-9 }, remember: { field: spaceId, as: sp } }
   - chat: { text: "e2e-step:plan Plan the visit", app: shared-app-that-keeps-a-todo-list, space: "{{sp}}", wait: true }
   - expect: { run: succeeded }
-  - expect: { event: plan.snapshot, fields: { data.version: 1 } }
-  - expect: { thread-info: { fields: { plan.seq: 1, plan.items.0.content: visit-the-site-8, plan.items.0.agentState: pending } } }
+  - expect: { event: plan.snapshot, fields: { version: 1 } }
   - identity-request: { as: shared-app-that-keeps-a-todo-list, credential: app-key, method: delete, path: "/v1/apps/{{app:shared-app-that-keeps-a-todo-list}}/spaces/{{sp}}", status: 200 }
 then:
   - identity-request: { as: shared-app-that-keeps-a-todo-list, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app-that-keeps-a-todo-list}}/spaces/{{sp}}", status: 404 }
@@ -26,8 +25,7 @@ guards:
   - vam:crates/vam-orchestrator/src/spaces.rs
   - vam:crates/vam-orchestrator/src/api/threads.rs
 mock:
-  - when: { step: plan, afterTool: todo_write }
+  - when: { step: plan, toolName: todo_write }
     reply: { text: planned }
   - when: { step: plan }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: visit-the-site-8, status: pending } ] } } }
-expectFail: { step: when.3, class: product }

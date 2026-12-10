@@ -10,6 +10,12 @@ proves:
   - host-tool-output-fits-frame
   - progress-shows-while-the-task-runs
   - question-waits-for-an-answer-and-resumes
+  - a-planned-task-shows-its-board-on-the-thread
+  - old-todo-calls-still-work
+  - a-bad-todo-state-is-refused-and-the-board-is-unchanged
+  - a-denied-todo-write-leaves-no-board
+  - old-thread-plan-still-reads-from-the-log
+  - space-erase-removes-the-board
   - crates/vam-orchestrator/tests/mcp_connections_tests.rs
   - skill-cannot-send-a-secret-to-an-unpinned-host
   - guest-cannot-use-an-mcp-token-placeholder
@@ -38,7 +44,7 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `read_file`, `write_file`, `edit_file`, `delete_file` | file access under the workspace; writes to protected paths are refused (`primitives.rs:139,220`) |
 | `glob`, `grep` | search file names and file contents |
 | `run` | run a shell command through the process supervisor (below) |
-| `todo_write` | keep the todo list in `.vam/agent/todos.json` |
+| `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |
 | `load_skill` | read a skill ([Agent loop](/runtime/agent/)) |
 
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
@@ -48,6 +54,40 @@ of these goes to the host or to MCP.
 
 Proved by `thread-history-lists-tool-results` (results appear in the thread) and
 `tool-call-first-try-saves-a-draft`.
+
+## `todo_write` and the task board
+
+`todo_write {todos: [...]}` merges steps by `id` into the agent's own note, `.vam/agent/todos.json`. Each item has
+`id` (non-empty), `content` (at most 500 characters) and `status`, and optionally `assignee` and `note` (at most 200
+characters). A call replaces the whole item with the same `id`; a step the call does not name stays as it was. A
+list holds at most 50 steps.
+
+| Field | Accepts |
+|---|---|
+| `status` | `pending`, `in_progress`, `blocked`, `completed`, `canceled`. Also `done` (stored as `completed`), `todo` (`pending`) and `cancelled` (`canceled`). Any other value, `failed` included, refuses the whole call with a tool error that names the five states. |
+| `assignee` | `self` (the default when it is missing), `background`, `agent:<name>` (1 to 64 characters, no spaces) or `person:<user id>` (1 to 64 characters). Anything else refuses the whole call with a tool error that names these forms. |
+| `note` | Free text. Use it with `blocked` to say what the step waits on. |
+
+The tool text tells the model to plan when the job has 3 or more steps, several asks or long work, to keep one step
+`in_progress`, to tick each step as it ends, to set `assignee` when someone else does a step, and to use `blocked`
+with a `note`. The system prompt's progress line asks for a `post_message` only when something surprising turns up,
+and says that vamd shows step changes itself.
+
+**The board.** After Cedar allows the call and the call check passes (`crates/vam-spec/src/call_check.rs`, run in
+the guest and again in vamd), vamd writes the steps to the thread's task board: table `run_plans`, one row per step,
+keyed by Space, thread and step id, in one transaction. A refused or denied call writes nothing and sends no event.
+A step's `agentState` is what the agent last said; `state` is what the board shows, and is the same unless vamd
+moved a step it linked to other work. The board is the agent's own text kept as data: vamd never reads a
+permission, a route or a link from it. It is kept with the thread and erased with its Space.
+
+**Reading it.** `GET /v1/workspaces/{id}/threads/{thread}` and its `/messages` carry `plan`: `seq` is the board
+version (up from 1 on each write), and `items` follow the order the agent first named the steps, each with `id`,
+`content`, `status`, `assignee`, `agentState` and, when set, `note` and `link`. A thread with no board rows (one
+that ran before the board) keeps the older reading, folded from the thread's `todo_write` calls. A Stop with
+rollback that removes `todo_write` calls rebuilds the board from the calls that remain.
+
+**Events.** Each write appends `vam.v1.plan.snapshot` and one `vam.v1.plan.step` per step that started, finished,
+was blocked or was canceled ([Event catalog](/telemetry/event-catalog/)).
 
 ## A bad call
 
