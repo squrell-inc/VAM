@@ -1,0 +1,21 @@
+id: an-owner-sets-app-switches-from-the-cli
+title: An owner shows and sets an App's switches from the CLI
+description: >
+  vam apps surface show prints the default answer preset. vam apps surface set with a preset and two flags stores them and prints the result and the unknown tool. A bad value prints the route's error.
+tags: [apps]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - cli: { as: org-publisher, args: [apps, surface, show, "{{app:shared-app}}"], root: { from: version/empty }, exit: ok, contains: ["answer", "default", "read_only"] }
+then:
+  - cli: { as: org-publisher, args: [apps, surface, set, "{{app:shared-app}}", --preset, assistant, --delegate, "off", --tools, "kb.search,not.a.tool"], root: { from: version/empty }, exit: ok, contains: ["assistant", "kb.search", "not.a.tool"] }
+  - cli: { as: org-publisher, args: [apps, surface, show, "{{app:shared-app}}"], root: { from: version/empty }, exit: ok, contains: ["assistant", "delegate", "off"] }
+  - cli: { as: org-publisher, args: [apps, surface, set, "{{app:shared-app}}", --approvals, maybe], root: { from: version/empty }, exit: fail, contains: ["approvals"] }
+guards:
+  - vam:crates/vam-cli/src/cmd/apps.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+status: pending
+expectFail: { step: when.1, class: product }

@@ -1,0 +1,22 @@
+id: an-owner-sets-app-switches-and-the-app-key-reads-them
+title: An owner sets an App's switches from a preset, and the App's own key reads them
+description: >
+  The owner starts from the assistant preset and turns delegating off and names two tools the plain agent does not have. The answer lists both as unknown, sorted. The App key reads the stored switches, with no unknownTools. A second PUT with no preset keeps the rest and changes only memory, and the seq moves on.
+tags: [apps, permissions]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, body: { preset: assistant, delegate: false, tools: [not.a.tool, zz.missing] }, fields: { surface.preset: assistant, surface.ask_user: true, surface.delegate: false, surface.approvals: owner, surface.memory: read, seq: 1, isDefault: false, unknownTools.0: not.a.tool, unknownTools.1: zz.missing } }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, fields: { surface.preset: assistant, surface.delegate: false, surface.tools.0: not.a.tool, seq: 1, isDefault: false, unknownTools: { absent: true } } }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, body: { memory: "off" }, fields: { surface.preset: assistant, surface.delegate: false, surface.memory: "off", seq: 2 } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+  - vam:crates/vam-orchestrator/src/app_surface.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+status: pending
+expectFail: { step: when.1, class: product }

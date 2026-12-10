@@ -1,0 +1,19 @@
+id: a-shared-app-with-nothing-set-reads-as-answer-only
+title: A shared App with no switches set reads as answer only
+description: >
+  A new shared App has never had switches set. Reading them gives the answer preset: no asking, no delegating, no making, approvals denied, memory off, read-only tools, markdown only, marked as the default with seq 0.
+tags: [apps]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, remember: { field: digest, as: d } }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, fields: { isDefault: true, seq: 0, surface.preset: answer, surface.ask_user: false, surface.ask_person: false, surface.approvals: deny, surface.delegate: false, surface.make: false, surface.memory: "off", surface.tools: read_only, surface.show.0: markdown, surface.show.1: { absent: true }, digest: "{{d}}" } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+  - vam:crates/vam-orchestrator/src/app_surface.rs
+status: pending
+expectFail: { step: when.1, class: product }
