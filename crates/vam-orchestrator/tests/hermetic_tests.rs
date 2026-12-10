@@ -1462,6 +1462,7 @@ fn golden_manager(
     cid_allocator: Arc<CidAllocator>,
     history: Arc<std::sync::Mutex<Vec<String>>>,
     fail_restore: bool,
+    fail_cold: bool,
 ) -> (SessionManager, tokio::task::JoinHandle<()>) {
     // `sessions.vmm_pid` is unique among live rows, so the second VMM needs a pid of its
     // own; the test process is a real pid whose start time the manager can read.
@@ -1473,6 +1474,9 @@ fn golden_manager(
         }
         if fail_restore {
             vmm.load_snapshot_error = Some("simulated restore failure".to_string());
+        }
+        if fail_cold {
+            vmm.configure_error = Some("simulated boot failure".to_string());
         }
         Box::new(vmm)
     });
@@ -1510,8 +1514,13 @@ async fn two_golden_restores_run_at_once() {
     let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
     let cid_allocator = Arc::new(CidAllocator::default());
     let history = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (manager, manager_handle) =
-        golden_manager(store.clone(), cid_allocator.clone(), history.clone(), false);
+    let (manager, manager_handle) = golden_manager(
+        store.clone(),
+        cid_allocator.clone(),
+        history.clone(),
+        false,
+        false,
+    );
 
     let mut cids = Vec::new();
     for n in ["a", "b"] {
@@ -1587,8 +1596,13 @@ async fn failed_restore_boots_cold_on_the_same_slot() {
     let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
     let cid_allocator = Arc::new(CidAllocator::default());
     let history = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (manager, manager_handle) =
-        golden_manager(store.clone(), cid_allocator.clone(), history.clone(), true);
+    let (manager, manager_handle) = golden_manager(
+        store.clone(),
+        cid_allocator.clone(),
+        history.clone(),
+        true,
+        false,
+    );
 
     let session_id = "session-rr-fail";
     let vm_id = "vm-rr-fail";
@@ -1634,11 +1648,60 @@ async fn failed_restore_boots_cold_on_the_same_slot() {
     );
     let slot = record.guest_cid.expect("slot recorded");
     assert!(cid_allocator.is_allocated(slot));
-    // A fresh allocator hands out its lowest free CID first; one slot only.
-    assert!(
-        !cid_allocator.is_allocated(slot + 1),
-        "no second slot taken"
+    // A fresh allocator hands out its lowest free CID first: the slot is 3 and no
+    // second slot (4) was taken for the cold boot.
+    assert_eq!(slot, 3, "the first slot");
+    assert!(!cid_allocator.is_allocated(4), "no second slot taken");
+
+    drop(manager);
+    manager_handle.await.unwrap();
+}
+
+/// RR-R4: when the restore fails and the cold boot fails too, the slot is released.
+#[tokio::test]
+async fn failed_restore_and_failed_cold_boot_release_the_slot() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let drive9 = drive9_guard.path().to_path_buf();
+    std::env::set_var("VAM_DRIVE9_ROOT", &drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    std::env::remove_var("VAM_GOLDEN_GEOMETRY");
+    install_fake_golden_snapshot(&drive9);
+
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let cid_allocator = Arc::new(CidAllocator::default());
+    let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (manager, manager_handle) = golden_manager(
+        store.clone(),
+        cid_allocator.clone(),
+        history.clone(),
+        true,
+        true,
     );
+
+    let result = manager
+        .create_session(
+            "session-rr-fail-both".to_string(),
+            None,
+            "vm-rr-fail-both".to_string(),
+            "workspace-rr-fail-both".to_string(),
+            "default".to_string(),
+            None,
+        )
+        .await;
+    assert!(result.is_err(), "both boots failed");
+    let hist = history.lock().unwrap().clone();
+    assert!(
+        hist.iter().any(|h| h.starts_with("load_snapshot:")),
+        "restore tried"
+    );
+    assert!(
+        hist.iter().any(|h| h == "configure_hardware"),
+        "cold boot tried"
+    );
+    assert!(!cid_allocator.is_allocated(3), "slot released");
+    assert!(!cid_allocator.is_allocated(4), "no other slot held");
 
     drop(manager);
     manager_handle.await.unwrap();

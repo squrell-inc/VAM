@@ -50,7 +50,7 @@ Scenario: hermetic test `two_golden_restores_run_at_once` (new; asserts two diff
 Status: met
 
 **RR-R4.** WHEN a golden restore or its reseed fails, THE SYSTEM SHALL boot cold on the same slot it allocated for the restore (no second allocation, no leaked slot), and SHALL release that slot if the cold boot also fails.
-Unproven: failure path; hermetic test `failed_restore_boots_cold_on_the_same_slot` (new; mock VMM fails `load_snapshot`, asserts bootPath cold, `guest_cid` equals the slot, and the allocator holds exactly one slot for the session)
+Unproven: failure path; hermetic tests `failed_restore_boots_cold_on_the_same_slot` (new; mock VMM fails `load_snapshot`, asserts a cold boot (`configure_hardware`), `guest_cid` equals the slot, and the allocator holds exactly one slot) and `failed_restore_and_failed_cold_boot_release_the_slot` (new; both boots fail, the allocator ends empty)
 Status: met
 
 **RR-R5.** WHEN a session was restored from the golden snapshot, THE SYSTEM SHALL reseed the guest before session brokers start and before the session is marked Running, and a session whose reseed fails SHALL NOT run on the restored VM.
@@ -76,4 +76,4 @@ Status: met
 
 ## Spec changes
 
-None. (RR-R6's optional unit test `golden_sessions_get_distinct_subnets` was not added; the spec allowed noting it unproven.)
+Class A only: RR-R4 names a second hermetic test for its release clause and checks the cold boot by the mock's `configure_hardware` rather than the event. (RR-R6's optional unit test `golden_sessions_get_distinct_subnets` was not added; the spec allowed noting it unproven.)
