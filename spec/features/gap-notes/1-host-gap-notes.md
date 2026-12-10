@@ -4,7 +4,8 @@ code: GN
 lane: feat/gap-notes
 phase: GN1
 title: Host gap notes
-status: approved
+status: verified
+verified_at: 2026-12-10  # W0+1 VAM #415, W2 VAM #418; 7 scenarios active and green locally, CI green; spec review passed (R2 gap fixed in #415)
 approved_by: coordinator (Roshan's harness delegation, 2026-12-09 20:00Z); route GN-R11..R15 approved by Roshan 2026-12-10
 approved_at: 2026-12-10
 design: design/gap-notes.md (sections 2, 3, 4 "Route (GN1)", 5, 6, 8 row GN1, 9)

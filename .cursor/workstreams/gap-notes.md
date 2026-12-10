@@ -30,6 +30,7 @@ See design/gap-notes.md section 8 and each phase spec's "Out of scope".
 
 | Phase | Name | Done |
 |---|---|---|
+| GN1 | Host gap notes | 2026-12-10 (#415, #418) |
 
 ### Phase GN1 — Host gap notes
 
@@ -67,7 +68,7 @@ All seven read notes through the route (or `--local` if Roshan declines it), so 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | Status | PR |
 |---|---|---|---|---|---|---|---|---|
 | 0+1 | 7 pending scenarios + GN-1.1..1.5 | R1-R10 by unit tests (scenarios stay pending) | vam | Sonnet medium | 90 min | — | [x] | claude/gn1-host-notes |
-| 2 | GN-1.6 | R11-R15 (or R16) and all 7 scenarios | vam | Sonnet medium | 60 min | 0+1, Roshan's route answer | [ ] | |
+| 2 | GN-1.6 | R11-R15 and all 7 scenarios | vam | Sonnet medium | 60 min | 0+1, Roshan's route answer | [x] merged cb95373 | #418 |
 
 CI line, wave 0+1: `CI: none active (7 scenarios pending until W2)`.
 CI line, wave 2: `CI: a-denied-site-becomes-a-gap-note, a-loop-stop-becomes-gap-notes, a-spent-repair-budget-becomes-a-gap-note, a-run-that-ran-clean-writes-no-gap-note, gap-notes-group-across-runs-and-respect-the-range, gap-notes-name-no-people-and-only-admins-read-them, erasing-a-space-erases-its-gap-notes`.
