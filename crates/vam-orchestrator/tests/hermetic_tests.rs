@@ -2278,10 +2278,14 @@ fn watch_cold_boot(
     tokio::spawn(async move {
         // The host listeners are bound again when a restore fails and the session boots cold:
         // a guest registers with each socket it finds, so one that was replaced is dialled again.
-        let mut registered: std::collections::HashMap<String, u64> =
+        // Keyed by inode and change time: a socket bound again after a failed restore can get
+        // the inode number the old one just freed.
+        let mut registered: std::collections::HashMap<String, (u64, i64, i64)> =
             std::collections::HashMap::new();
         let mut served = std::collections::HashSet::new();
-        for _ in 0..500 {
+        // Long enough for a reseed timeout plus the fall-back boot on a loaded runner; the
+        // caller aborts the watcher once the resume returns.
+        for _ in 0..3000 {
             let sessions = store.load_all_sessions().unwrap_or_default();
             for session in sessions {
                 if session.session_id == original_session {
@@ -2290,8 +2294,9 @@ fn watch_cold_boot(
                 let sock = format!("/tmp/vam-vsock-{}.socket_52", session.vm_id);
                 if let Ok(meta) = std::fs::metadata(&sock) {
                     use std::os::unix::fs::MetadataExt;
-                    if registered.get(&session.vm_id) != Some(&meta.ino()) {
-                        registered.insert(session.vm_id.clone(), meta.ino());
+                    let identity = (meta.ino(), meta.ctime(), meta.ctime_nsec());
+                    if registered.get(&session.vm_id) != Some(&identity) {
+                        registered.insert(session.vm_id.clone(), identity);
                         tokio::spawn(register_booting_guest(session.vm_id.clone()));
                     }
                 }
