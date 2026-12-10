@@ -5,12 +5,12 @@ lane: feat/gap-notes
 phase: GN1
 title: Host gap notes
 status: approved
-approved_by: coordinator (Roshan's harness delegation, 2026-12-09 20:00Z); GN-R11..R15 pending Roshan's route answer
+approved_by: coordinator (Roshan's harness delegation, 2026-12-09 20:00Z); route GN-R11..R15 approved by Roshan 2026-12-10
 approved_at: 2026-12-10
 design: design/gap-notes.md (sections 2, 3, 4 "Route (GN1)", 5, 6, 8 row GN1, 9)
 tracker: .cursor/workstreams/gap-notes.md (made at /build)
 new_routes:
-  - GET /v1/node/gap-notes  # PENDING Roshan (design question 1). GN-R11..R15 apply only if he says yes; otherwise GN-R16 applies.
+  - GET /v1/node/gap-notes  # approved by Roshan 2026-12-10 14:15Z (decision card, design question 1)
 changed_routes: []
 locked_decisions_relied_on:
   - Harness decision 6, the harness never loosens security: notes grant nothing and change no Cedar rule.
@@ -109,7 +109,7 @@ SYSTEM SHALL delete it in vamd's periodic sweep.
 Proves: erasing-a-space-erases-its-gap-notes. The sweep: unit test `sweep_drops_notes_older_than_90_days`.
 Status: met
 
-**GN-R11** (route; only if Roshan approves) WHEN an org admin (`users:admin`, the scope of the
+**GN-R11** (route, approved by Roshan) WHEN an org admin (`users:admin`, the scope of the
 Org settings routes) calls `GET /v1/node/gap-notes` with optional `from`, `to` (UTC dates) and
 `agent` THE SYSTEM SHALL return `vam.v1.GetNodeGapNotesResponse`: rows grouped by `kind`,
 `reason`, `subject` with `fixChange`, `runs` (distinct runs), `hits` (sum), `agents` (distinct
@@ -145,11 +145,11 @@ subject, runs, agents, last seen) and a total line, or the body as JSON with `--
 Proves: a-denied-site-becomes-a-gap-note
 Status: pending
 
-**GN-R16** (no route; only if Roshan declines) WHEN an operator runs `vam node gap-notes --local
+**GN-R16** (withdrawn 2026-12-10: Roshan approved the route, so the no-route fallback is not built) WHEN an operator runs `vam node gap-notes --local
 [--state-dir]` on the vamd host THE SYSTEM SHALL open the node store read-only and print the same
 grouping as GN-R15, refusing with a clear error when the store is not readable.
 Proves: a-denied-site-becomes-a-gap-note (CLI step switched to `--local`)
-Status: pending
+Status: withdrawn
 
 ## Scenarios (new, `e2e/scenarios/`, all `needs: process`)
 
@@ -169,3 +169,4 @@ Status: pending
 |---|---|---|---|---|---|
 | 2026-12-10 | GN-R3, R4 | A | coordinator 2026-12-10 | spec | Design said "each denial"; the spec keeps only denials with a fix, plus quota, so platform floors (the metadata address) and owner or publisher denies are not counted as gaps. Design section 2 updated to match. |
 | 2026-12-10 | GN-R11, R13 | A | coordinator 2026-12-10 | spec | Design said "scope as model-usage" (`brokers:admin`, operator only); the spec uses `users:admin`, the Org settings scope, so GN2's Org settings tab can read it. |
+| 2026-12-10 | GN-R11..R16 | B | Roshan 2026-12-10 14:15Z (decision card) | spec | Route `GET /v1/node/gap-notes` approved; GN-R16 (local CLI fallback) withdrawn. |
