@@ -22,7 +22,7 @@ when:
   - approve: { gate: background_review, as: member }
   - expect: { of: 0, thread-info: { fields: { children.0.state: applying } } }
   - expect: { of: 0, file: { path: report.txt, absent: true } }
-  - expect: { of: 3, run: succeeded }
+  - expect: { of: 2, run: succeeded }
 then:
   - expect: { of: 0, event: background.applied }
   - expect: { of: 0, file: { path: report.txt, equals: "from the background" } }
@@ -57,9 +57,8 @@ mock:
     reply: { text: "Held." }
   - when: { step: slow, stepStart: true }
     reply: { toolCall: { name: run, args: { command: "sleep 8" } } }
-  - when: { step: bg, toolName: write_file }
+  - when: { step: bg, lastRole: user, contains: "has already executed" }
     reply: { text: "Wrote the report." }
   - when: { step: bg, stepStart: true }
     reply: { toolCall: { name: write_file, args: { path: report.txt, content: "from the background" } } }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

@@ -18,6 +18,8 @@ proves:
   - a-background-job-in-an-app-space-is-refused
   - a-discarded-background-job-changes-nothing
   - stopping-a-background-job-discards-it
+  - a-background-job-comes-back-for-review-and-applies
+  - a-background-job-waits-for-the-main-task-before-applying
   - a-planned-task-shows-its-board-on-the-thread
   - old-todo-calls-still-work
   - a-bad-todo-state-is-refused-and-the-board-is-unchanged
@@ -217,7 +219,8 @@ agent, version and model; its tool approvals read "Background: <title>". The too
 `{status: "started", backgroundId, threadId}` without waiting. A background run reads the owner's memory and the main
 Space's memory and cannot save any.
 
-When the background run ends well, vamd compares its files with the main Space per path outside `.vam/`, by content
+When the background run ends well, vamd compares its files with the main Space per path outside `.vam/` (the host's
+folder at the top of the Space, and the guest's `workspace/.vam/`, where every run keeps its observation log), by content
 and never by manifest hash, and opens a review: an approval of kind `gate` with step id `background_review` on the
 background run, for the job's owner, that expires 7 days later. The card is written by vamd from host facts: the title,
 the changed files (path, added, changed or deleted, size) and the conflicts (paths where the Space changed the file
@@ -229,9 +232,27 @@ Discard drops the copy and changes nothing in the main Space. So do Stop on the 
 review), seven days without an answer, and the person losing the right to run the agent (the background run's next
 tool call is refused, the run is stopped and the job discarded). Erasing the main Space erases its copies, their jobs
 and open reviews with it. The linked board step moves by the host alone: review ready `blocked` ("Review ready"),
-discarded, expired or failed `canceled`. Applying a reviewed job to the main Space is not built yet.
+applied `completed` ("Step {n} done: background job applied"), discarded, expired or failed `canceled`.
 
-Proved by `a-discarded-background-job-changes-nothing`, `stopping-a-background-job-discards-it` and, for the checks
+Apply is a host step: no model runs and no tokens are spent. The owner's APPROVED on a review sets the job `applying`
+and is answered at once. vamd then writes the job's files into the main Space when that Space has no live task and no
+reservation (a parked run's included); a decision that arrives while a task holds the Space waits, and the job is
+written in the queue pass that runs once the Space frees (and again after a restart, for a job a crash left
+`applying`). While it writes, vamd holds the Space's reservation, so no new task starts on the files being replaced.
+It compares the three file lists again, per path. If any path conflicts it writes nothing: the job goes back to
+`review` with a new gate that lists the new changed files and conflicts, the same 7 day expiry as the first review
+(`review_at` does not move), and `review_ready` is emitted again. Otherwise it writes a new manifest for the main
+Space (only the changed paths; every other file, and the Space's own `.vam/`, are main's), records the snapshot, and
+moves the Space's HEAD last, only if HEAD is still the one it read; if the Space moved, it computes again. A crash
+leaves the Space either unchanged or fully applied, with the job still `applying`, which the next start finishes. On
+success the job is `applied` with `decided_at`, the host leaves a record in the main thread (who, when, the title and
+the files count, never file contents), `vam.v1.background.applied` carries the files count, the copy is dropped and
+the board step is `completed`. Apply is not undone by Stop: a later Stop on the main thread rolls back only to the
+start of that later task. If the person may no longer use the job's agent, APPROVED is refused with the gate left open
+and the reason on the card; Discard is still taken. Undo apply is not built.
+
+Proved by `a-background-job-comes-back-for-review-and-applies`, `a-background-job-waits-for-the-main-task-before-applying`,
+`a-discarded-background-job-changes-nothing`, `stopping-a-background-job-discards-it` and, for the checks
 before the card, `a-background-start-that-is-denied-or-over-the-limit-starts-nothing`,
 `a-background-agent-cannot-start-another-or-delegate` and `a-background-job-in-an-app-space-is-refused`.
 

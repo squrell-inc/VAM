@@ -30,7 +30,7 @@ when:
 then:
   - expect: { of: 2, gate: pending, step: background_review, fields: { approvalMessage: { contains: "shared.txt" } } }
   - expect: { of: 0, file: { path: shared.txt, equals: "main change" } }
-  - expect: { of: 0, event: background.review_ready }
+  - expect: { of: 1, event: background.review_ready }
   - expect: { of: 1, event: background.applied, absent: true }
   - expect: { of: 1, thread-info: { fields: { children.0.state: review } } }
 guards:
@@ -67,9 +67,8 @@ mock:
           step: "2"
   - when: { step: go, stepStart: true }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: gather-the-figures-8, status: pending }, { id: "2", content: tidy-the-notes-8, status: pending } ] } } }
-  - when: { step: bg, toolName: write_file }
+  - when: { step: bg, lastRole: user, contains: "has already executed" }
     reply: { text: "Changed the note." }
   - when: { step: bg, stepStart: true }
     reply: { toolCall: { name: write_file, args: { path: shared.txt, content: "background change" } } }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active

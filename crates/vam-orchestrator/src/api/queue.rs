@@ -46,6 +46,10 @@ pub async fn run_queue_pass(state: &AppState) -> usize {
     let _pass = PASS.lock().await;
     let store = &state.store;
     // Delegated children recorded by `delegate_run` (PA-3.5) start first, in the same pass.
+    // Background jobs the owner approved are applied first (BG-R22): a job that waited for a
+    // task is written before the pass starts queued work on its Space, and a job a crash left
+    // `applying` is retried here at start (BG-R25).
+    crate::background::apply_pending(store);
     let mut started = super::delegate_start::start_children(state).await;
     // Background jobs recorded by `background_start` (BG-R7) start in the same pass.
     started += super::delegate_start::start_backgrounds(state).await;

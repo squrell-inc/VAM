@@ -11820,9 +11820,13 @@ export interface paths {
          *     A background job's review is an approval of kind `gate` with step id `background_review`, on the
          *     background run, which has already ended: deciding it never resumes that run. Only the job's owner may
          *     decide it. REJECTED (Discard) ends the job as `discarded`, drops its hidden copy Space and leaves the
-         *     main Space unchanged. AMENDED and SUBMITTED are refused as an invalid decision with the gate left
-         *     open, and so is a standing rule (`remember`). APPROVED (Apply) is refused with the gate left open
-         *     until Apply ships. A review nobody decides expires 7 days after it opened: the job becomes `expired`
+         *     main Space unchanged. APPROVED (Apply) sets the job `applying` and is answered at once; vamd then
+         *     writes the changed files into the main Space as a host step (no model call) once that Space has no
+         *     live task, holding the Space's reservation while it writes. If the apply finds a conflict it writes
+         *     nothing, sets the job back to `review` and opens a new gate with the new lists and the same expiry.
+         *     APPROVED on a failed job, or for an owner who may no longer use the job's agent, is refused with the
+         *     gate left open (the card then carries the reason). AMENDED and SUBMITTED are refused as an invalid
+         *     decision with the gate left open, and so is a standing rule (`remember`). A review nobody decides expires 7 days after it opened: the job becomes `expired`
          *     (a failed job, `discarded`). The card text and `requestedArgs` are built by vamd from host facts:
          *     the title, up to 200 changed files (path, `added`, `changed` or `deleted`, size) and up to 200
          *     conflicts with their totals, the expiry, and the background agent's final reply cut to 4 KiB and

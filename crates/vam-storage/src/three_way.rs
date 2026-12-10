@@ -2,7 +2,7 @@
 //!
 //! A background job starts from a copy of the main Space's files (the **base**). When the job
 //! is reviewed, and again when it is applied, vamd compares three file lists, path by path,
-//! outside the host's `.vam/`: the **base** (the main Space's HEAD when the copy was made), the
+//! outside the host's `.vam/` and the guest's `workspace/.vam/`: the **base** (the main Space's HEAD when the copy was made), the
 //! **copy** (the copy's HEAD now) and **main** (the main Space's HEAD now).
 //!
 //! A path is the same on two sides when both have it with the same chunk list, which is the
@@ -59,8 +59,14 @@ pub struct ThreeWay {
     pub conflicts: Vec<String>,
 }
 
+/// Whether a path is the user's: not the host's `.vam` at the top of the Space (conversations,
+/// board notes) and not the guest's `workspace/.vam` (the agent's observation log and package
+/// state, which every run of the Space writes). Both are the host's own and never compared.
 fn outside_vam(path: &str) -> bool {
-    path != ".vam" && !path.starts_with(".vam/")
+    path != ".vam"
+        && !path.starts_with(".vam/")
+        && path != "workspace/.vam"
+        && !path.starts_with("workspace/.vam/")
 }
 
 fn by_path(files: &[ManifestFile]) -> BTreeMap<&str, &ManifestFile> {
@@ -115,6 +121,94 @@ pub fn three_way(base: &[ManifestFile], copy: &[ManifestFile], main: &[ManifestF
         }
     }
     out
+}
+
+/// Why a set of [`Change`]s cannot be written into the main Space's files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyError {
+    /// A change names a path that is not a plain relative path outside `.vam/`. The compare never
+    /// makes one (it skips `.vam/` and a manifest path is checked when it is committed); this
+    /// is the last line before anything is written.
+    UnsafePath(String),
+    /// A change takes a file from the copy that the copy does not have.
+    MissingInCopy(String),
+    /// A file would sit where a folder is needed, or the other way round: a path and one under
+    /// it. The listed paths cannot both exist, so none is written.
+    Collision(Vec<String>),
+}
+
+impl std::fmt::Display for ApplyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsafePath(p) => write!(f, "'{}' is not a path the apply may write", p),
+            Self::MissingInCopy(p) => write!(f, "'{}' is not in the copy", p),
+            Self::Collision(paths) => {
+                write!(
+                    f,
+                    "a file and a folder would share a name: {}",
+                    paths.join(", ")
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ApplyError {}
+
+/// The main Space's file list with `changes` applied: each change takes the copy's entry for its
+/// path (added or changed) or removes the path (deleted); every other entry, `.vam/` included,
+/// is main's own, untouched. Only paths named by `changes` are touched, each checked first: a
+/// plain relative path (no empty, `.` or `..` part, no NUL, not absolute) that is not `.vam` or
+/// under `.vam/`. The result is sorted by path and has no path that is a folder of another
+/// ([`ApplyError::Collision`]).
+pub fn apply_changes(
+    main: &[ManifestFile],
+    copy: &[ManifestFile],
+    changes: &[Change],
+) -> Result<Vec<ManifestFile>, ApplyError> {
+    let mut files: BTreeMap<String, ManifestFile> =
+        main.iter().map(|f| (f.path.clone(), f.clone())).collect();
+    let copy: BTreeMap<&str, &ManifestFile> = copy.iter().map(|f| (f.path.as_str(), f)).collect();
+    for change in changes {
+        if crate::path::validate_manifest_path(&change.path).is_err() || !outside_vam(&change.path)
+        {
+            return Err(ApplyError::UnsafePath(
+                change.path.chars().take(120).collect(),
+            ));
+        }
+        match change.kind {
+            ChangeKind::Deleted => {
+                files.remove(&change.path);
+            }
+            ChangeKind::Added | ChangeKind::Changed => {
+                let Some(file) = copy.get(change.path.as_str()) else {
+                    return Err(ApplyError::MissingInCopy(
+                        change.path.chars().take(120).collect(),
+                    ));
+                };
+                files.insert(change.path.clone(), (*file).clone());
+            }
+        }
+    }
+    // A path and a path under it cannot both be files: every folder part of a path is looked up.
+    let mut clashes: Vec<String> = Vec::new();
+    for path in files.keys() {
+        let mut end = 0;
+        while let Some(slash) = path[end..].find('/') {
+            end += slash;
+            let folder = &path[..end];
+            if files.contains_key(folder) && !clashes.iter().any(|c| c == folder) {
+                clashes.push(folder.to_string());
+            }
+            end += 1;
+        }
+    }
+    if !clashes.is_empty() {
+        clashes.sort();
+        clashes.dedup();
+        return Err(ApplyError::Collision(clashes));
+    }
+    Ok(files.into_values().collect())
 }
 
 #[cfg(test)]
@@ -278,11 +372,109 @@ mod tests {
     }
 
     #[test]
+    fn the_compare_ignores_the_guest_vam_folder_inside_workspace() {
+        let base = vec![file("workspace/notes.txt", &["n"])];
+        let copy = vec![
+            file("workspace/notes.txt", &["n"]),
+            file("workspace/.vam/agent/observations.jsonl", &["copy"]),
+        ];
+        let main = vec![
+            file("workspace/notes.txt", &["n"]),
+            file("workspace/.vam/agent/observations.jsonl", &["main"]),
+        ];
+        assert_eq!(three_way(&base, &copy, &main), ThreeWay::default());
+        // A file that only looks like it is still compared.
+        let copy = vec![file("workspace/.vamx/a", &["c"])];
+        assert_eq!(three_way(&[], &copy, &[]).changes.len(), 1);
+        // And the apply never writes under it.
+        let copy = vec![file("workspace/.vam/agent/x", &["c"])];
+        let got = apply_changes(
+            &[],
+            &copy,
+            &[change("workspace/.vam/agent/x", ChangeKind::Added)],
+        );
+        assert!(matches!(got, Err(ApplyError::UnsafePath(_))));
+    }
+
+    #[test]
     fn a_missing_base_makes_every_copy_file_an_addition() {
         let copy = vec![file("a.txt", &["a"]), file("b.txt", &["b"])];
         let got = three_way(&[], &copy, &[]);
         assert_eq!(got.changes.len(), 2);
         assert!(got.changes.iter().all(|c| c.kind == ChangeKind::Added));
         assert!(got.conflicts.is_empty());
+    }
+
+    fn change(path: &str, kind: ChangeKind) -> Change {
+        Change {
+            path: path.to_string(),
+            kind,
+            size_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn apply_changes_takes_only_the_named_paths_and_keeps_main_vam() {
+        let main = vec![
+            file(".vam/threads/t/log", &["m"]),
+            file("keep.txt", &["k"]),
+            file("gone.txt", &["g"]),
+            file("edit.txt", &["old"]),
+        ];
+        let copy = vec![
+            file("keep.txt", &["other"]),
+            file("edit.txt", &["new"]),
+            file("new.txt", &["n"]),
+            file(".vam/threads/t/log", &["copy"]),
+        ];
+        let changes = vec![
+            change("edit.txt", ChangeKind::Changed),
+            change("gone.txt", ChangeKind::Deleted),
+            change("new.txt", ChangeKind::Added),
+        ];
+        let got = apply_changes(&main, &copy, &changes).unwrap();
+        let by: Vec<(&str, &[String])> = got
+            .iter()
+            .map(|f| (f.path.as_str(), f.chunks.as_slice()))
+            .collect();
+        assert_eq!(
+            by,
+            vec![
+                (".vam/threads/t/log", &["m".to_string()][..]),
+                ("edit.txt", &["new".to_string()][..]),
+                ("keep.txt", &["k".to_string()][..]),
+                ("new.txt", &["n".to_string()][..]),
+            ]
+        );
+    }
+
+    #[test]
+    fn apply_changes_refuses_unsafe_paths_and_missing_files() {
+        let copy = vec![file("a.txt", &["a"])];
+        for bad in [
+            "../x", "/abs", "a//b", "./a", ".vam/x", ".vam", "a/../b", "",
+        ] {
+            let got = apply_changes(&[], &copy, &[change(bad, ChangeKind::Added)]);
+            assert!(matches!(got, Err(ApplyError::UnsafePath(_))), "{bad:?}");
+        }
+        let got = apply_changes(&[], &copy, &[change("b.txt", ChangeKind::Added)]);
+        assert!(matches!(got, Err(ApplyError::MissingInCopy(_))));
+    }
+
+    #[test]
+    fn apply_changes_refuses_a_file_where_a_folder_is_needed() {
+        let main = vec![file("notes", &["n"]), file("a-x/f", &["x"])];
+        let copy = vec![file("notes/today.txt", &["t"])];
+        let got = apply_changes(
+            &main,
+            &copy,
+            &[change("notes/today.txt", ChangeKind::Added)],
+        );
+        assert_eq!(got, Err(ApplyError::Collision(vec!["notes".to_string()])));
+        // A sibling that sorts between the two does not hide it.
+        let main = vec![file("a", &["n"]), file("a-b", &["b"])];
+        let copy = vec![file("a/c", &["c"])];
+        let got = apply_changes(&main, &copy, &[change("a/c", ChangeKind::Added)]);
+        assert_eq!(got, Err(ApplyError::Collision(vec!["a".to_string()])));
     }
 }

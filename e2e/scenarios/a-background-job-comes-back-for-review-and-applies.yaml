@@ -56,9 +56,8 @@ mock:
           step: "2"
   - when: { step: go, stepStart: true }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: gather-the-figures-8, status: pending }, { id: "2", content: tidy-the-notes-8, status: pending } ] } } }
-  - when: { step: bg, toolName: write_file }
+  - when: { step: bg, lastRole: user, contains: "has already executed" }
     reply: { text: "Wrote the report." }
   - when: { step: bg, stepStart: true }
     reply: { toolCall: { name: write_file, args: { path: report.txt, content: "from the background" } } }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active
