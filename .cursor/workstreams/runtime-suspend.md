@@ -1,0 +1,78 @@
+# Workstream: Suspend and resume (harness lane 13)
+
+```yaml
+status: active
+slug: runtime-suspend
+current_phase: SU1
+design_docs:
+  - design/runtime-suspend.md
+  - spec/features/runtime-suspend/
+  - docs/src/content/docs/runtime/workflow.md
+  - docs/src/content/docs/architecture/cold-start.md
+```
+
+## Goal
+
+A run parked on a person keeps its machine: at keep-warm end the node saves the VM (memory
+included, encrypted) and the decision resumes the run on it, with today's fresh-VM resume as the
+fall-back. Later phases: suspend between runs (SU2), smaller snapshots (SU3), warm pool (SU4).
+
+## Out of scope
+
+- Fork; keeping snapshots across kernel, rootfs, Firecracker or size changes.
+- New routes, built-in tools or guest messages.
+
+## Locked decisions
+
+1. H3 (owner, 2026-12-09): suspend replaces "one run, one VM", today's path is the fall-back,
+   snapshots are encrypted, erase and forget drop them, expiry never past the erase promise.
+2. SU1 is off by default (`VAMD_SUSPEND=0`) until the memory erase hook (M12) lands.
+3. A suspended resume takes a free allocator slot, as RR1 makes golden restores do; SU1 restore
+   waves wait for RR1 on main.
+
+## Status legend
+
+- `[ ]` not started
+- `[~]` in progress
+- `[x]` done (code + tests, or merged)
+
+## Phases
+
+### Phase SU1 — Suspend parked runs
+
+**Goal:** spec `spec/features/runtime-suspend/1-suspend-parked-runs.md` (SU-R1..R15).
+**Depends on:** RR1 on main for wave 3.
+**Plan:** approved 2026-12-10 (coordinator, harness drive).
+**Exit:** every SU-R met; the three scenarios active (advisory `firecracker` job green); spec `verified`.
+
+**Scenario delta**
+
+| Scenario | Change | Layer | Given | Why |
+|---|---|---|---|---|
+| `a-parked-run-resumes-on-its-own-machine` | new | firecracker | `org-admin`, agent with shell and a gate with short `keepWarm` | SU-R2, R6, R7, R9 |
+| `a-parked-run-falls-back-when-its-snapshot-is-gone` | new | firecracker | same | SU-R8 |
+| `stopping-a-suspended-run-drops-its-snapshot` | new | firecracker | same | SU-R10 |
+
+**Items** (each cites the requirements it delivers)
+
+- [ ] `SU-1.1` store and files (`crates/vam-orchestrator/src/suspend.rs`, new): `run_suspend` table, states, chunked AES-256-GCM with HKDF key from the secrets master key, folder 0700, delete helpers, startup cleanup, orphan and expiry sweep wired into vamd's sweeper (pattern: `hook_context.rs`). SU-R3, R4, R12, R13.
+- [ ] `SU-1.2` park: in `sweep_keep_warm` (`manager.rs`), with `VAMD_SUSPEND` and the eligibility checks: pause, `create_snapshot`, move the session image, kill the VMM, settle at the last complete turn commit, release and reserve as today; any failure parks the old way. SU-R1, R2, R5, R14.
+- [ ] `SU-1.3` resume: when the decision boots the new session, try the run's snapshot before golden (`golden.rs` restore path, RR1 slot), kept disk, vsock override, reseed, `bootPath: suspended`; each fall-back reason deletes and boots as today; receipt lines. Guest change in `vam-runtime` only if the reseed needs it. SU-R6, R7, R8, R9.
+- [ ] `SU-1.4` drops and docs: delete on every terminal state, run delete, Space erase (`app_retention::erase_space_rows`) and recorded memory forget; docs and settings; scenarios to `active`. SU-R10, R11, R15.
+
+**Waves**
+
+| Wave | Items | Turns green | Repo | Model | Budget | Depends on | Status | PR |
+|---|---|---|---|---|---|---|---|---|
+| 0 | scenarios | — (pending) | vam | Sonnet low | 30 min | — | [ ] | |
+| 1 | SU-1.1 | hermetic tests R3, R4, R12, R13 | vam | Sonnet medium | 60 min | 0 | [ ] | |
+| 2 | SU-1.2 | hermetic tests R1, R2, R5, R14 | vam | Sonnet high (VM lifecycle) | 90 min | 1 | [ ] | |
+| 3 | SU-1.3 | resume and fall-back scenarios; tests R6-R9 | vam | Sonnet high (VM lifecycle) | 90 min | 2, RR1 on main | [ ] | |
+| 4 | SU-1.4 | stop scenario; tests R10, R11; docs R15 | vam | Sonnet medium | 60 min | 3 | [ ] | |
+
+CI lines: waves 1-2 `CI: tests=vam-orchestrator`; waves 3-4 `CI: scenarios=a-parked-run-resumes-on-its-own-machine,a-parked-run-falls-back-when-its-snapshot-is-gone,stopping-a-suspended-run-drops-its-snapshot lane=yes`.
+
+**Open questions** (each with a default)
+
+- Where the receipt lines go: default, the existing receipt notes list, no new receipt field.
+- If the guest needs a change for the reseed (wave 3): default, make it with a guest unit test and add "rebuild the guest image" to the deploy note.
