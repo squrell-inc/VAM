@@ -34,7 +34,7 @@ Do not re-litigate without editing this list.
 3. Default for a shared App with nothing set, existing Apps included: the answer preset (A3).
 4. `approvals: owner | deny` (A4); prod App switches change only through an org admin (A5).
 5. App keys may not send raw `inputs.harness` (A2); switches ship without a benchmark row (A6).
-6. Memory switch `off | read` only, enforced in the memory offer plus a `remember` forbid (N1).
+6. Memory switch `off | read | read_write` (read_write added on Roshan's pick, 2026-12-10), enforced in the memory offer plus a `remember` forbid for `off` and `read` (N1).
 
 ## Phases
 

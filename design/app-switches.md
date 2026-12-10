@@ -72,7 +72,7 @@ Each layer can only remove. Nothing here loosens Cedar (harness decision 6).
 | `approvals` | `owner` / `deny` | `deny`: forbid every call when `context.hitl_approved == true`, so a tool that would wait for approval is neither offered nor run |
 | `delegate` | on / off | forbid `Tool::"delegate_run"` |
 | `make` | on / off | forbid `Tool::"page_publish"` |
-| `memory` | `off` / `read` | `off`: the `space` kind is not offered; both: forbid `Tool::"remember"` |
+| `memory` | `off` / `read` / `read_write` | `off`: the `space` kind is not offered; `off` and `read`: forbid `Tool::"remember"`; `read_write`: no switch forbid, saves still go through the memory broker |
 | `tools` | `all` / `read_only` / list of names | one forbid per connector tool in the session catalog that is not allowed (by name, or by side effect for `read_only`) |
 | `show` | subset of `markdown`, `cards`, `asks`, `pages` | no `asks` → `ask_user` off; no `cards` → forbid `Tool::"show"`; no `pages` → `make` off; no `markdown` → note "reply in plain text" |
 
