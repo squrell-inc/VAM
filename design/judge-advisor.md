@@ -1,6 +1,6 @@
 # Judge, advisor and model roles
 
-Status: **approved 2026-12-10** by the coordinator under the harness drive (all recommended answers; closing the broker model gap in JA1 approved). Question 5 (two wire lanes, RA-R26, `documentReaderModel`) waits on Roshan. Read against VAM `main` at `0117f33`.
+Status: **approved 2026-12-10** by the coordinator under the harness drive (all recommended answers; closing the broker model gap in JA1 approved). Question 5 (two wire lanes, RA-R26, `documentReaderModel`) approved by Roshan 2026-12-10 18:07Z. Read against VAM `main` at `0117f33`.
 Lane branch: `feat/judge-advisor`. Specs: `spec/features/judge-advisor/<n>-<slug>.md`.
 Scope: [Better VAM harness: scope](https://claude.ai/artifact/UtYHfvBmGKd7cHVz2D9amw), lane 10 ·
 plan: [Better VAM harness](https://claude.ai/artifact/JHbG1kZJSV82eBqbjAKH1Q) (M1, H4 approved as
