@@ -11,7 +11,8 @@
 //! program names, and nothing else (PG-R44). Lane 1's `vam_spec::blocks::check` judges it at
 //! publish (refusal: `page_refused: <issues>`); the version stores those sources and assets as
 //! chunks and no HTML (PG-R45); the page GET renders `html` and `clean` from the stored snapshot
-//! (PG-R46). `app` is lane 4's: `kind_not_supported`.
+//! (PG-R46). An app (kind `app`) is published from its `page.json` with its Blocks page, handler
+//! and files (lane 4).
 //!
 //! On the process backend the commit is a manifest of chunks; on a microVM it is a private copy
 //! of the guest's image, read through `walk_ext4_image` with an only-list (entry first, then
