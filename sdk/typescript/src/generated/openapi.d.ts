@@ -13731,6 +13731,11 @@ export interface components {
              * @enum {string}
              */
             defaultGateway?: "vercel" | "openrouter";
+            /**
+             * @description The node's document reader, a vision model that turns page images into text for runs whose model reads text only. Empty when none is set.
+             * @example claude-haiku-5-5
+             */
+            documentReaderModel?: string;
         };
         PutOperatorAllowedModelsRequest: {
             /**
@@ -13751,6 +13756,11 @@ export interface components {
              * @enum {string}
              */
             defaultGateway?: "vercel" | "openrouter";
+            /**
+             * @description Node document reader. Omitted leaves it as stored; an empty string clears it. Must name an enabled model record that reads images and makes text and is on a non-empty list (otherwise 400). A list that drops the stored reader is refused.
+             * @example claude-haiku-5-5
+             */
+            documentReaderModel?: string;
         };
         PutOperatorAllowedModelsResponse: {
             /** @description Stored allowlist after normalize (trim + dedup). */
@@ -13762,6 +13772,8 @@ export interface components {
              * @enum {string}
              */
             defaultGateway?: "vercel" | "openrouter";
+            /** @description The stored node document reader. Empty when none is set. */
+            documentReaderModel?: string;
         };
         /** @description Micro-USD per million tokens. A cache price of 0 means "use the input price". */
         ModelPrices: {

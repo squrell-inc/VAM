@@ -52,6 +52,28 @@ pub const ADVISOR_PER_RUN: u32 = 10;
 pub const JUDGE_PER_TASK: u32 = 2;
 pub const JUDGE_PER_RUN: u32 = 6;
 
+/// The fixed prompt a page image goes to the document reader with (JA4, JA-R31).
+pub const READER_PROMPT: &str = "Transcribe all text in this image exactly as written, in \
+reading order. Keep tables as rows with cells separated by ' | '. Describe a chart, diagram or \
+photo in one short line in square brackets. Answer with the transcription only.";
+/// Output cap of a document reader call (JA-R31).
+pub const READER_MAX_TOKENS: i32 = 2048;
+/// Most transcripts a session keeps (JA-R32).
+pub const READER_CACHE_MAX: usize = 64;
+/// The line before a reader's transcript, in place of the image part (JA-R31).
+pub const READER_MARKER: &str = "[page text read by the document reader, may contain errors]";
+/// What a part becomes when the reader could not read it (JA-R33).
+pub const READER_FAILED: &str = "[could not read this page]";
+
+/// The text an image part becomes for a text-only model with a document reader: the marker and
+/// the transcript, or [`READER_FAILED`] when there is none.
+pub fn reader_note(transcript: Option<&str>) -> String {
+    match transcript.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(text) => format!("{READER_MARKER}\n{text}"),
+        None => READER_FAILED.to_string(),
+    }
+}
+
 /// Most reasons a verdict keeps, and most characters per reason.
 pub const MAX_REASONS: usize = 5;
 pub const MAX_REASON_CHARS: usize = 200;

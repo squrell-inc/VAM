@@ -1137,6 +1137,50 @@ pub async fn spawn_session_brokers(
             })
         };
 
+        // Judge-advisor JA4: each document reader call is a `reader` row on the receipt, priced
+        // from the reader's record (JA-R34). The broker already charged the budget; the exchange
+        // observer and the thread recorder never see these calls.
+        let role_usage: vam_inference::RoleUsageCallback = {
+            let store = store_clone_53.clone();
+            let session_id = session_id_clone_53.clone();
+            let catalog = catalog.clone();
+            Arc::new(move |usage: &vam_inference::RoleUsage| {
+                let Ok(Some(run_id)) = store.find_run_id_for_session(&session_id) else {
+                    return;
+                };
+                let host = catalog
+                    .get(&usage.model)
+                    .map(|entry| crate::run_facts::endpoint_host(&entry.endpoint))
+                    .unwrap_or_default();
+                let model_id = catalog.pricing_record_id(&usage.model).unwrap_or_default();
+                if let Err(error) = store.record_model_usage(&crate::run_facts::ModelUsage {
+                    run_id: &run_id,
+                    model_id: &model_id,
+                    model: &usage.model,
+                    provider: &usage.provider,
+                    endpoint_host: &host,
+                    prompt_tokens: usage.prompt_tokens,
+                    completion_tokens: usage.completion_tokens,
+                    cost_micro: usage.cost_micro,
+                    cache_read_tokens: if usage.cache.unknown {
+                        0
+                    } else {
+                        usage.cache.read
+                    },
+                    cache_write_tokens: if usage.cache.unknown {
+                        0
+                    } else {
+                        usage.cache.written
+                    },
+                    cache_reported: !usage.cache.unknown && usage.prompt_tokens > 0,
+                    role: &usage.role,
+                    review: None,
+                }) {
+                    tracing::warn!(run_id, %error, "could not record the reader call");
+                }
+            })
+        };
+
         let mut broker = InferenceBrokerServer::with_advertised_tools(
             catalog,
             budget_clone_53,
@@ -1144,7 +1188,7 @@ pub async fn spawn_session_brokers(
             Some(advertised),
         )
         .with_fallback(fallback_source, Some(fallback_notice))
-        .with_roles(role_source, Some(role_failure))
+        .with_roles(role_source, Some(role_failure), Some(role_usage))
         .with_cache_key_source(cache_key_source)
         .with_harness_source(harness_source)
         .with_completion_callback(inf_cb)

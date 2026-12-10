@@ -84,6 +84,18 @@ The operator can set a list of allowed models with `GET` and `PUT /v1/node/allow
 (`api/allowed_models.rs`). A model a caller names that is off a non-empty list is refused with a
 400 that names the allowed models. Proved by `allowed_models_tests.rs`.
 
+The same `PUT` can name a document reader with `documentReaderModel`: a vision model whose record
+is enabled, reads images and makes text, and that is on a non-empty list. A run whose model reads
+text only is then offered `view_page`, and vamd turns each page image into text with the reader
+before the run's model sees it, marked `[page text read by the document reader, may contain
+errors]`. A transcript is reused for the same image in the session. A failed reader call sends
+`[could not read this page]` instead. Reader calls show on the receipt and on node model usage with
+role `reader` and count against the run's budget. An empty string clears the reader, and a list
+that drops it is refused. `GET` returns it (empty when unset). Proved by the scenarios
+`an-operator-names-a-document-reader`, `a-bad-document-reader-is-refused`,
+`a-text-only-model-reads-a-page-through-the-reader` and
+`a-failing-reader-says-it-could-not-read-the-page`.
+
 ## Not proved here
 
 Reserved-namespace refusal and tiers are read from `catalog_tier.rs`; `api_tests.rs` covers the

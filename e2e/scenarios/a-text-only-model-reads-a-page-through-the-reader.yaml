@@ -48,5 +48,4 @@ mock:
     reply: { toolCall: { name: write_file, args: { path: seen.txt, content: seen } } }
   - when: { step: look }
     reply: { toolCall: { name: view_page, args: { path: photo.png } } }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

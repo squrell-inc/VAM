@@ -38,5 +38,4 @@ mock:
     reply: { text: no marker }
   - when: { step: look }
     reply: { toolCall: { name: view_page, args: { path: photo.png } } }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

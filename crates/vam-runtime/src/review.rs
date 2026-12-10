@@ -94,7 +94,11 @@ impl Review {
         if !self.escalate || self.advisor_calls >= ADVISOR_PER_TASK {
             return None;
         }
-        if loop_warned {
+        // A first judge fail asks the advisor before the loop goes on (JA-R26), even when the
+        // same round also warned about a loop: that warning is already in the messages.
+        if pending == Some("judge_fail") {
+            pending
+        } else if loop_warned {
             Some("loop_warning")
         } else {
             pending
@@ -451,6 +455,15 @@ mod tests {
         );
         assert_eq!(r.take_trigger(false), Some("judge_fail"));
         assert_eq!(r.after_judge(Some(fail)), JudgeStep::Finish);
+        // A task_complete that the judge sent back in a round that also warned about a loop
+        // still asks the advisor with `judge_fail` before the loop goes on.
+        let mut r = review(true, true);
+        assert_eq!(
+            r.after_judge(Some(fail)),
+            JudgeStep::SendBack(vec!["no total".into()])
+        );
+        assert_eq!(r.take_trigger(true), Some("judge_fail"));
+        assert_eq!(r.take_trigger(true), Some("loop_warning"));
         let mut r = review(false, true);
         assert_eq!(
             r.after_judge(None),

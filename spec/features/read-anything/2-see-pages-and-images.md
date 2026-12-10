@@ -98,12 +98,14 @@ out of the tools sent to the provider, and a guest call to it SHALL be denied as
 today; WHEN true it SHALL be offered like any built-in, under Cedar action `ReadFile`.
 Proves: a-text-only-model-is-not-offered-view-page
 Status: met
+Note: when the node has a document reader, JA-R30 offers `view_page` to a text-only model (spec/features/judge-advisor/4-document-reader.md); this text is the no-reader behaviour.
 
 **RA-R27** WHEN a request carries image parts and the run's model entry has `input_image` false
 (a thread moved to a text-only model) THE SYSTEM SHALL send each such part to the provider as the
 text `[image of <the tool message's first line> not shown: this model reads text only]`.
 Proves: a-text-only-model-is-not-offered-view-page
 Status: met
+Note: when the run has a document reader, JA-R31 sends the reader's text in place of this note (spec/features/judge-advisor/4-document-reader.md); this text is the no-reader behaviour.
 
 **RA-R28** WHEN the provider is Anthropic THE SYSTEM SHALL send the tool message as a
 `tool_result` whose content is the text block followed by one `image` block (base64 source,

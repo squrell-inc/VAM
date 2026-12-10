@@ -4,9 +4,10 @@ code: JA
 lane: feat/judge-advisor
 phase: JA2
 title: Advisor
-status: approved
+status: verified
 approved_by: coordinator (Roshan's harness delegation, 2026-12-09 20:00Z); wire lanes and receipt fields approved by Roshan 2026-12-10 18:07Z
 approved_at: 2026-12-10
+verified_at: 2026-12-10  # VAM #436 merge ba08bbf; spec review passed with notes; follow-ups in #439
 design: design/judge-advisor.md (sections 2, 3, 4, 5, 6, 8 row JA2)
 tracker: .cursor/workstreams/judge-advisor.md
 depends_on: JA1 verified (VAM #430, merge 4560218)
@@ -69,16 +70,19 @@ when the thread recorder classifies it `ExchangeLane::Advisor` (no tools, and th
 message equals the fixed advisor prompt exactly) and the host-read `RolePlan` (which gains
 `advisor`) names an advisor; it then goes to that advisor's model with output capped at 1,024
 tokens and spend checked like any call, and is recorded on its own `advisor` lane with parent
-`main`, never moving the main head or counting as a divergence. Otherwise it SHALL refuse with
-`PERMISSION_DENIED` and call no provider.
-Proves: broker.rs `an_advisor_call_goes_to_the_runs_advisor_with_its_trigger`, `an_advisor_call_without_an_advisor_or_host_recognition_is_refused`; thread_recorder tests `advisor_and_judge_exchanges_get_their_own_lanes_and_never_move_main`; a-run-without-an-advisor-never-escalates
+`main`, never moving the main head or counting as a divergence. The call asks for thinking off
+(on Claude, where thinking cannot be switched off, the lowest effort), and a failed call never
+moves the run to another model. Otherwise it SHALL refuse with `PERMISSION_DENIED` and call no
+provider.
+Proves: broker.rs `an_advisor_call_goes_to_the_runs_advisor_with_its_trigger`, `an_advisor_call_without_an_advisor_or_host_recognition_is_refused`, `side_calls_turn_thinking_off_or_down`, `a_failing_advisor_call_never_switches_the_run_model`; thread_recorder tests `advisor_and_judge_exchanges_get_their_own_lanes_and_never_move_main`; a-run-without-an-advisor-never-escalates
 Status: met
 
 **JA-R18** WHEN a task has already made 3 advisor calls (made, failed or refused all count), or the
 run 10, THE SYSTEM SHALL make no more: the guest stops asking, and the broker refuses past 10 with
-`RESOURCE_EXHAUSTED`. The run cap lives in the session's broker state, so it holds across a park;
-the guest's per-task count restarts on resume.
-Proves: review.rs `the_advisor_stops_at_three_calls_a_task_and_never_without_escalate`; broker.rs `advisor_calls_stop_at_the_run_cap`
+`RESOURCE_EXHAUSTED`. The run cap counts the advisor calls vamd recorded for the run (its
+`run_models` rows) plus the session's own, so it holds across a park and a new session; the guest's
+per-task count restarts on resume.
+Proves: review.rs `the_advisor_stops_at_three_calls_a_task_and_never_without_escalate`; broker.rs `advisor_calls_stop_at_the_run_cap`, `the_run_cap_counts_calls_recorded_before_the_session`; run_facts.rs `role_calls_sum_a_runs_rows_for_one_role`
 Status: met
 
 **JA-R19** WHEN an advisor call fails, times out, is refused, or is skipped by the spend pre-flight THE
@@ -119,3 +123,5 @@ Status: met
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-10 | JA-R17 | A | coordinator (harness delegation), 2026-12-10 | #439 | Advisor calls ask for thinking off (lowest effort on Claude, where it cannot be switched off), and a failed advisor call never triggers the run's fallback. |
+| 2026-12-10 | JA-R18 | A | coordinator (harness delegation), 2026-12-10 | #439 | The run cap counts the run's recorded advisor calls (`run_models` rows) plus the session's own, not the session's broker state alone, so a park or a new session does not reset it. Calls refused before reaching a provider count only within their session. |
