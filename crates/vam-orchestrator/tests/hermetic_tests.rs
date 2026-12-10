@@ -1608,19 +1608,21 @@ async fn failed_restore_boots_cold_on_the_same_slot() {
     let vm_id = "vm-rr-fail";
     let vsock_uds_path_with_port = format!("/tmp/vam-vsock-{}.socket_52", vm_id);
     let _ = std::fs::remove_file(&vsock_uds_path_with_port);
-    tokio::spawn(async move {
-        let mut stream = None;
-        for _ in 0..200 {
-            if let Ok(s) = UnixStream::connect(&vsock_uds_path_with_port).await {
-                stream = Some(s);
-                break;
+    // The restore fallback replaces the host listeners, so a connection made before that
+    // can be dropped: keep trying until one registration goes through.
+    let guest = tokio::spawn(async move {
+        for _ in 0..500 {
+            if let Ok(stream) = UnixStream::connect(&vsock_uds_path_with_port).await {
+                if vam_vsock::run_guest_registration(stream, "vm-rr-fail", 3)
+                    .await
+                    .is_ok()
+                {
+                    return;
+                }
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        let stream = stream.expect("handshake connect");
-        vam_vsock::run_guest_registration(stream, "vm-rr-fail", 3)
-            .await
-            .expect("registration");
+        panic!("guest never registered");
     });
 
     manager
@@ -1652,6 +1654,7 @@ async fn failed_restore_boots_cold_on_the_same_slot() {
     // second slot (4) was taken for the cold boot.
     assert_eq!(slot, 3, "the first slot");
     assert!(!cid_allocator.is_allocated(4), "no second slot taken");
+    guest.await.expect("guest registered");
 
     drop(manager);
     manager_handle.await.unwrap();

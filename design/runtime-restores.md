@@ -68,8 +68,10 @@ No new or changed routes, tools, events or CLI. `session.booted` keeps `data.boo
 - Two VMs restored from one snapshot share RNG state until reseed. Reseed already runs on every
   restore before brokers start (`manager.rs:1863`); a session whose reseed fails never runs on
   the restored VM (it boots cold). RR1 keeps that order and adds a test for it.
-- Load: the node cap (`maxSessions`, 64) still limits sessions. The memory file is mapped
-  privately, so restores share unchanged pages.
+- Load: `GET /v1/node` advertises `maxSessions` (64), but ordinary session creation does not
+  enforce it (only App sessions count and refuse). RR1 adds no new bound; restores are limited
+  by host memory, as cold boots are. The memory file is mapped privately, so restores share
+  unchanged pages. A real per-node limit with a `queued` state stays on the later list.
 - Receipt: no change (boot path already recorded in the event).
 
 ## 7. Failure paths
@@ -108,5 +110,6 @@ state when the node is full (agent-runtime V.5); warm pool, suspend and resume (
 1. Keep the column name `guest_cid` rather than rename to `slot`? Recommended: keep it and
    document the meaning (a rename is a migration for no user gain).
 2. One phase or two? Recommended: one (size S); the KVM scenario ships in the same PR.
-3. Add a node limit on restores running at the same time? Recommended: no, the session cap is
-   enough for the first cut; revisit if the bench shows contention.
+3. Add a node limit on restores running at the same time? Recommended: no, not in the first cut
+   (a cold boot has no such limit either); the later `queued` state covers it; revisit if the
+   bench shows contention.
