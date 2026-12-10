@@ -7,6 +7,7 @@ proves:
   - greeting-starts-no-playbook
   - injected-text-cannot-start-a-playbook
   - gate-decided-finishes-the-run
+  - a-discarded-background-job-changes-nothing
   - gate-offers-its-options-and-stop-ends-the-run
   - approval-suspends-and-resumes
   - always-allow-and-always-deny-are-remembered
@@ -44,6 +45,17 @@ the run (`gate-decided-finishes-the-run`); stopping the run ends it (`gate-offer
 A human wait parks the run, not the VM. After a keep-warm window (5 minutes unless the gate sets `keepWarm`) the
 VM is shut down and a fresh one resumes the run when the decision arrives. Parked time does not count toward the
 run's duration limit, and the parked run keeps its workspace reserved.
+
+## Background reviews
+
+A background job's review is a gate that a playbook never wrote. When the job's run ends, vamd inserts an approval of
+kind `gate` with step id `background_review` on that run (already finished), for the job's owner, with `expires_at`
+7 days ahead, and a notification for the owner. Deciding it never claims or resumes the run, and it needs no playbook:
+`POST /v1/approvals/{id}/decide` hands it to the job before the playbook path. Only the owner may decide it.
+REJECTED (Discard) ends the job and settles the gate. AMENDED, SUBMITTED and a standing rule (`remember`) are refused as
+an invalid decision with the gate left open. APPROVED (Apply) is refused the same way until Apply is built. After 7 days
+the gate timeout (not the playbook `on_timeout` lookup, and not the parked-run approval sweep) expires the job and
+settles the gate as EXPIRED; a run that has ended is left as it was. See [Tools](/runtime/tools/#background-jobs).
 
 ## Guards
 

@@ -1121,6 +1121,47 @@ pub fn on_delegation_state(
     );
 }
 
+/// A linked job moved (BG-R34), set directly from its own row, as TB3's host ticks do: review
+/// ready (and a conflict reopen) is `blocked` with `Review ready`; applied is `completed`;
+/// discarded, expired and failed are `canceled`. `agent_state` stays. Other states, and a job
+/// that links no step, do nothing. Only vamd's words go into a line, never the agent's.
+pub fn on_background_state(
+    store: &SqliteWorkflowStore,
+    job: &crate::background::JobRow,
+    new_state: &str,
+) {
+    use crate::background::{
+        STATE_APPLIED, STATE_DISCARDED, STATE_EXPIRED, STATE_FAILED, STATE_REVIEW,
+    };
+    let tick = match new_state {
+        STATE_REVIEW => Tick {
+            to: "blocked",
+            line: Box::new(|n| format!("Step {n} blocked: Review ready")),
+        },
+        STATE_APPLIED => Tick {
+            to: "completed",
+            line: Box::new(|n| format!("Step {n} done: background job applied")),
+        },
+        STATE_DISCARDED | STATE_EXPIRED | STATE_FAILED => {
+            let word = new_state.to_string();
+            Tick {
+                to: "canceled",
+                line: Box::new(move |n| format!("Step {n} canceled: background job {word}")),
+            }
+        }
+        _ => return,
+    };
+    move_linked(
+        store,
+        &job.main_space_id,
+        &job.main_thread_id,
+        &job.parent_run_id,
+        LINK_BACKGROUND,
+        &job.job_id,
+        tick,
+    );
+}
+
 /// A request ended (TB-R30): `replied` completes the linked step, `declined` and `expired` block
 /// it, `closed` leaves it as it is. The colleague's reply or reason never goes into a line.
 pub fn on_request_end(store: &SqliteWorkflowStore, row: &crate::requests::RequestRow) {

@@ -296,9 +296,12 @@ async fn delete_app_space(
         )
         .into());
     }
-    state
+    let copies = state
         .store
         .delete_app_space(auth.owner_user_id(), &id, &space)?;
+    for copy in copies {
+        crate::app_retention::remove_space_tree(&copy);
+    }
     crate::app_retention::remove_space_tree(&space);
     Ok(json_http_response(
         StatusCode::OK,

@@ -1380,6 +1380,25 @@ impl SessionSecurityContext {
             return response;
         }
 
+        // A background run is checked against its owner's access every time: when the person
+        // may no longer run the job's agent, the job is discarded and the call is denied; the
+        // queue pass stops the run (BG-R30).
+        if let Some(reason) = crate::background::revoked_refusal(store, run_id) {
+            return ToolIntentResponse {
+                disposition: Disposition::Denied as i32,
+                approval_request_id: None,
+                error: Some(ErrorStatus {
+                    code: 7, // PERMISSION_DENIED
+                    message: reason,
+                    details: vec![],
+                    retryable: false,
+                }),
+                capability_token: None,
+                resource_envelope: None,
+                replayed: None,
+            };
+        }
+
         // A call to an MCP connection that must be signed in again parks until it is
         // reconnected; it is journaled `intended` and never sent (E10 Phase 4, AR-4.9).
         if let Some(response) = self.park_for_reauth(

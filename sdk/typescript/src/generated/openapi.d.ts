@@ -10362,7 +10362,7 @@ export interface paths {
                             origin?: components["schemas"]["ThreadOrigin"];
                             /** @description Present on a request thread only. */
                             request?: components["schemas"]["ThreadRequest"];
-                            /** @description Delegations this thread made (sub-agents), oldest first. `label` is the child thread's label; `state` `waiting` means the child is paused on a person. */
+                            /** @description Delegations and background jobs this thread started, oldest first. `label` is the child thread's label; `state` `waiting` means the child is paused on a person. A background job's entry carries `kind: background` and `jobId`; its `spaceId` is a hidden copy Space that no Space list shows. */
                             children?: components["schemas"]["ThreadChild"][];
                             /** @description Timeline turns of a legacy thread; 0 otherwise. */
                             turns?: number;
@@ -10381,7 +10381,7 @@ export interface paths {
                                     agentState?: string;
                                     /** @description Set by vamd when the step is tied to other work. */
                                     link?: {
-                                        /** @description `delegation` or `request`. */
+                                        /** @description `delegation`, `request` or `background`. For `background`, `id` is the job id. */
                                         kind?: string;
                                         id?: string;
                                     };
@@ -11816,6 +11816,18 @@ export interface paths {
         /**
          * Decide Approval (Approve / Reject / Amend)
          * @description Submit an approval decision (1=APPROVED, 2=REJECTED, 3=AMENDED) to unblock or abort a paused run.
+         *
+         *     A background job's review is an approval of kind `gate` with step id `background_review`, on the
+         *     background run, which has already ended: deciding it never resumes that run. Only the job's owner may
+         *     decide it. REJECTED (Discard) ends the job as `discarded`, drops its hidden copy Space and leaves the
+         *     main Space unchanged. AMENDED and SUBMITTED are refused as an invalid decision with the gate left
+         *     open, and so is a standing rule (`remember`). APPROVED (Apply) is refused with the gate left open
+         *     until Apply ships. A review nobody decides expires 7 days after it opened: the job becomes `expired`
+         *     (a failed job, `discarded`). The card text and `requestedArgs` are built by vamd from host facts:
+         *     the title, up to 200 changed files (path, `added`, `changed` or `deleted`, size) and up to 200
+         *     conflicts with their totals, the expiry, and the background agent's final reply cut to 4 KiB and
+         *     labelled as its own words. A failed job's gate says "The background job failed" and lists nothing.
+         *
          */
         post: {
             parameters: {
@@ -13419,8 +13431,11 @@ export interface components {
             unknownTools?: string[];
         };
         ThreadOrigin: {
-            /** @enum {string} */
-            kind: "person" | "sub_agent" | "schedule" | "request";
+            /**
+             * @description `background` is the thread of a background job, in a hidden copy Space; `fromSpaceId`, `fromThreadId` and `fromRunId` name the main thread and the run that started the job.
+             * @enum {string}
+             */
+            kind: "person" | "sub_agent" | "schedule" | "request" | "background";
             /** @description A colleague's request (`kind: request`): who asked, read now. Never the asker's Space, thread or run ids. */
             fromUser?: components["schemas"]["Person"];
             fromSpaceId?: string;
@@ -13455,8 +13470,18 @@ export interface components {
             label: string;
             agentUrn: string;
             agentLabel: string;
-            /** @enum {string} */
-            state: "queued" | "running" | "waiting" | "done" | "failed" | "not_started";
+            /**
+             * @description A delegation is `queued`, `running`, `waiting`, `done`, `failed` or `not_started`. A background job is `running`, `review` (the run ended and waits for the person), `applying`, `applied`, `failed` (the run failed; only Discard is offered), `discarded` or `expired`.
+             * @enum {string}
+             */
+            state: "queued" | "running" | "waiting" | "done" | "failed" | "not_started" | "review" | "applying" | "applied" | "discarded" | "expired";
+            /**
+             * @description Only on a background job's entry; delegation entries carry no `kind`.
+             * @enum {string}
+             */
+            kind?: "background";
+            /** @description Only on a background job's entry (`bg_...`). */
+            jobId?: string;
         };
         MessageAuthor: {
             /** @enum {string} */

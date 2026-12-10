@@ -112,6 +112,19 @@ struct Who {
     surface: &'static str,
 }
 
+/// The queue pass stops the live run of a job vamd discarded (a revoked agent, BG-R30), as the
+/// run's owner would. A failure is logged; the next pass looks again.
+pub(super) async fn stop_for_host(state: &AppState, owner: &str, run_id: &str) {
+    let who = Who {
+        owner_user_id: owner.to_string(),
+        principal: "system".to_string(),
+        surface: "system",
+    };
+    if let Err(e) = stop_body(state, &who, run_id).await {
+        tracing::warn!(run_id, "background run not stopped: {}", e.message);
+    }
+}
+
 enum Step {
     /// Progress was made or may be made: look at the run again.
     Again,
@@ -121,8 +134,15 @@ enum Step {
 
 async fn stop_body(state: &AppState, who: &Who, run_id: &str) -> Result<Vec<InboxRow>, ApiError> {
     let store = &state.store;
-    // A run that has ended answers with its own end, and no lock is made for it.
+    // A run that has ended answers with its own end, and no lock is made for it. The one
+    // exception is the ended run of a background job that waits on its review (or failed): the
+    // stop discards the job and cancels the gate (BG-R16).
     if is_terminal(&store.get_run_state(run_id)?) {
+        crate::background::stop_ended_job(store, run_id, &who.owner_user_id);
+        return Ok(Vec::new());
+    }
+    // A background run that was recorded but never started never will: the job is discarded.
+    if crate::background::stop_before_start(store, run_id, &who.owner_user_id) {
         return Ok(Vec::new());
     }
     // One stop at a time per run; a second one waits, then reads the end.
