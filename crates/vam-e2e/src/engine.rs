@@ -1784,16 +1784,49 @@ impl Engine {
             .iter()
             .filter_map(|m| serde_json::to_value(m).ok())
             .collect();
-        self.ctx.threads += 1;
-        let thread = self.thread_name(self.ctx.threads);
+        // `thread: continue` sends the newest App run's thread id, so a live task is steered.
+        let continued = match c.thread_sel() {
+            Some(ThreadSel::Mode(ThreadMode::Continue)) => {
+                match self.ctx.runs.iter().rev().find(|r| {
+                    r.app_run && r.identity.as_deref() == Some(app) && r.space_id == space
+                }) {
+                    Some(r) => Some(r.thread_id.clone()),
+                    None => {
+                        return Err(Fail::new(
+                            Class::Scenario,
+                            "an earlier App chat to continue",
+                            "none",
+                        ))
+                    }
+                }
+            }
+            _ => None,
+        };
+        let thread = if continued.is_some() {
+            String::new()
+        } else {
+            self.ctx.threads += 1;
+            self.thread_name(self.ctx.threads)
+        };
         let prompt = self.chat_prompt(c.text(), s)?;
         let mut body = self.run_body("", "", &thread, &prompt, None, None);
         if let Some(spec) = body["spec"].as_object_mut() {
             spec.remove("agentRef");
             spec.remove("workspaceRefUri");
             spec.insert("spaceId".into(), json!(space));
+            if let Some(id) = &continued {
+                spec.insert("threadId".into(), json!(id));
+            }
         }
-        put_harness(&mut body, c.harness(), self.profile.as_deref());
+        // Run inputs such as `surface` (App switches narrowed for this run).
+        for (k, v) in c.inputs().into_iter().flatten() {
+            body["spec"]["inputs"][k] = serde_json::to_value(v).unwrap_or(Value::Null);
+        }
+        // An App key may not send `inputs.harness` (AS-R32): only a step that names one sends
+        // it, never the bench profile.
+        if c.harness().is_some() {
+            put_harness(&mut body, c.harness(), None);
+        }
         put_model(&mut body, c.model());
         let budget = self.cfg.step_budget;
         let r = self.start_and_wait(app, Some(app), body, budget, c.refused(), c.wait());

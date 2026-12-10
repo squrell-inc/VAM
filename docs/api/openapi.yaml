@@ -5017,6 +5017,49 @@ paths:
         "200": { description: "`{entries: [...]}`." }
         "404": { description: No such App. }
 
+  /v1/apps/{id}/surface:
+    get:
+      summary: Show a shared App's switches
+      description: |
+        What runs of this App may do. A shared App with nothing set reads as the `answer` preset
+        with `isDefault: true` and `seq: 0`. The owner, an org admin, or an App key of this App.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The App's switches.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppSurface" }
+        "400": { description: A personal App has no switches. }
+        "403": { description: Another App's key. }
+        "404": { description: No such App, or another owner's. }
+        "500": { description: The stored switches no longer parse. }
+    put:
+      summary: Set a shared App's switches
+      description: |
+        Starts from `preset` when named, else from the current switches (the `answer` preset when
+        none), then sets each switch given. Switches only take power away. The owner may while the
+        App is `staging`; once it is `prod` only an org admin may. App keys cannot set switches.
+        Each change is a new history row.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PutAppSurfaceRequest" }
+      responses:
+        "200":
+          description: The stored switches, plus `unknownTools` when the list names tools the pinned agent does not offer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PutAppSurfaceResponse" }
+        "400": { description: "An unknown or not-yet-built switch, a bad value, `show: pages` on a shared App, or a personal App." }
+        "403": { description: The App is prod and the caller is not an org admin; or an App key. }
+        "404": { description: No such App, or another owner's. }
+        "409": { description: The App is deactivated. }
+
   /v1/apps/{id}/stage:
     put:
       summary: Move a shared App between staging and prod
@@ -7062,6 +7105,56 @@ components:
       example: "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
 
   schemas:
+    Surface:
+      type: object
+      description: One full set of App switches.
+      required: [preset, ask_user, ask_person, approvals, delegate, make, memory, tools, show]
+      properties:
+        preset: { type: string, enum: [answer, assistant, agent] }
+        ask_user: { type: boolean }
+        ask_person: { type: boolean }
+        approvals: { type: string, enum: [owner, deny] }
+        delegate: { type: boolean }
+        make: { type: boolean }
+        memory: { type: string, enum: ["off", read, read_write] }
+        tools:
+          oneOf:
+            - { type: string, enum: [all, read_only] }
+            - { type: array, minItems: 1, maxItems: 64, items: { type: string, pattern: "^[A-Za-z0-9._:/-]{1,128}$" } }
+        show: { type: array, items: { type: string, enum: [markdown, cards, asks, pages] } }
+    AppSurface:
+      type: object
+      required: [appId, surface, digest, seq, isDefault]
+      properties:
+        appId: { type: string }
+        surface: { $ref: "#/components/schemas/Surface" }
+        digest: { type: string, description: "`sha256:<hex>` of the canonical switches." }
+        seq: { type: integer, description: 0 when nothing is set. }
+        isDefault: { type: boolean }
+        setBy: { type: string }
+        setAt: { type: integer, format: int64 }
+    PutAppSurfaceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        preset: { type: string, enum: [answer, assistant, agent] }
+        ask_user: { type: boolean }
+        ask_person: { type: boolean }
+        approvals: { type: string, enum: [owner, deny] }
+        delegate: { type: boolean }
+        make: { type: boolean }
+        memory: { type: string, enum: ["off", read, read_write] }
+        tools:
+          oneOf:
+            - { type: string, enum: [all, read_only] }
+            - { type: array, minItems: 1, maxItems: 64, items: { type: string } }
+        show: { type: array, items: { type: string, enum: [markdown, cards, asks] } }
+    PutAppSurfaceResponse:
+      allOf:
+        - { $ref: "#/components/schemas/AppSurface" }
+        - type: object
+          properties:
+            unknownTools: { type: array, items: { type: string } }
     ThreadOrigin:
       type: object
       required: [kind]
@@ -9279,6 +9372,11 @@ components:
         inputs:
           type: object
           additionalProperties: true
+          description: >
+            Run inputs. On an App-key run, `surface` narrows the App's switches for this run
+            (any switch of `Surface` except `preset`; a wider value is refused with 400, and a
+            steer into a live task with different switches with 409). vamd replaces it with the
+            effective record it stamps. `harness` is refused for App keys.
           example:
             prompt: "Inspect the database and output migration suggestions."
             model: "claude-3-5-sonnet"

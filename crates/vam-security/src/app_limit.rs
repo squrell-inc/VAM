@@ -130,7 +130,14 @@ pub struct AppLimitGate {
     app_id: String,
     digest: String,
     engine: CedarPolicyEngine,
+    /// A denial's reason text; `{tool}` is replaced by the requested tool's name. `None` is the
+    /// App limit's own reason.
+    reason: Option<String>,
+    policy_id: &'static str,
 }
+
+/// The policy id a denial by a generated App switch forbid carries (spec AS2).
+pub const APP_SWITCH_POLICY_ID: &str = "app-switch";
 
 impl AppLimitGate {
     /// Builds the gate. A text that no longer validates for `app_id` is an error, so the caller
@@ -144,7 +151,23 @@ impl AppLimitGate {
             app_id: app_id.to_string(),
             digest: limit_digest(limit_text),
             engine,
+            reason: None,
+            policy_id: APP_LIMIT_POLICY_ID,
         })
+    }
+
+    /// A gate for host-generated App switch forbids: the same checks as [`Self::new`], with its
+    /// own reason text (`{tool}` is replaced by the requested tool) and policy id.
+    pub fn for_switch(app_id: &str, text: &str, reason: &str) -> Result<Self, String> {
+        let mut gate = Self::new(app_id, text)?;
+        gate.reason = Some(reason.to_string());
+        gate.policy_id = APP_SWITCH_POLICY_ID;
+        Ok(gate)
+    }
+
+    /// The policy id a denial by this gate carries.
+    pub fn policy_id(&self) -> &'static str {
+        self.policy_id
     }
 
     pub fn app_id(&self) -> &str {
@@ -164,7 +187,10 @@ impl AppLimitGate {
     /// `Some(reason)` when a forbid of the limit matches `req` for this App's agent.
     pub fn forbids(&self, req: &EvaluationRequest) -> Option<String> {
         match PolicyDecisionPoint::evaluate_in_app(&self.engine, req, &self.app_id) {
-            DecisionOutcome::Deny { .. } => Some(self.reason()),
+            DecisionOutcome::Deny { .. } => Some(match &self.reason {
+                None => self.reason(),
+                Some(template) => template.replace("{tool}", tool_of(&req.resource)),
+            }),
             _ => None,
         }
     }
@@ -205,7 +231,7 @@ impl PolicyDecisionPoint for AppLimitedPdp {
             if let Some(reason) = self.gate.forbids(req) {
                 return DecisionOutcome::Deny {
                     diagnostic_message: reason,
-                    matching_policies: vec![APP_LIMIT_POLICY_ID.to_string()],
+                    matching_policies: vec![self.gate.policy_id().to_string()],
                 };
             }
         }
@@ -225,6 +251,14 @@ impl PolicyDecisionPoint for AppLimitedPdp {
             self.gate.app_id()
         )
     }
+}
+
+/// The name in `Tool::"<name>"`, or the whole resource text when it is not a tool.
+fn tool_of(resource: &str) -> &str {
+    resource
+        .strip_prefix("Tool::\"")
+        .and_then(|r| r.strip_suffix('"'))
+        .unwrap_or(resource)
 }
 
 /// Whether a policy text mentions the `App` entity type anywhere: agent and org policies must

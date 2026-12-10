@@ -10,6 +10,7 @@ given:
   - memory-broker-shared-app-memory
   - shared-app-that-remembers
 when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-that-remembers}}/surface", status: 200, body: { memory: read_write } }
   - identity-request: { as: shared-app-that-remembers, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-remembers}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
   - chat: { text: "e2e-step:owner Please remember that I like replies in German, pinned", as: org-publisher, wait: true }
   - expect: { run: succeeded }

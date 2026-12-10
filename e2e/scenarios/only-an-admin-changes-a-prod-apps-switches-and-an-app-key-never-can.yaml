@@ -1,0 +1,24 @@
+id: only-an-admin-changes-a-prod-apps-switches-and-an-app-key-never-can
+title: Only an org admin changes a prod App's switches, and an App key never can
+description: >
+  The owner sets switches while the App is staging. The App key cannot set them. Once an org admin moves the App to prod, the owner's change is refused (403) and the admin's is stored, as the next seq.
+tags: [apps, permissions]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, body: { preset: assistant }, fields: { seq: 1 } }
+  - identity-request: { as: shared-app, credential: app-key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 403, body: { preset: agent } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/stage", status: 200, body: { stage: prod } }
+then:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 403, contains: "org admin", body: { preset: agent } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, body: { preset: answer }, fields: { surface.preset: answer, seq: 2 } }
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, fields: { surface.preset: answer, seq: 2 } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+  - vam:crates/vam-orchestrator/src/apps.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+status: active

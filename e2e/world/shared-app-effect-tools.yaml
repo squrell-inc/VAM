@@ -1,0 +1,8 @@
+piece: shared-app-effect-tools
+kind: app
+# A shared App owned by the publisher on the agent offered the effects test broker's tools: one
+# read-only (echo_find_ticket) and two that change things (echo_create_ticket, echo_create_note).
+requires: [org-publisher, agent-with-effect-tools]
+agent: agent-with-effect-tools
+body:
+  name: "{{name}}"

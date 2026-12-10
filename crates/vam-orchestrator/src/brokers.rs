@@ -752,6 +752,11 @@ pub async fn spawn_session_brokers(
     if let Some(gate) = &app_limit {
         sec_ctx = sec_ctx.with_app_limit(gate.clone());
     }
+    // ... and under its switches (spec AS2): generated forbids, one gate per reason, also when
+    // the App has no limit. Tools and files only; egress is the limit's alone.
+    for gate in app_switch_gates(&store, &session_id)? {
+        sec_ctx = sec_ctx.with_app_limit(gate);
+    }
     sec_ctx.configure_pep_telemetry(telemetry_capture, workspace_manager.chunk_store().clone());
     let sec_ctx = Arc::new(sec_ctx);
 
@@ -1452,6 +1457,72 @@ pub(crate) fn app_limit_for_session(
         .map_err(|e| OrchestratorError::Core(format!("App limit of {app_id} is unusable: {e}")))
 }
 
+/// The App switch gates of a session's run (AS-R24 to AS-R26): none for a run that is not a
+/// shared App's or carries no stamped switches. A stamp that cannot be read, or a generated set
+/// that does not build, is an error: the session does not start without its switches.
+pub(crate) fn app_switch_gates(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Result<Vec<Arc<vam_security::app_limit::AppLimitGate>>, OrchestratorError> {
+    let Some(run_id) = store.find_run_id_for_session(session_id)? else {
+        return Ok(Vec::new());
+    };
+    let Some(app_id) = store.run_shared_app_id(&run_id)? else {
+        return Ok(Vec::new());
+    };
+    let (spec_json, _, _) = store.get_run_spec_context(&run_id)?;
+    let spec = spec_json
+        .and_then(|json| {
+            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
+        })
+        .ok_or_else(|| OrchestratorError::Core(format!("run spec of {run_id} is unreadable")))?;
+    // A catalog that cannot be read stops the session: an empty one would drop every
+    // tools forbid for the session's lifetime.
+    let catalog: Vec<(String, i32)> = store
+        .get_tool_catalog(session_id)?
+        .into_iter()
+        .map(|e| (e.tool_name, e.side_effect))
+        .collect();
+    switch_gates_from_spec(&run_id, &app_id, &spec, &catalog)
+}
+
+/// Builds the switch gates from the record stamped on the run spec only (AS-R20): the App's
+/// current record is never read here, so a resume keeps the switches the run started with.
+/// A run with no stamped record (started before switches existed) gets no switch gates.
+pub(crate) fn switch_gates_from_spec(
+    run_id: &str,
+    app_id: &str,
+    spec: &vam_spec::v1::RunSpec,
+    catalog: &[(String, i32)],
+) -> Result<Vec<Arc<vam_security::app_limit::AppLimitGate>>, OrchestratorError> {
+    let Some(record) = spec
+        .inputs
+        .as_ref()
+        .and_then(|i| i.fields.get(crate::app_surface::INPUT_KEY))
+        .and_then(|v| match v.kind.as_ref() {
+            Some(prost_types::value::Kind::StructValue(s)) => {
+                Some(vam_spec::harness::struct_to_json(s))
+            }
+            _ => None,
+        })
+    else {
+        return Ok(Vec::new());
+    };
+    let (surface, _) = crate::app_surface::Surface::from_record(&record)
+        .map_err(|e| OrchestratorError::Core(format!("App switches of run {run_id}: {e}")))?;
+    surface
+        .forbids(app_id, catalog)
+        .into_iter()
+        .map(|(reason, text)| {
+            vam_security::app_limit::AppLimitGate::for_switch(app_id, &text, &reason)
+                .map(Arc::new)
+                .map_err(|e| {
+                    OrchestratorError::Core(format!("App switches of {app_id} are unusable: {e}"))
+                })
+        })
+        .collect()
+}
+
 impl SessionEgressAuthorizer {
     /// Permissions mode compiles the pinned agent's internet rules (AX-5.2b).
     /// Legacy mode permits exactly `secret_destinations`.
@@ -1974,6 +2045,51 @@ mod egress_authorizer_tests {
             authorizer.authorize("c.test"),
             EgressAuthorization::Deny { .. }
         ));
+    }
+
+    #[test]
+    fn resume_reads_the_stamped_switches() {
+        use crate::app_surface::{Surface, INPUT_KEY};
+        let app = "app_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let catalog = vec![("kb.write".to_string(), 3)];
+        let spec_with = |record: Option<serde_json::Value>| {
+            let mut fields = std::collections::BTreeMap::new();
+            if let Some(r) = record {
+                let s = vam_spec::harness::json_to_struct(&r).expect("struct");
+                fields.insert(
+                    INPUT_KEY.to_string(),
+                    prost_types::Value {
+                        kind: Some(prost_types::value::Kind::StructValue(s)),
+                    },
+                );
+            }
+            vam_spec::v1::RunSpec {
+                inputs: Some(prost_types::Struct { fields }),
+                ..Default::default()
+            }
+        };
+        // Stamped as the agent preset: whatever the App says now, the gates follow the stamp.
+        let mut agent = Surface::preset("agent").expect("agent");
+        agent.apply_show();
+        let gates = switch_gates_from_spec(
+            "run-1",
+            app,
+            &spec_with(Some(agent.record(false))),
+            &catalog,
+        )
+        .expect("gates");
+        let answer = Surface::preset("answer").expect("answer");
+        assert_eq!(gates.len(), agent.forbids(app, &catalog).len());
+        assert_ne!(gates.len(), answer.forbids(app, &catalog).len());
+        // No stamp (a run from before switches): no switch gates.
+        assert!(
+            switch_gates_from_spec("run-1", app, &spec_with(None), &catalog)
+                .expect("none")
+                .is_empty()
+        );
+        // A stamp that does not read stops the session instead of running unguarded.
+        let bad = spec_with(Some(serde_json::json!({"preset": "answer"})));
+        assert!(switch_gates_from_spec("run-1", app, &bad, &catalog).is_err());
     }
 
     #[test]

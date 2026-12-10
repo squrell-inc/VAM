@@ -171,9 +171,158 @@ pub fn check_place(
     }
 }
 
+/// A shared-App run's effective switches, worked out once after the App resolves (spec AS2).
+pub struct SurfacePlan {
+    pub surface: crate::app_surface::Surface,
+    /// The run's `inputs.surface` changed something.
+    pub narrowed: bool,
+    /// The request carried `inputs.surface` at all (a steer compares it, AS-R21).
+    pub requested: bool,
+}
+
+fn caller_input<'a>(spec: &'a RunSpec, key: &str) -> Option<&'a prost_types::Value> {
+    spec.inputs.as_ref().and_then(|i| i.fields.get(key))
+}
+
+/// The run's switches (AS-R16 to AS-R19, AS-R22, AS-R23, AS-R32): `None` for a run that is not
+/// a shared App's. A run that is not an App key's may not carry `inputs.surface`; an App key's
+/// may not carry `inputs.harness`. The App's record (the answer preset when none is stored) is
+/// narrowed by the run's object and then by what the client can show.
+/// The App's latest record, or the answer preset when none is stored (AS-R16). A stored row
+/// that does not read stops the run (AS-R23): never the default or a wider set in its place.
+pub(crate) fn base_surface(
+    app_id: &str,
+    row: Option<&crate::apps::AppSurfaceRow>,
+) -> Result<crate::app_surface::Surface, OrchestratorError> {
+    use crate::app_surface::Surface;
+    match row {
+        None => Ok(Surface::default_record()),
+        Some(row) => Surface::from_stored(&row.surface_json).map_err(|e| {
+            OrchestratorError::Core(format!("the switches of App {app_id} are unusable: {e}"))
+        }),
+    }
+}
+
+pub fn plan_surface(
+    state: &AppState,
+    app: Option<&AppRun>,
+    spec: &RunSpec,
+) -> Result<Option<SurfacePlan>, OrchestratorError> {
+    use crate::app_surface::INPUT_KEY;
+    let given = caller_input(spec, INPUT_KEY);
+    let Some(app) = app else {
+        if given.is_some() {
+            return Err(OrchestratorError::InvalidContract(
+                "inputs.surface is for shared App runs".into(),
+            ));
+        }
+        return Ok(None);
+    };
+    if caller_input(spec, vam_spec::harness::INPUT_KEY).is_some() {
+        return Err(OrchestratorError::InvalidContract(
+            "inputs.harness is for the bench; App keys use inputs.surface".into(),
+        ));
+    }
+    let app_id = app.app.app_id.as_str();
+    let base = base_surface(app_id, state.store.current_app_surface(app_id)?.as_ref())?;
+    let (mut surface, narrowed) = match given {
+        None => (base, false),
+        Some(v) => {
+            let json = match v.kind.as_ref() {
+                Some(prost_types::value::Kind::StructValue(s)) => {
+                    vam_spec::harness::struct_to_json(s)
+                }
+                _ => {
+                    return Err(OrchestratorError::InvalidContract(
+                        "inputs.surface must be an object".into(),
+                    ))
+                }
+            };
+            base.narrow(&json)
+                .map_err(OrchestratorError::InvalidContract)?
+        }
+    };
+    surface.apply_show();
+    Ok(Some(SurfacePlan {
+        surface,
+        narrowed,
+        requested: given.is_some(),
+    }))
+}
+
+/// Writes the stamped record and the model's note onto the run (AS-R16, AS-R30), dropping any
+/// caller value of either first; a run with no plan carries neither (AS-R33).
+pub fn stamp_surface(spec: &mut RunSpec, plan: Option<&SurfacePlan>) {
+    use crate::app_surface::{INPUT_KEY, NOTE_FIELD};
+    let mut inputs = spec.inputs.take().unwrap_or_default();
+    inputs.fields.remove(INPUT_KEY);
+    inputs.fields.remove(NOTE_FIELD);
+    if let Some(plan) = plan {
+        if let Some(record) = vam_spec::harness::json_to_struct(&plan.surface.record(plan.narrowed))
+        {
+            inputs.fields.insert(
+                INPUT_KEY.to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StructValue(record)),
+                },
+            );
+        }
+        let note = plan.surface.note();
+        if !note.is_empty() {
+            inputs.fields.insert(
+                NOTE_FIELD.to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(note)),
+                },
+            );
+        }
+    }
+    spec.inputs = Some(inputs);
+}
+
+/// The digest stamped on a stored run spec, if it has one.
+pub fn stamped_digest(spec: &RunSpec) -> Option<String> {
+    match caller_input(spec, crate::app_surface::INPUT_KEY)?
+        .kind
+        .as_ref()?
+    {
+        prost_types::value::Kind::StructValue(s) => match s.fields.get("digest")?.kind.as_ref()? {
+            prost_types::value::Kind::StringValue(d) => Some(d.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_record_stops_the_run() {
+        let app = "app_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let row = |json: &str| crate::apps::AppSurfaceRow {
+            seq: 1,
+            surface_json: json.to_string(),
+            digest: String::new(),
+            set_by: "u".into(),
+            set_at: 0,
+        };
+        // Nothing stored: the answer preset.
+        let none = base_surface(app, None).expect("default");
+        assert_eq!(none.preset, "answer");
+        // A stored row that reads is used as stored.
+        let agent = crate::app_surface::Surface::preset("agent").expect("agent");
+        let used = base_surface(app, Some(&row(&agent.canonical_text()))).expect("stored");
+        assert_eq!(used.digest(), agent.digest());
+        // A row that does not read is a server error naming the App, never the default.
+        for bad in ["not json", "{}", r#"{"preset":"answer","make":"maybe"}"#] {
+            match base_surface(app, Some(&row(bad))) {
+                Err(OrchestratorError::Core(msg)) => assert!(msg.contains(app), "{msg}"),
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn a_pin_is_exactly_x_y_z() {
