@@ -95,6 +95,213 @@ fn mint_session_ca(
         .map_err(|err| OrchestratorError::Core(format!("failed to mint session CA: {err}")))
 }
 
+/// A run's snapshot that passed its checks: decrypted and ready to load (SU-R6).
+struct SuspendedBoot {
+    run_id: String,
+    prepared: crate::suspend::Prepared,
+    /// The folder holding the decrypted memory file, in the session's own state folder.
+    mem_dir: std::path::PathBuf,
+    rootfs: std::path::PathBuf,
+}
+
+/// Where a new session's VM is restored from.
+enum RestoreSource {
+    Suspended(Box<SuspendedBoot>),
+    Golden(Box<crate::golden::GoldenRestoreCandidate>),
+}
+
+impl RestoreSource {
+    /// The `session.booted` value of this source.
+    fn boot_path(&self) -> &'static str {
+        match self {
+            RestoreSource::Suspended(_) => "suspended",
+            RestoreSource::Golden(_) => "restore",
+        }
+    }
+}
+
+/// Records a restored VMM (pid, start time and the session's slot) and lets go of its handle.
+fn record_restored_vmm(
+    mut vmm: Box<dyn vam_core::Vmm>,
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    slot: u32,
+) -> Result<(), OrchestratorError> {
+    let pid = vmm
+        .get_pid()
+        .ok_or_else(|| OrchestratorError::Core("restore: missing VMM pid".into()))?;
+    let start_time = if pid == 12345 {
+        123456789_u64
+    } else {
+        crate::reconcile::get_process_start_time(pid)?
+    };
+    // RR-R3: the row keeps the host slot; the guest runs the CID baked into its snapshot.
+    store.record_vmm(session_id, pid, start_time, slot)?;
+    vmm.detach();
+    Ok(())
+}
+
+/// SU-R6, SU-R8: the checks and the decryption of the run's snapshot, for the session that
+/// resumes the run. `None` when the run has no snapshot or its snapshot cannot be used; an
+/// unusable one is deleted and the receipt says why (`suspend fell back: <reason>`), and the
+/// session boots as it does today.
+async fn prepare_suspended_boot(
+    store: &Arc<SqliteWorkflowStore>,
+    workspace_manager: &Arc<vam_storage::WorkspaceManager>,
+    session_id: &str,
+    workspace_id: &str,
+    rootfs: &std::path::Path,
+    vcpu: u8,
+    mem_mib: usize,
+) -> Option<SuspendedBoot> {
+    let run_id = store.find_run_id_for_session(session_id).ok().flatten()?;
+    if !matches!(crate::suspend::get(store, &run_id), Ok(Some(_))) {
+        return None;
+    }
+    let root = drive9_root();
+    let fall_back = |why: crate::suspend::Refusal| {
+        tracing::info!("[suspend] run '{run_id}' resumes the old way: suspend fell back: {why}");
+        drop_snapshot(store, &run_id);
+        crate::suspend::add_note_logged(store, &run_id, &crate::suspend::note_fell_back(&why));
+        None
+    };
+    // No master key: the memory file cannot be read.
+    let Some(config) = store.suspend_config() else {
+        return fall_back(crate::suspend::Refusal::CannotDecrypt);
+    };
+    let golden_key = {
+        let rootfs = rootfs.to_path_buf();
+        tokio::task::spawn_blocking(move || crate::golden::golden_key_for(&rootfs, vcpu, mem_mib))
+            .await
+    };
+    let Ok(Ok(golden_key)) = golden_key else {
+        return fall_back(crate::suspend::Refusal::GoldenKeyChanged);
+    };
+    let head = workspace_manager
+        .head(workspace_id)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mem_dir = workspace_manager
+        .layout()
+        .session_dir(session_id)
+        .join("suspend-resume");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let prepared = {
+        let (store, run, memory_dir) = (store.clone(), run_id.clone(), mem_dir.clone());
+        let root = root.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::suspend::prepare_resume(
+                &store,
+                &config.master_key,
+                &root,
+                &run,
+                crate::suspend::ResumeChecks {
+                    golden_key: &golden_key,
+                    workspace_head: &head,
+                    now,
+                },
+                &memory_dir,
+            )
+        })
+        .await
+    };
+    match prepared {
+        Ok(Ok(Some(prepared))) => Some(SuspendedBoot {
+            run_id: run_id.clone(),
+            prepared,
+            mem_dir,
+            rootfs: rootfs.to_path_buf(),
+        }),
+        Ok(Ok(None)) => None,
+        Ok(Err(why)) => {
+            let _ = std::fs::remove_dir_all(&mem_dir);
+            fall_back(why)
+        }
+        Err(_) => {
+            let _ = std::fs::remove_dir_all(&mem_dir);
+            fall_back(crate::suspend::Refusal::CannotDecrypt)
+        }
+    }
+}
+
+/// Puts the kept disk image where the new session's own image is: the session's image goes aside
+/// (returned), the kept disk is renamed over it (same filesystem, so it is not copied or changed).
+/// Nothing is left half done on an error.
+fn place_kept_disk(
+    kept: &std::path::Path,
+    image: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let aside = image.with_extension("fresh");
+    let moved_aside = if image.exists() {
+        std::fs::rename(image, &aside).map_err(|e| format!("session image aside: {e}"))?;
+        true
+    } else {
+        false
+    };
+    if let Err(e) = std::fs::rename(kept, image) {
+        if moved_aside {
+            let _ = std::fs::rename(&aside, image);
+        }
+        return Err(format!("kept disk into place: {e}"));
+    }
+    Ok(moved_aside.then_some(aside))
+}
+
+/// SU-R8: a snapshot that did not boot the session. Puts the session's own image back, deletes
+/// the decrypted memory, the snapshot and its row, and leaves the receipt line.
+/// `placed` is `Some(aside)` when the kept disk was moved in place of the session's image.
+fn abandon_suspended_boot(
+    store: &SqliteWorkflowStore,
+    boot: &SuspendedBoot,
+    placed: Option<Option<&std::path::Path>>,
+    image: &std::path::Path,
+    why: &crate::suspend::Refusal,
+) {
+    if let Some(aside) = placed {
+        let _ = std::fs::remove_file(image);
+        if let Some(aside) = aside {
+            if let Err(e) = std::fs::rename(aside, image) {
+                tracing::error!("[suspend] could not put the session image back: {e}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&boot.mem_dir);
+    drop_snapshot(store, &boot.run_id);
+    tracing::info!(
+        "[suspend] run '{}' resumes the old way: suspend fell back: {why}",
+        boot.run_id
+    );
+    crate::suspend::add_note_logged(store, &boot.run_id, &crate::suspend::note_fell_back(why));
+}
+
+/// SU-R9: the run is on its own machine. The snapshot files and row go, the session's unused
+/// image with them, and the receipt line says so.
+fn finish_suspended_resume(
+    store: &SqliteWorkflowStore,
+    boot: &SuspendedBoot,
+    fresh_image_aside: Option<&std::path::Path>,
+) {
+    if let Some(aside) = fresh_image_aside {
+        let _ = std::fs::remove_file(aside);
+    }
+    let _ = std::fs::remove_dir_all(&boot.mem_dir);
+    drop_snapshot(store, &boot.run_id);
+    crate::suspend::add_note_logged(
+        store,
+        &boot.run_id,
+        &crate::suspend::note_resumed(boot.prepared.age_secs),
+    );
+    tracing::info!(
+        "[suspend] run '{}' resumed from its snapshot (age {} s)",
+        boot.run_id,
+        boot.prepared.age_secs
+    );
+}
+
 /// Directory that holds per-snapshot state. `VAM_SNAPSHOT_ROOT` overrides the
 /// production default `/var/lib/vam/snapshots`, so tests can run as a non-root user.
 pub(crate) fn snapshot_root() -> std::path::PathBuf {
@@ -795,9 +1002,9 @@ async fn suspend_write(
 ) -> Option<WrittenSnapshot> {
     let run_id = &candidate.run_id;
     let skip = |reason: crate::suspend::Skip| {
-        // The receipt line `suspend skipped: <reason>` is written at resume (wave 3), which has
-        // no record of the reason, so it is logged here only.
         tracing::info!("[suspend] run '{run_id}' parks the old way: suspend skipped: {reason}");
+        // The receipt of the run says so once it is issued (SU-R5).
+        crate::suspend::add_note_logged(store, run_id, &crate::suspend::note_skipped(&reason));
         None
     };
 
@@ -915,7 +1122,9 @@ async fn suspend_write(
             tracing::warn!(
                 "[suspend] run '{run_id}' parks the old way: could not open a snapshot: {e}"
             );
-            return None;
+            return skip(crate::suspend::Skip::Unavailable(
+                "the snapshot could not be opened".to_string(),
+            ));
         }
     };
     match manager
@@ -928,6 +1137,13 @@ async fn suspend_write(
                 "[suspend] run '{run_id}' parks the old way: the snapshot write failed: {e}"
             );
             drop_snapshot(store, run_id);
+            crate::suspend::add_note_logged(
+                store,
+                run_id,
+                &crate::suspend::note_skipped(&crate::suspend::Skip::Unavailable(
+                    "the snapshot write failed".to_string(),
+                )),
+            );
             None
         }
     }
@@ -973,6 +1189,13 @@ async fn suspend_finish(
                 "[suspend] run '{run_id}' parks the old way: sealing the snapshot failed: {e}"
             );
             drop_snapshot(store, run_id);
+            crate::suspend::add_note_logged(
+                store,
+                run_id,
+                &crate::suspend::note_skipped(&crate::suspend::Skip::Unavailable(
+                    "sealing the snapshot failed".to_string(),
+                )),
+            );
         }
     }
 }
@@ -1867,6 +2090,17 @@ async fn handle_create_session(
             crate::golden::GOLDEN_MEM_MIB,
         ),
     };
+    // The run's own snapshot first, when it has one and it is usable (SU-R6, SU-R8).
+    let suspended_boot = prepare_suspended_boot(
+        &store,
+        &workspace_manager,
+        &session_id,
+        &workspace_id,
+        &run_rootfs,
+        run_vcpu,
+        run_mem_mib,
+    )
+    .await;
     let golden_candidate = match crate::golden::resolve_restore_candidate_for(
         &drive9_root(),
         &storage_profile_id,
@@ -2117,43 +2351,104 @@ async fn handle_create_session(
     .await
     .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))??;
 
-    if let Some(ref golden) = golden_candidate {
+    // Restore sources, tried in this order: the run's own snapshot when it has a usable one
+    // (SU-R6), then the golden snapshot. A source that fails kills its VM, rebinds the host
+    // listeners and hands over to the next; with none left the session boots cold. A run that
+    // never suspended has no first source, so it boots as before.
+    let mut suspended_left = suspended_boot;
+    let mut golden_left = golden_candidate.clone();
+    let mut golden_lease = golden_lease;
+    loop {
+        let source = if let Some(boot) = suspended_left.take() {
+            RestoreSource::Suspended(Box::new(boot))
+        } else if let Some(golden) = golden_left.take() {
+            RestoreSource::Golden(Box::new(golden))
+        } else {
+            break;
+        };
+        let boot_path = source.boot_path();
+        // A suspended restore moves the session's own image aside and the kept disk in its
+        // place; a failed one puts them back (`abandon_suspended_boot`).
+        let mut kept_disk_placed = false;
+        let mut fresh_image_aside: Option<std::path::PathBuf> = None;
+        let mut refusal_override: Option<crate::suspend::Refusal> = None;
         let vm_id_restore = vm_id.clone();
         let session_id_restore = session_id.clone();
         let store_restore = store.clone();
         let timer_restore = timer.clone();
-        let golden_clone = golden.clone();
         let drive9_clone = drive9_image_path.clone();
         let vsock_clone = vsock_uds_path.clone();
         let vmm_factory_restore = vmm_factory.clone();
         let slot = cid;
-        let restore_res = tokio::task::spawn_blocking(move || -> Result<(), OrchestratorError> {
-            let _lease = golden_lease;
-            let mut vmm = vmm_factory_restore(&vm_id_restore, golden_clone.guest_cid);
-            crate::golden::restore_from_golden(
-                vmm.as_mut(),
-                &golden_clone,
-                &drive9_clone,
-                &vsock_clone,
-                timer_restore,
-            )?;
-            let pid = vmm
-                .get_pid()
-                .ok_or_else(|| OrchestratorError::Core("restore: missing VMM pid".into()))?;
-            let start_time = if pid == 12345 {
-                123456789_u64
-            } else {
-                crate::reconcile::get_process_start_time(pid)?
-            };
-            // RR-R3: the row keeps the host slot; the guest runs the baked CID.
-            store_restore.record_vmm(&session_id_restore, pid, start_time, slot)?;
-            vmm.detach();
-            Ok(())
-        })
-        .await
-        .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))?;
+        let restore_res: Result<(), OrchestratorError> = match &source {
+            RestoreSource::Golden(golden) => {
+                let golden_clone = (**golden).clone();
+                let lease = golden_lease.take();
+                tokio::task::spawn_blocking(move || -> Result<(), OrchestratorError> {
+                    let _lease = lease;
+                    let mut vmm = vmm_factory_restore(&vm_id_restore, golden_clone.guest_cid);
+                    crate::golden::restore_from_golden(
+                        vmm.as_mut(),
+                        &golden_clone,
+                        &drive9_clone,
+                        &vsock_clone,
+                        timer_restore,
+                    )?;
+                    record_restored_vmm(vmm, &store_restore, &session_id_restore, slot)
+                })
+                .await
+                .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))
+                .and_then(|r| r)
+            }
+            RestoreSource::Suspended(boot) => {
+                // The kept disk becomes the session's data drive, unchanged; the image
+                // `materialize` built goes aside until the restore has worked.
+                match place_kept_disk(&boot.prepared.disk, &drive9_image_path) {
+                    Err(e) => {
+                        eprintln!("[orchestrator] session '{session_id}' suspended resume: {e}");
+                        refusal_override = Some(crate::suspend::Refusal::DiskNotPlaced);
+                        Err(OrchestratorError::Core(e))
+                    }
+                    Ok(aside) => {
+                        kept_disk_placed = true;
+                        fresh_image_aside = aside;
+                        let rootfs = boot.rootfs.clone();
+                        let (mem, state) =
+                            (boot.prepared.memory.clone(), boot.prepared.state.clone());
+                        let disk_len = std::fs::metadata(&drive9_image_path)
+                            .map(|m| m.len())
+                            .unwrap_or(0);
+                        let res = tokio::task::spawn_blocking(
+                            move || -> Result<(), OrchestratorError> {
+                                let mut vmm = vmm_factory_restore(&vm_id_restore, slot);
+                                crate::golden::restore_snapshot_files(
+                                    vmm.as_mut(),
+                                    &crate::golden::SnapshotFiles {
+                                        mem: &mem,
+                                        state: &state,
+                                        rootfs: &rootfs,
+                                        recorded_disk_len: disk_len,
+                                    },
+                                    &drive9_clone,
+                                    &vsock_clone,
+                                    timer_restore,
+                                )?;
+                                record_restored_vmm(vmm, &store_restore, &session_id_restore, slot)
+                            },
+                        )
+                        .await
+                        .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))
+                        .and_then(|r| r);
+                        // The decrypted memory is not needed once the VMM loaded it.
+                        let _ = std::fs::remove_dir_all(&boot.mem_dir);
+                        res
+                    }
+                }
+            }
+        };
 
-        match restore_res {
+        // Why this source did not boot the session, when it did not.
+        let failed: Option<crate::suspend::Refusal> = match restore_res {
             Ok(()) => {
                 match mint_session_ca(&session_id) {
                     Ok(ca) => minted_ca = Some(ca),
@@ -2217,18 +2512,27 @@ async fn handle_create_session(
                         crate::events::append_session_booted(
                             &store_clone,
                             &session_id_clone,
-                            "restore",
+                            boot_path,
                         );
                         Ok::<(), OrchestratorError>(())
                     })
                     .await
                     .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))??;
-                    let elapsed_ms = boot_start_instant.elapsed().as_millis() as u64;
-                    let _ = vam_telemetry::report_slo_observation(
-                        vam_telemetry::SloTier::Restore,
-                        elapsed_ms,
-                        &session_id,
-                    );
+                    match &source {
+                        RestoreSource::Golden(_) => {
+                            let elapsed_ms = boot_start_instant.elapsed().as_millis() as u64;
+                            let _ = vam_telemetry::report_slo_observation(
+                                vam_telemetry::SloTier::Restore,
+                                elapsed_ms,
+                                &session_id,
+                            );
+                        }
+                        RestoreSource::Suspended(boot) => {
+                            // SU-R9: the run is on its own machine; the snapshot has done its
+                            // work and goes, the session's unused image with it.
+                            finish_suspended_resume(&store, boot, fresh_image_aside.as_deref());
+                        }
+                    }
                     workspace_lease.keep = true;
                     return Ok(());
                 }
@@ -2236,33 +2540,67 @@ async fn handle_create_session(
                     .err()
                     .unwrap_or_else(|| "unknown error".to_string());
                 eprintln!(
-                    "[orchestrator] snapshot reseed failed for session '{}': {} — cold boot fallback",
+                    "[orchestrator] snapshot reseed failed for session '{}': {} — falling back",
                     session_id, reseed_err
                 );
-                eprintln!(
-                    "[orchestrator] session '{}' boot path: cold (restore failed: guest reseed: {})",
-                    session_id, reseed_err
-                );
-                let mut vmm = vmm_factory.clone()(&vm_id, golden.guest_cid);
+                // Kill the restored VM before anything else boots (SU-R8).
+                let mut vmm = vmm_factory.clone()(&vm_id, cid);
                 let _ = vmm.shutdown();
+                match &source {
+                    RestoreSource::Golden(_) => {
+                        eprintln!(
+                            "[orchestrator] session '{}' boot path: cold (restore failed: guest reseed: {})",
+                            session_id, reseed_err
+                        );
+                        None
+                    }
+                    RestoreSource::Suspended(_) => Some(crate::suspend::Refusal::ReseedFailed {
+                        timed_out: reseed_err.contains("Timed out"),
+                    }),
+                }
             }
-            Err(e) => {
-                eprintln!(
-                    "[orchestrator] golden restore failed for session '{}': {} — cold boot fallback",
-                    session_id, e
-                );
-                eprintln!(
-                    "[orchestrator] session '{}' boot path: cold (restore failed: {})",
-                    session_id, e
-                );
-            }
-        }
-    }
+            Err(e) => match &source {
+                RestoreSource::Golden(_) => {
+                    eprintln!(
+                        "[orchestrator] golden restore failed for session '{}': {} — cold boot fallback",
+                        session_id, e
+                    );
+                    eprintln!(
+                        "[orchestrator] session '{}' boot path: cold (restore failed: {})",
+                        session_id, e
+                    );
+                    None
+                }
+                RestoreSource::Suspended(_) => {
+                    eprintln!(
+                        "[orchestrator] suspended restore failed for session '{}': {}",
+                        session_id, e
+                    );
+                    // The VMM may be half up: kill it before anything else boots.
+                    let mut vmm = vmm_factory.clone()(&vm_id, cid);
+                    let _ = vmm.shutdown();
+                    Some(
+                        refusal_override
+                            .take()
+                            .unwrap_or(crate::suspend::Refusal::LoadFailed),
+                    )
+                }
+            },
+        };
 
-    if golden_candidate.is_some() {
+        if let (RestoreSource::Suspended(boot), Some(why)) = (&source, failed) {
+            abandon_suspended_boot(
+                &store,
+                boot,
+                kept_disk_placed.then_some(fresh_image_aside.as_deref()),
+                &drive9_image_path,
+                &why,
+            );
+        }
+
         // Only a failed restore reaches this point. Tearing the restored VMM down
         // deleted every `<uds>_<port>` file, including the sockets our host
-        // listeners are bound to, so the cold-booted guest would find no host to
+        // listeners are bound to, so the next boot would find no host to
         // register with. Drop the stale listeners first: their Drop removes the
         // socket file, which would otherwise be the new one.
         drop(host_listener);
@@ -2282,7 +2620,7 @@ async fn handle_create_session(
                 let _ =
                     store.update_observed_state(&session_id, crate::session::ObservedState::Failed);
                 return Err(OrchestratorError::Core(format!(
-                    "Failed to rebind host vsock listeners after golden restore failure: {}",
+                    "Failed to rebind host vsock listeners after restore failure: {}",
                     e
                 )));
             }
@@ -3121,6 +3459,83 @@ pub fn resolve_guest_kernel_path() -> std::path::PathBuf {
 mod tests {
     use super::*;
     use crate::workflow::SqliteWorkflowStore;
+
+    #[test]
+    fn the_kept_disk_replaces_the_session_image_and_a_failure_puts_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("kept.ext4");
+        let image = dir.path().join("session.ext4");
+        std::fs::write(&kept, b"the parked machine's disk").unwrap();
+        std::fs::write(&image, b"the image materialize built").unwrap();
+
+        // The kept disk is moved, not copied or changed; the session's own image waits aside.
+        let aside = place_kept_disk(&kept, &image)
+            .unwrap()
+            .expect("image aside");
+        assert_eq!(std::fs::read(&image).unwrap(), b"the parked machine's disk");
+        assert_eq!(
+            std::fs::read(&aside).unwrap(),
+            b"the image materialize built"
+        );
+        assert!(!kept.exists());
+
+        // A restore that failed puts the session's image back and leaves nothing of the disk.
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let boot = SuspendedBoot {
+            run_id: "run-x".to_string(),
+            prepared: crate::suspend::Prepared {
+                row: crate::suspend::SuspendRow {
+                    run_id: "run-x".to_string(),
+                    state: crate::suspend::State::Resuming,
+                    golden_key: "k".to_string(),
+                    workspace_head: String::new(),
+                    vm_size: "2x512".to_string(),
+                    dir: String::new(),
+                    bytes: 0,
+                    expires_at: 0,
+                    created_at: 0,
+                },
+                memory: dir.path().join("mem/vm_mem.bin"),
+                state: dir.path().join("vm_state.bin"),
+                disk: kept.clone(),
+                age_secs: 5,
+            },
+            mem_dir: dir.path().join("mem"),
+            rootfs: dir.path().join("rootfs.ext4"),
+        };
+        std::fs::create_dir_all(&boot.mem_dir).unwrap();
+        std::fs::write(&boot.prepared.memory, b"plain").unwrap();
+        abandon_suspended_boot(
+            &store,
+            &boot,
+            Some(Some(aside.as_path())),
+            &image,
+            &crate::suspend::Refusal::LoadFailed,
+        );
+        assert_eq!(
+            std::fs::read(&image).unwrap(),
+            b"the image materialize built"
+        );
+        assert!(!aside.exists() && !kept.exists() && !boot.mem_dir.exists());
+        assert_eq!(
+            crate::suspend::notes(&store, "run-x").unwrap(),
+            vec!["suspend fell back: the VMM could not load the snapshot".to_string()]
+        );
+
+        // No image of the session's own (never built): the kept disk still goes in place.
+        let lone = dir.path().join("lone.ext4");
+        let kept_again = dir.path().join("kept-again.ext4");
+        std::fs::write(&kept_again, b"d").unwrap();
+        assert_eq!(place_kept_disk(&kept_again, &lone).unwrap(), None);
+        assert!(lone.exists());
+        // A kept disk that is not there is an error and leaves the image as it was.
+        let err = place_kept_disk(&dir.path().join("gone.ext4"), &image);
+        assert!(err.is_err());
+        assert_eq!(
+            std::fs::read(&image).unwrap(),
+            b"the image materialize built"
+        );
+    }
 
     #[tokio::test]
     async fn host_listeners_rebind_after_vmm_teardown_removed_their_sockets() {

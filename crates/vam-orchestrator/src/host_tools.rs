@@ -4280,6 +4280,16 @@ async fn invoke_hosted_tool(
         // MEB-R17: the broker's `usage` never reaches the model; it is recorded against the
         // run, priced from the record the approved label names.
         crate::memory_embedding::absorb_usage(store, &approval.manifest, call.run_id, &mut output);
+        // SU-R11: an answered forget drops the saved machines of the person's parked runs.
+        if call.export_tool_name == crate::memory_tool::REMEMBER_TOOL {
+            if let Some(answer) = &output {
+                crate::memory_tool::forget_answered(
+                    store,
+                    &call.caller.user_id,
+                    &struct_to_value(answer).to_string(),
+                );
+            }
+        }
     }
     Ok(HspSuccess {
         output,

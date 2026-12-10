@@ -176,7 +176,14 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             bytes INTEGER NOT NULL DEFAULT 0,
             expires_at INTEGER NOT NULL,
             created_at INTEGER NOT NULL
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS run_suspend_note (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            line TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS run_suspend_note_run ON run_suspend_note (run_id, id);",
     )?;
     Ok(())
 }
@@ -433,7 +440,8 @@ pub fn startup_cleanup(
         .collect::<Result<_, _>>()?;
     drop(statement);
     let rows = drop_rows(&connection, drive9_root, &half_done)?;
-    Ok(rows + sweep_orphan_folders(&connection, drive9_root)?)
+    let ended = drop_finished_runs(&connection)?;
+    Ok(rows + ended + sweep_orphan_folders(&connection, drive9_root)?)
 }
 
 /// In each sweeper pass: deletes snapshots past `expires_at` (row and folder) and folders with no
@@ -448,7 +456,8 @@ pub fn sweep(
     // in progress, which deletes its own files; a crash leaves it to the startup cleanup.
     let expired = run_ids_where(&connection, "state = 'SUSPENDED' AND expires_at <= ?1", now)?;
     let rows = drop_rows(&connection, drive9_root, &expired)?;
-    Ok(rows + sweep_orphan_folders(&connection, drive9_root)?)
+    let ended = drop_finished_runs(&connection)?;
+    Ok(rows + ended + sweep_orphan_folders(&connection, drive9_root)?)
 }
 
 // ---- park: eligibility and bookkeeping (SU-R2, R5) ------------------------------------------
@@ -590,6 +599,355 @@ impl std::fmt::Debug for ParkConfig {
             .field("settings", &self.settings)
             .field("master_key", &"<redacted>")
             .finish()
+    }
+}
+
+// ---- receipt lines (SU-R5, R8, R9) -----------------------------------------------------------
+
+/// The receipt line of a run that resumed from its snapshot (SU-R9).
+pub fn note_resumed(age_secs: i64) -> String {
+    format!("resumed from suspend (snapshot age {} s)", age_secs.max(0))
+}
+
+/// The receipt line of a run whose snapshot could not be used (SU-R8).
+pub fn note_fell_back(reason: &Refusal) -> String {
+    format!("suspend fell back: {reason}")
+}
+
+/// The receipt line of a run that was not suspended at its park (SU-R5).
+pub fn note_skipped(reason: &Skip) -> String {
+    format!("suspend skipped: {reason}")
+}
+
+/// Adds one line to the run's receipt notes. The lines carry no user content, so they stay
+/// with the run row (a Space erase keeps the run rows too) and the receipt reads them when it
+/// is issued.
+pub fn add_note(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    line: &str,
+    now: i64,
+) -> Result<(), OrchestratorError> {
+    let connection = lock(store)?;
+    connection.execute(
+        "INSERT INTO run_suspend_note (run_id, line, created_at) VALUES (?1, ?2, ?3)",
+        params![run_id, line, now],
+    )?;
+    Ok(())
+}
+
+/// [`add_note`], logging a failure: a note is a receipt line, never a reason to fail a park or a
+/// resume.
+pub fn add_note_logged(store: &SqliteWorkflowStore, run_id: &str, line: &str) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if let Err(e) = add_note(store, run_id, line, now) {
+        tracing::warn!("[suspend] could not record the receipt line of run '{run_id}': {e}");
+    }
+}
+
+/// The run's receipt lines, oldest first.
+pub fn notes(store: &SqliteWorkflowStore, run_id: &str) -> Result<Vec<String>, OrchestratorError> {
+    let connection = lock(store)?;
+    let mut statement =
+        connection.prepare("SELECT line FROM run_suspend_note WHERE run_id = ?1 ORDER BY id")?;
+    let rows = statement.query_map(params![run_id], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+// ---- resume (SU-R6, R8) ----------------------------------------------------------------------
+
+/// Why a snapshot is not used at resume (SU-R8). `Display` is the reason text: the receipt line
+/// is `suspend fell back: <reason>`. Never a host path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The row is not `SUSPENDED` (still being written, or a resume already holds it).
+    NotReady(&'static str),
+    Expired,
+    GoldenKeyChanged,
+    HeadMoved,
+    FileMissing(&'static str),
+    /// Wrong key (the node's master key changed) or a damaged file.
+    CannotDecrypt,
+    /// The kept disk image could not be put in the new session's place.
+    DiskNotPlaced,
+    /// The VMM refused the snapshot.
+    LoadFailed,
+    /// The guest did not accept the reseed (`timed_out` when it did not answer in time).
+    ReseedFailed {
+        timed_out: bool,
+    },
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::NotReady(why) => write!(f, "the snapshot is not ready ({why})"),
+            Refusal::Expired => write!(f, "the snapshot expired"),
+            Refusal::GoldenKeyChanged => write!(
+                f,
+                "the node's image, kernel or VM size changed since the park (golden key differs)"
+            ),
+            Refusal::HeadMoved => write!(f, "the workspace moved since the park (HEAD differs)"),
+            Refusal::FileMissing(name) => write!(f, "snapshot file missing ({name})"),
+            Refusal::CannotDecrypt => write!(
+                f,
+                "the snapshot memory could not be decrypted (node key changed or file damaged)"
+            ),
+            Refusal::DiskNotPlaced => write!(f, "the kept disk image could not be put in place"),
+            Refusal::LoadFailed => write!(f, "the VMM could not load the snapshot"),
+            Refusal::ReseedFailed { timed_out: true } => write!(
+                f,
+                "the restored guest did not answer the reseed within the boot timeout"
+            ),
+            Refusal::ReseedFailed { timed_out: false } => {
+                write!(f, "the restored guest refused the reseed")
+            }
+        }
+    }
+}
+
+/// What the resume compares the row against: the node's golden key for the run's image and size,
+/// the workspace HEAD now, and the clock.
+#[derive(Debug, Clone, Copy)]
+pub struct ResumeChecks<'a> {
+    pub golden_key: &'a str,
+    pub workspace_head: &'a str,
+    pub now: i64,
+}
+
+/// A snapshot that passed the checks: its row is `RESUMING` and its memory is decrypted.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pub row: SuspendRow,
+    /// The decrypted memory file, in the folder the caller named.
+    pub memory: PathBuf,
+    pub state: PathBuf,
+    /// The kept disk image, still in the snapshot folder.
+    pub disk: PathBuf,
+    /// Seconds between the park and now.
+    pub age_secs: i64,
+}
+
+/// SU-R6: checks the run's snapshot, marks it `RESUMING` and decrypts its memory file into
+/// `memory_dir` (created mode 0700; the file is 0644 inside it, because a jailed VMM reads the
+/// file it is linked to as another user, and nobody can reach it through the folder). `Ok(None)`
+/// when the run has no snapshot. An `Err` leaves the row and files as they are: the caller
+/// deletes them ([`delete`]) and the run resumes on a fresh VM (SU-R8).
+pub fn prepare_resume(
+    store: &SqliteWorkflowStore,
+    master_key: &[u8; 32],
+    drive9_root: &Path,
+    run_id: &str,
+    checks: ResumeChecks<'_>,
+    memory_dir: &Path,
+) -> Result<Option<Prepared>, Refusal> {
+    let row = match get(store, run_id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            tracing::warn!("[suspend] run '{run_id}': the snapshot row is unreadable: {e}");
+            return Ok(None);
+        }
+    };
+    match row.state {
+        State::Suspended => {}
+        State::Writing => return Err(Refusal::NotReady("still being written")),
+        State::Resuming => return Err(Refusal::NotReady("a resume already holds it")),
+    }
+    if checks.now >= row.expires_at {
+        return Err(Refusal::Expired);
+    }
+    if row.golden_key != checks.golden_key {
+        return Err(Refusal::GoldenKeyChanged);
+    }
+    if row.workspace_head != checks.workspace_head {
+        return Err(Refusal::HeadMoved);
+    }
+    let dir = snapshot_dir(drive9_root, run_id);
+    let state = dir.join(STATE_FILE);
+    let encrypted = dir.join(MEMORY_ENC_FILE);
+    let disk = dir.join(DISK_FILE);
+    for (name, path) in [
+        (STATE_FILE, &state),
+        (MEMORY_ENC_FILE, &encrypted),
+        (DISK_FILE, &disk),
+    ] {
+        if !path.is_file() {
+            return Err(Refusal::FileMissing(name));
+        }
+    }
+    match mark_resuming(store, run_id) {
+        Ok(true) => {}
+        Ok(false) => return Err(Refusal::NotReady("a resume already holds it")),
+        Err(e) => {
+            tracing::warn!("[suspend] run '{run_id}': could not mark the snapshot RESUMING: {e}");
+            return Err(Refusal::NotReady("its row could not be updated"));
+        }
+    }
+    let memory = memory_dir.join(MEMORY_FILE);
+    let decrypted = create_private_dir(memory_dir)
+        .and_then(|()| decrypt_memory_file(master_key, run_id, &encrypted, &memory))
+        .and_then(|_| {
+            fs::set_permissions(&memory, fs::Permissions::from_mode(0o644)).map_err(Into::into)
+        });
+    if let Err(e) = decrypted {
+        tracing::warn!("[suspend] run '{run_id}': the snapshot memory did not decrypt: {e}");
+        let _ = fs::remove_file(&memory);
+        return Err(Refusal::CannotDecrypt);
+    }
+    Ok(Some(Prepared {
+        age_secs: (checks.now - row.created_at).max(0),
+        row,
+        memory,
+        state,
+        disk,
+    }))
+}
+
+/// How long a decision waits for a park that is still writing its snapshot.
+pub const PARK_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A decision on a run whose park is mid-write (SU-R6, row `WRITING`, the VM paused for the
+/// snapshot): waits, polling the row, until the write ends. Returns `Ok(true)` when it was
+/// writing and has ended (the row is `SUSPENDED`, or it is gone because the write failed and the
+/// run parked the old way), `Ok(false)` when no write was in progress, and `Err(())` when it was
+/// still writing after `limit`. The decision must never resume into the paused VM.
+pub async fn wait_for_park_write(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    limit: std::time::Duration,
+) -> Result<bool, ()> {
+    let writing = |store: &SqliteWorkflowStore| matches!(get(store, run_id), Ok(Some(row)) if row.state == State::Writing);
+    if !writing(store) {
+        return Ok(false);
+    }
+    let deadline = tokio::time::Instant::now() + limit;
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if !writing(store) {
+            return Ok(true);
+        }
+    }
+    Err(())
+}
+
+// ---- drops (SU-R10, R11) ---------------------------------------------------------------------
+
+/// Deletes the folders the rows of `run_ids` name, and the rows. The folder is the row's own
+/// `dir`, so a caller needs no drive9 root; one that does not sit directly under a folder named
+/// `suspend` is left alone (a damaged row never points a delete elsewhere).
+fn drop_stored(connection: &Connection, run_ids: &[String]) -> Result<usize, OrchestratorError> {
+    let mut dropped = 0;
+    for run_id in run_ids {
+        let dir: Option<String> = connection
+            .query_row(
+                "SELECT dir FROM run_suspend WHERE run_id = ?1",
+                params![run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(dir) = dir else { continue };
+        let dir = PathBuf::from(dir);
+        let under_suspend = dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == SUSPEND_DIR);
+        if under_suspend {
+            remove_dir_quietly(&dir);
+        } else {
+            tracing::warn!(
+                "[suspend] run '{run_id}': the row names {}, not under a {SUSPEND_DIR} folder; its row goes, the folder stays",
+                dir.display()
+            );
+        }
+        connection.execute("DELETE FROM run_suspend WHERE run_id = ?1", params![run_id])?;
+        dropped += 1;
+    }
+    Ok(dropped)
+}
+
+fn run_ids_by(
+    connection: &Connection,
+    sql: &str,
+    bind: &str,
+) -> Result<Vec<String>, OrchestratorError> {
+    let mut statement = connection.prepare(sql)?;
+    let rows = statement.query_map(params![bind], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Deletes the run's folder and row on `connection`: for the end of a run, which holds the
+/// store's connection already (a call that locks it again would wait forever). Nothing happens
+/// for a run with no snapshot.
+pub(crate) fn drop_run_on(connection: &Connection, run_id: &str) -> Result<(), OrchestratorError> {
+    drop_stored(connection, &[run_id.to_string()]).map(|_| ())
+}
+
+/// Deletes the snapshots of every run in a Space (same transaction as the Space's other rows).
+pub(crate) fn drop_rows_of_space(
+    connection: &Connection,
+    space_id: &str,
+) -> Result<usize, OrchestratorError> {
+    let run_ids = run_ids_by(
+        connection,
+        "SELECT run_id FROM run_suspend
+         WHERE run_id IN (SELECT run_id FROM runs WHERE space_id = ?1)",
+        space_id,
+    )?;
+    drop_stored(connection, &run_ids)
+}
+
+/// Deletes the snapshots of every run of `person` (SU-R11: a memory forget was answered for
+/// them). Returns how many went.
+pub fn drop_for_person(
+    store: &SqliteWorkflowStore,
+    person: &str,
+) -> Result<usize, OrchestratorError> {
+    let connection = lock(store)?;
+    let run_ids = run_ids_by(
+        &connection,
+        "SELECT run_id FROM run_suspend
+         WHERE run_id IN (SELECT run_id FROM runs WHERE owner_user_id = ?1)",
+        person,
+    )?;
+    drop_stored(&connection, &run_ids)
+}
+
+/// Deletes the snapshots of runs that ended by a path that never reached [`drop_run_on`] (a
+/// safety net, run by [`sweep`] and at start).
+fn drop_finished_runs(connection: &Connection) -> Result<usize, OrchestratorError> {
+    let ended = crate::receipt::TERMINAL_STATES
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut statement = connection.prepare(&format!(
+        "SELECT run_id FROM run_suspend
+         WHERE run_id IN (SELECT run_id FROM runs WHERE state IN ({ended}))"
+    ))?;
+    let run_ids: Vec<String> = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
+    drop(statement);
+    drop_stored(connection, &run_ids)
+}
+
+impl SqliteWorkflowStore {
+    /// Sets the suspend settings and the master key a resume decrypts with. `vamd` calls it once
+    /// at start, with the key whenever it is readable, so a snapshot written before the switch
+    /// went off can still be resumed or deleted.
+    pub fn set_suspend_config(&self, config: ParkConfig) {
+        if let Ok(mut slot) = self.suspend_config.write() {
+            *slot = Some(config);
+        }
+    }
+
+    /// The config [`Self::set_suspend_config`] set, if any.
+    pub fn suspend_config(&self) -> Option<ParkConfig> {
+        self.suspend_config.read().ok().and_then(|c| c.clone())
     }
 }
 
@@ -1229,5 +1587,177 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fs::read(&out).unwrap(), MARKER);
+    }
+
+    // ---- wave 4: drops (SU-R10, R11) ----
+
+    fn run(store: &SqliteWorkflowStore, id: &str) {
+        sql(
+            store,
+            &format!(
+                "INSERT INTO runs (run_id, state, revision, owner_user_id, created_at)
+                 VALUES ('{id}', 'RUNNING', 0, 'local', 0)"
+            ),
+        );
+    }
+
+    fn sql(store: &SqliteWorkflowStore, statement: &str) {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(statement, [])
+            .unwrap();
+    }
+
+    /// A kept snapshot for `run_id` under `root`; returns its folder.
+    fn kept(store: &SqliteWorkflowStore, root: &Path, run_id: &str) -> PathBuf {
+        let dir = begin_write(store, root, &snapshot(run_id, 9999), 1).unwrap();
+        fs::write(dir.join(MEMORY_ENC_FILE), b"x").unwrap();
+        fs::write(dir.join(DISK_FILE), b"d").unwrap();
+        mark_suspended(store, run_id, 2).unwrap();
+        dir
+    }
+
+    #[test]
+    fn run_end_and_space_erase_drop_snapshots() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        let ids = [
+            "run-stop",
+            "run-fail",
+            "run-direct",
+            "run-in",
+            "run-out",
+            "run-live",
+        ];
+        for id in ids {
+            run(&store, id);
+        }
+        let dirs: Vec<PathBuf> = ids.iter().map(|id| kept(&store, root.path(), id)).collect();
+        let gone = |id: &str| get(&store, id).unwrap().is_none();
+        sql(&store, "UPDATE runs SET state = 'PAUSED'");
+
+        // A run that ends drops its snapshot in the transaction that records the end: through
+        // `update_run_state` (a stop, an expiry) and through the result of a run.
+        store.update_run_state("run-stop", "CANCELLED").unwrap();
+        assert!(gone("run-stop") && !dirs[0].exists());
+        store
+            .complete_run_with_result("run-fail", "FAILED", "{}")
+            .unwrap();
+        assert!(gone("run-fail") && !dirs[1].exists());
+        // A state in between is no end.
+        store.update_run_state("run-live", "RUNNING").unwrap();
+        assert!(!gone("run-live") && dirs[5].exists());
+
+        // An end written by a path that bypasses both is caught by the sweep.
+        sql(
+            &store,
+            "UPDATE runs SET state = 'TIMED_OUT' WHERE run_id = 'run-direct'",
+        );
+        assert!(!gone("run-direct"));
+        assert_eq!(sweep(&store, root.path(), 10).unwrap(), 1);
+        assert!(gone("run-direct") && !dirs[2].exists());
+
+        // A Space erase drops the snapshots of the Space's runs and no other.
+        sql(
+            &store,
+            "UPDATE runs SET space_id = 'sp_1' WHERE run_id = 'run-in'",
+        );
+        sql(
+            &store,
+            "UPDATE runs SET space_id = 'sp_2' WHERE run_id IN ('run-out', 'run-live')",
+        );
+        {
+            let conn = store.connection.lock().unwrap();
+            crate::app_retention::erase_space_rows(&conn, "sp_1").unwrap();
+        }
+        assert!(gone("run-in") && !dirs[3].exists());
+        assert!(!gone("run-out") && dirs[4].exists());
+        assert!(!gone("run-live") && dirs[5].exists());
+        // The folder of every run that is left is still the only thing under `suspend/`.
+        assert_eq!(fs::read_dir(suspend_root(root.path())).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_row_pointing_outside_suspend_never_deletes_that_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        run(&store, "run-bad");
+        kept(&store, root.path(), "run-bad");
+        let precious = root.path().join("precious");
+        fs::create_dir(&precious).unwrap();
+        sql(
+            &store,
+            &format!(
+                "UPDATE run_suspend SET dir = '{}' WHERE run_id = 'run-bad'",
+                precious.display()
+            ),
+        );
+        store.update_run_state("run-bad", "FAILED").unwrap();
+        assert!(get(&store, "run-bad").unwrap().is_none());
+        assert!(precious.exists());
+    }
+
+    #[test]
+    fn forget_drops_the_persons_snapshots() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        let ids = ["run-a1", "run-a2", "run-b1"];
+        // The two people need no user rows for what this proves.
+        sql(&store, "PRAGMA foreign_keys = OFF");
+        for id in ids {
+            run(&store, id);
+        }
+        sql(
+            &store,
+            "UPDATE runs SET owner_user_id = 'alice' WHERE run_id IN ('run-a1', 'run-a2')",
+        );
+        sql(
+            &store,
+            "UPDATE runs SET owner_user_id = 'bob' WHERE run_id = 'run-b1'",
+        );
+        let dirs: Vec<PathBuf> = ids.iter().map(|id| kept(&store, root.path(), id)).collect();
+
+        // A save is not a forget: nothing goes.
+        let saved = "Remembered f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)";
+        assert_eq!(
+            crate::memory_tool::forget_answered(&store, "alice", saved),
+            0
+        );
+        // A refused forget is not an answered one.
+        assert_eq!(
+            crate::memory_tool::forget_answered(&store, "alice", "memory_not_found: no such fact"),
+            0
+        );
+        assert!(dirs.iter().all(|d| d.exists()));
+
+        // The broker answers a forget for alice: every snapshot of her runs goes, bob's stays.
+        let forgot = "{\"text\":\"Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)\"}";
+        assert_eq!(
+            crate::memory_tool::forget_answered(&store, "alice", forgot),
+            2
+        );
+        assert!(get(&store, "run-a1").unwrap().is_none() && !dirs[0].exists());
+        assert!(get(&store, "run-a2").unwrap().is_none() && !dirs[1].exists());
+        assert!(get(&store, "run-b1").unwrap().is_some() && dirs[2].exists());
+        assert_eq!(drop_for_person(&store, "alice").unwrap(), 0);
+    }
+
+    #[test]
+    fn the_receipt_lines_keep_their_order() {
+        let store = store();
+        add_note(&store, "run-n", &note_skipped(&Skip::AppSession), 1).unwrap();
+        add_note(&store, "run-n", &note_fell_back(&Refusal::Expired), 2).unwrap();
+        add_note(&store, "run-n", &note_resumed(-3), 3).unwrap();
+        add_note(&store, "run-other", "x", 4).unwrap();
+        assert_eq!(
+            notes(&store, "run-n").unwrap(),
+            vec![
+                "suspend skipped: app session".to_string(),
+                "suspend fell back: the snapshot expired".to_string(),
+                "resumed from suspend (snapshot age 0 s)".to_string(),
+            ]
+        );
     }
 }

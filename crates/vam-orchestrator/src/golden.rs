@@ -1267,6 +1267,45 @@ pub fn restore_from_golden(
     vsock_uds_path: &Path,
     timer: Option<SharedPhaseTimer>,
 ) -> Result<(), OrchestratorError> {
+    let disk_len = fs::metadata(&golden.paths.companion_disk)
+        .map_err(|e| OrchestratorError::Core(format!("restore golden disk: {}", e)))?
+        .len();
+    restore_snapshot_files(
+        vmm,
+        &SnapshotFiles {
+            mem: &golden.paths.vm_mem,
+            state: &golden.paths.vm_state,
+            rootfs: &golden.rootfs,
+            recorded_disk_len: disk_len,
+        },
+        drive9_image_path,
+        vsock_uds_path,
+        timer,
+    )
+}
+
+/// The files one snapshot restore needs.
+pub struct SnapshotFiles<'a> {
+    /// The memory file (plaintext).
+    pub mem: &'a Path,
+    pub state: &'a Path,
+    /// The rootfs the snapshot records.
+    pub rootfs: &'a Path,
+    /// The size of the data drive the snapshot records: a jailed VMM gets a placeholder of this
+    /// size where the state names it, until the real image is patched in.
+    pub recorded_disk_len: u64,
+}
+
+/// The restore both a golden restore and a suspended run's resume (SU-R6) go through: spawn,
+/// stage, load onto the session's own vsock socket, patch the data drive to
+/// `drive9_image_path`, resume.
+pub fn restore_snapshot_files(
+    vmm: &mut dyn Vmm,
+    files: &SnapshotFiles<'_>,
+    drive9_image_path: &Path,
+    vsock_uds_path: &Path,
+    timer: Option<SharedPhaseTimer>,
+) -> Result<(), OrchestratorError> {
     let mut steps = Vec::new();
     let mut sink = Some(&mut steps as &mut Vec<(&'static str, u128)>);
 
@@ -1274,31 +1313,23 @@ pub fn restore_from_golden(
     vmm.spawn()
         .map_err(|e| OrchestratorError::Core(format!("restore spawn: {}", e)))?;
 
-    // Jailed: the golden memory and state, the rootfs and a stand-in for the recorded
+    // Jailed: the memory and state, the rootfs and a stand-in for the recorded
     // data drive go into this session's jail. Nothing for an unjailed VMM.
     let t_stage = std::time::Instant::now();
-    let disk_len = fs::metadata(&golden.paths.companion_disk)
-        .map_err(|e| OrchestratorError::Core(format!("restore golden disk: {}", e)))?
-        .len();
     vmm.stage_snapshot_restore(
-        &golden.paths.vm_mem,
-        &golden.paths.vm_state,
-        &golden.rootfs,
-        disk_len,
+        files.mem,
+        files.state,
+        files.rootfs,
+        files.recorded_disk_len,
     )
     .map_err(|e| OrchestratorError::Core(format!("restore stage: {}", e)))?;
     vam_core::record_timing_step(&mut sink, "snapshot_stage", t_stage);
 
-    // The snapshot records the bake VM's vsock socket. Rebinding it on load would
+    // The snapshot records the VM's vsock socket. Rebinding it on load would
     // fail with "Address in use" while that file exists, so load straight onto
     // the session's own path.
-    vmm.load_snapshot(
-        &golden.paths.vm_mem,
-        &golden.paths.vm_state,
-        false,
-        Some(vsock_uds_path),
-    )
-    .map_err(|e| OrchestratorError::Core(format!("restore load_snapshot: {}", e)))?;
+    vmm.load_snapshot(files.mem, files.state, false, Some(vsock_uds_path))
+        .map_err(|e| OrchestratorError::Core(format!("restore load_snapshot: {}", e)))?;
     vam_core::record_timing_step(&mut sink, "snapshot_load", t);
 
     let t = std::time::Instant::now();
