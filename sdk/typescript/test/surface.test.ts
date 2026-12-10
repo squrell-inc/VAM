@@ -53,6 +53,11 @@ test("startRun merges surface narrowings", async () => {
   assert.equal((inputsOf(calls[1])["surface"] as { delegate: boolean }).delegate, false);
 });
 
+test("mergeSurface keeps the narrower memory", () => {
+  assert.deepEqual(mergeSurface({ memory: "read_write" }, { memory: "read" }), { memory: "read" });
+  assert.deepEqual(mergeSurface({ memory: "off" }, { memory: "read_write" }), { memory: "off" });
+});
+
 test("mergeSurface ranks tools: a list over read_only over all", () => {
   assert.deepEqual(mergeSurface({ tools: "all" }, { tools: "read_only" }), { tools: "read_only" });
   assert.deepEqual(mergeSurface({ tools: ["a"] }, { tools: "read_only" }), { tools: ["a"] });

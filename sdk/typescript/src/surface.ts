@@ -16,7 +16,8 @@ export interface Surface {
   approvals: "owner" | "deny";
   delegate: boolean;
   make: boolean;
-  memory: "off" | "read";
+  /** `read_write` leaves each save to the memory broker's own rules. */
+  memory: "off" | "read" | "read_write";
   tools: SurfaceTools;
   show: SurfaceShow[];
 }
@@ -37,7 +38,7 @@ export interface SurfaceRecord {
   setAt?: number;
 }
 
-const MEMORY_RANK: Record<Surface["memory"], number> = { off: 0, read: 1 };
+const MEMORY_RANK: Record<Surface["memory"], number> = { off: 0, read: 1, read_write: 2 };
 
 function toolsRank(t: SurfaceTools): number {
   return t === "all" ? 0 : t === "read_only" ? 1 : 2;
