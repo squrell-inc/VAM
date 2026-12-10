@@ -47,31 +47,31 @@ None.
 
 **TB-R17.** WHEN `ack_through` marks steers of a run delivered THE SYSTEM SHALL, for each such row with `mode` steer, read its text, `seq`, `owner_user_id` and received time before the text is cleared, and hand them to steer ingest. The clearing and the `inbox.delivered` event stay as today.
 Scenario: `the-assistant-recalls-what-the-person-said-mid-task` (new); unit test `delivered_steer_text_is_read_before_clear` (new)
-Status: approved
+Status: met
 
 **TB-R18.** WHEN steer ingest runs THE SYSTEM SHALL call `ingest` only when every MEI-R3 gate holds for the run (broker approved and enabled; `runs.source` empty; not a shared-App run; stamped `app_id` empty; stamp clean) and the steer's `owner_user_id` equals the stamped person, and the trimmed text is not empty. Otherwise it calls nothing.
 Scenario: `a-steer-in-a-shared-app-keeps-no-episode` (new); unit tests `steer_ingest_gates_match_prompt_ingest` (covers source, App and stamp gates), `another_users_steer_is_not_ingested` (new)
-Status: approved
+Status: met
 
 **TB-R19.** WHEN steer ingest calls `ingest` THE SYSTEM SHALL use the MEI-R4 call path with arguments `{text, said_at}` only: `text` = the steer as the person typed it (the stored row text, not the mention-expanded delivered text), `said_at` = the row's received time as RFC 3339 UTC, the run's id and thread id, and `idempotency_key` `ingest:<run_id>:steer:<seq>`.
 Unit tests: `steer_ingest_args_and_key` (new), `mentions_are_not_expanded_in_the_episode` (new)
-Status: approved
+Status: met
 
 **TB-R20.** WHEN steer ingest runs THE SYSTEM SHALL run it off the `PullInbox` reply path (a spawned task with the MEI 5 s limit), so the reply to the guest is not delayed, and a broker failure, refusal or timeout SHALL leave the run, the inbox rows and the delivery unchanged and log no message text.
 Unit tests: `steer_ingest_does_not_block_pull_inbox`, `a_broker_failure_changes_nothing_in_the_inbox` (new)
-Status: approved
+Status: met
 
 **TB-R21.** WHEN steer ingest has called `ingest` THE SYSTEM SHALL append `vam.v1.memory.ingested` `{broker_id, outcome, source: "steer"}` to the run (MEI-R6 plus `source`; the prompt event gains `source: "prompt"`), with no text and no fact id.
 Scenario: `the-assistant-recalls-what-the-person-said-mid-task` (new; expects the event with `source: steer`); unit test `ingested_event_names_its_source` (new)
-Status: approved
+Status: met
 
 **TB-R22.** WHEN the same steer is acknowledged again (a retried acknowledgement, a suspend tail, a vamd restart) THE SYSTEM SHALL send the same key, so the broker keeps one episode (MEI-R12); a steer whose text was already cleared is not sent.
 Unit test: `a_repeated_ack_sends_one_key` (new)
-Status: approved
+Status: met
 
 **TB-R23.** WHEN TB2 ships THE SYSTEM SHALL update the episodic memory docs and `design/memory-broker.md` (ingest section) to say steers are ingested on delivery, with the same gates, and update MEI's intent line by a Spec-Change note in `spec/features/memory/8-episodic-ingest.md`.
 Check: docs CI
-Status: approved
+Status: met
 
 ## Scenarios (new)
 

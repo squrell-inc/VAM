@@ -3,9 +3,9 @@ id: a-steer-in-a-shared-app-keeps-no-episode
 title: A steer sent to a shared App's run keeps no episode
 tags: [apps, chat]
 needs: process
-status: pending
+status: active
 description: >
-  A control first: a steer in a person's own run is ingested (`memory.ingested` with `source: steer`). Then a person sends the same kind of steer to a shared App's run in its Space: the run ends, no `memory.ingested` event is emitted for it and a later personal recall for the code finds no fact. Red today: the control fails, because no steer is ingested yet.
+  A control first: a steer in a person's own run is ingested (`memory.ingested` with `source: steer`). Then a person sends the same kind of steer to a shared App's run in its Space: the run ends, no `memory.ingested` event is emitted for it and a later personal recall for the code finds no fact.
 given:
   - org-admin
   - org-publisher
@@ -43,4 +43,3 @@ mock:
     reply: { toolCall: { name: memory, args: { kind: personal, query: "account code" }, unoffered: true } }
   - when: { step: recall }
     reply: { text: Recalled. }
-expectFail: { step: when.4, class: product }
