@@ -63,7 +63,7 @@ A skill can carry its own tools, and `run` starts shell commands. Both go throug
 
 1. clears the environment (`exec.rs:543`) and starts a new session;
 2. sets limits for CPU time, address space, processes, open files, file size and core size;
-3. applies a Landlock file-access policy (`src/landlock.rs`), which is built only for x86_64 Linux and falls back
+3. applies a Landlock file-access policy (`src/landlock.rs`), which is built for x86_64 and aarch64 Linux and falls back
    when the guest kernel does not support it;
 4. drops to gid 100 and uid 1000 (`exec.rs:708,711`).
 
