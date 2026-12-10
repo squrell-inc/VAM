@@ -3,7 +3,8 @@ feature: Tool search
 code: TS
 lane: tool-search (branch feat/tool-search)
 phase: TS2
-status: verified
+status: shipped
+shipped_at: 2026-12-10
 verified_at: 2026-12-10 (W2 #431; TS1 scenarios green; review by Sonnet high: all 8 met)
 approved_by: coordinator for Roshan (owner), 2026-12-10 18:10Z, under Roshan's harness-lane delegation; proto fields approved by Roshan 18:07Z
 design: design/tool-search.md (§2 "Cache", §3 TS2 fields, §6 TS2 rows, §8 TS2, §9 answer 5)

@@ -1,9 +1,9 @@
 # Workstream: Tool search
 
 ```yaml
-status: active
+status: shipped
 slug: tool-search
-current_phase: TS2
+current_phase: shipped
 branch: feat/tool-search
 design_docs:
   - design/tool-search.md          # approved 2026-12-10
