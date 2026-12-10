@@ -3457,7 +3457,7 @@ fn yaml_text(v: &serde_yaml::Value) -> String {
 }
 
 /// Exact JSON equality. The looser forms are `{contains: "text"}`: a string value that holds the
-/// text, and `{matches: "regex"}`: a string value the regular expression matches (anchor it
+/// text, and `{matches: "regex"}`: a string (or a number, as its text) the regular expression matches (anchor it
 /// with `^` and `$` to match the whole value).
 fn value_matches(got: &Value, want: &serde_yaml::Value) -> bool {
     if let Some(same) = outcomes::numbers_match(got, want) {
@@ -3473,8 +3473,13 @@ fn value_matches(got: &Value, want: &serde_yaml::Value) -> bool {
                 };
             }
             if k.as_str() == Some("matches") {
-                return match (got.as_str(), v.as_str()) {
-                    (Some(g), Some(w)) => regex::Regex::new(w).is_ok_and(|re| re.is_match(g)),
+                // A number is matched as its text (`^[1-9][0-9]*$` means "above zero").
+                let text = match got {
+                    Value::Number(n) => Some(n.to_string()),
+                    other => other.as_str().map(str::to_string),
+                };
+                return match (text, v.as_str()) {
+                    (Some(g), Some(w)) => regex::Regex::new(w).is_ok_and(|re| re.is_match(&g)),
                     _ => false,
                 };
             }

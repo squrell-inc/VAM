@@ -46,3 +46,4 @@ sets:
       - fresh-trial-isolation
       - thinking-tool-call
       - claude-thinking-tool-loop
+      - two-people-share-a-cached-prefix
