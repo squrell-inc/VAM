@@ -3,7 +3,8 @@ feature: Harness pages for every agent
 code: HP
 lane: harness-pages (branch feat/harness-pages)
 phase: HP1
-status: approved
+status: verified
+verified_at: 2026-12-10 (VAM #407, merge 31d92ec; CI green, Sonnet spec review PASS 15/15)
 approved_by: coordinator for Roshan (owner), 2026-12-10, under Roshan's 2026-12-09 delegation for the harness lanes
 design: design/harness-pages.md (§2 flow, §3 Data row 1, §4 "Built-in skill vam-pages" and "page_publish description", §5, §6 rows 1, 2, 7, §8 HP1, §9 answers 1, 2, 4, 5)
 tracker: .cursor/workstreams/harness-pages.md (to be created at breakdown)
