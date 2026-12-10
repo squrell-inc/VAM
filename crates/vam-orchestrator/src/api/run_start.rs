@@ -828,6 +828,18 @@ pub async fn start_run(
         caller.credential_id.as_deref(),
     )?;
 
+    // The App and Space the run belongs to, from the resolved Space, never from the request.
+    // Stamped before the first event of the run is stored (TB-R40): the live stream tells a
+    // shared App's run from a person's own by this stamp, so no event may exist without it.
+    if let Err(err) = state.store.stamp_run_place_in_live_space(
+        &run_id,
+        place.space.app_id.as_deref(),
+        &workspace_id,
+    ) {
+        let _ = state.store.update_run_state(&run_id, "FAILED");
+        return Err(err.into());
+    }
+
     if !mentions.is_empty() {
         state.store.set_run_mentions(&run_id, &mentions)?;
     }
@@ -852,17 +864,7 @@ pub async fn start_run(
             tracing::warn!("model.resolved write failed for {run_id}: {err}");
         }
     }
-    // Who asked and from where; evidence only, so a failure is logged.
-    // The App and Space the run belongs to, from the resolved Space, never from the request. A
-    // run of an App Space also marks the Space active.
-    if let Err(err) = state.store.stamp_run_place_in_live_space(
-        &run_id,
-        place.space.app_id.as_deref(),
-        &workspace_id,
-    ) {
-        let _ = state.store.update_run_state(&run_id, "FAILED");
-        return Err(err.into());
-    }
+    // A run of an App Space also marks the Space active.
     if caller.app_id.is_some() {
         let _ = state
             .store

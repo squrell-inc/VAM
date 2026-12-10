@@ -434,6 +434,8 @@ pub struct SqliteWorkflowStore {
     >,
     /// vamd's one shared model list, built from the `models` table (`model_records.rs`).
     pub(crate) model_catalog: std::sync::RwLock<std::sync::Arc<vam_inference::ModelCatalog>>,
+    /// The open `GET /v1/stream` connections of each person (TB-R45).
+    pub streams: std::sync::Arc<crate::stream::Streams>,
 }
 
 /// Marks the `intended` journal row that waits on `approval_id` as failed (`denied` or
@@ -654,6 +656,7 @@ impl SqliteWorkflowStore {
             model_catalog: std::sync::RwLock::new(std::sync::Arc::new(
                 vam_inference::ModelCatalog::from_records(Vec::new()),
             )),
+            streams: std::sync::Arc::default(),
         };
         store.initialize_users_schema()?;
         store.initialize_api_keys_schema()?;
@@ -709,6 +712,7 @@ impl SqliteWorkflowStore {
             crate::session_image::initialize_schema(&connection)?;
             crate::hook_context::initialize_schema(&connection)?;
             crate::task_board::initialize_schema(&connection)?;
+            crate::stream::initialize_schema(&connection)?;
             crate::run_status::initialize_schema(&connection)?;
             crate::pages::initialize_schema(&connection)?;
             crate::pins::initialize_schema(&connection)?;

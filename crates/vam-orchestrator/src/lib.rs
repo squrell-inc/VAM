@@ -152,6 +152,7 @@ pub mod skill_packages;
 pub mod space_upgrade;
 pub mod spaces;
 pub mod stored_refresh;
+pub mod stream;
 pub mod ttl;
 pub mod vm_size;
 pub use vam_security::ssrf_guard;

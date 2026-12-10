@@ -5743,6 +5743,82 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /v1/stream:
+    get:
+      summary: Stream the signed-in person's run events (server-sent events)
+      description: |
+        One long-lived `text/event-stream` of the caller's own runs, for the signed-in app. Read it
+        with `fetch` and a streaming body and the bearer header (a browser `EventSource` cannot send
+        `Authorization`). Polling `GET /v1/runs/{urn}/events` and `GET /v1/notifications/summary`
+        keeps working and is the fall-back when the stream cannot open.
+
+        People only: a user token (login session or personal key) holding the scope that reads runs
+        (`runs:write`, as `GET /v1/runs/{urn}/events` needs). An App key is refused with 403
+        `app_keys_not_supported`. The stream never carries another person's run, and never a run of a
+        shared App.
+
+        Each stored event of the caller's runs is one message: `id` is the event's outbox sequence
+        (the same `sequence` the events read returns), `event` is its type (`vam.v1.plan.snapshot`),
+        and `data` is `{"runId": "<run urn>", "payload": <stored payload>}` (the payload parsed as
+        JSON when it is JSON, otherwise one string). A change to one of the caller's notifications
+        is a live-only `notifications.changed` message with no `id` and `data` `{}`; re-read
+        `GET /v1/notifications/summary` on it and after every reconnect. A comment line
+        (`: keep-alive`) goes out every 20 seconds.
+
+        Resume: send `Last-Event-ID: <last id seen>` (or `?after=<seq>`; the header wins). The
+        stream first sends the caller's stored events after that sequence in order, then live
+        events, each once. With no cursor it carries live events only. If more than 1,000 events
+        are waiting, the first is older than 24 hours, or the cursor is beyond the end of the
+        outbox, the stream sends one `stream.reset` message (`id` and `data.latest` are the newest
+        sequence) instead of the replay; reload with REST, then read on. A client that reads too
+        slowly gets the same message and its backlog is dropped.
+
+        A person holds at most 4 open streams; opening a 5th closes the oldest. A token that
+        expires or is revoked ends its stream at the next event or heartbeat.
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          description: Resume after this event id. `Last-Event-ID` wins when both are sent.
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+          description: The last event id the client saw.
+      responses:
+        "200":
+          description: "An open event stream (`Cache-Control: no-cache`)."
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                : open
+
+                id: 812
+                event: vam.v1.plan.snapshot
+                data: {"runId":"urn:vam:run:local.vam.dev/acme/run-1","payload":{"threadId":"t1","version":1,"steps":[]}}
+
+                event: notifications.changed
+                data: {}
+
+                : keep-alive
+
+                id: 990
+                event: stream.reset
+                data: {"latest":990}
+        "400":
+          description: '`Last-Event-ID` or `after` is not an event id.'
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: The token lacks the run-read scope, or is an App key (`app_keys_not_supported`).
+
   /v1/runs:
     post:
       summary: Trigger an Agent Run

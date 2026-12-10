@@ -916,6 +916,17 @@ features:
       - slack-decision-needs-the-handle-and-the-linked-account
       - restarted-approval-keeps-one-notification
       - skipped-schedule-is-told-once-a-day
+  - id: live-event-stream
+    area: "Notifications"
+    surface: "API GET /v1/stream (SSE, Last-Event-ID resume, stream.reset, notifications.changed hint, heartbeat, 4 streams per person)"
+    dev: [orchestrator/stream]
+    arch: []
+    proves:
+      - the-app-stream-carries-a-runs-events-live
+      - a-dropped-stream-resumes-without-missing-events
+      - a-stream-never-shows-another-persons-run
+      - crates/vam-orchestrator/src/stream/tests.rs::replay_then_live_has_no_gap
+      - crates/vam-orchestrator/tests/stream_api_tests.rs::stream_refuses_app_keys
   - id: typed-denials-and-fix-requests
     area: "Notifications"
     surface: "Denial in error bodies, policy.decided, egress.decided; Jig vam.fix card; POST /v1/change-requests/{decisionRef}/decide; CLI Fix:/Ask: lines, vam change-requests approve"

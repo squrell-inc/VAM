@@ -343,8 +343,14 @@ pub async fn app_key_narrowing_layer(req: Request<Body>, next: Next) -> Response
         None => false,
     };
     if refuse {
-        let err: crate::api::error::ApiError =
-            OrchestratorError::PermissionDenied(APP_KEY_REFUSAL.to_string()).into();
+        // The stream is for signed-in people: its refusal names the reason (TB-R39) and keeps
+        // the standard text after it.
+        let msg = if req.uri().path() == "/v1/stream" {
+            format!("app_keys_not_supported: {APP_KEY_REFUSAL}")
+        } else {
+            APP_KEY_REFUSAL.to_string()
+        };
+        let err: crate::api::error::ApiError = OrchestratorError::PermissionDenied(msg).into();
         return err.into_response();
     }
     next.run(req).await
@@ -883,7 +889,7 @@ mod tests {
     }
 }
 
-fn extract_bearer(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn extract_bearer(headers: &HeaderMap) -> Option<String> {
     headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
