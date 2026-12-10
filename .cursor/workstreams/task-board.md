@@ -35,7 +35,7 @@ Do not re-litigate without editing this list.
 
 | Phase | Spec | Status |
 |---|---|---|
-| TB1 Board record | `1-board-record.md` (TB-R1..R16) | approved, wave plan below |
+| TB1 Board record | `1-board-record.md` (TB-R1..R16) | W1 built (PR open), wave plan below |
 | TB2 Steer ingest | `2-steer-ingest.md` (TB-R17..R23) | approved, wave plan below |
 | TB3 Hand-offs and status | `3-hand-offs-and-status.md` (TB-R24..R38) | approved |
 | TB4 Live stream | `4-live-stream.md` (TB-R39..R47) | approved |
@@ -83,3 +83,4 @@ Reviewer: Sonnet 5.5 high on W1 (security path), medium on W0 and W2. One PR per
 | Date | What | Scenarios | Fix cycles |
 |---|---|---|---|
 | 2026-12-10 | Design + TB1-TB4 specs committed (3da87e2) | — | — |
+| 2026-12-10 | W1 (TB1, TB-R1..R16) built: guest `todo_write` states/assignee/note, call check (vam-spec), `run_plans` board mirror after Cedar allow, `plan.snapshot`/`plan.step`, thread `plan` from the board, rollback rebuild, Space erase, docs + openapi; 6 TB1 scenarios + 2 kept scenarios green locally | 8/8 green | 3 (mock `afterTool` to `toolName`; event fields without `data.`; erase scenario drops the personal thread read) |

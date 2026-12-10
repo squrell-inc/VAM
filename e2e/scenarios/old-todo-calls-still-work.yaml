@@ -3,7 +3,7 @@ id: old-todo-calls-still-work
 title: A todo_write call in the old style still works and the state is stored in its new name
 tags: [chat]
 needs: process
-status: pending
+status: active
 description: >
   The model writes steps with the states it used before the board (`pending`, `in_progress`) and the alias `done`, with no assignee or note. The call is accepted; the guest file the model reads back and the thread's plan both hold `completed`, not `done`. Red today: the guest file keeps `done` and the thread read has no `agentState`.
 given:
@@ -27,4 +27,3 @@ mock:
     reply: { toolCall: { name: read_file, args: { path: .vam/agent/todos.json } } }
   - when: { step: plan, stepStart: true }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: tick-the-first-9, status: done }, { id: "2", content: tick-the-second-9, status: in_progress }, { id: "3", content: tick-the-third-9, status: pending } ] } } }
-expectFail: { step: then.0, class: product }
