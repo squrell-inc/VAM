@@ -3,12 +3,13 @@
 ```yaml
 status: active
 slug: tool-search
-current_phase: TS1
+current_phase: TS2
 branch: feat/tool-search
 design_docs:
   - design/tool-search.md          # approved 2026-12-10
 specs:
-  - spec/features/tool-search/1-find-on-demand.md   # TS1, approved 2026-12-10 (TS-R1 to TS-R13)
+  - spec/features/tool-search/1-find-on-demand.md   # TS1, verified 2026-12-10 (TS-R1 to TS-R13)
+  - spec/features/tool-search/2-keep-the-cache-on-claude.md   # TS2, approved 2026-12-10 (TS-R14 to TS-R21)
 ```
 
 ## Goal
@@ -30,7 +31,8 @@ Do not re-litigate without editing this list.
 1. `tools.deferred` is off in every profile until a benchmark row (harness decision 3).
 2. Holding back is presentation only; Cedar gates every call (harness decision 6).
 3. Found tools are appended after the offered ones; system messages never change (HB-R21).
-4. TS1 has no proto change. TS2's two guest-host proto fields need Roshan's word (asked 2026-12-10).
+4. TS1 has no proto change. TS2's two guest-host proto fields (`ToolSpec.deferred` 16,
+   `ChatMessage.tool_references` 6) approved by Roshan 2026-12-10 18:07Z.
 
 ## Phases
 
@@ -94,6 +96,22 @@ tier plus seven process scenarios; W1 runs the workspace tests once.
 2. BM25 tokenisation: lowercase, split on non-alphanumerics and `_`, k1 1.2, b 0.75. Default: yes.
 3. Deferrable count is taken after the advertised filter, across all connections together (10+
    in total, not per connection). Default: yes.
+
+### Phase TS2 — Keep the cache on Claude
+
+**Spec:** `spec/features/tool-search/2-keep-the-cache-on-claude.md` (TS-R14 to TS-R21).
+**Exit:** every TS-R14..R21 `met` by its unit tests; the seven TS1 scenarios stay green unchanged.
+
+No new scenarios: request bodies are not visible to a scenario, so TS2 is proven by unit tests on
+recorded bodies, and the TS1 scenarios (mock provider, `offersTool` before and after a load) guard
+TS-R18. One wave:
+
+| Wave | Items | Requirements | Model | Budget | Depends on | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|
+| W2 | Proto fields; guest fixed list + references + compaction undefer; broker filter + reference check + recorder/WireMessage/digest; Anthropic rendering + fallback store; shared TS1 renderer for OpenAI-compatible, OpenRouter, mock; docs. Flip TS-R14..R21 `met` | TS-R14 to R21 | Sonnet 5.5 high | 2.5 h | TS1 | `CI: scenarios=<7 TS1 ids> tests=workspace` (proto change) | [ ] | |
+
+Paid check after release (Roshan's Mac): one Haiku 5.5 run with a 12-tool connection and
+`tools.deferred: true`; the receipt shows cache reads on the request after `find_tools`.
 
 ## Progress log
 
