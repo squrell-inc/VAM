@@ -58,9 +58,15 @@ test("mergeSurface keeps the narrower memory", () => {
   assert.deepEqual(mergeSurface({ memory: "off" }, { memory: "read_write" }), { memory: "off" });
 });
 
-test("mergeSurface ranks tools: a list over read_only over all", () => {
+test("mergeSurface keeps a restriction when the override is undefined", () => {
+  assert.deepEqual(mergeSurface({ delegate: false }, { delegate: undefined }), { delegate: false });
+});
+
+test("mergeSurface ranks tools and refuses a list against read_only", () => {
   assert.deepEqual(mergeSurface({ tools: "all" }, { tools: "read_only" }), { tools: "read_only" });
-  assert.deepEqual(mergeSurface({ tools: ["a"] }, { tools: "read_only" }), { tools: ["a"] });
+  assert.deepEqual(mergeSurface({ tools: "all" }, { tools: ["a"] }), { tools: ["a"] });
+  assert.throws(() => mergeSurface({ tools: "read_only" }, { tools: ["write_file"] }), /read_only/);
+  assert.throws(() => mergeSurface({ tools: ["a"] }, { tools: "read_only" }), /read_only/);
   assert.deepEqual(mergeSurface({ tools: "read_only" }, { make: false }), { tools: "read_only", make: false });
   assert.equal(mergeSurface(undefined, {}), undefined);
   assert.equal(mergeSurface({}, undefined), undefined);

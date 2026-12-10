@@ -1476,9 +1476,10 @@ pub(crate) fn app_switch_gates(
             vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
         })
         .ok_or_else(|| OrchestratorError::Core(format!("run spec of {run_id} is unreadable")))?;
+    // A catalog that cannot be read stops the session: an empty one would drop every
+    // tools forbid for the session's lifetime.
     let catalog: Vec<(String, i32)> = store
-        .get_tool_catalog(session_id)
-        .unwrap_or_default()
+        .get_tool_catalog(session_id)?
         .into_iter()
         .map(|e| (e.tool_name, e.side_effect))
         .collect();

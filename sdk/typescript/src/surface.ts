@@ -40,19 +40,28 @@ export interface SurfaceRecord {
 
 const MEMORY_RANK: Record<Surface["memory"], number> = { off: 0, read: 1, read_write: 2 };
 
-function toolsRank(t: SurfaceTools): number {
-  return t === "all" ? 0 : t === "read_only" ? 1 : 2;
+function toolsRank(t: "all" | "read_only"): number {
+  return t === "all" ? 0 : 1;
+}
+
+function defined(s: SurfaceNarrowing | undefined): SurfaceNarrowing | undefined {
+  if (!s) return undefined;
+  return Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined)) as SurfaceNarrowing;
 }
 
 /**
  * Merges two narrowings; the narrower value wins per switch: off over on, deny over owner, off
- * over read, a list over `read_only` over `all`, and the intersection of tool lists and of
- * show values. `undefined` when neither sets anything.
+ * over read, `read_only` or a list over `all`, and the intersection of tool lists and of
+ * show values. A list against `read_only` throws: the SDK cannot tell which named tools only
+ * read. `undefined` when neither sets anything.
  */
 export function mergeSurface(
-  a: SurfaceNarrowing | undefined,
-  b: SurfaceNarrowing | undefined,
+  first: SurfaceNarrowing | undefined,
+  second: SurfaceNarrowing | undefined,
 ): SurfaceNarrowing | undefined {
+  // A key set to `undefined` narrows nothing: it never drops the other side's value.
+  const a = defined(first);
+  const b = defined(second);
   if (!a || Object.keys(a).length === 0) return b && Object.keys(b).length > 0 ? { ...b } : undefined;
   if (!b || Object.keys(b).length === 0) return { ...a };
   const out: SurfaceNarrowing = { ...a, ...b };
@@ -69,6 +78,14 @@ export function mergeSurface(
     if (Array.isArray(a.tools) && Array.isArray(b.tools)) {
       const keep = new Set(b.tools);
       out.tools = a.tools.filter((t) => keep.has(t));
+    } else if (Array.isArray(a.tools) || Array.isArray(b.tools)) {
+      // A name list against `read_only`: the SDK cannot tell which named tools only read, so
+      // it refuses rather than drop either restriction. `all` against a list keeps the list.
+      const other = Array.isArray(a.tools) ? b.tools : a.tools;
+      if (other === "read_only") {
+        throw new Error("surface.tools: a tool list cannot be merged with read_only; pick one");
+      }
+      out.tools = Array.isArray(a.tools) ? a.tools : b.tools;
     } else {
       out.tools = toolsRank(a.tools) >= toolsRank(b.tools) ? a.tools : b.tools;
     }

@@ -80,8 +80,8 @@ Each layer can only remove. Nothing here loosens Cedar (harness decision 6).
   kind and so on) are never touched by `tools`.
 - A switch from the later list (`web`, `schedules`, `fix_cards`, `background`, show `streaming`,
   `files`, `progress`) is refused as "not built on this version", the way harness switches are.
-- `memory: read_write` in shared Apps waits for memory M12 and a "one Space per customer"
-  promise (N1). Personal Apps keep today's memory and are not affected.
+- `memory: read_write` (Roshan, 2026-12-10) lifts the `remember` forbid and leaves each save to
+  the memory broker's own rules, as before switches. Personal Apps keep today's memory.
 - `show: pages` is refused on a shared App: App keys cannot read pages yet (later list).
 
 ### Presets (labels that fill switches)
@@ -134,7 +134,8 @@ unknown keys and refused.
 
 - `inputs.surface`: optional object with the same switch names; App-key runs only.
 - Each value must be equal or narrower than the App's: on → off, owner → deny, read → off,
-  `all` → `read_only` → list, list → smaller list, `show` → subset. Wider: 400
+  `all` → `read_only`, `all` → list, list → smaller list, `show` → subset (`read_only` → list is
+  refused: a list is checked by name only; Roshan, 2026-12-10). Wider: 400
   `surface.<switch> can only narrow the App's setting`.
 - On a run without an App key: 400 `inputs.surface is for shared App runs`.
 - App key sending `inputs.harness`: 400 `inputs.harness is for the bench; App keys use
@@ -144,7 +145,7 @@ unknown keys and refused.
 
 ### CLI
 
-`vam app surface show <app>` and `vam app surface set <app> --preset answer --tools kb.search,kb.read --memory read`,
+`vam apps surface show <app>` and `vam apps surface set <app> --preset answer --tools kb.search,kb.read --memory read`,
 built on the two routes.
 
 ### SDK `@squrell/app-sdk` 0.2.0
@@ -217,7 +218,6 @@ Squrell-App gets no phase in this lane; its lane branch is cut only if a phase n
 
 - Switches `web`, `schedules`, `fix_cards`, `background` (after background agents), show
   `streaming`, `files`, `progress`.
-- `memory: read_write` for shared Apps (after M12 and the one-Space-per-customer promise).
 - Page read route for App keys, so shared Apps can show pages.
 - Developer escalation text for hand-offs.
 - A history route for switches (a new route: Roshan's choice).
@@ -227,7 +227,7 @@ Squrell-App gets no phase in this lane; its lane branch is cut only if a phase n
 
 1. Existing shared Apps flip to the answer preset on upgrade (approved A3, but live Apps lose
    asks, approvals and Space memory). Recommended: **apply A3 as approved**, with a release
-   note and the one-liner `vam app surface set <app> --preset agent` for anyone who wants today's
+   note and the one-liner `vam apps surface set <app> --preset agent` (add `--memory read_write` where the App saved Space memory) for anyone who wants today's
    behaviour.
 2. App key sends raw `inputs.harness`: refuse with 400, or drop it quietly? Recommended:
    **refuse with 400**, so the developer knows.

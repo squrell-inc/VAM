@@ -19,7 +19,7 @@ locked_decisions_relied_on:
   - Answer preset is the default for a shared App with nothing set, including Apps that exist before the upgrade (A3; design answer 1)
   - approvals owner | deny, deny in the answer preset (A4, extends D2)
   - Switches that only remove ship without a benchmark row (A6)
-  - Memory switch enforced where vamd offers memory kinds, read_write not in shared Apps yet (N1)
+  - Memory switch enforced where vamd offers memory kinds, read_write leaves saves to the memory broker's rules (owner decision 2026-12-10)
   - Shared-App runs never offer personal memory and never ingest (existing, memory_tool.rs, memory_ingest.rs)
 ---
 
@@ -156,5 +156,5 @@ AS-R20, R22, R23, R24 and R30 are proven by the unit tests named on them.
 
 The guest reads `surface_note` (`vam-runtime`), so the release needs the new vamd and a rebuilt
 guest image. The release notes say that existing shared Apps run as the answer preset after
-the upgrade, and that `vam apps surface set <app> --preset agent` restores today's behaviour
+the upgrade, and that `vam apps surface set <app> --preset agent` restores today's behaviour (with `--memory read_write` for an App that saved Space memory)
 (design answer 1).

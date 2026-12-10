@@ -22,7 +22,7 @@ Done means AS1 to AS3 are released to `main` with their scenarios active and gre
 ## Out of scope
 
 - Later-list switches (`web`, `schedules`, `fix_cards`, `background`), show `streaming`, `files`,
-  `progress`; `memory: read_write` in shared Apps; page reads for App keys; a history route;
+  `progress`; page reads for App keys; a history route;
   a Squrell App switch screen; an owner-side SDK helper.
 
 ## Locked decisions
@@ -85,7 +85,7 @@ All new, `needs: process`, mock model.
 | Wave | Builds | Requirements | Model | CI line |
 |---|---|---|---|---|
 | W0 (first commit) | Six scenarios as `pending`, `expectFail` product | — | Opus (this thread) | in the W1 PR |
-| W1 (same PR) | `app_surface.rs`, table, store fns, GET/PUT, allowlist row, audit, CLI `vam app surface`, openapi; scenarios flipped `active`; spec `Status: met` | AS-R1..R15 | Opus (this thread) | `CI: scenarios=<the six> tests=workspace` |
+| W1 (same PR) | `app_surface.rs`, table, store fns, GET/PUT, allowlist row, audit, CLI `vam apps surface`, openapi; scenarios flipped `active`; spec `Status: met` | AS-R1..R15 | Opus (this thread) | `CI: scenarios=<the six> tests=workspace` |
 
 Review: read-only spec reviewer on Sonnet high (auth: App key allowlist, admin/prod rule).
 Budget: one PR, at most two fix cycles.

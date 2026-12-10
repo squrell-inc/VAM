@@ -364,6 +364,9 @@ pub const INPUT_KEY: &str = "surface";
 /// The host-only run input with the model's note (AS-R30).
 pub const NOTE_FIELD: &str = "surface_note";
 /// Longest note, in bytes.
+/// Tools forbids per generated gate (32 x ~250 bytes stays far below the 16 KiB ceiling).
+const TOOLS_PER_GATE: usize = 32;
+
 pub const NOTE_MAX_BYTES: usize = 600;
 /// Reason text of a denial by a switch; `{switch}` is the switch's name.
 pub const SWITCH_DENIAL: &str = "app switch '{switch}' is off in this App";
@@ -544,10 +547,12 @@ impl Surface {
             .collect();
         names.sort_unstable();
         names.dedup();
-        if !names.is_empty() {
+        // In groups, so that each gate stays well under the App limit's text ceiling
+        // whatever the catalog size (one forbid is at most ~250 bytes).
+        for group in names.chunks(TOOLS_PER_GATE) {
             out.push((
                 reason("tools"),
-                names.iter().map(|n| tool(n)).collect::<String>(),
+                group.iter().map(|n| tool(n)).collect::<String>(),
             ));
         }
         out
@@ -698,6 +703,27 @@ mod tests {
         let mut c = Surface::preset("agent").unwrap();
         c.apply_show();
         assert!(c.ask_user && !c.make);
+    }
+
+    #[test]
+    fn a_large_catalog_splits_into_gates_that_each_pass_the_limit_check() {
+        let app = "app_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let catalog: Vec<(String, i32)> = (0..200)
+            .map(|i| (format!("{:0>128}", format!("w{i}")), 3))
+            .collect();
+        let s = Surface::preset("answer").unwrap();
+        let groups: Vec<_> = s
+            .forbids(app, &catalog)
+            .into_iter()
+            .filter(|(r, _)| r.contains("'tools'"))
+            .collect();
+        assert_eq!(groups.len(), 7);
+        let mut seen = 0;
+        for (_, text) in &groups {
+            vam_security::app_limit::validate_app_limit(text, app).expect("each group fits");
+            seen += text.matches("forbid").count();
+        }
+        assert_eq!(seen, 200, "no forbid is dropped");
     }
 
     #[test]

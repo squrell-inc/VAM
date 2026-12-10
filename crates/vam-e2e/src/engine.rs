@@ -1787,7 +1787,9 @@ impl Engine {
         // `thread: continue` sends the newest App run's thread id, so a live task is steered.
         let continued = match c.thread_sel() {
             Some(ThreadSel::Mode(ThreadMode::Continue)) => {
-                match self.ctx.runs.iter().rev().find(|r| r.app_run) {
+                match self.ctx.runs.iter().rev().find(|r| {
+                    r.app_run && r.identity.as_deref() == Some(app) && r.space_id == space
+                }) {
                     Some(r) => Some(r.thread_id.clone()),
                     None => {
                         return Err(Fail::new(
