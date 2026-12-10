@@ -14,6 +14,7 @@ pub mod contacts;
 pub mod decide;
 pub mod delegate_start;
 pub mod error;
+pub mod gap_notes;
 pub mod images;
 pub(crate) mod inbox;
 pub mod login;
@@ -197,6 +198,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/models", get(models::list_models))
         .route("/v1/node/models/{id}", models::node_model_route())
         .route("/v1/node/model-usage", get(models::get_model_usage))
+        .route("/v1/node/gap-notes", get(gap_notes::get_gap_notes))
         .route(
             "/v1/node/primary-agent",
             node_primary_agent::node_primary_agent_route(),

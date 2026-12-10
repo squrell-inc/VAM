@@ -118,32 +118,32 @@ descending, at most 200 rows, plus `totals.runs` (distinct runs with a note in t
 `totals.notes` (note rows in the range).
 Contract: docs/api/openapi.yaml `/v1/node/gap-notes` get
 Proves: a-denied-site-becomes-a-gap-note; gap-notes-group-across-runs-and-respect-the-range
-Status: pending
+Status: met
 
 **GN-R12** (route) WHEN `from` or `to` is missing THE SYSTEM SHALL default `to` to today (UTC)
 and `from` to 29 days before `to`, both days inclusive (a 30-day window, as model-usage); and WHEN a date does not parse, `from` is after `to`, or the
 range is longer than 92 days THE SYSTEM SHALL answer 400 `invalid_range` and read nothing.
 Contract: docs/api/openapi.yaml `/v1/node/gap-notes` get
 Proves: gap-notes-group-across-runs-and-respect-the-range
-Status: pending
+Status: met
 
 **GN-R13** (route) WHEN the caller lacks `users:admin` THE SYSTEM SHALL answer 403 with no rows;
 and WHEN the caller is unauthenticated, 401.
 Contract: docs/api/openapi.yaml `/v1/node/gap-notes` get
 Proves: gap-notes-name-no-people-and-only-admins-read-them
-Status: pending
+Status: met
 
 **GN-R14** (route) WHEN the route answers THE SYSTEM SHALL include no user id, email or display
 name in the body.
 Contract: docs/api/openapi.yaml `/v1/node/gap-notes` get
 Proves: gap-notes-name-no-people-and-only-admins-read-them
-Status: pending
+Status: met
 
 **GN-R15** (route) WHEN an admin runs `vam node gap-notes [--from] [--to] [--agent] [--json]`
 THE SYSTEM SHALL call the route and print one line per row (a fixed sentence per kind, the
 subject, runs, agents, last seen) and a total line, or the body as JSON with `--json`.
 Proves: a-denied-site-becomes-a-gap-note
-Status: pending
+Status: met
 
 **GN-R16** (withdrawn 2026-12-10: Roshan approved the route, so the no-route fallback is not built) WHEN an operator runs `vam node gap-notes --local
 [--state-dir]` on the vamd host THE SYSTEM SHALL open the node store read-only and print the same

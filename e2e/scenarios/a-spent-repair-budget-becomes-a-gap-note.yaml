@@ -20,5 +20,4 @@ guards:
 mock:
   - when: { step: hopeless }
     reply: { toolCall: { name: write_file, rawArgs: '{"path": "draft.txt", "content": "dra' } }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active

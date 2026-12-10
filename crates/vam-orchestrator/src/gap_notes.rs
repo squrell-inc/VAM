@@ -16,6 +16,7 @@
 //! The writer is best effort. It runs after the terminal state is committed, never returns an
 //! error and never changes the run: a failure is logged and not retried.
 
+use chrono::{Duration, NaiveDate};
 use prost::Message;
 use rusqlite::{params, Connection};
 use vam_spec::call_check::{LOOP_OBSERVATION_PREFIX, LOOP_STOP_PREFIX, REPAIR_BUDGET_PREFIX};
@@ -397,6 +398,199 @@ impl SqliteWorkflowStore {
                 None
             }
         }
+    }
+}
+
+// ---- read (GN-R11) ---------------------------------------------------------------------------
+
+/// Most rows the route returns.
+pub const MAX_ROWS: usize = 200;
+/// Most agent urns one row lists.
+pub const MAX_AGENT_URNS: usize = 5;
+/// The longest range a read may span, in days.
+pub const MAX_RANGE_DAYS: i64 = 92;
+const DAY_SECONDS: i64 = 86_400;
+
+/// One group of notes: the same kind, reason and subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GapRow {
+    pub kind: String,
+    pub reason: String,
+    pub subject: String,
+    pub fix_change: String,
+    pub runs: i64,
+    pub hits: i64,
+    pub agents: i64,
+    pub agent_urns: Vec<String>,
+    pub last_seen: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GapReport {
+    pub rows: Vec<GapRow>,
+    /// Distinct runs with a note in the range.
+    pub runs: i64,
+    /// Note rows in the range.
+    pub notes: i64,
+}
+
+fn invalid_range(message: &str) -> OrchestratorError {
+    OrchestratorError::InvalidContract(format!("invalid_range: {message}"))
+}
+
+fn parse_day(field: &str, value: &str) -> Result<NaiveDate, OrchestratorError> {
+    let well_formed = value.len() == 10
+        && value.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
+    well_formed
+        .then(|| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+        .flatten()
+        .ok_or_else(|| invalid_range(&format!("{field} must be a date as YYYY-MM-DD")))
+}
+
+/// Reads the query: `to` defaults to `today` and `from` to 29 days before `to`, both inclusive
+/// (GN-R12). Any failure is a 400 whose message starts `invalid_range`.
+pub fn parse_range(
+    from: Option<&str>,
+    to: Option<&str>,
+    today: NaiveDate,
+) -> Result<(NaiveDate, NaiveDate), OrchestratorError> {
+    fn blank(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|v| !v.is_empty())
+    }
+    let to_day = match blank(to) {
+        Some(v) => parse_day("to", v)?,
+        None => today,
+    };
+    let from_day = match blank(from) {
+        Some(v) => parse_day("from", v)?,
+        None => to_day - Duration::days(29),
+    };
+    if from_day > to_day {
+        return Err(invalid_range("from must not be after to"));
+    }
+    if (to_day - from_day).num_days() + 1 > MAX_RANGE_DAYS {
+        return Err(invalid_range(&format!(
+            "from and to span more than {MAX_RANGE_DAYS} days"
+        )));
+    }
+    Ok((from_day, to_day))
+}
+
+fn day_start(day: NaiveDate) -> i64 {
+    day.and_hms_opt(0, 0, 0)
+        .map(|t| t.and_utc().timestamp())
+        .unwrap_or(0)
+}
+
+/// `created_at` as RFC 3339 UTC.
+pub fn rfc3339(seconds: i64) -> String {
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default()
+}
+
+impl SqliteWorkflowStore {
+    /// The notes created on the UTC days `from` to `to` inclusive, grouped by kind, reason and
+    /// subject, most runs first (GN-R11). `agent` keeps only notes of that agent urn.
+    pub fn gap_notes_report(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+        agent: Option<&str>,
+    ) -> Result<GapReport, OrchestratorError> {
+        use std::collections::{BTreeSet, HashMap};
+        let start = day_start(from);
+        let end = day_start(to) + DAY_SECONDS;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut statement = connection.prepare(
+            "SELECT run_id, agent_urn, kind, reason, subject, fix_change, hits, created_at
+             FROM gap_notes
+             WHERE created_at >= ?1 AND created_at < ?2 AND (?3 IS NULL OR agent_urn = ?3)
+             ORDER BY created_at, rowid",
+        )?;
+        let notes = statement
+            .query_map(params![start, end, agent], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        struct Group {
+            row: GapRow,
+            runs: BTreeSet<String>,
+            agents: BTreeSet<String>,
+        }
+        let mut all_runs: BTreeSet<String> = BTreeSet::new();
+        let mut groups: HashMap<(String, String, String), Group> = HashMap::new();
+        let total_notes = notes.len() as i64;
+        for (run_id, agent_urn, kind, reason, subject, fix_change, hits, created_at) in notes {
+            all_runs.insert(run_id.clone());
+            let group = groups
+                .entry((kind.clone(), reason.clone(), subject.clone()))
+                .or_insert_with(|| Group {
+                    row: GapRow {
+                        kind,
+                        reason,
+                        subject,
+                        fix_change: String::new(),
+                        runs: 0,
+                        hits: 0,
+                        agents: 0,
+                        agent_urns: Vec::new(),
+                        last_seen: 0,
+                    },
+                    runs: BTreeSet::new(),
+                    agents: BTreeSet::new(),
+                });
+            if group.row.fix_change.is_empty() {
+                group.row.fix_change = fix_change;
+            }
+            group.row.hits += hits;
+            group.row.last_seen = group.row.last_seen.max(created_at);
+            group.runs.insert(run_id);
+            if !agent_urn.is_empty() {
+                group.agents.insert(agent_urn);
+            }
+        }
+        let mut rows: Vec<GapRow> = groups
+            .into_values()
+            .map(|mut g| {
+                g.row.runs = g.runs.len() as i64;
+                g.row.agents = g.agents.len() as i64;
+                g.row.agent_urns = g.agents.into_iter().take(MAX_AGENT_URNS).collect();
+                g.row
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            b.runs
+                .cmp(&a.runs)
+                .then(b.last_seen.cmp(&a.last_seen))
+                .then_with(|| {
+                    (&a.kind, &a.reason, &a.subject).cmp(&(&b.kind, &b.reason, &b.subject))
+                })
+        });
+        rows.truncate(MAX_ROWS);
+        Ok(GapReport {
+            rows,
+            runs: all_runs.len() as i64,
+            notes: total_notes,
+        })
     }
 }
 
