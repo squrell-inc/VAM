@@ -1,9 +1,10 @@
-id: a-result-summarized-by-compaction-is-not-found-in-memory
-title: A result that compaction summarized is not found in memory
+# Proves: RC-R4, RC-R7
+id: a-cleared-result-is-found-by-query-after-compaction
+title: A cleared result is found by query after compaction
 tags: [chat, context]
 needs: process
 description: >
-  One task reads a large file many times and grows past the context limit, so the runtime summarizes the early rounds. Asking memory to open a call from before the summary answers that it is not found and says to run the tool again.
+  One task reads a large file many times until the runtime summarizes the early rounds, so the VM holds no cleared copies. A memory query for words in the file is topped up by vamd from the thread log and lists matching results with short snippets.
 given:
   - org-admin
   - agent-with-builtins-and-memory
@@ -11,24 +12,24 @@ when:
   - chat: "e2e-step:ask Save the note and read it until the thread is summarized"
   - expect: { event: context.compacted }
 then:
-  - expect: { thread: { role: tool, contains: "memory_not_found:" } }
-  - expect: { thread: { role: assistant, contains: "It is gone from memory." } }
+  - expect: { thread: { role: tool, contains: "sapphire reading" } }
+  - expect: { thread: { role: assistant, contains: "Found it by query." } }
 guards:
   - vam:crates/vam-runtime/src/agent.rs
-  - vam:crates/vam-runtime/src/context_window.rs
+  - vam:crates/vam-runtime/src/memory.rs
   - vam:crates/vam-runtime/src/instruction.rs
-  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
   - vam:crates/vam-orchestrator/src/receipt.rs
-  - vam:crates/vam-orchestrator/src/security.rs
 mock:
   - when: { contains: "[context compaction]" }
     reply: { text: "Summary: the note was saved and read many times; it holds quartz-4471." }
-  - when: { step: ask, toolName: memory, contains: "memory_not_found:" }
-    reply: { text: "It is gone from memory." }
+  - when: { step: ask, toolName: memory, contains: "sapphire reading" }
+    reply: { text: "Found it by query." }
   - when: { step: ask, toolName: memory }
-    reply: { text: "The memory call found something." }
+    reply: { text: "The query found nothing." }
   - when: { step: ask, toolName: read_file, anyContains: "Summary: the note was saved" }
-    reply: { toolCall: { name: memory, args: { kind: run, open: "mock_a-result-summarized-by-compaction-is-not-found-in-memory_17_ask_1" } } }
+    reply: { toolCall: { name: memory, args: { kind: run, query: "sapphire audit" } } }
   - when: { step: ask, toolName: read_file, anyContains: "[bloat]" }
     reply: { text: "The task is not summarized." }
   - when: { step: ask, toolName: read_file, anyContains: "[r12]" }
