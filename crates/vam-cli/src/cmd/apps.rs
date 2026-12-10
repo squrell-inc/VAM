@@ -40,6 +40,13 @@ pub enum AppsCmd {
         #[command(subcommand)]
         command: LimitCmd,
     },
+    /// An App's switches: what its runs may do (ask, approvals, delegate, make pages, memory,
+    /// tools, what the client can show). Switches only take power away. The owner sets them while
+    /// the App is staging; once it is prod only an org admin may.
+    Surface {
+        #[command(subcommand)]
+        command: SurfaceCmd,
+    },
     /// Move a shared App between staging and prod (org admin only).
     Stage(StageArgs),
     /// An App's caps: concurrent runs and Space creates per minute. The owner sets them while the
@@ -174,6 +181,154 @@ pub struct LimitShowArgs {
     /// List every change, oldest first.
     #[arg(long)]
     pub history: bool,
+}
+
+#[derive(Subcommand)]
+pub enum SurfaceCmd {
+    /// Show the App's switches (the answer preset when none are set).
+    Show(ShowArgs),
+    /// Set switches: a preset and/or single switches. Only the flags given are sent.
+    Set(SurfaceSetArgs),
+}
+
+#[derive(Args)]
+pub struct SurfaceSetArgs {
+    /// The App id (`app_...`).
+    pub id: String,
+    /// Start from a preset: answer, assistant or agent.
+    #[arg(long)]
+    pub preset: Option<String>,
+    /// Ask the person in the chat: on or off.
+    #[arg(long)]
+    pub ask_user: Option<String>,
+    /// Ask a colleague: on or off.
+    #[arg(long)]
+    pub ask_person: Option<String>,
+    /// Hand work to another agent: on or off.
+    #[arg(long)]
+    pub delegate: Option<String>,
+    /// Make pages and cards: on or off.
+    #[arg(long)]
+    pub make: Option<String>,
+    /// Approvals: owner or deny.
+    #[arg(long)]
+    pub approvals: Option<String>,
+    /// Memory: off or read.
+    #[arg(long)]
+    pub memory: Option<String>,
+    /// Tools: all, read_only, or a comma list of tool names.
+    #[arg(long)]
+    pub tools: Option<String>,
+    /// What the client can show: a comma list of markdown, cards, asks, pages.
+    #[arg(long)]
+    pub show: Option<String>,
+}
+
+/// The PUT body for `vam apps surface set`: only the flags given. An on/off value that is neither
+/// is sent as the string, so vamd's error names the switch.
+fn surface_body(a: &SurfaceSetArgs) -> Value {
+    let mut body = serde_json::Map::new();
+    let on_off = |v: &str| match v {
+        "on" | "true" => Value::Bool(true),
+        "off" | "false" => Value::Bool(false),
+        other => Value::String(other.to_string()),
+    };
+    let list = |v: &str| {
+        Value::Array(
+            v.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| Value::String(s.to_string()))
+                .collect(),
+        )
+    };
+    if let Some(p) = &a.preset {
+        body.insert("preset".into(), Value::String(p.clone()));
+    }
+    for (key, value) in [
+        ("ask_user", &a.ask_user),
+        ("ask_person", &a.ask_person),
+        ("delegate", &a.delegate),
+        ("make", &a.make),
+    ] {
+        if let Some(v) = value {
+            body.insert(key.into(), on_off(v));
+        }
+    }
+    for (key, value) in [("approvals", &a.approvals), ("memory", &a.memory)] {
+        if let Some(v) = value {
+            body.insert(key.into(), Value::String(v.clone()));
+        }
+    }
+    if let Some(v) = &a.tools {
+        let v = v.trim();
+        let tools = if v == "all" || v == "read_only" {
+            Value::String(v.to_string())
+        } else {
+            list(v)
+        };
+        body.insert("tools".into(), tools);
+    }
+    if let Some(v) = &a.show {
+        body.insert("show".into(), list(v));
+    }
+    Value::Object(body)
+}
+
+fn format_surface(body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let s = &v["surface"];
+    let on_off = |b: &Value| {
+        if b.as_bool() == Some(true) {
+            "on"
+        } else {
+            "off"
+        }
+    };
+    let text = |b: &Value| match b {
+        Value::String(s) => clean(s),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(clean)
+            .collect::<Vec<_>>()
+            .join(","),
+        _ => String::new(),
+    };
+    let mut out = format!(
+        "Switches of {} ({}, preset {}, seq {})\n",
+        clean(v["appId"].as_str().unwrap_or("")),
+        if v["isDefault"].as_bool() == Some(true) {
+            "default"
+        } else {
+            "set"
+        },
+        clean(s["preset"].as_str().unwrap_or("")),
+        v["seq"],
+    );
+    out.push_str(&format!("  ask_user    {}\n", on_off(&s["ask_user"])));
+    out.push_str(&format!("  ask_person  {}\n", on_off(&s["ask_person"])));
+    out.push_str(&format!("  approvals   {}\n", text(&s["approvals"])));
+    out.push_str(&format!("  delegate    {}\n", on_off(&s["delegate"])));
+    out.push_str(&format!("  make        {}\n", on_off(&s["make"])));
+    out.push_str(&format!("  memory      {}\n", text(&s["memory"])));
+    out.push_str(&format!("  tools       {}\n", text(&s["tools"])));
+    out.push_str(&format!("  show        {}", text(&s["show"])));
+    if let Some(unknown) = v["unknownTools"].as_array().filter(|u| !u.is_empty()) {
+        out.push_str(&format!(
+            "\nUnknown to the pinned agent: {}",
+            text(&Value::Array(unknown.clone()))
+        ));
+    }
+    out
+}
+
+fn print_surface(body: &str) {
+    if output::is_json() {
+        client::print_json(body);
+    } else {
+        println!("{}", format_surface(body));
+    }
 }
 
 #[derive(Subcommand)]
@@ -898,6 +1053,19 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: AppsCmd) -> R
                 println!("Space {} erased", a.space.trim());
             }
         }
+        AppsCmd::Surface { command } => match command {
+            SurfaceCmd::Show(a) => {
+                let path = format!("{}/surface", app_path(&a.id));
+                print_surface(&c.get(&path).await?);
+            }
+            SurfaceCmd::Set(a) => {
+                let path = format!("{}/surface", app_path(&a.id));
+                let out = c
+                    .put_raw_json(&path, &surface_body(&a).to_string(), None)
+                    .await?;
+                print_surface(&out);
+            }
+        },
         AppsCmd::Limit { command } => match command {
             LimitCmd::Set(a) => {
                 let text = match (&a.file, &a.policy) {

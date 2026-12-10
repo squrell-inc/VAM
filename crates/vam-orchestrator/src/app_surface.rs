@@ -1,0 +1,424 @@
+//! App switches (design `app-switches.md`, spec AS1): what a shared App's runs may do.
+//!
+//! A record is a fixed set of switches. A preset (`answer`, `assistant`, `agent`) only fills them
+//! in; the preset name is kept as a label. Switches can only take power away: AS2 turns them into
+//! forbids in the App's gate. This module parses, validates and canonicalises a record; it has no
+//! effect on runs by itself.
+
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+
+/// The default for a shared App with nothing set (A3).
+pub const DEFAULT_PRESET: &str = "answer";
+/// Presets, in order.
+pub const PRESETS: &[&str] = &["answer", "assistant", "agent"];
+/// Every switch, in canonical order (after `preset`).
+pub const SWITCHES: &[&str] = &[
+    "ask_user",
+    "ask_person",
+    "approvals",
+    "delegate",
+    "make",
+    "memory",
+    "tools",
+    "show",
+];
+/// Show values, in canonical order.
+pub const SHOW_VALUES: &[&str] = &["markdown", "cards", "asks", "pages"];
+/// Switches on the later list: refused as not built (AS-R8).
+pub const LATER_SWITCHES: &[&str] = &["web", "schedules", "fix_cards", "background"];
+/// Show values on the later list.
+pub const LATER_SHOW: &[&str] = &["streaming", "files", "progress"];
+/// Most tool names in a list.
+pub const MAX_TOOLS: usize = 64;
+/// Longest tool name.
+pub const MAX_TOOL_NAME: usize = 128;
+
+/// The `tools` switch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tools {
+    All,
+    ReadOnly,
+    Named(Vec<String>),
+}
+
+/// One full record of switches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Surface {
+    pub preset: String,
+    pub ask_user: bool,
+    pub ask_person: bool,
+    /// `true` for `deny`, `false` for `owner`.
+    pub approvals_deny: bool,
+    pub delegate: bool,
+    pub make: bool,
+    /// `true` for `read`, `false` for `off`.
+    pub memory_read: bool,
+    pub tools: Tools,
+    /// Subset of [`SHOW_VALUES`], in canonical order.
+    pub show: Vec<String>,
+}
+
+fn show(values: &[&str]) -> Vec<String> {
+    values.iter().map(|s| s.to_string()).collect()
+}
+
+impl Surface {
+    /// The switches a preset fills in (design §3). `None` for an unknown name.
+    pub fn preset(name: &str) -> Option<Self> {
+        let s = match name {
+            "answer" => Self::answer(),
+            "assistant" => Surface {
+                preset: name.into(),
+                ask_user: true,
+                ask_person: false,
+                approvals_deny: false,
+                delegate: false,
+                make: true,
+                memory_read: true,
+                tools: Tools::All,
+                show: show(&["markdown", "cards", "asks"]),
+            },
+            "agent" => Surface {
+                preset: name.into(),
+                ask_user: true,
+                ask_person: true,
+                approvals_deny: false,
+                delegate: true,
+                make: true,
+                memory_read: true,
+                tools: Tools::All,
+                show: show(&["markdown", "cards", "asks"]),
+            },
+            _ => return None,
+        };
+        Some(s)
+    }
+
+    /// The default record (A3): the answer preset.
+    pub fn default_record() -> Self {
+        Self::answer()
+    }
+
+    fn answer() -> Self {
+        Surface {
+            preset: DEFAULT_PRESET.into(),
+            ask_user: false,
+            ask_person: false,
+            approvals_deny: true,
+            delegate: false,
+            make: false,
+            memory_read: false,
+            tools: Tools::ReadOnly,
+            show: show(&["markdown"]),
+        }
+    }
+
+    /// Applies a PUT body over `current` (AS-R6 to AS-R9): a named preset replaces the start
+    /// point, then each switch given is set. The error names the switch.
+    pub fn apply_put(current: &Surface, body: &Value) -> Result<Surface, String> {
+        let obj = body
+            .as_object()
+            .ok_or_else(|| "the body must be a JSON object".to_string())?;
+        for key in obj.keys() {
+            check_key(key)?;
+        }
+        let mut s = match obj.get("preset") {
+            None => current.clone(),
+            Some(Value::String(name)) => Self::preset(name).ok_or_else(|| {
+                format!("preset '{name}' is unknown (known: answer, assistant, agent)")
+            })?,
+            Some(_) => return Err("preset must be a string".into()),
+        };
+        for (key, value) in obj {
+            if key != "preset" {
+                s.set(key, value)?;
+            }
+        }
+        if s.show.iter().any(|v| v == "pages") {
+            return Err("a shared App can't show pages yet".into());
+        }
+        Ok(s)
+    }
+
+    fn set(&mut self, key: &str, value: &Value) -> Result<(), String> {
+        match key {
+            "ask_user" => self.ask_user = as_bool(key, value)?,
+            "ask_person" => self.ask_person = as_bool(key, value)?,
+            "delegate" => self.delegate = as_bool(key, value)?,
+            "make" => self.make = as_bool(key, value)?,
+            "approvals" => {
+                self.approvals_deny = match value.as_str() {
+                    Some("deny") => true,
+                    Some("owner") => false,
+                    _ => return Err("switch 'approvals' must be \"owner\" or \"deny\"".into()),
+                }
+            }
+            "memory" => {
+                self.memory_read = match value.as_str() {
+                    Some("read") => true,
+                    Some("off") => false,
+                    Some("read_write") => {
+                        return Err(
+                            "memory 'read_write' is not available for shared Apps yet".into()
+                        )
+                    }
+                    _ => return Err("switch 'memory' must be \"off\" or \"read\"".into()),
+                }
+            }
+            "tools" => self.tools = parse_tools(value)?,
+            "show" => self.show = parse_show(value)?,
+            other => return Err(format!("switch '{other}' is unknown")),
+        }
+        Ok(())
+    }
+
+    /// The canonical JSON: `preset` first, then the switches in [`SWITCHES`] order (AS-R2).
+    pub fn to_json(&self) -> Value {
+        let mut m = Map::new();
+        m.insert("preset".into(), Value::String(self.preset.clone()));
+        m.insert("ask_user".into(), Value::Bool(self.ask_user));
+        m.insert("ask_person".into(), Value::Bool(self.ask_person));
+        m.insert(
+            "approvals".into(),
+            Value::String(if self.approvals_deny { "deny" } else { "owner" }.into()),
+        );
+        m.insert("delegate".into(), Value::Bool(self.delegate));
+        m.insert("make".into(), Value::Bool(self.make));
+        m.insert(
+            "memory".into(),
+            Value::String(if self.memory_read { "read" } else { "off" }.into()),
+        );
+        m.insert(
+            "tools".into(),
+            match &self.tools {
+                Tools::All => Value::String("all".into()),
+                Tools::ReadOnly => Value::String("read_only".into()),
+                Tools::Named(names) => {
+                    Value::Array(names.iter().cloned().map(Value::String).collect())
+                }
+            },
+        );
+        m.insert(
+            "show".into(),
+            Value::Array(self.show.iter().cloned().map(Value::String).collect()),
+        );
+        Value::Object(m)
+    }
+
+    /// The canonical text (serde_json keeps insertion order with `preserve_order`; the keys are
+    /// written in a fixed order either way by [`Self::canonical_text`]).
+    pub fn canonical_text(&self) -> String {
+        let v = self.to_json();
+        let mut out = String::from("{");
+        let mut first = true;
+        for key in std::iter::once("preset").chain(SWITCHES.iter().copied()) {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            out.push_str(&format!("\"{key}\":{}", v[key]));
+        }
+        out.push('}');
+        out
+    }
+
+    /// `sha256:<hex>` of [`Self::canonical_text`].
+    pub fn digest(&self) -> String {
+        let hash = Sha256::digest(self.canonical_text().as_bytes());
+        format!(
+            "sha256:{}",
+            hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        )
+    }
+
+    /// Reads a stored record back. Strict: every switch present and valid (AS-R14).
+    pub fn from_stored(text: &str) -> Result<Surface, String> {
+        let v: Value =
+            serde_json::from_str(text).map_err(|e| format!("stored switches do not parse: {e}"))?;
+        let obj = v
+            .as_object()
+            .ok_or_else(|| "stored switches are not an object".to_string())?;
+        let preset = obj
+            .get("preset")
+            .and_then(Value::as_str)
+            .filter(|p| PRESETS.contains(p))
+            .ok_or_else(|| "stored switches have no valid preset".to_string())?;
+        let mut s = Self::preset(preset)
+            .ok_or_else(|| "stored switches have no valid preset".to_string())?;
+        for key in SWITCHES {
+            let value = obj
+                .get(*key)
+                .ok_or_else(|| format!("stored switches miss '{key}'"))?;
+            s.set(key, value)?;
+        }
+        if obj.len() != SWITCHES.len() + 1 {
+            return Err("stored switches have an unknown key".into());
+        }
+        Ok(s)
+    }
+
+    /// Tool names of a `tools` list, empty for `all` and `read_only`.
+    pub fn named_tools(&self) -> &[String] {
+        match &self.tools {
+            Tools::Named(n) => n,
+            _ => &[],
+        }
+    }
+}
+
+fn check_key(key: &str) -> Result<(), String> {
+    if key == "preset" || SWITCHES.contains(&key) {
+        return Ok(());
+    }
+    if LATER_SWITCHES.contains(&key) {
+        return Err(format!("switch '{key}' is not built on this version"));
+    }
+    Err(format!("switch '{key}' is unknown"))
+}
+
+fn as_bool(key: &str, value: &Value) -> Result<bool, String> {
+    value
+        .as_bool()
+        .ok_or_else(|| format!("switch '{key}' must be true or false"))
+}
+
+fn valid_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_TOOL_NAME
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+}
+
+fn parse_tools(value: &Value) -> Result<Tools, String> {
+    match value {
+        Value::String(s) if s == "all" => Ok(Tools::All),
+        Value::String(s) if s == "read_only" => Ok(Tools::ReadOnly),
+        Value::Array(items) => {
+            if items.is_empty() || items.len() > MAX_TOOLS {
+                return Err(format!(
+                    "switch 'tools' must list 1 to {MAX_TOOLS} tool names"
+                ));
+            }
+            let mut names: Vec<String> = Vec::new();
+            for item in items {
+                let name = item
+                    .as_str()
+                    .filter(|n| valid_tool_name(n))
+                    .ok_or_else(|| {
+                        "switch 'tools' has a bad tool name (1 to 128 of A-Z a-z 0-9 . _ : / -)"
+                            .to_string()
+                    })?;
+                if !names.iter().any(|n| n == name) {
+                    names.push(name.to_string());
+                }
+            }
+            Ok(Tools::Named(names))
+        }
+        _ => Err("switch 'tools' must be \"all\", \"read_only\" or a list of tool names".into()),
+    }
+}
+
+fn parse_show(value: &Value) -> Result<Vec<String>, String> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| "switch 'show' must be a list".to_string())?;
+    let mut given: Vec<&str> = Vec::new();
+    for item in items {
+        let v = item
+            .as_str()
+            .ok_or_else(|| "switch 'show' must list strings".to_string())?;
+        if LATER_SHOW.contains(&v) {
+            return Err(format!("show '{v}' is not built on this version"));
+        }
+        if !SHOW_VALUES.contains(&v) {
+            return Err(format!(
+                "show '{v}' is unknown (known: markdown, cards, asks, pages)"
+            ));
+        }
+        given.push(v);
+    }
+    Ok(SHOW_VALUES
+        .iter()
+        .filter(|v| given.contains(v))
+        .map(|v| v.to_string())
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn presets_fill_the_documented_switches() {
+        let a = Surface::preset("answer").unwrap();
+        assert_eq!(
+            a.to_json(),
+            json!({"preset":"answer","ask_user":false,"ask_person":false,"approvals":"deny",
+                   "delegate":false,"make":false,"memory":"off","tools":"read_only","show":["markdown"]})
+        );
+        let s = Surface::preset("assistant").unwrap();
+        assert!(s.ask_user && !s.ask_person && !s.approvals_deny && !s.delegate && s.make);
+        let g = Surface::preset("agent").unwrap();
+        assert!(g.ask_person && g.delegate && g.memory_read);
+        assert!(Surface::preset("wizard").is_none());
+    }
+
+    #[test]
+    fn a_put_starts_from_the_preset_or_the_current_record() {
+        let cur = Surface::default_record();
+        let s = Surface::apply_put(
+            &cur,
+            &json!({"preset":"assistant","delegate":false,"tools":["b","a","b"]}),
+        )
+        .unwrap();
+        assert_eq!(s.preset, "assistant");
+        assert_eq!(s.named_tools(), ["b", "a"]);
+        let t = Surface::apply_put(&s, &json!({"memory":"off"})).unwrap();
+        assert_eq!(t.preset, "assistant");
+        assert!(!t.memory_read && t.make);
+    }
+
+    #[test]
+    fn bad_switches_are_named() {
+        let cur = Surface::default_record();
+        let err = |b: Value| Surface::apply_put(&cur, &b).unwrap_err();
+        assert!(err(json!({"colour":"blue"})).contains("colour"));
+        assert!(err(json!({"preset":"wizard"})).contains("preset"));
+        assert!(err(json!({"approvals":"maybe"})).contains("approvals"));
+        assert!(err(json!({"tools":[]})).contains("tools"));
+        assert!(err(json!({"tools":["bad name"]})).contains("tools"));
+        assert!(err(json!({"web":true})).contains("switch 'web' is not built on this version"));
+        assert!(err(json!({"show":["markdown","streaming"]})).contains("not built on this version"));
+        assert!(err(json!({"memory":"read_write"})).contains("read_write"));
+        assert!(err(json!({"preset":"agent","show":["pages"]})).contains("can't show pages yet"));
+        assert!(err(json!({"ask_user":"yes"})).contains("ask_user"));
+        assert!(err(json!([1])).contains("object"));
+    }
+
+    #[test]
+    fn show_is_kept_in_canonical_order() {
+        let s = Surface::apply_put(
+            &Surface::default_record(),
+            &json!({"show":["asks","markdown","asks"]}),
+        )
+        .unwrap();
+        assert_eq!(s.show, ["markdown", "asks"]);
+    }
+
+    #[test]
+    fn stored_text_round_trips_and_a_bad_row_is_an_error() {
+        let s = Surface::preset("assistant").unwrap();
+        let text = s.canonical_text();
+        assert!(text.starts_with("{\"preset\":\"assistant\",\"ask_user\":true"));
+        assert_eq!(Surface::from_stored(&text).unwrap(), s);
+        assert_eq!(Surface::from_stored(&text).unwrap().digest(), s.digest());
+        assert!(Surface::from_stored("{").is_err());
+        assert!(Surface::from_stored("{\"preset\":\"answer\"}").is_err());
+        let mut v = s.to_json();
+        v["extra"] = json!(1);
+        assert!(Surface::from_stored(&v.to_string()).is_err());
+    }
+}

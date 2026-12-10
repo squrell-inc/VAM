@@ -48,6 +48,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/apps/{id}/limit/history", get(app_limit_history))
         .route("/v1/apps/{id}/stage", put(set_app_stage))
+        .route(
+            "/v1/apps/{id}/surface",
+            get(get_app_surface).put(set_app_surface),
+        )
         .route("/v1/apps/{id}/secrets", get(list_app_secrets))
         .route(
             "/v1/apps/{id}/secrets/{*name}",
@@ -311,6 +315,162 @@ async fn app_limit_history(
     json_ok(serde_json::json!({
         "entries": entries.iter().map(|l| limit_json(id, l)).collect::<Vec<_>>(),
     }))
+}
+
+/// The JSON of one switches record (AS-R3, AS-R4).
+fn surface_json(
+    id: &str,
+    surface: &crate::app_surface::Surface,
+    row: Option<&crate::apps::AppSurfaceRow>,
+) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "appId": id,
+        "surface": surface.to_json(),
+        "digest": surface.digest(),
+        "seq": row.map_or(0, |r| r.seq),
+        "isDefault": row.is_none(),
+    });
+    if let Some(r) = row {
+        v["setBy"] = serde_json::Value::String(r.set_by.clone());
+        v["setAt"] = serde_json::Value::from(r.set_at);
+    }
+    v
+}
+
+/// A stored row read back; a row that no longer parses is an error naming the App, never the
+/// default (AS-R14).
+fn stored_surface(
+    id: &str,
+    row: Option<&crate::apps::AppSurfaceRow>,
+) -> Result<crate::app_surface::Surface, OrchestratorError> {
+    match row {
+        None => Ok(crate::app_surface::Surface::default_record()),
+        Some(r) => crate::app_surface::Surface::from_stored(&r.surface_json).map_err(|e| {
+            OrchestratorError::Core(format!("the switches of App {id} are unusable: {e}"))
+        }),
+    }
+}
+
+/// `GET /v1/apps/{id}/surface`: the App's switches, or the answer preset when none are set. The
+/// owner, an org admin, or the App's own key.
+async fn get_app_surface(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, false)?;
+    let id = id.trim();
+    match auth.app_key() {
+        Some(own) if id == own => {}
+        Some(_) => {
+            return Err(OrchestratorError::PermissionDenied(
+                crate::api::auth::APP_KEY_REFUSAL.into(),
+            )
+            .into())
+        }
+        None => state.pdp.authorize(&auth, "GetAppSurface", SCOPE)?,
+    }
+    let row = state
+        .store
+        .get_app_surface(auth.owner_user_id(), id, auth.has_users_admin())?;
+    let surface = stored_surface(id, row.as_ref())?;
+    json_ok(surface_json(id, &surface, row.as_ref()))
+}
+
+/// Names in `tools` that the pinned agent version does not offer (AS-R12). When the agent's tools
+/// cannot be read, every name counts as unknown.
+fn unknown_tools(
+    state: &AppState,
+    app: &AppRow,
+    surface: &crate::app_surface::Surface,
+) -> Vec<String> {
+    let names = surface.named_tools();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let known: std::collections::HashSet<String> = crate::permissions_view::effective_permissions(
+        &state.store,
+        &app.owner_user_id,
+        false,
+        &app.agent_urn,
+        app.agent_version.as_deref(),
+    )
+    .map(|p| {
+        p.tools
+            .into_iter()
+            .filter(|t| t.source != "builtin")
+            .map(|t| t.tool_name)
+            .collect()
+    })
+    .unwrap_or_default();
+    let mut unknown: Vec<String> = names
+        .iter()
+        .filter(|n| !known.contains(*n))
+        .cloned()
+        .collect();
+    unknown.sort();
+    unknown
+}
+
+/// `PUT /v1/apps/{id}/surface` `{preset?, ...switches}`: stores the App's switches. The owner while
+/// the App is `staging`; only an org admin once it is `prod` (403). An App key never reaches here.
+async fn set_app_surface(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    body: String,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    if auth.app_key().is_some() {
+        return Err(
+            OrchestratorError::PermissionDenied(crate::api::auth::APP_KEY_REFUSAL.into()).into(),
+        );
+    }
+    state.pdp.authorize(&auth, "SetAppSurface", SCOPE)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| bad(&format!("invalid JSON body: {e}")))?;
+    let id = id.trim();
+    let mut stored = None;
+    let (app, row) = state.store.set_app_surface(
+        auth.owner_user_id(),
+        id,
+        auth.has_users_admin(),
+        |current| {
+            // A stored row that no longer parses can only be replaced through a preset (AS-R14).
+            let start = match stored_surface(id, current) {
+                Ok(s) => s,
+                Err(_) if value.get("preset").is_some() => {
+                    crate::app_surface::Surface::default_record()
+                }
+                Err(e) => {
+                    return Err(bad(&format!("{e}; name a preset to replace them")));
+                }
+            };
+            let next =
+                crate::app_surface::Surface::apply_put(&start, &value).map_err(|e| bad(&e))?;
+            let out = (next.canonical_text(), next.digest());
+            stored = Some(next);
+            Ok(out)
+        },
+    )?;
+    let surface = stored.ok_or_else(|| bad("the switches were not stored"))?;
+    let payload = serde_json::json!({
+        "appId": id,
+        "seq": row.seq,
+        "digest": row.digest,
+        "setBy": row.set_by,
+    });
+    let _ = state.store.record_audit_event(
+        "app-surface",
+        "app.surface_set",
+        payload.to_string().as_bytes(),
+    );
+    let mut out = surface_json(id, &surface, Some(&row));
+    let unknown = unknown_tools(&state, &app, &surface);
+    if !unknown.is_empty() {
+        out["unknownTools"] = serde_json::json!(unknown);
+    }
+    json_ok(out)
 }
 
 /// `PUT /v1/apps/{id}/stage` `{stage}`: `staging` or `prod`. Org admin only.

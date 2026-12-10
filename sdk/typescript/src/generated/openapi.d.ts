@@ -9594,6 +9594,138 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/apps/{id}/surface": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show a shared App's switches
+         * @description What runs of this App may do. A shared App with nothing set reads as the `answer` preset
+         *     with `isDefault: true` and `seq: 0`. The owner, an org admin, or an App key of this App.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The App's switches. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppSurface"];
+                    };
+                };
+                /** @description A personal App has no switches. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Another App's key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such App */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The stored switches no longer parse. */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Set a shared App's switches
+         * @description Starts from `preset` when named, else from the current switches (the `answer` preset when
+         *     none), then sets each switch given. Switches only take power away. The owner may while the
+         *     App is `staging`; once it is `prod` only an org admin may. App keys cannot set switches.
+         *     Each change is a new history row.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PutAppSurfaceRequest"];
+                };
+            };
+            responses: {
+                /** @description The stored switches, plus `unknownTools` when the list names tools the pinned agent does not offer. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PutAppSurfaceResponse"];
+                    };
+                };
+                /** @description An unknown or not-yet-built switch, a bad value, `show: pages` on a shared App, or a personal App. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The App is prod and the caller is not an org admin; or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such App */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The App is deactivated. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/apps/{id}/stage": {
         parameters: {
             query?: never;
@@ -13011,6 +13143,50 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description One full set of App switches. */
+        Surface: {
+            /** @enum {string} */
+            preset: "answer" | "assistant" | "agent";
+            ask_user: boolean;
+            ask_person: boolean;
+            /** @enum {string} */
+            approvals: "owner" | "deny";
+            delegate: boolean;
+            make: boolean;
+            /** @enum {string} */
+            memory: "off" | "read";
+            tools: ("all" | "read_only") | string[];
+            show: ("markdown" | "cards" | "asks" | "pages")[];
+        };
+        AppSurface: {
+            appId: string;
+            surface: components["schemas"]["Surface"];
+            /** @description `sha256:<hex>` of the canonical switches. */
+            digest: string;
+            /** @description 0 when nothing is set. */
+            seq: number;
+            isDefault: boolean;
+            setBy?: string;
+            /** Format: int64 */
+            setAt?: number;
+        };
+        PutAppSurfaceRequest: {
+            /** @enum {string} */
+            preset?: "answer" | "assistant" | "agent";
+            ask_user?: boolean;
+            ask_person?: boolean;
+            /** @enum {string} */
+            approvals?: "owner" | "deny";
+            delegate?: boolean;
+            make?: boolean;
+            /** @enum {string} */
+            memory?: "off" | "read";
+            tools?: ("all" | "read_only") | string[];
+            show?: ("markdown" | "cards" | "asks")[];
+        };
+        PutAppSurfaceResponse: components["schemas"]["AppSurface"] & {
+            unknownTools?: string[];
+        };
         ThreadOrigin: {
             /** @enum {string} */
             kind: "person" | "sub_agent" | "schedule" | "request";
