@@ -40,29 +40,29 @@ None. `outbox.card` gains one field.
 
 **HP-R15.** WHEN `page_publish` posts the `outbox.card` event of a page (show true), THE SYSTEM SHALL put `offers`, an array of strings, in its data, and SHALL include `"refresh_daily"` only when the kind is `card` and `schedule_create` is in the run's advertised tools (allowed or asks first) at publish time.
 Scenario: `a-published-card-offers-a-daily-refresh-when-schedules-are-allowed` (new)
-Status: pending
+Status: met
 
 **HP-R16.** WHEN the kind is not `card`, or `schedule_create` is not advertised to the run, THE SYSTEM SHALL send `offers` as an empty array.
 Scenario: `an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page` (existing, gains a `data.offers: []` check in `when`, an added step not a changed `then`); unit test `page_card_offers_follow_kind_and_schedule` (new)
-Status: pending
+Status: met
 
 **HP-R17.** THE SYSTEM SHALL keep every other field of the page card event, the receipt page lines and the publish tool result unchanged.
 Scenario: `an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page` (existing) still passes
-Status: pending
+Status: met
 
 ### Squrell-App
 
 **HP-R18.** WHEN the app reads a page card event, THE SYSTEM SHALL read `offers` as a list of known offer names, dropping unknown values and non-strings, and treat a missing or malformed `offers` as none.
 Unproven: app parsing; unit test in `src/utils/pageCard.test.ts` (new cases).
-Status: pending
+Status: met
 
 **HP-R19.** WHEN a chat card of kind `card` carries the `refresh_daily` offer, THE SYSTEM SHALL draw a "Refresh every morning" button beside Pin; a tap SHALL put `Please refresh the card "<title>" every morning: set up a schedule that refreshes it.` in the message box and focus it, and SHALL send nothing by itself.
 Unproven: app UI; component test in `src/components/pages/PageCard.test.tsx` and a `DashboardChatView` test (new cases).
-Status: pending
+Status: met
 
 **HP-R20.** WHEN a card has no `refresh_daily` offer (an old event included), THE SYSTEM SHALL draw no refresh button, and Pin and Open SHALL work as today.
 Unproven: app UI; component test in `src/components/pages/PageCard.test.tsx` (new case).
-Status: pending
+Status: met
 
 ## Scenarios (new)
 

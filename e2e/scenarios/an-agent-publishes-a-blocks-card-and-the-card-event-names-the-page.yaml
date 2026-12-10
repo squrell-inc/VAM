@@ -16,6 +16,7 @@ when:
   - chat: { text: "e2e-step:publish-card Publish the card", thread: continue }
   - expect: { run: succeeded }
   - expect: { event: outbox.card, fields: { data.source: page, data.kind: card, data.size: m } }
+  - expect: { event: outbox.card, fields: { data.source: page, data.offers: [] } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=card", status: 200, remember: { field: pages.0.pageId, as: pg } }
   - chat: { text: "e2e-step:publish-quiet Publish the card again without showing it", thread: continue }
 then:

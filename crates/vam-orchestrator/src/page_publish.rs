@@ -846,6 +846,7 @@ pub async fn run(
     run_id: &str,
     call_id: &str,
     args: &prost_types::Struct,
+    schedule_offered: bool,
 ) -> Result<String, PublishError> {
     let args = parse_args(args)?;
     let ctx = run_context(store, session_id, run_id)?;
@@ -966,6 +967,7 @@ pub async fn run(
             &args.kind,
             &args.title,
             size.as_deref(),
+            &page_card_offers(&args.kind, schedule_offered),
         );
     }
     Ok(json!({
@@ -1489,8 +1491,22 @@ fn prepare_document(read: Read<CleanPage>, entry: &str) -> Result<Prepared, Publ
     })
 }
 
+/// The offer `refresh_daily`: the app may draw "Refresh every morning" (HP-R15).
+pub const OFFER_REFRESH_DAILY: &str = "refresh_daily";
+
+/// The buttons the app may draw on a page card (HP-R15, HP-R16): `refresh_daily` for a card whose
+/// run may call `schedule_create` (allowed or asks first), else none.
+pub fn page_card_offers(kind: &str, schedule_offered: bool) -> Vec<&'static str> {
+    if kind == "card" && schedule_offered {
+        vec![OFFER_REFRESH_DAILY]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The `outbox.card` event of a published page (PG-R21): the host's own card, so a republish in
 /// the same run replaces it where it stands (`card_id`).
+#[allow(clippy::too_many_arguments)]
 pub fn append_page_card(
     store: &SqliteWorkflowStore,
     run_id: &str,
@@ -1499,6 +1515,7 @@ pub fn append_page_card(
     kind: &str,
     title: &str,
     size: Option<&str>,
+    offers: &[&str],
 ) {
     crate::outbox::append_card_event(
         store,
@@ -1512,6 +1529,7 @@ pub fn append_page_card(
             "title": title,
             "size": size,
             "card_id": format!("page:{page_id}"),
+            "offers": offers,
         }),
     );
 }
@@ -2380,6 +2398,7 @@ mod tests {
                 &self.run,
                 call,
                 &args(&a),
+                false,
             )
             .await
         }
@@ -3748,5 +3767,19 @@ mod tests {
         );
         let got = read_version(&f.layout, "sp_one", &v.manifest_hash).unwrap();
         assert!(got.html.contains("Sales total 7407"));
+    }
+}
+
+#[cfg(test)]
+mod offer_tests {
+    use super::*;
+
+    #[test]
+    fn page_card_offers_follow_kind_and_schedule() {
+        assert_eq!(page_card_offers("card", true), vec!["refresh_daily"]);
+        assert!(page_card_offers("card", false).is_empty());
+        for kind in ["document", "deck", "app"] {
+            assert!(page_card_offers(kind, true).is_empty(), "{kind}");
+        }
     }
 }
