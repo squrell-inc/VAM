@@ -37,7 +37,7 @@ Do not re-litigate without editing this list.
 |---|---|---|
 | TB1 Board record | `1-board-record.md` (TB-R1..R16) | verified (W0 #393, W1 #398) |
 | TB2 Steer ingest | `2-steer-ingest.md` (TB-R17..R23) | verified (W2 #397) |
-| TB3 Hand-offs and status | `3-hand-offs-and-status.md` (TB-R24..R38) | approved |
+| TB3 Hand-offs and status | `3-hand-offs-and-status.md` (TB-R24..R38) | built (W4 PR open) |
 | TB4 Live stream | `4-live-stream.md` (TB-R39..R47) | approved |
 | TB5 App board | not written | — |
 | TB6 Recitation on | not written; needs Roshan's word for one paid run | — |
@@ -109,3 +109,4 @@ Reviewer: Sonnet 5.5 high on W4 and W5. Merge commit into the lane on green CI p
 | 2026-12-10 | Design + TB1-TB4 specs committed (3da87e2) | — | — |
 | 2026-12-10 | W1 (TB1, TB-R1..R16) built: guest `todo_write` states/assignee/note, call check (vam-spec), `run_plans` board mirror after Cedar allow, `plan.snapshot`/`plan.step`, thread `plan` from the board, rollback rebuild, Space erase, docs + openapi; 6 TB1 scenarios + 2 kept scenarios green locally | 8/8 green | 3 (mock `afterTool` to `toolName`; event fields without `data.`; erase scenario drops the personal thread read) |
 | 2026-12-10 | W0 #393, W2 (TB2, TB-R17..R23) #397 and W1 #398 merged into the lane; TB1 and TB2 specs set to verified. W1 review fixes: host gate tests, shared "Merged " constant, class A spec wording; SDK types regenerated; legacy permission test given a valid todo list. Advisory microVM lane red only on image-build scenarios (parked image lane, not this lane) | 8/8 new + 7 kept green in CI smoke | 2 (SDK types; legacy test) |
+| 2026-12-10 | W4 (TB3, TB-R24..R38) built: `step` on `delegate_run` and `ask_person` (schema, host check, tool text), `plan_step` columns, link and host ticks in `task_board.rs` from delegation and request rows, `GET /v1/runs/{id}/status` (`run_status.rs`), openapi + SDK types + docs; `ask_person` approval card keeps `step` in its requested args so the resumed call keeps its digest (that was the when.6 park); scenario fixes: ask scenario reads host events on the asking run (`of: 1`), delegated scenario child is slow (shell sleep) so in-progress is readable | 4 new + 2 kept green locally | 3 (race on a fast child, wrong run index, lastTool.at column) |

@@ -200,6 +200,9 @@ pub struct Checked {
     pub duplicate: Option<RequestRow>,
     /// The asking run's stored caller, kept on the request for AC2's report run.
     pub caller_json: Option<String>,
+    /// The board step the agent named (`step`, TB-R25): linked once the request is recorded,
+    /// and never read for anything else.
+    pub step: Option<String>,
 }
 
 /// A string argument: `None` when absent or null, an error when it is another type.
@@ -481,6 +484,9 @@ pub(crate) fn check_with_limits(
         ));
     }
     let digest = request_digest(&message);
+    let step = string_arg(args, "step")?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     // 7. Duplicate, then 8. the limits (the duplicate check runs first, so a repeat is never
     // refused for a limit it filled itself).
@@ -522,6 +528,7 @@ pub(crate) fn check_with_limits(
         digest,
         duplicate,
         caller_json,
+        step,
     })
 }
 
@@ -548,14 +555,33 @@ pub fn approval_message(recipient: &Person, message: &str) -> String {
 /// duplicate (AC-R32).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
-    Stored { request_id: String, to: Person },
-    Duplicate { request_id: String, state: String },
+    Stored {
+        request_id: String,
+        to: Person,
+        /// The not-linked line for a `step` that is not on the board (TB-R27).
+        step_note: Option<String>,
+    },
+    Duplicate {
+        request_id: String,
+        state: String,
+    },
 }
 
 impl Answer {
+    /// The tool result: the JSON, then the not-linked line when the step was not on the board.
+    pub fn to_text(&self) -> String {
+        match self {
+            Answer::Stored {
+                step_note: Some(note),
+                ..
+            } => format!("{}\n{note}", self.to_json()),
+            _ => self.to_json(),
+        }
+    }
+
     pub fn to_json(&self) -> String {
         match self {
-            Answer::Stored { request_id, to } => serde_json::json!({
+            Answer::Stored { request_id, to, .. } => serde_json::json!({
                 "requestId": request_id,
                 "to": { "userId": to.user_id, "label": to.label, "username": to.username },
                 "state": crate::requests::STATE_OPEN,
@@ -661,10 +687,38 @@ pub(crate) fn record_request(
         &checked.recipient_agent_urn,
     )
     .map_err(|_| unchecked("the colleague's notification"))?;
+    // The step the agent named is linked in the same store step (TB-R26, R27). A step that is not
+    // on the board, or a board that cannot be written, leaves the request unlinked and never
+    // fails the call.
+    let link = crate::task_board::link_in_tx(
+        &tx,
+        &crate::task_board::HandOff {
+            space_id: checked.from_space_id.clone(),
+            thread_id: checked.from_thread_id.clone(),
+            run_id: checked.run_id.clone(),
+            kind: crate::task_board::LINK_REQUEST,
+            link_id: request_id.clone(),
+            assignee: crate::task_board::person_assignee(&recipient_id),
+            label: checked.recipient.label.clone(),
+        },
+        checked.step.as_deref(),
+    );
+    if link.linked() {
+        tx.execute(
+            "UPDATE requests SET plan_step = ?2 WHERE request_id = ?1",
+            rusqlite::params![request_id, checked.step],
+        )
+        .map_err(db)?;
+    }
     tx.commit().map_err(db)?;
+    drop(c);
+    if let Some(pending) = link.pending {
+        pending.publish(store);
+    }
     Ok(Answer::Stored {
         request_id,
         to: checked.recipient.clone(),
+        step_note: link.note,
     })
 }
 
@@ -774,7 +828,7 @@ pub(crate) fn run_with_limits(
         .to_json());
     }
     let answer = record_request(store, &checked, limits)?;
-    if let Answer::Stored { request_id, to } = &answer {
+    if let Answer::Stored { request_id, to, .. } = &answer {
         emit_card(
             store,
             run_id,
@@ -784,7 +838,7 @@ pub(crate) fn run_with_limits(
             crate::requests::STATE_OPEN,
         );
     }
-    Ok(answer.to_json())
+    Ok(answer.to_text())
 }
 
 /// Fixtures shared by this module's tests and the PEP tests in `security.rs`.

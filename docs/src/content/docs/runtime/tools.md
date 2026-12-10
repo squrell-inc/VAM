@@ -10,6 +10,9 @@ proves:
   - host-tool-output-fits-frame
   - progress-shows-while-the-task-runs
   - question-waits-for-an-answer-and-resumes
+  - a-delegated-step-ticks-itself-off
+  - a-step-asked-of-a-colleague-ticks-itself-off
+  - a-hand-off-to-an-unknown-step-goes-ahead
   - a-planned-task-shows-its-board-on-the-thread
   - old-todo-calls-still-work
   - a-bad-todo-state-is-refused-and-the-board-is-unchanged
@@ -89,6 +92,46 @@ rollback that removes `todo_write` calls rebuilds the board from the calls that 
 **Events.** Each write appends `vam.v1.plan.snapshot` and one `vam.v1.plan.step` per step that started, finished,
 was blocked or was canceled ([Event catalog](/telemetry/event-catalog/)).
 
+### Hand-offs and the board
+
+`delegate_run` and `ask_person` take one more optional argument, `step`: the id of a step on this thread's board.
+A call without it behaves as before. When the step is on the board and the hand-off is recorded, vamd, in the same
+store step:
+
+- links the step to the hand-off (`link` on the thread read's plan item: kind `delegation` with the child run id, or
+  `request` with the request id) and keeps the step id on the hand-off's own row (`plan_step`);
+- sets the step `in_progress`, and sets its assignee to `agent:<agent label>` or `person:<user id>` when the agent
+  left it `self` (white space in a label becomes `_`);
+- bumps the board version and appends `vam.v1.plan.snapshot` and a `vam.v1.plan.step` with `by: "host"` to the asking
+  run's outbox.
+
+A step id that is not on the board never blocks the call: the hand-off goes ahead unlinked and the tool result gains
+the line `step "<id>" is not on the board, not linked`. If a later hand-off names a step that is already linked, the
+step follows the newer one; the older hand-off's row is left as it was and no longer moves the step.
+
+A linked step moves only from vamd's own rows. The agent's `todo_write` on it is kept as `agentState` and never
+changes the step's state or its assignee, so the host state stays shown.
+
+| When | The step becomes | `plan.step` line |
+|---|---|---|
+| The child run reports `done` | `completed` | `Step {n} done by {agent label}` |
+| The delegation fails or never starts | `failed` | `Step {n} failed: {agent label} {reason}` (reason is vamd's short reason, at most 80 characters, such as `timed out`) |
+| The child is queued behind a busy Space | `in_progress` | `Step {n} waiting: {agent label} is busy` |
+| The colleague replies | `completed` | `Step {n}: {display name} replied` |
+| The colleague declines | `blocked` | `Step {n} blocked: {display name} declined` |
+| The request expires (14 days) | `blocked` | `Step {n} blocked: {display name} request expired` |
+| The request is closed (the colleague can no longer receive it) | unchanged | none |
+
+A host tick leaves `agentState` as it was and bumps the board version. Its events go to the asking run's outbox, or,
+when that run has ended, to the run that last wrote the board. No text from the child's report, the colleague's reply
+or a decline reason is ever put in a line. Proved by `a-delegated-step-ticks-itself-off`,
+`a-step-asked-of-a-colleague-ticks-itself-off` and `a-hand-off-to-an-unknown-step-goes-ahead`.
+
+### Where are you? `GET /v1/runs/{id}/status`
+
+The status route answers from stored rows, with no model call and without waking the guest. It is on
+[Sessions and runs](/orchestrator/session/#where-is-a-run).
+
 ## A bad call
 
 The guest checks the arguments against the tool's schema before anything runs (`crates/vam-spec/src/call_check.rs`).
@@ -118,7 +161,8 @@ the workspace, only that these calls are made.
 
 An agent the owner has opted in (a permission rule naming `builtin:delegate_run`) gets one more host tool,
 `delegate_run`, which hands a job to another agent the person may use. Its arguments are `agentUrn`, `title` (1 to 80
-characters, one line), `message` (1 to 32 KiB) and an optional `threadId` to continue an earlier child thread. The
+characters, one line), `message` (1 to 32 KiB), an optional `threadId` to continue an earlier child thread and an
+optional `step` that links a board step to the hand-off ([Hand-offs and the board](#hand-offs-and-the-board)). The
 host takes the person, the Space and the asking task from the leased run, never from the arguments; the agent list in
 the schema is a hint only: `agentUrn` accepts any URN (the schema has no `enum`), the list names at most 5 recently used agents, and the description says to find others with `memory`. A call is refused, with nothing recorded, for a bad shape, the assistant itself, an agent
 the person may not use, a thread that is not theirs, or a fifth delegation in one task (the limit is

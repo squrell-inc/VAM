@@ -629,6 +629,11 @@ fn current_delegate_agents() -> Vec<OfferedAgent> {
         .unwrap_or_default()
 }
 
+/// What the optional `step` argument of `delegate_run` and `ask_person` says (TB-R25): the id of a
+/// step on this thread's task board. vamd links it and ticks it itself; an id that is not on the
+/// board never blocks the call.
+const STEP_ARG_DESCRIPTION: &str = "Optional: the id of the step on your to-do list (todo_write) that this hand-off is for. The host marks that step in progress now and done, failed or blocked when the answer, failure or decline comes back, so you do not tick it yourself. An id that is not on the list does not stop the call; it only goes unlinked.";
+
 /// Host-exec tool that hands a job to another agent the user may use (PA-R201). The host
 /// decides whether it is offered (a rule naming `builtin:delegate_run`), asks the user first
 /// by default, and checks every argument again: the agent list is a hint only.
@@ -638,7 +643,7 @@ pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
         "description": "URN of the agent to hand the job to."
     });
     let mut description = String::from(
-        "Hand a job to another agent the user may use. It runs as the user in that agent's own Space, in a new thread (or the earlier child thread named by threadId), and its result comes back to this thread later as a report. The user may be asked to approve first. After it answers, end your turn.",
+        "Hand a job to another agent the user may use. It runs as the user in that agent's own Space, in a new thread (or the earlier child thread named by threadId), and its result comes back to this thread later as a report. The user may be asked to approve first. If the job is a step of your to-do list, pass its id as `step` and the host ticks it for you. After it answers, end your turn.",
     );
     if !agents.is_empty() {
         description.push_str(" Agents you may hand work to:");
@@ -662,7 +667,9 @@ pub fn delegate_run_tool_spec(agents: &[OfferedAgent]) -> ToolSpec {
             "message": {"type": "string", "maxLength": 32768,
                         "description": "The job, as the other agent's user message."},
             "threadId": {"type": "string",
-                         "description": "Optional: an earlier child thread of that agent to continue."}
+                         "description": "Optional: an earlier child thread of that agent to continue."},
+            "step": {"type": "string",
+                     "description": STEP_ARG_DESCRIPTION}
         },
         "required": ["agentUrn", "title", "message"]
     });
@@ -758,7 +765,7 @@ fn neutralise_label(text: &str) -> String {
 /// this list, and the host line of that message carries the id.
 pub fn ask_person_tool_spec(people: &[MentionedPerson]) -> ToolSpec {
     let mut description = String::from(
-        "Ask a colleague the user tagged in this task. The user is shown the exact text and must approve it first; the colleague gets it as a request in her own assistant. Only people tagged in this task can be asked (their user id is in the `[vam: mentioned ...]` line after the user's message). It is not an answer: after it answers, end your turn.",
+        "Ask a colleague the user tagged in this task. The user is shown the exact text and must approve it first; the colleague gets it as a request in her own assistant. Only people tagged in this task can be asked (their user id is in the `[vam: mentioned ...]` line after the user's message). It is not an answer: after it answers, end your turn. If the question is a step of your to-do list, pass its id as `step` and the host ticks it for you.",
     );
     if !people.is_empty() {
         description.push_str(" People tagged in the first message:");
@@ -784,7 +791,9 @@ pub fn ask_person_tool_spec(people: &[MentionedPerson]) -> ToolSpec {
             "toUserId": {"type": "string",
                          "description": "User id of the tagged colleague to ask."},
             "message": {"type": "string", "minLength": 1, "maxLength": 4096,
-                        "description": "The request, in your user's words, as the colleague will read it."}
+                        "description": "The request, in your user's words, as the colleague will read it."},
+            "step": {"type": "string",
+                     "description": STEP_ARG_DESCRIPTION}
         },
         "required": ["toUserId", "message"]
     });
@@ -1515,6 +1524,43 @@ mod tests {
         assert!(plain.description.contains("find others with memory"));
         assert!(delegate_agents_from_inputs(None).is_empty());
     }
+    #[test]
+    fn hand_off_schemas_accept_step() {
+        // TB-R25: an optional string `step` on both hand-off tools, never required, and a
+        // call with one passes the guest's call check while a non-string one does not.
+        for spec in [delegate_run_tool_spec(&[]), ask_person_tool_spec(&[])] {
+            let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+            assert_eq!(
+                schema["properties"]["step"]["type"], "string",
+                "{}",
+                spec.name
+            );
+            assert!(!schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r == "step"));
+            assert!(spec.description.contains("`step`"), "{}", spec.name);
+            assert!(schema["properties"]["step"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("to-do list"));
+        }
+        let check = |spec: &ToolSpec, args: &str| {
+            let args: serde_json::Value = serde_json::from_str(args).unwrap();
+            vam_spec::call_check::check_args(&spec.name, &args, &spec.input_schema_json, false)
+        };
+        let delegate = delegate_run_tool_spec(&[]);
+        let base = r#""agentUrn":"urn:vam:agent:h/n/a","title":"T","message":"M""#;
+        assert!(check(&delegate, &format!("{{{base},\"step\":\"2\"}}")).is_ok());
+        assert!(check(&delegate, &format!("{{{base}}}")).is_ok());
+        assert!(check(&delegate, &format!("{{{base},\"step\":2}}")).is_err());
+        let ask = ask_person_tool_spec(&[]);
+        assert!(check(&ask, r#"{"toUserId":"u","message":"M","step":"1"}"#).is_ok());
+        assert!(check(&ask, r#"{"toUserId":"u","message":"M"}"#).is_ok());
+        assert!(check(&ask, r#"{"toUserId":"u","message":"M","step":["1"]}"#).is_err());
+    }
+
     #[test]
     fn ask_person_description_neutralises_labels() {
         let people = vec![MentionedPerson {

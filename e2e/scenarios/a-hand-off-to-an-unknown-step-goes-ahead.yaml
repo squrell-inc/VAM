@@ -3,9 +3,9 @@ id: a-hand-off-to-an-unknown-step-goes-ahead
 title: A hand-off that names a step not on the board goes ahead unlinked
 tags: [delegation, chat]
 needs: process
-status: pending
+status: active
 description: >
-  The assistant writes a one step board and hands work to another agent naming step 9, which is not on the board. The delegation runs and the child reports as usual; the tool result adds the line `step "9" is not on the board, not linked`, and the board is unchanged: version 1, step 1 still pending and unlinked. Red today: the result has no such line.
+  The assistant writes a one step board and hands work to another agent naming step 9, which is not on the board. The delegation runs and the child reports as usual; the tool result adds the line `step "9" is not on the board, not linked`, and the board is unchanged: version 1, step 1 still pending and unlinked.
 given:
   - { piece: org-member, as: member }
   - { piece: agent-that-plans-and-delegates, as: boss }
@@ -44,4 +44,3 @@ mock:
     reply: { text: "Done." }
   - when: { step: child, stepStart: true }
     reply: { text: done }
-expectFail: { step: when.4, class: product }
