@@ -13154,7 +13154,7 @@ export interface components {
             delegate: boolean;
             make: boolean;
             /** @enum {string} */
-            memory: "off" | "read";
+            memory: "off" | "read" | "read_write";
             tools: ("all" | "read_only") | string[];
             show: ("markdown" | "cards" | "asks" | "pages")[];
         };
@@ -13180,7 +13180,7 @@ export interface components {
             delegate?: boolean;
             make?: boolean;
             /** @enum {string} */
-            memory?: "off" | "read";
+            memory?: "off" | "read" | "read_write";
             tools?: ("all" | "read_only") | string[];
             show?: ("markdown" | "cards" | "asks")[];
         };

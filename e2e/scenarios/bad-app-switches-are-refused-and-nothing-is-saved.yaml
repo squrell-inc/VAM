@@ -1,7 +1,7 @@
 id: bad-app-switches-are-refused-and-nothing-is-saved
 title: Bad switches are refused with the switch named, and nothing is saved
 description: >
-  An unknown switch, an unknown preset, a wrong value, a switch not built yet, memory read and write, and showing pages on a shared App are each refused with 400 naming the problem. The App still reads as the default afterwards.
+  An unknown switch, an unknown preset, a wrong value, a switch not built yet, a bad memory value, and showing pages on a shared App are each refused with 400 naming the problem. The App still reads as the default afterwards.
 tags: [apps]
 needs: process
 given:
@@ -16,7 +16,7 @@ then:
   - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 400, contains: "tools", body: { tools: [] } }
   - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 400, contains: "switch 'web' is not built on this version", body: { web: true } }
   - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 400, contains: "not built on this version", body: { show: [markdown, streaming] } }
-  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 400, contains: "read_write", body: { memory: read_write } }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 400, contains: "read_write", body: { memory: write } }
   - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 400, contains: "can't show pages yet", body: { preset: agent, show: [markdown, pages] } }
   - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, fields: { isDefault: true, seq: 0 } }
 guards:

@@ -460,11 +460,13 @@ async fn set_app_surface(
         "digest": row.digest,
         "setBy": row.set_by,
     });
-    let _ = state.store.record_audit_event(
+    if let Err(e) = state.store.record_audit_event(
         "app-surface",
         "app.surface_set",
         payload.to_string().as_bytes(),
-    );
+    ) {
+        tracing::warn!(app_id = %id, error = %e, "could not audit an App switches change");
+    }
     let mut out = surface_json(id, &surface, Some(&row));
     let unknown = unknown_tools(&state, &app, &surface);
     if !unknown.is_empty() {

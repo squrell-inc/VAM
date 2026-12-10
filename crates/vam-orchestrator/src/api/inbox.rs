@@ -77,6 +77,8 @@ pub struct Candidate<'a> {
     pub skip_if_busy: bool,
     /// The people tagged in this message, already checked (`create_run`).
     pub mentions: &'a [String],
+    /// The digest of the switches an App-key message asked for with `inputs.surface` (AS-R21).
+    pub surface_digest: Option<String>,
 }
 
 struct Busy {
@@ -240,8 +242,10 @@ fn foreign_input(spec: &RunSpec) -> Option<String> {
     let wrapped = layers.len() > 1;
     for (depth, layer) in layers.iter().enumerate() {
         for key in layer.fields.keys() {
-            let allowed =
-                key == "prompt" || key == "model" || (depth == 0 && wrapped && key == "fields");
+            let allowed = key == "prompt"
+                || key == "model"
+                || key == crate::app_surface::INPUT_KEY
+                || (depth == 0 && wrapped && key == "fields");
             if !allowed {
                 return Some(key.clone());
             }
@@ -502,6 +506,14 @@ pub fn admit(c: Candidate<'_>) -> Result<Admit, ApiError> {
                 "a message to a running task carries only a prompt; input '{key}' is not allowed"
             ))
             .into());
+        }
+    }
+    // A live task keeps the switches it started with (AS-R21).
+    if let Some(digest) = c.surface_digest.as_deref() {
+        if super::app_runs::stamped_digest(&live).as_deref() != Some(digest) {
+            return Err(
+                OrchestratorError::Conflict("a live task keeps its switches".into()).into(),
+            );
         }
     }
     let live_thread = crate::run_context::extract_thread_ref(&live).ok();
