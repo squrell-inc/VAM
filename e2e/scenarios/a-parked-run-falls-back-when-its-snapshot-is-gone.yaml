@@ -1,6 +1,5 @@
-# Pending. Missing runner step: remove the run's snapshot folder under the node's drive9
-# `suspend/` directory while the run is parked. Runs vamd with VAMD_SUSPEND=1 through nodeEnv.
-# When the step exists it goes after the `sleep`, and the `expectFail` line goes.
+# Runs vamd with VAMD_SUSPEND=1 through nodeEnv. The snapshot folder under the node's drive9
+# `suspend/` is removed while the run is parked.
 id: a-parked-run-falls-back-when-its-snapshot-is-gone
 title: A parked run whose snapshot is gone resumes the old way and says so
 tags: [gate, playbook]
@@ -14,11 +13,12 @@ when:
   - start-playbook: { playbook: playbook-with-short-keep-warm-gate, label: run }
   - expect: { gate: pending, step: confirm }
   - sleep: { secs: 6 }
+  - remove-snapshot: {}
   - decide-gate: { option: go }
 then:
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: marker-gone } }
-  - expect: { receipt: { fields: { receipt: { contains: "suspend fell back" } } } }
+  - expect: { receipt: { fields: { receipt.suspend.lines.0: { contains: "suspend fell back" } } } }
 guards:
   - vam:crates/vam-orchestrator/src/suspend.rs
   - vam:crates/vam-orchestrator/src/manager.rs
@@ -34,5 +34,4 @@ mock:
     reply: { toolCall: { name: step_complete, args: { step_id: prepare, outcome: done } } }
   - when: { step: run }
     reply: { toolCall: { name: run, args: { command: "echo parked-marker > /tmp/marker" } } }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active

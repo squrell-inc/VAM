@@ -12,6 +12,11 @@ proves:
   - always-allow-and-always-deny-are-remembered
   - released-agent-approvals-are-once-only
   - parked-approval-survives-a-restart
+  - a-parked-run-resumes-on-its-own-machine
+  - a-parked-run-falls-back-when-its-snapshot-is-gone
+  - stopping-a-suspended-run-drops-its-snapshot
+  - crates/vam-orchestrator/tests/hermetic_tests.rs::suspend_resume_loads_snapshot
+  - crates/vam-orchestrator/tests/hermetic_tests.rs::resume_falls_back_on_each_reason
   - question-waits-for-an-answer-and-resumes
   - crates/vam-cli/tests/playbook_test_cli.rs
   - crates/vam-orchestrator/src/daemon.rs::tool_hitl_timeout_parser_uses_one_hour_default
@@ -80,6 +85,44 @@ On a pause the guest saves a continuation checkpoint and the host keeps it in SQ
 the host checks a SHA-256 digest before it stores the bytes, and the guest checks it again on resume
 (`hitl_checkpoint.rs`). A decision for an earlier generation is refused. A parked approval survives a restart of
 `vamd` (`parked-approval-survives-a-restart`).
+
+## Suspend at park
+
+With `VAMD_SUSPEND=1` on a microVM node, a run that parks keeps its machine instead of losing it. When
+the keep-warm window ends, vamd pauses the VM, writes a full snapshot (VM state and memory) under the node's
+drive9 root in `suspend/<run hash>/`, keeps the session's own disk image there unchanged, and ends the VMM.
+The memory file is encrypted at rest with a key derived from the node's master key. The workspace is settled
+and reserved exactly as for a park without suspend. The run keeps its place (`PAUSED`); a snapshot is never
+written for a process-mode node, an App session, a run with a background process or worker, a storage profile
+other than `default`, or when the node's snapshots would pass the cap.
+
+When the decision arrives, the run first tries its own snapshot, before the golden snapshot. The node
+checks that the golden key, the workspace HEAD and the three files are as at the park, that the snapshot has
+not expired and that it still decrypts. It then restores the VM on a new session's vsock path with the kept
+disk as its data drive, reseeds the guest as for a golden restore, emits `session.booted` with
+`data.bootPath: suspended`, and sends the same resume task as today. The snapshot and its decrypted memory
+file are deleted as soon as the restored machine is up. A decision that arrives while the snapshot is still
+being written waits for the write to end, up to two minutes, and never resumes into the paused VM.
+
+Any failure, whatever the reason, deletes the snapshot and resumes the old way: a fresh VM from the golden
+snapshot (or a cold boot) and the host checkpoint. The run's receipt says which happened, in its `suspend`
+section (`receipt.suspend.lines`): `resumed from suspend (snapshot age N s)`,
+`suspend fell back: <reason>` or `suspend skipped: <reason>` (the run could not be suspended and parked the
+old way). A snapshot goes when its run ends in any way, when the run or its Space is deleted, when a memory
+forget is answered for the person who owns the run, and when it expires. After a restore from the run's own
+snapshot, the guest keeps its drive and processes; a task that was in flight when the machine was parked is
+dropped by the guest and resumed from the host checkpoint. This needs the guest image of the same build as
+the node: rebuild the guest image after updating.
+
+| Setting | Effect |
+|---|---|
+| `VAMD_SUSPEND` | `1` turns suspend at park on. Off by default; off writes no snapshot and changes nothing. |
+| `VAMD_SUSPEND_TTL_SECS` | How long a snapshot is kept, default 86400 (24 hours), never past the workspace reservation. |
+| `VAMD_SUSPEND_MAX_BYTES` | The most all snapshots on the node may use, default 20 GiB. Past it, a run parks the old way. |
+
+Proved by the microVM scenarios `a-parked-run-resumes-on-its-own-machine`,
+`a-parked-run-falls-back-when-its-snapshot-is-gone` and `stopping-a-suspended-run-drops-its-snapshot`, and by
+the hermetic tests `suspend_resume_loads_snapshot` and `resume_falls_back_on_each_reason`.
 
 ## Approval tokens
 

@@ -80,7 +80,15 @@ These are lane figures, on shared CI hardware, and one measurement day. They are
 whether the hashes were cached (`[orchestrator] golden key: <n>ms cached=<bool>`,
 `golden.rs:461-466`), and with `VAM_TIMING=1` the node logs the phases of a start (`timing.rs:1`).
 
+## A parked run's own snapshot
+
+With `VAMD_SUSPEND=1`, a decision on a parked run tries the run's own snapshot before the golden one: the
+session emits `session.booted` with `data.bootPath: suspended`. When that snapshot cannot be used, the boot
+is exactly the one on this page, golden restore or cold. See
+[Playbooks, gates and approvals](/runtime/workflow/#suspend-at-park).
+
 ## Not built
 
 - No demand-paged memory (UFFD): `vam-core` and `vamd` never set a UFFD memory backend (the vendored Firecracker client has the type; nothing uses it).
 - No pool of paused, ready sessions: each session restores on demand.
+- No suspend by default: a parked run keeps no snapshot unless the node sets `VAMD_SUSPEND=1`, and a run whose snapshot cannot be used boots as above.

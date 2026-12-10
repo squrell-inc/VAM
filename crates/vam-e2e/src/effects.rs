@@ -16,6 +16,31 @@ use std::time::{Duration, Instant};
 #[serde(deny_unknown_fields)]
 pub struct KillGuest {}
 
+/// `remove-snapshot: {}`
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveSnapshot {}
+
+/// `suspend-dir-empty: {}`
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuspendDirEmpty {}
+
+/// The folders of the snapshots a node keeps for its parked runs: `suspend/` under its drive9
+/// root. Each is one run's (the folder is named by a hash of the run id).
+fn snapshot_folders(suspend: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(suspend) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    out.sort();
+    out
+}
+
 /// `ledger: { piece, tool, title?, count }`: the broker of the `piece` has exactly `count` ledger
 /// lines for the tool (and the title, when given).
 #[derive(Debug, Clone, Deserialize)]
@@ -140,6 +165,63 @@ impl Engine {
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(())
+    }
+
+    /// The node's `suspend/` folder: `<state>/drive9/suspend`.
+    fn suspend_dir(&self, want: &str) -> Result<PathBuf, Fail> {
+        self.vamd
+            .state_dir()
+            .map(|s| s.join("drive9").join("suspend"))
+            .ok_or_else(|| Fail::new(Class::Env, want, "this node has no state folder of its own"))
+    }
+
+    /// Removes the snapshot folder of the run parked on the node (a node parks one run at a time
+    /// in these scenarios, so every folder under `suspend/` is that run's). The node's row stays;
+    /// the run's next decision finds the files gone.
+    pub(super) fn remove_snapshot(&mut self, _r: &RemoveSnapshot) -> Result<(), Fail> {
+        let want = "the parked run's snapshot folder is removed";
+        let dir = self.suspend_dir(want)?;
+        let folders = snapshot_folders(&dir);
+        if folders.is_empty() {
+            return Err(product(
+                "a snapshot folder under the node's `suspend/` while the run is parked",
+                "none (the run was not suspended)",
+            ));
+        }
+        for f in &folders {
+            std::fs::remove_dir_all(f).map_err(|e| {
+                Fail::new(
+                    Class::Env,
+                    want,
+                    format!("could not remove {}: {e}", f.display()),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Checks the node's `suspend/` holds no folder, waiting up to 20 s: the drop runs in the
+    /// same call that ends the run, but a store sweep may also be the one that removes it.
+    pub(super) fn suspend_dir_empty(&mut self, _c: &SuspendDirEmpty) -> Result<(), Fail> {
+        let dir = self.suspend_dir("the node's `suspend/` holds no folder")?;
+        let budget = self.cfg.step_budget.min(Duration::from_secs(20));
+        let mut seen: Vec<PathBuf> = Vec::new();
+        let r = self.wait_for(budget, None, |_| {
+            seen = snapshot_folders(&dir);
+            Ok(if seen.is_empty() {
+                Probe::Met
+            } else {
+                Probe::Pending
+            })
+        });
+        match r {
+            Ok(()) => Ok(()),
+            Err(super::WaitEnd::Fail(f)) => Err(f),
+            Err(_) => Err(product(
+                "the node's `suspend/` holds no folder",
+                format!("{} folder(s) left", seen.len()),
+            )),
+        }
     }
 
     /// Reads the broker's ledger through the broker binary: `(tool, title, count)` rows.
@@ -273,6 +355,25 @@ mod tests {
         assert_eq!(vmm_pids(&dir, "sess-b"), vec![102]);
         assert_eq!(vmm_pids(&dir, "other"), vec![101, 102]);
         assert!(vmm_pids(&dir.join("none"), "x").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_snapshot_steps_parse_and_only_folders_count() {
+        let s: crate::scenario::Step = serde_yaml::from_str("remove-snapshot: {}").unwrap();
+        assert!(matches!(s, crate::scenario::Step::RemoveSnapshot(_)));
+        let s: crate::scenario::Step = serde_yaml::from_str("suspend-dir-empty: {}").unwrap();
+        assert!(matches!(s, crate::scenario::Step::SuspendDirEmpty(_)));
+        assert!(
+            serde_yaml::from_str::<crate::scenario::Step>("remove-snapshot: { x: 1 }").is_err()
+        );
+
+        let dir = std::env::temp_dir().join(format!("effects-suspend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(snapshot_folders(&dir).is_empty());
+        std::fs::create_dir_all(dir.join("abc")).unwrap();
+        std::fs::write(dir.join("stray-file"), b"x").unwrap();
+        assert_eq!(snapshot_folders(&dir), vec![dir.join("abc")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

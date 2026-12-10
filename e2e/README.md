@@ -788,6 +788,12 @@ count. Duplicates are counted here, never by the journal under test.
 - `kill-guest: {}` sends SIGKILL to the latest run's process guest (found through the pid files
   under `/tmp/vam-process-guest` and the node's state dir) and waits until it is gone. A crash, never
   a stop. Needs process mode; no live guest is `env`.
+- `remove-snapshot: {}` removes the folders under the node's drive9 `suspend/` (`<state>/drive9/suspend`,
+  one folder per suspended run; a node parks one run at a time in a scenario), while the run is
+  parked, so its next decision finds the snapshot gone. No folder is `product` (the run was not
+  suspended); a node without a state folder of its own is `env`.
+- `suspend-dir-empty: {}` waits (up to 20s) until the node's drive9 `suspend/` holds no folder; a
+  folder left is `product`.
 - `expect: { ledger: { piece, tool, title?, count } }` waits (up to 20s) until the named broker piece's
   ledger holds exactly `count` lines for the tool (and title); a different count is `product`.
 - Event names with no emitter yet: `effect.recorded`, `effect.replayed`, `effect.reconciled`,

@@ -1,6 +1,5 @@
-# Pending: needs the suspend park and resume paths. Runs vamd with VAMD_SUSPEND=1 through nodeEnv.
+# Runs vamd with VAMD_SUSPEND=1 through nodeEnv.
 # The wait past keep-warm is a `sleep` step (the gate keeps the machine warm for two seconds).
-# The receipt field path for the "resumed from suspend" line is fixed when the resume lands.
 id: a-parked-run-resumes-on-its-own-machine
 title: A parked run is resumed on its own machine, with what its shell wrote still there
 tags: [gate, playbook]
@@ -19,7 +18,7 @@ then:
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: parked-marker } }
   - expect: { event: session.booted, fields: { data.bootPath: suspended } }
-  - expect: { receipt: { fields: { receipt: { contains: "resumed from suspend" } } } }
+  - expect: { receipt: { fields: { receipt.suspend.lines.0: { contains: "resumed from suspend" } } } }
 guards:
   - vam:crates/vam-orchestrator/src/suspend.rs
   - vam:crates/vam-orchestrator/src/manager.rs
@@ -35,5 +34,4 @@ mock:
     reply: { toolCall: { name: step_complete, args: { step_id: prepare, outcome: done } } }
   - when: { step: run }
     reply: { toolCall: { name: run, args: { command: "echo parked-marker > /tmp/marker" } } }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active
