@@ -1,0 +1,34 @@
+id: erasing-a-space-erases-its-gap-notes
+title: Erasing a Space erases the gap notes its runs left
+description: >
+  An App run in a Space is refused a host its owner may not reach. The admin sees the gap note. The App key deletes
+  the Space and the same read shows no row for that host.
+tags: [apps, egress]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - org-publisher
+  - egress-token
+  - skill-egress-probe
+  - agent-with-egress-probe
+  - shared-app-egress-probe
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: "/v1/apps/{{app:shared-app-egress-probe}}/limit", status: 200, body: { policy: "forbid (principal in App::\"{{app:shared-app-egress-probe}}\", action == Action::\"EgressRequest\", resource) when { context.host == \"oversize.e2e.test\" };" } }
+  - identity-request: { as: shared-app-egress-probe, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-egress-probe}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:probe Ask the origin", app: shared-app-egress-probe, space: "{{sp}}", wait: true }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/gap-notes, status: 200, contains: oversize.e2e.test }
+  - identity-request: { as: shared-app-egress-probe, credential: app-key, method: delete, path: "/v1/apps/{{app:shared-app-egress-probe}}/spaces/{{sp}}", status: 200 }
+then:
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/gap-notes, status: 200, lacks: oversize.e2e.test, fields: { totals.notes: "0" } }
+guards:
+  - vam:crates/vam-orchestrator/src/gap_notes.rs
+  - vam:crates/vam-orchestrator/src/app_retention.rs
+mock:
+  - when: { step: probe, toolName: host_egress_probe }
+    reply: { text: Asked. }
+  - when: { step: probe, toolName: load_skill }
+    reply: { toolCall: { name: host_egress_probe, args: {} } }
+  - when: { step: probe, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-egress-probe-erasing-a-space-erases-its-gap-notes } } }
+status: pending
+expectFail: { step: when.3, class: product }

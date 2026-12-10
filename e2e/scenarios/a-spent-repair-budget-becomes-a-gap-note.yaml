@@ -1,0 +1,24 @@
+id: a-spent-repair-budget-becomes-a-gap-note
+title: A run that spends its repair budget on one tool leaves a repair budget note naming that tool
+description: >
+  With calls.repairBudget 1 the mock sends one unparsable write_file call. The run fails with the repair budget
+  error. An admin reading the gap notes sees one repair budget row whose subject is write_file.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:hopeless Save the draft", harness: { calls: { repairBudget: 1 } } }
+then:
+  - expect: { run: failed }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/gap-notes, status: 200, contains: '"kind":"repair_budget"' }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/gap-notes, status: 200, contains: '"kind":"repair_budget","reason":"","subject":"write_file"' }
+guards:
+  - vam:crates/vam-orchestrator/src/gap_notes.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: hopeless }
+    reply: { toolCall: { name: write_file, rawArgs: '{"path": "draft.txt", "content": "dra' } }
+status: pending
+expectFail: { step: then.1, class: product }

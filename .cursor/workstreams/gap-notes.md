@@ -55,18 +55,18 @@ All seven read notes through the route (or `--local` if Roshan declines it), so 
 
 **Items**
 
-- [ ] `GN-1.1` table `gap_notes` + schema init (R1); new module `crates/vam-orchestrator/src/gap_notes.rs`.
-- [ ] `GN-1.2` writer: called once after a run's terminal commit (`catalog.rs` `complete_run_with_result_now`, and every other terminal path that commits a run end), best effort, logs on failure (R2, R8).
-- [ ] `GN-1.3` mapping: denials with a fix or QUOTA from `policy.decided` and the run copies of `egress.decided`; hits; first fix wins (R3, R4); loop warnings counted from the thread log by `LOOP_OBSERVATION_PREFIX` (R5); run error prefixes, tool by advertised-name match (R6); no copied text (R7); cap 64 (R9).
-- [ ] `GN-1.4` Space erase deletes notes in `erase_space_rows` (R10); 90-day sweep at vamd start and in an existing periodic sweep (R10).
-- [ ] `GN-1.5` unit tests: `writer_failure_leaves_the_run_unchanged`, `writer_caps_notes_per_run`, `sweep_drops_notes_older_than_90_days`, mapping tests per kind.
+- [x] `GN-1.1` table `gap_notes` + schema init (R1); new module `crates/vam-orchestrator/src/gap_notes.rs`.
+- [x] `GN-1.2` writer: called once after a run's terminal commit (`catalog.rs` `complete_run_with_result_now`, and every other terminal path that commits a run end), best effort, logs on failure (R2, R8).
+- [x] `GN-1.3` mapping: denials with a fix or QUOTA from `policy.decided` and the run copies of `egress.decided`; hits; first fix wins (R3, R4); loop warnings counted from the thread log by `LOOP_OBSERVATION_PREFIX` (R5); run error prefixes, tool by advertised-name match (R6); no copied text (R7); cap 64 (R9).
+- [x] `GN-1.4` Space erase deletes notes in `erase_space_rows` (R10); 90-day sweep at vamd start and in an existing periodic sweep (R10).
+- [x] `GN-1.5` unit tests: `writer_failure_leaves_the_run_unchanged`, `writer_caps_notes_per_run`, `sweep_drops_notes_older_than_90_days`, mapping tests per kind.
 - [ ] `GN-1.6` (after Roshan's yes) proto `GetNodeGapNotesResponse`, openapi entry, route `GET /v1/node/gap-notes` (`users:admin`), CLI `vam node gap-notes` (R11-R15); scenarios active. If he declines: `--local` CLI (R16) and scenarios read with it (a scenario `then` change, class B, to the coordinator/Roshan).
 
 **Waves** (folded to save CI)
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | Status | PR |
 |---|---|---|---|---|---|---|---|---|
-| 0+1 | 7 pending scenarios + GN-1.1..1.5 | R1-R10 by unit tests (scenarios stay pending) | vam | Sonnet medium | 90 min | — | [ ] | |
+| 0+1 | 7 pending scenarios + GN-1.1..1.5 | R1-R10 by unit tests (scenarios stay pending) | vam | Sonnet medium | 90 min | — | [x] | claude/gn1-host-notes |
 | 2 | GN-1.6 | R11-R15 (or R16) and all 7 scenarios | vam | Sonnet medium | 60 min | 0+1, Roshan's route answer | [ ] | |
 
 CI line, wave 0+1: `CI: none active (7 scenarios pending until W2)`.
