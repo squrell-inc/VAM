@@ -3,7 +3,7 @@ feature: Background agents
 code: BG
 lane: background-agents (branch feat/background-agents, cut from feat/task-board)
 phase: BG1
-status: approved
+status: verified
 approved_by: coordinator for Roshan (owner), 2026-12-10 13:08Z, under Roshan's harness delegation, class A details included; Roshan chose Apply as a host step (design question 1) on 2026-12-10
 design: design/background-agents.md (§2 flow, states and apply table, §3 Data, §4 Interfaces, §5 Permissions and safety, §6 Failure paths, §8 BG1; questions 2 to 6 approved as recommended, question 1 open)
 depends_on: [TB1, TB3, RR1]
@@ -281,4 +281,4 @@ Existing scenarios that must stay green: `a-delegated-agent-cannot-delegate-agai
 | 2026-12-10 | BG-R27 | A | Roshan 2026-12-10 | #433 | A refused Apply for a revoked agent answers 403 with the reason on the card (`applyRefused`) |
 | 2026-12-10 | BG-R25 | A | Roshan 2026-12-10 | #433 | The apply intent is kept inside the job's `changed_files` JSON (key `applying`); no schema change |
 | 2026-12-10 | BG-R24 | A | Roshan 2026-12-10 | #433 | A file-versus-folder clash, like other changes that cannot be written, reopens the gate as a conflict |
-| 2026-12-10 | BG-R22, BG-R25 | A | coordinator (pending) | #433 | Tuning: apply reservation TTL 120 s, retry throttle 30 s per job, up to 3 recompute rounds |
+| 2026-12-10 | BG-R22, BG-R25 | A | coordinator 2026-12-10 | #433 | Tuning: apply reservation TTL 120 s, retry throttle 30 s per job, up to 3 recompute rounds |

@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: background-agents
-current_phase: BG1 W3 built 2026-12-10 (Apply as a host step; the conflict scenario waits for one `then` index fix, see the progress log)
+current_phase: BG1 verified 2026-12-10 (#416 #419 #422 #433); BG2 and BG3 specs approved, building
 design_docs:
   - design/background-agents.md
   - spec/features/background-agents/
@@ -43,7 +43,9 @@ Do not re-litigate without editing this list.
 
 | Phase | Spec | Status |
 |---|---|---|
-| BG1 Start, review, apply | `1-start-review-apply.md` (BG-R1..R38) | approved; built through W3 except R24's scenario (pending a `then` fix) |
+| BG1 Start, review, apply | `1-start-review-apply.md` (BG-R1..R38) | verified (W0 #416, W1 #419, W2 #422, W3 #433) |
+| BG2 Ask for changes | `2-ask-for-changes.md` (BG-R39..R51, R67) | approved; one VAM wave |
+| BG3 App review card | `3-app-review-card.md` (BG-R52..R66) | approved; one Squrell-App wave after BG2 |
 | BG2 Ask for changes | not written | — |
 | BG3 App review card (Squrell-App) | not written | — |
 
@@ -133,3 +135,4 @@ wave into `feat/background-agents`, merged with a merge commit on green CI and s
 | 2026-12-10 | W1 built (BG-1.1 to BG-1.7): `background_start`, checks before the card, record with hidden copy Space, queue start, origin, link, receipt, `started` event | 3/8 active (the W1 three pass), 4 delegation scenarios green | — |
 | 2026-12-10 | W2 built (BG-1.8 to BG-1.13): three-way compare, review gate and card, Discard, Stop, 7-day expiry, revoked agent, erase of copies, events, board moves, host record, docs; the W1 follow-ups (hidden Space route guard, main run's model, failed gate for a run that cannot start, orphan copy sweep, review gate kept out of the playbook decide and timeout paths) | 5/8 active (the W1 three and both W2 pass; the three Apply scenarios wait for W3); the W2 CI line's 8 and the W1 six, 14 in all, green | 2 (discard scenario mock rule for the resume message; `wait-run` followed a run from the wrong event cursor) |
 | 2026-12-10 | W3 built (BG-1.14): Apply as a host step (`background/apply.rs`): APPROVED sets `applying` and is answered at once, the queue pass applies when the main Space is free holding its reservation, new manifest then snapshot then HEAD by compare-and-set (`vam-storage` `compare_and_set_head`, `apply_changes`), conflicts reopen the gate with the first expiry, a crash is finished at start, revoked agent refuses APPROVED on the card. Fixed in W2's compare: the guest's `workspace/.vam/` (observation log, written by every run) is ignored like the top-level `.vam/`, or every real job reported a conflict | 7/8 active (the first two Apply scenarios and the W2 five pass; `a-background-job-that-conflicts-is-not-applied` stays pending: its `then.2` reads `of: 0` but the event is on run 1; it passes with `of: 1`) | 3 (guest `.vam` conflict, the bg mock rule matched the resume message as in W2, `of: 3` in the waits scenario named a run that does not exist) |
+| 2026-12-10 | BG1 verified: all 38 requirements met, 8 scenarios active (W3 #433 merged); BG2/BG3 specs approved (defa592) | 8/8 | — |
