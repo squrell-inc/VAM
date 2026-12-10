@@ -1,0 +1,41 @@
+# Proves: TS-R6
+id: an-agent-loads-held-back-tools-by-name
+title: "find_tools with select: loads the named tools and reports a name that is not held back"
+description: >
+  The model asks for two held-back tools and one name that does not exist. The answer lists the two as available and says nope was not found; the next request offers both and both calls run.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-member
+  - mock-toolbox-server
+  - agent-that-reads-the-toolbox
+when:
+  - connector-connect: { id: box, url: "https://mcp.toolbox.example/mcp", piece: mock-toolbox-server, as: org-member }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/mcp/connections/box/refresh, status: 200, body: { approveDrift: true } }
+  - chat: { text: "e2e-step:pick Load the rate and stock tools", agent: agent-that-reads-the-toolbox, as: org-member, harness: { tools: { deferred: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "nope" } }
+  - expect: { thread: { role: tool, contains: "not found" } }
+  - expect: { thread: { role: assistant, contains: "Both loaded" } }
+  - expect: { mock-requests: { piece: mock-toolbox-server, path: /toolbox/mcp, has: ["tool=toolbox_get_exchange_rate", "tool=toolbox_get_stock_level"] } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when: { step: pick, toolName: box__toolbox_get_exchange_rate }
+    reply: { text: Both loaded. }
+  - when: { step: pick, toolName: box__toolbox_get_stock_level, offersTool: box__toolbox_get_exchange_rate }
+    reply: { toolCall: { name: box__toolbox_get_exchange_rate, args: {} } }
+  - when: { step: pick, toolName: find_tools, offersTool: box__toolbox_get_stock_level }
+    reply: { toolCall: { name: box__toolbox_get_stock_level, args: {} } }
+  - when: { step: pick, toolName: find_tools }
+    reply: { text: Not loaded. }
+  - when: { step: pick, stepStart: true, offersTool: find_tools }
+    reply: { toolCall: { name: find_tools, args: { query: "select:box__toolbox_get_exchange_rate,box__toolbox_get_stock_level,nope" } } }
+  - when: { step: pick, stepStart: true }
+    reply: { text: No find_tools. }
+status: pending
+expectFail: { step: when.2, class: product }

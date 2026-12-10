@@ -1,0 +1,35 @@
+# Proves: TS-R3
+id: a-small-connection-is-not-held-back
+title: A connection with fewer than ten tools is not held back even with tool search on
+description: >
+  The switch is on and the agent has the 5-tool Linear mock. Fewer than ten deferrable tools are advertised, so nothing is held back and find_tools is not offered; the model calls a Linear tool directly.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-linear-server
+  - agent-that-sees-all-linear-tools
+when:
+  - connector-node: { id: linear, enabled: true, as: org-administrator }
+  - connector-connect: { id: linear, piece: mock-linear-server, as: org-member }
+  - chat: { text: "e2e-step:few Read my issues", agent: agent-that-sees-all-linear-tools, as: org-member, harness: { tools: { deferred: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "Read." } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when: { step: few, toolName: linear__list_issues }
+    reply: { text: Read. }
+  - when: { step: few, stepStart: true, offersTool: find_tools }
+    reply: { text: find_tools offered for a small connection. }
+  - when: { step: few, stepStart: true, offersTool: linear__save_comment }
+    reply: { toolCall: { name: linear__list_issues, args: {} } }
+  - when: { step: few, stepStart: true }
+    reply: { text: Linear tools missing. }
+status: pending
+expectFail: { step: when.2, class: product }

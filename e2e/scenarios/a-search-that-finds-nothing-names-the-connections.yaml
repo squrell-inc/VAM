@@ -1,0 +1,37 @@
+# Proves: TS-R7, TS-R8
+id: a-search-that-finds-nothing-names-the-connections
+title: A search with no match names the held-back connections and an empty query is an invalid_arguments error
+description: >
+  The model searches for a word no tool has. The answer is a normal result naming the query and the held-back count. It then searches with an empty query and gets the typed invalid_arguments error; nothing is loaded.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-member
+  - mock-toolbox-server
+  - agent-that-reads-the-toolbox
+when:
+  - connector-connect: { id: box, url: "https://mcp.toolbox.example/mcp", piece: mock-toolbox-server, as: org-member }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/mcp/connections/box/refresh, status: 200, body: { approveDrift: true } }
+  - chat: { text: "e2e-step:none Find a zeppelin tool", agent: agent-that-reads-the-toolbox, as: org-member, harness: { tools: { deferred: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "zeppelin" } }
+  - expect: { thread: { role: tool, contains: "12" } }
+  - expect: { thread: { role: tool, contains: "invalid_arguments" } }
+  - expect: { thread: { role: assistant, contains: "Nothing found" } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when: { step: none, toolName: find_tools, anyContains: invalid_arguments }
+    reply: { text: Nothing found. }
+  - when: { step: none, toolName: find_tools }
+    reply: { toolCall: { name: find_tools, args: { query: "" } } }
+  - when: { step: none, stepStart: true, offersTool: find_tools }
+    reply: { toolCall: { name: find_tools, args: { query: zeppelin } } }
+  - when: { step: none, stepStart: true }
+    reply: { text: No find_tools. }
+status: pending
+expectFail: { step: when.2, class: product }
