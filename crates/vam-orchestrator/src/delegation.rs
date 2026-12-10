@@ -618,6 +618,15 @@ fn check_shape(args: &Struct) -> Result<Shape, String> {
     let step = string_arg(args, "step")?
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    if step
+        .as_deref()
+        .is_some_and(|s| s.chars().count() > crate::task_board::STEP_REF_MAX_CHARS)
+    {
+        return Err(invalid(&format!(
+            "step must be at most {} characters",
+            crate::task_board::STEP_REF_MAX_CHARS
+        )));
+    }
     Ok((
         agent.trim().to_string(),
         title.to_string(),
@@ -1204,8 +1213,14 @@ pub(crate) fn record_child(
     }
     tx.commit().map_err(db)?;
     drop(c);
+    let linked = link.linked();
     if let Some(pending) = link.pending {
         pending.publish(store);
+    }
+    // A child recorded already queued behind its Space's live task says so on the linked step
+    // (TB-R29), after the line that started the step.
+    if linked && queued.is_some() {
+        crate::task_board::on_delegation_state(store, &child_run_id, STATE_QUEUED, "");
     }
     if let Some((live_run, seq)) = &queued {
         crate::inbox::emit_received(store, live_run, *seq, "QUEUE");
@@ -2777,6 +2792,9 @@ mod tests {
             4,
         )
         .unwrap();
+        // step: at most 64 characters, so a long text is never stored.
+        invalid(&with(&[("step", &"s".repeat(65))]));
+        check_with_limit(&store, &person, &with(&[("step", &"s".repeat(64))]), 4).unwrap();
         // Missing and mistyped arguments.
         invalid(&args(&[("title", "T"), ("message", "M")]));
         invalid(&with(&[("agentUrn", "  ")]));
@@ -3713,6 +3731,66 @@ mod tests {
                 params![row.run_id, row.seq, serde_json::to_string(&start).unwrap()],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn a_linked_step_of_a_child_recorded_queued_says_it_is_waiting() {
+        use crate::task_board::{apply_todo_write, BoardScope};
+        use vam_spec::call_check::check_todo_items;
+        let store = std::sync::Arc::new(world());
+        let person = person_run(&store);
+        busy_kid_space(&store);
+        let board = check_todo_items(&serde_json::json!({
+            "todos": [{"id": "1", "content": "write the note", "status": "pending"}]
+        }))
+        .unwrap();
+        let scope = BoardScope {
+            space_id: assistant_space(&store),
+            thread_id: "th_asking".to_string(),
+            run_id: person.clone(),
+        };
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR IGNORE INTO threads (space_id, thread_id, label, state, created_via, \
+                 created_at) VALUES (?1, 'th_asking', 't', 'live', 'api', 1)",
+                [&scope.space_id],
+            )
+            .unwrap();
+        apply_todo_write(&store, &scope, &board).unwrap().unwrap();
+        let mut call = good(KID);
+        call.fields.extend(args(&[("step", "1")]).fields);
+        let answer: serde_json::Value =
+            serde_json::from_str(&run(&store, &person, &call, "call-1").unwrap()).unwrap();
+        assert_eq!(answer["state"], "queued", "{answer}");
+        let lines: Vec<String> = store
+            .read_outbox(0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event_type == crate::task_board::EVENT_STEP)
+            .map(|e| {
+                let p: serde_json::Value = serde_json::from_str(&e.payload).unwrap();
+                p["line"].as_str().unwrap_or_default().to_string()
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with("Started step 1 of 1"), "{lines:?}");
+        assert!(
+            lines[1].starts_with("Step 1 waiting: ") && lines[1].ends_with(" is busy"),
+            "{lines:?}"
+        );
+        // An unlinked queued child (no step) writes no waiting line.
+        let before = store.read_outbox(0).unwrap().len();
+        let _ = queued_child(&store, &person, "call-2");
+        let waiting = store
+            .read_outbox(before as i64)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event_type == crate::task_board::EVENT_STEP)
+            .count();
+        assert_eq!(waiting, 0);
     }
 
     #[tokio::test]

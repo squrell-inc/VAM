@@ -487,6 +487,18 @@ pub(crate) fn check_with_limits(
     let step = string_arg(args, "step")?
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    if step
+        .as_deref()
+        .is_some_and(|s| s.chars().count() > crate::task_board::STEP_REF_MAX_CHARS)
+    {
+        return Err(refuse(
+            "request_invalid",
+            format!(
+                "step must be at most {} characters",
+                crate::task_board::STEP_REF_MAX_CHARS
+            ),
+        ));
+    }
 
     // 7. Duplicate, then 8. the limits (the duplicate check runs first, so a repeat is never
     // refused for a limit it filled itself).
@@ -1292,6 +1304,17 @@ mod tests {
             },
         );
         assert!(refused(&store, &run, &number).starts_with("request_invalid:"));
+        // A `step` over 64 characters is refused before anything is stored.
+        let mut long_step = args("ada", "Hello");
+        long_step.fields.insert(
+            "step".into(),
+            prost_types::Value {
+                kind: Some(Kind::StringValue("s".repeat(65))),
+            },
+        );
+        let err = refused(&store, &run, &long_step);
+        assert!(err.starts_with("request_invalid:"), "{err}");
+        assert!(err.contains("step must be at most 64"), "{err}");
     }
 
     fn send(

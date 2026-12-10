@@ -30,6 +30,10 @@ use vam_storage::thread_log::{records_without_rollbacks, Part, Record, MAIN_LANE
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
 
+/// The longest `step` an agent may name in a hand-off call, in characters (TB-R25). A step id is
+/// short; a longer text is refused before anything is stored.
+pub const STEP_REF_MAX_CHARS: usize = 64;
+
 /// Outbox event: the whole board after a write (TB-R10).
 pub const EVENT_SNAPSHOT: &str = "vam.v1.plan.snapshot";
 /// Outbox event: one step that started, finished, was blocked or canceled (TB-R11).
