@@ -1,0 +1,38 @@
+# Proves: TB-R9
+id: a-denied-todo-write-leaves-no-board
+title: A todo_write call the person denies writes no board row and sends no plan event
+tags: [chat]
+needs: process
+status: pending
+description: >
+  The agent's policy asks before todo_write. The person approves the first call, which writes a one step board (version 1). A second call that would change the step is denied: the board keeps the approved text and `seq` 1, and no second `plan.snapshot` is sent. Red today: no `plan.snapshot` at all, and the thread read folds the denied call from the log. (A policy that denies the very first call cannot show a board that is absent without the log fold also showing the denied call, so the board is made first.)
+given:
+  - org-admin
+  - agent-with-guarded-todo-list
+when:
+  - chat: "e2e-step:first Plan one step"
+  - expect: { approval: pending, tool: todo_write }
+  - approve: latest
+  - expect: { run: succeeded }
+  - expect: { event: plan.snapshot, fields: { data.version: 1 } }
+  - chat: { text: "e2e-step:second Change the step", thread: continue }
+  - expect: { approval: pending, tool: todo_write }
+  - deny: latest
+  - expect: { run: succeeded }
+then:
+  - expect: { event: plan.snapshot, absent: true }
+  - expect: { event: plan.step, absent: true }
+  - expect: { thread-info: { fields: { plan.seq: 1, plan.items.0.content: approved-text-3, plan.items.0.status: pending, plan.items.0.agentState: pending } } }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+mock:
+  - when: { step: first, afterTool: todo_write }
+    reply: { text: planned }
+  - when: { step: first }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: approved-text-3, status: pending } ] } } }
+  - when: { step: second, afterTool: todo_write }
+    reply: { text: stopped }
+  - when: { step: second }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: denied-text-3, status: completed } ] } } }
+expectFail: { step: when.4, class: product }
