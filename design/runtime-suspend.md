@@ -30,17 +30,16 @@ flowchart LR
 flowchart TD
   A[Keep-warm window ends] --> S{VAMD_SUSPEND on, microVM node, nothing blocks it?}
   S -->|no| T[Today's park: shut down]
-  S -->|yes| F[Guest freezes filesystem]
-  F --> P[Pause VM]
+  S -->|yes| P[Pause VM]
   P --> W[Full snapshot: vm_state + memory]
   W --> K[Encrypt memory file; keep the session's disk image as is]
-  K --> X[Stop VMM, free RAM and slot; commit workspace; reserve workspace]
+  K --> X[Kill VMM, free RAM and slot; settle workspace at last turn commit; reserve workspace]
   X --> R[(run_suspend row: state SUSPENDED)]
   R --> D[Decision arrives]
   D --> C{Snapshot usable? same key, same workspace HEAD, files intact, not expired}
   C -->|no| O[Delete snapshot, today's fresh-VM resume]
   C -->|yes| L[Decrypt, take a free slot, load snapshot with new vsock path]
-  L --> U[Resume VM, guest thaws and re-registers with the new session]
+  L --> U[Resume VM, host reseeds the guest as for a golden restore]
   U --> Q[Host sends the same resume task as today]
   Q --> Z[Run carries on with its processes and memory; snapshot deleted]
 ```
@@ -56,8 +55,8 @@ sequenceDiagram
   vamd->>vamd: check run_suspend row, key, HEAD, expiry
   vamd->>vamd: decrypt memory file, allocate slot, new session row
   vamd->>VM: LoadSnapshot (vsock_override, same disk image) + Resume
-  VM->>VM: transport reset seen: drop in-flight task, thaw filesystem
-  VM->>vamd: register (new instance id, reported CID 3, as golden restore)
+  VM->>VM: transport reset seen: drop in-flight task
+  vamd->>VM: reseed (as after a golden restore)
   vamd->>VM: ExecuteTask (resume from host checkpoint, as today)
   VM-->>vamd: turns continue
   vamd->>App: run events, session.booted bootPath "suspended"
@@ -103,7 +102,7 @@ No new fields on existing tables. `sessions` gets nothing new; the resumed VM is
 | `session.booted` event | `data.bootPath` gains the value `suspended` (today `restore` or `cold`) |
 | Run receipt | One line: `resumed from suspend` with snapshot age, or `suspend fell back: <reason>` |
 | Operator settings | `VAMD_SUSPEND` (0/1, default 0), `VAMD_SUSPEND_TTL_SECS` (default 86400), `VAMD_SUSPEND_MAX_BYTES` (node cap, default 20 GiB) |
-| Guest (vam-runtime) | After a non-golden restore the guest treats the dead transport like a golden restore: drops the in-flight task, thaws the filesystem, re-registers. Same messages as today. Needs a guest image rebuild |
+| Guest (vam-runtime) | After a run-snapshot restore the host reseeds the guest as after a golden restore; the guest drops the task whose transport died. Same messages as today. A guest image rebuild only if the guest needs a change for this |
 
 ## 5. Permissions and safety
 
@@ -123,7 +122,7 @@ No new fields on existing tables. `sessions` gets nothing new; the resumed VM is
 | vamd crashes while resuming | `RESUMING` row found at start: delete files; existing crash resume takes the run |
 | Snapshot will not load (new kernel, VMM, CPU, corrupt, key changed) | Delete; fresh-VM resume as today; receipt says why |
 | Workspace HEAD moved since park | Delete; fresh-VM resume (the reserved workspace should not move, so this is a guard) |
-| Guest does not re-register within the boot timeout | Kill VM, delete snapshot, fresh-VM resume |
+| Reseed does not complete within the boot timeout | Kill VM, delete snapshot, fresh-VM resume |
 | Run stopped while suspended | Run ends `stopped`, snapshot deleted |
 | Agent revoked or Space deleted | Snapshot deleted with the run; resume is refused as today |
 | Disk full while writing | Write fails, partial files deleted, old park |
