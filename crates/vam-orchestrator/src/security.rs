@@ -2682,10 +2682,19 @@ impl SessionSecurityContext {
             message: crate::ask_person::approval_message(&checked.recipient, &checked.message),
             locked_reason: Some(crate::ask_person::LOCKED_REASON.to_string()),
         };
-        let requested = serde_json::json!({
+        let mut requested = serde_json::json!({
             "toUserId": checked.recipient.user_id,
             "message": checked.message,
         });
+        // The optional `step` (TB-R25) is part of the call the person approves: the resumed call
+        // is made from these requested args, so leaving it out would change the args digest and
+        // park the run on a second approval card.
+        if let Some(step) = args.fields.get("step").and_then(|v| match &v.kind {
+            Some(prost_types::value::Kind::StringValue(text)) => Some(text.clone()),
+            _ => None,
+        }) {
+            requested["step"] = serde_json::Value::String(step);
+        }
         let request_id = self.allocate_hitl_request_id();
         let timeout_secs = store
             .tool_hitl_timeout_secs()
@@ -6111,6 +6120,63 @@ pub(crate) mod permissions_mode_tests {
                 call_id: "call-ask".to_string(),
             },
         )
+    }
+
+    /// TB-R25: the resumed call is made from the requested args, so they carry the `step` the
+    /// model named. Without it the digest of the resumed call differs from the one the person
+    /// approved and the run parks on a second card.
+    #[test]
+    fn an_ask_person_card_keeps_step_in_the_requested_args() {
+        let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
+        let ctx = context(&store);
+        let mut args = ask_args("ada", "Please send the figures");
+        args.fields.insert(
+            "step".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("1".to_string())),
+            },
+        );
+        let request = ToolIntentRequest {
+            lease: Some(lease()),
+            tool_name: "ask_person".to_string(),
+            arguments: Some(args),
+            arguments_digest: None,
+            script_digest: Some(ask_script_digest()),
+            call_id: "call-ask".to_string(),
+        };
+        let digest = vam_spec::canonical_args_digest(request.arguments.as_ref()).unwrap();
+        let outcome = ctx.gate_ask_person(
+            &store,
+            &request,
+            &digest,
+            DecisionOutcome::Allow {
+                matching_policies: vec![],
+            },
+        );
+        assert!(
+            matches!(outcome, DecisionOutcome::Suspend { .. }),
+            "{outcome:?}"
+        );
+        let requested: String = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT requested_args_json FROM hitl_pending WHERE tool_name = 'ask_person'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&requested).unwrap();
+        assert_eq!(value["step"], "1", "{requested}");
+        // The resumed call sends these fields as protobuf, whose canonical form sorts the keys.
+        let sorted: std::collections::BTreeMap<_, _> =
+            value.as_object().unwrap().clone().into_iter().collect();
+        assert_eq!(
+            crate::events::args_digest_from_json(&serde_json::to_value(sorted).unwrap()),
+            digest,
+            "the requested args digest to what the person approved: {requested}"
+        );
     }
 
     /// A draft run by its owner (so a generic card WOULD offer "always") whose agent has the

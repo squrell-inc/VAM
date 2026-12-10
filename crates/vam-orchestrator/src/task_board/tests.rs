@@ -606,3 +606,323 @@ fn the_guests_real_todo_write_result_is_what_the_fold_keeps() {
         fold_log_steps(&call(1, "c1", calls, "invalid arguments for todo_write: x")).is_empty()
     );
 }
+
+// ---------------------------------------------------------------------------
+// Hand-offs and host ticks (TB-R24 to R32)
+
+use crate::ask_person::test_support::{seed_people, PLAIN};
+use crate::delegation::{DelegationRow, STATE_DONE, STATE_FAILED, STATE_NOT_STARTED, STATE_QUEUED};
+
+fn hand_off(kind: &'static str, link_id: &str, assignee: &str, label: &str) -> HandOff {
+    HandOff {
+        space_id: "sp_1".into(),
+        thread_id: "t1".into(),
+        run_id: "run-1".into(),
+        kind,
+        link_id: link_id.into(),
+        assignee: assignee.into(),
+        label: label.into(),
+    }
+}
+
+fn link(store: &SqliteWorkflowStore, h: &HandOff, step: &str) -> StepLink {
+    let conn = store.connection.lock().unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let linked = link_in_tx(&tx, h, Some(step));
+    tx.commit().unwrap();
+    linked
+}
+
+fn delegation(store: &SqliteWorkflowStore, child: &str, parent_run: &str) {
+    store
+        .insert_delegation(&DelegationRow {
+            child_run_id: child.into(),
+            parent_run_id: parent_run.into(),
+            parent_space_id: "sp_1".into(),
+            parent_thread_id: "t1".into(),
+            owner_user_id: crate::users::LOCAL_USER_ID.into(),
+            agent_urn: PLAIN.into(),
+            title: "T".into(),
+            request_digest: "sha256:00".into(),
+            state: "running".into(),
+            reason: String::new(),
+            reported_at: None,
+            created_at: 1,
+        })
+        .unwrap();
+}
+
+fn world_with_board() -> SqliteWorkflowStore {
+    let store = SqliteWorkflowStore::in_memory().unwrap();
+    seed_people(&store);
+    write(
+        &store,
+        "t1",
+        json!([
+            {"id": "1", "content": "gather", "status": "pending", "note": "private note"},
+            {"id": "2", "content": "check", "status": "pending"},
+        ]),
+    );
+    store
+}
+
+fn board(store: &SqliteWorkflowStore) -> Board {
+    read_board(store, "sp_1", "t1").unwrap().unwrap()
+}
+
+fn host_steps(store: &SqliteWorkflowStore) -> Vec<Value> {
+    events(store, EVENT_STEP)
+        .into_iter()
+        .filter(|p| p["by"] == "host")
+        .collect()
+}
+
+#[test]
+fn plan_step_columns_added() {
+    let store = SqliteWorkflowStore::in_memory().unwrap();
+    let conn = store.connection.lock().unwrap();
+    for table in ["delegations", "requests"] {
+        let mut statement = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap();
+        let columns: Vec<(String, String, i64)> = statement
+            .query_map([], |row| Ok((row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let column = columns.iter().find(|(n, _, _)| n == "plan_step");
+        assert_eq!(
+            column.map(|(_, t, notnull)| (t.as_str(), *notnull)),
+            Some(("TEXT", 0)),
+            "{table}.plan_step is nullable TEXT"
+        );
+    }
+    // Starting again on an existing database adds nothing and fails nothing.
+    crate::delegation::initialize_schema(&conn).unwrap();
+    crate::requests::initialize_schema(&conn).unwrap();
+}
+
+#[test]
+fn a_linked_step_is_in_progress_assigned_and_announced_by_the_host() {
+    let store = world_with_board();
+    let h = hand_off(
+        LINK_DELEGATION,
+        "c1",
+        &agent_assignee("Finance agent"),
+        "Finance agent",
+    );
+    let linked = link(&store, &h, "2");
+    assert!(linked.linked() && linked.note.is_none());
+    let b = board(&store);
+    assert_eq!(b.version, 2);
+    let step = &b.steps[1];
+    assert_eq!(step.state, "in_progress");
+    assert_eq!(step.agent_state, "pending");
+    assert_eq!(step.assignee, "agent:Finance_agent");
+    assert_eq!(step.link, Some(("delegation".into(), "c1".into())));
+    assert_eq!(b.steps[0].link, None);
+    let steps = host_steps(&store);
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["stepId"], "2");
+    assert_eq!(steps[0]["from"], "pending");
+    assert_eq!(steps[0]["to"], "in_progress");
+    assert_eq!(
+        steps[0]["line"],
+        "Started step 2 of 2: check (Finance agent)"
+    );
+    assert_eq!(
+        events(&store, EVENT_SNAPSHOT).len(),
+        2,
+        "one snapshot per write"
+    );
+    // An assignee the agent chose stands; the agent's early tick keeps the host state and
+    // assignee (TB-R32).
+    write(
+        &store,
+        "t1",
+        json!([{"id": "2", "content": "check", "status": "completed"}]),
+    );
+    let step = &board(&store).steps[1];
+    assert_eq!(step.state, "in_progress");
+    assert_eq!(step.agent_state, "completed");
+    assert_eq!(step.assignee, "agent:Finance_agent");
+    let own = hand_off(LINK_DELEGATION, "c2", "agent:Other", "Other");
+    write(
+        &store,
+        "t1",
+        json!([{"id": "1", "content": "gather", "status": "pending", "assignee": "person:bob"}]),
+    );
+    link(&store, &own, "1");
+    assert_eq!(board(&store).steps[0].assignee, "person:bob");
+}
+
+#[test]
+fn a_step_not_on_the_board_is_not_linked_and_changes_nothing() {
+    let store = world_with_board();
+    let h = hand_off(LINK_DELEGATION, "c1", "agent:Plain", "Plain");
+    let linked = link(&store, &h, "9\u{7}\n");
+    assert!(!linked.linked());
+    assert_eq!(
+        linked.note.as_deref(),
+        Some("step \"9\" is not on the board, not linked")
+    );
+    assert_eq!(board(&store).version, 1);
+    assert!(host_steps(&store).is_empty());
+    // No step, a blank step and a thread with no board are all no link and no note.
+    let blank = link(&store, &h, "  ");
+    assert!(!blank.linked() && blank.note.is_none());
+    let conn = store.connection.lock().unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    assert!(link_in_tx(&tx, &h, None).note.is_none());
+    let elsewhere = HandOff {
+        thread_id: "no-board".into(),
+        ..h.clone()
+    };
+    assert!(link_in_tx(&tx, &elsewhere, Some("1")).note.is_some());
+}
+
+#[test]
+fn relink_follows_latest_hand_off() {
+    let store = world_with_board();
+    delegation(&store, "c1", "run-1");
+    delegation(&store, "c2", "run-1");
+    link(
+        &store,
+        &hand_off(LINK_DELEGATION, "c1", "agent:Plain", "Plain"),
+        "1",
+    );
+    link(
+        &store,
+        &hand_off(LINK_DELEGATION, "c2", "agent:Plain", "Plain"),
+        "1",
+    );
+    let b = board(&store);
+    assert_eq!(b.steps[0].link, Some(("delegation".into(), "c2".into())));
+    // The older hand-off's row is as it was, and it no longer moves the step.
+    store.set_delegation_state("c1", STATE_DONE, "").unwrap();
+    let b = board(&store);
+    assert_eq!(b.steps[0].state, "in_progress");
+    assert_eq!(b.steps[0].link, Some(("delegation".into(), "c2".into())));
+    assert_eq!(
+        store.get_delegation("c1").unwrap().unwrap().state,
+        STATE_DONE
+    );
+    store.set_delegation_state("c2", STATE_DONE, "").unwrap();
+    assert_eq!(board(&store).steps[0].state, "completed");
+}
+
+#[test]
+fn delegation_states_move_the_step() {
+    let long_reason = "x".repeat(200);
+    let cases: [(&str, &str, &str, String); 5] = [
+        (STATE_DONE, "", "completed", "Step 1 done by Plain".into()),
+        (
+            STATE_FAILED,
+            "timed out",
+            "failed",
+            "Step 1 failed: Plain timed out".into(),
+        ),
+        (
+            STATE_NOT_STARTED,
+            "no access",
+            "failed",
+            "Step 1 failed: Plain no access".into(),
+        ),
+        (
+            STATE_FAILED,
+            &long_reason,
+            "failed",
+            format!("Step 1 failed: Plain {}", "x".repeat(80)),
+        ),
+        (
+            STATE_QUEUED,
+            "",
+            "in_progress",
+            "Step 1 waiting: Plain is busy".into(),
+        ),
+    ];
+    for (state, reason, to, line) in cases {
+        let store = world_with_board();
+        delegation(&store, "c1", "run-1");
+        link(
+            &store,
+            &hand_off(LINK_DELEGATION, "c1", "agent:Plain", "Plain"),
+            "1",
+        );
+        let before = board(&store).version;
+        store.set_delegation_state("c1", state, reason).unwrap();
+        let b = board(&store);
+        assert_eq!(b.steps[0].state, to, "{state}");
+        assert_eq!(b.steps[0].agent_state, "pending");
+        assert_eq!(b.version, before + 1);
+        let last = host_steps(&store).pop().unwrap();
+        assert_eq!(last["line"], line.as_str(), "{state}");
+        assert_eq!(last["from"], "in_progress");
+        assert_eq!(last["to"], to);
+    }
+    // A delegation that links no step moves nothing.
+    let store = world_with_board();
+    delegation(&store, "c9", "run-1");
+    store.set_delegation_state("c9", STATE_DONE, "").unwrap();
+    assert_eq!(board(&store).version, 1);
+}
+
+#[test]
+fn host_tick_lines_carry_no_report_text() {
+    let store = world_with_board();
+    delegation(&store, "c1", "run-1");
+    link(
+        &store,
+        &hand_off(LINK_DELEGATION, "c1", "agent:Plain", "Plain"),
+        "1",
+    );
+    // The step's note and a report's text are never put in a line: the line is vamd's words and
+    // the agent's label.
+    store
+        .set_delegation_state("c1", STATE_DONE, "SECRET REPORT TEXT")
+        .unwrap();
+    for event in events(&store, EVENT_STEP)
+        .iter()
+        .chain(events(&store, EVENT_SNAPSHOT).iter().skip(1))
+    {
+        let line = event["line"].as_str().unwrap_or("");
+        assert!(!line.contains("private note"), "{line}");
+        if event["to"] == "completed" {
+            assert_eq!(line, "Step 1 done by Plain");
+            assert_eq!(event["by"], "host");
+        }
+    }
+    let all = serde_json::to_string(&events(&store, EVENT_STEP)).unwrap();
+    assert!(!all.contains("SECRET REPORT TEXT"), "{all}");
+}
+
+#[test]
+fn host_ticks_go_to_the_parent_run_or_the_last_writer() {
+    for (parent_state, expected_run) in [("RUNNING", "run-2"), ("SUCCEEDED", "run-1")] {
+        let store = world_with_board();
+        {
+            let c = store.connection.lock().unwrap();
+            c.execute(
+                "INSERT INTO runs (run_id, state, revision) VALUES ('run-2', ?1, 1)",
+                [parent_state],
+            )
+            .unwrap();
+        }
+        delegation(&store, "c1", "run-2");
+        link(
+            &store,
+            &hand_off(LINK_DELEGATION, "c1", "agent:Plain", "Plain"),
+            "1",
+        );
+        store.set_delegation_state("c1", STATE_DONE, "").unwrap();
+        let rows: Vec<(String, String)> = store
+            .read_outbox(0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event_type == EVENT_STEP && e.payload.contains("\"completed\""))
+            .map(|e| (e.run_id, e.payload))
+            .collect();
+        assert_eq!(rows.len(), 1, "{parent_state}");
+        assert_eq!(rows[0].0, expected_run, "{parent_state}");
+    }
+}

@@ -153,7 +153,7 @@ struct Row {
 
 /// Default deny: the only routes an App key may call. One row per route; `OwnApp` matches the
 /// key's own App id. Later phases add rows here and nowhere else.
-fn app_key_allowlist() -> [Row; 11] {
+fn app_key_allowlist() -> [Row; 12] {
     [
         Row {
             method: Method::GET,
@@ -240,6 +240,17 @@ fn app_key_allowlist() -> [Row; 11] {
                 Seg::Lit("runs"),
                 Seg::RunId,
                 Seg::Lit("events"),
+            ],
+        },
+        // The run's status lines (TB-R33): the same read as the run itself, so the handler
+        // narrows it to the key's own App's runs.
+        Row {
+            method: Method::GET,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("runs"),
+                Seg::RunId,
+                Seg::Lit("status"),
             ],
         },
     ]
@@ -673,6 +684,7 @@ mod tests {
                 "GET /v1/runs".to_string(),
                 "GET /v1/runs/{run}".to_string(),
                 "GET /v1/runs/{run}/events".to_string(),
+                "GET /v1/runs/{run}/status".to_string(),
             ]
         );
     }
@@ -689,6 +701,16 @@ mod tests {
         assert!(app_key_allows(
             &Method::GET,
             &format!("/v1/runs/{run}/events"),
+            APP
+        ));
+        assert!(app_key_allows(
+            &Method::GET,
+            &format!("/v1/runs/{run}/status"),
+            APP
+        ));
+        assert!(!app_key_allows(
+            &Method::POST,
+            &format!("/v1/runs/{run}/status"),
             APP
         ));
         assert!(app_key_allows(&Method::POST, "/v1/runs", APP));

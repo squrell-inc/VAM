@@ -3,9 +3,9 @@ id: where-are-you-is-answered-without-a-model-call
 title: Where are you is answered from stored facts with no model call
 tags: [delegation, chat]
 needs: process
-status: pending
+status: active
 description: >
-  The assistant keeps a one step board, hands it to a slow child and then runs a slow shell command. While it works, `GET /v1/runs/{id}/status` answers 200 with the run state, the current step, the last tool (`run`), one live delegation in `waitingOn`, a spend and fixed lines. Asking twice leaves the spend unchanged: no inference call was made for either answer. Red today: the route does not exist (404).
+  The assistant keeps a one step board, hands it to a slow child and then runs a slow shell command. While it works, `GET /v1/runs/{id}/status` answers 200 with the run state, the current step, the last tool (`run`), one live delegation in `waitingOn`, a spend and fixed lines. Asking twice leaves the spend unchanged: no inference call was made for either answer.
 given:
   - { piece: org-member, as: member }
   - { piece: agent-that-plans-and-delegates, as: boss }
@@ -48,4 +48,3 @@ mock:
     reply: { text: done }
   - when: { step: child, stepStart: true }
     reply: { toolCall: { name: run, args: { command: "sleep 10" } } }
-expectFail: { step: when.5, class: product }

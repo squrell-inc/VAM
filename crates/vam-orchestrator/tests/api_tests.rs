@@ -14335,3 +14335,54 @@ async fn mentions_are_checked_in_one_message_and_stored_deduplicated() {
     assert_eq!(rows[2].mode, "QUEUE");
     assert_eq!(rows[2].mention_ids(), vec![ada.clone()]);
 }
+
+/// `GET /v1/runs/{id}/status` has the run read's auth (TB-R33): 401 without a credential, 403
+/// for a key without `runs:write`, 404 for another person's run, 200 for the owner.
+#[tokio::test]
+async fn run_status_route_has_the_run_reads_auth() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let alice = mint_user_key(&store, "alice", UserRole::Member, MEMBER_SCOPES);
+    let _bob = mint_user_key(&store, "bob", UserRole::Member, MEMBER_SCOPES);
+    let reader = mint_user_key(&store, "carol", UserRole::Operator, &["node:read"]);
+    let mut runs = Vec::new();
+    for owner in ["alice", "bob"] {
+        let run = format!("urn:vam:run:local.vam.dev/acme/run-{owner}");
+        store
+            .persist_run_spec_with_owner(
+                &run,
+                "{}",
+                None,
+                "urn:vam:agent:x",
+                None,
+                &format!("User::\"{owner}\""),
+                owner,
+            )
+            .unwrap();
+        runs.push(format!("/v1/runs/{}/status", encode_run_path(&run)));
+    }
+    let app = test_app(app_state_http_only(store));
+    let status_of = |req: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap().status() }
+    };
+    let unauthenticated = Request::builder()
+        .method("GET")
+        .uri(&runs[0])
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(status_of(unauthenticated).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        status_of(bearer_get(&runs[0], &reader)).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status_of(bearer_get(&runs[1], &alice)).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        status_of(bearer_get(&runs[0], &alice)).await,
+        StatusCode::OK
+    );
+}
