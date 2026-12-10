@@ -3834,6 +3834,12 @@ mod tests {
             r#"{{"choice":"changes","message":"{}"}}"#,
             "a".repeat(MAX_MESSAGE_BYTES + 1)
         );
+        let huge = format!(
+            r#"{{"choice":"changes","message":"{}"}}"#,
+            // Each escape is 6 bytes on the wire and 1 byte in the message, so the message
+            // stays under 8 KiB while the response is over the route's 16 KiB cap.
+            "\\u0041".repeat(vam_spec::outbox::MAX_ANSWER_BYTES / 6 + 1)
+        );
         let bad: Vec<(&str, Option<&str>)> = vec![
             ("none", None),
             ("not json", Some("nope")),
@@ -3859,6 +3865,7 @@ mod tests {
                 Some(r#"{"choice":"changes","message":3}"#),
             ),
             ("too long", Some(long.as_str())),
+            ("over the route cap", Some(huge.as_str())),
         ];
         for (what, response) in bad {
             let err = decide(&store, &layout, &ask_with(&job, &id, response)).expect_err(what);

@@ -56,6 +56,9 @@ pub(super) fn parse_request(response_json: Option<&str>) -> Result<String, Orche
              {{choice: \"{CHOICE}\", message}}: {why}"
         ))
     };
+    if response_json.is_some_and(|j| j.len() > vam_spec::outbox::MAX_ANSWER_BYTES) {
+        return Err(bad("the response is longer than 16 KiB"));
+    }
     let value: serde_json::Value = response_json
         .and_then(|j| serde_json::from_str(j).ok())
         .ok_or_else(|| bad("the response is missing"))?;
