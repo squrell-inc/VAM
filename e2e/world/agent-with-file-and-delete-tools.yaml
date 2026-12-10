@@ -1,0 +1,18 @@
+piece: agent-with-file-and-delete-tools
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent offered read_file, write_file and delete_file
+    description: Agent offered read_file, write_file and delete_file with no approval wait
+    role: Tester
+    systemInstructions: Use read_file, write_file and delete_file when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:delete_file", decision: allow }
