@@ -3,7 +3,7 @@ feature: Task board
 code: TB
 lane: task-board (branch feat/task-board)
 phase: TB4
-status: verified
+status: shipped
 approved_by: coordinator for Roshan (owner), 2026-12-10, under Roshan's harness delegation; Roshan confirmed in thread 2026-12-10 03:53Z
 design: design/task-board.md (§2 sequence, §9 GET /v1/stream, §10, §11 rows 3 and 7, §5 TB4; questions 4, 5 and 6)
 depends_on: [TB1]
