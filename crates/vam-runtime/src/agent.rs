@@ -1771,6 +1771,11 @@ fn checked_tool_args(
     tools_list: &[vam_spec::v1::ToolSpec],
 ) -> Result<serde_json::Value, vam_spec::call_check::CallError> {
     let value = vam_spec::call_check::parse_args(tool_name, raw_args)?;
+    // The board's rules are not a schema switch: a bad state or assignee is refused with or
+    // without `calls.validate` (TB-R3, R4, R5). vamd runs the same check before it mirrors.
+    if tool_name == "todo_write" {
+        vam_spec::call_check::check_todo_items(&value)?;
+    }
     if crate::outbox::is_tool(tool_name) {
         // The host rebuilds the authorized arguments from the post, so the fields
         // must be exactly the ones it knows; the type check follows the schema.

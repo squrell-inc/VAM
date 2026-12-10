@@ -1,0 +1,27 @@
+# Proves: TB-R39, TB-R40
+id: the-app-stream-carries-a-runs-events-live
+title: The app stream carries a run's events live
+tags: [chat]
+needs: process
+status: active
+description: >
+  A member opens `GET /v1/stream` (200, `text/event-stream`, no-cache), then starts a task that writes a board. The stream delivers the run's `plan.snapshot` and its `run.completed` as SSE events with an `id` and `data` of `{runId, payload}`. Red today: the route does not exist.
+given:
+  - { piece: org-member, as: member }
+  - agent-with-todo-list
+when:
+  - stream-open: { name: live, as: member }
+  - chat: { text: "e2e-step:plan Plan the report", as: member }
+  - expect: { run: succeeded }
+then:
+  - stream-expect: { name: live, event: plan.snapshot, fields: { id: { present: true }, data.runId: "{{run:0}}", data.payload.version: 1 } }
+  - stream-expect: { name: live, event: run.completed, fields: { id: { present: true }, data.runId: "{{run:0}}" } }
+  - stream-close: { name: live }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+mock:
+  - when: { step: plan, toolName: todo_write }
+    reply: { text: planned }
+  - when: { step: plan }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: collect-the-figures-12, status: pending }, { id: "2", content: draft-the-summary-12, status: pending } ] } } }

@@ -1,0 +1,55 @@
+# Proves: TB-R26, TB-R29, TB-R31, TB-R32
+id: a-delegated-step-ticks-itself-off
+title: A delegated step ticks itself off when the child reports
+tags: [delegation, chat]
+needs: process
+status: active
+description: >
+  The assistant writes a two step board, hands step 2 to another agent with `delegate_run {step: "2"}` and, before the child reports, ticks step 2 completed itself. Once the member approves, step 2 is `in_progress` on the host side, linked to the child run, with the agent's early tick kept as `agentState`. When the child reports, vamd sets step 2 `completed` with a host line and a `plan.step` event `by: host`. The child is slow (a shell sleep) so the in-progress state can be read before it reports.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-plans-and-delegates, as: boss }
+  - { piece: agent-with-shell, as: kid }
+when:
+  - chat: { text: "e2e-step:go Plan the check and hand step 2 to {{name:kid}}", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread-info: { fields: { plan.items.1.id: "2", plan.items.1.status: in_progress, plan.items.1.agentState: completed, plan.items.1.link.kind: delegation, plan.items.1.link.id: { present: true }, plan.items.1.assignee: { contains: "agent:" } } } }
+  - expect: { event: plan.step, fields: { stepId: "2", from: pending, to: in_progress, by: host } }
+  - wait-run: { agent: kid, label: child }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread-info: { fields: { plan.items.1.status: completed, plan.items.1.agentState: completed, plan.items.0.status: pending } } }
+  - expect: { of: 0, event: plan.step, fields: { stepId: "2", from: in_progress, to: completed, by: host, line: { contains: "Step 2 done by" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/task_board.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-spec/src/call_check.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "The check is done." }
+  - when: { step: go, toolName: todo_write, afterTool: delegate_run }
+    reply: { text: "Handed off." }
+  - when: { step: go, lastRole: user, contains: "has already executed" }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "2", content: run-the-check-8, status: completed } ] } } }
+  - when: { step: go, toolName: delegate_run }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "2", content: run-the-check-8, status: completed } ] } } }
+  - when: { step: go, toolName: todo_write }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Quick check"
+          message: "e2e-step:child Say done. mock-script:a-delegated-step-ticks-itself-off"
+          step: "2"
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: gather-the-figures-8, status: pending }, { id: "2", content: run-the-check-8, status: pending } ] } } }
+  - when: { step: child, toolName: run }
+    reply: { text: done }
+  - when: { step: child, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 6" } } }

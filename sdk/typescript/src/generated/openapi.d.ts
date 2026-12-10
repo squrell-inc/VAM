@@ -10316,10 +10316,13 @@ export interface paths {
         /**
          * Get one thread
          * @description Thread metadata, the full-chain `integrity` (`ok` or `broken_at:<seq>`), the log
-         *     head, and `plan`: the latest plan, folded from every `todo_write` call on the main
-         *     lane in log order (merged by id, sorted by id, rolled-back calls excluded; `seq` is
-         *     the last call's). A failed `todo_write` call cannot be told from a good one. `plan`
-         *     is null when the agent never wrote one.
+         *     head, and `plan`. For a thread with task board rows (`run_plans`, written by vamd after
+         *     an allowed `todo_write`) `plan` is the board: `seq` is the board version and `items`
+         *     follow the order the agent named the steps. For a thread with no rows it is the older
+         *     reading: the latest plan, folded from every `todo_write` call on the main lane in log
+         *     order (merged by id, sorted by id, rolled-back calls excluded; `seq` is the last call's;
+         *     a failed call cannot be told from a good one), with no `agentState`. `plan` is null when
+         *     the agent never wrote one.
          *
          */
         get: {
@@ -10368,7 +10371,20 @@ export interface paths {
                                 items?: {
                                     id?: string;
                                     content?: string;
+                                    /** @description The board state; with a board, one of `pending`, `in_progress`, `blocked`, `completed`, `canceled`. */
                                     status?: string;
+                                    /** @description `self`, `background`, `agent:<name>` or `person:<user id>`. Board rows only. */
+                                    assignee?: string;
+                                    /** @description At most 200 characters. Agent text, shown as data. */
+                                    note?: string;
+                                    /** @description The state the agent last wrote for the step; differs from `status` only when vamd moved a linked step. Board rows only. */
+                                    agentState?: string;
+                                    /** @description Set by vamd when the step is tied to other work. */
+                                    link?: {
+                                        /** @description `delegation` or `request`. */
+                                        kind?: string;
+                                        id?: string;
+                                    };
                                 }[];
                             } | null;
                         };
@@ -11062,6 +11078,100 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream the signed-in person's run events (server-sent events)
+         * @description One long-lived `text/event-stream` of the caller's own runs, for the signed-in app. Read it
+         *     with `fetch` and a streaming body and the bearer header (a browser `EventSource` cannot send
+         *     `Authorization`). Polling `GET /v1/runs/{urn}/events` and `GET /v1/notifications/summary`
+         *     keeps working and is the fall-back when the stream cannot open.
+         *
+         *     People only: a user token (login session or personal key) holding the scope that reads runs
+         *     (`runs:write`, as `GET /v1/runs/{urn}/events` needs). An App key is refused with 403
+         *     `app_keys_not_supported`. The stream never carries another person's run, and never a run of a
+         *     shared App.
+         *
+         *     Each stored event of the caller's runs is one message: `id` is the event's outbox sequence
+         *     (the same `sequence` the events read returns), `event` is its type (`vam.v1.plan.snapshot`),
+         *     and `data` is `{"runId": "<run urn>", "payload": <stored payload>}` (the payload parsed as
+         *     JSON when it is JSON, otherwise one string). A change to one of the caller's notifications
+         *     is a live-only `notifications.changed` message with no `id` and `data` `{}`; re-read
+         *     `GET /v1/notifications/summary` on it and after every reconnect. A comment line
+         *     (`: keep-alive`) goes out every 20 seconds.
+         *
+         *     Resume: send `Last-Event-ID: <last id seen>` (or `?after=<seq>`; the header wins). The
+         *     stream first sends the caller's stored events after that sequence in order, then live
+         *     events, each once. With no cursor it carries live events only. If more than 1,000 events
+         *     are waiting, the first is older than 24 hours, or the cursor is beyond the end of the
+         *     outbox, the stream sends one `stream.reset` message (`id` and `data.latest` are the newest
+         *     sequence) instead of the replay; reload with REST, then read on. A client that reads too
+         *     slowly gets the same message and its backlog is dropped.
+         *
+         *     A person holds at most 4 open streams; opening a 5th closes the oldest. A token that
+         *     expires or is revoked ends its stream at the next event or heartbeat.
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Resume after this event id. `Last-Event-ID` wins when both are sent. */
+                    after?: number;
+                };
+                header?: {
+                    /** @description The last event id the client saw. */
+                    "Last-Event-ID"?: number;
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description An open event stream (`Cache-Control: no-cache`). */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": string;
+                    };
+                };
+                /** @description `Last-Event-ID` or `after` is not an event id. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The token lacks the run-read scope, or is an App key (`app_keys_not_supported`). */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs": {
         parameters: {
             query?: never;
@@ -11244,6 +11354,127 @@ export interface paths {
                     content: {
                         "application/json": components["schemas"]["GetRunResponse"];
                     };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/runs/{urn}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Where is a run
+         * @description "Where are you?" answered from stored rows, with no model call: the run's state, its current
+         *     board step, its last tool, what it waits on, its spend and a few fixed lines. The guest is never
+         *     started, woken or messaged. Same auth, scope and visibility as `GET /v1/runs/{urn}`: a person
+         *     reads only their own runs, an App key only runs of its own App; anything else is 401, 403 or 404
+         *     as for the run read. A run that has ended answers with its final state, its board, `currentStep`
+         *     and `lastTool` as last known, and an empty `waitingOn`.
+         *
+         *     Every line is a fixed template over stored rows (a state, an assignee label, a time or a count).
+         *     A line never carries a tool result, model text or a board note; a step's `content` is cut to 120
+         *     characters.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @example urn:vam:run:local.vam.dev/acme/run-20260826-001 */
+                    urn: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The run's status. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            runId: string;
+                            /** @description `PENDING`, `RUNNING`, `PAUSED`, `SUCCEEDED`, `FAILED`, `CANCELLED`, `TIMED_OUT`, `EXPIRED` or `REJECTED`. */
+                            state: string;
+                            /** @description Active seconds; time parked on an approval is not counted. */
+                            elapsedSec: number;
+                            /** @description The first `in_progress` step of the run's thread board, or null. */
+                            currentStep: {
+                                id?: string;
+                                content?: string;
+                                /** Format: date-time */
+                                since?: string;
+                            } | null;
+                            /** @description The run's last `tool.invoked` event, or null. */
+                            lastTool: {
+                                name?: string;
+                                /**
+                                 * Format: date-time
+                                 * @description Null for an event written before this route existed.
+                                 */
+                                at?: string | null;
+                            } | null;
+                            /** @description Oldest first. Empty for a run that has ended. */
+                            waitingOn: {
+                                /** @enum {string} */
+                                kind?: "approval" | "question" | "request" | "delegation";
+                                id?: string;
+                                /** @description The tool name, the person's display name or the agent's label. */
+                                label?: string;
+                                /** Format: date-time */
+                                since?: string;
+                            }[];
+                            spend: {
+                                costMicros?: number;
+                                /** @description Prompt plus completion tokens. */
+                                tokens?: number;
+                            };
+                            steps: {
+                                id?: string;
+                                content?: string;
+                                /** @description `pending`, `in_progress`, `blocked`, `completed`, `canceled` or `failed`. */
+                                state?: string;
+                                assignee?: string;
+                                /** @description A fixed template over the step's state, assignee label and time. */
+                                line?: string;
+                            }[];
+                            /** @description The current step's line, then one line per `waitingOn` entry. */
+                            lines: string[];
+                        };
+                    };
+                };
+                /** @description No credentials. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The key lacks the scope, or an App key asked for another App's run. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unknown run, or a run that is not yours. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
             };
         };

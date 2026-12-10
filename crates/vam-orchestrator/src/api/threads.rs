@@ -404,10 +404,14 @@ pub fn plan_from_records(records: &[Record]) -> Value {
                 if let (Some(id), Some(content), Some(status)) =
                     (field("id"), field("content"), field("status"))
                 {
-                    items.insert(
-                        id.to_string(),
-                        json!({"id": id, "content": content, "status": status}),
-                    );
+                    let mut item = json!({"id": id, "content": content, "status": status});
+                    // The call's own words, as data (TB-R13).
+                    for key in ["assignee", "note"] {
+                        if let Some(value) = field(key) {
+                            item[key] = json!(value);
+                        }
+                    }
+                    items.insert(id.to_string(), item);
                     applied = true;
                 }
             }
@@ -582,6 +586,7 @@ async fn get_thread(
         crate::spaces::space_for_route(&state.store, auth.owner_user_id(), &guest_workspace_id)?;
     let thread = thread_id(&raw_thread)?;
     let plan = live_plan(&state, &workspace_id)?;
+    let space_id = workspace_id.clone();
 
     let loaded = {
         let thread = thread.clone();
@@ -637,7 +642,14 @@ async fn get_thread(
         "turns".into(),
         json!(if loaded.legacy { loaded.turns.len() } else { 0 }),
     );
-    out.insert("plan".into(), plan_from_records(&loaded.records));
+    // The board when the thread has rows, else the log fold (TB-R12). The board is read for the
+    // thread's own Space only.
+    out.insert(
+        "plan".into(),
+        crate::task_board::plan_for_read(&state.store, &space_id, &thread, || {
+            plan_from_records(&loaded.records)
+        }),
+    );
     respond(Value::Object(out))
 }
 
@@ -745,6 +757,7 @@ async fn list_messages(
     let thread = thread_id(&raw_thread)?;
     let query = parse_query(&raw_query)?;
     let plan = live_plan(&state, &workspace_id)?;
+    let space_id = workspace_id.clone();
 
     let loaded = {
         let thread = thread.clone();
@@ -859,7 +872,9 @@ async fn list_messages(
         "nextAfter": next_after,
         "hasMore": has_more,
         "records": records,
-        "plan": plan_from_records(&loaded.records),
+        "plan": crate::task_board::plan_for_read(&state.store, &space_id, &thread, || {
+            plan_from_records(&loaded.records)
+        }),
     });
     if !context_info.is_null() {
         out["context"] = context_info;
