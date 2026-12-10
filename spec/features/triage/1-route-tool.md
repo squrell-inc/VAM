@@ -13,7 +13,7 @@ depends_on: main after lanes 9 (gap notes) and 10 (judge and advisor, JA1) relea
 new_routes: []
 changed_routes: []
 new_protocol:
-  - RunReceipt.triage (field 15, after JA1's field 14), message ReceiptTriage { first_route = 1; last_route = 2; picks = 3; prior_calls = 4; }: pending owner decision (design Q7). No guest and host wire change.
+  - RunReceipt.triage (field 15, after JA1's field 14), message ReceiptTriage { first_route = 1; last_route = 2; picks = 3; first_prior_calls = 4; }: pending owner decision (design Q7). No guest and host wire change.
 locked_decisions_relied_on:
   - Harness decision 3, a lever becomes a default only with a row: `loop.triage` ships off; TR2 brings the row.
   - Harness decision 5, errors are honest: a bad pick gets a typed error naming the open routes, never `{}`.

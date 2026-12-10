@@ -1,0 +1,130 @@
+# Workstream: In-loop triage (harness lane 11)
+
+```yaml
+status: active
+slug: triage
+current_phase: TR1 (breakdown drafted 2026-12-10, awaiting approval; build waits for lanes 9 and 10 on main)
+design_docs:
+  - design/triage.md
+specs:
+  - spec/features/triage/1-route-tool.md
+```
+
+## Goal
+
+With the lever `loop.triage` on, the model is offered `choose_route` and asked to pick one route
+(do, make, ask, hand, unblock, decline) and say why in one line before its first other tool call,
+in the same loop. vamd keeps each pick (route only, never the why) as a host fact in `run_routes`.
+Later phases score the pick in the benchmark (TR2) and show it in the status line and gap notes
+(TR3). Branch `feat/triage` (VAM only).
+
+## Out of scope
+
+Design section 10 and each phase spec's "Out of scope". For the lane: forcing the pick with
+`tool_choice`; a separate triage call on the helper model or votes; storing the `why` text; any App
+or Squrell App UI; the capability-map pointer in the prompt (waits for GN3); new routes, events or a
+guest and host wire change.
+
+## Locked decisions
+
+Do not re-litigate without editing this list.
+
+1. Harness decision 3: `loop.triage` ships off; it becomes a default only with a benchmark row (TR2).
+2. Harness decision 5: a bad pick gets a typed error naming the open routes, never `{}`.
+3. Harness decision 6: a route grants nothing; Cedar still gates every tool.
+4. Harness decision 9 (ledger rule N0): the route is a host fact in vamd; the `why` line is model text and is never stored, logged, captured or written to memory.
+5. Harness "What we are not building": no second agent loop; the pick is one tool call in the same loop.
+6. Design answers (coordinator, 2026-12-10): a tool, not a text line (Q1); not forced (Q2); off until a row (Q3); why not stored (Q4); cap of 5 picks per run (Q5).
+7. `RunReceipt.triage` (TR-R15) is a proto change that only Roshan approves (design Q7); it is built in its own last wave and dropped if he declines.
+8. No AI trailers, session links or "Generated with" lines in commits or PR bodies (AGENTS.md §7).
+
+## Phases
+
+| Phase | Name | Spec | Depends on | Status |
+|---|---|---|---|---|
+| TR1 | Route tool and record | `1-route-tool.md` (TR-R1..R16) | main after lanes 9 (`feat/gap-notes`) and 10 (`feat/judge-advisor`, JA1) release | breakdown drafted |
+| TR2 | Route tasks in the benchmark | not written | TR1 | Six mock-world tasks (right route do, make, ask, hand, unblock, decline), route score from the receipt, one paid row decides the default. |
+| TR3 | Route in status and gap notes | not written | TR1, GN1 on main | Status first line from `run_routes`; `declined` gap-note kind with no text. |
+
+### Phase TR1 — Route tool and record
+
+**Goal:** the lever, the tool, the prompt section, the host check and the `run_routes` record; the
+receipt field only if Roshan approves Q7.
+**Depends on:** main after lane 9 (gap notes, GN1) and lane 10 (judge and advisor, JA1: `RunReceipt.review`
+field 14, `inputs.model_roles`) are released. Before wave 1, `feat/triage` merges `main` once (a
+lane-start merge, needed so TR-R15 takes field 15 and the PEP and `run_facts` code carry GN1 and
+JA1); no other `main` merge until the release PR.
+**Plan:** drafted 2026-12-10, awaiting approval.
+**Exit:** TR-R1..R14 and R16 met (unit tests named in the spec); the 4 scenarios active and green;
+TR-R15 met or recorded as declined.
+
+**Scenario delta**
+
+| Scenario | Change | Layer | Given | Requirement ids |
+|---|---|---|---|---|
+| `the-triage-lever-is-off-by-default-and-changes-nothing` | new | process | org-admin, agent-plain | TR-R1, R2, R9 (unoffered call), R15 (`triage` absent) |
+| `a-run-with-triage-on-records-its-route` | new | process | org-admin, agent-plain, `harness: {loop: {triage: true}}` | TR-R1 (overrides only), R3, R5, R8, R11 (no why on the receipt), R15 |
+| `a-route-that-is-not-open-is-refused-with-the-open-routes` | new | process | org-admin, agent-plain (no `delegate_run`), lever on | TR-R4, R6, R15 (`picks` 1) |
+| `a-sixth-route-pick-is-refused` | new | process | org-admin, agent-plain, lever on | TR-R6, R15 (`picks` 5) |
+
+No scenario changes or retires: `harness-switches-print-on-the-receipt` and the other receipt and
+harness scenarios stay as they are, because TR-R1 keeps `triage` out of the record and the `base`
+digest while it is off. TR-R7, R10, R12, R13 and R14 are proved by unit tests only (spec). TR-R16 is
+docs (`vam-e2e check`).
+
+Receipt `triage.*` steps (TR-R15) are not written in wave 0. Wave 3 adds them to the three
+scenarios that name them (first commit red, then the code), so waves 1 and 2 do not wait on Q7 and
+a "no" drops wave 3 with no scenario `then` change. Until wave 3, the sixth-pick and not-open
+scenarios prove the refusals by the tool results and that the run finishes; the counts are unit
+tests.
+
+**Wave 0 "scenarios"** (Sonnet low): write the 4 scenarios as `status: pending`, mock model, `needs:
+process`, `mock` rules with `offersTool: choose_route` and `systemContains: Choosing how to help`
+where the spec says so, no requirement or phase ids in ids, files, pieces or labels. Each is red at
+the step TR1 adds, class `product`: the three lever-on scenarios at the first `chat` with
+`harness: {loop: {triage: true}}` (refused today as an unknown switch); the lever-off scenario at a
+step that sends `loop.triage: "yes"` and expects the TR-R1 message (see open question 2). If no
+matcher can say "the receipt does not contain `why-marker-7`", wave 0 adds a small test-only
+receipt matcher in `crates/vam-e2e` (open question 3).
+
+**Items**
+
+- [ ] `TR-1.1` Shared contract module in `vam-spec` (beside `outbox.rs`): tool name, route order `do, make, ask, hand, unblock, decline`, the tool openers per route, cap 5, `why` 1 to 160 Unicode characters counted the same in guest and host, the three error texts, and the tool spec under 400 bytes. Requirement ids: TR-R3, R4, R5, R6, R9. Tests: `choose_route_spec_is_under_400_bytes`.
+- [ ] `TR-1.2` Lever `loop.triage` in `crates/vam-spec/src/harness.rs`: field on `Loop` with a new `is_false` skip beside `is_true`, `rule_for` entry and its refusal text, `resolve` puts it back into the profile tree before overrides as it does for `recallFromLog`. TR-R1, R2. Tests: `loop_triage_is_recorded_only_when_on` (new), `base_digest_is_the_published_one` (unchanged).
+- [ ] `TR-1.3` vamd advertises `choose_route` only when the run's lever is on, and the guest filters it by the switch like `propose_change` (`outbox.rs` `allowed_for`, `agent.rs`; host re-check modelled on `run_has_propose_change`). TR-R2, R3.
+- [ ] `TR-1.4` Guest tool in `vam-runtime`: read-only class; route list built once at run start from the offered tools (narrowed lists included); argument checks and the per-session count of 5 before the PEP with the typed errors; on PEP allow returns `{"route": "<route>", "ok": true}`. TR-R4, R5, R6. Tests: `route_list_follows_the_offered_tools`, `choose_route_errors_name_the_open_routes`.
+- [ ] `TR-1.5` Prompt section `## Choosing how to help` (about 80 tokens) in the static part only, built from the open routes in TR-R4 order, same bytes for the same list (`instruction.rs` `build_system_parts_with` / `environment_guidance_with`). TR-R2, R7. Tests: `choosing_how_to_help_lists_only_open_routes`, `choosing_how_to_help_is_in_the_static_part`, `prompt_is_unchanged_without_choose_route`.
+- [ ] `TR-1.6` Default permit: `choose_route` in `app_surface.rs` `OWN_TOOLS`, kept under a default deny in `session_targets.rs` `keep_outbox_tool`, Cedar permit beside `OUTBOX_OVERLAY` in `security.rs`; an agent's explicit forbid still wins. TR-R8. Tests: `choose_route_is_an_own_tool`, `choose_route_is_allowed_under_a_default_deny`, `an_agent_forbid_on_choose_route_wins`.
+- [ ] `TR-1.7` Host check after Cedar, as `todo_write`'s (`security.rs`): gate refusal with normal audit and denial records when the lever is off, the route is outside the closed list, `why` is missing or too long, or the run has 5 rows; count and insert in one transaction. TR-R9. Tests: `choose_route_is_refused_when_triage_is_off`, `a_route_outside_the_closed_list_is_a_gate_refusal`, `a_sixth_row_is_a_gate_refusal`, `parallel_picks_stop_at_five`.
+- [ ] `TR-1.8` `run_routes` table in `run_facts.rs` (no why column) and the mirror on allow, as `mirror_todo_write`: next `seq`, `prior_calls` from this run's `run_decisions` for other tools (replays not counted), `picked_at`; a failed write is logged and the call allowed; rows survive a guest restart and count toward the cap; no route row is read for any later decision except the count; `choose_route` arguments never go into `tool.invoked` bodies, even with capture on. TR-R10, R11, R12, R13. Tests: `run_routes_table_created`, `an_allowed_choose_route_writes_one_row_without_why`, `a_route_row_decides_nothing`, `body_capture_skips_choose_route_args`, `a_failed_route_write_still_allows_the_call`, `host_cap_counts_rows_already_written`.
+- [ ] `TR-1.9` Space erase deletes `run_routes` of the Space's runs in `app_retention.rs` `erase_space_rows`; schema guard test for the host-session purge (no code). TR-R14. Tests: `erase_space_rows_removes_run_routes`, `dropped_host_session_takes_its_routes`.
+- [ ] `TR-1.10` Docs: `loop.triage` in `docs/src/content/docs/runtime/agent.md`; `choose_route` (routes, limits, errors, no why stored) in `docs/src/content/docs/runtime/tools.md`. TR-R16 (all but the receipt part).
+- [ ] `TR-1.11` (only on Roshan's yes to Q7) `RunReceipt.triage` = 15, message `ReceiptTriage { first_route, last_route, picks, first_prior_calls }` in `proto/vam/v1/receipt.proto`, filled from `run_routes` in the receipt builder, absent when the lever was off; the receipt `triage.*` steps added to the three scenarios (red first); `receipt.triage` in the receipt docs. TR-R15, R16 (receipt part).
+
+**Waves** (2 build waves plus wave 0, and the owner-gated receipt wave)
+
+| Wave | Items | Turns green | Repo | Model | Budget | Lane | Depends on | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | scenarios (+ test-only receipt matcher if needed) | — (4 red, right reason) | vam | Sonnet low | 45 min | no | approval | `CI: scenarios=the-triage-lever-is-off-by-default-and-changes-nothing,a-run-with-triage-on-records-its-route,a-route-that-is-not-open-is-refused-with-the-open-routes,a-sixth-route-pick-is-refused` | [ ] | |
+| 1 | TR-1.1..1.6 | all 4 (without the receipt `triage.*` steps) | vam | Sonnet medium (crosses vam-spec, vam-runtime guest and vam-orchestrator; follows the `propose_change` and outbox-permit patterns; reviewer high on the Cedar permit lines) | 90 min | yes (guest) | 0, lanes 9 and 10 on main, `main` merged into the lane | `CI: scenarios=the-triage-lever-is-off-by-default-and-changes-nothing,a-run-with-triage-on-records-its-route,a-route-that-is-not-open-is-refused-with-the-open-routes,a-sixth-route-pick-is-refused tests=workspace lane=yes` | [ ] | |
+| 2 | TR-1.7..1.10 | none new (keeps the 4 green; R9-R14 by unit tests) | vam | Sonnet high (PEP gate refusal after Cedar, the cap's count-and-insert under parallel picks, keeping the why out of telemetry: security boundary and concurrency, playbook §2) | 75 min | no | 1 | `CI: scenarios=the-triage-lever-is-off-by-default-and-changes-nothing,a-run-with-triage-on-records-its-route,a-route-that-is-not-open-is-refused-with-the-open-routes,a-sixth-route-pick-is-refused` (tests: affected crates) | [ ] | |
+| 3 (skip if Q7 is no) | TR-1.11 | the receipt `triage.*` steps of 3 scenarios | vam | Sonnet medium (proto change) | 45 min | no | 2, Roshan's yes to Q7 | `CI: scenarios=the-triage-lever-is-off-by-default-and-changes-nothing,a-run-with-triage-on-records-its-route,a-route-that-is-not-open-is-refused-with-the-open-routes,a-sixth-route-pick-is-refused tests=workspace` | [ ] | |
+
+One PR per wave into `feat/triage`, merge commit on green CI and spec review. Wave 0 may land
+before lanes 9 and 10 release (scenarios only); after the lane-start `main` merge, wave 1's
+first step re-runs them to confirm they are still red at the same step.
+
+**Open questions** (each with a default)
+
+1. Q7, the receipt field (Roshan by name). Default: build wave 3 only on his yes; on a no, record TR-R15 as declined in the spec's change table and close TR1 after wave 2.
+2. The lever-off scenario passes on today's code as written in the spec (nothing to be red for). Default: wave 0 adds one step that sends `loop.triage: "yes"` and expects `harness switch 'loop.triage' must be true or false` (TR-R1), which is red today (unknown switch) and makes the scenario red for the right reason.
+3. No receipt matcher today says "nowhere in the receipt is `why-marker-7`" (`matches` is a Rust regex, no negative look-ahead). Default: wave 0 adds a test-only `lacks` (whole-answer substring absent) matcher to `expect: receipt` in `crates/vam-e2e`, documented in `e2e/README.md`.
+4. Whether `agent-plain`'s chat run offers `ask_user`, so `ask` is open for the second pick. Default: wave 0 checks with a mock `offersTool: ask_user` rule; if it is not offered, the scenario uses `agent-with-builtins` instead.
+5. Field name for the first pick's count: the spec's frontmatter says `prior_calls = 4`, TR-R15 and the scenario say `first_prior_calls` / `firstPriorCalls`. Default: `first_prior_calls = 4` (the requirement text wins), noted in the spec change table in wave 3.
+6. Wave 1 as one PR across guest and host to save CI, as HB1 and TB1 did. Default: yes.
+
+## Progress log
+
+| Date | Wave | PR | Scenarios green / red | Fix cycles | Wall time | Note |
+|---|---|---|---|---|---|---|
+| 2026-12-10 | breakdown | — | 0 / 0 | — | — | TR1 breakdown drafted; awaiting approval and lanes 9 and 10 on main |
