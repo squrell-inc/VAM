@@ -42,7 +42,7 @@ reads the verdict itself and puts it on the receipt.
 **JA-R22** WHEN `loop.verifyBeforeFinish` is not set THE SYSTEM SHALL treat it as off; the lever becomes
 free (built) and can be turned on by `inputs.harness` or App switches.
 Proves: a-run-without-the-judge-finishes-as-before
-Status: pending
+Status: met
 
 **JA-R23** WHEN `loop.verifyBeforeFinish` is on and the model wants to finish (a text-only reply or
 `task_complete`) after calling `page_publish` in this task, or with a plan of 2 or more items THE
@@ -56,7 +56,7 @@ claim re-prompt and the playbook finish check have accepted the finish and after
 finds nothing, and never on the task's last iteration or a forced finalize. At most 2 judge calls
 per task.
 Proves: the-judge-passes-a-good-deliverable, a-short-answer-is-not-judged
-Status: pending
+Status: met
 
 **JA-R24** WHEN the broker receives a request labelled `LANE_JUDGE` THE SYSTEM SHALL serve it only when
 the recorder classifies it `ExchangeLane::Judge` (no tools, first system message equals the fixed
@@ -64,34 +64,34 @@ judge prompt), on the run's advisor model if `RolePlan` names one, else on the r
 output capped at 512 tokens and spend checked like any call; record it on its own `judge` lane with
 parent `main`, never moving the main head; and refuse past 6 judge calls per run (made, failed or
 refused all count; held in the session's broker state) with `RESOURCE_EXHAUSTED`.
-Proves: unit tests in broker.rs and thread_recorder.rs (named at build)
-Status: pending
+Proves: broker.rs `the_judge_runs_on_the_runs_model_without_an_advisor_and_its_verdict_is_read`, `the_judge_runs_on_the_advisor_when_there_is_one`; thread_recorder tests `advisor_and_judge_exchanges_get_their_own_lanes_and_never_move_main`
+Status: met
 
 **JA-R25** WHEN the judge replies THE SYSTEM SHALL read it as `{"verdict":"pass"|"fail","reasons":[...]}`
 (at most 5 reasons of at most 200 characters, the JSON asked for in the prompt; no response-format
 field is added to the wire); anything else counts as `error`. vamd parses the same reply itself for the receipt.
-Proves: unit tests (parser, host-side verdict)
-Status: pending
+Proves: judge_advisor.rs parser tests; receipt.rs `the_receipt_review_reads_advisor_and_judge_rows`
+Status: met
 
 **JA-R26** WHEN the first verdict of a task is `fail` THE SYSTEM SHALL add the reasons as one harness
 message (`A reviewer found problems (not from the person): ...`), ask the advisor once if the run
 has one (trigger `judge_fail`), and continue the loop; at the next finish it SHALL judge once more
 and then finish whatever the verdict.
 Proves: the-judge-sends-work-back-once
-Status: pending
+Status: met
 
 **JA-R27** WHEN the judge call fails, times out, is refused, is skipped by the spend pre-flight, or its
 reply is `error` THE SYSTEM SHALL finish as it would have without the judge. After a guest crash or
 park during judging, the next finish is judged again within the run cap.
 Proves: a-failing-judge-lets-the-run-finish
-Status: pending
+Status: met
 
 **JA-R28** WHEN a receipt is built THE SYSTEM SHALL set `review.judge_verdict` (`""`, `pass`,
 `fail_then_pass`, `fail`, `error`) and `review.judge_calls` from the host's own reading of judge
 exchanges, and show a `judge` model row with its cost.
 Proves: the-judge-sends-work-back-once, the-judge-passes-a-good-deliverable
 Contract: proto vam.v1.RunReceipt
-Status: pending
+Status: met
 
 `review.advisor_triggers` gains the value `judge_fail` in this phase.
 

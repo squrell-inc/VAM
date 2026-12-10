@@ -102,6 +102,14 @@ message ReceiptReview {
   // One fixed line per model role the run could not use, e.g.
   // "helper openai/gpt-4o is not allowed on this node; not used".
   repeated string role_notes = 1;
+  // Advisor calls the run made (judge-advisor JA2), from host records.
+  int32 advisor_calls = 2;
+  // Why each advisor call was made, in order: "loop_warning", "repair", "judge_fail".
+  repeated string advisor_triggers = 3;
+  // The judge's verdict for the run (JA3): "", "pass", "fail_then_pass", "fail" or "error".
+  string judge_verdict = 4;
+  // Judge calls the run made (JA3).
+  int32 judge_calls = 5;
 }
 
 message ReceiptWorkspace {

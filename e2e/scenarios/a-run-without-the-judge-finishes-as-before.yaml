@@ -35,5 +35,4 @@ mock:
     reply: { toolCall: { name: write_file, args: { path: report.txt, content: "total 42" } } }
   - when: { step: go }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "Gather the numbers", status: completed }, { id: "2", content: "Write the report", status: completed } ] } } }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active

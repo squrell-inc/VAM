@@ -210,6 +210,7 @@ mod tests {
                 cache_write_tokens: 0,
                 cache_reported: false,
                 role: "main",
+                review: None,
             })
             .unwrap();
     }

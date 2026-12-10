@@ -36,5 +36,4 @@ mock:
     reply: { toolCall: { name: write_file, args: { path: note.txt, content: fern } } }
   - when: { step: fix }
     reply: { toolCall: { name: write_file, rawArgs: '{"path": "note.txt", "content": "fe' } }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active

@@ -82,6 +82,9 @@ async fn run_react_loop(
         .then(|| crate::loop_detect::Detector::new(&harness.loop_));
     // Consecutive invalid calls to one tool, for `calls.repairBudget`.
     let mut invalid_streak: (String, u32) = (String::new(), 0);
+    // The advisor and the judge (judge-advisor JA2, JA3): per-task counts and what they read.
+    let mut review = crate::review::Review::new(&harness);
+    let review_brief = crate::review::brief_from_inputs(inputs);
     // The agents `delegate_run` offers this task (a hint in its schema; the host decides).
     crate::skills::set_delegate_agents(crate::skills::delegate_agents_from_inputs(inputs));
     // The people tagged in the first message (a hint in `ask_person`'s schema; the host decides).
@@ -192,6 +195,8 @@ async fn run_react_loop(
     let step_timeout_secs = resolve_step_timeout_secs(inputs);
     let step_timeout = Duration::from_secs(step_timeout_secs);
 
+    let review_request = instruction.clone();
+    let todo_offered = tools_list.iter().any(|t| t.name == "todo_write");
     // 3. Initialize chat history: the static and per-run system messages (HB-R15), then the task.
     let mut messages = system_prompt.messages();
     messages.push(ChatMessage {
@@ -551,6 +556,9 @@ async fn run_react_loop(
             // user message, after the previous round's turn commit and before the
             // compaction check. An empty inbox changes nothing.
             if let Some(text) = inbox.take(lease).await {
+                review
+                    .steers
+                    .push(vam_spec::compaction::cap_str(&text, 2 * 1024));
                 apply_steer(&mut messages, text, &mut loop_detector);
             }
 
@@ -858,6 +866,7 @@ async fn run_react_loop(
                 match parsed {
                     Ok(val) => {
                         invalid_streak = (String::new(), 0);
+                        review.on_valid_call();
                         args_canonical = val.to_string();
                         if let Some(prost_types::Value {
                             kind: Some(prost_types::value::Kind::StructValue(s)),
@@ -885,6 +894,7 @@ async fn run_react_loop(
                             invalid_streak = (tool_name.clone(), 1);
                         }
                         let budget = harness.calls.repair_budget;
+                        review.on_invalid_call(invalid_streak.1, budget);
                         if budget > 0 && invalid_streak.1 >= budget {
                             return Ok(fail_task(
                                 lease,
@@ -919,6 +929,7 @@ async fn run_react_loop(
                         .filter(|text| !text.is_empty())
                         .unwrap_or_else(|| last_answer_candidate.trim().to_string());
                     let answer = finalize_answer(&summary);
+                    let judged_answer = answer.clone();
                     // A steer that arrived while the task finished keeps it going.
                     if iteration + 1 < max_iterations && inbox.peek(lease).await {
                         messages.push(ChatMessage {
@@ -940,7 +951,35 @@ async fn run_react_loop(
                     )
                     .await
                     {
-                        FinishChoice::Commit(outcome) => {
+                        FinishChoice::Commit(mut outcome) => {
+                            // The judge checks a deliverable or a plan before it is final (JA-R23).
+                            let reasons = judge_finish(
+                                &client,
+                                &mut budget,
+                                &model_pref,
+                                &mut review,
+                                &review_brief,
+                                &review_request,
+                                &judged_answer,
+                                &ws_root,
+                                todo_offered,
+                                iteration + 1 < max_iterations && !force_finalize,
+                                &mut total_tokens,
+                            )
+                            .await;
+                            if let Some(reasons) = reasons {
+                                messages.push(ChatMessage {
+                                    role: "tool".to_string(),
+                                    content: crate::review::review_fail_message(&reasons),
+                                    tool_calls: vec![],
+                                    tool_call_id: tc.id.clone(),
+                                    images: Vec::new(),
+                                });
+                                continue;
+                            }
+                            if outcome.observed_usage.is_some() {
+                                outcome.observed_usage = Some(total_tokens);
+                            }
                             return Ok(record_claim(outcome, termination, true));
                         }
                         FinishChoice::Continue(observation) => {
@@ -1413,6 +1452,10 @@ async fn run_react_loop(
                     "completed",
                     &tool_output.chars().take(256).collect::<String>(),
                 );
+                review.note_result(tool_name, &tool_output);
+                if tool_name == skills::PAGE_PUBLISH_TOOL_NAME {
+                    review.note_page(args_json);
+                }
                 if !tool_output.trim().is_empty() {
                     last_answer_candidate = tool_output;
                 }
@@ -1428,10 +1471,12 @@ async fn run_react_loop(
             // so the context can never jump from under the trigger past what a
             // summary request can carry.
             crate::compaction::cap_round_results(&mut messages[results_from..], context_window);
+            let mut loop_warned = false;
             if let Some(detector) = loop_detector.as_mut() {
                 match detector.end_round() {
                     crate::loop_detect::Verdict::Continue => {}
                     crate::loop_detect::Verdict::Warn(_, observation) => {
+                        loop_warned = true;
                         messages.push(ChatMessage {
                             role: "user".to_string(),
                             content: observation,
@@ -1454,6 +1499,23 @@ async fn run_react_loop(
                         ));
                     }
                 }
+            }
+            // The advisor, after this round's results and any loop warning (JA-R15, JA-R16).
+            if let Some(trigger) = review.take_trigger(loop_warned) {
+                consult_advisor(
+                    &client,
+                    &mut budget,
+                    &model_pref,
+                    &mut review,
+                    &review_brief,
+                    &review_request,
+                    &ws_root,
+                    todo_offered,
+                    &mut messages,
+                    trigger,
+                    &mut total_tokens,
+                )
+                .await;
             }
             if round_may_write && turn_commits_enabled {
                 if let Err(message) = request_turn_commit(
@@ -1568,7 +1630,58 @@ async fn run_react_loop(
             )
             .await
             {
-                FinishChoice::Commit(outcome) => {
+                FinishChoice::Commit(mut outcome) => {
+                    // The judge checks a deliverable or a plan before it is final (JA-R23).
+                    let reasons = judge_finish(
+                        &client,
+                        &mut budget,
+                        &model_pref,
+                        &mut review,
+                        &review_brief,
+                        &review_request,
+                        &answer_text,
+                        &ws_root,
+                        todo_offered,
+                        iteration + 1 < max_iterations && !force_finalize,
+                        &mut total_tokens,
+                    )
+                    .await;
+                    if let Some(reasons) = reasons {
+                        messages.push(ChatMessage {
+                            role: "assistant".to_string(),
+                            content: answer_text,
+                            tool_calls: vec![],
+                            tool_call_id: String::new(),
+                            images: Vec::new(),
+                        });
+                        messages.push(ChatMessage {
+                            role: "user".to_string(),
+                            content: crate::review::review_fail_message(&reasons),
+                            tool_calls: vec![],
+                            tool_call_id: String::new(),
+                            images: Vec::new(),
+                        });
+                        if let Some(trigger) = review.take_trigger(false) {
+                            consult_advisor(
+                                &client,
+                                &mut budget,
+                                &model_pref,
+                                &mut review,
+                                &review_brief,
+                                &review_request,
+                                &ws_root,
+                                todo_offered,
+                                &mut messages,
+                                trigger,
+                                &mut total_tokens,
+                            )
+                            .await;
+                        }
+                        continue;
+                    }
+                    if outcome.observed_usage.is_some() {
+                        outcome.observed_usage = Some(total_tokens);
+                    }
                     return Ok(record_claim(outcome, termination, false));
                 }
                 FinishChoice::Continue(observation) => {
@@ -2297,6 +2410,135 @@ fn inference_failed_outcome(
         evidence: None,
         observed_usage: None,
         error: Some(err),
+    }
+}
+
+/// One advisor or judge call: no tools, a fresh context, the lane label. Any failure (an error,
+/// a timeout, a refusal) is `None`, and the task carries on as it would have without it
+/// (JA-R19, JA-R27).
+async fn side_call(
+    client: &InferenceClient,
+    budget: &mut RoundBudget,
+    model_pref: &Option<vam_spec::v1::ModelPreference>,
+    messages: Vec<ChatMessage>,
+    lane: vam_spec::v1::context_hint::Lane,
+    total_tokens: &mut TokenUsage,
+) -> Option<String> {
+    let request = InferenceRequest {
+        model_preference: model_pref.clone(),
+        messages,
+        tools: Vec::new(),
+        context_hint: Some(crate::review::hint(lane)),
+    };
+    let mut rx = match budget.guest_step(client.infer(request)).await {
+        Ok(Ok(rx)) => rx,
+        _ => return None,
+    };
+    let mut text = String::new();
+    loop {
+        let chunk = match budget.guest_step(rx.recv()).await {
+            Ok(Some(Ok(chunk))) => chunk,
+            Ok(None) => break,
+            _ => return None,
+        };
+        if chunk.error.is_some() {
+            return None;
+        }
+        text.push_str(&chunk.delta);
+        if let Some(usage) = chunk.usage {
+            total_tokens.prompt_tokens += usage.prompt_tokens;
+            total_tokens.completion_tokens += usage.completion_tokens;
+            total_tokens.total_tokens += usage.total_tokens;
+            total_tokens.cached_tokens += usage.cached_tokens;
+            total_tokens.cache_creation_tokens += usage.cache_creation_tokens;
+        }
+    }
+    Some(text)
+}
+
+/// Asks the advisor once and adds its advice as one harness message (JA-R15, JA-R16). The call
+/// counts whether it is made, fails or is refused (JA-R18).
+#[allow(clippy::too_many_arguments)]
+async fn consult_advisor(
+    client: &InferenceClient,
+    budget: &mut RoundBudget,
+    model_pref: &Option<vam_spec::v1::ModelPreference>,
+    review: &mut crate::review::Review,
+    brief: &str,
+    request: &str,
+    ws_root: &std::path::Path,
+    todo_offered: bool,
+    messages: &mut Vec<ChatMessage>,
+    trigger: &str,
+    total_tokens: &mut TokenUsage,
+) {
+    review.advisor_calls += 1;
+    let (_, plan) = crate::review::read_plan(ws_root, todo_offered);
+    let ctx = crate::review::Context {
+        brief,
+        request,
+        plan: &plan,
+    };
+    let sent = crate::review::advisor_messages(&ctx, review, messages, trigger);
+    let reply = side_call(
+        client,
+        budget,
+        model_pref,
+        sent,
+        vam_spec::v1::context_hint::Lane::Advisor,
+        total_tokens,
+    )
+    .await;
+    if let Some(text) = reply.filter(|t| !t.trim().is_empty()) {
+        messages.push(ChatMessage {
+            role: "user".to_string(),
+            content: crate::review::advice_message(&text),
+            tool_calls: vec![],
+            tool_call_id: String::new(),
+            images: Vec::new(),
+        });
+    }
+}
+
+/// Judges a finish the playbook check accepted (JA-R23). `Some(reasons)` is the task's first
+/// fail: the work goes back into the loop. Anything else finishes.
+#[allow(clippy::too_many_arguments)]
+async fn judge_finish(
+    client: &InferenceClient,
+    budget: &mut RoundBudget,
+    model_pref: &Option<vam_spec::v1::ModelPreference>,
+    review: &mut crate::review::Review,
+    brief: &str,
+    request: &str,
+    answer: &str,
+    ws_root: &std::path::Path,
+    todo_offered: bool,
+    another_iteration: bool,
+    total_tokens: &mut TokenUsage,
+) -> Option<Vec<String>> {
+    let (plan_items, plan) = crate::review::read_plan(ws_root, todo_offered);
+    if !review.should_judge(plan_items, another_iteration) {
+        return None;
+    }
+    review.judge_calls += 1;
+    let ctx = crate::review::Context {
+        brief,
+        request,
+        plan: &plan,
+    };
+    let sent = crate::review::judge_messages(&ctx, review, answer, ws_root);
+    let reply = side_call(
+        client,
+        budget,
+        model_pref,
+        sent,
+        vam_spec::v1::context_hint::Lane::Judge,
+        total_tokens,
+    )
+    .await;
+    match review.after_judge(reply.as_deref()) {
+        crate::review::JudgeStep::SendBack(reasons) => Some(reasons),
+        crate::review::JudgeStep::Finish => None,
     }
 }
 

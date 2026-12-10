@@ -78,8 +78,12 @@ pub struct CompletionExtras {
     /// 1 when this request is the one resample of an invalid call and the run's harness
     /// has `adapter.resampleOnInvalid`; `None` otherwise.
     pub resamples: Option<i64>,
-    /// The model role that served the call (`helper`); `None` for the run's own model (`main`).
+    /// The model role that served the call (`helper`, `advisor`, `judge`); `None` for the run's
+    /// own model (`main`).
     pub role: Option<String>,
+    /// Host-read fact of an advisor or judge call (JA2, JA3): the advisor's trigger
+    /// (`loop_warning`, `repair`, `judge_fail`) or the judge's verdict (`pass`, `fail`, `error`).
+    pub review: Option<String>,
 }
 
 /// Called on a session's first spend-budget refusal (`check_preflight`); the host records
@@ -156,6 +160,10 @@ pub enum ExchangeLane {
     Summary,
     /// A todo recitation note the observer checked.
     Note,
+    /// An advisor exchange the observer recognised: no tools, the fixed advisor prompt (JA-R17).
+    Advisor,
+    /// A judge exchange the observer recognised: no tools, the fixed judge prompt (JA-R24).
+    Judge,
 }
 
 /// Sees every exchange the broker serves. An observer cannot fail a response:
@@ -241,6 +249,10 @@ pub type FallbackSource = Arc<dyn Fn() -> Option<FallbackPlan> + Send + Sync>;
 
 /// The model role a compaction summary goes to (design/judge-advisor.md, JA1).
 pub const ROLE_HELPER: &str = "helper";
+/// The role of an advisor call (JA2).
+pub const ROLE_ADVISOR: &str = "advisor";
+/// The role of a judge call (JA3).
+pub const ROLE_JUDGE: &str = "judge";
 
 /// The run's models, read per request from the run vamd stored (judge-advisor JA1). The guest can
 /// neither set nor read it: it asks for the run's model, and the broker picks a role's model.
@@ -252,14 +264,26 @@ pub struct RolePlan {
     pub run_provider: String,
     /// The helper's model name, when the run has one.
     pub helper: Option<String>,
+    /// The advisor's model name, when the run has one (JA2).
+    pub advisor: Option<String>,
     /// A test node (process-guest) answers role models from the scripted mock, each keeping its
     /// own model id, as fallback does.
     pub serve_as_mock: bool,
 }
 
-/// Where a run's role plan comes from. `None` when the run cannot be read: the request is then
-/// served as before (no gate, no roles).
-pub type RoleSource = Arc<dyn Fn() -> Option<RolePlan> + Send + Sync>;
+/// What the role source found for the session (JA-R21).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleLookup {
+    /// No run is bound to the session: requests are served as before (no gate, no roles).
+    NoRun,
+    /// A run is bound but its spec or model cannot be read: every request is refused.
+    Unreadable,
+    /// The run's model and roles.
+    Plan(RolePlan),
+}
+
+/// Where a run's role plan comes from, read per request.
+pub type RoleSource = Arc<dyn Fn() -> RoleLookup + Send + Sync>;
 
 /// Told when a role's call failed at the provider and the run's own model took the request over:
 /// the role's model, its provider and the role.
@@ -270,6 +294,10 @@ pub type RoleFailureCallback = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 struct RoleHook {
     source: RoleSource,
     on_failure: Option<RoleFailureCallback>,
+    /// Advisor and judge calls this session's broker has taken, made, failed or refused alike
+    /// (JA-R18, JA-R24).
+    advisor_calls: Arc<std::sync::atomic::AtomicU32>,
+    judge_calls: Arc<std::sync::atomic::AtomicU32>,
 }
 
 /// The one switch a task made: the model that failed, the one that took over, and why.
@@ -518,7 +546,12 @@ impl InferenceBrokerServer {
         source: RoleSource,
         on_failure: Option<RoleFailureCallback>,
     ) -> Self {
-        self.roles = Some(RoleHook { source, on_failure });
+        self.roles = Some(RoleHook {
+            source,
+            on_failure,
+            advisor_calls: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            judge_calls: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        });
         self
     }
 
@@ -713,7 +746,24 @@ impl InferenceBrokerServer {
 
         // 2b. The run's model, decided by the host (judge-advisor JA1): a request naming another
         // model is refused before anything is resolved or charged; one naming none gets it.
-        let role_plan = roles.as_ref().and_then(|hook| (hook.source)());
+        let lookup = roles
+            .as_ref()
+            .map(|hook| (hook.source)())
+            .unwrap_or(RoleLookup::NoRun);
+        if lookup == RoleLookup::Unreadable {
+            Self::send_error(
+                correlation_id,
+                VamErrorCode::PermissionDenied,
+                "this run's models cannot be read; nothing is served",
+                &tx,
+            )
+            .await;
+            return Ok(());
+        }
+        let role_plan = match lookup {
+            RoleLookup::Plan(plan) => Some(plan),
+            _ => None,
+        };
         if let Some(plan) = &role_plan {
             let named = req
                 .model_preference
@@ -737,8 +787,108 @@ impl InferenceBrokerServer {
             }
         }
 
+        // 2c. An advisor or judge call (JA2, JA3): vamd picks the model from the run's roles,
+        // strips tools, caps the reply and counts the call. Without a run plan, or for an advisor
+        // call when the run has no advisor, nothing is served.
+        let side_lane = req.context_hint.as_ref().and_then(|h| {
+            if h.lane == vam_spec::v1::context_hint::Lane::Advisor as i32 {
+                Some(ExchangeLane::Advisor)
+            } else if h.lane == vam_spec::v1::context_hint::Lane::Judge as i32 {
+                Some(ExchangeLane::Judge)
+            } else {
+                None
+            }
+        });
+        let mut side_entry: Option<crate::catalog::ModelCatalogEntry> = None;
+        let mut advisor_trigger: Option<&'static str> = None;
+        if let Some(lane) = side_lane {
+            let picked = role_plan.as_ref().and_then(|plan| match lane {
+                ExchangeLane::Advisor => plan.advisor.clone().map(|m| (m, plan.serve_as_mock)),
+                _ => Some((
+                    plan.advisor
+                        .clone()
+                        .unwrap_or_else(|| plan.run_model.clone()),
+                    plan.serve_as_mock,
+                )),
+            });
+            let Some((model, as_mock)) = picked else {
+                Self::send_error(
+                    correlation_id,
+                    VamErrorCode::PermissionDenied,
+                    "this run has no model for that lane",
+                    &tx,
+                )
+                .await;
+                return Ok(());
+            };
+            let (counter, cap, max_tokens) = match (lane, roles.as_ref()) {
+                (ExchangeLane::Advisor, Some(hook)) => (
+                    &hook.advisor_calls,
+                    vam_spec::judge_advisor::ADVISOR_PER_RUN,
+                    vam_spec::judge_advisor::ADVISOR_MAX_TOKENS,
+                ),
+                (_, Some(hook)) => (
+                    &hook.judge_calls,
+                    vam_spec::judge_advisor::JUDGE_PER_RUN,
+                    vam_spec::judge_advisor::JUDGE_MAX_TOKENS,
+                ),
+                (_, None) => {
+                    Self::send_error(
+                        correlation_id,
+                        VamErrorCode::PermissionDenied,
+                        "this run has no model for that lane",
+                        &tx,
+                    )
+                    .await;
+                    return Ok(());
+                }
+            };
+            let taken = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if taken >= cap {
+                Self::send_error(
+                    correlation_id,
+                    VamErrorCode::ResourceExhausted,
+                    &format!("this run has used its {cap} calls on that lane"),
+                    &tx,
+                )
+                .await;
+                return Ok(());
+            }
+            let Some(mut found) = catalog.get(&model).cloned() else {
+                Self::send_error(
+                    correlation_id,
+                    VamErrorCode::PermissionDenied,
+                    &format!("model '{model}' is not in the catalog"),
+                    &tx,
+                )
+                .await;
+                return Ok(());
+            };
+            if as_mock {
+                found.provider = "mock".to_string();
+            }
+            req.tools.clear();
+            if lane == ExchangeLane::Advisor {
+                advisor_trigger = req
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == "user")
+                    .and_then(|m| vam_spec::judge_advisor::trigger_of(&m.content));
+            }
+            let mut pref = req.model_preference.clone().unwrap_or_default();
+            pref.model_name = found.model_name.clone();
+            pref.max_completion_tokens = max_tokens;
+            req.model_preference = Some(pref);
+            side_entry = Some(found);
+        }
+
         // 3. Model catalog resolution
-        let entry = match catalog.resolve(req.model_preference.as_ref(), None) {
+        let entry = match side_entry
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(|| catalog.resolve(req.model_preference.as_ref(), None))
+        {
             Ok(ent) => ent,
             Err(e) => {
                 Self::send_error(
@@ -752,8 +902,9 @@ impl InferenceBrokerServer {
             }
         };
 
-        // 3b. A node pinned to one model (process-guest test nodes) never serves another.
-        if let Some(only) = only_model.as_deref() {
+        // 3b. A node pinned to one model (process-guest test nodes) never serves another. A side
+        // call's model came from the run's roles, served as mock on such a node (JA-R12).
+        if let Some(only) = only_model.as_deref().filter(|_| side_entry.is_none()) {
             if entry.model_name != only {
                 Self::send_error(
                     correlation_id,
@@ -771,7 +922,11 @@ impl InferenceBrokerServer {
 
         // 3c. A task that already switched models stays on the model that took over.
         let mut entry = entry;
-        if let Some(switched) = fallback.as_ref().and_then(FallbackHook::current) {
+        if let Some(switched) = fallback
+            .as_ref()
+            .and_then(FallbackHook::current)
+            .filter(|_| side_entry.is_none())
+        {
             if switched.from == entry.model_name {
                 if let Some(next) = catalog.get(&switched.to) {
                     let mut next = next.clone();
@@ -929,6 +1084,20 @@ impl InferenceBrokerServer {
                 host_lane = lane;
             }
         }
+        // An advisor or judge call is served only when the host itself recognised it (JA-R17,
+        // JA-R24); with no observer nothing is recognised.
+        if let Some(lane) = side_lane {
+            if host_lane != lane {
+                Self::send_error(
+                    correlation_id,
+                    VamErrorCode::PermissionDenied,
+                    "the host did not recognise this advisor or judge request",
+                    &tx,
+                )
+                .await;
+                return Ok(());
+            }
+        }
         // 5c. A model that reads text only gets each image part as a text note (RA-R27). The
         // observer recorded the parts as the guest sent them, so the next request still
         // extends the log.
@@ -936,6 +1105,17 @@ impl InferenceBrokerServer {
         let abort = |observer: &Option<Arc<dyn ExchangeObserver>>| {
             if let Some(observer) = observer {
                 observer.on_abort(exchange_id);
+            }
+        };
+        // A failed advisor or judge call still counts on the receipt (JA-R20, JA-R28).
+        let side_failed = |entry: &crate::catalog::ModelCatalogEntry| {
+            let role = match side_lane {
+                Some(ExchangeLane::Advisor) => ROLE_ADVISOR,
+                Some(ExchangeLane::Judge) => ROLE_JUDGE,
+                _ => return,
+            };
+            if let Some(cb) = roles.as_ref().and_then(|r| r.on_failure.as_ref()) {
+                cb(&entry.model_name, &entry.provider, role);
             }
         };
 
@@ -1061,6 +1241,7 @@ impl InferenceBrokerServer {
                 Ok(stream) => stream,
                 Err(e) => {
                     abort(&observer);
+                    side_failed(&entry);
                     Self::send_error(
                         correlation_id,
                         VamErrorCode::Internal,
@@ -1239,6 +1420,7 @@ impl InferenceBrokerServer {
                 }
                 Err(e) => {
                     abort(&observer);
+                    side_failed(&entry);
                     Self::send_error(
                         correlation_id,
                         VamErrorCode::Internal,
@@ -1351,7 +1533,20 @@ impl InferenceBrokerServer {
                 .then(|| wire.plan.thinking.as_str().to_string()),
             adapter_notes: notes,
             resamples: (is_resample && adapter.resample_on_invalid > 0).then_some(1),
-            role: served_role.map(str::to_string),
+            role: match side_lane {
+                Some(ExchangeLane::Advisor) => Some(ROLE_ADVISOR.to_string()),
+                Some(ExchangeLane::Judge) => Some(ROLE_JUDGE.to_string()),
+                _ => served_role.map(str::to_string),
+            },
+            review: match side_lane {
+                Some(ExchangeLane::Advisor) => advisor_trigger.map(str::to_string),
+                Some(ExchangeLane::Judge) => Some(
+                    vam_spec::judge_advisor::parse_verdict(&accumulated_assistant)
+                        .as_str()
+                        .to_string(),
+                ),
+                _ => None,
+            },
         };
 
         if let Some(ref cb) = completion_callback {
@@ -2813,10 +3008,33 @@ data: [DONE]\n\n";
         observer: Option<ExchangeLane>,
         request: InferenceRequest,
     ) -> (String, Option<ErrorStatus>, Option<String>, Vec<String>) {
+        let out = role_run_with(
+            helper_reply,
+            plan.map(RoleLookup::Plan),
+            observer,
+            vec![request],
+        )
+        .await;
+        let (text, error, role, _) = out.0.into_iter().next().unwrap();
+        (text, error, role, out.1)
+    }
+
+    /// Several requests through one broker (so per-run counters carry); per request the text,
+    /// the error, the completion's role and review; then the failed role calls.
+    #[allow(clippy::type_complexity)]
+    async fn role_run_with(
+        helper_reply: &str,
+        lookup: Option<RoleLookup>,
+        observer: Option<ExchangeLane>,
+        requests: Vec<InferenceRequest>,
+    ) -> (
+        Vec<(String, Option<ErrorStatus>, Option<String>, Option<String>)>,
+        Vec<String>,
+    ) {
         let dir = tempdir().unwrap();
         let sock_path = dir.path().join("rl.sock");
         let listener = UnixListener::bind(&sock_path).unwrap();
-        let roles_seen: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let roles_seen: Arc<Mutex<Vec<(Option<String>, Option<String>)>>> = Arc::default();
         let failures: Arc<Mutex<Vec<String>>> = Arc::default();
         let seen = roles_seen.clone();
         let mut server = InferenceBrokerServer::new(
@@ -2827,16 +3045,18 @@ data: [DONE]\n\n";
         .with_mock_scripts(role_scripts(helper_reply))
         .with_completion_callback(Arc::new(
             move |_m, _p, _pt, _ct, _d, _s, _a, _t, _c, extras: &CompletionExtras| {
-                seen.lock().unwrap().push(extras.role.clone())
+                seen.lock()
+                    .unwrap()
+                    .push((extras.role.clone(), extras.review.clone()))
             },
         ));
         if let Some(lane) = observer {
             server = server.with_exchange_observer(Arc::new(AcceptAll { lane }));
         }
-        if plan.is_some() {
+        if let Some(lookup) = lookup {
             let failed = failures.clone();
             server = server.with_roles(
-                Arc::new(move || plan.clone()),
+                Arc::new(move || lookup.clone()),
                 Some(Arc::new(move |model: &str, _p: &str, role: &str| {
                     failed.lock().unwrap().push(format!("{role}:{model}"))
                 })),
@@ -2850,35 +3070,49 @@ data: [DONE]\n\n";
         });
         let client = UnixStream::connect(&sock_path).await.unwrap();
         let (mut reader, mut writer) = tokio::io::split(client);
-        let mut payload = Vec::new();
-        request.encode(&mut payload).unwrap();
-        for f in split_payload(&payload, 7, FrameType::StreamInference) {
-            f.write_to(&mut writer).await.unwrap();
-        }
-        let mut text = String::new();
-        let mut error = None;
-        loop {
-            let f = Frame::read_from(&mut reader).await.unwrap();
-            let chunk = StreamChunk::decode(&f.payload).unwrap();
-            if !chunk.payload.is_empty() {
-                let resp = InferenceResponseChunk::decode(chunk.payload.as_ref()).unwrap();
-                text.push_str(&resp.delta);
-                error = error.or(resp.error);
+        let mut results = Vec::new();
+        for (i, request) in requests.into_iter().enumerate() {
+            let served_before = roles_seen.lock().unwrap().len();
+            let mut payload = Vec::new();
+            request.encode(&mut payload).unwrap();
+            for f in split_payload(&payload, 7 + i as u32, FrameType::StreamInference) {
+                f.write_to(&mut writer).await.unwrap();
             }
-            if chunk.end_of_message {
-                break;
+            let mut text = String::new();
+            let mut error = None;
+            loop {
+                let f = Frame::read_from(&mut reader).await.unwrap();
+                let chunk = StreamChunk::decode(&f.payload).unwrap();
+                if !chunk.payload.is_empty() {
+                    let resp = InferenceResponseChunk::decode(chunk.payload.as_ref()).unwrap();
+                    text.push_str(&resp.delta);
+                    error = error.or(resp.error);
+                }
+                if chunk.end_of_message {
+                    break;
+                }
             }
-        }
-        // The completion callback runs after the end frame: give it a moment.
-        for _ in 0..50 {
-            if !roles_seen.lock().unwrap().is_empty() || error.is_some() {
-                break;
+            // The completion callback runs after the end frame: give it a moment.
+            for _ in 0..50 {
+                if roles_seen.lock().unwrap().len() > served_before || error.is_some() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let (role, review) = if roles_seen.lock().unwrap().len() > served_before {
+                roles_seen
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                (None, None)
+            };
+            results.push((text, error, role, review));
         }
-        let role = roles_seen.lock().unwrap().first().cloned().flatten();
         let failed = failures.lock().unwrap().clone();
-        (text, error, role, failed)
+        (results, failed)
     }
 
     fn plan_with_helper() -> RolePlan {
@@ -2886,6 +3120,7 @@ data: [DONE]\n\n";
             run_model: FIRST.to_string(),
             run_provider: "mock".to_string(),
             helper: Some(HELPER.to_string()),
+            advisor: None,
             serve_as_mock: true,
         }
     }
@@ -3003,5 +3238,170 @@ data: [DONE]\n\n";
         assert_eq!(text, "from the main model");
         assert_eq!(role, None);
         assert!(failed.is_empty());
+    }
+
+    // ---- judge-advisor JA2 and JA3: advisor and judge lanes ----
+
+    fn plan_with_advisor(advisor: Option<&str>) -> RolePlan {
+        RolePlan {
+            run_model: FIRST.to_string(),
+            run_provider: "mock".to_string(),
+            helper: None,
+            advisor: advisor.map(str::to_string),
+            serve_as_mock: true,
+        }
+    }
+
+    /// A request on `lane` with the fixed prompt and one tool offered.
+    fn side_request(lane: vam_spec::v1::context_hint::Lane, body: &str) -> InferenceRequest {
+        let system = if lane == vam_spec::v1::context_hint::Lane::Advisor {
+            vam_spec::judge_advisor::ADVISOR_PROMPT
+        } else {
+            vam_spec::judge_advisor::JUDGE_PROMPT
+        };
+        let mut request = role_request(FIRST, false);
+        request.messages = vec![
+            ChatMessage {
+                role: "system".to_string(),
+                content: system.to_string(),
+                tool_calls: vec![],
+                tool_call_id: String::new(),
+                images: Vec::new(),
+            },
+            ChatMessage {
+                role: "user".to_string(),
+                content: format!("mock-script:rl {body}"),
+                tool_calls: vec![],
+                tool_call_id: String::new(),
+                images: Vec::new(),
+            },
+        ];
+        request.tools = vec![vam_spec::v1::ToolSpec {
+            name: "write_file".to_string(),
+            description: "w".to_string(),
+            ..Default::default()
+        }];
+        request.context_hint = Some(vam_spec::v1::ContextHint {
+            lane: lane as i32,
+            ..Default::default()
+        });
+        request
+    }
+
+    #[tokio::test]
+    async fn an_advisor_call_goes_to_the_runs_advisor_with_its_trigger() {
+        let (out, _) = role_run_with(
+            r#"{"text": "try splitting by platform"}"#,
+            Some(RoleLookup::Plan(plan_with_advisor(Some(HELPER)))),
+            Some(ExchangeLane::Advisor),
+            vec![side_request(
+                vam_spec::v1::context_hint::Lane::Advisor,
+                "stuck\nTrigger: repair",
+            )],
+        )
+        .await;
+        let (text, error, role, review) = &out[0];
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(text, "try splitting by platform");
+        assert_eq!(role.as_deref(), Some(ROLE_ADVISOR));
+        assert_eq!(review.as_deref(), Some("repair"));
+    }
+
+    #[tokio::test]
+    async fn an_advisor_call_without_an_advisor_or_host_recognition_is_refused() {
+        for (plan, lane) in [
+            (plan_with_advisor(None), Some(ExchangeLane::Advisor)),
+            (plan_with_advisor(Some(HELPER)), Some(ExchangeLane::Main)),
+            (plan_with_advisor(Some(HELPER)), None),
+        ] {
+            let (out, _) = role_run_with(
+                r#"{"text": "advice"}"#,
+                Some(RoleLookup::Plan(plan)),
+                lane,
+                vec![side_request(vam_spec::v1::context_hint::Lane::Advisor, "x")],
+            )
+            .await;
+            let error = out[0].1.clone().expect("refused");
+            assert_eq!(error.code, VamErrorCode::PermissionDenied as i32);
+            assert!(out[0].0.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_judge_runs_on_the_runs_model_without_an_advisor_and_its_verdict_is_read() {
+        let (out, _) = role_run_with(
+            r#"{"text": "unused"}"#,
+            Some(RoleLookup::Plan(plan_with_advisor(None))),
+            Some(ExchangeLane::Judge),
+            vec![side_request(
+                vam_spec::v1::context_hint::Lane::Judge,
+                "check",
+            )],
+        )
+        .await;
+        let (text, error, role, review) = &out[0];
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(text, "from the main model");
+        assert_eq!(role.as_deref(), Some(ROLE_JUDGE));
+        // "from the main model" is not the JSON asked for.
+        assert_eq!(review.as_deref(), Some("error"));
+    }
+
+    #[tokio::test]
+    async fn the_judge_runs_on_the_advisor_when_there_is_one() {
+        let (out, _) = role_run_with(
+            r#"{"text": "{\"verdict\":\"pass\"}"}"#,
+            Some(RoleLookup::Plan(plan_with_advisor(Some(HELPER)))),
+            Some(ExchangeLane::Judge),
+            vec![side_request(
+                vam_spec::v1::context_hint::Lane::Judge,
+                "check",
+            )],
+        )
+        .await;
+        assert_eq!(out[0].3.as_deref(), Some("pass"));
+    }
+
+    #[tokio::test]
+    async fn advisor_calls_stop_at_the_run_cap() {
+        let cap = vam_spec::judge_advisor::ADVISOR_PER_RUN as usize;
+        let requests = (0..=cap)
+            .map(|_| side_request(vam_spec::v1::context_hint::Lane::Advisor, "x"))
+            .collect();
+        let (out, _) = role_run_with(
+            r#"{"text": "advice"}"#,
+            Some(RoleLookup::Plan(plan_with_advisor(Some(HELPER)))),
+            Some(ExchangeLane::Advisor),
+            requests,
+        )
+        .await;
+        assert!(out[..cap].iter().all(|r| r.1.is_none()));
+        let last = out[cap].1.clone().expect("over the cap");
+        assert_eq!(last.code, VamErrorCode::ResourceExhausted as i32);
+    }
+
+    /// JA-R21: a run whose models cannot be read gets nothing served, named model or not.
+    #[tokio::test]
+    async fn an_unreadable_run_is_refused_every_request() {
+        for model in [FIRST, ""] {
+            let (out, _) = role_run_with(
+                r#"{"text": "x"}"#,
+                Some(RoleLookup::Unreadable),
+                Some(ExchangeLane::Main),
+                vec![role_request(model, false)],
+            )
+            .await;
+            let error = out[0].1.clone().expect("refused");
+            assert_eq!(error.code, VamErrorCode::PermissionDenied as i32);
+        }
+        // With no run bound, requests are served as before.
+        let (out, _) = role_run_with(
+            r#"{"text": "x"}"#,
+            Some(RoleLookup::NoRun),
+            Some(ExchangeLane::Main),
+            vec![role_request(FIRST, false)],
+        )
+        .await;
+        assert!(out[0].1.is_none(), "{:?}", out[0].1);
     }
 }

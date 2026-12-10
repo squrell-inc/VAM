@@ -54,6 +54,12 @@ message ContextHint {
     // is not part of the conversation. The host checks it and records it on
     // its own lane; the main lane never carries it.
     LANE_NOTE = 3;
+    // A fresh-context call to the run's advisor (judge-advisor JA2): no tools, the fixed advisor
+    // prompt. vamd classifies it itself and picks the model from the run's roles.
+    LANE_ADVISOR = 4;
+    // A fresh-context check before finish (judge-advisor JA3): no tools, the fixed judge prompt.
+    // Served on the run's advisor, else the run's model; vamd reads the verdict itself.
+    LANE_JUDGE = 5;
   }
   Lane lane = 1;
   // Index, among the request's messages after the system message, of the first

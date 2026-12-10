@@ -38,5 +38,4 @@ mock:
     reply: { toolCall: { name: write_file, args: { path: note.txt, content: fern } } }
   - when: { step: spin }
     reply: { toolCall: { name: read_file, args: { path: note.txt } } }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active

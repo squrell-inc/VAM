@@ -10,6 +10,15 @@ proves:
   - compaction-keeps-an-early-correction
   - follow-up-after-compaction
   - invalid-call-is-resampled-once-before-a-typed-error
+  - the-advisor-helps-after-a-loop-warning
+  - the-advisor-helps-before-the-repair-budget-ends
+  - a-run-without-an-advisor-never-escalates
+  - a-failing-advisor-leaves-the-run-as-it-was
+  - the-judge-passes-a-good-deliverable
+  - the-judge-sends-work-back-once
+  - a-short-answer-is-not-judged
+  - a-failing-judge-lets-the-run-finish
+  - a-run-without-the-judge-finishes-as-before
   - tool-descriptions-carry-one-example-when-enabled
   - crates/vam-runtime/src/skill_index.rs::generate_is_sorted_unique_and_escaped
   - a-loaded-skill-comes-back-in-the-tool-result-not-the-system-prompt
@@ -72,6 +81,12 @@ a model ([Inference](/runtime/inference/)); the catalog never applies it on its 
 | `adapter.resampleOnInvalid` | one resample at a higher temperature for an invalid call, labelled `resample` (`src/resample.rs:26`) | `invalid-call-is-resampled-once-before-a-typed-error` |
 | `tools.examples` | one `Example:` line on each built-in tool description | `tool-descriptions-carry-one-example-when-enabled` |
 | `human.jig` | offers the `show` tool ([Jig](/runtime/jig/)) | `progress-shows-while-the-task-runs` |
+| `loop.escalate` | when the loop detector warns, or a tool's invalid-call streak is one below a repair budget of 2 or more, the guest asks the agent's advisor model once, with no tools, and adds its answer as one message starting `Advice from a stronger model (not from the person):` (`src/review.rs`). At most 3 calls a task; vamd refuses past 10 a run. vamd stores it on when the agent names an advisor and the caller left it unset, and always off when there is no advisor. A failed call changes nothing | `the-advisor-helps-after-a-loop-warning`, `the-advisor-helps-before-the-repair-budget-ends`, `a-run-without-an-advisor-never-escalates`, `a-failing-advisor-leaves-the-run-as-it-was` |
+| `loop.verifyBeforeFinish` | off by default. Before a task that published a page or keeps a plan of two or more items finishes, a judge with no tools checks the answer, plan, pages and evidence; it runs on the advisor model, else the run's model. A first `fail` sends its reasons back once (and asks the advisor, when there is one); the next finish is judged once more and then ends. A failed judge call lets the task finish. At most 2 calls a task, 6 a run | `the-judge-passes-a-good-deliverable`, `the-judge-sends-work-back-once`, `a-short-answer-is-not-judged`, `a-failing-judge-lets-the-run-finish`, `a-run-without-the-judge-finishes-as-before` |
+
+vamd decides which model serves an advisor or judge request: it serves one only when the request offers no
+tools and starts with the fixed advisor or judge prompt, records it on its own `advisor` or `judge` lane of the
+thread log (the main conversation is untouched), and caps the reply at 1,024 or 512 tokens.
 
 The receipt printing is proved by `harness-switches-print-on-the-receipt` and, for a named profile,
 `named-profile-prints-on-the-receipt-with-its-own-digest`.

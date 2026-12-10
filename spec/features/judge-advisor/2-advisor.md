@@ -44,8 +44,8 @@ the calls on the receipt.
 `inputs.harness` has no `loop.escalate` key THE SYSTEM SHALL write `loop.escalate: true` into the
 run's stored harness (so the receipt shows it); WHEN the run has no advisor it SHALL store
 `loop.escalate: false` whatever the caller sent. `rule_for("loop.escalate")` becomes `Free`.
-Proves: the-advisor-helps-after-a-loop-warning, a-run-without-an-advisor-never-escalates; unit tests: rule_for, the harness.rs not-built list updated
-Status: pending
+Proves: the-advisor-helps-after-a-loop-warning, a-run-without-an-advisor-never-escalates; harness.rs `escalate_and_verify_before_finish_are_free_switches_off_by_default`
+Status: met
 
 **JA-R15** WHEN `loop.escalate` is on and the loop detector warns, or a tool's invalid-call streak
 reaches one below `calls.repairBudget` THE SYSTEM SHALL, after that round's tool results are in, send one request labelled `LANE_ADVISOR`
@@ -56,13 +56,13 @@ offered), the last 3 rounds (results capped at 2 KB each), and the trigger, with
 repair trigger needs `calls.repairBudget` of 2 or more and fires once per streak; a warning and a
 repair trigger in the same round make one call recording one trigger (`loop_warning`).
 Proves: the-advisor-helps-after-a-loop-warning, the-advisor-helps-before-the-repair-budget-ends
-Status: pending
+Status: met
 
 **JA-R16** WHEN the advisor answers THE SYSTEM SHALL add its text as one user-role harness message
 beginning `Advice from a stronger model (not from the person):`, after the loop warning observation
 where there is one, and carry on; the advice SHALL never be ingested as memory.
 Proves: the-advisor-helps-after-a-loop-warning
-Status: pending
+Status: met
 
 **JA-R17** WHEN the broker receives a request labelled `LANE_ADVISOR` THE SYSTEM SHALL serve it only
 when the thread recorder classifies it `ExchangeLane::Advisor` (no tools, and the first system
@@ -71,34 +71,34 @@ message equals the fixed advisor prompt exactly) and the host-read `RolePlan` (w
 tokens and spend checked like any call, and is recorded on its own `advisor` lane with parent
 `main`, never moving the main head or counting as a divergence. Otherwise it SHALL refuse with
 `PERMISSION_DENIED` and call no provider.
-Proves: unit tests in broker.rs and thread_recorder.rs (named at build); a-run-without-an-advisor-never-escalates
-Status: pending
+Proves: broker.rs `an_advisor_call_goes_to_the_runs_advisor_with_its_trigger`, `an_advisor_call_without_an_advisor_or_host_recognition_is_refused`; thread_recorder tests `advisor_and_judge_exchanges_get_their_own_lanes_and_never_move_main`; a-run-without-an-advisor-never-escalates
+Status: met
 
 **JA-R18** WHEN a task has already made 3 advisor calls (made, failed or refused all count), or the
 run 10, THE SYSTEM SHALL make no more: the guest stops asking, and the broker refuses past 10 with
 `RESOURCE_EXHAUSTED`. The run cap lives in the session's broker state, so it holds across a park;
 the guest's per-task count restarts on resume.
-Proves: unit tests (guest counter, broker cap)
-Status: pending
+Proves: review.rs `the_advisor_stops_at_three_calls_a_task_and_never_without_escalate`; broker.rs `advisor_calls_stop_at_the_run_cap`
+Status: met
 
 **JA-R19** WHEN an advisor call fails, times out, is refused, or is skipped by the spend pre-flight THE
 SYSTEM SHALL carry on exactly as it would have with no advisor (the loop warning stays; the repair budget still ends the task when reached).
 Proves: a-failing-advisor-leaves-the-run-as-it-was
-Status: pending
+Status: met
 
 **JA-R20** WHEN a receipt is built for a run that called the advisor THE SYSTEM SHALL show an
 `advisor` model row with its cost and set `review.advisor_calls` (int32) and `review.advisor_triggers` (repeated string: `loop_warning`,
 `repair` in JA2; JA3 adds `judge_fail`), from host records only.
 Proves: the-advisor-helps-after-a-loop-warning
 Contract: proto vam.v1.RunReceipt
-Status: pending
+Status: met
 
 **JA-R21** WHEN the broker's role source answers `Unreadable` (the session is bound to a run but its
 spec or model cannot be read) THE SYSTEM SHALL refuse every request with `PERMISSION_DENIED`,
 named model or not; WHEN it answers `NoRun` (no run is bound to the session) requests keep today's
 behaviour. `RoleSource` returns `NoRun`, `Unreadable` or `Plan` instead of an `Option`.
-Proves: unit test in broker.rs
-Status: pending
+Proves: broker.rs `an_unreadable_run_is_refused_every_request`
+Status: met
 
 ## New scenarios (W0)
 

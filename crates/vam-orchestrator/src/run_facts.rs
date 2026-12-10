@@ -129,8 +129,10 @@ pub struct ModelUsage<'a> {
     pub cache_write_tokens: i64,
     /// True when the provider reported cache fields for the call, even as 0.
     pub cache_reported: bool,
-    /// `main`, or the model role that served the call (`helper`).
+    /// `main`, or the model role that served the call (`helper`, `advisor`, `judge`).
     pub role: &'a str,
+    /// The advisor's trigger or the judge's verdict, read by the host (JA2, JA3).
+    pub review: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +151,8 @@ pub struct RunModelFact {
     pub cache_reported_calls: i64,
     /// `main`, or the model role that served these calls (judge-advisor JA1).
     pub role: String,
+    /// Advisor triggers or judge verdicts of these calls, in call order (JA2, JA3).
+    pub reviews: Vec<String>,
 }
 
 /// Who asked for the run, when it started and ended, and what was recorded.
@@ -340,6 +344,14 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     // IT-2.4: the rate-limit setting a run started under. NULL on rows written before it.
     add_column_if_missing(connection, "run_isolation", "rate_limits", "TEXT")?;
     add_run_models_role(connection)?;
+    // JA2, JA3: host-read facts of advisor and judge calls (triggers, verdicts), comma-joined in
+    // call order on that role's row; empty on every other row.
+    add_column_if_missing(
+        connection,
+        "run_models",
+        "reviews",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
     Ok(())
 }
 
@@ -562,8 +574,8 @@ impl SqliteWorkflowStore {
             "INSERT INTO run_models
                (run_id, model, provider, endpoint_host, calls, prompt_tokens,
                 completion_tokens, first_at, last_at, cost_micro, model_id,
-                cache_read_tokens, cache_write_tokens, cache_reported_calls, role)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                cache_read_tokens, cache_write_tokens, cache_reported_calls, role, reviews)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT (run_id, model, provider, endpoint_host, role) DO UPDATE SET
                calls = calls + 1,
                prompt_tokens = prompt_tokens + excluded.prompt_tokens,
@@ -574,6 +586,9 @@ impl SqliteWorkflowStore {
                cache_reported_calls = cache_reported_calls + excluded.cache_reported_calls,
                model_id = CASE WHEN excluded.model_id <> '' THEN excluded.model_id
                                ELSE model_id END,
+               reviews = CASE WHEN excluded.reviews = '' THEN reviews
+                              WHEN reviews = '' THEN excluded.reviews
+                              ELSE reviews || ',' || excluded.reviews END,
                last_at = excluded.last_at",
             params![
                 usage.run_id,
@@ -592,7 +607,8 @@ impl SqliteWorkflowStore {
                     "main"
                 } else {
                     usage.role
-                }
+                },
+                usage.review.unwrap_or("")
             ],
         )?;
         Ok(())
@@ -786,7 +802,7 @@ impl SqliteWorkflowStore {
         let mut models_stmt = connection.prepare(
             "SELECT model, provider, endpoint_host, calls, prompt_tokens, completion_tokens,
                     first_at, last_at, cache_read_tokens, cache_write_tokens,
-                    cache_reported_calls, role
+                    cache_reported_calls, role, reviews
              FROM run_models WHERE run_id = ?1
              ORDER BY CASE role WHEN 'main' THEN 0 ELSE 1 END, first_at, model, provider",
         )?;
@@ -805,6 +821,12 @@ impl SqliteWorkflowStore {
                     cache_write_tokens: row.get(9)?,
                     cache_reported_calls: row.get(10)?,
                     role: row.get(11)?,
+                    reviews: row
+                        .get::<_, String>(12)?
+                        .split(',')
+                        .filter(|r| !r.is_empty())
+                        .map(str::to_string)
+                        .collect(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1299,6 +1321,7 @@ mod run_facts {
             cache_write_tokens: 0,
             cache_reported: false,
             role: "main",
+            review: None,
         }
     }
 

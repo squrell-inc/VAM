@@ -25,5 +25,4 @@ mock:
     reply: { text: '{"verdict":"fail","reasons":["must never be asked"]}' }
   - when: { step: ask }
     reply: { text: "Four." }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active
