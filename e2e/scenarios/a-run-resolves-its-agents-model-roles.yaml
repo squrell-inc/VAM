@@ -1,0 +1,32 @@
+id: a-run-resolves-its-agents-model-roles
+title: A helper named by its record id resolves to the record's model on the node's allowed list
+description: >
+  The operator allows mock-model and openai/gpt-4o. The agent names its helper by the record id
+  openai--gpt-4o; the run resolves it to the model name and the summary goes to it.
+tags: [chat, context]
+needs: process
+given:
+  - org-admin
+  - agent-with-a-helper-by-record-id
+when:
+  - set-node: { allowedModels: ["mock-model", "openai/gpt-4o"], defaultModel: mock-model }
+  - chat: "e2e-step:first Save the note"
+  - chat: { text: "e2e-step:next Now write the report", thread: continue }
+then:
+  - expect: { run: succeeded }
+  - expect: { event: context.compacted }
+  - expect: { receipt: { fields: { receipt.model.1.name: openai/gpt-4o, receipt.model.1.role: helper, receipt.review.roleNotes: [] } } }
+guards:
+  - vam:crates/vam-orchestrator/src/allowed_models.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { model: openai/gpt-4o, contains: "[context compaction]" }
+    reply: { text: "Summary: the note was saved." }
+  - when: { step: next }
+    reply: { text: "Report written." }
+  - when: { step: first, stepStart: true }
+    reply: { text: Saved., fillerBytes: 200000 }
+expectFail: { step: given, class: product }
+status: pending

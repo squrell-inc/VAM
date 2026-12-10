@@ -1,0 +1,31 @@
+id: a-caller-cannot-set-model-roles
+title: A caller cannot give a run a helper by sending model_roles
+description: >
+  The run's inputs carry a model_roles value the caller wrote. The agent names no roles, so the
+  host removes it: the summary stays on the run's own model.
+tags: [chat, context, permissions]
+needs: process
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:first Save the note", inputs: { model_roles: { helper: claude-haiku-5-5 } } }
+  - chat: { text: "e2e-step:next Now write the report", thread: continue, inputs: { model_roles: { helper: claude-haiku-5-5 } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { event: context.compacted }
+  - expect: { receipt: { fields: { receipt.model.0.name: mock-model, receipt.model.1: { absent: true } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/allowed_models.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { contains: "[context compaction]" }
+    reply: { text: "Summary: the note was saved." }
+  - when: { step: next }
+    reply: { text: "Report written." }
+  - when: { step: first, stepStart: true }
+    reply: { text: Saved., fillerBytes: 200000 }
+expectFail: { step: then.2, class: product }
+status: pending

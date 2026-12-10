@@ -1,0 +1,13 @@
+piece: agent-extending-model-roles
+kind: agent
+release: true
+requires: [agent-with-model-roles]
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that extends one with model roles
+    description: Plain chat agent that extends the agent with a helper and sets no roles of its own
+    role: Tester
+    systemInstructions: Answer briefly. Finish with task_complete.
+    allowAnyPlaybook: true
+    extends: { resourceId: { urn: "{{urn:agent-with-model-roles}}" } }

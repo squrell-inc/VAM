@@ -1,0 +1,26 @@
+id: a-role-model-off-the-allowlist-is-dropped-and-the-run-goes-on
+title: Model roles the node does not allow are left out, and the run still starts and finishes
+description: >
+  The operator allows only mock-model. The agent's helper and advisor are not on the list, so
+  both are left out with a fixed line each on the receipt, and the run uses one model.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-model-roles
+when:
+  - set-node: { allowedModels: ["mock-model"], defaultModel: mock-model }
+  - chat: "e2e-step:hi Say hi"
+then:
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.model.0.name: mock-model, receipt.model.1: { absent: true }, receipt.review.roleNotes.0: "helper claude-haiku-5-5 is not allowed on this node; not used", receipt.review.roleNotes.1: "advisor claude-sonnet-5-5 is not allowed on this node; not used" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/allowed_models.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: hi }
+    reply: { text: hi }
+expectFail: { step: given, class: product }
+status: pending
