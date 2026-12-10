@@ -190,6 +190,9 @@ pub struct Context {
     pub file_memory: bool,
     pub recite_todo: bool,
     pub reminders: bool,
+    /// Run recall (RC1): the `memory` run kind asks vamd for a cleared result the VM has no copy
+    /// of, answered from the thread log. On by default; off keeps the VM-only answers (RC-R12).
+    pub recall_from_log: bool,
 }
 
 impl Default for Context {
@@ -201,6 +204,7 @@ impl Default for Context {
             file_memory: false,
             recite_todo: false,
             reminders: true,
+            recall_from_log: true,
         }
     }
 }
@@ -381,6 +385,8 @@ fn rule_for(path: &str) -> Rule {
         | "loop.identicalErrors"
         | "context.reciteTodo"
         | "context.reminders"
+        // Built in run recall RC1: with it off, the run kind answers from VM copies only.
+        | "context.recallFromLog"
         // Built in AR-3.9: with it on, the agent is offered `show`.
         | "human.jig"
         // Built in self-aware S3: with it on, the agent is offered `propose_change`.
@@ -1139,12 +1145,13 @@ mod tests {
     fn base_digest_is_the_published_one() {
         // Changed when `reliability.journal` became fixed `true` (the effect journal is always on),
         // when `human.proposeChange` was added (self-aware S3) and when `sampling.maxOutputTokens`
-        // became 0, the model's cap (HB1); runs recorded before keep the digest they ran under.
+        // became 0, the model's cap (HB1), and when `context.recallFromLog` was added (run recall
+        // RC1); runs recorded before keep the digest they ran under.
         let r = resolve(json!({})).unwrap();
         let rec = Harness::record(&r).unwrap();
         assert_eq!(
             rec["digest"],
-            "sha256:9fd05b9bf45d48562ca4415dce1955f3d9c39f1e65a992ebc800957bdbc76741"
+            "sha256:69c37fcdd66a85dcce89241388bd955a22633182550dd9c289e869fa11549e00"
         );
         let named = resolve(json!({"profile": "base"})).unwrap();
         assert_eq!(Harness::record(&named).unwrap()["digest"], rec["digest"]);
