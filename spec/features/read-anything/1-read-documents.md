@@ -4,7 +4,8 @@ code: RA
 lane: feat/read-anything
 phase: RA1
 title: Read documents
-status: verified
+status: shipped
+shipped: 2026-12-10
 verified_at: 2026-12-10  # W0 VAM #391, W1 VAM #396; 5 scenarios active and green; spec review passed with notes, findings fixed in #396
 approved_by: coordinator (Roshan's harness delegation, 2026-12-09 20:00Z)
 approved_at: 2026-12-10

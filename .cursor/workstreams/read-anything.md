@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: read-anything
-current_phase: release
+current_phase: shipped
 branch: feat/read-anything
 design_docs:
   - design/read-anything.md          # approved 2026-12-10

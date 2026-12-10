@@ -4,7 +4,8 @@ code: RA
 lane: feat/read-anything
 phase: RA2
 title: See pages and images
-status: verified
+status: shipped
+shipped: 2026-12-10
 verified_at: 2026-12-10  # W0 VAM #400, build VAM #404 (W1+W2 folded); 4 scenarios active and green; spec review passed with notes, fallback gate fixed in #404
 approved_by: coordinator (Roshan's harness delegation, 2026-12-09 20:00Z)
 approved_at: 2026-12-10
