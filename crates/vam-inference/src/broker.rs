@@ -145,16 +145,30 @@ pub struct ExchangeRefusal {
     pub message: String,
 }
 
+/// The host's own classification of an exchange, decided by the observer from its own record
+/// (judge-advisor JA-R13). The guest's `ContextHint` is only a claim: a summary is `Summary` only
+/// when the observer verified it, and only then may the broker send it to a role's model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExchangeLane {
+    /// An ordinary model call, or any label the observer did not verify.
+    Main,
+    /// A compaction summary exchange the observer checked against its record.
+    Summary,
+    /// A todo recitation note the observer checked.
+    Note,
+}
+
 /// Sees every exchange the broker serves. An observer cannot fail a response:
 /// `on_response` and `on_abort` return nothing. It can refuse a *request* the
 /// host cannot record (a full thread log); the broker then answers the guest
 /// with a typed error and never calls the provider or charges the budget.
 pub trait ExchangeObserver: Send + Sync {
-    /// Awaited before the request goes to the provider. `Err` refuses it.
+    /// Awaited before the request goes to the provider. `Err` refuses it; `Ok` carries the host's
+    /// classification of the exchange.
     fn on_request(
         &self,
         request: ExchangeRequest,
-    ) -> futures_util::future::BoxFuture<'_, Result<(), ExchangeRefusal>>;
+    ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>>;
     /// Awaited before the final `end_of_message` frame is sent, so the response
     /// is durable before the guest can act on it.
     fn on_response(&self, response: ExchangeResponse) -> futures_util::future::BoxFuture<'_, ()>;
@@ -887,6 +901,8 @@ impl InferenceBrokerServer {
         // 5b. The observer sees the request as the provider will, before it is sent.
         let observer = exchange.as_ref().map(|(o, _)| o.clone());
         let exchange_id = exchange.as_ref().map(|(_, id)| *id).unwrap_or(0);
+        // The host's classification of this exchange; with no observer nothing is verified.
+        let mut host_lane = ExchangeLane::Main;
         if let Some(observer) = &observer {
             let seen = observer
                 .on_request(ExchangeRequest {
@@ -908,6 +924,9 @@ impl InferenceBrokerServer {
                 )
                 .await;
                 return Ok(());
+            }
+            if let Ok(lane) = seen {
+                host_lane = lane;
             }
         }
         // 5c. A model that reads text only gets each image part as a text note (RA-R27). The
@@ -962,17 +981,13 @@ impl InferenceBrokerServer {
             }
             wire
         };
-        // 5d. A compaction summary the observer checked goes to the run's helper (JA1). Only a
-        // request the observer accepted reaches here, so the summary label has been verified. If
-        // the helper fails before its first byte, the run's own model takes the request over.
+        // 5d. A compaction summary goes to the run's helper (JA1) only when the host itself
+        // classified the exchange as a verified summary (JA-R13) and the host-read role plan names
+        // a helper. The guest's hint is never read here. If the helper fails before its first
+        // byte, the run's own model takes the request over.
         let mut served_role: Option<&'static str> = None;
         let mut helper_stream = None;
-        let summary_checked = observer.is_some()
-            && req
-                .context_hint
-                .as_ref()
-                .is_some_and(|h| h.lane == vam_spec::v1::context_hint::Lane::Summary as i32);
-        if summary_checked {
+        if host_lane == ExchangeLane::Summary {
             if let Some((plan_roles, helper)) = role_plan
                 .as_ref()
                 .and_then(|p| p.helper.as_ref().map(|h| (p, h.clone())))
@@ -1584,7 +1599,7 @@ mod tests {
         fn on_request(
             &self,
             request: ExchangeRequest,
-        ) -> futures_util::future::BoxFuture<'_, Result<(), ExchangeRefusal>> {
+        ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>> {
             Box::pin(async move {
                 self.events.lock().unwrap().push("request".into());
                 self.requests.lock().unwrap().push(request);
@@ -1594,7 +1609,7 @@ mod tests {
                         message: "the thread log is full".into(),
                     });
                 }
-                Ok(())
+                Ok(ExchangeLane::Main)
             })
         }
 
@@ -2007,8 +2022,8 @@ data: [DONE]\n\n";
         fn on_request(
             &self,
             _request: ExchangeRequest,
-        ) -> futures_util::future::BoxFuture<'_, Result<(), ExchangeRefusal>> {
-            Box::pin(async { Ok(()) })
+        ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>> {
+            Box::pin(async { Ok(ExchangeLane::Main) })
         }
         fn on_response(
             &self,
@@ -2730,13 +2745,17 @@ data: [DONE]\n\n";
 
     const HELPER: &str = "openai/gpt-4o";
 
-    struct AcceptAll;
+    /// Accepts every request and classifies it as `lane`, as a recorder would after its checks.
+    struct AcceptAll {
+        lane: ExchangeLane,
+    }
     impl ExchangeObserver for AcceptAll {
         fn on_request(
             &self,
             _request: ExchangeRequest,
-        ) -> futures_util::future::BoxFuture<'_, Result<(), ExchangeRefusal>> {
-            Box::pin(async { Ok(()) })
+        ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>> {
+            let lane = self.lane;
+            Box::pin(async move { Ok(lane) })
         }
         fn on_response(
             &self,
@@ -2791,7 +2810,7 @@ data: [DONE]\n\n";
     async fn role_run(
         helper_reply: &str,
         plan: Option<RolePlan>,
-        observer: bool,
+        observer: Option<ExchangeLane>,
         request: InferenceRequest,
     ) -> (String, Option<ErrorStatus>, Option<String>, Vec<String>) {
         let dir = tempdir().unwrap();
@@ -2811,8 +2830,8 @@ data: [DONE]\n\n";
                 seen.lock().unwrap().push(extras.role.clone())
             },
         ));
-        if observer {
-            server = server.with_exchange_observer(Arc::new(AcceptAll));
+        if let Some(lane) = observer {
+            server = server.with_exchange_observer(Arc::new(AcceptAll { lane }));
         }
         if plan.is_some() {
             let failed = failures.clone();
@@ -2876,7 +2895,7 @@ data: [DONE]\n\n";
         let (text, error, _, _) = role_run(
             r#"{"text": "from the helper"}"#,
             Some(plan_with_helper()),
-            true,
+            Some(ExchangeLane::Main),
             role_request(HELPER, false),
         )
         .await;
@@ -2895,7 +2914,7 @@ data: [DONE]\n\n";
         let (text, error, role, _) = role_run(
             r#"{"text": "from the helper"}"#,
             Some(plan_with_helper()),
-            true,
+            Some(ExchangeLane::Main),
             role_request("", false),
         )
         .await;
@@ -2909,7 +2928,7 @@ data: [DONE]\n\n";
         let (text, error, role, _) = role_run(
             r#"{"text": "from the helper"}"#,
             Some(plan_with_helper()),
-            true,
+            Some(ExchangeLane::Summary),
             role_request(FIRST, true),
         )
         .await;
@@ -2919,7 +2938,7 @@ data: [DONE]\n\n";
         let (text, _, role, _) = role_run(
             r#"{"text": "from the helper"}"#,
             Some(plan_with_helper()),
-            true,
+            Some(ExchangeLane::Main),
             role_request(FIRST, false),
         )
         .await;
@@ -2932,7 +2951,7 @@ data: [DONE]\n\n";
         let (text, _, role, _) = role_run(
             r#"{"text": "from the helper"}"#,
             Some(plan_with_helper()),
-            false,
+            None,
             role_request(FIRST, true),
         )
         .await;
@@ -2945,7 +2964,7 @@ data: [DONE]\n\n";
         let (text, error, role, failed) = role_run(
             r#"{"fail": {"status": 503}}"#,
             Some(plan_with_helper()),
-            true,
+            Some(ExchangeLane::Summary),
             role_request(FIRST, true),
         )
         .await;
@@ -2960,12 +2979,29 @@ data: [DONE]\n\n";
         let (text, error, _, _) = role_run(
             r#"{"text": "from the helper"}"#,
             None,
-            true,
+            Some(ExchangeLane::Summary),
             role_request(FIRST, true),
         )
         .await;
         // No gate and no helper: the summary stays on the model the request names.
         assert!(error.is_none(), "{error:?}");
         assert_eq!(text, "from the main model");
+    }
+
+    /// JA-R13: the guest labels a request a summary, but the host's record did not verify it
+    /// (the recorder classified it `Main`): it never reaches the helper.
+    #[tokio::test]
+    async fn a_summary_label_the_host_did_not_verify_stays_on_the_runs_model() {
+        let (text, error, role, failed) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Main),
+            role_request(FIRST, true),
+        )
+        .await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(text, "from the main model");
+        assert_eq!(role, None);
+        assert!(failed.is_empty());
     }
 }

@@ -130,6 +130,16 @@ pick replies by model name, and refuse every other model as today.
 Proves: the-helper-writes-the-compaction-summary
 Status: met
 
+**JA-R13** WHEN the broker chooses a role's model for a request THE SYSTEM SHALL use only the
+host's own classification of the exchange (the thread recorder's verified summary) and the run's
+resolved roles; a request whose summary label fails the check, or that is served with no recorder,
+SHALL never reach the helper.
+Proves: unit tests `a_summary_label_the_host_did_not_verify_stays_on_the_runs_model`,
+`a_summary_no_observer_checked_stays_on_the_runs_model`,
+`a_checked_summary_goes_to_the_helper_and_an_ordinary_request_does_not` (broker.rs) and
+`the_recorder_classifies_only_a_verified_summary_as_a_summary` (thread_recorder/tests.rs)
+Status: met
+
 ## New scenarios (W0)
 
 `an-agent-names-helper-and-advisor-models`, `an-extending-agent-inherits-model-roles`, `a-bad-model-role-is-refused-at-release`,
@@ -155,5 +165,6 @@ Status: met
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
-| 2026-12-10 | JA-R8 | A | pending (JA1 PR review) | JA1 PR | Proving scenario `a-guest-cannot-pick-another-model` replaced by broker unit tests; a scenario cannot make the guest name another model. |
-| 2026-12-10 | JA-R12 | A | pending (JA1 PR review) | JA1 PR | Role models on a process-guest node are any allowed catalog models served as mock under their own ids (as fallback models are), not fixed `mock-helper` / `mock-advisor` names. |
+| 2026-12-10 | JA-R8 | A | coordinator (harness delegation), 2026-12-10 | #430 | Proving scenario `a-guest-cannot-pick-another-model` replaced by broker unit tests; a scenario cannot make the guest name another model. |
+| 2026-12-10 | JA-R12 | A | coordinator (harness delegation), 2026-12-10 | #430 | Role models on a process-guest node are any allowed catalog models served as mock under their own ids (as fallback models are), not fixed `mock-helper` / `mock-advisor` names. |
+| 2026-12-10 | JA-R13 | B (security tightening, security review F7) | coordinator (harness delegation) | #430 | Helper lane decided by vamd, not the guest's hint. |

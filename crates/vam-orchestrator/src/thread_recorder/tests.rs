@@ -3072,3 +3072,41 @@ async fn image_bytes_count_against_the_workspace_limit() {
         .expect_err("the image does not fit");
     assert_eq!(refusal.reason, REFUSAL_QUOTA);
 }
+
+// ---- judge-advisor JA-R13: the host classifies each exchange ----
+
+#[tokio::test]
+async fn the_recorder_classifies_only_a_verified_summary_as_a_summary() {
+    let f = fixture();
+    let u1 = msg("user", "go");
+    // A plain request is the main lane.
+    let lane = f
+        .recorder
+        .on_request(main_request(1, std::slice::from_ref(&u1)))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Main);
+    f.recorder.on_response(response(1, "ok", vec![])).await;
+    let all = vec![
+        u1,
+        msg("assistant", "ok"),
+        msg("user", "and more"),
+        msg("assistant", "sure"),
+        msg("user", "next"),
+    ];
+    f.recorder.on_request(main_request(2, &all)).await.unwrap();
+    // A summary label that fails the check is refused outright: it is never served.
+    let refusal = f
+        .recorder
+        .on_request(summary_request(3, &all, 0, "not-a-reason"))
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.reason, REFUSAL_COMPACTION);
+    // A verified summary is the host's `Summary`.
+    let lane = f
+        .recorder
+        .on_request(summary_request(4, &all, 4, "tokens"))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Summary);
+}

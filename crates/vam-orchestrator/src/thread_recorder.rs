@@ -47,7 +47,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use vam_inference::{ExchangeObserver, ExchangeRefusal, ExchangeRequest, ExchangeResponse};
+use vam_inference::{
+    ExchangeLane, ExchangeObserver, ExchangeRefusal, ExchangeRequest, ExchangeResponse,
+};
 use vam_spec::compaction as cmp;
 use vam_spec::thread_context::tools_blob;
 use vam_storage::log_quota::{LogQuota, LogUsage};
@@ -979,13 +981,13 @@ impl ThreadRecorder {
         }
     }
 
-    async fn record_request(&self, req: ExchangeRequest) -> Result<(), ExchangeRefusal> {
+    async fn record_request(&self, req: ExchangeRequest) -> Result<ExchangeLane, ExchangeRefusal> {
         if self.sealed.load(Ordering::SeqCst) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
-            return Ok(());
+            return Ok(ExchangeLane::Main);
         }
         let Some(scope) = self.scope() else {
-            return Ok(());
+            return Ok(ExchangeLane::Main);
         };
         let mut st = self.state.lock().await;
         if let Some(message) = st.refusing.clone() {
@@ -1004,7 +1006,7 @@ impl ThreadRecorder {
                 "recorder_error"
             };
             self.note_failure(&scope, &mut st, reason, &e).await;
-            return self.after_failure(&st);
+            return self.after_failure(&st).map(|()| ExchangeLane::Main);
         }
         // The 16 MiB context guard. The guest compacts well before it; this is
         // the host's own limit, whatever the guest believes.
@@ -1136,12 +1138,12 @@ impl ThreadRecorder {
                 Ok(Err(e)) => {
                     self.note_failure(&scope, &mut st, "prompt_store_error", &e.to_string())
                         .await;
-                    return self.after_failure(&st);
+                    return self.after_failure(&st).map(|()| ExchangeLane::Main);
                 }
                 Err(e) => {
                     self.note_failure(&scope, &mut st, "prompt_store_error", &e.to_string())
                         .await;
-                    return self.after_failure(&st);
+                    return self.after_failure(&st).map(|()| ExchangeLane::Main);
                 }
             }
         }
@@ -1172,12 +1174,12 @@ impl ThreadRecorder {
                 Ok(Err(e)) => {
                     self.note_failure(&scope, &mut st, "prompt_store_error", &e.to_string())
                         .await;
-                    return self.after_failure(&st);
+                    return self.after_failure(&st).map(|()| ExchangeLane::Main);
                 }
                 Err(e) => {
                     self.note_failure(&scope, &mut st, "prompt_store_error", &e.to_string())
                         .await;
-                    return self.after_failure(&st);
+                    return self.after_failure(&st).map(|()| ExchangeLane::Main);
                 }
             }
         }
@@ -1326,10 +1328,17 @@ impl ThreadRecorder {
                 new_note = Some(sha);
             }
         }
+        // The host's own classification of this exchange (judge-advisor JA-R13): a note only
+        // when the note label passed its check; a summary only once the verified plan is kept.
+        let note_lane = if note.is_some() {
+            ExchangeLane::Note
+        } else {
+            ExchangeLane::Main
+        };
         if batch.is_empty() {
             st.system_sha = system_sha;
             st.tools_sha = tools_sha;
-            return Ok(());
+            return Ok(note_lane);
         }
         let appended_messages = !added.is_empty();
         match self.append(&scope, batch).await {
@@ -1348,12 +1357,14 @@ impl ThreadRecorder {
                 for (index, sha) in added {
                     st.context.push((receipt.first_seq + index as u64, sha));
                 }
+                let mut lane = note_lane;
                 if let Some(mut plan) = summary_plan.take() {
                     // The kept message's seq is read from the host's record.
                     if let Some((seq, _)) = st.context.get(plan.keep_index) {
                         plan.keep_from_seq = *seq;
                         if let Ok(mut map) = self.summaries.lock() {
                             map.insert(req.exchange_id, plan);
+                            lane = ExchangeLane::Summary;
                         }
                     }
                 }
@@ -1369,7 +1380,7 @@ impl ThreadRecorder {
                     self.note_tool_result_boundary(&scope, &st, rest);
                     self.clear_recorded_results(&scope.run_id, rest);
                 }
-                Ok(())
+                Ok(lane)
             }
             Err(ThreadLogError::QuotaExceeded {
                 scope: which,
@@ -1381,7 +1392,7 @@ impl ThreadRecorder {
             Err(e) => {
                 self.note_failure(&scope, &mut st, "recorder_error", &e.to_string())
                     .await;
-                self.after_failure(&st)
+                self.after_failure(&st).map(|()| ExchangeLane::Main)
             }
         }
     }
@@ -2468,7 +2479,7 @@ impl ExchangeObserver for ThreadRecorder {
     fn on_request(
         &self,
         request: ExchangeRequest,
-    ) -> futures_util::future::BoxFuture<'_, Result<(), ExchangeRefusal>> {
+    ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>> {
         Box::pin(self.record_request(request))
     }
 
