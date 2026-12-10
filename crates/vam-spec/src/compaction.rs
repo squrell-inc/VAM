@@ -110,6 +110,7 @@ fn user(content: String) -> ChatMessage {
         content,
         tool_calls: vec![],
         tool_call_id: String::new(),
+        images: Vec::new(),
     }
 }
 
@@ -210,35 +211,60 @@ pub fn summary_message(model_text: &str, summarised: &[ChatMessage]) -> ChatMess
             content.push_str(e);
         }
     }
+    // Images of the summarised part leave their cleared pointers, never bytes (RA-R32).
+    let pointers: Vec<String> = summarised
+        .iter()
+        .filter(|m| !m.images.is_empty())
+        .map(|m| crate::image_part::cleared_pointer(&m.content))
+        .collect();
+    if !pointers.is_empty() {
+        content.push_str("\n\n");
+        content.push_str(&pointers.join("\n"));
+    }
     content.push_str("\n\n");
     content.push_str(TRAILER);
     user(content)
 }
 
 /// Digest of a message in the canonical wire form the thread log uses
-/// (`role`, `content`, `tool_calls`, `tool_call_id`).
+/// (`role`, `content`, `tool_calls`, `tool_call_id`, and `images` when the message has image
+/// parts: each part's media type and sha256, never its bytes). A message with no parts hashes
+/// exactly as before parts existed (RA-R23).
 pub fn message_digest(m: &ChatMessage) -> String {
     let calls: Vec<serde_json::Value> = m
         .tool_calls
         .iter()
         .map(|c| json!({"id": c.id, "name": c.name, "arguments": c.arguments}))
         .collect();
-    let value = json!({
+    let mut value = json!({
         "role": m.role,
         "content": m.content,
         "tool_calls": calls,
         "tool_call_id": m.tool_call_id,
     });
+    if !m.images.is_empty() {
+        let images: Vec<serde_json::Value> = m
+            .images
+            .iter()
+            .map(|p| json!({"media_type": p.media_type, "sha256": p.sha256}))
+            .collect();
+        value["images"] = serde_json::Value::Array(images);
+    }
     sha256_hex(canonical_json(&value).as_bytes())
 }
 
-/// Rough size of a message in bytes: the text a provider would count.
+/// Rough size of a message in bytes: the text a provider would count. Each image part counts
+/// as its token estimate (`ceil(w*h/750)`, RA-R30) times four bytes.
 pub fn approx_bytes(m: &ChatMessage) -> usize {
     m.content.len()
         + m.tool_call_id.len()
         + m.tool_calls
             .iter()
             .map(|c| c.id.len() + c.name.len() + c.arguments.len() + 16)
+            .sum::<usize>()
+        + m.images
+            .iter()
+            .map(|p| crate::image_part::part_tokens(p) as usize * 4)
             .sum::<usize>()
         + 16
 }
@@ -251,12 +277,75 @@ pub fn approx_bytes_all(messages: &[ChatMessage]) -> usize {
 mod tests {
     use super::*;
 
+    fn png_part(w: u32, h: u32, sha: &str) -> crate::v1::ImagePart {
+        let mut data = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        data.extend_from_slice(b"IHDR");
+        data.extend_from_slice(&w.to_be_bytes());
+        data.extend_from_slice(&h.to_be_bytes());
+        crate::v1::ImagePart {
+            media_type: "image/png".into(),
+            data,
+            sha256: sha.into(),
+        }
+    }
+
+    #[test]
+    fn digest_of_a_text_message_is_unchanged_and_parts_count_by_type_and_sha() {
+        let m = msg("tool", "Image a.png, 10x10 px.");
+        // The value before image parts existed, computed by hand.
+        let legacy = sha256_hex(
+            canonical_json(&json!({
+                "role": "tool",
+                "content": "Image a.png, 10x10 px.",
+                "tool_calls": [],
+                "tool_call_id": "",
+            }))
+            .as_bytes(),
+        );
+        assert_eq!(message_digest(&m), legacy);
+        let mut with = m.clone();
+        with.images.push(png_part(10, 10, "aa"));
+        let one = message_digest(&with);
+        assert_ne!(one, legacy);
+        // The bytes are not hashed; the sha256 is.
+        let mut other_bytes = with.clone();
+        other_bytes.images[0].data.push(0);
+        assert_eq!(message_digest(&other_bytes), one);
+        let mut other_sha = with.clone();
+        other_sha.images[0].sha256 = "bb".into();
+        assert_ne!(message_digest(&other_sha), one);
+    }
+
+    #[test]
+    fn a_summary_of_an_image_holds_its_pointer_and_no_bytes() {
+        let mut tool = msg("tool", "Page 2 of chart.pdf, 1109x1568 px.");
+        tool.images.push(png_part(1109, 1568, "aa"));
+        let summary = summary_message("done", &[msg("user", "look"), tool]);
+        assert!(summary.images.is_empty());
+        assert!(summary
+            .content
+            .contains("[image of page 2 of chart.pdf cleared; call view_page again to see it]"));
+    }
+
+    #[test]
+    fn estimate_grows_by_the_image_formula_per_part() {
+        let m = msg("tool", "x");
+        let base = approx_bytes(&m);
+        let mut with = m.clone();
+        with.images.push(png_part(1568, 1045, "a"));
+        let per = (1568u64 * 1045).div_ceil(750) as usize * 4;
+        assert_eq!(approx_bytes(&with), base + per);
+        with.images.push(png_part(1568, 1045, "b"));
+        assert_eq!(approx_bytes(&with), base + 2 * per);
+    }
+
     fn msg(role: &str, content: &str) -> ChatMessage {
         ChatMessage {
             role: role.to_string(),
             content: content.to_string(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         }
     }
 

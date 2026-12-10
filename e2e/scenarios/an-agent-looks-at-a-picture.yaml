@@ -56,5 +56,4 @@ mock:
       toolCall:
         name: view_page
         args: {"path": "notes.txt"}
-status: pending
-expectFail: { step: when.6, class: product }
+status: active

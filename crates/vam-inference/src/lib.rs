@@ -3,6 +3,7 @@ pub mod budget;
 pub mod cache;
 pub mod catalog;
 pub mod error;
+pub mod image_check;
 pub mod mock_script;
 pub mod provider;
 pub mod wire;

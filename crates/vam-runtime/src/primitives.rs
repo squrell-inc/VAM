@@ -324,6 +324,9 @@ pub fn execute_builtin(
         "glob" => glob_search(&args)?,
         "grep" => grep_search(&args)?,
         "todo_write" => todo_write(&args)?,
+        // The text line only: the agent loop runs `view_page` itself to attach the image part
+        // and apply the live-image limit (`crate::view_page`).
+        "view_page" => crate::view_page::run(&args, 0)?.text,
         other => return Err(format!("unknown builtin tool '{}'", other)),
     };
 
@@ -622,7 +625,7 @@ const OFFICE_MIMES: [(&str, &str); 4] = [
 ];
 
 /// Type of a non-text file: magic bytes first, then the extension, else octet-stream.
-fn binary_mime(bytes: &[u8], path: &str) -> &'static str {
+pub(crate) fn binary_mime(bytes: &[u8], path: &str) -> &'static str {
     let ext = Path::new(path)
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -1001,6 +1004,11 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     "Merge todos by id into .vam/agent/todos.json.",
                     r#"{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"content":{"type":"string"},"status":{"type":"string"}},"required":["id","content","status"]}}},"required":["todos"]}"#,
                     SideEffectClass::MutableLocal as i32,
+                ),
+                "view_page" => (
+                    "Look at one page of a PDF, or at a PNG, JPEG, GIF or WebP image, as a picture (long edge at most 1568 px). Use it for charts, scans and pages read_file says have no text. At most 5 images are open at once.",
+                    r#"{"type":"object","properties":{"path":{"type":"string"},"page":{"type":"integer","description":"PDF page number, default 1; ignored for images"}},"required":["path"]}"#,
+                    SideEffectClass::ReadOnly as i32,
                 ),
                 _ => unreachable!(),
             };

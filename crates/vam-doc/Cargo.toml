@@ -12,11 +12,21 @@ name = "vam-doc"
 path = "src/main.rs"
 required-features = ["parse"]
 
+[[bin]]
+# Page rendering (read-anything RA-R19, R34): loads the pinned glibc PDFium at run time from
+# beside itself or /usr/local/lib/vam-doc, so vam-doc itself stays static musl.
+name = "vam-doc-render"
+path = "src/render_main.rs"
+required-features = ["render"]
+
 [features]
 # The parsers. vam-runtime depends on this crate without them, for the shared card,
 # page and sheet rendering, so no document is ever parsed inside the runtime (RA-R10).
-default = ["parse"]
-parse = ["dep:lopdf", "dep:calamine", "dep:zip", "dep:quick-xml"]
+default = ["parse", "render"]
+parse = ["dep:lopdf", "dep:calamine", "dep:zip", "dep:quick-xml", "codec"]
+# Image decode, scale and encode (RA-R20, R21): pure Rust, PNG, JPEG, GIF and WebP only.
+codec = ["dep:image", "dep:base64"]
+render = ["codec", "dep:libloading"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -29,3 +39,7 @@ lopdf = { version = "0.48", default-features = false, optional = true }
 calamine = { version = "0.40", optional = true }
 zip = { version = "9.9", default-features = false, features = ["deflate"], optional = true }
 quick-xml = { version = "0.42", optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"], optional = true }
+base64 = { version = "0.22", optional = true }
+# Opens PDFium at run time (vam-doc-render only).
+libloading = { version = "0.8", optional = true }

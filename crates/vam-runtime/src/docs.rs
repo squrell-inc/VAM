@@ -63,7 +63,86 @@ pub(crate) fn find_vam_doc() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+/// Where the rootfs installs `vam-doc-render`, the page renderer (RA-R34).
+pub(crate) const ROOTFS_VAM_DOC_RENDER: &str = "/usr/local/bin/vam-doc-render";
+
+/// The `vam-doc-render` binary: next to this runtime's own binary, else the rootfs path.
+pub(crate) fn find_vam_doc_render() -> Option<PathBuf> {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+    {
+        let p = dir.join("vam-doc-render");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let p = PathBuf::from(ROOTFS_VAM_DOC_RENDER);
+    p.is_file().then_some(p)
+}
+
+/// File name of a cached page render: `p0007.png` (or `.jpg` when the part is JPEG).
+fn page_file(page: u32, media_type: &str) -> String {
+    let ext = if media_type == vam_spec::image_part::MEDIA_JPEG {
+        "jpg"
+    } else {
+        "png"
+    };
+    format!("p{page:04}.{ext}")
+}
+
+/// A page render cached under `.vam/docs/<sha256>/img/` (RA-R19): media type and bytes.
+pub(crate) fn cached_page(ws: &Path, sha: &str, page: u32) -> Option<(String, Vec<u8>)> {
+    let _guard = CACHE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let img = ws.join(DOCS_DIR).join(sha).join("img");
+    for media in [
+        vam_spec::image_part::MEDIA_PNG,
+        vam_spec::image_part::MEDIA_JPEG,
+    ] {
+        let path = img.join(page_file(page, media));
+        match fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() => return fs::read(&path).ok().map(|b| (media.to_string(), b)),
+            _ => continue,
+        }
+    }
+    None
+}
+
+/// Keeps a page render in the parsed copy of its document, when that copy exists (a folder
+/// with no copy would be swept). Never writes through a link (RA-R12).
+pub(crate) fn cache_page(ws: &Path, sha: &str, page: u32, media_type: &str, bytes: &[u8]) {
+    let _guard = CACHE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let Ok(docs) = ensure_docs_dir(ws) else {
+        return;
+    };
+    let entry = docs.join(sha);
+    let plain_dir =
+        |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+    if !plain_dir(&entry) || !entry_ready(&entry) {
+        return;
+    }
+    let img = entry.join("img");
+    if fs::symlink_metadata(&img).is_err() {
+        if fs::create_dir(&img).is_err() || set_mode(&img, 0o755).is_err() {
+            return;
+        }
+    } else if !plain_dir(&img) {
+        return;
+    }
+    let name = page_file(page, media_type);
+    let tmp = img.join(format!(".{name}.{}", std::process::id()));
+    let written = fs::write(&tmp, bytes)
+        .and_then(|()| set_mode(&tmp, 0o644))
+        .and_then(|()| fs::rename(&tmp, img.join(&name)));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        tracing::warn!("page render not kept: {e}");
+        return;
+    }
+    enforce_cap(&docs, Some(sha), CACHE_CAP_BYTES);
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -94,9 +173,36 @@ pub(crate) fn run_vam_doc(
     kind: Kind,
     wall: Duration,
 ) -> (Result<Doc, DocError>, i32) {
+    let (out, pgid) = run_child(bin, &["export", kind.as_str()], bytes, wall);
+    let result = out.and_then(|out| {
+        if out.len() as u64 > MAX_CHILD_OUTPUT {
+            return Err(DocError::TooLarge(
+                "the document's text is over 128 MiB".to_string(),
+            ));
+        }
+        match serde_json::from_slice::<Export>(&out) {
+            Ok(Export::Ok(doc)) => Ok(doc),
+            Ok(Export::Error(e)) => Err(e),
+            Err(e) => Err(DocError::ParseFailed(format!(
+                "vam-doc returned no readable result ({e})"
+            ))),
+        }
+    });
+    (result, pgid)
+}
+
+/// Run `bin args...` with `bytes` on stdin under the limits of RA-R10 (own process group,
+/// address-space limit, wall limit, no environment, the agent user when root) and return its
+/// stdout (at most `MAX_CHILD_OUTPUT + 1` bytes) and process group id. A timeout is
+/// `parse_timeout`, a failed exit `parse_failed`.
+pub(crate) fn run_child(
+    bin: &Path,
+    args: &[&str],
+    bytes: &[u8],
+    wall: Duration,
+) -> (Result<Vec<u8>, DocError>, i32) {
     let mut cmd = Command::new(bin);
-    cmd.arg("export")
-        .arg(kind.as_str())
+    cmd.args(args)
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -144,7 +250,10 @@ pub(crate) fn run_vam_doc(
         Err(e) => {
             return (
                 Err(DocError::ParseFailed(format!(
-                    "vam-doc could not start ({e})"
+                    "{} could not start ({e})",
+                    bin.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
                 ))),
                 0,
             )
@@ -187,16 +296,7 @@ pub(crate) fn run_vam_doc(
     let result = match status {
         None => Err(DocError::ParseTimeout),
         Some(s) if !s.success() => Err(DocError::ParseFailed(describe_exit(&s))),
-        Some(_) if out.len() as u64 > MAX_CHILD_OUTPUT => Err(DocError::TooLarge(
-            "the document's text is over 128 MiB".to_string(),
-        )),
-        Some(_) => match serde_json::from_slice::<Export>(&out) {
-            Ok(Export::Ok(doc)) => Ok(doc),
-            Ok(Export::Error(e)) => Err(e),
-            Err(e) => Err(DocError::ParseFailed(format!(
-                "vam-doc returned no readable result ({e})"
-            ))),
-        },
+        Some(_) => Ok(out),
     };
     (result, pgid)
 }

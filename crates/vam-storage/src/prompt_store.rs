@@ -39,6 +39,9 @@ pub enum PromptKind {
     System,
     /// Tool definitions, canonical JSON.
     Tools,
+    /// The bytes of an image part a thread's request carried (read-anything RA-R31). Stored once
+    /// by sha256, counted against the workspace log limit like every other blob here.
+    Image,
 }
 
 impl PromptKind {
@@ -46,6 +49,7 @@ impl PromptKind {
         match self {
             PromptKind::System => "system",
             PromptKind::Tools => "tools.json",
+            PromptKind::Image => "image",
         }
     }
 }
@@ -189,6 +193,12 @@ mod tests {
             store.get(PromptKind::System, &a).unwrap().unwrap(),
             b"you are helpful"
         );
+        let img = store.put(PromptKind::Image, b"\x89PNG").unwrap();
+        assert_eq!(store.put(PromptKind::Image, b"\x89PNG").unwrap(), img);
+        assert_eq!(
+            store.get(PromptKind::Image, &img).unwrap().unwrap(),
+            b"\x89PNG"
+        );
         let tools = store.put(PromptKind::Tools, b"[]").unwrap();
         assert_eq!(
             store.get(PromptKind::Tools, &tools).unwrap().unwrap(),
@@ -199,7 +209,7 @@ mod tests {
         let files: Vec<_> = fs::read_dir(layout.workspace_dir("ws-1").join(PROMPTS_DIR))
             .unwrap()
             .collect();
-        assert_eq!(files.len(), 2);
+        assert_eq!(files.len(), 3);
         assert!(layout
             .workspace_dir("ws-1")
             .join(PROMPTS_DIR)

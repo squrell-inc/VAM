@@ -1,13 +1,14 @@
 //! `vam-doc card <file>`, `vam-doc pages <file> <range>`, `vam-doc sheet <file> <sheet> [range]`
 //! print the same text `read_file` returns, without the cache (RA-R16).
 //! `vam-doc export <kind>` is the runtime's hand-off: document bytes on stdin, one JSON value
-//! on stdout.
+//! on stdout. `vam-doc image` is `view_page`'s hand-off for pictures (RA-R20, R21): image bytes
+//! on stdin, one `ImageExport` JSON value on stdout.
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
 use vam_doc::render::{self, Selector};
-use vam_doc::{parse, DocError, Export, Kind, MAX_DOC_BYTES};
+use vam_doc::{codec, parse, DocError, Export, ImageExport, Kind, MAX_DOC_BYTES};
 
 const USAGE: &str = "usage: vam-doc card <file>\n       vam-doc pages <file> <range>\n       vam-doc sheet <file> <sheet> [range]";
 
@@ -57,6 +58,36 @@ fn export(kind: &str) -> ExitCode {
     }
 }
 
+/// `vam-doc image`: decode, scale and encode the picture on stdin.
+fn image() -> ExitCode {
+    let mut buf = Vec::new();
+    let read = std::io::stdin()
+        .lock()
+        .take(vam_doc::MAX_IMAGE_FILE_BYTES + 1)
+        .read_to_end(&mut buf);
+    let result = match read {
+        Err(e) => Err(DocError::RenderFailed(format!(
+            "stdin could not be read ({e})"
+        ))),
+        Ok(_) if buf.len() as u64 > vam_doc::MAX_IMAGE_FILE_BYTES => Err(DocError::RenderFailed(
+            "the image is over 20 MiB".to_string(),
+        )),
+        Ok(_) => codec::decode(&buf).and_then(codec::to_part),
+    };
+    let export = match result {
+        Ok(part) => ImageExport::Ok(part),
+        Err(e) => ImageExport::Error(e),
+    };
+    let mut out = std::io::stdout().lock();
+    match serde_json::to_writer(&mut out, &export) {
+        Ok(()) => {
+            let _ = out.flush();
+            ExitCode::SUCCESS
+        }
+        Err(_) => ExitCode::from(3),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (path, sel) = match args
@@ -66,6 +97,7 @@ fn main() -> ExitCode {
         .as_slice()
     {
         ["export", kind] => return export(kind),
+        ["image"] => return image(),
         ["card", path] => (path.to_string(), Selector::Card),
         ["pages", path, range] => (path.to_string(), Selector::Pages(range.to_string())),
         ["sheet", path, sheet] => (

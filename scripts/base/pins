@@ -35,3 +35,11 @@ NODE_IMAGE_REVISION=1
 # scripts/base/resolve-pins.sh --write, which also hashed the download).
 NODE_VERSION=v24.22.3
 NODE_SHA256=061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2
+
+# PDFium for view_page (read-anything RA-R34): the bblanchon/pdfium-binaries glibc build, pinned
+# by release tag and the sha256 of each archive (hashed from the downloads). Installed by
+# scripts/build-rootfs.sh as /usr/local/lib/vam-doc/libpdfium.so beside vam-doc-render; fetched
+# and checked by scripts/base/fetch-pdfium.sh. PDFium is BSD-3-Clause (see NOTICE).
+PDFIUM_VERSION=chromium/8206
+PDFIUM_X86_64_SHA256=d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89
+PDFIUM_AARCH64_SHA256=f45c3e58b3d1a478533ac19fd8a508e19c6bb847a98de6b320c0e51b14628971

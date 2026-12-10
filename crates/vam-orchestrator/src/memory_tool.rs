@@ -959,6 +959,7 @@ mod tests {
                 .map(|(call, args)| (call.to_string(), "memory".to_string(), args.to_string()))
                 .collect(),
             tool_call_id: id.into(),
+            images: Vec::new(),
         };
         let mut r = NewRecord::new(
             record_kind::MESSAGE,
@@ -2189,6 +2190,7 @@ mod tests {
                 .map(|(id, name, args, _)| (id.to_string(), name.to_string(), args.to_string()))
                 .collect(),
             tool_call_id: String::new(),
+            images: Vec::new(),
         });
         for (id, _, _, result) in calls {
             push(WireMessage {
@@ -2196,6 +2198,7 @@ mod tests {
                 content: result.to_string(),
                 tool_calls: vec![],
                 tool_call_id: id.to_string(),
+                images: Vec::new(),
             });
         }
         tree.append("t1", records).unwrap();

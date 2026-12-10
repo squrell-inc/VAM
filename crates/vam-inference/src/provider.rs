@@ -4,6 +4,7 @@ use crate::error::VamInferenceError;
 use crate::mock_script::{self, MockMatchError, MockPlan, MockScripts};
 use crate::wire::{is_binding_related_error, note_binding_downgrade, WireOptions};
 use async_trait::async_trait;
+use base64::Engine as _;
 use futures_util::StreamExt;
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
@@ -1186,6 +1187,20 @@ fn reasoning_text<'a>(
     picked.filter(|r| !r.is_empty())
 }
 
+/// `data:<media type>;base64,<bytes>` for an image part.
+fn image_data_url(part: &vam_spec::v1::ImagePart) -> String {
+    format!(
+        "data:{};base64,{}",
+        part.media_type,
+        base64::engine::general_purpose::STANDARD.encode(&part.data)
+    )
+}
+
+/// The user message that carries the images of a run of tool results (OpenAI-style bodies).
+fn openai_image_message(parts: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({ "role": "user", "content": parts })
+}
+
 /// [`build_openai_body`] plus the run's harness options (`WireOptions::default()` adds
 /// nothing, so the default body is byte-identical to the one without them):
 /// * `reattach`: the remembered reasoning goes on its assistant message under the
@@ -1199,7 +1214,16 @@ pub(crate) fn build_openai_body_with(
     wire: &WireOptions,
 ) -> serde_json::Value {
     let mut messages = Vec::new();
+    // Where each request message landed: image messages are inserted after tool results.
+    let mut positions: Vec<usize> = Vec::with_capacity(request.messages.len());
+    // Image parts of the current run of tool results, sent as one user message after it
+    // (read-anything RA-R28): a user message may not sit between the results of one turn.
+    let mut pending_images: Vec<serde_json::Value> = Vec::new();
     for msg in &request.messages {
+        if msg.role != "tool" && !pending_images.is_empty() {
+            messages.push(openai_image_message(std::mem::take(&mut pending_images)));
+        }
+        positions.push(messages.len());
         let mut val_msg = serde_json::json!({
             "role": msg.role,
             "content": msg.content,
@@ -1222,12 +1246,21 @@ pub(crate) fn build_openai_body_with(
             val_msg["tool_calls"] = serde_json::json!(tcs);
         } else if msg.role == "tool" {
             val_msg["tool_call_id"] = serde_json::json!(msg.tool_call_id);
+            pending_images.extend(msg.images.iter().map(|part| {
+                serde_json::json!({
+                    "type": "image_url",
+                    "image_url": { "url": image_data_url(part) },
+                })
+            }));
         }
         messages.push(val_msg);
     }
+    if !pending_images.is_empty() {
+        messages.push(openai_image_message(pending_images));
+    }
     if let Some(field) = wire.plan.reasoning_field.as_deref() {
         for (idx, text) in &wire.reattach {
-            if let Some(m) = messages.get_mut(*idx) {
+            if let Some(m) = positions.get(*idx).and_then(|p| messages.get_mut(*p)) {
                 m[field] = serde_json::json!(text);
             }
         }
@@ -1496,10 +1529,28 @@ fn build_anthropic_body_with(
                 push_blocks(&mut messages, "assistant", blocks);
             }
             "tool" => {
+                // Image parts follow the text inside the result (read-anything RA-R28).
+                let content = if msg.images.is_empty() {
+                    serde_json::json!(msg.content)
+                } else {
+                    let mut blocks =
+                        vec![serde_json::json!({ "type": "text", "text": msg.content })];
+                    blocks.extend(msg.images.iter().map(|part| {
+                        serde_json::json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": part.media_type,
+                                "data": base64::engine::general_purpose::STANDARD.encode(&part.data),
+                            },
+                        })
+                    }));
+                    serde_json::Value::Array(blocks)
+                };
                 let mut block = serde_json::json!({
                     "type": "tool_result",
                     "tool_use_id": msg.tool_call_id,
-                    "content": msg.content,
+                    "content": content,
                 });
                 if tool_result_is_error(&msg.content) {
                     block["is_error"] = serde_json::json!(true);
@@ -2225,6 +2276,7 @@ mod tests {
                 content: "please run-echo now".to_string(),
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             }],
             tools: vec![],
             context_hint: None,
@@ -2285,6 +2337,7 @@ mod tests {
             content: content.to_string(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         }
     }
 
@@ -2752,6 +2805,7 @@ mod tests {
             content: content.to_string(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         }
     }
 
@@ -2947,6 +3001,66 @@ mod tests {
         }
         let last_role = body["messages"].as_array().unwrap().last().unwrap()["role"].clone();
         assert_eq!(last_role, "user");
+    }
+
+    fn image_request() -> InferenceRequest {
+        let mut req = two_turn_request();
+        req.messages[3].images = vec![vam_spec::v1::ImagePart {
+            media_type: "image/png".into(),
+            data: vec![1, 2, 3],
+            sha256: "s".into(),
+        }];
+        req
+    }
+
+    #[test]
+    fn anthropic_tool_result_carries_its_text_then_one_image_block_per_part() {
+        let body = build_anthropic_body(&image_request(), "m", &CachePlan::implicit());
+        let messages = body["messages"].as_array().unwrap();
+        let results = messages[2]["content"].as_array().unwrap();
+        assert_eq!(results[0]["type"], "tool_result");
+        let content = results[0]["content"].as_array().unwrap();
+        assert_eq!(
+            content[0],
+            serde_json::json!({"type": "text", "text": "pong"})
+        );
+        assert_eq!(
+            content[1],
+            serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AQID"}})
+        );
+        // A result with no parts keeps its plain string content.
+        assert_eq!(results[1]["content"], "Error: no such file");
+    }
+
+    #[test]
+    fn openai_tool_text_then_one_user_image_message_before_the_next_turn() {
+        let entry = catalog("openai", "http://x");
+        let body = build_openai_body(&image_request(), &entry, &CachePlan::implicit());
+        let roles: Vec<&str> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                "system",
+                "user",
+                "assistant",
+                "tool",
+                "tool",
+                "user",
+                "user"
+            ]
+        );
+        let m = &body["messages"];
+        assert_eq!(m[3]["content"], "pong");
+        assert_eq!(
+            m[5]["content"],
+            serde_json::json!([{"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}}])
+        );
+        assert_eq!(m[6]["content"], "Continue.");
     }
 
     #[test]

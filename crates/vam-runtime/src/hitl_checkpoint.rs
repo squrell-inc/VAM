@@ -101,10 +101,13 @@ impl From<SerdeToolCall> for ToolCall {
 }
 
 impl From<&ChatMessage> for SerdeChatMessage {
+    /// A checkpoint never carries image bytes: each part becomes the cleared pointer (RA-R32).
     fn from(value: &ChatMessage) -> Self {
+        let mut message = value.clone();
+        vam_spec::image_part::replace_parts(&mut message, vam_spec::image_part::cleared_pointer);
         Self {
             role: value.role.clone(),
-            content: value.content.clone(),
+            content: message.content,
             tool_calls: value.tool_calls.iter().map(SerdeToolCall::from).collect(),
             tool_call_id: value.tool_call_id.clone(),
         }
@@ -118,6 +121,7 @@ impl From<SerdeChatMessage> for ChatMessage {
             content: value.content,
             tool_calls: value.tool_calls.into_iter().map(ToolCall::from).collect(),
             tool_call_id: value.tool_call_id,
+            images: Vec::new(),
         }
     }
 }
@@ -268,6 +272,7 @@ pub fn append_approved_tool_and_placeholders(
         content: observation,
         tool_calls: vec![],
         tool_call_id: pending_tool_call_id.to_string(),
+        images: Vec::new(),
     });
     for id in unanswered_tool_call_ids {
         if id == pending_tool_call_id {
@@ -284,6 +289,7 @@ pub fn append_approved_tool_and_placeholders(
             content: SIBLING_PLACEHOLDER.to_string(),
             tool_calls: vec![],
             tool_call_id: id.clone(),
+            images: Vec::new(),
         });
     }
 }
@@ -314,6 +320,7 @@ pub fn restore_messages_from_checkpoint(
             content: resume_nudge.to_string(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         });
     }
     messages
@@ -342,6 +349,7 @@ mod tests {
             content: "do it".into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         });
         let stored = serde_messages_without_system(&messages);
         assert_eq!(stored.len(), 1, "neither system message is stored");
@@ -444,12 +452,14 @@ mod tests {
                     },
                 ],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             },
             ChatMessage {
                 role: "tool".to_string(),
                 content: "done a".to_string(),
                 tool_calls: vec![],
                 tool_call_id: "a".to_string(),
+                images: Vec::new(),
             },
         ];
         assert_eq!(
@@ -483,6 +493,27 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_json_holds_the_image_pointer_and_no_base64() {
+        let mut tool = ChatMessage {
+            role: "tool".into(),
+            content: "Page 2 of chart.pdf, 1109x1568 px.".into(),
+            tool_call_id: "c1".into(),
+            ..Default::default()
+        };
+        tool.images.push(vam_spec::v1::ImagePart {
+            media_type: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4],
+            sha256: "abc".into(),
+        });
+        let stored = serde_messages_without_system(&[tool]);
+        let json = serde_json::to_string(&stored).unwrap();
+        assert!(
+            json.contains("[image of page 2 of chart.pdf cleared; call view_page again to see it]")
+        );
+        assert!(!json.contains("iVBOR") && !json.contains("abc") && !json.contains("images"));
+    }
+
+    #[test]
     fn serde_messages_without_system_drops_only_a_leading_system_prompt() {
         let messages = vec![
             ChatMessage {
@@ -490,12 +521,14 @@ mod tests {
                 content: "prompt".to_string(),
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             },
             ChatMessage {
                 role: "user".to_string(),
                 content: "hello".to_string(),
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             },
         ];
         let stored = serde_messages_without_system(&messages);
