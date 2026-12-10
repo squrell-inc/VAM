@@ -44,6 +44,7 @@ pub fn json_to_proto<T: Message + Default>(proto_name: &str, json: &str) -> Resu
         .get_message_by_name(proto_name)
         .ok_or_else(|| format!("message '{}' not found in descriptor pool", proto_name))?;
 
+    check_model_roles_shape(json)?;
     let json = expand_image_ref_shorthand(json)?;
     let json = expand_permission_enum_json(&desc, &json)?;
     let mut deserializer = Deserializer::from_str(&json);
@@ -63,6 +64,53 @@ pub fn json_to_proto<T: Message + Default>(proto_name: &str, json: &str) -> Resu
         T::decode(&*buf).map_err(|e| format!("failed to decode concrete message: {}", e))?;
 
     Ok(concrete)
+}
+
+/// The role names `modelRoles` may hold (design/judge-advisor.md, JA1).
+pub const MODEL_ROLE_NAMES: [&str; 2] = ["helper", "advisor"];
+
+/// `modelRoles` in author JSON: an object whose keys are role names and whose values are strings.
+/// Checked before decoding so the answer names `modelRoles.<role>` instead of a decoder message.
+fn check_model_roles_shape(json: &str) -> Result<(), String> {
+    if !json.contains("\"modelRoles\"") {
+        return Ok(());
+    }
+    let value: Value =
+        serde_json::from_str(json).map_err(|e| format!("failed to parse JSON: {e}"))?;
+    fn walk(v: &Value) -> Result<(), String> {
+        match v {
+            Value::Object(map) => {
+                if let Some(roles) = map.get("modelRoles") {
+                    let Value::Object(roles) = roles else {
+                        return Err("modelRoles must be an object with helper and advisor".into());
+                    };
+                    for (role, model) in roles {
+                        if !MODEL_ROLE_NAMES.contains(&role.as_str()) {
+                            return Err(format!(
+                                "modelRoles.{role} is not a model role (roles: helper, advisor)"
+                            ));
+                        }
+                        let Some(model) = model.as_str() else {
+                            return Err(format!("modelRoles.{role} must be a string"));
+                        };
+                        if model.trim().is_empty() {
+                            return Err(format!("modelRoles.{role} must not be empty"));
+                        }
+                        if model.len() > crate::validation::MAX_MODEL_ROLE_BYTES {
+                            return Err(format!(
+                                "modelRoles.{role} is longer than {} bytes",
+                                crate::validation::MAX_MODEL_ROLE_BYTES
+                            ));
+                        }
+                    }
+                }
+                map.values().try_for_each(walk)
+            }
+            Value::Array(items) => items.iter().try_for_each(walk),
+            _ => Ok(()),
+        }
+    }
+    walk(&value)
 }
 
 /// Author JSON may write `"imageRef": "vam/node:1"`; the stored form is a `ResourceRef` object.
@@ -823,6 +871,30 @@ mod tests {
 
         let unknown = r#"{"message":"m","surprise":1}"#;
         assert!(json_to_proto::<RunGrantRequest>("vam.v1.RunGrantRequest", unknown).is_err());
+    }
+
+    #[test]
+    fn model_roles_decode_and_bad_ones_name_the_role() {
+        let ok = r#"{"displayName":"A","role":"r","systemInstructions":"x","modelRoles":{"helper":"claude-haiku-5-5","advisor":"claude-sonnet-5-5"}}"#;
+        let spec: crate::v1::AgentSpec = json_to_proto("vam.v1.AgentSpec", ok).unwrap();
+        let roles = spec.model_roles.unwrap();
+        assert_eq!(roles.helper, "claude-haiku-5-5");
+        assert_eq!(roles.advisor, "claude-sonnet-5-5");
+        let long = "m".repeat(257);
+        for (roles, named) in [
+            (r#"{"helper":"  "}"#.to_string(), "modelRoles.helper"),
+            (r#"{"helper":5}"#.to_string(), "modelRoles.helper"),
+            (r#"{"judge":"x"}"#.to_string(), "modelRoles.judge"),
+            (format!(r#"{{"advisor":"{long}"}}"#), "modelRoles.advisor"),
+            (r#""claude-haiku-5-5""#.to_string(), "modelRoles"),
+        ] {
+            let json = format!(
+                r#"{{"displayName":"A","role":"r","systemInstructions":"x","modelRoles":{roles}}}"#
+            );
+            let err = json_to_proto::<crate::v1::AgentSpec>("vam.v1.AgentSpec", &json)
+                .expect_err("refused");
+            assert!(err.contains(named), "{roles}: {err}");
+        }
     }
 
     #[test]

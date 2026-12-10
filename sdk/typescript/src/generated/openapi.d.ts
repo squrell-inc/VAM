@@ -14086,6 +14086,21 @@ export interface components {
             preferredModels?: components["schemas"]["ModelPreference"][];
             /** @example true */
             allowAnyPlaybook?: boolean;
+            /** @description Extra models the agent's runs may use beside the run's own model. `helper` writes
+             *     compaction summaries (it must support tools); `advisor` is stored for later phases.
+             *     Each value is a model name or model record id, a non-empty string of at most 256
+             *     bytes; any other key, or a bad value, is refused with 400 naming `modelRoles.<role>`.
+             *     At run start vamd keeps a role only when its model is enabled, makes text, is on the
+             *     node's allowlist and is not the run's model; a dropped role never blocks the run and
+             *     is listed in the receipt's `review.roleNotes`. An extending agent that sets no
+             *     `modelRoles` inherits its parent's in full.
+             *      */
+            modelRoles?: {
+                /** @example claude-haiku-5-5 */
+                helper?: string;
+                /** @example claude-sonnet-5-5 */
+                advisor?: string;
+            };
             /** @description The VAM image every run of this version boots. Authors may write the short form
              *     `"vam/node:1"`; it is stored as a `ResourceRef` (`urn:vam:image:<registry>/<namespace>/<name>`
              *     at an exact version). Release refuses an image the node does not hold or one that lacks a

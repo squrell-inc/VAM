@@ -3205,6 +3205,14 @@ impl Validate for AgentSpec {
             }
         }
 
+        if let Some(roles) = &self.model_roles {
+            for (role, model) in [("helper", &roles.helper), ("advisor", &roles.advisor)] {
+                if let Some(why) = model_role_problem(role, model) {
+                    errors.push(format!("model_roles.{role}"), why, "model_role_invalid");
+                }
+            }
+        }
+
         // `extends` may float in a draft. Resolution pins it, so it takes the
         // authored rule, not the full pin that `ResourceRef::validate` requires.
         if let Some(extends) = &self.extends {
@@ -4057,6 +4065,23 @@ pub fn playbook_enforcement_warnings(spec: &PlaybookSpec) -> Vec<String> {
     } else {
         vec![STEP_TRACKING_ONLY_WARNING.to_string()]
     }
+}
+
+/// Most bytes a `modelRoles` value may hold (a model name or record id).
+pub const MAX_MODEL_ROLE_BYTES: usize = 256;
+
+/// Why a `modelRoles.<role>` value is refused: an empty field is "not set" in the stored form, so
+/// only a value that is all spaces or too long is wrong here. `None` when it is fine.
+fn model_role_problem(role: &str, model: &str) -> Option<String> {
+    if !model.is_empty() && model.trim().is_empty() {
+        return Some(format!("modelRoles.{role} must not be empty"));
+    }
+    if model.len() > MAX_MODEL_ROLE_BYTES {
+        return Some(format!(
+            "modelRoles.{role} is longer than {MAX_MODEL_ROLE_BYTES} bytes"
+        ));
+    }
+    None
 }
 
 #[cfg(test)]

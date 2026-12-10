@@ -78,6 +78,8 @@ pub struct CompletionExtras {
     /// 1 when this request is the one resample of an invalid call and the run's harness
     /// has `adapter.resampleOnInvalid`; `None` otherwise.
     pub resamples: Option<i64>,
+    /// The model role that served the call (`helper`); `None` for the run's own model (`main`).
+    pub role: Option<String>,
 }
 
 /// Called on a session's first spend-budget refusal (`check_preflight`); the host records
@@ -143,16 +145,30 @@ pub struct ExchangeRefusal {
     pub message: String,
 }
 
+/// The host's own classification of an exchange, decided by the observer from its own record
+/// (judge-advisor JA-R13). The guest's `ContextHint` is only a claim: a summary is `Summary` only
+/// when the observer verified it, and only then may the broker send it to a role's model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExchangeLane {
+    /// An ordinary model call, or any label the observer did not verify.
+    Main,
+    /// A compaction summary exchange the observer checked against its record.
+    Summary,
+    /// A todo recitation note the observer checked.
+    Note,
+}
+
 /// Sees every exchange the broker serves. An observer cannot fail a response:
 /// `on_response` and `on_abort` return nothing. It can refuse a *request* the
 /// host cannot record (a full thread log); the broker then answers the guest
 /// with a typed error and never calls the provider or charges the budget.
 pub trait ExchangeObserver: Send + Sync {
-    /// Awaited before the request goes to the provider. `Err` refuses it.
+    /// Awaited before the request goes to the provider. `Err` refuses it; `Ok` carries the host's
+    /// classification of the exchange.
     fn on_request(
         &self,
         request: ExchangeRequest,
-    ) -> futures_util::future::BoxFuture<'_, Result<(), ExchangeRefusal>>;
+    ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>>;
     /// Awaited before the final `end_of_message` frame is sent, so the response
     /// is durable before the guest can act on it.
     fn on_response(&self, response: ExchangeResponse) -> futures_util::future::BoxFuture<'_, ()>;
@@ -222,6 +238,39 @@ pub struct FallbackPlan {
 
 /// Where a run's fallback plan comes from, read per request. The guest can neither set nor read it.
 pub type FallbackSource = Arc<dyn Fn() -> Option<FallbackPlan> + Send + Sync>;
+
+/// The model role a compaction summary goes to (design/judge-advisor.md, JA1).
+pub const ROLE_HELPER: &str = "helper";
+
+/// The run's models, read per request from the run vamd stored (judge-advisor JA1). The guest can
+/// neither set nor read it: it asks for the run's model, and the broker picks a role's model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RolePlan {
+    /// The run's resolved model (`inputs.model`). A request naming any other model is refused.
+    pub run_model: String,
+    /// The provider vamd chose for it (`inputs.model_provider`), sent when a request names none.
+    pub run_provider: String,
+    /// The helper's model name, when the run has one.
+    pub helper: Option<String>,
+    /// A test node (process-guest) answers role models from the scripted mock, each keeping its
+    /// own model id, as fallback does.
+    pub serve_as_mock: bool,
+}
+
+/// Where a run's role plan comes from. `None` when the run cannot be read: the request is then
+/// served as before (no gate, no roles).
+pub type RoleSource = Arc<dyn Fn() -> Option<RolePlan> + Send + Sync>;
+
+/// Told when a role's call failed at the provider and the run's own model took the request over:
+/// the role's model, its provider and the role.
+pub type RoleFailureCallback = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
+
+/// Role plan and failure notice of one session's broker.
+#[derive(Clone)]
+struct RoleHook {
+    source: RoleSource,
+    on_failure: Option<RoleFailureCallback>,
+}
 
 /// The one switch a task made: the model that failed, the one that took over, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,6 +402,7 @@ pub struct InferenceBrokerServer {
     cache_key_source: Option<CacheKeySource>,
     host_wire: HostWire,
     fallback: Option<FallbackHook>,
+    roles: Option<RoleHook>,
     next_exchange_id: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -394,6 +444,7 @@ impl InferenceBrokerServer {
             cache_key_source: None,
             host_wire: HostWire::default(),
             fallback: None,
+            roles: None,
             next_exchange_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
     }
@@ -459,6 +510,18 @@ impl InferenceBrokerServer {
         self
     }
 
+    /// Locks each request to the run's model and sends a checked compaction summary to the
+    /// run's helper (judge-advisor JA1). `source` is read per request; `on_failure` is told when a
+    /// role's call failed and the run's model took it over.
+    pub fn with_roles(
+        mut self,
+        source: RoleSource,
+        on_failure: Option<RoleFailureCallback>,
+    ) -> Self {
+        self.roles = Some(RoleHook { source, on_failure });
+        self
+    }
+
     /// Receives one trace per scripted mock request (rule matched or unmatched).
     pub fn with_mock_trace_callback(mut self, cb: crate::mock_script::MockTraceCallback) -> Self {
         self.mock_trace = Some(cb);
@@ -514,6 +577,7 @@ impl InferenceBrokerServer {
                             let cache_key = self.cache_key_source.as_ref().and_then(|f| f());
                             let host_wire = self.host_wire.clone();
                             let fallback = self.fallback.clone();
+                            let roles = self.roles.clone();
                             let correlation_id = frame.correlation_id;
 
                             tokio::spawn(async move {
@@ -533,6 +597,7 @@ impl InferenceBrokerServer {
                                     cache_key,
                                     host_wire,
                                     fallback,
+                                    roles,
                                     tx_clone,
                                 )
                                 .await
@@ -597,6 +662,7 @@ impl InferenceBrokerServer {
         cache_key: Option<CacheKey>,
         host_wire: HostWire,
         fallback: Option<FallbackHook>,
+        roles: Option<RoleHook>,
         tx: mpsc::Sender<Frame>,
     ) -> Result<(), VamInferenceError> {
         let start_time = std::time::Instant::now();
@@ -643,6 +709,32 @@ impl InferenceBrokerServer {
             )
             .await;
             return Ok(());
+        }
+
+        // 2b. The run's model, decided by the host (judge-advisor JA1): a request naming another
+        // model is refused before anything is resolved or charged; one naming none gets it.
+        let role_plan = roles.as_ref().and_then(|hook| (hook.source)());
+        if let Some(plan) = &role_plan {
+            let named = req
+                .model_preference
+                .as_ref()
+                .map(|p| p.model_name.trim().to_string())
+                .unwrap_or_default();
+            if named.is_empty() {
+                let mut pref = req.model_preference.clone().unwrap_or_default();
+                pref.model_name = plan.run_model.clone();
+                pref.provider = plan.run_provider.clone();
+                req.model_preference = Some(pref);
+            } else if named != plan.run_model {
+                Self::send_error(
+                    correlation_id,
+                    VamErrorCode::PermissionDenied,
+                    &format!("model '{named}' is not this run's model"),
+                    &tx,
+                )
+                .await;
+                return Ok(());
+            }
         }
 
         // 3. Model catalog resolution
@@ -809,6 +901,8 @@ impl InferenceBrokerServer {
         // 5b. The observer sees the request as the provider will, before it is sent.
         let observer = exchange.as_ref().map(|(o, _)| o.clone());
         let exchange_id = exchange.as_ref().map(|(_, id)| *id).unwrap_or(0);
+        // The host's classification of this exchange; with no observer nothing is verified.
+        let mut host_lane = ExchangeLane::Main;
         if let Some(observer) = &observer {
             let seen = observer
                 .on_request(ExchangeRequest {
@@ -830,6 +924,9 @@ impl InferenceBrokerServer {
                 )
                 .await;
                 return Ok(());
+            }
+            if let Ok(lane) = seen {
+                host_lane = lane;
             }
         }
         // 5c. A model that reads text only gets each image part as a text note (RA-R27). The
@@ -884,87 +981,155 @@ impl InferenceBrokerServer {
             }
             wire
         };
-        let mut wire = build_wire(&entry, &req);
-        // The fallback plan is read before the request is sent; a copy of the request is kept
-        // only when there is one.
-        let fallback_plan = fallback
-            .as_ref()
-            .filter(|hook| hook.current().is_none())
-            .and_then(|hook| (hook.source)());
-        let retry_req = fallback_plan.as_ref().map(|_| req.clone());
-        let mut rx = match provider
-            .infer_with(req, entry.clone(), api_key, &plan, &wire)
-            .await
-        {
-            Ok(stream) => stream,
-            Err(e) => {
-                abort(&observer);
-                Self::send_error(
-                    correlation_id,
-                    VamErrorCode::Internal,
-                    &provider_error_message(&e, had_images),
-                    &tx,
-                )
-                .await;
-                return Ok(());
+        // 5d. A compaction summary goes to the run's helper (JA1) only when the host itself
+        // classified the exchange as a verified summary (JA-R13) and the host-read role plan names
+        // a helper. The guest's hint is never read here. If the helper fails before its first
+        // byte, the run's own model takes the request over.
+        let mut served_role: Option<&'static str> = None;
+        let mut helper_stream = None;
+        if host_lane == ExchangeLane::Summary {
+            if let Some((plan_roles, helper)) = role_plan
+                .as_ref()
+                .and_then(|p| p.helper.as_ref().map(|h| (p, h.clone())))
+            {
+                let failed = |h_entry: &crate::catalog::ModelCatalogEntry| {
+                    if let Some(cb) = roles.as_ref().and_then(|r| r.on_failure.as_ref()) {
+                        cb(&h_entry.model_name, &h_entry.provider, ROLE_HELPER);
+                    }
+                };
+                if let Some(mut h_entry) = catalog.get(&helper).cloned() {
+                    if plan_roles.serve_as_mock {
+                        h_entry.provider = "mock".to_string();
+                    }
+                    let h_key = if h_entry.provider == "mock" {
+                        Some(SecretString::new("mock-key".to_string()))
+                    } else {
+                        secrets.get_secret(&h_entry.secret_ref)
+                    };
+                    match (h_key, make_provider(h_entry.provider.as_str())) {
+                        (Some(h_key), Some(h_provider)) => {
+                            let mut h_req = req.clone();
+                            apply_image_gates(&h_entry, &mut h_req);
+                            let h_plan = if is_downgraded(&h_entry.provider, &h_entry.model_name) {
+                                CachePlan::implicit()
+                            } else {
+                                CachePlan::for_entry(&h_entry, cache_key.clone())
+                            };
+                            let h_wire = build_wire(&h_entry, &h_req);
+                            match h_provider
+                                .infer_with(h_req, h_entry.clone(), Some(h_key), &h_plan, &h_wire)
+                                .await
+                            {
+                                Ok(mut h_rx) => {
+                                    let first = h_rx.recv().await;
+                                    if matches!(first, Some(Ok(_))) {
+                                        helper_stream = Some((h_entry, h_wire, h_rx, first));
+                                    } else {
+                                        failed(&h_entry);
+                                    }
+                                }
+                                Err(_) => failed(&h_entry),
+                            }
+                        }
+                        _ => failed(&h_entry),
+                    }
+                }
             }
-        };
-        // The first thing the provider sent. An error here came before any streamed byte: if it is
-        // one a second model could cure, the task moves to the next allowlisted model, once.
-        let mut pending = rx.recv().await;
-        if let (Some(Err(error)), Some(fb_plan), Some(retry_req), Some(hook)) =
-            (&pending, &fallback_plan, retry_req, &fallback)
-        {
-            if let Some(reason) = fallback_reason(error) {
-                if let Some((next_entry, next_key)) = pick_fallback(
-                    &catalog,
-                    secrets.as_ref(),
-                    only_model.as_deref(),
-                    fb_plan,
-                    &entry.model_name,
-                ) {
-                    if let Some(next_provider) = make_provider(next_entry.provider.as_str()) {
-                        if hook.claim(
-                            &entry.model_name,
-                            &next_entry.model_name,
-                            fb_plan.serve_as_mock,
-                        ) {
-                            let next_plan =
-                                if is_downgraded(&next_entry.provider, &next_entry.model_name) {
+        }
+
+        let mut wire = build_wire(&entry, &req);
+        let mut rx;
+        let mut pending;
+        if let Some((h_entry, h_wire, h_rx, first)) = helper_stream {
+            entry = h_entry;
+            wire = h_wire;
+            rx = h_rx;
+            pending = first;
+            served_role = Some(ROLE_HELPER);
+        } else {
+            // The fallback plan is read before the request is sent; a copy of the request is kept
+            // only when there is one.
+            let fallback_plan = fallback
+                .as_ref()
+                .filter(|hook| hook.current().is_none())
+                .and_then(|hook| (hook.source)());
+            let retry_req = fallback_plan.as_ref().map(|_| req.clone());
+            rx = match provider
+                .infer_with(req, entry.clone(), api_key, &plan, &wire)
+                .await
+            {
+                Ok(stream) => stream,
+                Err(e) => {
+                    abort(&observer);
+                    Self::send_error(
+                        correlation_id,
+                        VamErrorCode::Internal,
+                        &provider_error_message(&e, had_images),
+                        &tx,
+                    )
+                    .await;
+                    return Ok(());
+                }
+            };
+            // The first thing the provider sent. An error here came before any streamed byte: if it is
+            // one a second model could cure, the task moves to the next allowlisted model, once.
+            pending = rx.recv().await;
+            if let (Some(Err(error)), Some(fb_plan), Some(retry_req), Some(hook)) =
+                (&pending, &fallback_plan, retry_req, &fallback)
+            {
+                if let Some(reason) = fallback_reason(error) {
+                    if let Some((next_entry, next_key)) = pick_fallback(
+                        &catalog,
+                        secrets.as_ref(),
+                        only_model.as_deref(),
+                        fb_plan,
+                        &entry.model_name,
+                    ) {
+                        if let Some(next_provider) = make_provider(next_entry.provider.as_str()) {
+                            if hook.claim(
+                                &entry.model_name,
+                                &next_entry.model_name,
+                                fb_plan.serve_as_mock,
+                            ) {
+                                let next_plan = if is_downgraded(
+                                    &next_entry.provider,
+                                    &next_entry.model_name,
+                                ) {
                                     CachePlan::implicit()
                                 } else {
                                     CachePlan::for_entry(&next_entry, cache_key.clone())
                                 };
-                            // The fallback model gets the same image gates as the first one
-                            // (RA-R26, RA-R27): a text-only model sees no `view_page` and no parts.
-                            let mut retry_req = retry_req;
-                            apply_image_gates(&next_entry, &mut retry_req);
-                            let next_wire = build_wire(&next_entry, &retry_req);
-                            match next_provider
-                                .infer_with(
-                                    retry_req,
-                                    next_entry.clone(),
-                                    next_key,
-                                    &next_plan,
-                                    &next_wire,
-                                )
-                                .await
-                            {
-                                Ok(next_rx) => {
-                                    if let Some(notify) = &hook.on_switch {
-                                        notify(&ModelFallback {
-                                            from: entry.model_name.clone(),
-                                            to: next_entry.model_name.clone(),
-                                            provider: next_entry.provider.clone(),
-                                            reason,
-                                        });
+                                // The fallback model gets the same image gates as the first one
+                                // (RA-R26, RA-R27): a text-only model sees no `view_page` and no parts.
+                                let mut retry_req = retry_req;
+                                apply_image_gates(&next_entry, &mut retry_req);
+                                let next_wire = build_wire(&next_entry, &retry_req);
+                                match next_provider
+                                    .infer_with(
+                                        retry_req,
+                                        next_entry.clone(),
+                                        next_key,
+                                        &next_plan,
+                                        &next_wire,
+                                    )
+                                    .await
+                                {
+                                    Ok(next_rx) => {
+                                        if let Some(notify) = &hook.on_switch {
+                                            notify(&ModelFallback {
+                                                from: entry.model_name.clone(),
+                                                to: next_entry.model_name.clone(),
+                                                provider: next_entry.provider.clone(),
+                                                reason,
+                                            });
+                                        }
+                                        rx = next_rx;
+                                        pending = rx.recv().await;
+                                        entry = next_entry;
+                                        wire = next_wire;
                                     }
-                                    rx = next_rx;
-                                    pending = rx.recv().await;
-                                    entry = next_entry;
-                                    wire = next_wire;
+                                    Err(e) => pending = Some(Err(e)),
                                 }
-                                Err(e) => pending = Some(Err(e)),
                             }
                         }
                     }
@@ -1186,6 +1351,7 @@ impl InferenceBrokerServer {
                 .then(|| wire.plan.thinking.as_str().to_string()),
             adapter_notes: notes,
             resamples: (is_resample && adapter.resample_on_invalid > 0).then_some(1),
+            role: served_role.map(str::to_string),
         };
 
         if let Some(ref cb) = completion_callback {
@@ -1433,7 +1599,7 @@ mod tests {
         fn on_request(
             &self,
             request: ExchangeRequest,
-        ) -> futures_util::future::BoxFuture<'_, Result<(), ExchangeRefusal>> {
+        ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>> {
             Box::pin(async move {
                 self.events.lock().unwrap().push("request".into());
                 self.requests.lock().unwrap().push(request);
@@ -1443,7 +1609,7 @@ mod tests {
                         message: "the thread log is full".into(),
                     });
                 }
-                Ok(())
+                Ok(ExchangeLane::Main)
             })
         }
 
@@ -1856,8 +2022,8 @@ data: [DONE]\n\n";
         fn on_request(
             &self,
             _request: ExchangeRequest,
-        ) -> futures_util::future::BoxFuture<'_, Result<(), ExchangeRefusal>> {
-            Box::pin(async { Ok(()) })
+        ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>> {
+            Box::pin(async { Ok(ExchangeLane::Main) })
         }
         fn on_response(
             &self,
@@ -2573,5 +2739,269 @@ data: [DONE]\n\n";
             (picked.0.model_name.as_str(), picked.0.provider.as_str()),
             (SECOND, "mock")
         );
+    }
+
+    // ---- judge-advisor JA1: model roles ----
+
+    const HELPER: &str = "openai/gpt-4o";
+
+    /// Accepts every request and classifies it as `lane`, as a recorder would after its checks.
+    struct AcceptAll {
+        lane: ExchangeLane,
+    }
+    impl ExchangeObserver for AcceptAll {
+        fn on_request(
+            &self,
+            _request: ExchangeRequest,
+        ) -> futures_util::future::BoxFuture<'_, Result<ExchangeLane, ExchangeRefusal>> {
+            let lane = self.lane;
+            Box::pin(async move { Ok(lane) })
+        }
+        fn on_response(
+            &self,
+            _response: ExchangeResponse,
+        ) -> futures_util::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+        fn on_abort(&self, _exchange_id: u64) {}
+    }
+
+    fn role_scripts(helper_reply: &str) -> Arc<MockScripts> {
+        let script: crate::mock_script::MockScript = serde_json::from_str(&format!(
+            r#"{{"id": "rl", "rules": [
+                {{"when": {{"model": "{HELPER}"}}, "reply": {helper_reply}}},
+                {{"when": {{"model": "{FIRST}"}}, "reply": {{"text": "from the main model"}}}}
+            ]}}"#
+        ))
+        .unwrap();
+        Arc::new(MockScripts::from_scripts(vec![script]).unwrap())
+    }
+
+    fn role_request(model: &str, summary: bool) -> InferenceRequest {
+        InferenceRequest {
+            model_preference: Some(ModelPreference {
+                provider: if model.is_empty() {
+                    String::new()
+                } else {
+                    "mock".to_string()
+                },
+                model_name: model.to_string(),
+                temperature: 0.0,
+                top_p: 1.0,
+                max_completion_tokens: 0,
+            }),
+            messages: vec![ChatMessage {
+                role: "user".to_string(),
+                content: "mock-script:rl hi".to_string(),
+                tool_calls: vec![],
+                tool_call_id: String::new(),
+                images: Vec::new(),
+            }],
+            tools: vec![],
+            context_hint: summary.then(|| vam_spec::v1::ContextHint {
+                lane: vam_spec::v1::context_hint::Lane::Summary as i32,
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// One request through a broker with `plan`; the text, the error, the role on the completion
+    /// and the failed role calls reported.
+    async fn role_run(
+        helper_reply: &str,
+        plan: Option<RolePlan>,
+        observer: Option<ExchangeLane>,
+        request: InferenceRequest,
+    ) -> (String, Option<ErrorStatus>, Option<String>, Vec<String>) {
+        let dir = tempdir().unwrap();
+        let sock_path = dir.path().join("rl.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let roles_seen: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let failures: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = roles_seen.clone();
+        let mut server = InferenceBrokerServer::new(
+            Arc::new(ModelCatalog::new()),
+            Arc::new(SessionBudget::new(None)),
+            Arc::new(SimpleSecretLookup::new()),
+        )
+        .with_mock_scripts(role_scripts(helper_reply))
+        .with_completion_callback(Arc::new(
+            move |_m, _p, _pt, _ct, _d, _s, _a, _t, _c, extras: &CompletionExtras| {
+                seen.lock().unwrap().push(extras.role.clone())
+            },
+        ));
+        if let Some(lane) = observer {
+            server = server.with_exchange_observer(Arc::new(AcceptAll { lane }));
+        }
+        if plan.is_some() {
+            let failed = failures.clone();
+            server = server.with_roles(
+                Arc::new(move || plan.clone()),
+                Some(Arc::new(move |model: &str, _p: &str, role: &str| {
+                    failed.lock().unwrap().push(format!("{role}:{model}"))
+                })),
+            );
+        }
+        let server = Arc::new(server);
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                server.handle_connection(stream).await;
+            }
+        });
+        let client = UnixStream::connect(&sock_path).await.unwrap();
+        let (mut reader, mut writer) = tokio::io::split(client);
+        let mut payload = Vec::new();
+        request.encode(&mut payload).unwrap();
+        for f in split_payload(&payload, 7, FrameType::StreamInference) {
+            f.write_to(&mut writer).await.unwrap();
+        }
+        let mut text = String::new();
+        let mut error = None;
+        loop {
+            let f = Frame::read_from(&mut reader).await.unwrap();
+            let chunk = StreamChunk::decode(&f.payload).unwrap();
+            if !chunk.payload.is_empty() {
+                let resp = InferenceResponseChunk::decode(chunk.payload.as_ref()).unwrap();
+                text.push_str(&resp.delta);
+                error = error.or(resp.error);
+            }
+            if chunk.end_of_message {
+                break;
+            }
+        }
+        // The completion callback runs after the end frame: give it a moment.
+        for _ in 0..50 {
+            if !roles_seen.lock().unwrap().is_empty() || error.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let role = roles_seen.lock().unwrap().first().cloned().flatten();
+        let failed = failures.lock().unwrap().clone();
+        (text, error, role, failed)
+    }
+
+    fn plan_with_helper() -> RolePlan {
+        RolePlan {
+            run_model: FIRST.to_string(),
+            run_provider: "mock".to_string(),
+            helper: Some(HELPER.to_string()),
+            serve_as_mock: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_naming_another_model_is_refused_and_no_provider_is_called() {
+        let (text, error, _, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Main),
+            role_request(HELPER, false),
+        )
+        .await;
+        let error = error.expect("refused");
+        assert_eq!(error.code, VamErrorCode::PermissionDenied as i32);
+        assert!(
+            error.message.contains("is not this run's model"),
+            "{}",
+            error.message
+        );
+        assert!(text.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_request_naming_no_model_gets_the_runs_model() {
+        let (text, error, role, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Main),
+            role_request("", false),
+        )
+        .await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(text, "from the main model");
+        assert_eq!(role, None);
+    }
+
+    #[tokio::test]
+    async fn a_checked_summary_goes_to_the_helper_and_an_ordinary_request_does_not() {
+        let (text, error, role, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Summary),
+            role_request(FIRST, true),
+        )
+        .await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(text, "from the helper");
+        assert_eq!(role.as_deref(), Some(ROLE_HELPER));
+        let (text, _, role, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Main),
+            role_request(FIRST, false),
+        )
+        .await;
+        assert_eq!(text, "from the main model");
+        assert_eq!(role, None);
+    }
+
+    #[tokio::test]
+    async fn a_summary_no_observer_checked_stays_on_the_runs_model() {
+        let (text, _, role, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            None,
+            role_request(FIRST, true),
+        )
+        .await;
+        assert_eq!(text, "from the main model");
+        assert_eq!(role, None);
+    }
+
+    #[tokio::test]
+    async fn a_failing_helper_hands_the_summary_to_the_runs_model_and_is_reported() {
+        let (text, error, role, failed) = role_run(
+            r#"{"fail": {"status": 503}}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Summary),
+            role_request(FIRST, true),
+        )
+        .await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(text, "from the main model");
+        assert_eq!(role, None);
+        assert_eq!(failed, vec![format!("helper:{HELPER}")]);
+    }
+
+    #[tokio::test]
+    async fn without_a_role_plan_requests_are_served_as_before() {
+        let (text, error, _, _) = role_run(
+            r#"{"text": "from the helper"}"#,
+            None,
+            Some(ExchangeLane::Summary),
+            role_request(FIRST, true),
+        )
+        .await;
+        // No gate and no helper: the summary stays on the model the request names.
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(text, "from the main model");
+    }
+
+    /// JA-R13: the guest labels a request a summary, but the host's record did not verify it
+    /// (the recorder classified it `Main`): it never reaches the helper.
+    #[tokio::test]
+    async fn a_summary_label_the_host_did_not_verify_stays_on_the_runs_model() {
+        let (text, error, role, failed) = role_run(
+            r#"{"text": "from the helper"}"#,
+            Some(plan_with_helper()),
+            Some(ExchangeLane::Main),
+            role_request(FIRST, true),
+        )
+        .await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(text, "from the main model");
+        assert_eq!(role, None);
+        assert!(failed.is_empty());
     }
 }

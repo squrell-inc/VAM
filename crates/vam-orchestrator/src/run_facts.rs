@@ -129,6 +129,8 @@ pub struct ModelUsage<'a> {
     pub cache_write_tokens: i64,
     /// True when the provider reported cache fields for the call, even as 0.
     pub cache_reported: bool,
+    /// `main`, or the model role that served the call (`helper`).
+    pub role: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +147,8 @@ pub struct RunModelFact {
     pub cache_write_tokens: i64,
     /// Calls that reported cache fields; 0 on rows written before HB1.
     pub cache_reported_calls: i64,
+    /// `main`, or the model role that served these calls (judge-advisor JA1).
+    pub role: String,
 }
 
 /// Who asked for the run, when it started and ended, and what was recorded.
@@ -335,6 +339,50 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     add_column_if_missing(connection, "run_requests", "caller_json", "TEXT")?;
     // IT-2.4: the rate-limit setting a run started under. NULL on rows written before it.
     add_column_if_missing(connection, "run_isolation", "rate_limits", "TEXT")?;
+    add_run_models_role(connection)?;
+    Ok(())
+}
+
+/// Judge-advisor JA1 (JA-R10): `run_models` rows are per model *and role*. SQLite cannot change a
+/// primary key, so a table without `role` is rebuilt once with the new key; every row is kept and
+/// reads as `main`.
+fn add_run_models_role(connection: &Connection) -> Result<(), OrchestratorError> {
+    let present: bool = connection.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('run_models') WHERE name = 'role'",
+        [],
+        |row| Ok(row.get::<_, i64>(0)? > 0),
+    )?;
+    if present {
+        return Ok(());
+    }
+    const COLUMNS: &str = "run_id, model, provider, endpoint_host, calls, prompt_tokens, \
+        completion_tokens, first_at, last_at, cost_micro, model_id, cache_read_tokens, \
+        cache_write_tokens, cache_reported_calls";
+    connection.execute_batch(&format!(
+        "SAVEPOINT run_models_role;
+         CREATE TABLE run_models_with_role (
+             run_id TEXT NOT NULL,
+             model TEXT NOT NULL,
+             provider TEXT NOT NULL,
+             endpoint_host TEXT NOT NULL,
+             calls INTEGER NOT NULL,
+             prompt_tokens INTEGER NOT NULL,
+             completion_tokens INTEGER NOT NULL,
+             first_at INTEGER NOT NULL,
+             last_at INTEGER NOT NULL,
+             cost_micro INTEGER NOT NULL DEFAULT 0,
+             model_id TEXT NOT NULL DEFAULT '',
+             cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+             cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+             cache_reported_calls INTEGER NOT NULL DEFAULT 0,
+             role TEXT NOT NULL DEFAULT 'main',
+             PRIMARY KEY (run_id, model, provider, endpoint_host, role)
+         );
+         INSERT INTO run_models_with_role ({COLUMNS}) SELECT {COLUMNS} FROM run_models;
+         DROP TABLE run_models;
+         ALTER TABLE run_models_with_role RENAME TO run_models;
+         RELEASE run_models_role;"
+    ))?;
     Ok(())
 }
 
@@ -514,9 +562,9 @@ impl SqliteWorkflowStore {
             "INSERT INTO run_models
                (run_id, model, provider, endpoint_host, calls, prompt_tokens,
                 completion_tokens, first_at, last_at, cost_micro, model_id,
-                cache_read_tokens, cache_write_tokens, cache_reported_calls)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12)
-             ON CONFLICT (run_id, model, provider, endpoint_host) DO UPDATE SET
+                cache_read_tokens, cache_write_tokens, cache_reported_calls, role)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT (run_id, model, provider, endpoint_host, role) DO UPDATE SET
                calls = calls + 1,
                prompt_tokens = prompt_tokens + excluded.prompt_tokens,
                completion_tokens = completion_tokens + excluded.completion_tokens,
@@ -539,7 +587,12 @@ impl SqliteWorkflowStore {
                 usage.model_id,
                 usage.cache_read_tokens.max(0),
                 usage.cache_write_tokens.max(0),
-                usage.cache_reported as i64
+                usage.cache_reported as i64,
+                if usage.role.is_empty() {
+                    "main"
+                } else {
+                    usage.role
+                }
             ],
         )?;
         Ok(())
@@ -733,8 +786,9 @@ impl SqliteWorkflowStore {
         let mut models_stmt = connection.prepare(
             "SELECT model, provider, endpoint_host, calls, prompt_tokens, completion_tokens,
                     first_at, last_at, cache_read_tokens, cache_write_tokens,
-                    cache_reported_calls
-             FROM run_models WHERE run_id = ?1 ORDER BY first_at, model, provider",
+                    cache_reported_calls, role
+             FROM run_models WHERE run_id = ?1
+             ORDER BY CASE role WHEN 'main' THEN 0 ELSE 1 END, first_at, model, provider",
         )?;
         let models = models_stmt
             .query_map([run_id], |row| {
@@ -750,6 +804,7 @@ impl SqliteWorkflowStore {
                     cache_read_tokens: row.get(8)?,
                     cache_write_tokens: row.get(9)?,
                     cache_reported_calls: row.get(10)?,
+                    role: row.get(11)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1243,6 +1298,7 @@ mod run_facts {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             cache_reported: false,
+            role: "main",
         }
     }
 
@@ -1298,6 +1354,98 @@ mod run_facts {
             )
             .unwrap();
         assert_eq!(present, 3);
+    }
+
+    #[test]
+    fn run_models_is_rebuilt_once_with_role_in_the_key_and_keeps_every_row() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE run_models (run_id TEXT NOT NULL, model TEXT NOT NULL,
+                   provider TEXT NOT NULL, endpoint_host TEXT NOT NULL, calls INTEGER NOT NULL,
+                   prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
+                   first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+                   PRIMARY KEY (run_id, model, provider, endpoint_host));
+                 INSERT INTO run_models VALUES ('r', 'm', 'p', 'h', 2, 3, 4, 5, 6);",
+            )
+            .unwrap();
+        // Twice: the second start finds `role` and changes nothing.
+        for _ in 0..2 {
+            add_column_if_missing(
+                &connection,
+                "run_models",
+                "cost_micro",
+                "INTEGER NOT NULL DEFAULT 0",
+            )
+            .unwrap();
+            add_column_if_missing(
+                &connection,
+                "run_models",
+                "model_id",
+                "TEXT NOT NULL DEFAULT ''",
+            )
+            .unwrap();
+            for name in [
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "cache_reported_calls",
+            ] {
+                add_column_if_missing(
+                    &connection,
+                    "run_models",
+                    name,
+                    "INTEGER NOT NULL DEFAULT 0",
+                )
+                .unwrap();
+            }
+            add_run_models_role(&connection).unwrap();
+        }
+        let kept: (i64, i64, String) = connection
+            .query_row(
+                "SELECT calls, prompt_tokens, role FROM run_models WHERE run_id = 'r'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (2, 3, "main".to_string()));
+        let key: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('run_models') WHERE pk > 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(key, 5, "run, model, provider, host and role");
+    }
+
+    #[test]
+    fn one_model_under_two_roles_is_two_receipt_rows_main_first() {
+        let store = store();
+        let run = "urn:vam:run:local.vam.dev/acme/r-roles";
+        let mut helper = usage(run, "small", 100, 10, 5);
+        helper.role = "helper";
+        store.record_model_usage(&helper).unwrap();
+        store
+            .record_model_usage(&usage(run, "big", 1000, 50, 50))
+            .unwrap();
+        store.record_model_usage(&helper).unwrap();
+        let facts = store.run_facts(run).unwrap();
+        assert_eq!(facts.models.len(), 2);
+        assert_eq!(
+            (
+                facts.models[0].model.as_str(),
+                facts.models[0].role.as_str()
+            ),
+            ("big", "main")
+        );
+        assert_eq!(
+            (
+                facts.models[1].model.as_str(),
+                facts.models[1].role.as_str(),
+                facts.models[1].calls
+            ),
+            ("small", "helper", 2)
+        );
     }
 
     #[test]

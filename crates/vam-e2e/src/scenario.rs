@@ -744,7 +744,8 @@ pub struct ChatFull {
     /// `inline:`. Needs `refused: true` as well.
     #[serde(rename = "inlinePlaybook")]
     pub inline_playbook: Option<String>,
-    /// With `inlinePlaybook`: extra run `inputs` (what the playbook's input schema requires).
+    /// Extra run `inputs`: what an inline playbook's schema requires, an App run's `surface`, or
+    /// a host-written key a caller tries to set.
     #[serde(default)]
     pub inputs: BTreeMap<String, serde_yaml::Value>,
     /// Alias of an `app` piece: the run starts with that App's key, in the Space named by

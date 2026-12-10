@@ -795,6 +795,216 @@ fn set_input_model(spec: &mut RunSpec, model: &str) {
     spec.inputs = Some(inputs);
 }
 
+// ---- model roles (design/judge-advisor.md, JA1) -------------------------------------------------
+
+/// `inputs` key the host writes with the run's resolved model roles: `{helper, advisor}` model
+/// names. Never the caller's: a value the caller sent is replaced or removed.
+pub const INPUT_MODEL_ROLES: &str = "model_roles";
+/// `inputs` key the host writes with one fixed line per role the run could not use.
+pub const INPUT_MODEL_ROLE_NOTES: &str = "model_roles_notes";
+
+/// The roles a run resolved to: model names, `None` for a role left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResolvedRoles {
+    pub helper: Option<String>,
+    pub advisor: Option<String>,
+    /// One fixed line per role left out.
+    pub notes: Vec<String>,
+}
+
+/// Resolves the agent's `model_roles` against the node (JA-R4, JA-R5) and writes the host-only
+/// inputs: `model_roles` (absent when no role is left) and `model_roles_notes`. Each role takes a
+/// model name or record id, must match a record that is enabled and makes text, must be on a
+/// published allowlist by exact model name, and the helper's record must support tools (its
+/// request carries the run's tool definitions). A role equal to the run's model is left out. It
+/// never refuses the run.
+pub fn resolve_model_roles(
+    spec: &mut RunSpec,
+    roles: Option<&vam_spec::v1::ModelRoles>,
+    run_model: &str,
+    node: &NodeModels<'_>,
+) -> ResolvedRoles {
+    let mut out = ResolvedRoles::default();
+    if let Some(roles) = roles {
+        for (role, wanted) in [("helper", &roles.helper), ("advisor", &roles.advisor)] {
+            let wanted = wanted.trim();
+            if wanted.is_empty() {
+                continue;
+            }
+            match resolve_one_role(role, wanted, run_model, node) {
+                Ok(name) => match role {
+                    "helper" => out.helper = Some(name),
+                    _ => out.advisor = Some(name),
+                },
+                Err(note) => out.notes.push(note),
+            }
+        }
+    }
+    let mut inputs = spec.inputs.take().unwrap_or_default();
+    inputs.fields.remove(INPUT_MODEL_ROLES);
+    inputs.fields.remove(INPUT_MODEL_ROLE_NOTES);
+    let mut fields = std::collections::BTreeMap::new();
+    for (key, value) in [("helper", &out.helper), ("advisor", &out.advisor)] {
+        if let Some(name) = value {
+            fields.insert(
+                key.to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(name.clone())),
+                },
+            );
+        }
+    }
+    if !fields.is_empty() {
+        inputs.fields.insert(
+            INPUT_MODEL_ROLES.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StructValue(prost_types::Struct {
+                    fields,
+                })),
+            },
+        );
+    }
+    if !out.notes.is_empty() {
+        inputs.fields.insert(
+            INPUT_MODEL_ROLE_NOTES.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::ListValue(
+                    prost_types::ListValue {
+                        values: out
+                            .notes
+                            .iter()
+                            .map(|n| prost_types::Value {
+                                kind: Some(prost_types::value::Kind::StringValue(n.clone())),
+                            })
+                            .collect(),
+                    },
+                )),
+            },
+        );
+    }
+    spec.inputs = Some(inputs);
+    out
+}
+
+/// One role's model name, or the fixed note that says why it is left out.
+fn resolve_one_role(
+    role: &str,
+    wanted: &str,
+    run_model: &str,
+    node: &NodeModels<'_>,
+) -> Result<String, String> {
+    let not_allowed = || format!("{role} {wanted} is not allowed on this node; not used");
+    let enabled: Vec<&ModelRow> = node
+        .records
+        .iter()
+        .filter(|r| (r.model_name == wanted || r.id == wanted) && r.enabled)
+        .collect();
+    let usable = enabled
+        .iter()
+        .find(|r| r.makes("text") && (role != "helper" || r.supports_tools));
+    let Some(record) = usable else {
+        return Err(not_allowed());
+    };
+    let name = record.model_name.clone();
+    if !node.allowlist.is_empty() && !node.allowlist.contains(&name) {
+        return Err(not_allowed());
+    }
+    if name == run_model.trim() {
+        return Err(format!("{role} {wanted} is the run's model; not used"));
+    }
+    Ok(name)
+}
+
+/// The agent's own `model_roles`, or the nearest set up its `extends` chain (JA-R3): a child that
+/// sets roles uses them whole. At most `MAX_EXTENDS_DEPTH` hops; a parent that cannot be read
+/// ends the walk with no roles.
+pub fn effective_model_roles(
+    store: &SqliteWorkflowStore,
+    agent: &AgentSpec,
+    owner_user_id: &str,
+) -> Option<vam_spec::v1::ModelRoles> {
+    let mut current = agent.clone();
+    for _ in 0..=vam_spec::MAX_EXTENDS_DEPTH {
+        if let Some(roles) = current.model_roles.as_ref() {
+            return Some(roles.clone());
+        }
+        let parent = current.extends.as_ref()?;
+        let urn = parent.resource_id.as_ref().map(|r| r.urn.clone())?;
+        let next = match parent.version.as_ref() {
+            Some(version) => store
+                .get_agent_at_version_admitted(&urn, version, owner_user_id, true)
+                .ok()?,
+            None => store.get_agent_admitted(&urn, owner_user_id, true).ok()?,
+        };
+        current = next;
+    }
+    None
+}
+
+/// The run's role plan for the broker (JA-R6, JA-R8), read per request from the stored spec:
+/// the run's model and provider and its resolved helper. `None` when the run cannot be read.
+pub fn role_plan_for(spec: &RunSpec, serve_as_mock: bool) -> Option<vam_inference::RolePlan> {
+    let run_model = extract_model(spec);
+    let run_model = run_model.trim();
+    if run_model.is_empty() {
+        return None;
+    }
+    let helper = spec
+        .inputs
+        .as_ref()
+        .and_then(|i| i.fields.get(INPUT_MODEL_ROLES))
+        .and_then(|v| match &v.kind {
+            Some(prost_types::value::Kind::StructValue(s)) => s.fields.get("helper"),
+            _ => None,
+        })
+        .and_then(|v| match &v.kind {
+            Some(prost_types::value::Kind::StringValue(s)) if !s.trim().is_empty() => {
+                Some(s.trim().to_string())
+            }
+            _ => None,
+        });
+    Some(vam_inference::RolePlan {
+        run_model: run_model.to_string(),
+        run_provider: input_string(spec, "model_provider").unwrap_or_default(),
+        helper,
+        serve_as_mock,
+    })
+}
+
+/// The fixed notes vamd wrote for roles the run could not use (JA-R5), for the receipt.
+pub fn role_notes(spec: &RunSpec) -> Vec<String> {
+    spec.inputs
+        .as_ref()
+        .and_then(|i| i.fields.get(INPUT_MODEL_ROLE_NOTES))
+        .and_then(|v| match &v.kind {
+            Some(prost_types::value::Kind::ListValue(l)) => Some(
+                l.values
+                    .iter()
+                    .filter_map(|v| match &v.kind {
+                        Some(prost_types::value::Kind::StringValue(s)) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+impl SqliteWorkflowStore {
+    /// [`role_plan_for`] for the run now bound to `session_id`. `None` on any failure to read it.
+    pub fn role_plan_for_session(&self, session_id: &str) -> Option<vam_inference::RolePlan> {
+        let run_id = self.find_run_id_for_session(session_id).ok().flatten()?;
+        let (json, _, _) = self.get_run_spec_context(&run_id).ok()?;
+        let spec = vam_spec::encoding::json_to_proto::<RunSpec>("vam.v1.RunSpec", &json?).ok()?;
+        #[cfg(feature = "process-guest")]
+        let as_mock = crate::process_mode::is_active();
+        #[cfg(not(feature = "process-guest"))]
+        let as_mock = false;
+        role_plan_for(&spec, as_mock)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1437,5 +1647,149 @@ mod primary_agent_tests {
         );
         store.set_node_primary_agent(None).unwrap();
         assert_eq!(store.get_node_primary_agent().unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod model_roles_tests {
+    use super::*;
+
+    fn rec(id: &str, enabled: bool, out: &[&str]) -> ModelRow {
+        let mut row = ModelRow::from_builtin(&vam_inference::ModelCatalogEntry::default());
+        row.id = id.into();
+        row.model_name = id.into();
+        row.enabled = enabled;
+        row.output_modalities = out.iter().map(|s| s.to_string()).collect();
+        row
+    }
+
+    // ---- judge-advisor JA1: model roles ----
+
+    fn roles(helper: &str, advisor: &str) -> vam_spec::v1::ModelRoles {
+        vam_spec::v1::ModelRoles {
+            helper: helper.into(),
+            advisor: advisor.into(),
+        }
+    }
+
+    fn input_roles(spec: &RunSpec) -> Option<prost_types::Struct> {
+        match spec
+            .inputs
+            .as_ref()?
+            .fields
+            .get(INPUT_MODEL_ROLES)?
+            .kind
+            .as_ref()?
+        {
+            prost_types::value::Kind::StructValue(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn roles_resolve_by_name_or_id_and_are_written_by_the_host() {
+        let mut gpt = rec("openai--gpt-4o", true, &["text"]);
+        gpt.model_name = "openai/gpt-4o".into();
+        gpt.supports_tools = true;
+        let mut strong = rec("strong", true, &["text"]);
+        strong.supports_tools = false;
+        let records = vec![gpt, strong];
+        let allow = vec![
+            "main".to_string(),
+            "openai/gpt-4o".to_string(),
+            "strong".to_string(),
+        ];
+        let node = NodeModels {
+            allowlist: &allow,
+            default: None,
+            catalog_default: "main",
+            records: &records,
+        };
+        let mut spec = RunSpec::default();
+        // A value the caller sent is replaced.
+        set_input_string(&mut spec, INPUT_MODEL_ROLES, "caller wrote this");
+        let out = resolve_model_roles(
+            &mut spec,
+            Some(&roles("openai--gpt-4o", "strong")),
+            "main",
+            &node,
+        );
+        assert_eq!(out.helper.as_deref(), Some("openai/gpt-4o"));
+        // The advisor need not support tools: it gets none.
+        assert_eq!(out.advisor.as_deref(), Some("strong"));
+        assert!(out.notes.is_empty());
+        let written = input_roles(&spec).expect("host-written roles");
+        assert_eq!(written.fields.len(), 2);
+        assert_eq!(role_notes(&spec), Vec::<String>::new());
+        let plan = role_plan_for(
+            &{
+                let mut s = spec.clone();
+                set_input_model(&mut s, "main");
+                s
+            },
+            false,
+        )
+        .expect("plan");
+        assert_eq!(plan.helper.as_deref(), Some("openai/gpt-4o"));
+        assert_eq!(plan.run_model, "main");
+    }
+
+    #[test]
+    fn roles_the_node_cannot_use_are_left_out_with_a_note_and_never_refuse() {
+        let mut no_tools = rec("no-tools", true, &["text"]);
+        no_tools.supports_tools = false;
+        let mut off = rec("off", false, &["text"]);
+        off.supports_tools = true;
+        let mut listed = rec("listed", true, &["text"]);
+        listed.supports_tools = true;
+        let mut unlisted = rec("unlisted", true, &["text"]);
+        unlisted.supports_tools = true;
+        let records = vec![no_tools, off, listed, unlisted];
+        let allow = vec![
+            "main".to_string(),
+            "listed".to_string(),
+            "no-tools".to_string(),
+        ];
+        let node = NodeModels {
+            allowlist: &allow,
+            default: None,
+            catalog_default: "main",
+            records: &records,
+        };
+        let cases = [
+            (
+                "no-tools",
+                "helper no-tools is not allowed on this node; not used",
+            ),
+            ("off", "helper off is not allowed on this node; not used"),
+            (
+                "unlisted",
+                "helper unlisted is not allowed on this node; not used",
+            ),
+            (
+                "no-record",
+                "helper no-record is not allowed on this node; not used",
+            ),
+        ];
+        for (helper, note) in cases {
+            let mut spec = RunSpec::default();
+            let out = resolve_model_roles(&mut spec, Some(&roles(helper, "")), "main", &node);
+            assert_eq!(out.helper, None, "{helper}");
+            assert_eq!(out.notes, vec![note.to_string()]);
+            assert!(input_roles(&spec).is_none());
+            assert_eq!(role_notes(&spec), vec![note.to_string()]);
+        }
+        let mut spec = RunSpec::default();
+        let out = resolve_model_roles(&mut spec, Some(&roles("listed", "")), "listed", &node);
+        assert_eq!(
+            out.notes,
+            vec!["helper listed is the run's model; not used".to_string()]
+        );
+        // No roles at all: nothing written, a caller's value removed.
+        let mut spec = RunSpec::default();
+        set_input_string(&mut spec, INPUT_MODEL_ROLES, "caller");
+        let out = resolve_model_roles(&mut spec, None, "main", &node);
+        assert_eq!(out, ResolvedRoles::default());
+        assert!(!spec.inputs.unwrap().fields.contains_key(INPUT_MODEL_ROLES));
     }
 }
