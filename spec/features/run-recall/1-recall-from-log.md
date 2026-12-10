@@ -93,8 +93,9 @@ Status: met
 Proves: Unproven (unit test: vam-orchestrator::memory_tool::run_recall_leaves_images_out)
 Status: met
 
-**RC-R10** WHEN vamd answers `kind: run` THE SYSTEM SHALL read at most the newest 64 MB of the
-thread's log and answer within 20 s; on a timeout, a read error or a host-call failure the guest
+**RC-R10** WHEN vamd answers `kind: run` THE SYSTEM SHALL search at most the newest 64 MB of the
+thread's tool results (the log itself is read as receipts read it) and answer within 20 s, the read
+running off vamd's async workers; on a timeout, a read error or a host-call failure the guest
 SHALL answer `memory_unavailable:` with text that says to re-run the tool.
 Proves: Unproven (unit test: vam-runtime::memory::a_failed_run_recall_is_unavailable_and_says_rerun)
 Status: met
@@ -155,3 +156,4 @@ time to answer `open` on a 64 MB thread log (RC2 is built only if it is over 1 s
 | MC-R9 | A call cleared before a compaction or resume and in an earlier task of the same thread is answered from the log; `memory_not_found:` only under RC-R8 | N2, Roshan 2026-12-09; earlier tasks by his card pick |
 | MC-R11 | VM copies still start empty after a resume; the answer then comes from vamd (RC-R3) | N2 |
 | Memory design D5 | Superseded by N2 and this phase | N2 |
+| RC-R10 (class A, PR 417 review) | "read at most the newest 64 MB" became "search at most": the thread log reader reads whole segments, as receipts do; bounding the read itself is RC2's index | coordinator |

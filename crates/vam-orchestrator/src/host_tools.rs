@@ -944,8 +944,8 @@ impl SessionSecurityContext {
             // `recall` (MS-R3, MS-R15); everything else is the agents kind (MD-R2). Run, person,
             // Space and admin flag come from the leased run, never from the arguments.
             if crate::memory_tool::is_run_kind(&args) {
-                // A plain read of the log, as receipt issuance does; the guest's 20 s limit bounds it.
-                let outcome = crate::memory_tool::answer_run(store, &run_id, &args);
+                // The log read runs on a blocking thread, bounded at 20 s (RC-R10).
+                let outcome = crate::memory_tool::answer_run(store, &run_id, &args).await;
                 crate::trajectory::emit_guest_tool_outcome(
                     store,
                     &run_id,

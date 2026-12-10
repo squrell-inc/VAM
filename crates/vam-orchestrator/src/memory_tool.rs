@@ -341,32 +341,47 @@ fn run_thread_records(
     store: &SqliteWorkflowStore,
     run_id: &str,
 ) -> Result<Option<Vec<Record>>, OrchestratorError> {
+    match run_thread_location(store, run_id) {
+        Some(location) => read_thread_records(&location).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Where `run_id`'s thread lives: its session, workspace and thread id. `None` for a run with no
+/// session or thread. Only quick store reads, so the log read itself can move off the executor.
+fn run_thread_location(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Option<(String, String, String)> {
+    // A run with no session (a NULL column reads as an error here) has no thread to read.
+    let session = store.get_run_session_id(run_id).ok().flatten()?;
+    let (workspace_id, thread) =
+        crate::run_checkpoint::thread_scope_for_session(store, &session, run_id).ok()?;
+    Some((session, workspace_id, thread))
+}
+
+/// The thread's records: the live session tree first, else the committed head (an error if that
+/// read fails).
+fn read_thread_records(
+    (session, workspace_id, thread): &(String, String, String),
+) -> Result<Vec<Record>, OrchestratorError> {
     let unreadable = |e: &dyn std::fmt::Display| {
         OrchestratorError::Core(format!("memory receipt facts unreadable: {e}"))
     };
-    // A run with no session (a NULL column reads as an error here) has no thread to read.
-    let Some(session) = store.get_run_session_id(run_id).ok().flatten() else {
-        return Ok(None);
-    };
-    let Ok((workspace_id, thread)) =
-        crate::run_checkpoint::thread_scope_for_session(store, &session, run_id)
-    else {
-        return Ok(None);
-    };
     let layout = crate::manager::drive9_layout();
-    let live = layout.session_dir(&session).join("materialized");
+    let live = layout.session_dir(session).join("materialized");
     if live.is_dir() {
-        if let Ok((records, _)) = read_all_records(&TreeThreadStore::new(&live), &thread) {
+        if let Ok((records, _)) = read_all_records(&TreeThreadStore::new(&live), thread) {
             if !records.is_empty() {
-                return Ok(Some(records));
+                return Ok(records);
             }
         }
     }
     let chunks = vam_storage::ChunkStore::new(layout.clone());
     let manifests = vam_storage::ManifestManager::new(layout, chunks.clone());
-    let reader = HeadThreadReader::new(&manifests, &chunks, workspace_id);
-    let (records, _) = read_all_records(&reader, &thread).map_err(|e| unreadable(&e))?;
-    Ok(Some(records))
+    let reader = HeadThreadReader::new(&manifests, &chunks, workspace_id.clone());
+    let (records, _) = read_all_records(&reader, thread).map_err(|e| unreadable(&e))?;
+    Ok(records)
 }
 
 /// The receipt's memory facts for a run: the run kind from the thread log (it is answered only
@@ -1187,18 +1202,26 @@ fn answer_run_from(records: &[Record], request: &RunRequest) -> Result<String, S
 /// RC1: vamd's answer to a forwarded `memory {kind: run}` call. The thread comes from the leased
 /// run, never from the arguments (RC-R6). `Ok` is data the guest fences (RC-R14); `Err` is a
 /// typed `memory_` refusal. A log that cannot be read is `memory_unavailable:` (RC-R10).
-pub fn answer_run(
+pub async fn answer_run(
     store: &SqliteWorkflowStore,
     run_id: &str,
     args: &Struct,
 ) -> Result<String, String> {
     let request = parse_run_args(args)?;
-    let records = match run_thread_records(store, run_id) {
-        Ok(Some(records)) => records,
-        Ok(None) => Vec::new(),
-        Err(_) => return Err(run_unavailable_text()),
+    let Some(location) = run_thread_location(store, run_id) else {
+        return answer_run_from(&[], &request);
     };
-    answer_run_from(&records, &request)
+    // The log read runs off the executor and is bounded here too (RC-R10); a read past the
+    // limit is left to finish on its blocking thread, and the answer is unavailable.
+    let read = tokio::task::spawn_blocking(move || {
+        read_thread_records(&location)
+            .map_err(|_| run_unavailable_text())
+            .and_then(|records| answer_run_from(&records, &request))
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(RECALL_TIMEOUT_SECS), read).await {
+        Ok(Ok(answer)) => answer,
+        _ => Err(run_unavailable_text()),
+    }
 }
 
 /// The `memory_unavailable:` text of the run kind: says to re-run the tool (RC-R10, RC-R11).
