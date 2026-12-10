@@ -1,0 +1,30 @@
+piece: playbook-with-short-keep-warm-gate
+kind: playbook
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:playbook:local.vam.dev/e2e/{{name}}" }
+    displayName: Playbook with one gate that frees its machine after two seconds
+    description: Write a marker, ask a human whether to go on, then read the marker back.
+    activation: { when: Use only in end-to-end scenarios. }
+    steps:
+      - id: prepare
+        description: Write the marker file.
+        kind: STEP_KIND_TASK
+        mode: STEP_MODE_AGENTIC
+        instruction: Write the marker file and finish.
+      - id: confirm
+        description: Pause for a human; the machine is kept warm for two seconds only.
+        kind: STEP_KIND_GATE
+        after: [prepare]
+        question: Go on?
+        keepWarm: 2s
+        options:
+          - { label: go, description: Finish the work }
+          - { label: stop, description: Stop here, terminal: OUTCOME_TERMINAL_SUCCEEDED }
+      - id: finish
+        description: Read the marker file.
+        kind: STEP_KIND_TASK
+        mode: STEP_MODE_AGENTIC
+        after: ["confirm:go"]
+        instruction: Read the marker file and finish.
