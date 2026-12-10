@@ -153,8 +153,17 @@ struct Row {
 
 /// Default deny: the only routes an App key may call. One row per route; `OwnApp` matches the
 /// key's own App id. Later phases add rows here and nowhere else.
-fn app_key_allowlist() -> [Row; 11] {
+fn app_key_allowlist() -> [Row; 12] {
     [
+        Row {
+            method: Method::GET,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("apps"),
+                Seg::OwnApp,
+                Seg::Lit("surface"),
+            ],
+        },
         Row {
             method: Method::GET,
             segs: &[Seg::Lit("v1"), Seg::Lit("apps"), Seg::OwnApp],
@@ -656,6 +665,7 @@ mod tests {
         assert_eq!(
             table,
             vec![
+                "GET /v1/apps/{own}/surface".to_string(),
                 "GET /v1/apps/{own}".to_string(),
                 "GET /v1/apps/{own}/spaces".to_string(),
                 "POST /v1/apps/{own}/spaces".to_string(),

@@ -14,10 +14,28 @@ for await (const ev of vam.follow(run.runId)) console.log(ev.eventType);
 // or: const { state, answer } = await vam.wait(run.runId);
 ```
 
-Calls: `space`, `getSpace`, `listSpaces`, `keepSpace`, `deleteSpace`, `usage`, `startRun`, `getRun`,
+Calls: `space`, `getSpace`, `listSpaces`, `keepSpace`, `deleteSpace`, `usage`, `surface`, `startRun`, `getRun`,
 `follow`, `wait`, and (with `ownerToken`) `pendingApprovals` and `decide`. These are the routes an
 App key may reach; the client offers no others. Refusals are `VamError`; a 429 from an App quota is
 a `QuotaError` with `reason` (`app_run_quota` or `app_space_rate`) and `retryAfterSeconds`.
+
+## Switches
+
+The App's owner sets its switches: whether its runs may ask the user, ask a person, take
+approvals, delegate, make pages, read memory, which tools they use and what the chat shows. A shared
+App with nothing set runs as `answer` only. An App key can only narrow them; vamd refuses a wider
+value with a 400 `VamError`, and a live task keeps the switches it started with (409).
+
+```ts
+// Read the App's switches (the owner sets them with `vam apps surface set`).
+const { surface, isDefault } = await vam.surface();
+
+// Narrow every run of this client...
+const quiet = createClient({ ...config, surface: { ask_user: false, tools: "read_only" } });
+
+// ...or one run; the narrower value wins per switch.
+await quiet.startRun({ spaceId, prompt, surface: { show: ["markdown"] } });
+```
 
 Approvals go to the App owner. An App key cannot answer one, so `decide` takes the owner's token.
 

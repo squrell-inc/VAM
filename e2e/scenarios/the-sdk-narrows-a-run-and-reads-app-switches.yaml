@@ -1,0 +1,22 @@
+id: the-sdk-narrows-a-run-and-reads-app-switches
+title: The TypeScript SDK narrows a run's switches and reads the App's switches
+description: >
+  The owner sets the App to the assistant preset. A Node script holding only the App key reads the App's switches, starts a run that narrows them for the client and for the run, and sees it finish. A run that turns delegating on, which the App has off, is refused with 400 and vamd's own message, carried unchanged by the SDK's error.
+tags: [apps]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, body: { preset: assistant } }
+  - node-script: { script: sdk/typescript/e2e/surface.mjs, as: shared-app, exit: ok, sends: [ask], contains: ["switches assistant seq 1", "narrowed run SUCCEEDED", "wider run refused 400: surface.delegate can only narrow the App's setting"], absent: ["VAM_APP_KEY", "wider run was accepted"] }
+then:
+  - identity-request: { as: shared-app, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app}}/usage", status: 200, contains: "\"runs\":1" }
+guards:
+  - vam:sdk/typescript/src/**
+  - vam:crates/vam-orchestrator/src/api/app_runs.rs
+mock:
+  - when: { step: ask }
+    reply: { text: hello from the app }
+status: active

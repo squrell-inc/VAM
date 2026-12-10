@@ -1,0 +1,27 @@
+id: personal-runs-are-unchanged-by-app-switches
+title: A personal run gets no App switches and keeps its tools and memory
+description: >
+  The owner's own run of an agent that may remember is offered remember and saves a fact as before. Its receipt carries no switches.
+tags: [apps, context]
+needs: process
+given:
+  - org-publisher
+  - agent-that-remembers
+when:
+  - chat: { text: "e2e-step:own Please remember that I like short replies", agent: agent-that-remembers, as: org-publisher, wait: true }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { receipt: { fields: { receipt.surface: { absent: true } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+mock:
+  - when: { step: own, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply briefly", category: preference, scope: personal }
+  - when: { step: own }
+    reply: { text: Saved. }
+status: active

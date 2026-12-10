@@ -1,0 +1,7 @@
+piece: shared-app-shell
+kind: app
+# A shared App owned by the publisher on the agent offered run, read_file and write_file.
+requires: [org-publisher, agent-with-shell]
+agent: agent-with-shell
+body:
+  name: "{{name}}"

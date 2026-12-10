@@ -1,0 +1,34 @@
+id: an-app-run-carries-its-switches-on-the-receipt
+title: An App run carries the switches it ran with on its receipt
+description: >
+  A shared App with nothing set runs as answer only. The App key's run is stamped with the App's switches, and its receipt shows the answer preset, the same digest the App's switches read, the switches that are off and that the run narrowed nothing.
+tags: [apps]
+needs: process
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+when:
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app}}/surface", status: 200, remember: { field: digest, as: d } }
+  - identity-request: { as: shared-app, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:hi Hello", app: shared-app, space: "{{sp}}", wait: true }
+  - expect: { run: succeeded }
+then:
+  - expect:
+      receipt:
+        fields:
+          receipt.surface.preset: answer
+          receipt.surface.digest: "{{d}}"
+          receipt.surface.narrowed: false
+          receipt.surface.switches.ask_user: false
+          receipt.surface.switches.make: false
+          receipt.surface.switches.approvals: deny
+          receipt.surface.switches.memory: "off"
+guards:
+  - vam:crates/vam-orchestrator/src/api/app_runs.rs
+  - vam:crates/vam-orchestrator/src/app_surface.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: hi }
+    reply: { text: Hello. }
+status: active

@@ -584,11 +584,14 @@ fn check_scenario(
                         ));
                     }
                 }
-                if c.inputs().is_some_and(|m| !m.is_empty()) && c.inline_playbook().is_none() {
+                if c.inputs().is_some_and(|m| !m.is_empty())
+                    && c.inline_playbook().is_none()
+                    && c.app().is_none()
+                {
                     errors.push(CheckError::new(
                         p,
                         "chat",
-                        format!("{pos}: `inputs` is read with `inlinePlaybook` only"),
+                        format!("{pos}: `inputs` is read with `inlinePlaybook` or `app` only"),
                     ));
                 }
                 if c.inline().is_some() && c.agent().is_some() {
