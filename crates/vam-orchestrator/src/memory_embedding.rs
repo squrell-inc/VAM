@@ -194,6 +194,9 @@ pub fn record_usage(
                 prompt_tokens: n,
                 completion_tokens: 0,
                 cost_micro: cost_micro(n, record.price_input_micro),
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cache_reported: false,
             },
             None => ModelUsage {
                 run_id,
@@ -204,6 +207,9 @@ pub fn record_usage(
                 prompt_tokens: n,
                 completion_tokens: 0,
                 cost_micro: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cache_reported: false,
             },
         };
         if let Err(error) = store.record_model_usage(&usage) {

@@ -396,6 +396,8 @@ pub struct Input {
     pub result_json: Option<String>,
     pub trajectory_digest: Option<String>,
     pub harness: Option<HarnessFact>,
+    /// The App switches stamped on a shared-App run (spec AS2, AS-R31); `None` for any other run.
+    pub surface: Option<Value>,
     /// The run's effect journal rows, oldest first. `None` for a run created before the
     /// node first started with the effects section (the Phase 1 object is written).
     pub effects: Option<Vec<EffectRow>>,
@@ -414,6 +416,22 @@ fn version_label(v: &vam_spec::v1::Version) -> String {
         format!("{}.{}.{}", v.major, v.minor, v.patch)
     } else {
         format!("{}.{}.{}-{}", v.major, v.minor, v.patch, v.prerelease)
+    }
+}
+
+/// The App switches record stamped on the spec (`app_surface`), if the run has one.
+fn surface_fact(spec: &vam_spec::v1::RunSpec) -> Option<Value> {
+    use prost_types::value::Kind;
+    match spec
+        .inputs
+        .as_ref()?
+        .fields
+        .get(crate::app_surface::INPUT_KEY)?
+    {
+        prost_types::Value {
+            kind: Some(Kind::StructValue(s)),
+        } => Some(vam_spec::harness::struct_to_json(s)),
+        _ => None,
     }
 }
 
@@ -529,6 +547,7 @@ pub fn gather(
         result_json: rows.result_json,
         trajectory_digest: trajectory,
         harness: spec.as_ref().and_then(harness_fact),
+        surface: spec.as_ref().and_then(surface_fact),
         effects,
         delegation: crate::delegation::receipt_facts(store, run_id),
         memory: crate::memory_tool::receipt_facts(store, run_id)?,
@@ -1155,6 +1174,10 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
         put(&mut harness, "overrides", h.overrides.clone());
         r.insert("harness".into(), Value::Object(harness));
     }
+    // The App switches a shared-App run ran under (AS-R31).
+    if let Some(s) = &input.surface {
+        r.insert("surface".into(), s.clone());
+    }
 
     r.insert(
         "model".into(),
@@ -1171,6 +1194,8 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
                         "calls": m.calls,
                         "promptTokens": m.prompt_tokens,
                         "completionTokens": m.completion_tokens,
+                        "cacheReadTokens": m.cache_read_tokens,
+                        "cacheWriteTokens": m.cache_write_tokens,
                     })
                 })
                 .collect(),
@@ -1209,6 +1234,25 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
     metering.insert("completionTokens".into(), Value::from(completion));
     metering.insert("approvals".into(), Value::from(approvals));
     put(&mut metering, "turns", input.iterations.map(Value::from));
+    let cache_read: i64 = input.facts.models.iter().map(|m| m.cache_read_tokens).sum();
+    let cache_write: i64 = input
+        .facts
+        .models
+        .iter()
+        .map(|m| m.cache_write_tokens)
+        .sum();
+    let reported = input
+        .facts
+        .models
+        .iter()
+        .any(|m| m.cache_reported_calls > 0);
+    metering.insert("cacheReadTokens".into(), Value::from(cache_read));
+    metering.insert("cacheWriteTokens".into(), Value::from(cache_write));
+    put(
+        &mut metering,
+        "cacheHitPermille",
+        cache_hit_permille(reported, cache_read, prompt).map(Value::from),
+    );
     r.insert("metering".into(), Value::Object(metering));
 
     r.insert("effects".into(), effects(input.effects.as_deref()));
@@ -1443,6 +1487,12 @@ impl SqliteWorkflowStore {
     }
 }
 
+/// `floor(read x 1000 / prompt)` when at least one call reported cache fields and the prompt
+/// is above 0 (HB-R4); `None` otherwise (HB-R5). Prompt tokens already include cache reads.
+fn cache_hit_permille(reported: bool, cache_read: i64, prompt: i64) -> Option<i64> {
+    (reported && prompt > 0).then(|| cache_read.max(0).saturating_mul(1000) / prompt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1529,12 +1579,64 @@ mod tests {
             result_json: Some(r#"{"answer":"hi there"}"#.into()),
             trajectory_digest: Some("t".into()),
             harness: None,
+            surface: None,
             effects: None,
             delegation: DelegationFacts::default(),
             memory: MemoryFacts::default(),
             pages: vec![],
             app_calls: vec![],
         }
+    }
+
+    fn model_fact(
+        prompt: i64,
+        read: i64,
+        write: i64,
+        reported: i64,
+    ) -> crate::run_facts::RunModelFact {
+        crate::run_facts::RunModelFact {
+            model: "claude-haiku-5-5".into(),
+            provider: "anthropic".into(),
+            endpoint_host: "api.anthropic.com".into(),
+            calls: 2,
+            prompt_tokens: prompt,
+            completion_tokens: 10,
+            first_at: 1,
+            last_at: 2,
+            cache_read_tokens: read,
+            cache_write_tokens: write,
+            cache_reported_calls: reported,
+        }
+    }
+
+    #[test]
+    fn the_receipt_carries_cache_tokens_and_hit_ratio() {
+        let mut i = input();
+        i.facts.models = vec![model_fact(20_000, 15_120, 1_230, 2)];
+        let r = build(&i).unwrap().0;
+        assert_eq!(r["model"][0]["cacheReadTokens"], 15_120);
+        assert_eq!(r["model"][0]["cacheWriteTokens"], 1_230);
+        assert_eq!(r["metering"]["cacheReadTokens"], 15_120);
+        assert_eq!(r["metering"]["cacheWriteTokens"], 1_230);
+        assert_eq!(r["metering"]["cacheHitPermille"], 756);
+        // Existing fields keep their names and values (HB-R6).
+        assert_eq!(r["metering"]["promptTokens"], 20_000);
+        assert_eq!(r["model"][0]["promptTokens"], 20_000);
+    }
+
+    #[test]
+    fn no_hit_ratio_when_prompt_is_zero() {
+        let mut i = input();
+        i.facts.models = vec![model_fact(0, 0, 0, 1)];
+        let r = build(&i).unwrap().0;
+        assert!(r["metering"].get("cacheHitPermille").is_none());
+        // No call reported cache fields: no ratio, both counts read 0.
+        i.facts.models = vec![model_fact(1_000, 0, 0, 0)];
+        let r = build(&i).unwrap().0;
+        assert!(r["metering"].get("cacheHitPermille").is_none());
+        assert_eq!(r["metering"]["cacheReadTokens"], 0);
+        assert_eq!(r["metering"]["cacheWriteTokens"], 0);
+        assert_eq!(cache_hit_permille(true, 999, 1_000), Some(999));
     }
 
     #[test]
@@ -1894,7 +1996,7 @@ mod tests {
         i.harness = harness_fact(&spec);
         let (r, _) = build(&i).unwrap();
         assert_eq!(r["harness"]["profile"], "base");
-        assert_eq!(r["harness"]["version"], "0.1.0");
+        assert_eq!(r["harness"]["version"], "0.1.1");
         assert!(r["harness"]["digest"]
             .as_str()
             .unwrap()

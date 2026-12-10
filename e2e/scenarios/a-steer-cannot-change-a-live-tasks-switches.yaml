@@ -1,0 +1,30 @@
+id: a-steer-cannot-change-a-live-tasks-switches
+title: A message into a live App task cannot change the switches it runs with
+description: >
+  An App set to the agent preset starts a task that runs a slow command. A message into that live task that sends narrower switches is refused with 409 and changes nothing. A plain message into the same task is taken in, and the task finishes.
+tags: [apps]
+needs: process
+given:
+  - org-publisher
+  - agent-with-shell
+  - shared-app-shell
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-shell}}/surface", status: 200, body: { preset: agent } }
+  - identity-request: { as: shared-app-shell, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-shell}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:first Check the build", app: shared-app-shell, space: "{{sp}}", wait: false }
+  - expect: { event: tool.invoked, tool: run }
+  - chat: { text: "e2e-step:first Stop delegating", app: shared-app-shell, space: "{{sp}}", thread: continue, inputs: { surface: { delegate: false } }, refused: true }
+  - expect: { refused: true, status: 409, contains: "a live task keeps its switches" }
+  - chat: { text: "e2e-step:first Also say done", app: shared-app-shell, space: "{{sp}}", thread: continue, wait: true }
+then:
+  - expect: { run: succeeded }
+  - expect: { event: inbox.delivered }
+guards:
+  - vam:crates/vam-orchestrator/src/api/inbox.rs
+  - vam:crates/vam-orchestrator/src/api/app_runs.rs
+mock:
+  - when: { step: first, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 8; echo checked" } } }
+  - when: { step: first }
+    reply: { text: done }
+status: active

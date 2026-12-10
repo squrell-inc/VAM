@@ -56,12 +56,16 @@ on the model.** State as of 2026-10-26; sources and dates in
   guards, gates, evidence, finish check), HITL suspend and resume, the
   thread log and turn commits (E10 Phase 2), summary compaction with a
   host-verified cut, a host-owned cache plan.
-- The loop is not: **no loop detection** (the old same-tool heuristic is a
-  test stub, `agent.rs:1233`); **no schema check on the model's own tool
-  calls, unparsable arguments silently become `{}`** (`agent.rs:605-612`);
-  no tool ranking or search; no resampling or `tool_choice`; no constrained
-  decoding; thinking deltas dropped; no reasoning-effort control; no todo
-  recitation; a fixed prompt; the catalog has no Ollama or vLLM entry.
+- The loop was not: no loop detection, unparsable arguments silently
+  became `{}`, no resampling or `tool_choice`, no thinking or effort
+  control, no todo recitation. **Update (Dec 2026, main 0ae71a9):** loop
+  detection, schema checks with typed errors, one resample, tool examples,
+  todo recitation, and thinking, `tool_choice` and effort on the
+  OpenAI-compatible path are built as switches (most off in `base`). Still
+  missing: tool ranking or search, constrained decoding, and the Claude
+  path, which drops thinking (`provider.rs:1555`), ignores effort and caps
+  replies at 4,096 tokens (`agent.rs:2050`). Lane `fix/harness-basics`
+  (`design/harness-basics.md`) closes the Claude gaps.
 - **Almost nothing is switchable per run** beyond permissions,
   `reasoningPolicy` and the playbook. The bench cannot ablate a lever.
 
@@ -98,6 +102,14 @@ Do not re-litigate without editing this list.
 8. **No self-modifying harness at run time.** Recursive harnessing runs
    offline against the benchmark and produces a proposed profile change for
    review. Runtime behaviour is what the pinned profile says.
+9. **Ledger and memory: one rule** (Roshan, 2026-12-09, choice N0). The
+   ledger holds what happened in this work, and vamd wrote it; it is pushed
+   to the model (board recital, capability map). Memory holds what a person
+   said, kept by the `vam.memory` broker; the model must ask for it. The one
+   push stays the pinned brief, at most 1 KB, frozen for the run, in the
+   per-run system block. Tests for any item: did a person say it (else not
+   memory)? Is it about this task only (then ledger)? Would the host be lying
+   if it were stale (then read it live).
 
 ## 1. The lever inventory
 
@@ -111,11 +123,11 @@ proposals for the `harness` struct.
 | Lever | What | Today | Helps | Switch |
 |---|---|---|---|---|
 | Tool-call format normalisation | Map Hermes, Qwen XML, DeepSeek, GLM, Kimi formats to one call shape; vLLM `--tool-call-parser` per model | OpenAI-compatible and Anthropic only; text-JSON fallback (`text_tool_calls.rs`) | W | `adapter.parser` (catalog) |
-| Thinking handling | Keep or strip reasoning content; disable thinking for models that emit tool calls inside it (Qwen3.5) | thinking deltas dropped (`provider.rs:1352`) | B | `adapter.thinking` (catalog) |
-| `tool_choice` and strict schemas | `required` or named tool when the procedure demands a call; strict mode on vLLM | absent | W | `adapter.tool_choice`, `adapter.strict` |
+| Thinking handling | Keep or strip reasoning content; disable thinking for models that emit tool calls inside it (Qwen3.5) | built on the OpenAI-compatible path (`wire.rs`: drop, strip, keep, off, catalog); Claude path drops thinking (`provider.rs:1555`), fixed by `harness-basics` HB3 | B | `adapter.thinking` (catalog) |
+| `tool_choice` and strict schemas | `required` or named tool when the procedure demands a call; strict mode on vLLM | `tool_choice` built on the OpenAI-compatible path; strict absent | W | `adapter.tool_choice`, `adapter.strict` |
 | Guided decoding | Structural tags so an invalid call cannot be generated; known cost: can suppress the call and add per-token overhead | absent | W | `adapter.guided` |
-| Resample on invalid | One re-sample at higher temperature before returning an error | absent | W | `adapter.resample_on_invalid` |
-| Reasoning effort | Pass effort where the model supports it; HAL: more effort often lowers accuracy | absent | B | `adapter.effort` |
+| Resample on invalid | One re-sample at higher temperature before returning an error | built (`adapter.resampleOnInvalid`, guest loop) | W | `adapter.resample_on_invalid` |
+| Reasoning effort | Pass effort where the model supports it; HAL: more effort often lowers accuracy | built on the OpenAI-compatible path; Claude path in `harness-basics` HB3 | B | `adapter.effort` |
 
 ### L2 Tool surface
 
@@ -387,6 +399,7 @@ the rest land in H0 to H3.
 
 - No second agent loop. Switches live in `run_react_agent_loop_with_trace`
   and its helpers.
+- No memory pushed into the prompt beyond the pinned brief (decision 9).
 - No run-time self-modifying harness (decision 8).
 - No reinforcement learning or fine-tuning of models (Agent Lightning is a
   lab's tool, not a runtime's).

@@ -159,12 +159,12 @@ pub fn continuation_from_context(
     })
 }
 
-/// Serializable history for a checkpoint: every message except a leading system prompt.
+/// Serializable history for a checkpoint: every message except the leading system prompt.
 ///
-/// The live list keeps the system prompt at index 0. Resume rebuilds it, so the
-/// checkpoint does not store it.
+/// The live list starts with the system prompt, one or two messages (HB-R23). Resume
+/// rebuilds them, so the checkpoint stores neither.
 pub fn serde_messages_without_system(messages: &[ChatMessage]) -> Vec<SerdeChatMessage> {
-    let skip = usize::from(messages.first().is_some_and(|m| m.role == "system"));
+    let skip = crate::instruction::leading_system_count(messages);
     messages
         .iter()
         .skip(skip)
@@ -293,16 +293,12 @@ pub fn append_approved_tool_and_placeholders(
 /// resume nudge. `system_prompt` is rebuilt from the reloaded skills by the caller.
 pub fn restore_messages_from_checkpoint(
     checkpoint: &HitlContinuation,
-    system_prompt: &str,
+    system_prompt: &crate::instruction::SystemPrompt,
     observation: String,
     resume_nudge: &str,
 ) -> Vec<ChatMessage> {
-    let mut messages = vec![ChatMessage {
-        role: "system".to_string(),
-        content: system_prompt.to_string(),
-        tool_calls: vec![],
-        tool_call_id: String::new(),
-    }];
+    // Both system messages, freshly built (HB-R23); the checkpoint stores neither.
+    let mut messages = system_prompt.messages();
     messages.extend(checkpoint.messages.iter().cloned().map(ChatMessage::from));
     append_approved_tool_and_placeholders(
         &mut messages,
@@ -326,6 +322,38 @@ pub fn restore_messages_from_checkpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rebuilt(fixed: &str) -> crate::instruction::SystemPrompt {
+        crate::instruction::SystemPrompt {
+            fixed: fixed.to_string(),
+            per_run: String::new(),
+        }
+    }
+
+    #[test]
+    fn checkpoint_drops_both_system_messages() {
+        let prompt = crate::instruction::SystemPrompt {
+            fixed: "STATIC".into(),
+            per_run: "PER RUN".into(),
+        };
+        let mut messages = prompt.messages();
+        messages.push(ChatMessage {
+            role: "user".into(),
+            content: "do it".into(),
+            tool_calls: vec![],
+            tool_call_id: String::new(),
+        });
+        let stored = serde_messages_without_system(&messages);
+        assert_eq!(stored.len(), 1, "neither system message is stored");
+        // Resume puts both back, freshly built, ahead of the stored history.
+        let mut checkpoint = sample_continuation("urn:vam:run:local.vam.dev/acme/run-2");
+        checkpoint.messages = stored;
+        let restored = restore_messages_from_checkpoint(&checkpoint, &prompt, "ok".into(), "");
+        assert_eq!(restored[0].content, "STATIC");
+        assert_eq!(restored[1].content, "PER RUN");
+        assert_eq!(restored[2].role, "user");
+        assert_eq!(restored.iter().filter(|m| m.role == "system").count(), 2);
+    }
 
     fn sample_continuation(run_id: &str) -> HitlContinuation {
         HitlContinuation {
@@ -435,7 +463,7 @@ mod tests {
         let checkpoint = sample_continuation("urn:vam:run:local.vam.dev/acme/run-1");
         let messages = restore_messages_from_checkpoint(
             &checkpoint,
-            "REBUILT PROMPT",
+            &rebuilt("REBUILT PROMPT"),
             "posted to ops".to_string(),
             "Continue the original task.",
         );
@@ -539,7 +567,7 @@ mod tests {
 
         let messages = restore_messages_from_checkpoint(
             &restored,
-            "REBUILT PROMPT",
+            &rebuilt("REBUILT PROMPT"),
             "posted".to_string(),
             "Continue.",
         );

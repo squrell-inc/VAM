@@ -953,7 +953,8 @@ async fn the_route_sweep_finds_the_routes_and_an_app_key_reaches_none_but_its_ow
                 } else if method == "GET"
                     && (path == allowed
                         || path == format!("{allowed}/spaces")
-                        || path == format!("{allowed}/usage"))
+                        || path == format!("{allowed}/usage")
+                        || path == format!("{allowed}/surface"))
                 {
                     assert_eq!(s, StatusCode::OK, "{method} {path}: {text}");
                 } else if method == "POST"

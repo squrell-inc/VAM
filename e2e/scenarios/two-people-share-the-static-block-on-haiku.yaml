@@ -1,0 +1,38 @@
+id: two-people-share-the-static-block-on-haiku
+title: Two people running the same agent one after the other share one cached prefix
+tags: [chat]
+needs: process
+description: >
+  The paid check for HB2 (HB-R25), run by hand once with a real model
+  (--firecracker --bench --real --model claude-haiku-5-5 -k 1). Two different members each send a
+  one-call chat to the same agent. The first run writes the cached prefix (tools and the static
+  system block). The second run, within the cache TTL, reads it, although their per-run blocks differ.
+  It only means something if the static prefix is longer than the model's minimum cacheable length;
+  a second receipt with 0 reads and a short prompt says nothing about HB2. On the mock lane the mock
+  reports the cache numbers, so this proves only the scenario's shape.
+model:
+  task: two-people-share-a-cached-prefix
+  version: 0.0.0-lane
+  k: 1
+given:
+  - org-admin
+  - { piece: org-member, as: first }
+  - { piece: org-member, as: second }
+  - agent-with-builtins
+when:
+  - chat: { text: "e2e-step:one Say hi in one word.", as: first }
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.metering.cacheWriteTokens: { matches: "^[1-9][0-9]*$" } } } }
+  - chat: { text: "e2e-step:two Say hello in one word.", as: second }
+  - expect: { run: succeeded }
+then:
+  - expect: { receipt: { fields: { receipt.metering.cacheReadTokens: { matches: "^[1-9][0-9]*$" } } } }
+guards:
+  - vam:crates/vam-inference/src/provider.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+mock:
+  - when: { step: one }
+    reply: { text: hi, usage: { promptTokens: 6000, cacheWriteTokens: 5000 } }
+  - when: { step: two }
+    reply: { text: hello, usage: { promptTokens: 6000, cacheReadTokens: 5000 } }
+status: active

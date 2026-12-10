@@ -1,0 +1,30 @@
+id: a-claude-reply-too-large-to-keep-is-noted-and-the-run-goes-on
+title: A Claude reply too large to keep is noted, and the run finishes without replaying it
+tags: [chat]
+needs: process
+description: A Claude reply carries a thinking block over 64 KiB. The host does not store it and notes that. The next request is built the plain way, notes one missing reply, and the run finishes.
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - set-node: { allowedModels: ["mock-model", "claude-haiku-5-5"], defaultModel: mock-model }
+  - chat: { text: "e2e-step:big Write the file", model: none, harness: { reliability: { fallback: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: finished } }
+  - expect: { event: inference.completed, fields: { data.adapterNotes.0: reply_too_large } }
+  - expect: { event: inference.completed, fields: { data.adapterNotes.0: "reasoning_missing:1" } }
+guards:
+  - vam:crates/vam-inference/src/provider.rs
+  - vam:crates/vam-inference/src/wire.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  # The node default fails every attempt, so the task moves to the Claude model, which the test node serves
+  # from the scripted mock on the same path the real Anthropic provider uses (HB3 wave 0).
+  - when: { model: mock-model }
+    reply: { fail: { status: 503 } }
+  - when: { model: claude-haiku-5-5, step: big, toolName: write_file }
+    reply: { text: finished }
+  - when: { model: claude-haiku-5-5, step: big, stepStart: true }
+    reply: { thinking: { text: think-marker-4, signature: sig-marker-4, fillerBytes: 70000 }, toolCall: { name: write_file, args: { path: out.txt, content: done } } }
+status: active

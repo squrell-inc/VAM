@@ -81,6 +81,15 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             set_at INTEGER NOT NULL,
             PRIMARY KEY (app_id, seq)
         );
+        CREATE TABLE IF NOT EXISTS app_surfaces (
+            app_id TEXT NOT NULL REFERENCES apps(app_id),
+            seq INTEGER NOT NULL,
+            surface_json TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            set_by TEXT NOT NULL,
+            set_at INTEGER NOT NULL,
+            PRIMARY KEY (app_id, seq)
+        );
         CREATE TABLE IF NOT EXISTS app_create_keys (
             owner_user_id TEXT NOT NULL,
             idempotency_key TEXT NOT NULL,
@@ -130,6 +139,47 @@ fn latest_limit_in(conn: &Connection, app_id: &str) -> Result<Option<AppLimit>, 
         )
         .optional()?
         .filter(|l| l.policy_text.is_some()))
+}
+
+/// One stored change of an App's switches (spec AS1). `surface` is `None` when no row exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppSurfaceRow {
+    pub seq: i64,
+    pub surface_json: String,
+    pub digest: String,
+    pub set_by: String,
+    pub set_at: i64,
+}
+
+fn latest_surface_in(
+    conn: &Connection,
+    app_id: &str,
+) -> Result<Option<AppSurfaceRow>, OrchestratorError> {
+    Ok(conn
+        .query_row(
+            "SELECT seq, surface_json, digest, set_by, set_at FROM app_surfaces \
+             WHERE app_id = ?1 ORDER BY seq DESC LIMIT 1",
+            params![app_id],
+            |r| {
+                Ok(AppSurfaceRow {
+                    seq: r.get(0)?,
+                    surface_json: r.get(1)?,
+                    digest: r.get(2)?,
+                    set_by: r.get(3)?,
+                    set_at: r.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn shared_app_only(app: &AppRow) -> Result<(), OrchestratorError> {
+    if app.kind == "personal" {
+        return Err(OrchestratorError::InvalidContract(
+            "a personal App has no switches".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn now() -> i64 {
@@ -492,6 +542,84 @@ impl SqliteWorkflowStore {
             .query_map(params![app_id], limit_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// The App and its latest switches row (AS-R3, AS-R4). A personal App is 400; a foreign or
+    /// missing App is NotFound.
+    pub fn get_app_surface(
+        &self,
+        viewer: &str,
+        app_id: &str,
+        org_admin: bool,
+    ) -> Result<Option<AppSurfaceRow>, OrchestratorError> {
+        let conn = self.apps_conn()?;
+        let app = get_app_in(&conn, viewer, app_id, org_admin)?;
+        shared_app_only(&app)?;
+        latest_surface_in(&conn, app_id)
+    }
+
+    /// Stores new switches for a shared, active App (AS-R2, AS-R6 to AS-R11). `build` gets the
+    /// current row (if any) and returns the record to store, or a 400 message; it runs inside the
+    /// transaction so two racing PUTs each start from the row they replace. The owner may while
+    /// the App is `staging`; once it is `prod` only an org admin may (403).
+    pub fn set_app_surface<F>(
+        &self,
+        viewer: &str,
+        app_id: &str,
+        org_admin: bool,
+        build: F,
+    ) -> Result<(AppRow, AppSurfaceRow), OrchestratorError>
+    where
+        F: FnOnce(Option<&AppSurfaceRow>) -> Result<(String, String), OrchestratorError>,
+    {
+        let conn = self.apps_conn()?;
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        let app = get_app_in(&tx, viewer, app_id, org_admin)?;
+        shared_app_only(&app)?;
+        if app.deactivated_at.is_some() {
+            return Err(OrchestratorError::Conflict(
+                "the App is deactivated; its switches cannot change".into(),
+            ));
+        }
+        let stage: String = tx.query_row(
+            "SELECT stage FROM apps WHERE app_id = ?1",
+            params![app_id],
+            |r| r.get(0),
+        )?;
+        if stage == STAGE_PROD && !org_admin {
+            return Err(OrchestratorError::PermissionDenied(
+                "a prod App's switches can be changed only by an org admin".into(),
+            ));
+        }
+        let current = latest_surface_in(&tx, app_id)?;
+        let (text, digest) = build(current.as_ref())?;
+        let seq = current.as_ref().map_or(0, |c| c.seq) + 1;
+        let set_at = now();
+        tx.execute(
+            "INSERT INTO app_surfaces (app_id, seq, surface_json, digest, set_by, set_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![app_id, seq, text, digest, viewer, set_at],
+        )?;
+        tx.commit()?;
+        Ok((
+            app,
+            AppSurfaceRow {
+                seq,
+                surface_json: text,
+                digest,
+                set_by: viewer.to_string(),
+                set_at,
+            },
+        ))
+    }
+
+    /// The App's latest switches row, with no viewer check (the run path, AS2).
+    pub fn current_app_surface(
+        &self,
+        app_id: &str,
+    ) -> Result<Option<AppSurfaceRow>, OrchestratorError> {
+        let conn = self.apps_conn()?;
+        latest_surface_in(&conn, app_id)
     }
 
     /// The text of the App's current limit for the policy point, with no viewer check.
@@ -925,6 +1053,128 @@ mod tests {
             s.set_app_version("alice", &app.app_id, false, "1.3.0"),
             Err(OrchestratorError::Conflict(_))
         ));
+    }
+
+    fn surface_record(preset: &str) -> Result<(String, String), OrchestratorError> {
+        let s = crate::app_surface::Surface::preset(preset).unwrap();
+        Ok((s.canonical_text(), s.digest()))
+    }
+
+    #[test]
+    fn app_surfaces_table_is_created_once() {
+        let s = store();
+        let conn = s.connection.lock().unwrap();
+        initialize_schema(&conn).unwrap();
+        initialize_schema(&conn).unwrap();
+        let cols: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('app_surfaces')")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            cols,
+            [
+                "app_id",
+                "seq",
+                "surface_json",
+                "digest",
+                "set_by",
+                "set_at"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_put_appends_a_row_and_keeps_history() {
+        let s = store();
+        let app = s
+            .create_shared_app_once("alice", "k", "n", "urn:agent:a", "1.0.0")
+            .unwrap();
+        let id = app.app_id.clone();
+        assert!(s.get_app_surface("alice", &id, false).unwrap().is_none());
+        let (_, first) = s
+            .set_app_surface("alice", &id, false, |cur| {
+                assert!(cur.is_none());
+                surface_record("assistant")
+            })
+            .unwrap();
+        assert_eq!(first.seq, 1);
+        let (_, second) = s
+            .set_app_surface("alice", &id, false, |cur| {
+                assert_eq!(cur.unwrap().seq, 1);
+                surface_record("agent")
+            })
+            .unwrap();
+        assert_eq!(second.seq, 2);
+        let latest = s.get_app_surface("alice", &id, false).unwrap().unwrap();
+        assert_eq!(latest, second);
+        let conn = s.connection.lock().unwrap();
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM app_surfaces WHERE app_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 2);
+    }
+
+    #[test]
+    fn surface_roles_follow_stage_and_kind() {
+        let s = store();
+        let app = s
+            .create_shared_app_once("alice", "k", "n", "urn:agent:a", "1.0.0")
+            .unwrap();
+        let id = app.app_id.clone();
+        // A stranger sees nothing; nothing is stored.
+        assert!(matches!(
+            s.set_app_surface("bob", &id, false, |_| surface_record("agent")),
+            Err(OrchestratorError::NotFound(_))
+        ));
+        assert!(matches!(
+            s.get_app_surface("bob", &id, false),
+            Err(OrchestratorError::NotFound(_))
+        ));
+        // Prod: only an admin.
+        s.set_app_stage(&id, STAGE_PROD).unwrap();
+        assert!(matches!(
+            s.set_app_surface("alice", &id, false, |_| surface_record("agent")),
+            Err(OrchestratorError::PermissionDenied(_))
+        ));
+        s.set_app_surface("admin", &id, true, |_| surface_record("answer"))
+            .unwrap();
+        // A personal App has no switches.
+        let personal = {
+            let conn = s.connection.lock().unwrap();
+            ensure_personal_app_in(&conn, "alice", "urn:agent:p").unwrap()
+        };
+        assert!(matches!(
+            s.get_app_surface("alice", &personal, false),
+            Err(OrchestratorError::InvalidContract(m)) if m.contains("personal App has no switches")
+        ));
+        // A deactivated App is 409.
+        s.deactivate_app("admin", &id, true).unwrap();
+        assert!(matches!(
+            s.set_app_surface("admin", &id, true, |_| surface_record("agent")),
+            Err(OrchestratorError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_row_is_an_error_not_a_default() {
+        let s = store();
+        let app = s
+            .create_shared_app_once("alice", "k", "n", "urn:agent:a", "1.0.0")
+            .unwrap();
+        let id = app.app_id.clone();
+        s.set_app_surface("alice", &id, false, |_| {
+            Ok(("{\"preset\":\"agent\"}".to_string(), "sha256:x".to_string()))
+        })
+        .unwrap();
+        let row = s.current_app_surface(&id).unwrap().unwrap();
+        assert!(crate::app_surface::Surface::from_stored(&row.surface_json).is_err());
     }
 
     #[test]

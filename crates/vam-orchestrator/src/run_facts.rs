@@ -124,6 +124,11 @@ pub struct ModelUsage<'a> {
     pub completion_tokens: i64,
     /// Micro-USD; a negative value counts as 0.
     pub cost_micro: i64,
+    /// Cache read and write tokens of the call (HB-R2); negative counts as 0.
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    /// True when the provider reported cache fields for the call, even as 0.
+    pub cache_reported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +141,10 @@ pub struct RunModelFact {
     pub completion_tokens: i64,
     pub first_at: i64,
     pub last_at: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    /// Calls that reported cache fields; 0 on rows written before HB1.
+    pub cache_reported_calls: i64,
 }
 
 /// Who asked for the run, when it started and ended, and what was recorded.
@@ -303,6 +312,15 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "model_id",
         "TEXT NOT NULL DEFAULT ''",
     )?;
+    // HB-R1: cache tokens per served model, and how many calls reported cache fields at all,
+    // so "reported 0" and "not reported" read apart. Rows from before read as not reported.
+    for name in [
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "cache_reported_calls",
+    ] {
+        add_column_if_missing(connection, "run_models", name, "INTEGER NOT NULL DEFAULT 0")?;
+    }
     for (name, ty) in [
         ("broker_id", "TEXT"),
         ("grant_id", "TEXT"),
@@ -495,13 +513,17 @@ impl SqliteWorkflowStore {
         connection.execute(
             "INSERT INTO run_models
                (run_id, model, provider, endpoint_host, calls, prompt_tokens,
-                completion_tokens, first_at, last_at, cost_micro, model_id)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7, ?8, ?9)
+                completion_tokens, first_at, last_at, cost_micro, model_id,
+                cache_read_tokens, cache_write_tokens, cache_reported_calls)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT (run_id, model, provider, endpoint_host) DO UPDATE SET
                calls = calls + 1,
                prompt_tokens = prompt_tokens + excluded.prompt_tokens,
                completion_tokens = completion_tokens + excluded.completion_tokens,
                cost_micro = cost_micro + excluded.cost_micro,
+               cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+               cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+               cache_reported_calls = cache_reported_calls + excluded.cache_reported_calls,
                model_id = CASE WHEN excluded.model_id <> '' THEN excluded.model_id
                                ELSE model_id END,
                last_at = excluded.last_at",
@@ -514,7 +536,10 @@ impl SqliteWorkflowStore {
                 usage.completion_tokens.max(0),
                 now,
                 usage.cost_micro.max(0),
-                usage.model_id
+                usage.model_id,
+                usage.cache_read_tokens.max(0),
+                usage.cache_write_tokens.max(0),
+                usage.cache_reported as i64
             ],
         )?;
         Ok(())
@@ -707,7 +732,8 @@ impl SqliteWorkflowStore {
             .collect::<Result<Vec<_>, _>>()?;
         let mut models_stmt = connection.prepare(
             "SELECT model, provider, endpoint_host, calls, prompt_tokens, completion_tokens,
-                    first_at, last_at
+                    first_at, last_at, cache_read_tokens, cache_write_tokens,
+                    cache_reported_calls
              FROM run_models WHERE run_id = ?1 ORDER BY first_at, model, provider",
         )?;
         let models = models_stmt
@@ -721,6 +747,9 @@ impl SqliteWorkflowStore {
                     completion_tokens: row.get(5)?,
                     first_at: row.get(6)?,
                     last_at: row.get(7)?,
+                    cache_read_tokens: row.get(8)?,
+                    cache_write_tokens: row.get(9)?,
+                    cache_reported_calls: row.get(10)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1211,7 +1240,96 @@ mod run_facts {
             prompt_tokens: p,
             completion_tokens: c,
             cost_micro: cost,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_reported: false,
         }
+    }
+
+    #[test]
+    fn run_models_gains_cache_columns() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE run_models (run_id TEXT NOT NULL, model TEXT NOT NULL,
+                   provider TEXT NOT NULL, endpoint_host TEXT NOT NULL, calls INTEGER NOT NULL,
+                   prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
+                   first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+                   PRIMARY KEY (run_id, model, provider, endpoint_host));
+                 INSERT INTO run_models VALUES ('r', 'm', 'p', 'h', 2, 3, 4, 5, 6);",
+            )
+            .unwrap();
+        // Twice: the second start finds the columns and adds nothing.
+        for _ in 0..2 {
+            for name in [
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "cache_reported_calls",
+            ] {
+                add_column_if_missing(
+                    &connection,
+                    "run_models",
+                    name,
+                    "INTEGER NOT NULL DEFAULT 0",
+                )
+                .unwrap();
+            }
+        }
+        let old: (i64, i64, i64) = connection
+            .query_row(
+                "SELECT cache_read_tokens, cache_write_tokens, cache_reported_calls
+                 FROM run_models",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(old, (0, 0, 0), "rows from before read as not reported");
+        let fresh = store();
+        let present: i64 = fresh
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('run_models')
+                 WHERE name IN ('cache_read_tokens', 'cache_write_tokens', 'cache_reported_calls')
+                   AND \"notnull\" = 1 AND dflt_value = '0'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(present, 3);
+    }
+
+    #[test]
+    fn run_models_sums_cache_tokens_per_call() {
+        let store = store();
+        let run = "urn:vam:run:local.vam.dev/acme/r-cache";
+        let mut u = usage(run, "claude", 1000, 10, 0);
+        u.cache_read_tokens = 800;
+        u.cache_write_tokens = 100;
+        u.cache_reported = true;
+        store.record_model_usage(&u).unwrap();
+        // A provider that reported nothing about the cache adds no tokens and no reported call.
+        u.cache_read_tokens = 0;
+        u.cache_write_tokens = 0;
+        u.cache_reported = false;
+        store.record_model_usage(&u).unwrap();
+        // Negative counts are 0; a reported 0 still counts as a reported call.
+        u.cache_read_tokens = -5;
+        u.cache_write_tokens = 40;
+        u.cache_reported = true;
+        store.record_model_usage(&u).unwrap();
+        let facts = store.run_facts(run).unwrap();
+        let m = &facts.models[0];
+        assert_eq!(m.calls, 3);
+        assert_eq!(
+            (
+                m.cache_read_tokens,
+                m.cache_write_tokens,
+                m.cache_reported_calls
+            ),
+            (800, 140, 2)
+        );
     }
 
     #[test]

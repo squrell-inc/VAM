@@ -268,6 +268,35 @@ fn pin_line(p: &Value) -> String {
     parts.join(" ")
 }
 
+/// `switches <preset> <digest prefix>` plus the switches that are off (AS-R31).
+fn switches_line(s: &Value) -> String {
+    let preset = s.get("preset").and_then(Value::as_str).unwrap_or("?");
+    let digest = s.get("digest").and_then(Value::as_str).unwrap_or("");
+    let short: String = digest
+        .trim_start_matches("sha256:")
+        .chars()
+        .take(12)
+        .collect();
+    let mut line = format!("switches {} {}", super::access::clean(preset), short);
+    let sw = s.get("switches").cloned().unwrap_or(Value::Null);
+    let mut off: Vec<&str> = Vec::new();
+    for key in ["ask_user", "ask_person", "delegate", "make"] {
+        if sw.get(key).and_then(Value::as_bool) == Some(false) {
+            off.push(key);
+        }
+    }
+    if sw.get("approvals").and_then(Value::as_str) == Some("deny") {
+        off.push("approvals");
+    }
+    if sw.get("memory").and_then(Value::as_str) == Some("off") {
+        off.push("memory");
+    }
+    if !off.is_empty() {
+        line.push_str(&format!(", off: {}", off.join(", ")));
+    }
+    line
+}
+
 /// `base v0.1.0`, then `(overrides: loop.detect=true)` when the run changed any switch.
 fn harness_line(h: &Value) -> String {
     let mut line = get(h, "profile").unwrap_or_default();
@@ -303,6 +332,35 @@ fn flatten_overrides(v: &Value, prefix: &str, out: &mut Vec<String>) {
 /// The receipt document as markdown. The signed host facts come first; the
 /// model appendix is last, under its label, and is the only place model text
 /// appears.
+/// `75% (read 15,120 / written 1,230)`: the hit ratio rounded down to a whole percent, with the
+/// counts the node signed. `None` when the receipt has no `cacheHitPermille` (HB-R7).
+fn cache_line(m: &Value) -> Option<String> {
+    let permille = m.get("cacheHitPermille")?.as_i64()?;
+    let count = |key: &str| m.get(key).and_then(Value::as_i64).unwrap_or(0);
+    Some(format!(
+        "{}% (read {} / written {})",
+        permille.max(0) / 10,
+        thousands(count("cacheReadTokens")),
+        thousands(count("cacheWriteTokens"))
+    ))
+}
+
+/// `151200` as `151,200`.
+fn thousands(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 {
+        out.insert(0, '-');
+    }
+    out
+}
+
 pub fn render_markdown(doc: &Value) -> String {
     let empty = Value::Null;
     let r = doc.get("receipt").unwrap_or(&empty);
@@ -342,6 +400,10 @@ pub fn render_markdown(doc: &Value) -> String {
         out.push_str("\n## Harness\n\n");
         field(&mut out, "Harness", Some(harness_line(h)));
         field(&mut out, "Harness digest", get(h, "digest"));
+    }
+
+    if let Some(s) = r.get("surface").filter(|s| s.is_object()) {
+        field(&mut out, "Switches", Some(switches_line(s)));
     }
 
     if let Some(models) = r.get("model").and_then(Value::as_array) {
@@ -511,6 +573,7 @@ pub fn render_markdown(doc: &Value) -> String {
         field(&mut out, "Completion tokens", get(m, "completionTokens"));
         field(&mut out, "Approvals", get(m, "approvals"));
         field(&mut out, "Turns", get(m, "turns"));
+        field(&mut out, "Cache", cache_line(m));
     }
 
     if let Some(e) = r.get("effects") {
@@ -556,4 +619,33 @@ pub fn render_markdown(doc: &Value) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cache_line_formats_thousands() {
+        let m =
+            json!({"cacheHitPermille": 829, "cacheReadTokens": 151200, "cacheWriteTokens": 12300});
+        assert_eq!(
+            cache_line(&m).as_deref(),
+            Some("82% (read 151,200 / written 12,300)")
+        );
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_000), "1,000");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+        // No ratio, no line (counts alone print nothing).
+        let none = json!({"cacheReadTokens": 0, "cacheWriteTokens": 0});
+        assert_eq!(cache_line(&none), None);
+        let doc = json!({"receipt": {"metering": m}});
+        assert!(
+            render_markdown(&doc).contains("- **Cache:** 82% (read 151,200 / written 12,300)\n")
+        );
+        let doc = json!({"receipt": {"metering": none}});
+        assert!(!render_markdown(&doc).contains("Cache"));
+    }
 }

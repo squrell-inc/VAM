@@ -417,7 +417,9 @@ pub async fn start_run(
 
     // The App of the run: an App key is narrowed to its own App, Space and pin; anyone else's
     // `app_id` is cleared.
-    super::app_runs::resolve(state, caller, &mut spec)?;
+    let app_run = super::app_runs::resolve(state, caller, &mut spec)?;
+    // The run's App switches (spec AS2), worked out before any Space, steer or write.
+    let surface_plan = super::app_runs::plan_surface(state, app_run.as_ref(), &spec)?;
     // A personal caller naming a shared App's Space is told it is not found before anything else
     // (agent access included) can answer differently.
     if caller.app_id.is_none() && !spec.space_id.trim().is_empty() {
@@ -526,6 +528,10 @@ pub async fn start_run(
         thread_ref: &thread_ref,
         skip_if_busy: opts.skip_if_busy,
         mentions: &mentions,
+        surface_digest: surface_plan
+            .as_ref()
+            .filter(|p| p.requested)
+            .map(|p| p.surface.digest()),
     })? {
         inbox::Admit::Proceed => {}
         inbox::Admit::Steered { run_id, receipt } => {
@@ -736,6 +742,7 @@ pub async fn start_run(
         crate::run_context::catalog_profile_for(&catalog, &model).as_deref(),
     );
     crate::run_context::resolve_harness(&mut spec)?;
+    super::app_runs::stamp_surface(&mut spec, surface_plan.as_ref());
     let prepared = crate::run_context::prepare_playbook_admission(
         &state.store,
         &spec,
@@ -783,12 +790,19 @@ pub async fn start_run(
         );
     // `personal` and `space` (MS-R1) follow the memory broker's approval, the shared-App rule and
     // the Space the run was just placed in; triggered and delegated runs pass through here too.
-    let offer = crate::memory_tool::offer(
+    let mut offer = crate::memory_tool::offer(
         &state.store,
         crate::delegation::offers(agent.permissions.as_ref()) && may_hand_off,
         !spec.app_id.is_empty(),
         &spec.space_id,
     );
+    // The App's memory switch (AS-R29): `space` only when it is `read`.
+    if surface_plan
+        .as_ref()
+        .is_some_and(|p| !p.surface.memory_read)
+    {
+        offer.space = false;
+    }
     spec.inputs = crate::memory_tool::insert_kinds(spec.inputs.clone(), offer);
 
     // Tags (AC-R25): the host line per person after the person's text, and the people as the

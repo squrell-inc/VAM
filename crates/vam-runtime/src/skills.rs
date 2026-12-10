@@ -967,7 +967,11 @@ impl SkillsRuntime {
     }
 
     #[cfg(test)]
-    fn load_with_mount(&mut self, skill_id: &str, mount: &Path) -> Result<String, String> {
+    pub(crate) fn load_with_mount(
+        &mut self,
+        skill_id: &str,
+        mount: &Path,
+    ) -> Result<String, String> {
         load_at(self, skill_id, mount)
     }
 

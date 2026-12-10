@@ -184,21 +184,14 @@ async fn run_react_loop(
     let step_timeout_secs = resolve_step_timeout_secs(inputs);
     let step_timeout = Duration::from_secs(step_timeout_secs);
 
-    // 3. Initialize chat history
-    let mut messages = vec![
-        ChatMessage {
-            role: "system".to_string(),
-            content: system_prompt.clone(),
-            tool_calls: vec![],
-            tool_call_id: String::new(),
-        },
-        ChatMessage {
-            role: "user".to_string(),
-            content: instruction.clone(),
-            tool_calls: vec![],
-            tool_call_id: String::new(),
-        },
-    ];
+    // 3. Initialize chat history: the static and per-run system messages (HB-R15), then the task.
+    let mut messages = system_prompt.messages();
+    messages.push(ChatMessage {
+        role: "user".to_string(),
+        content: instruction.clone(),
+        tool_calls: vec![],
+        tool_call_id: String::new(),
+    });
     // The call an approval just ran on resume: its result is this task's, not restored history.
     let mut approved_call_id: Option<String> = None;
 
@@ -431,7 +424,7 @@ async fn run_react_loop(
         match load_thread_context(lease, inputs).await {
             Ok(Some(ctx)) if ctx.crash.is_some() => {
                 let crash = ctx.crash.clone().unwrap_or_else(|| unreachable!());
-                warn_on_prompt_digest_change(&ctx, &system_prompt, &tools_list);
+                warn_on_prompt_digest_change(&ctx, &system_prompt.joined(), &tools_list);
                 let (history, decided) = crate::context_window::restore_history_for_crash(&ctx);
                 // The skills the dead guest had loaded are loaded again from the conversation.
                 reload_checkpoint_skills(
@@ -462,12 +455,7 @@ async fn run_react_loop(
                     &skills_runtime.extensions_text(),
                 );
                 // The conversation is the logged one: the task's own prompt is already in it.
-                let mut restored = vec![ChatMessage {
-                    role: "system".to_string(),
-                    content: system_prompt.clone(),
-                    tool_calls: vec![],
-                    tool_call_id: String::new(),
-                }];
+                let mut restored = system_prompt.messages();
                 restored.extend(history);
                 messages = restored;
                 iterations_used_before_loop = crash.state.iterations_used;
@@ -479,10 +467,11 @@ async fn run_react_loop(
                 resumed_round = decided;
             }
             Ok(Some(ctx)) => {
-                warn_on_prompt_digest_change(&ctx, &system_prompt, &tools_list);
-                let mut restored = vec![messages[0].clone()];
+                warn_on_prompt_digest_change(&ctx, &system_prompt.joined(), &tools_list);
+                let lead = crate::instruction::leading_system_count(&messages);
+                let mut restored = messages[..lead].to_vec();
                 restored.extend(crate::context_window::restore_history(&ctx));
-                restored.push(messages[1].clone());
+                restored.push(messages[lead].clone());
                 messages = restored;
             }
             Ok(None) => {}
@@ -501,14 +490,7 @@ async fn run_react_loop(
     // part the host recorded before a compaction.
     let context_window = context_window_from_inputs(inputs);
     let mut usage_tracker = crate::compaction::UsageTracker::default();
-    let mut clear_floor = if messages
-        .get(1)
-        .is_some_and(vam_spec::compaction::is_summary_message)
-    {
-        messages.len()
-    } else {
-        0
-    };
+    let mut clear_floor = initial_clear_floor(&messages);
     let mut compaction_backoff = 0usize;
     // Originals of cleared results, for `memory`. New per run, so a resume or a
     // follow-up task starts empty (MC-R11).
@@ -1182,23 +1164,16 @@ async fn run_react_loop(
                 } else if tool_name == "load_skill" {
                     match execute_load_skill(&mut skills_runtime, &args_struct) {
                         Ok(msg) => {
-                            tools_list = rebuild_tools_list(
+                            // HB-R20, R21: the system messages stay as they are (the skill's text
+                            // is in this result) and the new tools go after the offered ones.
+                            tools_list = tools_after_skill_load(
+                                &tools_list,
                                 &skills_runtime,
                                 &allowed_names,
                                 &playbook_procedure,
                                 offer_start,
                                 termination,
                             );
-                            system_prompt = build_agent_system_prompt(
-                                &ws_root,
-                                inputs,
-                                &tools_list,
-                                &skills_catalog,
-                                &skills_runtime.extensions_text(),
-                            );
-                            if let Some(system_msg) = messages.first_mut() {
-                                system_msg.content = system_prompt.clone();
-                            }
                             msg
                         }
                         Err(e) => format!("tool_error: {}", e),
@@ -1352,9 +1327,7 @@ async fn run_react_loop(
                         &skills_catalog,
                         &skills_runtime.extensions_text(),
                     );
-                    if let Some(system_msg) = messages.first_mut() {
-                        system_msg.content = system_prompt.clone();
-                    }
+                    replace_system_messages(&mut messages, &system_prompt);
                 }
                 if let Some(detector) = loop_detector.as_mut() {
                     detector.observe(tool_name, &args_canonical, &tool_output);
@@ -2052,9 +2025,13 @@ fn model_preference_from_inputs(inputs: Option<&Struct>) -> Option<vam_spec::v1:
         model_name: model,
         temperature: 0.1,
         top_p: 1.0,
-        max_completion_tokens: 4096,
+        // 0 asks for the model's cap: the broker fills it in from the catalog (HB-R10).
+        max_completion_tokens: GUEST_MAX_COMPLETION_TOKENS,
     })
 }
+
+/// What the guest asks for as output room: 0, "the model's cap" (HB-R10).
+const GUEST_MAX_COMPLETION_TOKENS: i32 = 0;
 
 fn context_window_from_inputs(inputs: Option<&Struct>) -> Option<u64> {
     let value = inputs?.fields.get("context_window")?;
@@ -2392,7 +2369,7 @@ fn reload_checkpoint_skills(runtime: &mut SkillsRuntime, skill_ids: &[String]) {
 #[allow(clippy::too_many_arguments)]
 fn apply_hitl_checkpoint_restore(
     checkpoint: &HitlContinuation,
-    system_prompt: &str,
+    system_prompt: &crate::instruction::SystemPrompt,
     observation: String,
     resume_nudge: &str,
     tool_name: &str,
@@ -2443,7 +2420,7 @@ fn apply_hitl_checkpoint_restore(
 
 #[allow(clippy::too_many_arguments)]
 fn apply_hitl_resume_fallback(
-    system_prompt: &str,
+    system_prompt: &crate::instruction::SystemPrompt,
     instruction: &str,
     tool_name: &str,
     tool_args_json: &str,
@@ -2454,13 +2431,7 @@ fn apply_hitl_resume_fallback(
     force_finalize: &mut bool,
 ) {
     let tool_call_id = "hitl_resume_0".to_string();
-    messages.clear();
-    messages.push(ChatMessage {
-        role: "system".to_string(),
-        content: system_prompt.to_string(),
-        tool_calls: vec![],
-        tool_call_id: String::new(),
-    });
+    *messages = system_prompt.messages();
     messages.push(ChatMessage {
         role: "user".to_string(),
         content: instruction.to_string(),
@@ -3301,17 +3272,77 @@ fn extract_workspace_path(content: &str) -> Option<String> {
     None
 }
 
+/// Where clearing may start on a resumed thread: after everything when its history opens with a
+/// compaction summary (right after the one or two system messages, HB-R23), else 0.
+fn initial_clear_floor(messages: &[ChatMessage]) -> usize {
+    let lead = crate::instruction::leading_system_count(messages);
+    if messages
+        .get(lead)
+        .is_some_and(vam_spec::compaction::is_summary_message)
+    {
+        messages.len()
+    } else {
+        0
+    }
+}
+
+/// Swaps the leading system messages for freshly built ones (a playbook start, HB-R24).
+fn replace_system_messages(
+    messages: &mut Vec<ChatMessage>,
+    system_prompt: &crate::instruction::SystemPrompt,
+) {
+    let lead = crate::instruction::leading_system_count(messages);
+    messages.splice(..lead, system_prompt.messages());
+}
+
+/// The tool list after a successful `load_skill` (HB-R20, R21). It takes no messages: a skill
+/// load never touches the system messages, whose text it would otherwise rewrite.
+fn tools_after_skill_load(
+    offered: &[vam_spec::v1::ToolSpec],
+    skills_runtime: &SkillsRuntime,
+    allowed_names: &[String],
+    playbook_procedure: &str,
+    offer_start: bool,
+    termination: Termination,
+) -> Vec<vam_spec::v1::ToolSpec> {
+    let rebuilt = rebuild_tools_list(
+        skills_runtime,
+        allowed_names,
+        playbook_procedure,
+        offer_start,
+        termination,
+    );
+    append_new_tools(offered, rebuilt)
+}
+
+/// The tool list after a skill load (HB-R21): every tool already offered keeps its place, and
+/// the tools `rebuilt` adds (already through the advertised filter) follow, sorted by name.
+fn append_new_tools(
+    offered: &[vam_spec::v1::ToolSpec],
+    rebuilt: Vec<vam_spec::v1::ToolSpec>,
+) -> Vec<vam_spec::v1::ToolSpec> {
+    let known: std::collections::HashSet<&str> = offered.iter().map(|t| t.name.as_str()).collect();
+    let mut added: Vec<vam_spec::v1::ToolSpec> = rebuilt
+        .into_iter()
+        .filter(|t| !known.contains(t.name.as_str()))
+        .collect();
+    added.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut out = offered.to_vec();
+    out.extend(added);
+    out
+}
+
 fn build_agent_system_prompt(
     workspace_root: &std::path::Path,
     inputs: Option<&Struct>,
     tools: &[vam_spec::v1::ToolSpec],
     skills_catalog: &str,
     skill_extensions: &str,
-) -> String {
+) -> crate::instruction::SystemPrompt {
     let reminders = vam_spec::harness::Harness::from_inputs(inputs)
         .map(|h| h.context.reminders)
         .unwrap_or(true);
-    crate::instruction::build_system_prompt_with(
+    crate::instruction::build_system_parts_with(
         workspace_root,
         inputs,
         tools,
@@ -3394,7 +3425,8 @@ fn rebuild_tools_list(
 }
 
 /// `task_complete` is a guest intrinsic: it is added after the Cedar filter, is
-/// last in the list, and is only offered under an explicit completion claim.
+/// last in the list as built (a later skill load appends after it, HB-R21), and is only offered
+/// under an explicit completion claim.
 /// An empty list stays empty so the builtin fallback still applies.
 fn with_task_complete(
     mut tools: Vec<vam_spec::v1::ToolSpec>,
@@ -3716,6 +3748,207 @@ mod prompt_tests {
         assert!(prompt.contains("tool_error:"));
     }
 
+    fn skill_mount_with(dir: &std::path::Path) -> std::path::PathBuf {
+        let mount = dir.join("skills");
+        let skill = mount.join("extra-tools");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILLS.md"),
+            "# Extra tools\n\nUse zz_tool, then aa_tool.",
+        )
+        .unwrap();
+        std::fs::write(
+            skill.join("manifest.json"),
+            r#"{"tools":[
+                {"name":"zz_tool","description":"z","input_schema_json":"{}"},
+                {"name":"aa_tool","description":"a","input_schema_json":"{}"},
+                {"name":"not_advertised","description":"n","input_schema_json":"{}"}]}"#,
+        )
+        .unwrap();
+        mount
+    }
+
+    fn names(tools: &[vam_spec::v1::ToolSpec]) -> Vec<&str> {
+        tools.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    fn hb2_allowed() -> Vec<String> {
+        [
+            "read_file",
+            "write_file",
+            "zz_tool",
+            "aa_tool",
+            "load_skill",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    }
+
+    #[test]
+    fn clear_floor_finds_the_summary_after_both_system_messages() {
+        let m = |role: &str, content: &str| ChatMessage {
+            role: role.into(),
+            content: content.into(),
+            tool_calls: vec![],
+            tool_call_id: String::new(),
+        };
+        let summary = vam_spec::compaction::summary_message("earlier work", &[]);
+        let two = vec![
+            m("system", "STATIC"),
+            m("system", "PER RUN"),
+            summary.clone(),
+            m("user", "next"),
+        ];
+        assert_eq!(initial_clear_floor(&two), two.len());
+        let one = vec![m("system", "STATIC"), summary, m("user", "next")];
+        assert_eq!(initial_clear_floor(&one), one.len());
+        let plain = vec![
+            m("system", "STATIC"),
+            m("system", "PER RUN"),
+            m("user", "next"),
+        ];
+        assert_eq!(initial_clear_floor(&plain), 0);
+    }
+
+    #[test]
+    fn skill_tools_append_after_offered_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = skill_mount_with(dir.path());
+        let allowed = hb2_allowed();
+        let mut runtime = SkillsRuntime::default();
+        let offered = rebuild_tools_list(&runtime, &allowed, "", false, Termination::ExplicitClaim);
+        assert_eq!(names(&offered).last(), Some(&"task_complete"));
+        runtime.load_with_mount("extra-tools", &mount).unwrap();
+        let after = tools_after_skill_load(
+            &offered,
+            &runtime,
+            &allowed,
+            "",
+            false,
+            Termination::ExplicitClaim,
+        );
+        // Every offered tool keeps its place; the new ones follow, sorted by name.
+        assert_eq!(&after[..offered.len()], &offered[..]);
+        assert_eq!(names(&after[offered.len()..]), vec!["aa_tool", "zz_tool"]);
+        assert_ne!(names(&after).last(), Some(&"task_complete"));
+        // A repeat load leaves the list unchanged.
+        let again = tools_after_skill_load(
+            &after,
+            &runtime,
+            &allowed,
+            "",
+            false,
+            Termination::ExplicitClaim,
+        );
+        assert_eq!(again, after);
+    }
+
+    #[test]
+    fn appended_skill_tools_still_pass_the_advertised_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = skill_mount_with(dir.path());
+        let allowed = hb2_allowed();
+        let mut runtime = SkillsRuntime::default();
+        let offered = rebuild_tools_list(&runtime, &allowed, "", false, Termination::Unset);
+        runtime.load_with_mount("extra-tools", &mount).unwrap();
+        let after =
+            tools_after_skill_load(&offered, &runtime, &allowed, "", false, Termination::Unset);
+        assert!(!names(&after).contains(&"not_advertised"));
+        assert!(names(&after).contains(&"zz_tool"));
+    }
+
+    #[test]
+    fn load_skill_does_not_rewrite_the_system_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = skill_mount_with(dir.path());
+        let ws = std::path::Path::new("/nonexistent-workspace");
+        let allowed = hb2_allowed();
+        let mut runtime = SkillsRuntime::default();
+        let offered = rebuild_tools_list(&runtime, &allowed, "", false, Termination::Unset);
+        let prompt = build_agent_system_prompt(ws, None, &offered, "", &runtime.extensions_text());
+        let messages = prompt.messages();
+        // Today's result text: the skill's body comes back in the tool result.
+        let result = runtime.load_with_mount("extra-tools", &mount).unwrap();
+        assert!(
+            result.starts_with("Loaded skill 'extra-tools'."),
+            "{result}"
+        );
+        assert!(result.contains("Use zz_tool, then aa_tool."));
+        // The live loop keeps the messages built at run start: the skill text is not in them.
+        let _ = tools_after_skill_load(&offered, &runtime, &allowed, "", false, Termination::Unset);
+        assert_eq!(messages, prompt.messages());
+        assert!(!messages.iter().any(|m| m.content.contains("Use zz_tool")));
+    }
+
+    #[test]
+    fn resume_rebuilds_both_system_messages_with_loaded_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = skill_mount_with(dir.path());
+        let ws = std::path::Path::new("/nonexistent-workspace");
+        let mut runtime = SkillsRuntime::default();
+        runtime.load_with_mount("extra-tools", &mount).unwrap();
+        let tools = rebuild_tools_list(&runtime, &hb2_allowed(), "", false, Termination::Unset);
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert(
+            "hook_context".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("PINNED FACT".into())),
+            },
+        );
+        let inputs = Struct { fields };
+        let prompt =
+            build_agent_system_prompt(ws, Some(&inputs), &tools, "", &runtime.extensions_text());
+        let messages = prompt.messages();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].content.contains("Use zz_tool, then aa_tool."));
+        assert!(messages[1].content.contains("PINNED FACT"));
+        assert!(!messages[0].content.contains("PINNED FACT"));
+        let mut live = messages.clone();
+        live.push(ChatMessage {
+            role: "user".into(),
+            content: "task".into(),
+            tool_calls: vec![],
+            tool_call_id: String::new(),
+        });
+        // A playbook start swaps both system messages and keeps the rest.
+        let fresh = crate::instruction::SystemPrompt {
+            fixed: "NEW STATIC".into(),
+            per_run: String::new(),
+        };
+        replace_system_messages(&mut live, &fresh);
+        assert_eq!(live.len(), 2);
+        assert_eq!(live[0].content, "NEW STATIC");
+        assert_eq!(live[1].content, "task");
+    }
+
+    #[test]
+    fn resume_tool_order_differs_only_by_appended_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = skill_mount_with(dir.path());
+        let allowed = hb2_allowed();
+        let mut runtime = SkillsRuntime::default();
+        let offered = rebuild_tools_list(&runtime, &allowed, "", false, Termination::ExplicitClaim);
+        runtime.load_with_mount("extra-tools", &mount).unwrap();
+        let live = tools_after_skill_load(
+            &offered,
+            &runtime,
+            &allowed,
+            "",
+            false,
+            Termination::ExplicitClaim,
+        );
+        // Resume rebuilds in boot order: the same tools, task_complete last again.
+        let resumed = rebuild_tools_list(&runtime, &allowed, "", false, Termination::ExplicitClaim);
+        let mut a = names(&live);
+        let mut b = names(&resumed);
+        assert_eq!(names(&resumed).last(), Some(&"task_complete"));
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
+        assert_ne!(names(&live), names(&resumed));
+    }
+
     #[test]
     fn two_system_prompt_and_tool_builds_are_identical() {
         let runtime = SkillsRuntime::default();
@@ -3725,7 +3958,8 @@ mod prompt_tests {
             let tools =
                 rebuild_tools_list(&runtime, &allowed, "", false, Termination::ExplicitClaim);
             let prompt =
-                build_agent_system_prompt(ws, None, &tools, "", &runtime.extensions_text());
+                build_agent_system_prompt(ws, None, &tools, "", &runtime.extensions_text())
+                    .joined();
             (prompt, tools)
         };
         let (first_prompt, first_tools) = build();
@@ -6424,7 +6658,7 @@ mod tests {
             false,
             Termination::Unset,
         );
-        let prompt = build_agent_system_prompt(ws, None, &with, "", "");
+        let prompt = build_agent_system_prompt(ws, None, &with, "", "").joined();
         assert!(
             prompt.contains("`post_message`") && prompt.contains("## Progress"),
             "{prompt}"
@@ -6436,7 +6670,7 @@ mod tests {
             false,
             Termination::Unset,
         );
-        let prompt = build_agent_system_prompt(ws, None, &without, "", "");
+        let prompt = build_agent_system_prompt(ws, None, &without, "", "").joined();
         assert!(!prompt.contains("## Progress"), "{prompt}");
         // A tool list with only post_message (no file, shell or todo tools) gets it too.
         let only = rebuild_tools_list(
@@ -6446,7 +6680,9 @@ mod tests {
             false,
             Termination::Unset,
         );
-        assert!(build_agent_system_prompt(ws, None, &only, "", "").contains("## Progress"));
+        assert!(build_agent_system_prompt(ws, None, &only, "", "")
+            .joined()
+            .contains("## Progress"));
     }
 
     const PR_URN: &str = "urn:vam:playbook:local.vam.dev/acme/pr";
@@ -6469,7 +6705,7 @@ mod tests {
         let before = rebuild_tools_list(&runtime, &allowed, "", true, Termination::Unset);
         assert!(before.iter().any(|t| t.name == "start_playbook"));
         assert!(!before.iter().any(|t| t.name == "step_complete"));
-        let prompt = build_agent_system_prompt(ws, Some(&inputs), &before, "", "");
+        let prompt = build_agent_system_prompt(ws, Some(&inputs), &before, "", "").joined();
         assert!(prompt.contains("## Playbooks you can start"), "{prompt}");
         assert!(prompt.contains("Use when the user wants to draft a pull request."));
         assert!(prompt.contains(PR_URN));
@@ -6484,7 +6720,7 @@ mod tests {
         assert!(!after.iter().any(|t| t.name == "start_playbook"));
         assert!(after.iter().any(|t| t.name == "step_complete"));
         assert!(after.iter().any(|t| t.name == "run_step"));
-        let prompt = build_agent_system_prompt(ws, Some(&inputs), &after, "", "");
+        let prompt = build_agent_system_prompt(ws, Some(&inputs), &after, "", "").joined();
         assert!(!prompt.contains("Playbooks you can start"));
 
         // Nothing offered: no tool and no section.
@@ -7342,6 +7578,13 @@ mod tests {
     }
 
     #[test]
+    fn guest_asks_for_the_models_cap() {
+        let inputs = model_inputs(&[("model", "claude-haiku-5-5")]);
+        let pref = model_preference_from_inputs(Some(&inputs)).unwrap();
+        assert_eq!(pref.max_completion_tokens, 0);
+    }
+
+    #[test]
     fn model_preference_uses_explicit_provider() {
         let inputs = model_inputs(&[
             ("model", "openai/gpt-4o-mini"),
@@ -7586,7 +7829,10 @@ mod tests {
 
         apply_hitl_checkpoint_restore(
             &checkpoint,
-            "REBUILT SYSTEM PROMPT",
+            &crate::instruction::SystemPrompt {
+                fixed: "REBUILT SYSTEM PROMPT".to_string(),
+                per_run: String::new(),
+            },
             "posted to ops".to_string(),
             "Continue the original task.",
             "slack_post_message",
@@ -7641,7 +7887,10 @@ mod tests {
         let mut last_answer_candidate = String::new();
         let mut force_finalize = false;
         apply_hitl_resume_fallback(
-            "sys",
+            &crate::instruction::SystemPrompt {
+                fixed: "sys".to_string(),
+                per_run: String::new(),
+            },
             "do the thing",
             "jira_transition_issue",
             r#"{"issue_key":"CGA-1"}"#,
@@ -7688,7 +7937,10 @@ mod tests {
 
         apply_hitl_checkpoint_restore(
             &checkpoint,
-            "REBUILT SYSTEM PROMPT",
+            &crate::instruction::SystemPrompt {
+                fixed: "REBUILT SYSTEM PROMPT".to_string(),
+                per_run: String::new(),
+            },
             "posted to ops".to_string(),
             "Continue the original task.",
             "grep",
@@ -7860,7 +8112,10 @@ mod tests {
         let rebuilt = "REBUILT SYSTEM PROMPT v2";
         let resumed = hitl_checkpoint::restore_messages_from_checkpoint(
             &restored,
-            rebuilt,
+            &crate::instruction::SystemPrompt {
+                fixed: rebuilt.to_string(),
+                per_run: String::new(),
+            },
             "approved result".to_string(),
             "Continue the original task.",
         );
