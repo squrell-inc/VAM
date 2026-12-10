@@ -154,6 +154,9 @@ pub struct SessionRecord {
     pub vm_id: String,
     pub vmm_pid: Option<u32>,
     pub vmm_start_time: Option<u64>,
+    /// The host's slot for the session, from the CID allocator (unique among live rows).
+    /// A cold-booted guest runs this CID; a golden-restored guest runs the CID baked into
+    /// the snapshot instead (RR-R3), which the host never uses to reach it.
     pub guest_cid: Option<u32>,
     pub tap_device: Option<String>,
     pub cgroup_path: Option<String>,

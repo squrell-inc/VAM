@@ -164,6 +164,8 @@ pub struct MockVmm {
     history: Arc<Mutex<Vec<String>>>,
     pub pid: Option<u32>,
     pub configure_error: Option<String>,
+    /// When set, `load_snapshot` records the call and fails with this message.
+    pub load_snapshot_error: Option<String>,
 }
 
 impl Default for MockVmm {
@@ -178,6 +180,7 @@ impl MockVmm {
             history: Arc::new(Mutex::new(Vec::new())),
             pid: Some(12345),
             configure_error: None,
+            load_snapshot_error: None,
         }
     }
 
@@ -186,6 +189,7 @@ impl MockVmm {
             history,
             pid: Some(12345),
             configure_error: None,
+            load_snapshot_error: None,
         }
     }
 
@@ -292,6 +296,9 @@ impl Vmm for MockVmm {
                 "load_snapshot_vsock_override:{}",
                 uds_path.display()
             ));
+        }
+        if let Some(ref err) = self.load_snapshot_error {
+            return Err(VamCoreError::InvalidConfig(err.clone()));
         }
         Ok(())
     }
