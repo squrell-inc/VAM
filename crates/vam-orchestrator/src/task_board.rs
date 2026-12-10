@@ -1122,7 +1122,8 @@ pub fn on_delegation_state(
 }
 
 /// A linked job moved (BG-R34), set directly from its own row, as TB3's host ticks do: review
-/// ready (and a conflict reopen) is `blocked` with `Review ready`; applied is `completed`;
+/// ready (and a conflict reopen) is `blocked` with `Review ready`; sent back for changes is
+/// `in_progress` with `changes asked` (BG-R50); applied is `completed`;
 /// discarded, expired and failed are `canceled`. `agent_state` stays. Other states, and a job
 /// that links no step, do nothing. Only vamd's words go into a line, never the agent's.
 pub fn on_background_state(
@@ -1131,9 +1132,13 @@ pub fn on_background_state(
     new_state: &str,
 ) {
     use crate::background::{
-        STATE_APPLIED, STATE_DISCARDED, STATE_EXPIRED, STATE_FAILED, STATE_REVIEW,
+        STATE_APPLIED, STATE_DISCARDED, STATE_EXPIRED, STATE_FAILED, STATE_REVIEW, STATE_RUNNING,
     };
     let tick = match new_state {
+        STATE_RUNNING => Tick {
+            to: "in_progress",
+            line: Box::new(|n| format!("Step {n} in progress: changes asked")),
+        },
         STATE_REVIEW => Tick {
             to: "blocked",
             line: Box::new(|n| format!("Step {n} blocked: Review ready")),

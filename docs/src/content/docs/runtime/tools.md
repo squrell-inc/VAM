@@ -228,6 +228,12 @@ too), each capped at 200 paths with the total, and the background agent's final 
 its own words, never file contents. A run that fails gets a card that says "The background job failed" and takes only
 Discard. See [Playbooks, gates and approvals](/runtime/workflow/#background-reviews) for how it is decided.
 
+Besides Apply and Discard the owner can ask for changes: the job goes back to `running` on a rebuilt copy (the main
+Space's latest saved files with the job's changes kept, overlaps named to the agent), and a new run on the same thread
+carries the owner's message and a host note. See
+[Playbooks, gates and approvals](/runtime/workflow/#ask-for-changes). Its review step moves `in_progress` ("changes
+asked") and back to `blocked`.
+
 Discard drops the copy and changes nothing in the main Space. So do Stop on the background thread (running, or in
 review), seven days without an answer, and the person losing the right to run the agent (the background run's next
 tool call is refused, the run is stopped and the job discarded). Erasing the main Space erases its copies, their jobs

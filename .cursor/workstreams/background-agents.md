@@ -44,7 +44,7 @@ Do not re-litigate without editing this list.
 | Phase | Spec | Status |
 |---|---|---|
 | BG1 Start, review, apply | `1-start-review-apply.md` (BG-R1..R38) | verified (W0 #416, W1 #419, W2 #422, W3 #433) |
-| BG2 Ask for changes | `2-ask-for-changes.md` (BG-R39..R51, R67) | approved; one VAM wave |
+| BG2 Ask for changes | `2-ask-for-changes.md` (BG-R39..R51, R67) | built (one VAM wave), awaiting PR |
 | BG3 App review card | `3-app-review-card.md` (BG-R52..R66) | approved; one Squrell-App wave after BG2 |
 | BG2 Ask for changes | not written | — |
 | BG3 App review card (Squrell-App) | not written | — |
@@ -127,6 +127,17 @@ wave into `feat/background-agents`, merged with a merge commit on green CI and s
 10. Stop on a background thread whose run has already ended (job in review or failed): the stop route discards the job and cancels the gate instead of answering that the run is over. Default: yes (R16).
 11. W3 apply holds the main Space's run reservation while it writes, so a new task cannot start on the old HEAD. Default: yes (W3 plan confirms).
 
+### BG2 Ask for changes (one VAM wave, built 2026-12-10)
+
+Spec `spec/features/background-agents/2-ask-for-changes.md`. Scenarios `asking-a-background-job-for-changes-continues-on-the-latest-files` and `asking-for-changes-clears-a-conflict-and-tells-the-agent` (active); the 9 BG1 background scenarios stay green.
+
+- [x] `BG-2.0` Runner: test-only `submit: { gate, response, refused, as }` (SUBMITTED on the newest pending gate with that step id); `background.record` joins the known events. Files: `crates/vam-e2e/src/{scenario,engine,check,events,notifications}.rs`, `e2e/README.md`.
+- [x] `BG-2.1` Taking the decision. R39, R40, R41, R67. `Decision.response_json`; SUBMITTED with exactly `{choice: "changes", message}` (1 byte to 8 KiB, not blank, not trimmed) is Ask for changes, anything else and AMENDED stay 400; failed job 409, job not in `review` 409, revoked agent 403 with `applyRefused`; the gate settles as SUBMITTED (`GateEnd::Submitted`) in the same store step. Files: `background/review.rs`, `background/changes.rs`, `background/apply.rs`, `api/decide.rs`.
+- [x] `BG-2.2` The fresh copy. R42, R43, R44, R45. `vam_storage::rebuild_copy` (main's latest files, the copy's changes on top, copy wins on overlaps and file-versus-folder clashes, the copy's own `.vam/` and `workspace/.vam/`); manifest committed under the copy, job `running` with the new `base_manifest` and `changed_files = {rebuilding}` in one store step, copy HEAD moved by compare-and-set in the start step (`prepare_start`). Files: `vam-storage/src/three_way.rs`, `background/changes.rs`, `background.rs`.
+- [x] `BG-2.3` The run that carries on. R46, R47, R48. New PENDING run on the same thread keyed by the gate, message plus host note, started by the existing queue pass; `replay_on` finds the job by the run's `background:<job_id>` source, so the original `background_start` replay returns the same job. Files: `background/changes.rs`, `background.rs`.
+- [x] `BG-2.4` Record and board. R49, R50. `vam.v1.background.record` with `state: running` and `overlaps`; `task_board::on_background_state` running gives `in_progress` "changes asked". Files: `background/changes.rs`, `task_board.rs`.
+- [x] `BG-2.5` Docs. R51. openapi (`DecideApprovalRequest.response`, decide description, `RunStatus.spaceId` and `threadId`), SDK types regenerated, `runtime/workflow.md`, `runtime/tools.md`, `telemetry/event-catalog.md`.
+
 ## Progress log
 
 | Date | What | Scenarios | Fix cycles |
@@ -136,3 +147,4 @@ wave into `feat/background-agents`, merged with a merge commit on green CI and s
 | 2026-12-10 | W2 built (BG-1.8 to BG-1.13): three-way compare, review gate and card, Discard, Stop, 7-day expiry, revoked agent, erase of copies, events, board moves, host record, docs; the W1 follow-ups (hidden Space route guard, main run's model, failed gate for a run that cannot start, orphan copy sweep, review gate kept out of the playbook decide and timeout paths) | 5/8 active (the W1 three and both W2 pass; the three Apply scenarios wait for W3); the W2 CI line's 8 and the W1 six, 14 in all, green | 2 (discard scenario mock rule for the resume message; `wait-run` followed a run from the wrong event cursor) |
 | 2026-12-10 | W3 built (BG-1.14): Apply as a host step (`background/apply.rs`): APPROVED sets `applying` and is answered at once, the queue pass applies when the main Space is free holding its reservation, new manifest then snapshot then HEAD by compare-and-set (`vam-storage` `compare_and_set_head`, `apply_changes`), conflicts reopen the gate with the first expiry, a crash is finished at start, revoked agent refuses APPROVED on the card. Fixed in W2's compare: the guest's `workspace/.vam/` (observation log, written by every run) is ignored like the top-level `.vam/`, or every real job reported a conflict | 7/8 active (the first two Apply scenarios and the W2 five pass; `a-background-job-that-conflicts-is-not-applied` stays pending: its `then.2` reads `of: 0` but the event is on run 1; it passes with `of: 1`) | 3 (guest `.vam` conflict, the bg mock rule matched the resume message as in W2, `of: 3` in the waits scenario named a run that does not exist) |
 | 2026-12-10 | BG1 verified: all 38 requirements met, 8 scenarios active (W3 #433 merged); BG2/BG3 specs approved (defa592) | 8/8 | — |
+| 2026-12-10 | BG2 built (BG-2.0 to BG-2.5): Ask for changes, rebuilt copy, new run on the same thread, record and board tick, docs; R39 to R51 and R67 met | 11/11 background scenarios (the 9 BG1 and the 2 new) | 0 |

@@ -45,7 +45,7 @@ pub const REVOKED_LINE: &str =
     "Apply is not available: you may no longer use this agent. Reject discards the job.";
 
 /// The answer to APPROVED on a failed job (BG-R17).
-const FAILED_REFUSAL: &str = "the background job failed, so only Discard is taken";
+pub(super) const FAILED_REFUSAL: &str = "the background job failed, so only Discard is taken";
 
 /// The reason a card gives when the changes cannot be written as they are.
 const CANNOT_WRITE: &str = "these changes cannot be written into the Space as they are";
@@ -109,7 +109,7 @@ pub(super) fn approve(
 
 /// Puts `line` at the head of an open gate's card text and in its data, once: the reason a
 /// decision was refused (BG-R27). A store failure only loses the note; the refusal stands.
-fn note_on_card(store: &SqliteWorkflowStore, request_id: &str, line: &str) {
+pub(super) fn note_on_card(store: &SqliteWorkflowStore, request_id: &str, line: &str) {
     let Ok(c) = store.connection.lock() else {
         return;
     };

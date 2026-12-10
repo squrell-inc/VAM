@@ -113,65 +113,65 @@ describes the new use of `response` on `DecideApprovalRequest`.
 
 **BG-R39.** WHEN a `background_review` gate is decided SUBMITTED THE SYSTEM SHALL take it as Ask for changes only when `response` is an object with exactly the keys `choice` = `"changes"` and `message`, a string of 1 byte to 8 KiB that is not whitespace only, and SHALL refuse any other SUBMITTED (and any AMENDED) as an invalid decision (400) with the gate left open and nothing recorded; the route's 16 KiB response cap is wider than the 8 KiB message, and vamd does not trim `message` (it is stored and passed on as sent).
 Unit test: `review_gate_takes_changes_with_a_message` (new)
-Status: pending
+Status: met
 
 **BG-R40.** WHEN Ask for changes is decided THE SYSTEM SHALL take it only from the job's owner (the store's existing approver check), without a standing rule, at the gate's current decision revision when one is sent, and only for a job in `review`, refusing a `failed` job with 409 (a state conflict) and "the background job failed, so only Discard is taken", the gate left open, and answering a job no longer in `review` (applying, applied, discarded, expired, or already sent back) as already decided (409).
 Unit test: `ask_for_changes_only_in_review` (new)
-Status: pending
+Status: met
 
 **BG-R41.** WHEN the owner may no longer run the job's agent (agent removed or access revoked) THE SYSTEM SHALL refuse Ask for changes with 403 and put the reason in BG1's `applyRefused` card field through `note_on_card` (as BG-R27 does for Apply), so the app shows Discard only, leave the gate open and still take REJECTED.
 Unit test: `revoked_agent_job_takes_no_changes` (new)
-Status: pending
+Status: met
 
 ### The fresh copy
 
 **BG-R42.** WHEN Ask for changes is taken THE SYSTEM SHALL build the copy's new file list from the main Space's HEAD read at that moment, outside `.vam/` and `workspace/.vam/`, with every path where the copy's HEAD differs from `base_manifest` set to the copy's version (or removed where the copy deleted it), and with the copy's own `.vam/` and `workspace/.vam/` entries taken from the copy's HEAD, never main's, writing no chunk.
 Scenario: `asking-a-background-job-for-changes-continues-on-the-latest-files` (new); unit test `rebuild_copy_keeps_its_changes_over_latest_main` (new)
-Status: pending
+Status: met
 
 **BG-R43.** WHEN a path was changed by both the copy and the main Space since `base_manifest` to different content (a BG-R23 conflict), or a file on one side where the other side needs a folder at that path, or the reverse, THE SYSTEM SHALL keep the copy's version, leave main's out of the fresh copy, and list the path as an overlap, at most 200 paths with the total count and escaped as BG-R20's paths.
 Scenario: `asking-for-changes-clears-a-conflict-and-tells-the-agent` (new); unit test `rebuild_lists_overlaps_copy_wins` (new)
-Status: pending
+Status: met
 
 **BG-R44.** WHEN the fresh copy is built THE SYSTEM SHALL, in one store step and only if the job is still `review`, set the job `running` with `base_manifest` = the main HEAD hash the rebuild read, `review_at`, `changed_files` and `conflicts` cleared (`changed_files` then holds only the `rebuilding` key of BG-R45) and `run_id` = a new PENDING run on the job's background thread, keyed by the gate's id so a repeated decision makes no second run.
 Scenario: `asking-a-background-job-for-changes-continues-on-the-latest-files` (new); unit test `ask_for_changes_moves_job_to_running_in_one_step` (new)
-Status: pending
+Status: met
 
 **BG-R67.** WHEN the store step of BG-R44 has taken THE SYSTEM SHALL, in the same step, settle the gate as SUBMITTED by the owner with its notification resolved as acted and `vam.v1.hitl.decided` written, and answer the decision at once, and WHEN the step finds the job no longer in `review` SHALL settle nothing and answer as BG-R40 does.
 Unit test: `ask_for_changes_settles_gate_and_answers` (new)
-Status: pending
+Status: met
 
 **BG-R45.** WHEN a job is sent back for changes THE SYSTEM SHALL commit the rebuilt manifest under the copy Space before the store step, keep its hash and the main HEAD it was built from in the job's `changed_files` JSON under the key `rebuilding` (written by the store step, like BG1's `applying` key; no schema change), and in the start step move the copy's HEAD to that hash by compare-and-set from the HEAD the rebuild read before the run starts (a HEAD already there counts as moved, and any other HEAD fails the job as BG-R17 does) and then drop the key, so a crash leaves either the job in `review` with its files unchanged or the job `running` whose run starts only on the fresh files.
 Unit test: `rebuilt_copy_head_moves_before_the_run_starts` (new)
-Status: pending
+Status: met
 
 ### The message and the run that carries on
 
 **BG-R46.** WHEN the new run is recorded THE SYSTEM SHALL give it, as its only new user message on the background thread, the owner's message followed by a host note saying the files now start from the main Space's latest saved files with the job's changes kept and, when there are overlaps, naming each overlap path (BG-R43) as also changed in the main Space with the job's version kept, and SHALL not pass the main conversation.
 Scenario: `asking-for-changes-clears-a-conflict-and-tells-the-agent` (new); unit test `changes_message_carries_host_note` (new)
-Status: pending
+Status: met
 
 **BG-R47.** WHEN the new run starts THE SYSTEM SHALL start it through the existing queue pass as a run with source `background:<job_id>` on the same background thread and copy Space, with the request of the job's previous run (owner, agent, pinned version, model, budgets) and the earlier conversation of that thread, so BG-R9, R12, R13, R16 to R18, R30 and R35 hold for it and its final reply raises a new review gate (BG-R19) against the refreshed base with a fresh `review_at`, a fresh 7-day expiry and `vam.v1.background.review_ready` again; a sent-back run adds no new receipt line (BG1's start line is written once per job).
 Scenario: `asking-a-background-job-for-changes-continues-on-the-latest-files` (new)
-Status: pending
+Status: met
 
 **BG-R48.** WHEN the original `background_start` call is answered again after the job was sent back for changes THE SYSTEM SHALL return the same job and thread and make no second copy, thread or run (BG-R8 holds while `run_id` names a later run).
 Unit test: `background_start_replay_after_changes_returns_same_job` (new)
-Status: pending
+Status: met
 
 ### Records and board
 
 **BG-R49.** WHEN Ask for changes is taken THE SYSTEM SHALL write no new event type but one `vam.v1.background.record` host record to the run BG-R32 names, with `jobId`, `threadId`, `title`, `state: "running"`, `by` (the owner), `at`, `files` (the job's changed files kept), `overlaps` (count; an additive field, absent on BG1 records) and the line `Background job "<title>" sent back for changes by <user> at <at> (unix seconds): <n> files kept, <m> also changed in the main Space`, never the message, paths or file contents, and the main thread's `children` SHALL read the job's state `running`.
 Scenario: `asking-a-background-job-for-changes-continues-on-the-latest-files` (new); unit test `ask_for_changes_writes_a_record_not_contents` (new)
-Status: pending
+Status: met
 
 **BG-R50.** WHEN a linked job is sent back for changes THE SYSTEM SHALL move its step by host tick from `blocked` to `in_progress` with the line `Step {n} in progress: changes asked`, keeping `agent_state` (TB-R31), and the next review moves it back to `blocked` with `Step {n} blocked: Review ready` (BG-R34).
 Scenario: `asking-a-background-job-for-changes-continues-on-the-latest-files` (new); unit test `asking_for_changes_moves_the_step_back` (new)
-Status: pending
+Status: met
 
 **BG-R51.** WHEN BG2 ships THE SYSTEM SHALL document Ask for changes (`response` `{choice: "changes", message}` on a `background_review` gate, its refusals, the fresh copy and overlap rule, and the `record` with `state: "running"` and `overlaps`), and `RunStatus.spaceId` and `threadId` (sent by vamd, not yet in the file; BG3 reads them) in `openapi.yaml` (`DecideApprovalRequest.response`) and the approvals and events docs.
 Check: docs CI
-Status: pending
+Status: met
 
 ## Scenarios (new)
 

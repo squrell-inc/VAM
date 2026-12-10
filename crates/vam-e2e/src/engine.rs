@@ -2148,6 +2148,26 @@ impl Engine {
         )
     }
 
+    /// `submit`: SUBMITTED with `response` on the newest pending gate with that step id.
+    fn submit_gate(&mut self, s: &crate::scenario::Submit) -> Result<(), Fail> {
+        let opts = DecideOpts {
+            always: false,
+            refused: s.refused,
+            as_: s.as_.clone(),
+            via: None,
+            amend: None,
+            gate: None,
+        };
+        let response = serde_json::to_value(&s.response).unwrap_or(Value::Null);
+        self.decide(
+            true,
+            "HITL_DECISION_SUBMITTED",
+            Some(response),
+            Some(&s.gate),
+            &opts,
+        )
+    }
+
     fn stop_session(&mut self, agent: Option<&str>) -> Result<(), Fail> {
         let idx = match agent {
             Some(a) => self.ctx.runs.iter().rposition(|r| r.agent == a),
@@ -3121,6 +3141,7 @@ impl Engine {
             Step::Approve(d) => self.decide_picked("HITL_DECISION_APPROVED", &d.opts()),
             Step::Deny(d) => self.decide_picked("HITL_DECISION_REJECTED", &d.opts()),
             Step::DecideGate(g) => self.decide_gate(g),
+            Step::Submit(s) => self.submit_gate(s),
             Step::StartPlaybook(sp) => self.start_playbook(sp, s),
             Step::StopSession(r) => self.stop_session(r.agent.as_deref()),
             Step::RestartVamd(_) => self.restart_vamd(),

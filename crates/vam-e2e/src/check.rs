@@ -935,6 +935,16 @@ fn check_scenario(
                 }
             }
             Step::DecideGate(g) => refer_org(errors, p, &pos, &org_aliases, g.as_.as_deref()),
+            Step::Submit(s) => {
+                refer_org(errors, p, &pos, &org_aliases, s.as_.as_deref());
+                if s.gate.trim().is_empty() || s.response.is_empty() {
+                    errors.push(CheckError::new(
+                        p,
+                        "submit",
+                        format!("{pos}: `submit` names a gate step id and a non-empty `response`"),
+                    ));
+                }
+            }
             Step::Send(m) => {
                 refer_org(errors, p, &pos, &org_aliases, m.as_.as_deref());
                 for text in

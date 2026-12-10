@@ -11825,8 +11825,21 @@ export interface paths {
          *     live task, holding the Space's reservation while it writes. If the apply finds a conflict it writes
          *     nothing, sets the job back to `review` and opens a new gate with the new lists and the same expiry.
          *     APPROVED on a failed job, or for an owner who may no longer use the job's agent, is refused with the
-         *     gate left open (the card then carries the reason). AMENDED and SUBMITTED are refused as an invalid
-         *     decision with the gate left open, and so is a standing rule (`remember`). A review nobody decides expires 7 days after it opened: the job becomes `expired`
+         *     gate left open (the card then carries the reason). SUBMITTED (decision 4) with `response`
+         *     `{choice: "changes", message}` is Ask for changes: `message` is 1 byte to 8 KiB, not white space only,
+         *     and passed on as sent; the response has exactly those two keys. Any other SUBMITTED, and AMENDED, are
+         *     refused as an invalid decision (400) with the gate left open, and so is a standing rule (`remember`).
+         *     Ask for changes is taken only for a job in `review`, only from its owner: a failed job answers 409 ("the
+         *     background job failed, so only Discard is taken"), a job already decided, applying or sent back answers
+         *     409 as already decided, and an owner who may no longer use the job's agent gets 403 with the reason on
+         *     the card (`applyRefused`), so only Discard is offered. When it is taken, the gate is settled as SUBMITTED
+         *     and answered at once, the job goes back to `running`, and vamd rebuilds the hidden copy from the main
+         *     Space's latest saved files with the job's own changes kept (the job's version wins where the main Space
+         *     changed the same file, and a file where the other side needs a folder: those paths are listed to the
+         *     agent as overlaps). A new run on the same background thread carries the message and a host note; its
+         *     final reply opens a new review against the refreshed base with a fresh 7 days. Rounds are not limited:
+         *     each needs the owner's own decision. The host writes one `vam.v1.background.record` event with
+         *     `state: running` and an `overlaps` count (see the event catalog). A review nobody decides expires 7 days after it opened: the job becomes `expired`
          *     (a failed job, `discarded`). The card text and `requestedArgs` are built by vamd from host facts:
          *     the title, up to 200 changed files (path, `added`, `changed` or `deleted`, size) and up to 200
          *     conflicts with their totals, the expiry, and the background agent's final reply cut to 4 KiB and
@@ -14893,6 +14906,16 @@ export interface components {
             threadRef?: string;
             /** @example assistant6 */
             workspaceId?: string;
+            /**
+             * @description The Space the run belongs to. Absent for a run recorded before Spaces.
+             * @example sp_01hxyz
+             */
+            spaceId?: string;
+            /**
+             * @description The thread the run belongs to inside that Space. Absent for a run recorded before Spaces.
+             * @example th_01hxyz
+             */
+            threadId?: string;
             /** @example Summarize the workspace timeline */
             prompt?: string;
             /**
@@ -15040,7 +15063,7 @@ export interface components {
              * @example 1
              */
             decision: number;
-            /** @description The answer for decision 4. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending. */
+            /** @description The answer for decision 4. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending. On a background review gate (step `background_review`) the only accepted response is `{choice: "changes", message}` (Ask for changes), with a `message` of 1 byte to 8 KiB that is not white space only. */
             response?: {
                 [key: string]: unknown;
             };

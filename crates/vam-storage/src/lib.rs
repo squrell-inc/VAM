@@ -60,7 +60,9 @@ pub use owner_prefix::{
 };
 pub use path::{sanitize_path, validate_manifest_path};
 pub use sparse::copy_sparse;
-pub use three_way::{apply_changes, three_way, ApplyError, Change, ChangeKind, ThreeWay};
+pub use three_way::{
+    apply_changes, rebuild_copy, three_way, ApplyError, Change, ChangeKind, Rebuilt, ThreeWay,
+};
 pub use vam_dir::{
     append_turn, append_turn_full, append_turn_with_log, ensure_thread_json, ensure_workspace_json,
     hash_cloudevent_json, hash_turn_record, parse_timeline, read_timeline, read_workspace_meta,

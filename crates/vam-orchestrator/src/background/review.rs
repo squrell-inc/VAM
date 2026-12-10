@@ -19,7 +19,9 @@
 
 use super::*;
 use crate::error::{ApprovalRecord, StoredApproval};
-use vam_storage::{Change, ChunkStore, Drive9Error, Drive9Layout, ManifestManager, ThreeWay};
+use vam_storage::{
+    Change, ChunkStore, Drive9Error, Drive9Layout, ManifestFile, ManifestManager, ThreeWay,
+};
 
 /// Step id of the review gate (BG-R19).
 pub const REVIEW_STEP: &str = "background_review";
@@ -180,6 +182,20 @@ pub(crate) fn compare_at(
     job: &JobRow,
     main_head: Option<&str>,
 ) -> Result<ThreeWay, Drive9Error> {
+    let (base, copy, main) = sides_at(manifests, job, main_head)?;
+    Ok(vam_storage::three_way(&base, &copy, &main))
+}
+
+/// Base, copy and main file lists.
+pub(super) type Sides = (Vec<ManifestFile>, Vec<ManifestFile>, Vec<ManifestFile>);
+
+/// The three file lists of a job: base (named by `base_manifest`, read under the main Space),
+/// the copy's HEAD now and the main Space's manifest `main_head` (empty when it has no HEAD).
+pub(super) fn sides_at(
+    manifests: &ManifestManager,
+    job: &JobRow,
+    main_head: Option<&str>,
+) -> Result<Sides, Drive9Error> {
     let base = if job.base_manifest.is_empty() {
         Vec::new()
     } else {
@@ -187,7 +203,7 @@ pub(crate) fn compare_at(
             .get_manifest(&job.main_space_id, &job.base_manifest)?
             .files
     };
-    let head_files = |space: &str| -> Result<Option<Vec<vam_storage::ManifestFile>>, Drive9Error> {
+    let head_files = |space: &str| -> Result<Option<Vec<ManifestFile>>, Drive9Error> {
         manifests
             .read_head(space)?
             .map(|hash| manifests.get_manifest(space, &hash).map(|m| m.files))
@@ -212,7 +228,7 @@ pub(crate) fn compare_at(
         })
         .transpose()?
         .unwrap_or_default();
-    Ok(vam_storage::three_way(&base, &copy, &main))
+    Ok((base, copy, main))
 }
 
 /// Most characters of a path the card and the stored lists keep; a longer one is cut and ends
@@ -626,6 +642,14 @@ pub(crate) enum GateEnd<'a> {
         surface: &'a str,
         reason: &'a str,
     },
+    /// The owner sent it back with a message (Ask for changes, BG-R67): the response is stored
+    /// as a gate's SUBMITTED response is.
+    Submitted {
+        principal: &'a str,
+        user_id: &'a str,
+        surface: &'a str,
+        response: &'a str,
+    },
     /// Seven days passed.
     Expired,
 }
@@ -827,6 +851,53 @@ pub(crate) fn end_gate(
             )?;
             if let Ok(json) = crate::events::hitl_decided_json(
                 &run_id, sequence, request_id, "APPROVED", principal, &digest, revision,
+            ) {
+                raw_outbox(tx, &run_id, "vam.v1.hitl.decided", &json)?;
+            }
+        }
+        GateEnd::Submitted {
+            principal,
+            user_id,
+            surface,
+            response,
+        } => {
+            let answer_digest = serde_json::from_str::<serde_json::Value>(response)
+                .map(|v| crate::events::args_digest_from_json(&v))
+                .unwrap_or_else(|_| digest.clone());
+            tx.execute(
+                "UPDATE approvals SET decision = 'SUBMITTED', decision_revision = ?2,
+                        reviewer_principal = ?3, amended_args_json = ?4, amended_args_digest = ?5,
+                        decided_at = ?6, decided_surface = ?7, decided_by_user_id = ?8,
+                        resume_state = 'delivered'
+                 WHERE request_id = ?1 AND decision IS NULL",
+                params![
+                    request_id,
+                    revision,
+                    principal,
+                    response,
+                    answer_digest,
+                    at,
+                    surface,
+                    user_id
+                ],
+            )?;
+            crate::notifications::resolve(
+                tx,
+                request_id,
+                "acted",
+                Some(crate::notifications::Acted {
+                    surface,
+                    by_user_id: user_id,
+                }),
+            )?;
+            if let Ok(json) = crate::events::hitl_decided_json(
+                &run_id,
+                sequence,
+                request_id,
+                "SUBMITTED",
+                principal,
+                &answer_digest,
+                revision,
             ) {
                 raw_outbox(tx, &run_id, "vam.v1.hitl.decided", &json)?;
             }
@@ -1051,6 +1122,8 @@ pub struct Decision<'a> {
     pub remember: bool,
     pub rejection_reason: &'a str,
     pub expected_revision: Option<i64>,
+    /// The `response` of a SUBMITTED decision, as sent (BG-R39).
+    pub response_json: Option<&'a str>,
 }
 
 /// Whether `stored` is a background review gate.
@@ -1063,8 +1136,9 @@ pub fn is_review_gate(stored: &StoredApproval) -> bool {
 ///
 /// The owner only (the store's approver check). REJECTED discards the job. APPROVED starts the
 /// apply ([`super::apply::approve`]): refused with the gate left open for a failed job or an agent
-/// the owner may no longer run. AMENDED and SUBMITTED are invalid and leave the gate open. The gate never claims or resumes the run: it
-/// has ended.
+/// the owner may no longer run. SUBMITTED with `{choice: "changes", message}` sends the job back
+/// ([`super::changes::ask`], BG-R39); any other SUBMITTED, and AMENDED, are invalid and leave
+/// the gate open. The gate never claims or resumes the run: it has ended.
 pub fn decide(
     store: &SqliteWorkflowStore,
     layout: &Drive9Layout,
@@ -1092,14 +1166,17 @@ pub fn decide(
             "a review has no standing rule; decide it each time".into(),
         ));
     }
-    match d.decision {
-        "REJECTED" | "APPROVED" => {}
+    let changes = match d.decision {
+        "REJECTED" | "APPROVED" => None,
+        "SUBMITTED" => Some(super::changes::parse_request(d.response_json)?),
         _ => {
             return Err(OrchestratorError::InvalidContract(
-                "a background review is decided with APPROVED (Apply) or REJECTED (Discard)".into(),
+                "a background review is decided with APPROVED (Apply), REJECTED (Discard) or \
+                 SUBMITTED with {choice: \"changes\", message} (Ask for changes)"
+                    .into(),
             ))
         }
-    }
+    };
     if stored.decision.is_some() {
         return Err(OrchestratorError::ApprovalAlreadyDecided(
             d.request_id.to_string(),
@@ -1116,7 +1193,11 @@ pub fn decide(
     let job = store
         .get_background_job_of_gate(d.request_id)?
         .ok_or_else(|| OrchestratorError::ApprovalNotFound(d.request_id.to_string()))?;
-    if d.decision == "APPROVED" {
+    if let Some(message) = changes {
+        // Ask for changes: the job goes back to `running` on a fresh copy, with a new run that
+        // carries the message (BG-R39 to R50).
+        super::changes::ask(store, layout, &job, d, &message)?;
+    } else if d.decision == "APPROVED" {
         // Apply: the job goes on to `applying` and the decision is answered at once; the apply
         // itself is a host step the queue pass runs (BG-R22).
         super::apply::approve(store, &job, d)?;

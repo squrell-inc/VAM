@@ -90,6 +90,7 @@ pub async fn decide_as(
         remember: input.remember.is_some(),
         rejection_reason: &input.rejection_reason,
         expected_revision: input.expected_revision,
+        response_json: input.response_json.as_deref(),
     };
     if let Some((record, stored)) = crate::background::decide(
         &state.store,
