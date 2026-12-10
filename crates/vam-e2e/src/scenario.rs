@@ -220,6 +220,12 @@ pub enum Step {
     /// `wait-run: { agent, within, label }`: follows the first run of an agent piece that vamd
     /// started on its own (a delegated child, or a report on the asking agent).
     WaitRun(crate::engine::delegation::WaitRun),
+    /// `stream-open: { name, as, lastEventId, after, status }`: opens `GET /v1/stream` in the background.
+    StreamOpen(crate::engine::stream::StreamOpen),
+    /// `stream-expect: { name, event, fields, count, absent, within, remember }`: waits for frames.
+    StreamExpect(crate::engine::stream::StreamExpect),
+    /// `stream-close: { name }`: drops the connection.
+    StreamClose(crate::engine::stream::StreamClose),
     /// `stop-broker: { broker }`: stops a broker process (default the schedule broker).
     StopBroker(crate::engine::schedule::BrokerStep),
     /// `start-broker: {}`: starts it again with the same dir and sockets.
@@ -562,6 +568,9 @@ impl<'de> Deserialize<'de> for Step {
             "rename-thread" => Step::RenameThread(val(v)?),
             "wait-scheduled-run" => Step::WaitScheduledRun(val(v)?),
             "wait-run" => Step::WaitRun(val(v)?),
+            "stream-open" => Step::StreamOpen(val(v)?),
+            "stream-expect" => Step::StreamExpect(val(v)?),
+            "stream-close" => Step::StreamClose(val(v)?),
             "stop-broker" => Step::StopBroker(val(v)?),
             "start-broker" => Step::StartBroker(val(v)?),
             "notification-mark" => Step::NotificationMark(val(v)?),

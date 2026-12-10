@@ -1,0 +1,63 @@
+# Proves: TB-R26, TB-R30, TB-R31
+id: a-step-asked-of-a-colleague-ticks-itself-off
+title: A step asked of a colleague ticks itself off when she replies
+tags: [members, delegation, chat]
+needs: process
+status: pending
+description: >
+  The assistant writes a one step board and asks a tagged colleague with `ask_person {step: "1"}`. After the asker approves, step 1 is `in_progress`, assigned to `person:` and linked to the request. When the colleague approves her reply, vamd sets step 1 `completed` with the line `Step 1: <name> replied` and a `plan.step` event `by: host`. Red today: `step` is not an `ask_person` argument, so nothing links.
+given:
+  - { piece: org-member, as: asker }
+  - { piece: org-member-email, as: ada }
+  - { piece: agent-that-plans-and-asks-colleagues, as: asks }
+  - { piece: agent-that-answers-colleagues, as: answers }
+when:
+  - identity-request: { as: ada, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:answers}}" } }
+  - chat: { text: "e2e-step:plan Plan the report", agent: asks, as: asker }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:ask Ask {ada.username} for the figures for step 1", agent: asks, as: asker, mentions: ["{ada.userId}"], thread: continue }
+  - expect: { approval: pending, tool: ask_person }
+  - approve: { as: asker }
+  - expect: { run: succeeded }
+  - expect: { thread-info: { fields: { plan.items.0.id: "1", plan.items.0.status: in_progress, plan.items.0.assignee: { contains: "person:" }, plan.items.0.link.kind: request, plan.items.0.link.id: { present: true } } } }
+  - expect: { event: plan.step, fields: { stepId: "1", from: pending, to: in_progress, by: host } }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.threadId, as: rq_thread } }
+  - identity-request: { as: ada, credential: key, path: "/v1/notifications?kind=request.received", status: 200, remember: { field: records.0.spaceId, as: rq_space } }
+  - chat: { text: "e2e-step:ada Please answer the request", agent: answers, as: ada, thread: { id: "{{rq_thread}}", space: "{{rq_space}}" } }
+  - expect: { approval: pending, tool: request_reply }
+  - approve: { as: ada }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread-info: { fields: { plan.items.0.status: completed } } }
+  - expect: { of: 0, event: plan.step, fields: { stepId: "1", from: in_progress, to: completed, by: host, line: { contains: "replied" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/ask_person.rs
+  - vam:crates/vam-orchestrator/src/requests.rs
+  - vam:crates/vam-orchestrator/src/task_board.rs
+  - vam:crates/vam-spec/src/call_check.rs
+mock:
+  - when: { step: plan, toolName: todo_write }
+    reply: { text: planned }
+  - when: { step: plan, stepStart: true }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: get-the-figures-10, status: pending } ] } } }
+  - when: { step: ask, toolName: ask_person }
+    reply: { text: "Asked." }
+  - when: { step: ask, lastRole: user, contains: "has already executed" }
+    reply: { text: "Asked." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: ask_person
+        args:
+          toUserId: "{{last:usr_}}"
+          message: "Please send me the figures by Friday."
+          step: "1"
+  - when: { contains: "<vam:reply" }
+    reply: { text: "Ada has answered." }
+  - when: { step: ada, toolName: request_reply }
+    reply: { text: "Done." }
+  - when: { step: ada, lastRole: user, contains: "has already executed" }
+    reply: { text: "Done." }
+  - when: { step: ada, stepStart: true }
+    reply: { toolCall: { name: request_reply, args: { text: "Figures: revenue 4.2M." } } }
+expectFail: { step: when.6, class: product }

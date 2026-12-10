@@ -1572,6 +1572,35 @@ fn check_scenario(
                     ));
                 }
             }
+            Step::StreamOpen(o) => {
+                refer_org(errors, p, &pos, &org_aliases, o.as_.as_deref());
+                lint(errors, p, "name", &o.name);
+            }
+            Step::StreamExpect(x) => {
+                if let Some(e) = &x.event {
+                    if !crate::events::is_known(e)
+                        && !e.starts_with("stream.")
+                        && e != "notifications.changed"
+                    {
+                        errors.push(CheckError::new(
+                            p,
+                            "stream-expect",
+                            format!("{pos}: unknown event `{e}`"),
+                        ));
+                    }
+                }
+                if x.within
+                    .as_deref()
+                    .is_some_and(|d| crate::engine::parse_duration(d).is_none())
+                {
+                    errors.push(CheckError::new(
+                        p,
+                        "stream-expect",
+                        format!("{pos}: `within` must look like `30s`"),
+                    ));
+                }
+            }
+            Step::StreamClose(_) => {}
             Step::WaitRun(w) => {
                 refer(errors, p, &pos, &aliases, Some(&w.agent));
                 refer_org(errors, p, &pos, &org_aliases, w.as_.as_deref());

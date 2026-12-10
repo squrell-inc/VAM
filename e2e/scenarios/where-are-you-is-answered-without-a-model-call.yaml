@@ -1,0 +1,51 @@
+# Proves: TB-R33, TB-R34, TB-R37
+id: where-are-you-is-answered-without-a-model-call
+title: Where are you is answered from stored facts with no model call
+tags: [delegation, chat]
+needs: process
+status: pending
+description: >
+  The assistant keeps a one step board, hands it to a slow child and then runs a slow shell command. While it works, `GET /v1/runs/{id}/status` answers 200 with the run state, the current step, the last tool (`run`), one live delegation in `waitingOn`, a spend and fixed lines. Asking twice leaves the spend unchanged: no inference call was made for either answer. Red today: the route does not exist (404).
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-plans-and-delegates, as: boss }
+  - { piece: agent-with-shell, as: kid }
+when:
+  - chat: { text: "e2e-step:go Plan it, hand step 1 to {{name:kid}} and wait", agent: boss, as: member, wait: false }
+  - expect: { approval: pending, tool: delegate_run }
+  - identity-request: { as: member, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+  - approve: { as: member }
+  - expect: { of: 0, event: tool.invoked, tool: run }
+  - identity-request: { as: member, credential: key, path: "/v1/runs/{{run}}/status", status: 200, remember: { field: spend.tokens, as: tok }, fields: { runId: { present: true }, state: { matches: "RUNNING" }, elapsedSec: { present: true }, currentStep.id: "1", lastTool.name: run, waitingOn.0.kind: delegation, waitingOn.0.id: { present: true }, waitingOn.0.label: { present: true }, waitingOn.0.since: { present: true }, steps.0.id: "1", lines.0: { present: true } } }
+then:
+  - identity-request: { as: member, credential: key, path: "/v1/runs/{{run}}/status", status: 200, fields: { spend.tokens: "{{tok}}", waitingOn.0.kind: delegation } }
+  - expect: { of: 0, run: succeeded }
+  - wait-run: { agent: kid, label: child }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/task_board.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "Reported." }
+  - when: { step: go, toolName: run }
+    reply: { text: "Done waiting." }
+  - when: { step: go, lastRole: user, contains: "has already executed" }
+    reply: { toolCall: { name: run, args: { command: "sleep 12" } } }
+  - when: { step: go, toolName: delegate_run }
+    reply: { toolCall: { name: run, args: { command: "sleep 12" } } }
+  - when: { step: go, toolName: todo_write }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Slow check"
+          message: "e2e-step:child Check slowly. mock-script:where-are-you-is-answered-without-a-model-call"
+          step: "1"
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: check-slowly-11, status: pending } ] } } }
+  - when: { step: child, toolName: run }
+    reply: { text: done }
+  - when: { step: child, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 10" } } }
+expectFail: { step: when.5, class: product }

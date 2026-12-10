@@ -1,0 +1,38 @@
+# Proves: TB-R41
+id: a-dropped-stream-resumes-without-missing-events
+title: A dropped stream resumes from the last id without missing events
+tags: [chat]
+needs: process
+status: pending
+description: >
+  The stream sees the first run's `plan.snapshot` and the member keeps its id, then the connection drops. A second run on the same thread moves a step while no stream is open. Reopened with `Last-Event-ID`, the stream sends the missed `plan.snapshot` version 2 and `plan.step` exactly once, and does not send version 1 again. Red today: the route does not exist.
+given:
+  - { piece: org-member, as: member }
+  - agent-with-todo-list
+when:
+  - stream-open: { name: first, as: member }
+  - chat: { text: "e2e-step:plan Plan the report", as: member }
+  - expect: { run: succeeded }
+  - stream-expect: { name: first, event: plan.snapshot, fields: { data.payload.version: 1 }, remember: { as: seen } }
+  - stream-close: { name: first }
+  - chat: { text: "e2e-step:advance Step one is done", as: member, thread: continue }
+  - expect: { run: succeeded }
+then:
+  - stream-open: { name: again, as: member, lastEventId: "{{seen}}" }
+  - stream-expect: { name: again, event: plan.snapshot, fields: { data.payload.version: 2 }, count: 1 }
+  - stream-expect: { name: again, event: plan.step, fields: { data.payload.stepId: "1", data.payload.to: completed }, count: 1 }
+  - stream-expect: { name: again, event: plan.snapshot, fields: { data.payload.version: 1 }, absent: true }
+  - stream-close: { name: again }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+mock:
+  - when: { step: plan, toolName: todo_write }
+    reply: { text: planned }
+  - when: { step: plan }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: collect-the-figures-13, status: pending }, { id: "2", content: draft-the-summary-13, status: pending } ] } } }
+  - when: { step: advance, toolName: todo_write }
+    reply: { text: moved }
+  - when: { step: advance }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: collect-the-figures-13, status: completed } ] } } }
+expectFail: { step: when.0, class: product }
