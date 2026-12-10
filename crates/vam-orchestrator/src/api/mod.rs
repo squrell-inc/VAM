@@ -4447,6 +4447,12 @@ pub(crate) fn resume_inputs_for(
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Denied by user");
+            // A denied background start answers that nothing was started (BG-R5).
+            let rejection_reason = if record.tool_name == crate::background::TOOL {
+                crate::background::NOT_STARTED_REASON
+            } else {
+                rejection_reason
+            };
             build_hitl_rejection_resume_inputs(
                 store,
                 &record.run_id,

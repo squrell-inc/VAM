@@ -21,6 +21,7 @@ pub mod app_spaces;
 pub mod app_surface;
 pub mod apps;
 pub mod ask_person;
+pub mod background;
 pub mod brokers;
 pub mod caller_context;
 pub mod card_refresh;

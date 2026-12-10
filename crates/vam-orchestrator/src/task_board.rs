@@ -727,6 +727,8 @@ pub fn rebuild_after_rollback(store: &SqliteWorkflowStore, scope: &BoardScope, r
 pub const LINK_DELEGATION: &str = "delegation";
 /// `link_kind` of a step asked of a colleague; `link_id` is the request id.
 pub const LINK_REQUEST: &str = "request";
+/// `link_kind` of a step given to a background job; `link_id` is the job id (BG-R33).
+pub const LINK_BACKGROUND: &str = "background";
 
 /// The longest label or reason a host line carries, in chars (TB-R29).
 const HOST_TEXT_MAX: usize = 80;
@@ -778,7 +780,7 @@ pub struct HandOff {
     pub space_id: String,
     pub thread_id: String,
     pub run_id: String,
-    /// [`LINK_DELEGATION`] or [`LINK_REQUEST`].
+    /// [`LINK_DELEGATION`], [`LINK_REQUEST`] or [`LINK_BACKGROUND`].
     pub kind: &'static str,
     /// The child run id or the request id.
     pub link_id: String,
@@ -892,9 +894,18 @@ fn link_step(
         steps: read_steps(tx, &hand_off.space_id, &hand_off.thread_id)?,
     };
     let total = board.steps.len();
-    let line = step_line("in_progress", old.position, total, &old.content, None)
-        .map(|line| format!("{line} ({})", line_text(&hand_off.label, HOST_TEXT_MAX)))
-        .unwrap_or_default();
+    let line = if hand_off.kind == LINK_BACKGROUND {
+        // BG-R34: the host's own words only, no step text.
+        format!(
+            "Step {} started: {}",
+            old.position,
+            line_text(&hand_off.label, HOST_TEXT_MAX)
+        )
+    } else {
+        step_line("in_progress", old.position, total, &old.content, None)
+            .map(|line| format!("{line} ({})", line_text(&hand_off.label, HOST_TEXT_MAX)))
+            .unwrap_or_default()
+    };
     let events = host_events(
         tx,
         &hand_off.run_id,

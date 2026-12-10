@@ -47,6 +47,8 @@ pub async fn run_queue_pass(state: &AppState) -> usize {
     let store = &state.store;
     // Delegated children recorded by `delegate_run` (PA-3.5) start first, in the same pass.
     let mut started = super::delegate_start::start_children(state).await;
+    // Background jobs recorded by `background_start` (BG-R7) start in the same pass.
+    started += super::delegate_start::start_backgrounds(state).await;
     // Report runs of ended children (PA-3.8) start in the same pass, before queued messages.
     started += super::delegate_start::start_reports(state).await;
     started += super::delegate_start::start_reply_reports(state).await;
