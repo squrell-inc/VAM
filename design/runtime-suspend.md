@@ -152,6 +152,13 @@ No locked decision changes beyond the approved H3. No new route or protocol.
 
 Later, tracked: fork (restore one snapshot several times, "try two plans"); keep snapshots across upgrades; per-node `queued` state when full.
 
+### SU2 amendment (2026-12-10)
+
+- **Data:** `run_suspend` gains `kind` (`parked` / `between_runs`), `thread_ref`, `agent_id`, `workspace_id`, `person_id`; one `between_runs` row per thread. A between-runs row outlives its run; it goes on thread or agent delete, Space erase, forget, expiry, node cap.
+- **Run end:** pause, compare the paused image's manifest with the newest complete turn commit; equal means nothing is unflushed, so snapshot, kill and settle as a normal end. Different means resume and end as today.
+- **Next run:** a third restore source beside golden and cold, claimed atomically; reseed gives the new identity; the new run's task is sent.
+- **Switch:** `VAMD_SUSPEND_BETWEEN_RUNS`, off by default until the memory erase hook (M12).
+
 ## 9. Questions
 
 1. **Order: suspend first, warm pool last?** The plan listed warm pool first. Recommended: yes, suspend first, because golden restore already takes about 225 ms and the warm pool saves only about 100 ms, while suspend is what keeps memory. *Needs an answer.*
