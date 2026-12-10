@@ -1,0 +1,31 @@
+id: claude-thinking-off-is-noted-and-still-replayed
+title: Asking Claude for no thinking is noted, and the thinking is still kept and replayed
+tags: [chat]
+needs: process
+description: Claude 5.5 cannot run without thinking. With the thinking switch at off the request goes as normal, the call's event notes that off is not supported, and the reply's thinking is still replayed.
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - set-node: { allowedModels: ["mock-model", "claude-haiku-5-5"], defaultModel: mock-model }
+  - chat: { text: "e2e-step:off Write the file", model: none, harness: { reliability: { fallback: true }, adapter: { thinking: off } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: replayed } }
+  - expect: { event: inference.completed, fields: { data.adapterNotes.0: thinking_off_unsupported, data.reasoningMode: keep } }
+guards:
+  - vam:crates/vam-inference/src/provider.rs
+  - vam:crates/vam-inference/src/wire.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  # The node default fails every attempt, so the task moves to the Claude model, which the test node serves
+  # from the scripted mock on the same path the real Anthropic provider uses (HB3 wave 0).
+  - when: { model: mock-model }
+    reply: { fail: { status: 503 } }
+  - when: { model: claude-haiku-5-5, step: off, toolName: write_file, replayedThinking: sig-marker-6 }
+    reply: { text: replayed }
+  - when: { model: claude-haiku-5-5, step: off, toolName: write_file }
+    reply: { text: not replayed }
+  - when: { model: claude-haiku-5-5, step: off, stepStart: true }
+    reply: { thinking: { text: think-marker-6, signature: sig-marker-6 }, toolCall: { name: write_file, args: { path: out.txt, content: done } } }
+status: active

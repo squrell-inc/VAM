@@ -100,4 +100,16 @@ the recitation note; `load_skill` appends instead of rewriting the system prompt
 
 ### Phase HB3 — Claude keeps its thinking
 
-Spec `spec/features/harness-basics/3-*`. Not started.
+Spec `spec/features/harness-basics/3-claude-keeps-its-thinking.md` (HB-R27..R42). Built as one folded PR
+(plan approved by the coordinator 2026-12-10).
+
+- [x] HB3-0 — mock on the Anthropic path (a `claude-*` model served as mock), reply `thinking`,
+  `redactedThinking`, `inputTransformations`, rules `replayedThinking`, `effort`; six scenarios.
+- [x] HB3-1 — SSE parser keeps block order; host reply store (32 x 64 KiB); note `reply_too_large`.
+- [x] HB3-2 — resend verbatim, adaptive thinking, `block_binding drop_block`, beta header,
+  `thinking_dropped:n` from `message_delta`, one retry on a 400 remembered per model.
+- [x] HB3-3 — off gives `thinking_off_unsupported`; effort low/medium/high gives `output_config.effort`.
+- [x] HB3-4 — docs `runtime/inference.md`, `harness.md` rows.
+- [ ] HB3-5 — paid check HB-R40 (`claude-thinking-survives-a-real-tool-loop`, one Haiku 5.5 run by hand).
+
+Tracked Later: honour `off` on Haiku and Sonnet 5.5 where a model allows it.
