@@ -60,7 +60,7 @@ All seven read notes through the route (or `--local` if Roshan declines it), so 
 - [x] `GN-1.3` mapping: denials with a fix or QUOTA from `policy.decided` and the run copies of `egress.decided`; hits; first fix wins (R3, R4); loop warnings counted from the thread log by `LOOP_OBSERVATION_PREFIX` (R5); run error prefixes, tool by advertised-name match (R6); no copied text (R7); cap 64 (R9).
 - [x] `GN-1.4` Space erase deletes notes in `erase_space_rows` (R10); 90-day sweep at vamd start and in an existing periodic sweep (R10).
 - [x] `GN-1.5` unit tests: `writer_failure_leaves_the_run_unchanged`, `writer_caps_notes_per_run`, `sweep_drops_notes_older_than_90_days`, mapping tests per kind.
-- [ ] `GN-1.6` (after Roshan's yes) proto `GetNodeGapNotesResponse`, openapi entry, route `GET /v1/node/gap-notes` (`users:admin`), CLI `vam node gap-notes` (R11-R15); scenarios active. If he declines: `--local` CLI (R16) and scenarios read with it (a scenario `then` change, class B, to the coordinator/Roshan).
+- [x] `GN-1.6` (after Roshan's yes) proto `GetNodeGapNotesResponse`, openapi entry, route `GET /v1/node/gap-notes` (`users:admin`), CLI `vam node gap-notes` (R11-R15); scenarios active. If he declines: `--local` CLI (R16) and scenarios read with it (a scenario `then` change, class B, to the coordinator/Roshan).
 
 **Waves** (folded to save CI)
 

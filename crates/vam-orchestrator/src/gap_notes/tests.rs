@@ -449,3 +449,196 @@ fn erasing_a_space_deletes_its_notes_and_only_its_notes() {
     let left = rows(&store);
     assert_eq!(left, vec![row("loop_warning", "", "", "", 1)]);
 }
+
+// ---- read (GN-R11, GN-R12) -------------------------------------------------------------------
+
+fn day(s: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+}
+
+fn put(
+    store: &SqliteWorkflowStore,
+    id: &str,
+    run: &str,
+    agent: &str,
+    (kind, reason, subject, fix): (&str, &str, &str, &str),
+    hits: i64,
+    at: i64,
+) {
+    let c = store.connection.lock().unwrap();
+    c.execute(
+        "INSERT INTO gap_notes (id, run_id, agent_urn, kind, reason, subject, fix_change, hits, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![id, run, agent, kind, reason, subject, fix, hits, at],
+    )
+    .unwrap();
+}
+
+const D1: i64 = 1_796_083_200; // 2026-12-01T00:00:00Z
+const EGRESS: (&str, &str, &str, &str) = ("denial", "EGRESS_RULE", "example.com", "ALLOW_HOST");
+
+#[test]
+fn report_groups_across_runs_and_agents() {
+    let store = store();
+    put(&store, "1", "r1", "a2", EGRESS, 2, D1 + 10);
+    put(
+        &store,
+        "2",
+        "r2",
+        "a1",
+        ("denial", "EGRESS_RULE", "example.com", ""),
+        3,
+        D1 + 50,
+    );
+    put(
+        &store,
+        "3",
+        "r2",
+        "a1",
+        ("loop_stop", "", "", ""),
+        1,
+        D1 + 60,
+    );
+    let report = store
+        .gap_notes_report(day("2026-12-01"), day("2026-12-01"), None)
+        .unwrap();
+    assert_eq!(report.runs, 2);
+    assert_eq!(report.notes, 3);
+    let row = &report.rows[0];
+    assert_eq!(
+        (
+            row.kind.as_str(),
+            row.subject.as_str(),
+            row.fix_change.as_str()
+        ),
+        ("denial", "example.com", "ALLOW_HOST")
+    );
+    assert_eq!((row.runs, row.hits, row.agents), (2, 5, 2));
+    assert_eq!(row.agent_urns, ["a1", "a2"]);
+    assert_eq!(row.last_seen, D1 + 50);
+    assert_eq!(rfc3339(row.last_seen), "2026-12-01T00:00:50Z");
+    assert_eq!(report.rows[1].kind, "loop_stop");
+}
+
+#[test]
+fn report_sorts_by_runs_then_last_seen_and_lists_five_urns() {
+    let store = store();
+    put(
+        &store,
+        "1",
+        "r1",
+        "a1",
+        ("denial", "POLICY_RULE", "x", ""),
+        1,
+        D1 + 100,
+    );
+    put(
+        &store,
+        "2",
+        "r1",
+        "a1",
+        ("denial", "POLICY_RULE", "y", ""),
+        1,
+        D1 + 200,
+    );
+    for i in 0..7 {
+        put(
+            &store,
+            &format!("m{i}"),
+            &format!("m{i}"),
+            &format!("a{i}"),
+            ("denial", "QUOTA", "", ""),
+            1,
+            D1 + 5,
+        );
+    }
+    let report = store
+        .gap_notes_report(day("2026-12-01"), day("2026-12-02"), None)
+        .unwrap();
+    let subjects: Vec<_> = report.rows.iter().map(|r| r.subject.as_str()).collect();
+    assert_eq!(subjects, ["", "y", "x"]);
+    assert_eq!(report.rows[0].agents, 7);
+    assert_eq!(report.rows[0].agent_urns, ["a0", "a1", "a2", "a3", "a4"]);
+    assert_eq!(report.runs, 8);
+    assert_eq!(report.notes, 9);
+}
+
+#[test]
+fn report_caps_rows_at_200_but_totals_count_all() {
+    let store = store();
+    for i in 0..205 {
+        put(
+            &store,
+            &format!("n{i}"),
+            &format!("r{i}"),
+            "a",
+            ("denial", "EGRESS_RULE", &format!("h{i:03}.com"), ""),
+            1,
+            D1 + i,
+        );
+    }
+    let report = store
+        .gap_notes_report(day("2026-12-01"), day("2026-12-01"), None)
+        .unwrap();
+    assert_eq!(report.rows.len(), MAX_ROWS);
+    assert_eq!(report.notes, 205);
+    assert_eq!(report.runs, 205);
+    // equal runs: the latest seen first
+    assert_eq!(report.rows[0].subject, "h204.com");
+}
+
+#[test]
+fn report_keeps_only_the_utc_days_in_range() {
+    let store = store();
+    put(&store, "1", "r1", "a", EGRESS, 1, D1 - 1);
+    put(&store, "2", "r2", "a", EGRESS, 1, D1);
+    put(&store, "3", "r3", "a", EGRESS, 1, D1 + 86_399);
+    put(&store, "4", "r4", "a", EGRESS, 1, D1 + 86_400);
+    let report = store
+        .gap_notes_report(day("2026-12-01"), day("2026-12-01"), None)
+        .unwrap();
+    assert_eq!((report.runs, report.notes, report.rows[0].runs), (2, 2, 2));
+    let none = store
+        .gap_notes_report(day("2026-11-01"), day("2026-11-02"), None)
+        .unwrap();
+    assert_eq!((none.rows.len(), none.runs, none.notes), (0, 0, 0));
+}
+
+#[test]
+fn report_filters_by_agent() {
+    let store = store();
+    put(&store, "1", "r1", "a1", EGRESS, 1, D1);
+    put(&store, "2", "r2", "a2", EGRESS, 4, D1);
+    let report = store
+        .gap_notes_report(day("2026-12-01"), day("2026-12-01"), Some("a2"))
+        .unwrap();
+    assert_eq!((report.runs, report.notes), (1, 1));
+    assert_eq!(
+        (report.rows[0].hits, report.rows[0].agent_urns.clone()),
+        (4, vec!["a2".to_string()])
+    );
+}
+
+#[test]
+fn parse_range_defaults_and_refuses_bad_ranges() {
+    let today = day("2026-12-10");
+    assert_eq!(
+        parse_range(None, None, today).unwrap(),
+        (day("2026-11-11"), today)
+    );
+    assert_eq!(
+        parse_range(Some("2026-12-01"), Some("2026-12-01"), today).unwrap(),
+        (day("2026-12-01"), day("2026-12-01"))
+    );
+    assert!(parse_range(Some("2026-09-10"), Some("2026-12-10"), today).is_ok()); // 92 days
+    assert!(parse_range(Some("2026-09-09"), Some("2026-12-10"), today).is_err()); // 93 days
+    for (from, to) in [
+        (Some("2026-12-05"), Some("2026-12-01")),
+        (Some("2026-13-01"), None),
+        (None, Some("soon")),
+        (Some("2026-01-01"), Some("2026-04-11")),
+    ] {
+        let err = parse_range(from, to, today).unwrap_err().to_string();
+        assert!(err.contains("invalid_range"), "{err}");
+    }
+}
