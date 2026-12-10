@@ -3,9 +3,9 @@ id: the-assistant-recalls-what-the-person-said-mid-task
 title: What the person said while the task ran is kept as an episode and recalled in a new thread
 tags: [chat]
 needs: process
-status: pending
+status: active
 description: >
-  The person starts a slow task and, while it runs, sends "My budget code is K-17" as a steer. When the run ends the host keeps the steer as an episode and says so in a `memory.ingested` event with `source: steer` on that first run. In a new thread the model opens personal memory with words from the steer: the answer holds K-17 and the category `episode`. Red today: the steer is never ingested.
+  The person starts a slow task and, while it runs, sends "My budget code is K-17" as a steer. When the run ends the host keeps the steer as an episode and says so in a `memory.ingested` event with `source: steer` on that first run. In a new thread the model opens personal memory with words from the steer: the answer holds K-17 and the category `episode`.
 given:
   - org-admin
   - memory-broker
@@ -36,4 +36,3 @@ mock:
     reply: { toolCall: { name: memory, args: { kind: personal, query: "budget code" }, unoffered: true } }
   - when: { step: recall }
     reply: { text: Recalled. }
-expectFail: { step: when.4, class: product }

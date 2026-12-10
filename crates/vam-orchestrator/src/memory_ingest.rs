@@ -1,4 +1,9 @@
-//! Episodic ingest, host side (MEI-R3 to MEI-R6).
+//! Episodic ingest, host side (MEI-R3 to MEI-R6, TB-R17 to TB-R22).
+//!
+//! Steers: when an acknowledgement marks a steer delivered, `inbox::ack_through` reads its text
+//! before it is cleared and hands it to [`after_steer`], which runs under the same gates as the
+//! prompt (and the steer's owner must be the stamped person), with key
+//! `ingest:<run_id>:steer:<seq>`. It runs in a spawned task, off the `PullInbox` reply path.
 //!
 //! When a run reaches a terminal state and its OnComplete hooks have been dispatched, vamd sends
 //! the message the person typed to start it (the run's `prompt` input and nothing else) to the
@@ -26,8 +31,11 @@ use crate::workflow::SqliteWorkflowStore;
 pub const INGEST_TOOL: &str = "ingest";
 /// Dial plus call, together (MEI-R5).
 pub const INGEST_TIMEOUT_SECS: u64 = 5;
-/// Outbox event after a call: `{broker_id, outcome}`, no text and no fact id (MEI-R6).
+/// Outbox event after a call: `{broker_id, outcome, source}`, no text and no fact id (MEI-R6).
 pub const EVENT_INGESTED: &str = "vam.v1.memory.ingested";
+/// `source` on the event: the run's prompt, or a delivered steer (TB-R21).
+pub const SOURCE_PROMPT: &str = "prompt";
+pub const SOURCE_STEER: &str = "steer";
 /// What the broker answers a kept message with: `Ingested f_<ULID>`.
 const INGESTED_PREFIX: &str = "Ingested f_";
 
@@ -54,9 +62,33 @@ impl Outcome {
 /// Called once per run end by `dispatch_on_complete_for_terminal`, which several paths can reach
 /// for one run: each call sends the same key (`ingest:<run_id>`), so the broker stores one episode.
 pub async fn after_terminal(store: &SqliteWorkflowStore, run_id: &str, session_id: &str) {
-    let Some(mut request) = build_request(store, run_id, session_id) else {
+    let Some(request) = build_request(store, run_id, session_id) else {
         return;
     };
+    send(store, run_id, request, SOURCE_PROMPT).await;
+}
+
+/// Keep one delivered steer (TB-R17 to TB-R22). Returns nothing and changes nothing: every check
+/// that fails means "call nothing". Called again for the same steer, it sends the same key.
+pub async fn after_steer(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    session_id: &str,
+    steer: &crate::inbox_store::DeliveredSteer,
+) {
+    let Some(request) = build_steer_request(store, run_id, session_id, steer) else {
+        return;
+    };
+    send(store, run_id, request, SOURCE_STEER).await;
+}
+
+/// The call, the outcome and the event, for either source.
+async fn send(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    mut request: vam_spec::v1::InvokeRequest,
+    source: &str,
+) {
     let Some(endpoint) = store.get_hsp_broker_endpoint(MEMORY_BROKER).ok().flatten() else {
         return;
     };
@@ -120,7 +152,8 @@ pub async fn after_terminal(store: &SqliteWorkflowStore, run_id: &str, session_i
         Ok(Err(_)) | Err(_) => Outcome::Unavailable,
     };
     let payload =
-        serde_json::json!({"broker_id": MEMORY_BROKER, "outcome": outcome.as_str()}).to_string();
+        serde_json::json!({"broker_id": MEMORY_BROKER, "outcome": outcome.as_str(), "source": source})
+            .to_string();
     // An append error is logged and dropped; the run is already over.
     if store
         .append_outbox_event(run_id, EVENT_INGESTED, &payload)
@@ -140,6 +173,58 @@ fn build_request(
     run_id: &str,
     session_id: &str,
 ) -> Option<vam_spec::v1::InvokeRequest> {
+    let caller = gated_caller(store, run_id, session_id)?;
+    // The prompt as the stored RunSpec holds it. Never `run_context::extract_prompt_from_inputs`,
+    // whose default text is not something the person said.
+    let inputs = crate::api::run_spec_inputs_from_store(store, run_id);
+    let text = crate::api::extract_prompt_from_inputs(inputs.as_ref());
+    if text.trim().is_empty() {
+        return None;
+    }
+    let said_at = said_at(store.run_created_at(run_id).ok().flatten()?)?;
+    Some(ingest_request(
+        run_id,
+        session_id,
+        caller,
+        &text,
+        &said_at,
+        idempotency_key(run_id),
+    ))
+}
+
+/// The request for one delivered steer, or `None` (TB-R18, TB-R19). The text is the stored
+/// row's, as typed.
+fn build_steer_request(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    session_id: &str,
+    steer: &crate::inbox_store::DeliveredSteer,
+) -> Option<vam_spec::v1::InvokeRequest> {
+    if steer.text.trim().is_empty() {
+        return None;
+    }
+    let caller = gated_caller(store, run_id, session_id)?;
+    // Only the run's person speaks for the run.
+    if steer.owner_user_id != caller.user_id {
+        return None;
+    }
+    let said_at = said_at(steer.received_at)?;
+    Some(ingest_request(
+        run_id,
+        session_id,
+        caller,
+        &steer.text,
+        &said_at,
+        steer_idempotency_key(run_id, steer.seq),
+    ))
+}
+
+/// Every MEI-R3 gate, and the host stamp; `None` when one fails or any read fails.
+fn gated_caller(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    session_id: &str,
+) -> Option<vam_spec::v1::CallerContext> {
     if run_id.trim().is_empty() {
         return None;
     }
@@ -181,19 +266,22 @@ fn build_request(
     {
         return None;
     }
-    // The prompt as the stored RunSpec holds it. Never `run_context::extract_prompt_from_inputs`,
-    // whose default text is not something the person said.
-    let inputs = crate::api::run_spec_inputs_from_store(store, run_id);
-    let text = crate::api::extract_prompt_from_inputs(inputs.as_ref());
-    if text.trim().is_empty() {
-        return None;
-    }
-    let said_at = said_at(store.run_created_at(run_id).ok().flatten()?)?;
-    Some(vam_spec::v1::InvokeRequest {
+    Some(caller)
+}
+
+fn ingest_request(
+    run_id: &str,
+    session_id: &str,
+    caller: vam_spec::v1::CallerContext,
+    text: &str,
+    said_at: &str,
+    idempotency_key: String,
+) -> vam_spec::v1::InvokeRequest {
+    vam_spec::v1::InvokeRequest {
         session_id: session_id.to_string(),
         run_id: run_id.to_string(),
         tool_name: INGEST_TOOL.to_string(),
-        args: Some(ingest_args(&text, &said_at)),
+        args: Some(ingest_args(text, said_at)),
         context: Some(vam_spec::v1::InvokeContext {
             iteration: 0,
             side_effect: vam_spec::v1::SideEffectClass::MutableLocal as i32,
@@ -201,14 +289,19 @@ fn build_request(
         }),
         trace_context: Some(vam_telemetry::create_trace_context(Some(run_id), None)),
         caller_context: Some(caller),
-        idempotency_key: idempotency_key(run_id),
+        idempotency_key,
         ..Default::default()
-    })
+    }
 }
 
 /// The same for every call about one run (MEI-R4, MEI-R12).
 fn idempotency_key(run_id: &str) -> String {
     format!("ingest:{run_id}")
+}
+
+/// The same for every acknowledgement of one steer (TB-R19, TB-R22).
+fn steer_idempotency_key(run_id: &str, seq: i64) -> String {
+    format!("ingest:{run_id}:steer:{seq}")
 }
 
 /// Unix seconds as RFC 3339 UTC, `YYYY-MM-DDTHH:MM:SSZ`.
@@ -812,7 +905,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(
             payload(&events[0]),
-            serde_json::json!({"broker_id": MEMORY_BROKER, "outcome": "ingested"})
+            serde_json::json!({"broker_id": MEMORY_BROKER, "outcome": "ingested", "source": "prompt"})
         );
         assert!(!events[0].payload.contains(KEY) && !events[0].payload.contains("Mia"));
     }
@@ -1054,7 +1147,7 @@ mod tests {
             let body = payload(&events[0]);
             assert_eq!(
                 body,
-                serde_json::json!({"broker_id": "vam.memory", "outcome": outcome})
+                serde_json::json!({"broker_id": "vam.memory", "outcome": outcome, "source": "prompt"})
             );
             assert!(!events[0].payload.contains("Mia") && !events[0].payload.contains("f_"));
         }
@@ -1132,5 +1225,246 @@ mod tests {
         for needle in ["Mia", "watercolours", "sk-0123", "01HZZZ"] {
             assert!(!log.contains(needle), "{needle} in the log: {log}");
         }
+    }
+
+    // ---- Steer ingest (TB-R17 to TB-R22) ----
+
+    /// A pending steer of `owner` on `RUN`, with `mentions` as stored; returns its seq.
+    fn add_steer(
+        store: &SqliteWorkflowStore,
+        owner: &str,
+        text: &str,
+        mentions: Option<&str>,
+    ) -> i64 {
+        // A steer can only be put to a live run; the test runs are stored finished.
+        let set_state = |state: &str| {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE runs SET state = ?2 WHERE run_id = ?1",
+                    params![RUN, state],
+                )
+                .unwrap();
+        };
+        set_state("RUNNING");
+        let seq = store
+            .insert_inbox_message(&crate::inbox_store::NewInboxRow {
+                run_id: RUN.into(),
+                mode: "STEER".into(),
+                idempotency_key: format!("k-{text}"),
+                owner_user_id: owner.into(),
+                text: text.into(),
+                thread_ref: "main".into(),
+                workspace_id: "ws".into(),
+                queued_spec_json: None,
+                mentions: mentions.map(str::to_string),
+            })
+            .unwrap()
+            .seq;
+        set_state("SUCCEEDED");
+        seq
+    }
+
+    /// Acknowledge through `seq` and ingest what was delivered, awaiting it.
+    async fn ack_and_ingest(store: &SqliteWorkflowStore, seq: i64) {
+        for steer in crate::inbox::ack_collect(store, RUN, seq, None) {
+            after_steer(store, RUN, SESSION, &steer).await;
+        }
+    }
+
+    fn steer_events(store: &SqliteWorkflowStore) -> Vec<serde_json::Value> {
+        events(store).iter().map(payload).collect()
+    }
+
+    #[test]
+    fn delivered_steer_text_is_read_before_clear() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        store.create_user("u1", "u1").unwrap();
+        add_run(&store, RUN, None, WORDS);
+        let seq = add_steer(&store, "u1", "my budget code is K-17", None);
+        let received = store.list_inbox_messages(RUN).unwrap()[0].created_at;
+        let steers = crate::inbox::ack_collect(&store, RUN, seq, Some(1));
+        assert_eq!(
+            steers,
+            vec![crate::inbox_store::DeliveredSteer {
+                seq,
+                text: "my budget code is K-17".into(),
+                owner_user_id: "u1".into(),
+                received_at: received,
+            }]
+        );
+        // Cleared and delivered as today, with the event.
+        let row = &store.list_inbox_messages(RUN).unwrap()[0];
+        assert_eq!((row.state.as_str(), row.text.as_str()), ("delivered", ""));
+        assert!(store
+            .read_outbox(0)
+            .unwrap()
+            .iter()
+            .any(|e| e.event_type == crate::events::TYPE_INBOX_DELIVERED));
+    }
+
+    #[tokio::test]
+    async fn steer_ingest_args_and_key() {
+        let (store, seen, _dir) = kept();
+        add_run(&store, RUN, None, WORDS);
+        let seq = add_steer(&store, "u1", "  my budget code is K-17 ", None);
+        let received = store.list_inbox_messages(RUN).unwrap()[0].created_at;
+        ack_and_ingest(&store, seq).await;
+        let calls = sent(&seen);
+        assert_eq!(calls.len(), 1);
+        let call = &calls[0];
+        assert_eq!(call.tool_name, "ingest");
+        assert_eq!(call.run_id, RUN);
+        assert_eq!(call.idempotency_key, format!("ingest:{RUN}:steer:{seq}"));
+        assert_eq!(call.caller_context.as_ref().unwrap().thread_id, "th_1");
+        let fields = &call.args.as_ref().unwrap().fields;
+        assert_eq!(fields.len(), 2);
+        assert_eq!(
+            fields["text"].kind,
+            Some(Kind::StringValue("  my budget code is K-17 ".into()))
+        );
+        assert_eq!(
+            fields["said_at"].kind,
+            Some(Kind::StringValue(said_at(received).unwrap()))
+        );
+    }
+
+    #[tokio::test]
+    async fn mentions_are_not_expanded_in_the_episode() {
+        let (store, seen, _dir) = kept();
+        store.create_user("u2", "Maya").unwrap();
+        add_run(&store, RUN, None, WORDS);
+        let seq = add_steer(&store, "u1", "ask @Maya about it", Some("[\"u2\"]"));
+        ack_and_ingest(&store, seq).await;
+        let calls = sent(&seen);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].args.as_ref().unwrap().fields["text"].kind,
+            Some(Kind::StringValue("ask @Maya about it".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn steer_ingest_gates_match_prompt_ingest() {
+        // Source, shared App (so a stamped app id), no broker and empty text: no call, no event.
+        for case in ["source", "shared_app", "no_broker", "empty"] {
+            let (store, seen, _dir) = kept();
+            let text = if case == "empty" { " \n " } else { "keep me" };
+            match case {
+                "source" => add_run(&store, RUN, Some("delegate:run-0"), WORDS),
+                _ => add_run(&store, RUN, None, WORDS),
+            }
+            if case == "shared_app" {
+                make_shared_app_run(&store, RUN);
+            }
+            if case == "no_broker" {
+                store
+                    .connection
+                    .lock()
+                    .unwrap()
+                    .execute("DELETE FROM hsp_broker_approvals", [])
+                    .unwrap();
+            }
+            let seq = add_steer(&store, "u1", text, None);
+            ack_and_ingest(&store, seq).await;
+            assert!(sent(&seen).is_empty(), "{case}");
+            assert!(events(&store).is_empty(), "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn another_users_steer_is_not_ingested() {
+        let (store, seen, _dir) = kept();
+        store.create_user("u2", "u2").unwrap();
+        add_run(&store, RUN, None, WORDS);
+        let seq = add_steer(&store, "u2", "I am someone else", None);
+        ack_and_ingest(&store, seq).await;
+        assert!(sent(&seen).is_empty());
+        assert!(events(&store).is_empty());
+    }
+
+    #[tokio::test]
+    async fn ingested_event_names_its_source() {
+        let (store, _seen, _dir) = kept();
+        add_run(&store, RUN, None, WORDS);
+        let seq = add_steer(&store, "u1", "my budget code is K-17", None);
+        ack_and_ingest(&store, seq).await;
+        after_terminal(&store, RUN, SESSION).await;
+        assert_eq!(
+            steer_events(&store),
+            vec![
+                serde_json::json!({"broker_id": "vam.memory", "outcome": "ingested", "source": "steer"}),
+                serde_json::json!({"broker_id": "vam.memory", "outcome": "ingested", "source": "prompt"}),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_repeated_ack_sends_one_key() {
+        let (store, seen, _dir) = kept();
+        add_run(&store, RUN, None, WORDS);
+        let seq = add_steer(&store, "u1", "my budget code is K-17", None);
+        let steers = crate::inbox::ack_collect(&store, RUN, seq, None);
+        // The same steer handed over twice (a restart before the call ended): one key.
+        after_steer(&store, RUN, SESSION, &steers[0]).await;
+        after_steer(&store, RUN, SESSION, &steers[0]).await;
+        // A retried acknowledgement finds the text already cleared: nothing more to send.
+        assert!(crate::inbox::ack_collect(&store, RUN, seq, None).is_empty());
+        let calls = sent(&seen);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].idempotency_key, calls[1].idempotency_key);
+        assert_eq!(
+            calls[0].idempotency_key,
+            format!("ingest:{RUN}:steer:{seq}")
+        );
+    }
+
+    #[tokio::test]
+    async fn steer_ingest_does_not_block_pull_inbox() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        store.initialize_catalog_schema().unwrap();
+        store.create_user("u1", "u1").unwrap();
+        approve(&store);
+        let dir = tempfile::tempdir().unwrap();
+        let (sock, _task) =
+            crate::hsp_echo::spawn_hanging_echo_unix(dir.path().join("hang.sock")).unwrap();
+        store
+            .set_hsp_broker_endpoint(MEMORY_BROKER, &crate::hsp::HspEndpoint::Unix(sock))
+            .unwrap();
+        add_run(&store, RUN, None, WORDS);
+        let seq = add_steer(&store, "u1", "my budget code is K-17", None);
+        let store = Arc::new(store);
+        let started = tokio::time::Instant::now();
+        crate::inbox::ack_through(&store, SESSION, RUN, seq, None);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // Delivered at once; the hung call is still out and has recorded nothing.
+        let row = &store.list_inbox_messages(RUN).unwrap()[0];
+        assert_eq!(row.state, "delivered");
+        assert!(events(&store).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_broker_failure_changes_nothing_in_the_inbox() {
+        let (store, seen, _dir) = world(|_| err_answer("hsp denied"));
+        add_run(&store, RUN, None, WORDS);
+        let first = add_steer(&store, "u1", "my budget code is K-17", None);
+        let second = add_steer(&store, "u1", "also the code for travel is T-4", None);
+        let before = run_facts(&store);
+        ack_and_ingest(&store, second).await;
+        assert_eq!(sent(&seen).len(), 2);
+        assert_eq!(before, run_facts(&store));
+        let rows = store.list_inbox_messages(RUN).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.seq, r.state.as_str(), r.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(first, "delivered", ""), (second, "delivered", "")]
+        );
+        assert_eq!(steer_events(&store).len(), 2);
+        assert!(steer_events(&store)
+            .iter()
+            .all(|e| e["outcome"] == "unavailable"));
     }
 }

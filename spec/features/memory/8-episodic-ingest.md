@@ -34,7 +34,8 @@ this phase has a keyword-only number before and after. "Chars" are Unicode chara
 ## Intent
 
 When a person's run ends, vamd sends the message that person typed to start it (the run's `prompt`
-input, and nothing else) to the broker's new host-only export `ingest`, with the stamp of the run.
+input) and, since TB2, the person's delivered steers (see Spec changes) to the broker's new host-only
+export `ingest`, with the stamp of the run.
 The broker keeps it as an episode in the personal scope (person x agent): an `added` event with no
 text, the words in `fact_texts`, an FTS5 row. The model finds episodes through the existing
 `memory {kind: personal}` call; they come back beside facts, marked `category: "episode"`. Nothing
@@ -297,3 +298,10 @@ unchanged).
    thread log still holds the message); a re-send sweep is on the Later list.
 
 No requirement needs a new route, proto change or locked-decision change.
+
+## Spec changes
+
+| date | requirement | class | approved by | PR | note |
+|---|---|---|---|---|---|
+| 2026-12-10 | Intent ("the run's prompt and nothing else") | B | Roshan, locked decision N4 (2026-12-09); `spec/features/task-board/2-steer-ingest.md` | TB2 W2 | The intent now reads "the run's prompt and the person's delivered steers". A steer is ingested when the guest has applied it, under the MEI-R3 gates and the steer's owner being the stamped person, with key `ingest:<run_id>:steer:<seq>` (TB-R17 to TB-R22). MEI-R3 to MEI-R6 and MEI-R12 are unchanged for the prompt. |
+| 2026-12-10 | MEI-R6 | A | TB-R21 | TB2 W2 | `vam.v1.memory.ingested` gains `source` (`prompt` or `steer`); additive. |
