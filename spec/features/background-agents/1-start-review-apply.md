@@ -95,11 +95,11 @@ Status: met
 
 **BG-R6.** WHEN the person approves the start THE SYSTEM SHALL, in one store transaction, insert a `background_jobs` row (`job_id` `bg_…`, state `running`, owner, agent, main Space, main thread, parent run, title, `plan_step`, `created_at`) and a copy Space row with `hidden_for_job` = `job_id` and the main Space's owner, agent and pinned agent version, and set `base_manifest` and the copy's Drive9 HEAD to the main Space's HEAD read at that moment.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new); unit test `copy_space_head_is_main_head` (new)
-Status: pending
+Status: met
 
 **BG-R7.** WHEN the job is recorded THE SYSTEM SHALL open a background thread in the copy Space with `origin_kind` `background`, start a run there with source `background:<job_id>` and the brief as its only user message (the main conversation is not passed), store `copy_thread_id` and `run_id`, and answer the tool at once with `{status: "started", backgroundId, threadId}` without waiting for the run.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new; main agent replies before the background run ends)
-Status: pending
+Status: met
 
 **BG-R8.** WHEN the same `background_start` call (same parent run and call id) is answered again after a resume or replay THE SYSTEM SHALL return the job it recorded and make no second copy, thread or run.
 Unit test: `background_start_replay_starts_one_job` (new)
@@ -107,7 +107,7 @@ Status: met
 
 **BG-R9.** WHEN the background run runs THE SYSTEM SHALL use the main run's owner, agent, pinned agent version, model and policy, run it in its own VM alongside the main Space's live task, and send its tool approvals to the same person with the card naming "Background: <title>".
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new; one tool approval in the background run)
-Status: pending
+Status: met
 
 ### The hidden copy Space
 
@@ -117,7 +117,7 @@ Status: met
 
 **BG-R11.** WHEN a Space has `hidden_for_job` set THE SYSTEM SHALL leave it out of every Space list and refuse, as not found, any run start or delegation that names it from a person or a run, while the owner's thread reads and stop route still work on its background thread by id.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new; Space list holds only the main Space); unit test `hidden_space_cannot_be_named` (new)
-Status: pending
+Status: met
 
 **BG-R12.** WHEN a background run calls `delegate_run` THE SYSTEM SHALL refuse it with the existing `delegate_not_from_person` error and start nothing.
 Scenario: `a-background-agent-cannot-start-another-or-delegate` (new)
@@ -129,13 +129,13 @@ Status: met
 
 **BG-R14.** WHEN a job's copy is dropped THE SYSTEM SHALL remove the hidden Space row, its HEAD, snapshots, turn commits and threads, and leave the chunks to the existing garbage collector.
 Unit test: `dropping_a_copy_removes_space_head_and_snapshots` (new)
-Status: pending
+Status: met
 
 ### The background thread
 
 **BG-R15.** WHEN a background thread is read THE SYSTEM SHALL answer `origin` with `kind: "background"`, `fromSpaceId`, `fromThreadId` and `fromRunId` of the main thread, and the main thread's `children` SHALL list it with `kind: "background"`, `jobId`, its label, agent and the job state.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new); unit test `origin_kind_background_parses` (new)
-Status: pending
+Status: met
 
 **BG-R38.** WHEN the main thread or its messages are read and a board step is linked to a job THE SYSTEM SHALL show that step with `link.kind: "background"` and `link.id` = `job_id`.
 Unit test: `thread_read_shows_background_link` (new)
@@ -143,11 +143,11 @@ Status: met
 
 **BG-R16.** WHEN the person stops the background thread's run THE SYSTEM SHALL set the job `discarded`, drop the copy (BG-R14), cancel any open review gate and leave the main Space unchanged.
 Scenario: `stopping-a-background-job-discards-it` (new)
-Status: pending
+Status: met
 
 **BG-R17.** WHEN the background run fails THE SYSTEM SHALL set the job `failed`, set `review_at`, and raise the review gate (BG-R19) with the line "The background job failed" and no file lists, on which only Discard is taken and APPROVED is refused with the gate left open.
 Unit test: `failed_job_is_discard_only` (new)
-Status: pending
+Status: met
 
 **BG-R18.** WHEN vamd restarts or the background run's VM crashes mid-job THE SYSTEM SHALL resume the background run from its last turn commit like any run and keep the job `running`.
 Unit test: `background_job_survives_a_restart` (new)
@@ -157,11 +157,11 @@ Status: met
 
 **BG-R19.** WHEN the background run reaches its final reply THE SYSTEM SHALL compute the changed files and conflicts (BG-R23) over paths outside `.vam/`, and in one store step set the job `review` with `review_at`, `changed_files` and `conflicts`, and create an approval of kind `gate` with step id `background_review` on the background run, approver = owner, `on_timeout` = expire at `review_at` + 7 days, stored as `review_approval_id`.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new)
-Status: pending
+Status: met
 
 **BG-R20.** WHEN vamd writes the review card THE SYSTEM SHALL fill it from host facts only: title, the background agent's final reply labelled as the agent's own words and cut to 4 KiB, changed files (path, added / changed / deleted, size) and conflicts (paths), each capped at 200 paths with the total count, and the expiry time, never file contents.
 Unit tests: `review_card_fields_from_host_facts` (new), `review_card_caps_200_paths` (new)
-Status: pending
+Status: met
 
 **BG-R21.** WHEN a `background_review` gate is decided THE SYSTEM SHALL take a decision only from the job's owner (the store's existing approver check), take only APPROVED (Apply) and REJECTED (Discard), refuse AMENDED and SUBMITTED as an invalid decision with the gate left open, never resume or restart the background run, and offer no agent tool that decides it.
 Unit test: `review_gate_takes_only_apply_or_discard` (new)
@@ -171,7 +171,7 @@ Status: pending
 
 **BG-R23.** WHEN the apply (or the review in BG-R19) compares files by content hash THE SYSTEM SHALL, per path outside `.vam/`, keep main where the copy equals base, take the copy's version (or delete) where the copy changed, added or deleted and main equals base, keep main where both changed to the same content, and list a conflict where both changed differently (a delete on one side and a change on the other included); both sides deleting, or both adding the same content, is no conflict.
 Unit test: `apply_three_way_table` (new)
-Status: pending
+Status: met
 
 ### Apply (host step, Roshan 2026-12-10)
 
@@ -201,19 +201,19 @@ Status: pending
 
 **BG-R28.** WHEN the owner decides REJECTED on a job in `review` or `failed` THE SYSTEM SHALL set the job `discarded` with `decided_at`, leave the main Space unchanged, drop the copy, write the host record in the main thread and emit `vam.v1.background.discarded`.
 Scenario: `a-discarded-background-job-changes-nothing` (new)
-Status: pending
+Status: met
 
 **BG-R29.** WHEN a review gate reaches 7 days from `review_at` with no decision THE SYSTEM SHALL, through the gate's `on_timeout` in `sweep_gate_timeouts`, set a job in `review` to `expired` (emitting `vam.v1.background.expired`) and a `failed` job to `discarded` (emitting `vam.v1.background.discarded`), drop the copy and write a notice in the main thread.
 Unit test: `review_gate_expires_after_seven_days` (new)
-Status: pending
+Status: met
 
 **BG-R30.** WHEN the background run's next permission check finds the owner may no longer run the job's agent THE SYSTEM SHALL stop the background run, set the job `discarded`, drop the copy and write a notice in the main thread.
 Unit test: `revoked_agent_stops_a_running_job` (new)
-Status: pending
+Status: met
 
 **BG-R31.** WHEN the main Space is erased THE SYSTEM SHALL erase its copy Spaces, their `background_jobs` rows and open review gates in the same erase.
 Unit test: `erase_space_rows_removes_background_copies` (new)
-Status: pending
+Status: met
 
 ### Events, board and records
 
@@ -223,7 +223,7 @@ Status: pending
 
 **BG-R33.** WHEN `background_start` names a `step` on the main thread's board THE SYSTEM SHALL set that step's `link_kind` `background`, `link_id` = `job_id`, `assignee` `background` and state `in_progress` with `plan.snapshot` and `plan.step` `by: "host"`, and WHEN the step is not on the board SHALL start the job unlinked and add the line `step "<id>" is not on the board, not linked` to the tool result.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new; step linked); unit test `background_start_unknown_step_goes_unlinked` (new)
-Status: pending
+Status: met
 
 **BG-R34.** WHEN a linked job moves THE SYSTEM SHALL set its step by host tick directly from its current state, as TB3's host ticks do (keeping `agent_state`, TB-R31): start to `in_progress` with line `Step {n} started: background job`, review ready to `blocked` with `Step {n} blocked: Review ready`, applied to `completed` with `Step {n} done: background job applied`, and discarded, expired or failed to `canceled` with `Step {n} canceled: background job {discarded|expired|failed}`; a conflict reopen keeps `blocked`.
 Unit test: `background_states_move_the_step` (new)
@@ -267,5 +267,6 @@ Existing scenarios that must stay green: `a-delegated-agent-cannot-delegate-agai
 | 2026-12-10 | BG-R17, BG-R32 | A | coordinator 2026-12-10 | — | A failed job raises a Discard-only gate and emits `review_ready` with `state: failed` (no separate failed event); at 7 days it becomes `discarded` |
 | 2026-12-10 | BG-R24, BG-R25 | A | coordinator 2026-12-10 | — | Reopen keeps `review_at`; HEAD moves by compare-and-set, recomputed if main moved |
 | 2026-12-10 | BG-R32 | A | coordinator 2026-12-10 | — | Events go to the latest run of the main thread when the parent run has ended, as TB-R31 |
-| 2026-12-10 | BG-R4, BG-R5 | A | coordinator 2026-12-10 | — | W0 merged the scenarios `a-denied-background-start-starts-nothing` and `a-third-background-job-in-a-space-is-refused` into `a-background-start-that-is-denied-or-over-the-limit-starts-nothing` (one world, a denial then a cap); R4 and R5 name it |
-| 2026-12-10 | BG-R6 | A | coordinator 2026-12-10 | — | The copy's HEAD is the main HEAD's files without `.vam/`, re-committed over the same chunks under the copy's id (tracker open question 4); `base_manifest` is the main HEAD hash. The host keeps the start-time caller in an internal column of `background_jobs` for the second check, as `delegations` does |
+| 2026-12-10 | BG-R4, BG-R5 | A | coordinator 2026-12-10 | #419 | W0 merged the scenarios `a-denied-background-start-starts-nothing` and `a-third-background-job-in-a-space-is-refused` into `a-background-start-that-is-denied-or-over-the-limit-starts-nothing` (one world, a denial then a cap); R4 and R5 name it |
+| 2026-12-10 | BG-R6 | A | coordinator 2026-12-10 | #419 | The copy's HEAD is the main HEAD's files without `.vam/`, re-committed over the same chunks under the copy's id (tracker open question 4), and the copy's files are written before the store transaction (a crash between the two leaves a tree with no row, which the start sweep removes); `base_manifest` is the main HEAD hash. The host keeps the start-time caller in an internal column of `background_jobs` for the second check, as `delegations` does |
+| 2026-12-10 | BG-R2, BG-R3, BG-R4, BG-R7 | A | coordinator 2026-12-10 | W2 PR | W1's small extras: a title with control characters and a whitespace-only message are refused with `background_invalid`; the title and step are trimmed; two more typed errors, `background_unchecked` (the call reached the record step without its check) and `background_call_id_missing` (no call id to tell a repeat from a new call); the tool answer carries one extra key, `note` (the background agent works in its own thread and its changes land only after review), beside `status`, `backgroundId` and `threadId`; `background_start` is in `OWN_TOOLS` beside `delegate_run`; and the App-space scenario sets the agent preset first because the default `answer` preset does not offer ask tools (the refusal still holds) |

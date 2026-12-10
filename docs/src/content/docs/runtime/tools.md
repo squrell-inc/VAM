@@ -13,6 +13,11 @@ proves:
   - a-delegated-step-ticks-itself-off
   - a-step-asked-of-a-colleague-ticks-itself-off
   - a-hand-off-to-an-unknown-step-goes-ahead
+  - a-background-start-that-is-denied-or-over-the-limit-starts-nothing
+  - a-background-agent-cannot-start-another-or-delegate
+  - a-background-job-in-an-app-space-is-refused
+  - a-discarded-background-job-changes-nothing
+  - stopping-a-background-job-discards-it
   - a-planned-task-shows-its-board-on-the-thread
   - old-todo-calls-still-work
   - a-bad-todo-state-is-refused-and-the-board-is-unchanged
@@ -190,6 +195,45 @@ the child run. The receipts name each side: `delegations`, `requestDelegate` and
 Proved by `the-assistant-hands-work-to-another-agent-and-reports-back` (held at one `then` that waits on an owner
 decision) and the scenarios of the delegation lane; the scheduled hand-off by
 `a-scheduled-assistant-hands-work-off-and-reports-back` and `a-scheduled-hand-off-to-a-busy-space-waits-and-reports`.
+
+## Background jobs
+
+Every run of a person's agent is offered `background_start`, a host tool that hands a long or side job to a
+background agent in a copy of the Space. Its arguments are `title` (1 to 120 characters, one line), `message` (1 byte
+to 8 KiB, the brief) and an optional `step` (up to 64 characters) that links a board step to the job. The call
+always asks the person, with a locked card (no Always) that shows the title, the first 300 characters of the brief
+and that the files land only after review. A denial answers "background job not started" and records nothing. A
+call is refused with no card for a bad shape (`background_invalid`), for a run that may not hand off work, a shared
+App's run or Space (`background_not_here`; a background run cannot start another), or when the Space already has 2
+open jobs or the person 4 (`background_limit`).
+
+After approval, one store step records the job. The copy is a hidden Space (`hidden_for_job`) with the main Space's
+owner, agent and pinned version, whose files start from the main Space's latest saved files without the host's
+`.vam/` folder, over the same stored chunks. No Space list shows it and no person or run can name it to start a run
+or hand off work; only the owner's thread read and Stop by run id reach its thread. The background thread has
+`origin.kind: background`; the main thread lists the job in `children` and the linked board step carries
+`link.kind: background`. The run starts at once in its own VM beside the main Space's live task, as the same person,
+agent, version and model; its tool approvals read "Background: <title>". The tool answers
+`{status: "started", backgroundId, threadId}` without waiting. A background run reads the owner's memory and the main
+Space's memory and cannot save any.
+
+When the background run ends well, vamd compares its files with the main Space per path outside `.vam/`, by content
+and never by manifest hash, and opens a review: an approval of kind `gate` with step id `background_review` on the
+background run, for the job's owner, that expires 7 days later. The card is written by vamd from host facts: the title,
+the changed files (path, added, changed or deleted, size) and the conflicts (paths where the Space changed the file
+too), each capped at 200 paths with the total, and the background agent's final reply cut to 4 KiB and labelled as
+its own words, never file contents. A run that fails gets a card that says "The background job failed" and takes only
+Discard. See [Playbooks, gates and approvals](/runtime/workflow/#background-reviews) for how it is decided.
+
+Discard drops the copy and changes nothing in the main Space. So do Stop on the background thread (running, or in
+review), seven days without an answer, and the person losing the right to run the agent (the background run's next
+tool call is refused, the run is stopped and the job discarded). Erasing the main Space erases its copies, their jobs
+and open reviews with it. The linked board step moves by the host alone: review ready `blocked` ("Review ready"),
+discarded, expired or failed `canceled`. Applying a reviewed job to the main Space is not built yet.
+
+Proved by `a-discarded-background-job-changes-nothing`, `stopping-a-background-job-discards-it` and, for the checks
+before the card, `a-background-start-that-is-denied-or-over-the-limit-starts-nothing`,
+`a-background-agent-cannot-start-another-or-delegate` and `a-background-job-in-an-app-space-is-refused`.
 
 ## Memory
 

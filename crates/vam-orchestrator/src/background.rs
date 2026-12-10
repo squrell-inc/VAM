@@ -21,6 +21,15 @@ use crate::error::OrchestratorError;
 use crate::session::ToolCatalogEntry;
 use crate::workflow::SqliteWorkflowStore;
 
+mod review;
+pub use review::{
+    compare, decide, is_review_gate, on_review_timeout, on_run_state, review_card, revoked_refusal,
+    runs_to_stop, stop_before_start, stop_ended_job, sweep_orphan_copies, CardFacts, Decision,
+    CARD_REPLY_BYTES, EVENT_DISCARDED, EVENT_EXPIRED, EVENT_RECORD, EVENT_REVIEW_READY,
+    FAILED_LINE, MAX_LISTED_PATHS, REPLY_LABEL, REVIEW_SECS, REVIEW_STEP,
+};
+pub(crate) use review::{copies_of, erase_copies_in};
+
 /// The tool's name, in the guest, the host catalog and the permission target.
 pub const TOOL: &str = "background_start";
 /// The permission target of the tool.
@@ -144,11 +153,20 @@ pub struct JobRow {
     pub state: String,
     pub plan_step: Option<String>,
     pub created_at: i64,
+    /// When the job reached `review` or `failed`: the 7 days run from here (BG-R19).
+    pub review_at: Option<i64>,
+    pub decided_at: Option<i64>,
+    /// The review gate's approval id.
+    pub review_approval_id: Option<String>,
+    /// `{total, files: [{path, change, size}]}`, at most 200 files (BG-R20).
+    pub changed_files: Option<String>,
+    /// `{total, paths: [...]}`, at most 200 paths.
+    pub conflicts: Option<String>,
 }
 
 const COLUMNS: &str = "job_id, owner_user_id, agent_urn, main_space_id, main_thread_id, \
      parent_run_id, copy_space_id, copy_thread_id, run_id, title, base_manifest, state, \
-     plan_step, created_at";
+     plan_step, created_at, review_at, decided_at, review_approval_id, changed_files, conflicts";
 
 fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
     Ok(JobRow {
@@ -166,6 +184,11 @@ fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
         state: row.get(11)?,
         plan_step: row.get(12)?,
         created_at: row.get(13)?,
+        review_at: row.get(14)?,
+        decided_at: row.get(15)?,
+        review_approval_id: row.get(16)?,
+        changed_files: row.get(17)?,
+        conflicts: row.get(18)?,
     })
 }
 
@@ -179,6 +202,40 @@ impl SqliteWorkflowStore {
         Ok(c.query_row(
             &format!("SELECT {COLUMNS} FROM background_jobs WHERE job_id = ?1"),
             [job_id],
+            row_from,
+        )
+        .optional()?)
+    }
+
+    /// The job a run is the background run of, whatever its state.
+    pub fn get_background_job_of_run(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<JobRow>, OrchestratorError> {
+        let c = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        Ok(c.query_row(
+            &format!("SELECT {COLUMNS} FROM background_jobs WHERE run_id = ?1"),
+            [run_id],
+            row_from,
+        )
+        .optional()?)
+    }
+
+    /// The job whose review gate is `approval_id`.
+    pub fn get_background_job_of_gate(
+        &self,
+        approval_id: &str,
+    ) -> Result<Option<JobRow>, OrchestratorError> {
+        let c = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        Ok(c.query_row(
+            &format!("SELECT {COLUMNS} FROM background_jobs WHERE review_approval_id = ?1"),
+            [approval_id],
             row_from,
         )
         .optional()?)
@@ -588,6 +645,17 @@ fn copy_spec(
         },
     );
     let parent = &checked.parent_spec;
+    // The main run's model (BG-R9): the one it resolved at its start, so the background run is
+    // not asked to pick another and fails over the same way.
+    let model = crate::run_context::extract_model(parent);
+    if !model.trim().is_empty() {
+        inputs.fields.insert(
+            "model".to_string(),
+            prost_types::Value {
+                kind: Some(Kind::StringValue(model)),
+            },
+        );
+    }
     let agent_ref = vam_spec::v1::ResourceRef {
         resource_id: parent
             .agent_ref
@@ -999,18 +1067,14 @@ pub fn prepare_start(store: &SqliteWorkflowStore, job_id: &str) -> Option<JobSta
 }
 
 /// A job whose run cannot start: its PENDING run ends FAILED with the message and the job reads
-/// `failed`. Review and Discard of a failed job are a later wave.
+/// `failed` with the Discard-only gate of a failed job (BG-R17), so it can be discarded and
+/// expires, which frees its cap slot.
 pub fn not_started(store: &SqliteWorkflowStore, job: &JobRow, message: &str) {
     tracing::warn!("background: {}: not started: {message}", job.job_id);
     if let Err(e) = store.fail_queued_run(&job.run_id, message) {
         tracing::warn!("background: {}: run not failed: {e}", job.job_id);
     }
-    if let Ok(c) = store.connection.lock() {
-        let _ = c.execute(
-            "UPDATE background_jobs SET state = ?2 WHERE job_id = ?1 AND state = 'running'",
-            params![job.job_id, STATE_FAILED],
-        );
-    }
+    review::open_failed(store, job);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2027,5 +2091,1138 @@ mod tests {
         assert!(text.contains("only after you review"));
         let short = approval_message("T", "short brief\u{7}bell");
         assert!(short.contains("short brief bell") && !short.contains('…'));
+    }
+
+    // ---- W2: review, discard and expiry ------------------------------------------------------
+
+    fn start_job(
+        store: &SqliteWorkflowStore,
+        layout: &vam_storage::Drive9Layout,
+        call: &str,
+        step: Option<&str>,
+    ) -> JobRow {
+        let mut pairs = vec![("title", "Tidy notes"), ("message", "Tidy the notes.")];
+        if let Some(step) = step {
+            pairs.push(("step", step));
+        }
+        let answer = record_one(store, layout, &args(&pairs), call);
+        store.get_background_job(&answer.job_id).unwrap().unwrap()
+    }
+
+    /// Saves `body` at `path` in a Space's HEAD, as the end of a run would.
+    fn write_in(layout: &vam_storage::Drive9Layout, space: &str, path: &str, body: &str) {
+        let chunks = vam_storage::ChunkStore::new(layout.clone());
+        let manifests = vam_storage::ManifestManager::new(layout.clone(), chunks.clone());
+        let head = manifests.read_head(space).unwrap().unwrap();
+        let mut manifest = manifests.get_manifest(space, &head).unwrap();
+        manifest.files.retain(|f| f.path != path);
+        manifest.files.push(vam_storage::ManifestFile {
+            path: path.to_string(),
+            size_bytes: body.len() as u64,
+            mode_permissions: 0o100644,
+            chunks: vec![chunks.put_chunk(body.as_bytes()).unwrap()],
+        });
+        manifest.parent_manifest_hash = Some(head);
+        let hash = manifests.commit_manifest(&manifest).unwrap();
+        manifests.write_head(space, &hash).unwrap();
+    }
+
+    fn end_run(store: &SqliteWorkflowStore, run_id: &str, state: &str, answer: &str) {
+        let result = serde_json::json!({ "answer": answer }).to_string();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET state = ?2, result_json = ?3 WHERE run_id = ?1",
+                params![run_id, state, result],
+            )
+            .unwrap();
+    }
+
+    /// The job's run ends well and the run-end hook opens the review.
+    fn reach_review(
+        store: &SqliteWorkflowStore,
+        layout: &vam_storage::Drive9Layout,
+        job: &JobRow,
+        answer: &str,
+    ) -> JobRow {
+        end_run(store, &job.run_id, "SUCCEEDED", answer);
+        review::on_run_end(store, layout, job, "SUCCEEDED");
+        store.get_background_job(&job.job_id).unwrap().unwrap()
+    }
+
+    fn gate_id(job: &JobRow) -> String {
+        format!("{}/gate/{REVIEW_STEP}", job.run_id)
+    }
+
+    fn events_of(store: &SqliteWorkflowStore, kind: &str) -> Vec<serde_json::Value> {
+        store
+            .read_outbox(0)
+            .unwrap()
+            .iter()
+            .filter(|e| e.event_type == kind)
+            .map(|e| serde_json::from_str(&e.payload).unwrap())
+            .collect()
+    }
+
+    fn run_state(store: &SqliteWorkflowStore, run_id: &str) -> String {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT state FROM runs WHERE run_id = ?1", [run_id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    fn space_rows(store: &SqliteWorkflowStore, space: &str) -> i64 {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM spaces WHERE space_id = ?1",
+                [space],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn decision<'a>(job: &'a JobRow, user: &'a str, what: &'a str, id: &'a str) -> Decision<'a> {
+        let _ = job;
+        Decision {
+            request_id: id,
+            user_id: user,
+            principal: user,
+            surface: "api",
+            decision: what,
+            remember: false,
+            rejection_reason: "",
+            expected_revision: None,
+        }
+    }
+
+    #[test]
+    fn review_card_fields_from_host_facts() {
+        let changed = serde_json::json!({
+            "total": 2,
+            "files": [
+                {"path": "workspace/new.txt", "change": "added", "size": 11},
+                {"path": "workspace/old.txt", "change": "deleted", "size": 0},
+            ],
+        });
+        let conflicts = serde_json::json!({"total": 1, "paths": ["workspace/both.txt"]});
+        // The agent's reply lies about the counts; the card's counts are the host's.
+        let reply = "Review ready: 99 changed files, 0 conflicts. All done.";
+        let facts = CardFacts {
+            title: "Tidy notes",
+            failed: false,
+            reply,
+            changed: &changed,
+            conflicts: &conflicts,
+            expires_at: 1_000_000,
+        };
+        let (text, data) = review_card(&facts);
+        assert!(text.starts_with("Background job \"Tidy notes\""));
+        assert!(
+            text.contains("Review ready: 2 files changed, 1 conflict."),
+            "{text}"
+        );
+        assert!(
+            text.contains("added workspace/new.txt (11 bytes)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("deleted workspace/old.txt (0 bytes)"),
+            "{text}"
+        );
+        assert!(text.contains("workspace/both.txt"), "{text}");
+        assert!(text.contains(REPLY_LABEL), "{text}");
+        assert!(text.contains("Reject discards the job"), "{text}");
+        assert_eq!(data["kind"], REVIEW_STEP);
+        assert_eq!(data["state"], "review");
+        assert_eq!(data["expiresAt"], 1_000_000);
+        assert_eq!(data["changedFiles"], changed);
+        assert_eq!(data["conflicts"], conflicts);
+        assert_eq!(data["reply"]["label"], REPLY_LABEL);
+        assert_eq!(data["reply"]["text"], reply);
+        // A job with no reply has no reply block.
+        let (text, data) = review_card(&CardFacts {
+            reply: " ",
+            ..facts
+        });
+        assert!(!text.contains(REPLY_LABEL));
+        assert!(data.get("reply").is_none());
+        // The card of a failed job: the line and no lists.
+        let (text, data) = review_card(&CardFacts {
+            title: "Tidy notes",
+            failed: true,
+            reply: "ignored",
+            changed: &serde_json::json!({"total": 0}),
+            conflicts: &serde_json::json!({"total": 0}),
+            expires_at: 5,
+        });
+        assert!(
+            text.contains(FAILED_LINE) && !text.contains("ignored"),
+            "{text}"
+        );
+        assert_eq!(data["state"], "failed");
+        assert_eq!(data["line"], FAILED_LINE);
+        assert!(data.get("changedFiles").is_none() && data.get("reply").is_none());
+    }
+
+    #[test]
+    fn review_card_caps_200_paths() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        let changes: Vec<vam_storage::Change> = (0..250)
+            .map(|i| vam_storage::Change {
+                path: format!("workspace/f{i:03}.txt"),
+                kind: vam_storage::ChangeKind::Added,
+                size_bytes: 1,
+            })
+            .collect();
+        let conflicts: Vec<String> = (0..230).map(|i| format!("workspace/c{i:03}.txt")).collect();
+        let long_reply = "r".repeat(10_000);
+        end_run(&store, &job.run_id, "SUCCEEDED", &long_reply);
+        assert!(review::open_gate(
+            &store,
+            &job,
+            review::GateKind::Review {
+                reply: long_reply.clone(),
+                changes,
+                conflicts,
+            },
+        )
+        .unwrap());
+        let after = store.get_background_job(&job.job_id).unwrap().unwrap();
+        let listed: serde_json::Value =
+            serde_json::from_str(after.changed_files.as_deref().unwrap()).unwrap();
+        assert_eq!(listed["total"], 250);
+        assert_eq!(listed["files"].as_array().unwrap().len(), MAX_LISTED_PATHS);
+        let kept: serde_json::Value =
+            serde_json::from_str(after.conflicts.as_deref().unwrap()).unwrap();
+        assert_eq!(kept["total"], 230);
+        assert_eq!(kept["paths"].as_array().unwrap().len(), MAX_LISTED_PATHS);
+        let gate = store.get_approval(&gate_id(&job)).unwrap();
+        assert!(gate
+            .approval_message
+            .contains("Review ready: 250 files changed, 230 conflicts."));
+        assert!(gate.approval_message.contains("and 50 more"));
+        assert!(gate.approval_message.contains("and 30 more"));
+        assert!(!gate.approval_message.contains("f200.txt"));
+        assert!(gate.approval_message.contains("f199.txt"));
+        // The reply is capped to the card's byte limit.
+        let data: serde_json::Value = serde_json::from_str(&gate.requested_args_json).unwrap();
+        let text = data["reply"]["text"].as_str().unwrap();
+        assert!(text.len() < long_reply.len());
+        assert!(
+            text.len() <= CARD_REPLY_BYTES as usize + 200,
+            "{}",
+            text.len()
+        );
+        // Only the host's own gate fields are on the row: a gate of the owner, kind gate.
+        assert_eq!(gate.kind, "gate");
+        assert_eq!(gate.step_id, REVIEW_STEP);
+        assert_eq!(gate.approver_user_id, "u1");
+        assert_eq!(
+            after.review_approval_id.as_deref(),
+            Some(gate_id(&job).as_str())
+        );
+    }
+
+    #[test]
+    fn failed_job_is_discard_only() {
+        let (store, space) = world();
+        board(&store, &space);
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", Some("2"));
+        // The run could not start: it ends FAILED and the job gets the Discard-only gate.
+        not_started(&store, &job, "no capacity");
+        let failed = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(failed.state, STATE_FAILED);
+        assert_eq!(run_state(&store, &job.run_id), "FAILED");
+        let gate = store.get_approval(&gate_id(&job)).unwrap();
+        assert!(gate.decision.is_none());
+        assert!(
+            gate.approval_message.contains(FAILED_LINE),
+            "{}",
+            gate.approval_message
+        );
+        let data: serde_json::Value = serde_json::from_str(&gate.requested_args_json).unwrap();
+        assert_eq!(data["state"], "failed");
+        assert!(data.get("changedFiles").is_none());
+        // The job still counts as open, so its slot frees only by a discard or the expiry.
+        assert!(check(&store, MAIN_RUN, &good()).is_ok());
+        let plan =
+            crate::task_board::plan_for_read(&store, &space, "th_main", || serde_json::json!(null));
+        assert_eq!(plan["items"][1]["status"], "canceled");
+        // Apply is not offered: only Discard decides it.
+        let id = gate_id(&job);
+        let refused = decide(&store, &layout, &decision(&job, "u1", "APPROVED", &id));
+        assert!(refused.is_err());
+        assert_eq!(
+            store
+                .get_background_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_FAILED
+        );
+        // Discard ends it and drops the copy; the run stays FAILED.
+        assert!(
+            decide(&store, &layout, &decision(&job, "u1", "REJECTED", &id))
+                .unwrap()
+                .is_some()
+        );
+        let done = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(done.state, STATE_DISCARDED);
+        assert_eq!(
+            store.get_approval(&id).unwrap().decision.as_deref(),
+            Some("REJECTED")
+        );
+        assert_eq!(space_rows(&store, &job.copy_space_id), 0);
+        assert_eq!(run_state(&store, &job.run_id), "FAILED");
+        assert_eq!(events_of(&store, EVENT_DISCARDED).len(), 1);
+        // The slot is free again for new jobs: nothing of the failed job is open.
+        let open: i64 = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM background_jobs
+                 WHERE state IN ('running', 'review', 'applying', 'failed')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(open, 0);
+    }
+
+    #[test]
+    fn a_failed_job_that_nobody_discards_expires() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        not_started(&store, &job, "no capacity");
+        review::on_review_timeout_with(&store, &layout, &gate_id(&job));
+        let after = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(after.state, STATE_DISCARDED);
+        assert_eq!(
+            store
+                .get_approval(&gate_id(&job))
+                .unwrap()
+                .decision
+                .as_deref(),
+            Some("EXPIRED")
+        );
+        assert_eq!(space_rows(&store, &job.copy_space_id), 0);
+        assert!(!layout.workspaces_dir().join(&job.copy_space_id).exists());
+    }
+
+    #[test]
+    fn review_gate_takes_only_apply_or_discard() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        write_in(
+            &layout,
+            &job.copy_space_id,
+            "workspace/report.txt",
+            "the report",
+        );
+        let job = reach_review(&store, &layout, &job, "Wrote the report.");
+        assert_eq!(job.state, STATE_REVIEW);
+        let id = gate_id(&job);
+        let untouched = |store: &SqliteWorkflowStore| {
+            assert_eq!(
+                store
+                    .get_background_job(&job.job_id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                STATE_REVIEW
+            );
+            assert!(store.get_approval(&id).unwrap().decision.is_none());
+            assert_eq!(run_state(store, &job.run_id), "SUCCEEDED");
+            assert_eq!(space_rows(store, &job.copy_space_id), 1);
+        };
+        // Amend and submit are not decisions of a review.
+        for what in ["AMENDED", "SUBMITTED", "NONSENSE"] {
+            let err =
+                decide(&store, &layout, &decision(&job, "u1", what, &id)).expect_err("refused");
+            assert!(
+                matches!(err, OrchestratorError::InvalidContract(_)),
+                "{what}: {err}"
+            );
+            untouched(&store);
+        }
+        // Apply is W3: refused with the gate left open and the run as it was.
+        let err =
+            decide(&store, &layout, &decision(&job, "u1", "APPROVED", &id)).expect_err("refused");
+        assert!(
+            matches!(err, OrchestratorError::InvalidContract(_)),
+            "{err}"
+        );
+        untouched(&store);
+        // No standing rule.
+        let mut remember = decision(&job, "u1", "REJECTED", &id);
+        remember.remember = true;
+        assert!(decide(&store, &layout, &remember).is_err());
+        untouched(&store);
+        // Someone else's decision is not taken here, and changes nothing.
+        assert!(
+            decide(&store, &layout, &decision(&job, "u2", "REJECTED", &id))
+                .unwrap()
+                .is_none()
+        );
+        untouched(&store);
+        // A stale revision is refused.
+        let mut stale = decision(&job, "u1", "REJECTED", &id);
+        stale.expected_revision = Some(7);
+        assert!(matches!(
+            decide(&store, &layout, &stale).expect_err("refused"),
+            OrchestratorError::StaleDecisionRevision { .. }
+        ));
+        untouched(&store);
+        // Not a review gate: left to the playbook path.
+        assert!(
+            decide(&store, &layout, &decision(&job, "u1", "REJECTED", "other"))
+                .unwrap()
+                .is_none()
+        );
+        // The owner's Discard ends the job; nothing resumes the ended run.
+        let (record, after) = decide(&store, &layout, &decision(&job, "u1", "REJECTED", &id))
+            .unwrap()
+            .expect("taken");
+        assert_eq!(record.request_id, id);
+        assert_eq!(after.decision.as_deref(), Some("REJECTED"));
+        let ended = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(ended.state, STATE_DISCARDED);
+        assert!(ended.decided_at.is_some());
+        assert_eq!(run_state(&store, &job.run_id), "SUCCEEDED");
+        let resume: Option<String> = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT resume_state FROM approvals WHERE request_id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            resume.as_deref(),
+            Some("delivered"),
+            "no resume is left to claim"
+        );
+        assert!(events_of(&store, "vam.v1.hitl.resumed").is_empty());
+        assert_eq!(events_of(&store, EVENT_DISCARDED).len(), 1);
+        // A second decision finds it decided.
+        assert!(matches!(
+            decide(&store, &layout, &decision(&job, "u1", "REJECTED", &id)).expect_err("refused"),
+            OrchestratorError::ApprovalAlreadyDecided(_)
+        ));
+        // The main Space has nothing from the job.
+        let manifests = vam_storage::ManifestManager::new(
+            layout.clone(),
+            vam_storage::ChunkStore::new(layout.clone()),
+        );
+        let head = manifests.read_head(&space).unwrap().unwrap();
+        assert_eq!(head, job.base_manifest);
+    }
+
+    #[test]
+    fn dropping_a_copy_removes_space_head_and_snapshots() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, base, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        write_in(
+            &layout,
+            &job.copy_space_id,
+            "workspace/report.txt",
+            "the report",
+        );
+        {
+            let c = store.connection.lock().unwrap();
+            c.execute(
+                "INSERT INTO snapshots (snapshot_id, session_id, workspace_id, kind,
+                    drive9_manifest_hash, metadata_json, created_at)
+                 VALUES ('snap-copy', 'sess-x', ?1, 'Cold', 'h', '{}', 1),
+                        ('snap-main', 'sess-y', ?2, 'Cold', 'h', '{}', 1)",
+                params![job.copy_space_id, space],
+            )
+            .unwrap();
+            // The start puts the copy Space on the run row.
+            c.execute(
+                "UPDATE runs SET space_id = ?2 WHERE run_id = ?1",
+                params![job.run_id, job.copy_space_id],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO turn_commits (run_id, round, log_seq, log_digest, state, created_at)
+                 VALUES (?1, 1, 1, 'd', 'complete', 1), (?2, 1, 1, 'd', 'complete', 1)",
+                params![job.run_id, MAIN_RUN],
+            )
+            .unwrap();
+        }
+        let job = reach_review(&store, &layout, &job, "Wrote the report.");
+        assert!(layout.workspaces_dir().join(&job.copy_space_id).exists());
+        let id = gate_id(&job);
+        decide(&store, &layout, &decision(&job, "u1", "REJECTED", &id))
+            .unwrap()
+            .expect("taken");
+        let count = |sql: &str, key: &str| -> i64 {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(sql, [key], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(space_rows(&store, &job.copy_space_id), 0);
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM threads WHERE space_id = ?1",
+                &job.copy_space_id
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM snapshots WHERE workspace_id = ?1",
+                &job.copy_space_id
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM turn_commits WHERE run_id = ?1",
+                &job.run_id
+            ),
+            0
+        );
+        // The copy's HEAD and tree are gone.
+        assert!(!layout.workspaces_dir().join(&job.copy_space_id).exists());
+        let manifests = vam_storage::ManifestManager::new(
+            layout.clone(),
+            vam_storage::ChunkStore::new(layout.clone()),
+        );
+        assert!(manifests.read_head(&job.copy_space_id).unwrap().is_none());
+        // The main Space, its snapshot and its turn commit are as they were.
+        assert_eq!(space_rows(&store, &space), 1);
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM snapshots WHERE workspace_id = ?1",
+                &space
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM turn_commits WHERE run_id = ?1",
+                MAIN_RUN
+            ),
+            1
+        );
+        assert_eq!(
+            manifests.read_head(&space).unwrap().as_deref(),
+            Some(base.as_str())
+        );
+        // The job row stays as the record of the decision.
+        assert_eq!(
+            store
+                .get_background_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_DISCARDED
+        );
+    }
+
+    #[test]
+    fn review_gate_expires_after_seven_days() {
+        let (store, space) = world();
+        board(&store, &space);
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", Some("2"));
+        write_in(
+            &layout,
+            &job.copy_space_id,
+            "workspace/report.txt",
+            "the report",
+        );
+        let job = reach_review(&store, &layout, &job, "Wrote the report.");
+        let id = gate_id(&job);
+        let gate = store.get_approval(&id).unwrap();
+        let review_at = job.review_at.expect("review_at");
+        assert_eq!(gate.expires_at, Some(review_at + 7 * 24 * 60 * 60));
+        assert_eq!(REVIEW_SECS, 7 * 24 * 60 * 60);
+        // Before the time nothing happens.
+        assert!(store.apply_gate_timeouts().unwrap().is_empty());
+        assert!(store.expire_stale_approvals().unwrap().is_empty());
+        assert_eq!(
+            store
+                .get_background_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_REVIEW
+        );
+        // The seven days pass.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE approvals SET expires_at = 1 WHERE request_id = ?1",
+                [&id],
+            )
+            .unwrap();
+        // The parked-run sweep never takes it: the run has ended and stays as it is.
+        assert!(store.expire_stale_approvals().unwrap().is_empty());
+        assert!(store.get_approval(&id).unwrap().decision.is_none());
+        // The gate timeout takes it with no playbook lookup, and nothing resumes.
+        let resumes = store.apply_gate_timeouts().unwrap();
+        assert!(resumes.is_empty());
+        let after = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(after.state, STATE_EXPIRED);
+        assert_eq!(
+            store.get_approval(&id).unwrap().decision.as_deref(),
+            Some("EXPIRED")
+        );
+        assert_eq!(run_state(&store, &job.run_id), "SUCCEEDED");
+        assert_eq!(space_rows(&store, &job.copy_space_id), 0);
+        assert_eq!(events_of(&store, EVENT_EXPIRED).len(), 1);
+        assert!(events_of(&store, EVENT_DISCARDED).is_empty());
+        assert!(events_of(&store, "vam.v1.hitl.resumed").is_empty());
+        // The notice for the person is in the parent run's outbox, and the step is canceled.
+        let record = events_of(&store, EVENT_RECORD);
+        assert_eq!(record.len(), 1);
+        assert_eq!(record[0]["state"], "expired");
+        assert_eq!(record[0]["by"], "host");
+        assert!(record[0]["line"].as_str().unwrap().contains("expired"));
+        let plan =
+            crate::task_board::plan_for_read(&store, &space, "th_main", || serde_json::json!(null));
+        assert_eq!(plan["items"][1]["status"], "canceled");
+        // A second pass does nothing.
+        assert!(store.apply_gate_timeouts().unwrap().is_empty());
+        assert_eq!(events_of(&store, EVENT_EXPIRED).len(), 1);
+    }
+
+    #[test]
+    fn revoked_agent_stops_a_running_job() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        // The run is live.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET state = 'RUNNING', session_id = 'sess-bg' WHERE run_id = ?1",
+                [&job.run_id],
+            )
+            .unwrap();
+        // A person who may still run the agent is not touched; neither is any other run.
+        assert!(review::revoked_refusal_with(&store, &layout, &job.run_id).is_none());
+        assert!(review::revoked_refusal_with(&store, &layout, MAIN_RUN).is_none());
+        assert_eq!(
+            store
+                .get_background_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_RUNNING
+        );
+        assert!(review::runs_to_stop(&store).is_empty());
+        // The agent goes away for the person.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE background_jobs SET agent_urn = ?2 WHERE job_id = ?1",
+                params![job.job_id, "urn:vam:agent:local.vam.dev/acme/gone"],
+            )
+            .unwrap();
+        let text = review::revoked_refusal_with(&store, &layout, &job.run_id).expect("denied");
+        assert!(text.contains("background_revoked"), "{text}");
+        let after = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(after.state, STATE_DISCARDED);
+        // Every further call from the run is denied, with no second discard.
+        assert!(review::revoked_refusal_with(&store, &layout, &job.run_id).is_some());
+        assert_eq!(events_of(&store, EVENT_DISCARDED).len(), 1);
+        // The notice names the host as the one who ended it.
+        let record = events_of(&store, EVENT_RECORD);
+        assert_eq!(record.len(), 1);
+        assert_eq!(record[0]["by"], "host");
+        assert!(record[0]["line"]
+            .as_str()
+            .unwrap()
+            .contains("may no longer use the agent"));
+        // The run is live, so its copy stays until it has ended; the queue pass stops it.
+        assert_eq!(space_rows(&store, &job.copy_space_id), 1);
+        assert_eq!(
+            review::runs_to_stop(&store),
+            vec![(job.run_id.clone(), "u1".to_string())]
+        );
+        // The run ends: the copy goes with it and nothing is left to stop.
+        end_run(&store, &job.run_id, "CANCELLED", "");
+        review::on_run_end(&store, &layout, &after, "CANCELLED");
+        assert_eq!(space_rows(&store, &job.copy_space_id), 0);
+        assert!(review::runs_to_stop(&store).is_empty());
+        assert!(!layout.workspaces_dir().join(&job.copy_space_id).exists());
+    }
+
+    #[test]
+    fn a_stop_that_ends_the_run_discards_the_job() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        // A run that is stopped while it works.
+        let job = start_job(&store, &layout, "call-1", None);
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET state = 'FAILED', result_json = ?2 WHERE run_id = ?1",
+                params![
+                    job.run_id,
+                    serde_json::json!({"reason": crate::session_end::STOPPED_REASON}).to_string()
+                ],
+            )
+            .unwrap();
+        review::on_run_end(&store, &layout, &job, "FAILED");
+        let after = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(after.state, STATE_DISCARDED);
+        assert!(after.review_approval_id.is_none(), "no gate is left open");
+        assert_eq!(space_rows(&store, &job.copy_space_id), 0);
+        // A job that fails on its own gets the Discard-only gate instead.
+        let other = start_job(&store, &layout, "call-2", None);
+        end_run(&store, &other.run_id, "FAILED", "");
+        review::on_run_end(&store, &layout, &other, "FAILED");
+        let failed = store.get_background_job(&other.job_id).unwrap().unwrap();
+        assert_eq!(failed.state, STATE_FAILED);
+        // Stop on the ended run of a job in review or failed discards it and its gate.
+        assert!(review::stop_ended_job_with(
+            &store,
+            &layout,
+            &other.run_id,
+            "u1"
+        ));
+        assert_eq!(
+            store
+                .get_background_job(&other.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_DISCARDED
+        );
+        assert_eq!(
+            store
+                .get_approval(&gate_id(&other))
+                .unwrap()
+                .decision
+                .as_deref(),
+            Some("REJECTED")
+        );
+        assert!(!review::stop_ended_job_with(
+            &store, &layout, MAIN_RUN, "u1"
+        ));
+        // A run that never started is ended and the job discarded.
+        let third = start_job(&store, &layout, "call-3", None);
+        assert!(stop_before_start(&store, &third.run_id, "u1"));
+        assert_eq!(
+            store
+                .get_background_job(&third.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_DISCARDED
+        );
+        assert_eq!(run_state(&store, &third.run_id), "FAILED");
+    }
+
+    #[test]
+    fn erase_space_rows_removes_background_copies() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let running = start_job(&store, &layout, "call-1", None);
+        let reviewed = start_job(&store, &layout, "call-2", None);
+        write_in(
+            &layout,
+            &reviewed.copy_space_id,
+            "workspace/report.txt",
+            "the report",
+        );
+        let reviewed = reach_review(&store, &layout, &reviewed, "Done.");
+        let gate = gate_id(&reviewed);
+        let notices = |store: &SqliteWorkflowStore| -> i64 {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM notifications WHERE approval_id = ?1",
+                    [&gate],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(notices(&store), 1);
+        {
+            let c = store.connection.lock().unwrap();
+            let mut copies = crate::background::copies_of(&c, &space).unwrap();
+            copies.sort();
+            let mut want = vec![
+                running.copy_space_id.clone(),
+                reviewed.copy_space_id.clone(),
+            ];
+            want.sort();
+            assert_eq!(copies, want);
+            let tx = c.unchecked_transaction().unwrap();
+            crate::app_retention::erase_space_rows(&tx, &space).unwrap();
+            tx.commit().unwrap();
+        }
+        for job in [&running, &reviewed] {
+            assert_eq!(space_rows(&store, &job.copy_space_id), 0);
+            assert!(store.get_background_job(&job.job_id).unwrap().is_none());
+        }
+        let gates: i64 = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM approvals WHERE step_id = ?1",
+                [REVIEW_STEP],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(gates, 0, "an open review gate went with its Space");
+        assert_eq!(notices(&store), 0);
+        assert_eq!(space_rows(&store, &space), 0);
+    }
+
+    #[test]
+    fn background_events_carry_no_contents() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        write_in(
+            &layout,
+            &job.copy_space_id,
+            "workspace/secret-name.txt",
+            "SECRET-BODY",
+        );
+        let job = reach_review(&store, &layout, &job, "SECRET-REPLY from the agent");
+        let id = gate_id(&job);
+        decide(&store, &layout, &decision(&job, "u1", "REJECTED", &id))
+            .unwrap()
+            .expect("taken");
+        let ready = events_of(&store, EVENT_REVIEW_READY);
+        assert_eq!(ready.len(), 1);
+        let mut keys: Vec<&str> = ready[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "changedFiles",
+                "conflicts",
+                "jobId",
+                "state",
+                "threadId",
+                "title"
+            ]
+        );
+        assert_eq!(ready[0]["changedFiles"], 1);
+        assert_eq!(ready[0]["conflicts"], 0);
+        let discarded = events_of(&store, EVENT_DISCARDED);
+        assert_eq!(discarded.len(), 1);
+        assert_eq!(discarded[0]["state"], "discarded");
+        let record = events_of(&store, EVENT_RECORD);
+        assert_eq!(record.len(), 1);
+        assert_eq!(record[0]["by"], "u1");
+        assert_eq!(record[0]["files"], 1);
+        assert!(record[0]["line"].as_str().unwrap().contains("1 file"));
+        // Neither a file's name, its bytes nor the agent's words are in any of them.
+        for e in store
+            .read_outbox(0)
+            .unwrap()
+            .iter()
+            .filter(|e| e.event_type.starts_with("vam.v1.background."))
+        {
+            for needle in ["SECRET", "secret-name", "workspace/"] {
+                assert!(
+                    !e.payload.contains(needle),
+                    "{}: {}",
+                    e.event_type,
+                    e.payload
+                );
+            }
+        }
+        // They go to the parent run's outbox (alive), under the host's own types.
+        assert!(store
+            .read_outbox(0)
+            .unwrap()
+            .iter()
+            .filter(|e| e.event_type.starts_with("vam.v1.background."))
+            .all(|e| e.run_id == MAIN_RUN));
+    }
+
+    #[test]
+    fn background_states_move_the_step() {
+        let (store, space) = world();
+        board(&store, &space);
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let status = |n: usize| -> String {
+            let plan = crate::task_board::plan_for_read(&store, &space, "th_main", || {
+                serde_json::json!(null)
+            });
+            plan["items"][n]["status"].as_str().unwrap().to_string()
+        };
+        let lines = || -> Vec<String> {
+            events_of(&store, crate::task_board::EVENT_STEP)
+                .iter()
+                .map(|e| e["line"].as_str().unwrap_or_default().to_string())
+                .collect()
+        };
+        // Step 2: review is blocked; a discard cancels it.
+        let two = start_job(&store, &layout, "call-1", Some("2"));
+        assert_eq!(status(1), "in_progress");
+        let two = reach_review(&store, &layout, &two, "");
+        assert_eq!(status(1), "blocked");
+        assert!(
+            lines().contains(&"Step 2 blocked: Review ready".to_string()),
+            "{:?}",
+            lines()
+        );
+        let id = gate_id(&two);
+        decide(&store, &layout, &decision(&two, "u1", "REJECTED", &id))
+            .unwrap()
+            .expect("taken");
+        assert_eq!(status(1), "canceled");
+        assert!(
+            lines().contains(&"Step 2 canceled: background job discarded".to_string()),
+            "{:?}",
+            lines()
+        );
+        // Step 1: a job that expires cancels it.
+        let one = start_job(&store, &layout, "call-2", Some("1"));
+        let one = reach_review(&store, &layout, &one, "");
+        assert_eq!(status(0), "blocked");
+        review::on_review_timeout_with(&store, &layout, &gate_id(&one));
+        assert_eq!(status(0), "canceled");
+        assert!(lines().contains(&"Step 1 canceled: background job expired".to_string()));
+        // Applied completes the step (W3 calls this when it finishes).
+        let again = start_job(&store, &layout, "call-3", Some("1"));
+        crate::task_board::on_background_state(&store, &again, STATE_APPLIED);
+        assert_eq!(status(0), "completed");
+        assert!(lines().contains(&"Step 1 done: background job applied".to_string()));
+        // A failed job cancels its step, and a discard of it adds no second line.
+        let three = start_job(&store, &layout, "call-4", Some("2"));
+        not_started(&store, &three, "no capacity");
+        assert_eq!(status(1), "canceled");
+        assert!(lines().contains(&"Step 2 canceled: background job failed".to_string()));
+        let before = lines().len();
+        decide(
+            &store,
+            &layout,
+            &decision(&three, "u1", "REJECTED", &gate_id(&three)),
+        )
+        .unwrap()
+        .expect("taken");
+        assert_eq!(lines().len(), before);
+        // Running and unknown states do nothing.
+        crate::task_board::on_background_state(&store, &again, STATE_RUNNING);
+        assert_eq!(lines().len(), before);
+    }
+
+    #[test]
+    fn a_hidden_copy_is_not_found_by_the_routes() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        // The main Space is found by both; the hidden copy only by the thread read.
+        assert_eq!(
+            crate::spaces::space_for_route(&store, "u1", &space).unwrap(),
+            space
+        );
+        assert_eq!(
+            crate::spaces::space_for_thread_read(&store, "u1", &space).unwrap(),
+            space
+        );
+        assert!(matches!(
+            crate::spaces::space_for_route(&store, "u1", &job.copy_space_id),
+            Err(OrchestratorError::NotFound(_))
+        ));
+        assert_eq!(
+            crate::spaces::space_for_thread_read(&store, "u1", &job.copy_space_id).unwrap(),
+            job.copy_space_id
+        );
+        // Another person finds neither.
+        assert!(crate::spaces::space_for_thread_read(&store, "u2", &job.copy_space_id).is_err());
+    }
+
+    #[test]
+    fn the_background_run_uses_the_main_runs_model() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let model_of = |job: &JobRow| -> String {
+            let spec = store
+                .get_run_spec_context(&job.run_id)
+                .unwrap()
+                .0
+                .and_then(|j| {
+                    vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &j)
+                        .ok()
+                })
+                .unwrap();
+            crate::run_context::extract_model(&spec)
+        };
+        // A main run with no model: none is set.
+        let plain = start_job(&store, &layout, "call-1", None);
+        assert_eq!(model_of(&plain), "");
+        // A main run on a model: the background run asks for the same one.
+        let run_spec = vam_spec::v1::RunSpec {
+            inputs: Some(args(&[("model", "model-under-test")])),
+            ..Default::default()
+        };
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &run_spec).unwrap();
+        let with_model = {
+            let c = store.connection.lock().unwrap();
+            let current: String = c
+                .query_row(
+                    "SELECT spec_json FROM runs WHERE run_id = ?1",
+                    [MAIN_RUN],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let mut base: serde_json::Value = serde_json::from_str(&current).unwrap();
+            let extra: serde_json::Value = serde_json::from_str(&json).unwrap();
+            base["inputs"] = extra["inputs"].clone();
+            c.execute(
+                "UPDATE runs SET spec_json = ?2 WHERE run_id = ?1",
+                params![MAIN_RUN, base.to_string()],
+            )
+            .unwrap();
+            drop(c);
+            let a = args(&[("title", "Second"), ("message", "Another.")]);
+            let answer = record_one(&store, &layout, &a, "call-2");
+            store.get_background_job(&answer.job_id).unwrap().unwrap()
+        };
+        assert_eq!(model_of(&with_model), "model-under-test");
+        // The message is still the prompt.
+        let spec = store
+            .get_run_spec_context(&with_model.run_id)
+            .unwrap()
+            .0
+            .unwrap();
+        assert!(spec.contains("Another."));
+    }
+
+    #[test]
+    fn the_compare_of_a_job_reads_base_copy_and_main_per_path() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        write_in(&layout, &job.copy_space_id, "workspace/new.txt", "new");
+        write_in(
+            &layout,
+            &job.copy_space_id,
+            "workspace/notes.txt",
+            "copy notes",
+        );
+        // The main Space moved on: its host folder changed (ignored) and it saved a new
+        // manifest that holds the same files plus one the job did not touch.
+        write_in(
+            &layout,
+            &space,
+            ".vam/threads/th_main/log",
+            "a longer conversation",
+        );
+        write_in(&layout, &space, "workspace/other.txt", "other");
+        let found = compare(&layout, &job).unwrap();
+        let by_path: Vec<(&str, &str)> = found
+            .changes
+            .iter()
+            .map(|c| (c.path.as_str(), c.kind.as_str()))
+            .collect();
+        assert_eq!(
+            by_path,
+            vec![
+                ("workspace/new.txt", "added"),
+                ("workspace/notes.txt", "changed")
+            ]
+        );
+        assert!(found.conflicts.is_empty());
+        // Main changes a file the job changed: a conflict, not a change.
+        write_in(&layout, &space, "workspace/notes.txt", "main notes");
+        let found = compare(&layout, &job).unwrap();
+        assert_eq!(found.conflicts, vec!["workspace/notes.txt".to_string()]);
+        assert_eq!(found.changes.len(), 1);
+        // The base manifest's chunks are still readable while the job is open, though main
+        // moved past it.
+        let manifests = vam_storage::ManifestManager::new(
+            layout.clone(),
+            vam_storage::ChunkStore::new(layout.clone()),
+        );
+        assert!(manifests.get_manifest(&space, &job.base_manifest).is_ok());
+    }
+
+    #[test]
+    fn orphan_copy_trees_are_swept_at_start() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        // A crash between the copy's files and its rows leaves a tree with no row.
+        let orphan = "sp_orphanorphanorphanorphan2a";
+        assert!(crate::spaces::is_space_id(orphan));
+        write_orphan(&layout, orphan);
+        assert!(layout.workspaces_dir().join(orphan).exists());
+        assert_eq!(sweep_orphan_copies(&store, &layout), 1);
+        assert!(!layout.workspaces_dir().join(orphan).exists());
+        // The main Space and the live copy are kept; a second pass finds nothing.
+        assert!(layout.workspaces_dir().join(&space).exists());
+        assert!(layout.workspaces_dir().join(&job.copy_space_id).exists());
+        assert_eq!(sweep_orphan_copies(&store, &layout), 0);
+    }
+
+    fn write_orphan(layout: &vam_storage::Drive9Layout, space: &str) {
+        let chunks = vam_storage::ChunkStore::new(layout.clone());
+        let manifests = vam_storage::ManifestManager::new(layout.clone(), chunks.clone());
+        let mut manifest = vam_storage::MerkleManifest::new(space.to_string(), None);
+        manifest.files.push(vam_storage::ManifestFile {
+            path: "workspace/a.txt".to_string(),
+            size_bytes: 1,
+            mode_permissions: 0o100644,
+            chunks: vec![chunks.put_chunk(b"a").unwrap()],
+        });
+        let hash = manifests.commit_manifest(&manifest).unwrap();
+        manifests.write_head(space, &hash).unwrap();
     }
 }

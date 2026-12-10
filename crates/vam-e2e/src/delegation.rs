@@ -266,6 +266,10 @@ fn run_rec(s: &Value, base: &RunRec) -> RunRec {
         steps: Vec::new(),
         error: String::new(),
         events: Vec::new(),
+        // The event sequence is vamd-wide: a followed run's events start below the cursor of
+        // the run it was found from, so the new record reads its events from the start.
+        cursor: 0,
+        terminal_at: None,
         ..base.clone()
     }
 }

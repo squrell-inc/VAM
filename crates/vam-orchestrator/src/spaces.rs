@@ -1117,11 +1117,33 @@ pub(crate) fn not_found_thread() -> OrchestratorError {
 }
 
 /// The Space a route names: an `sp_…` id the owner holds. A name is a label, not a key, so it
-/// reaches nothing; a foreign id is "not found" like a missing one.
+/// reaches nothing; a foreign id is "not found" like a missing one. A background job's hidden
+/// copy Space is not found either (BG-R11): only the thread read routes reach it
+/// ([`space_for_thread_read`]), and Stop goes by run id.
 pub fn space_for_route(
     store: &SqliteWorkflowStore,
     owner: &str,
     raw: &str,
+) -> Result<String, OrchestratorError> {
+    routed_space(store, owner, raw, false)
+}
+
+/// [`space_for_route`] for the two routes that read a thread by id, which also reach the
+/// background thread of a hidden copy Space (BG-R11, BG-R15). Nothing else may call it: files,
+/// renames, upgrades, sessions and the thread list answer not found for a hidden Space.
+pub fn space_for_thread_read(
+    store: &SqliteWorkflowStore,
+    owner: &str,
+    raw: &str,
+) -> Result<String, OrchestratorError> {
+    routed_space(store, owner, raw, true)
+}
+
+fn routed_space(
+    store: &SqliteWorkflowStore,
+    owner: &str,
+    raw: &str,
+    allow_hidden: bool,
 ) -> Result<String, OrchestratorError> {
     let id = raw.trim();
     if !is_space_id(id) {
@@ -1131,6 +1153,9 @@ pub fn space_for_route(
     // An App's Spaces are the App's, not the owner's workspaces: the personal routes answer 404
     // and the owner reads them through `/v1/apps/{id}/spaces`.
     if store.is_shared_app_space(&row) {
+        return Err(not_found_space());
+    }
+    if row.hidden_for_job.is_some() && !allow_hidden {
         return Err(not_found_space());
     }
     Ok(row.space_id)

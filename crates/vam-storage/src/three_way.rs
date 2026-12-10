@@ -1,0 +1,288 @@
+//! The three-way compare of a background job's files (BG-R23).
+//!
+//! A background job starts from a copy of the main Space's files (the **base**). When the job
+//! is reviewed, and again when it is applied, vamd compares three file lists, path by path,
+//! outside the host's `.vam/`: the **base** (the main Space's HEAD when the copy was made), the
+//! **copy** (the copy's HEAD now) and **main** (the main Space's HEAD now).
+//!
+//! A path is the same on two sides when both have it with the same chunk list, which is the
+//! same content (chunks are addressed by their hash), or when both lack it. The compare never
+//! looks at a manifest hash: a manifest also carries the conversation under `.vam/`, the
+//! workspace id and a timestamp, so two manifests of equal files differ. Mode and size are not
+//! part of "same"; the chunk list says it all.
+//!
+//! | Copy vs base | Main vs base | Result |
+//! |---|---|---|
+//! | same | any | keep main (not listed) |
+//! | added, changed or deleted | same | take the copy's version, or delete ([`Change`]) |
+//! | changed or added | changed or added to the same content | keep main (not listed) |
+//! | deleted | deleted | keep main (not listed) |
+//! | anything else | | a conflict |
+
+use crate::manifest::ManifestFile;
+use std::collections::BTreeMap;
+
+/// What the copy did to a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Changed,
+    Deleted,
+}
+
+impl ChangeKind {
+    /// `added`, `changed` or `deleted`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Changed => "changed",
+            Self::Deleted => "deleted",
+        }
+    }
+}
+
+/// One file the copy changes in main.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub path: String,
+    pub kind: ChangeKind,
+    /// The copy's size of the file; 0 for a deleted one.
+    pub size_bytes: u64,
+}
+
+/// The files to take from the copy, and the paths where both sides changed differently.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreeWay {
+    /// Sorted by path.
+    pub changes: Vec<Change>,
+    /// Sorted by path. Apply is refused while there is one.
+    pub conflicts: Vec<String>,
+}
+
+fn outside_vam(path: &str) -> bool {
+    path != ".vam" && !path.starts_with(".vam/")
+}
+
+fn by_path(files: &[ManifestFile]) -> BTreeMap<&str, &ManifestFile> {
+    files
+        .iter()
+        .filter(|f| outside_vam(&f.path))
+        .map(|f| (f.path.as_str(), f))
+        .collect()
+}
+
+fn same(a: Option<&&ManifestFile>, b: Option<&&ManifestFile>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.chunks == b.chunks,
+        _ => false,
+    }
+}
+
+/// Compares the file lists of `base`, `copy` and `main` (see the module docs).
+pub fn three_way(base: &[ManifestFile], copy: &[ManifestFile], main: &[ManifestFile]) -> ThreeWay {
+    let (base, copy, main) = (by_path(base), by_path(copy), by_path(main));
+    let mut paths: Vec<&str> = base
+        .keys()
+        .chain(copy.keys())
+        .chain(main.keys())
+        .copied()
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+
+    let mut out = ThreeWay::default();
+    for path in paths {
+        let (b, c, m) = (base.get(path), copy.get(path), main.get(path));
+        if same(c, b) {
+            continue; // the copy left it alone: main keeps its own
+        }
+        if same(m, b) {
+            let (kind, size_bytes) = match (b, c) {
+                (_, None) => (ChangeKind::Deleted, 0),
+                (None, Some(c)) => (ChangeKind::Added, c.size_bytes),
+                (Some(_), Some(c)) => (ChangeKind::Changed, c.size_bytes),
+            };
+            out.changes.push(Change {
+                path: path.to_string(),
+                kind,
+                size_bytes,
+            });
+        } else if same(c, m) {
+            continue; // both sides reached the same content (or both deleted it)
+        } else {
+            out.conflicts.push(path.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str, chunks: &[&str]) -> ManifestFile {
+        ManifestFile {
+            path: path.to_string(),
+            size_bytes: chunks.len() as u64 * 10,
+            mode_permissions: 0o100644,
+            chunks: chunks.iter().map(|c| c.to_string()).collect(),
+        }
+    }
+
+    /// The table of BG-R23, one path per row. Each side is the file's chunk list, `None` when
+    /// the side lacks the path.
+    #[test]
+    fn apply_three_way_table() {
+        type Side = Option<&'static [&'static str]>;
+        type Row = (&'static str, Side, Side, Side, Option<ChangeKind>, bool);
+        let rows: &[Row] = &[
+            // path, base, copy, main, expected change, expected conflict
+            (
+                "untouched.txt",
+                Some(&["a"]),
+                Some(&["a"]),
+                Some(&["a"]),
+                None,
+                false,
+            ),
+            (
+                "main-only.txt",
+                Some(&["a"]),
+                Some(&["a"]),
+                Some(&["m"]),
+                None,
+                false,
+            ),
+            (
+                "main-deleted.txt",
+                Some(&["a"]),
+                Some(&["a"]),
+                None,
+                None,
+                false,
+            ),
+            ("main-added.txt", None, None, Some(&["m"]), None, false),
+            (
+                "copy-changed.txt",
+                Some(&["a"]),
+                Some(&["c"]),
+                Some(&["a"]),
+                Some(ChangeKind::Changed),
+                false,
+            ),
+            (
+                "copy-added.txt",
+                None,
+                Some(&["c"]),
+                None,
+                Some(ChangeKind::Added),
+                false,
+            ),
+            (
+                "copy-deleted.txt",
+                Some(&["a"]),
+                None,
+                Some(&["a"]),
+                Some(ChangeKind::Deleted),
+                false,
+            ),
+            (
+                "both-same.txt",
+                Some(&["a"]),
+                Some(&["x"]),
+                Some(&["x"]),
+                None,
+                false,
+            ),
+            (
+                "both-added-same.txt",
+                None,
+                Some(&["x"]),
+                Some(&["x"]),
+                None,
+                false,
+            ),
+            ("both-deleted.txt", Some(&["a"]), None, None, None, false),
+            (
+                "both-differ.txt",
+                Some(&["a"]),
+                Some(&["c"]),
+                Some(&["m"]),
+                None,
+                true,
+            ),
+            (
+                "both-added-differ.txt",
+                None,
+                Some(&["c"]),
+                Some(&["m"]),
+                None,
+                true,
+            ),
+            (
+                "copy-deleted-main-changed.txt",
+                Some(&["a"]),
+                None,
+                Some(&["m"]),
+                None,
+                true,
+            ),
+            (
+                "copy-changed-main-deleted.txt",
+                Some(&["a"]),
+                Some(&["c"]),
+                None,
+                None,
+                true,
+            ),
+        ];
+        let side = |pick: fn(&Row) -> Side| {
+            rows.iter()
+                .filter_map(|r| pick(r).map(|chunks| file(r.0, chunks)))
+                .collect::<Vec<_>>()
+        };
+        let (base, copy, main) = (side(|r| r.1), side(|r| r.2), side(|r| r.3));
+        let got = three_way(&base, &copy, &main);
+        for row in rows {
+            let change = got.changes.iter().find(|c| c.path == row.0);
+            assert_eq!(change.map(|c| c.kind), row.4, "{}", row.0);
+            assert_eq!(got.conflicts.iter().any(|p| p == row.0), row.5, "{}", row.0);
+        }
+        // Sorted, and a deleted file has no size.
+        let paths: Vec<_> = got.changes.iter().map(|c| c.path.as_str()).collect();
+        let mut sorted = paths.clone();
+        sorted.sort_unstable();
+        assert_eq!(paths, sorted);
+        let deleted = got.changes.iter().find(|c| c.path == "copy-deleted.txt");
+        assert_eq!(deleted.map(|c| c.size_bytes), Some(0));
+        let added = got.changes.iter().find(|c| c.path == "copy-added.txt");
+        assert_eq!(added.map(|c| c.size_bytes), Some(10));
+    }
+
+    #[test]
+    fn the_compare_ignores_the_host_vam_folder_and_mode() {
+        let base = vec![
+            file(".vam/threads/t/log", &["a"]),
+            file("notes.txt", &["n"]),
+        ];
+        let mut copy = base.clone();
+        copy[0].chunks = vec!["other".into()];
+        copy.push(file(".vam", &["x"]));
+        copy[1].mode_permissions = 0o100755;
+        let main = vec![
+            file(".vam/threads/t/log", &["m"]),
+            file("notes.txt", &["n"]),
+        ];
+        assert_eq!(three_way(&base, &copy, &main), ThreeWay::default());
+    }
+
+    #[test]
+    fn a_missing_base_makes_every_copy_file_an_addition() {
+        let copy = vec![file("a.txt", &["a"]), file("b.txt", &["b"])];
+        let got = three_way(&[], &copy, &[]);
+        assert_eq!(got.changes.len(), 2);
+        assert!(got.changes.iter().all(|c| c.kind == ChangeKind::Added));
+        assert!(got.conflicts.is_empty());
+    }
+}
