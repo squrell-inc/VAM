@@ -313,6 +313,12 @@ jobs:
           else
             scripts/e2e/run.sh --scenarios "$SCENARIOS" --out "$RUNNER_TEMP/e2e"
           fi
+      # The artifact store is not always reachable from review tooling: print the evidence in the log too.
+      - name: Scenario diagnostics
+        if: failure()
+        run: |
+          out="$RUNNER_TEMP/e2e"
+          for f in "$out"/briefs/*.md; do [ -f "$f" ] && { echo "::group::brief $(basename "$f")"; head -c 6000 "$f"; echo; echo "::endgroup::"; }; done
       # vamd's state holds names upload-artifact refuses (a colon in
       # drive9/catalog/skills/marketplace:<id>/...), and one refused name fails the whole upload,
       # briefs included. Pack the state into one tarball; summary and briefs stay plain files.
@@ -396,8 +402,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vam-assets
-          key: fc-assets-${{ inputs.base || 'standard' }}-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
-          restore-keys: fc-assets-${{ inputs.base || 'standard' }}-
+          key: fc-assets-v2-${{ inputs.base || 'standard' }}-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
+          restore-keys: fc-assets-v2-${{ inputs.base || 'standard' }}-
       - name: Check assets (cheap, first)
         env:
           VAM_ASSETS_DIR: ${{ runner.temp }}/vam-assets
@@ -431,6 +437,16 @@ jobs:
           docker builder prune -af >/dev/null 2>&1 || true
           sudo rm -rf target/rootfs-staging
           df -h / | tail -n 1
+      # vamd installs every image a scenario builds (pdf-tools and the like) into VAMD_IMAGES_DIR.
+      # That folder must not be the cached assets folder, or the next run restores an image an
+      # earlier run built and `a-second-image-build-waits-for-the-first` finds it `ready`.
+      - name: Keep the lane's images out of the cache
+        if: ${{ env.VAMD_IMAGES_DIR != '' }}
+        run: |
+          run_images="$RUNNER_TEMP/vam-run-images"
+          rm -rf "$run_images"
+          cp -a "$VAMD_IMAGES_DIR" "$run_images"
+          echo "VAMD_IMAGES_DIR=$run_images" >> "$GITHUB_ENV"
       - name: VM tests (vam-core)
         if: ${{ !inputs.skip_vm_tests }}
         run: |
