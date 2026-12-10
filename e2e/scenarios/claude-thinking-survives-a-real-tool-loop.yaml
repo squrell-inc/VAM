@@ -1,0 +1,29 @@
+id: claude-thinking-survives-a-real-tool-loop
+title: A real Claude run keeps its thinking across a tool loop and the API drops none of it
+tags: [chat]
+needs: process
+description: The paid check for HB3, run by hand once with a real model (--firecracker --bench --real --model claude-haiku-5-5 -k 1). Claude writes a file and reads it back, so the second request replays the first reply's thinking. No call of the run notes a dropped thinking block. On the mock lane the same steps run on the scripted mock.
+model:
+  task: claude-thinking-tool-loop
+  version: 0.0.0-lane
+  k: 1
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:loop Write the word done into out.txt with write_file, then read it back with read_file and tell me what it says."
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: out.txt, equals: done } }
+  - expect: { event: inference.completed, fields: { data.adapterNotes.0: { contains: thinking_dropped } }, absent: true }
+guards:
+  - vam:crates/vam-inference/src/provider.rs
+  - vam:crates/vam-inference/src/wire.rs
+mock:
+  - when: { step: loop, toolName: read_file }
+    reply: { text: "It says done." }
+  - when: { step: loop, toolName: write_file }
+    reply: { toolCall: { name: read_file, args: { path: out.txt } } }
+  - when: { step: loop, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: out.txt, content: done } } }
+status: active

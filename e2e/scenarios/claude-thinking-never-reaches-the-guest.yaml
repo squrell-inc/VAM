@@ -1,0 +1,33 @@
+id: claude-thinking-never-reaches-the-guest
+title: Claude's thinking stays on the host and never reaches the guest or the thread
+tags: [chat]
+needs: process
+description: A Claude reply carries thinking text and a redacted block. The guest's next request holds neither, the thread shows the plain answer, and the event records only the size of what was kept.
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - set-node: { allowedModels: ["mock-model", "claude-haiku-5-5"], defaultModel: mock-model }
+  - chat: { text: "e2e-step:think Write the file", model: none, harness: { reliability: { fallback: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: clean } }
+  - expect: { event: inference.completed, fields: { data.reasoningBytes: { present: true } } }
+guards:
+  - vam:crates/vam-inference/src/provider.rs
+  - vam:crates/vam-inference/src/wire.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  # The node default fails every attempt, so the task moves to the Claude model, which the test node serves
+  # from the scripted mock on the same path the real Anthropic provider uses (HB3 wave 0).
+  - when: { model: mock-model }
+    reply: { fail: { status: 503 } }
+  - when: { model: claude-haiku-5-5, step: think, toolName: write_file, anyContains: think-marker-3 }
+    reply: { text: leaked }
+  - when: { model: claude-haiku-5-5, step: think, toolName: write_file, anyContains: redacted-marker-3 }
+    reply: { text: leaked }
+  - when: { model: claude-haiku-5-5, step: think, toolName: write_file }
+    reply: { text: clean }
+  - when: { model: claude-haiku-5-5, step: think, stepStart: true }
+    reply: { thinking: { text: think-marker-3, signature: sig-marker-3 }, redactedThinking: redacted-marker-3, toolCall: { name: write_file, args: { path: out.txt, content: done } } }
+status: active

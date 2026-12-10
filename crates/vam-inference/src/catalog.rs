@@ -61,7 +61,14 @@ pub struct ModelCatalogEntry {
     /// It applies only when a run or the benchmark names it; the catalog never
     /// applies a pending profile implicitly.
     pub profile: Option<String>,
+    /// Harness-only, code-only output cap in tokens (HB-R8): what the broker sends when the
+    /// guest asks for "the model's cap" (`max_completion_tokens` 0). 0 means the provider
+    /// default. Never stored in model records or shown on `GET /v1/models`.
+    pub max_output_tokens: u32,
 }
+
+/// The output cap of the Claude 5.5 entries (design §9 answer 1).
+pub const CLAUDE_5_5_MAX_OUTPUT_TOKENS: u32 = 64_000;
 
 impl ModelCatalogEntry {
     /// Estimated cost in micro-USD of one inference:
@@ -167,6 +174,7 @@ impl ModelCatalog {
                 cache_retention: CacheRetention::Long,
                 adapter: None,
                 profile: None,
+                max_output_tokens: 0,
             },
         );
 
@@ -193,6 +201,7 @@ impl ModelCatalog {
                 cache_retention: CacheRetention::Long,
                 adapter: None,
                 profile: None,
+                max_output_tokens: CLAUDE_5_5_MAX_OUTPUT_TOKENS,
             },
         );
         entries.insert(
@@ -214,6 +223,7 @@ impl ModelCatalog {
                 cache_retention: CacheRetention::Long,
                 adapter: None,
                 profile: None,
+                max_output_tokens: CLAUDE_5_5_MAX_OUTPUT_TOKENS,
             },
         );
 
@@ -237,6 +247,7 @@ impl ModelCatalog {
                 cache_retention: CacheRetention::Short,
                 adapter: None,
                 profile: None,
+                max_output_tokens: 0,
             },
         );
 
@@ -399,8 +410,8 @@ impl ModelCatalog {
     /// Builds the list a node serves from its stored model records, as `(id, entry)` pairs.
     /// The entry carries what the record stores (names, endpoint, secret name, prices, window,
     /// support flags). Harness-only fields (adapter, profile, cache mode and retention, the
-    /// long-cache write price) come from the built-in entry with the same id; a record with no
-    /// built-in entry gets the provider defaults. The default model and the catalog version
+    /// long-cache write price, the output cap) come from the built-in entry with the same id; a
+    /// record with no built-in entry gets the provider defaults (no output cap). The default model and the catalog version
     /// stay those of the compiled list.
     pub fn from_records(records: Vec<(String, ModelCatalogEntry)>) -> Self {
         let base = Self::new();
@@ -419,6 +430,7 @@ impl ModelCatalog {
                     entry.cache_retention = b.cache_retention;
                     entry.adapter = b.adapter.clone();
                     entry.profile = b.profile.clone();
+                    entry.max_output_tokens = b.max_output_tokens;
                 }
                 None => {
                     entry.price_cache_write_long_micro = 0;
@@ -426,6 +438,7 @@ impl ModelCatalog {
                     entry.cache_retention = CacheRetention::default();
                     entry.adapter = None;
                     entry.profile = None;
+                    entry.max_output_tokens = 0;
                 }
             }
             record_ids.insert(entry.model_name.clone(), id);
@@ -539,6 +552,7 @@ impl ModelCatalog {
             cache_retention: CacheRetention::default(),
             adapter: d.adapter.clone(),
             profile: d.profile.clone(),
+            max_output_tokens: 0,
         })
     }
 
@@ -779,11 +793,59 @@ mod tests {
                         cache_mode: CacheMode::default(),
                         cache_retention: CacheRetention::default(),
                         price_cache_write_long_micro: 0,
+                        // Records store no output cap; it comes back from the built-in entry.
+                        max_output_tokens: 0,
                         ..e.clone()
                     },
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn claude_5_5_entries_carry_a_64k_output_cap() {
+        let catalog = ModelCatalog::new();
+        for e in catalog.entries() {
+            let want = match e.model_name.as_str() {
+                "claude-sonnet-5-5" | "claude-haiku-5-5" => 64_000,
+                _ => 0,
+            };
+            assert_eq!(e.max_output_tokens, want, "{}", e.model_name);
+        }
+    }
+
+    #[test]
+    fn operator_records_get_no_output_cap() {
+        let mut records = records_of_builtins();
+        records.push((
+            "team-haiku".to_string(),
+            ModelCatalogEntry {
+                provider: "anthropic".to_string(),
+                model_name: "team-haiku".to_string(),
+                max_output_tokens: 99_999,
+                ..Default::default()
+            },
+        ));
+        let catalog = ModelCatalog::from_records(records);
+        // A record with a built-in id gets the built-in cap, by exact id.
+        assert_eq!(
+            catalog.get("claude-haiku-5-5").unwrap().max_output_tokens,
+            64_000
+        );
+        assert_eq!(
+            catalog.get("claude-sonnet-5-5").unwrap().max_output_tokens,
+            64_000
+        );
+        // Any other record gets none, whatever it carried in.
+        assert_eq!(catalog.get("team-haiku").unwrap().max_output_tokens, 0);
+        // A gateway entry gets none, even for a Claude model.
+        assert_eq!(
+            catalog
+                .gateway_entry("anthropic/claude-haiku-5.5")
+                .unwrap()
+                .max_output_tokens,
+            0
+        );
     }
 
     #[test]

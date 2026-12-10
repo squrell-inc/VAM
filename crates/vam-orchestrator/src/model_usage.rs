@@ -206,6 +206,9 @@ mod tests {
                 prompt_tokens: 10,
                 completion_tokens: 5,
                 cost_micro: cost,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cache_reported: false,
             })
             .unwrap();
     }

@@ -1004,10 +1004,7 @@ impl ThreadRecorder {
             });
         }
 
-        let (system, all_rest) = match req.messages.first() {
-            Some(m) if m.role == "system" => (Some(m.content.clone()), &req.messages[1..]),
-            _ => (None, &req.messages[..]),
-        };
+        let (system, all_rest) = split_system(&req.messages);
         let system_len = system.as_ref().map_or(0, String::len);
         let tools_len = tools_blob(&req.tools).map_or(0, |b| b.len());
 
@@ -2405,6 +2402,23 @@ impl crate::turn_commit::ThreadLogHeads for RecorderHeads {
             .cached_head()
             .map(|h| (h.seq, h.digest))
     }
+}
+
+/// The leading `system` messages are the system part (HB-R23): their text joined with nothing
+/// (so a guest that sends the prompt in two messages digests the same as one that sends it in
+/// one), and the rest are thread turns. `None` when the list starts with no system message.
+fn split_system(
+    messages: &[vam_spec::v1::ChatMessage],
+) -> (Option<String>, &[vam_spec::v1::ChatMessage]) {
+    let lead = messages.iter().take_while(|m| m.role == "system").count();
+    if lead == 0 {
+        return (None, messages);
+    }
+    let joined: String = messages[..lead]
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect();
+    (Some(joined), &messages[lead..])
 }
 
 #[cfg(test)]
