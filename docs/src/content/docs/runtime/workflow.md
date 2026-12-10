@@ -91,17 +91,19 @@ the host checks a SHA-256 digest before it stores the bytes, and the guest check
 With `VAMD_SUSPEND=1` on a microVM node, a run that parks keeps its machine instead of losing it. When
 the keep-warm window ends, vamd pauses the VM, writes a full snapshot (VM state and memory) under the node's
 drive9 root in `suspend/<run hash>/`, keeps the session's own disk image there unchanged, and ends the VMM.
-The memory file is encrypted at rest with a key derived from the node's master key. The workspace is settled
+The memory, state and disk files are each encrypted at rest (`vm_mem.bin.enc`, `vm_state.bin.enc`,
+`disk.ext4.enc`) with a key derived from the node's master key, the run and the file's role, so a file
+cannot be swapped for another role's or another run's. The workspace is settled
 and reserved exactly as for a park without suspend. The run keeps its place (`PAUSED`); a snapshot is never
 written for a process-mode node, an App session, a run with a background process or worker, a storage profile
 other than `default`, or when the node's snapshots would pass the cap.
 
 When the decision arrives, the run first tries its own snapshot, before the golden snapshot. The node
 checks that the golden key, the workspace HEAD and the three files are as at the park, that the snapshot has
-not expired and that it still decrypts. It then restores the VM on a new session's vsock path with the kept
+not expired and that all three files still decrypt (a file that does not falls back). It then restores the VM on a new session's vsock path with the kept
 disk as its data drive, reseeds the guest as for a golden restore, emits `session.booted` with
-`data.bootPath: suspended`, and sends the same resume task as today. The snapshot and its decrypted memory
-file are deleted as soon as the restored machine is up. A decision that arrives while the snapshot is still
+`data.bootPath: suspended`, and sends the same resume task as today. The snapshot and its decrypted
+files are deleted as soon as the restored machine is up. A decision that arrives while the snapshot is still
 being written waits for the write to end, up to two minutes, and never resumes into the paused VM.
 
 Any failure, whatever the reason, deletes the snapshot and resumes the old way: a fresh VM from the golden

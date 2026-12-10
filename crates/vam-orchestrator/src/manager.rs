@@ -95,11 +95,12 @@ fn mint_session_ca(
         .map_err(|err| OrchestratorError::Core(format!("failed to mint session CA: {err}")))
 }
 
-/// A run's snapshot that passed its checks: decrypted and ready to load (SU-R6).
+/// A run's snapshot that passed its checks: decrypted and ready to load (SU-R6, SU-R16).
 struct SuspendedBoot {
     run_id: String,
     prepared: crate::suspend::Prepared,
-    /// The folder holding the decrypted memory file, in the session's own state folder.
+    /// The folder holding the decrypted memory, state and disk files, in the session's own
+    /// folder (the disk is renamed out of it into the session's image path).
     mem_dir: std::path::PathBuf,
     rootfs: std::path::PathBuf,
 }
@@ -141,7 +142,7 @@ fn record_restored_vmm(
     Ok(())
 }
 
-/// SU-R6, SU-R8: the checks and the decryption of the run's snapshot, for the session that
+/// SU-R6, SU-R8, SU-R16: the checks and the decryption of the run's snapshot, for the session that
 /// resumes the run. `None` when the run has no snapshot or its snapshot cannot be used; an
 /// unusable one is deleted and the receipt says why (`suspend fell back: <reason>`), and the
 /// session boots as it does today.
@@ -165,7 +166,7 @@ async fn prepare_suspended_boot(
         crate::suspend::add_note_logged(store, &run_id, &crate::suspend::note_fell_back(&why));
         None
     };
-    // No master key: the memory file cannot be read.
+    // No master key: the snapshot files cannot be read.
     let Some(config) = store.suspend_config() else {
         return fall_back(crate::suspend::Refusal::CannotDecrypt);
     };
@@ -228,8 +229,9 @@ async fn prepare_suspended_boot(
     }
 }
 
-/// Puts the kept disk image where the new session's own image is: the session's image goes aside
-/// (returned), the kept disk is renamed over it (same filesystem, so it is not copied or changed).
+/// Puts the decrypted disk image where the new session's own image is: the session's image goes
+/// aside (returned), the decrypted disk is renamed over it (same filesystem: the resume folder is
+/// in the session's folder, so it is not copied).
 /// Nothing is left half done on an error.
 fn place_kept_disk(
     kept: &std::path::Path,
@@ -252,7 +254,8 @@ fn place_kept_disk(
 }
 
 /// SU-R8: a snapshot that did not boot the session. Puts the session's own image back, deletes
-/// the decrypted memory, the snapshot and its row, and leaves the receipt line.
+/// the decrypted files (memory, state and any disk not yet placed), the snapshot and its row, and
+/// leaves the receipt line.
 /// `placed` is `Some(aside)` when the kept disk was moved in place of the session's image.
 fn abandon_suspended_boot(
     store: &SqliteWorkflowStore,
@@ -279,7 +282,7 @@ fn abandon_suspended_boot(
 }
 
 /// SU-R9: the run is on its own machine. The snapshot files and row go, the session's unused
-/// image with them, and the receipt line says so.
+/// image and any decrypted leftover with them, and the receipt line says so.
 fn finish_suspended_resume(
     store: &SqliteWorkflowStore,
     boot: &SuspendedBoot,
@@ -1161,13 +1164,11 @@ async fn suspend_finish(
     let dir = crate::suspend::snapshot_dir(&drive9_root(), run_id);
     let key = park.master_key;
     let owned_run = run_id.to_string();
-    let encrypted = tokio::task::spawn_blocking(move || {
-        crate::suspend::encrypt_memory_file(&key, &owned_run, &dir)?;
-        crate::suspend::dir_bytes(&dir)
-    })
-    .await
-    .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))
-    .and_then(|r| r);
+    let encrypted =
+        tokio::task::spawn_blocking(move || crate::suspend::seal_snapshot(&key, &owned_run, &dir))
+            .await
+            .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))
+            .and_then(|r| r);
     let sealed = encrypted.and_then(|bytes| {
         if !crate::suspend::record_head(store, run_id, &snapshot.workspace_head)? {
             return Err(OrchestratorError::Core(
@@ -2439,7 +2440,8 @@ async fn handle_create_session(
                         .await
                         .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))
                         .and_then(|r| r);
-                        // The decrypted memory is not needed once the VMM loaded it.
+                        // The decrypted memory and state are not needed once the VMM loaded
+                        // them (the disk was renamed into the image path above).
                         let _ = std::fs::remove_dir_all(&boot.mem_dir);
                         res
                     }

@@ -3735,6 +3735,7 @@ async fn a_question_pending_across_a_vamd_restart_resumes_with_the_answer() {
 
 const SUSPEND_MARKER: &[u8] = b"GUEST-RAM-MARKER-7f3a9c-0123456789";
 const SUSPEND_DISK: &[u8] = b"the session's own data disk image";
+const SUSPEND_STATE: &[u8] = b"VM-STATE-MARKER-5d1e82-0123456789";
 
 /// A parked run, its VM (mock), its disk image and a keep-warm window that has ended.
 struct SuspendRig {
@@ -3814,7 +3815,7 @@ fn suspend_rig_with(
     );
     let vmm_factory: VmmFactory = Arc::new(move |_vm_id, _guest_cid| {
         let mut vmm = MockVmm::with_shared_history(shared.clone());
-        vmm.snapshot_files = Some((ram.clone(), b"vm state".to_vec()));
+        vmm.snapshot_files = Some((ram.clone(), SUSPEND_STATE.to_vec()));
         vmm.snapshot_error = failure.clone();
         vmm.load_snapshot_error = load_failure.clone();
         Box::new(vmm)
@@ -4004,34 +4005,37 @@ async fn keep_warm_end_writes_a_snapshot() {
         row.expires_at
     );
 
-    // The files: state, encrypted memory, the session's own disk; no plaintext memory.
-    assert!(dir.join(suspend::STATE_FILE).is_file());
-    assert_eq!(
-        std::fs::read(dir.join(suspend::DISK_FILE)).unwrap(),
-        SUSPEND_DISK,
-        "the session image is kept unchanged"
-    );
+    // The files: state, memory and the session's own disk, all sealed; no plaintext (SU-R16).
     assert!(
         !rig.layout.session_image_path(&rig.wait.session_id).exists(),
         "the image moved, it was not copied"
     );
-    assert!(
-        !dir.join(suspend::MEMORY_FILE).exists(),
-        "no plaintext memory file"
+    assert_eq!(
+        sealed_names(&dir),
+        vec![
+            suspend::DISK_ENC_FILE.to_string(),
+            suspend::MEMORY_ENC_FILE.to_string(),
+            suspend::STATE_ENC_FILE.to_string(),
+        ],
+        "only the sealed files are left"
     );
-    let encrypted = std::fs::read(dir.join(suspend::MEMORY_ENC_FILE)).unwrap();
-    assert!(!encrypted
-        .windows(SUSPEND_MARKER.len())
-        .any(|w| w == SUSPEND_MARKER));
     let round_trip = rig.drive9.join("round-trip");
-    suspend::decrypt_memory_file(
-        &SUSPEND_KEY,
-        &run,
-        &dir.join(suspend::MEMORY_ENC_FILE),
-        &round_trip,
-    )
-    .unwrap();
-    assert_eq!(std::fs::read(&round_trip).unwrap(), rig.memory);
+    for (role, expected) in [
+        (suspend::FileRole::Memory, rig.memory.as_slice()),
+        (suspend::FileRole::State, SUSPEND_STATE),
+        (suspend::FileRole::Disk, SUSPEND_DISK),
+    ] {
+        suspend::decrypt_snapshot_file(
+            &SUSPEND_KEY,
+            &run,
+            role,
+            &dir.join(role.sealed_name()),
+            &round_trip,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&round_trip).unwrap(), expected, "{role:?}");
+        std::fs::remove_file(&round_trip).unwrap();
+    }
 
     // The run is parked as today: VM gone, lock released, workspace reserved.
     assert_eq!(
@@ -4078,6 +4082,98 @@ async fn keep_warm_end_writes_a_snapshot() {
         0
     );
     assert_eq!(rig.suspend_folders(), vec![dir]);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn snapshot_state_and_disk_are_encrypted_at_rest() {
+    use vam_orchestrator::suspend::{self, FileRole};
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = isolate_state();
+    let rig = suspend_rig(seed_paused_hitl("suspend-at-rest"), state, None);
+    let run = rig.wait.run_id.clone();
+    let parked = rig
+        .sweep(Some(&suspend_config(true, 86_400, u64::MAX)))
+        .await;
+    assert_eq!(parked, 1);
+    let dir = suspend::snapshot_dir(&rig.drive9, &run);
+
+    // SU-R16: once the row is SUSPENDED the folder holds the three sealed files and nothing else.
+    assert_eq!(
+        suspend::get(&rig.wait.store, &run).unwrap().unwrap().state,
+        suspend::State::Suspended
+    );
+    assert_eq!(
+        sealed_names(&dir),
+        vec![
+            "disk.ext4.enc".to_string(),
+            "vm_mem.bin.enc".to_string(),
+            "vm_state.bin.enc".to_string(),
+        ]
+    );
+    // The markers of the memory, state and disk are in none of the ciphertexts.
+    for (role, marker) in [
+        (FileRole::Memory, SUSPEND_MARKER),
+        (FileRole::State, SUSPEND_STATE),
+        (FileRole::Disk, SUSPEND_DISK),
+    ] {
+        let sealed = std::fs::read(dir.join(role.sealed_name())).unwrap();
+        assert!(sealed.len() > marker.len(), "{role:?}");
+        assert!(
+            !sealed.windows(marker.len()).any(|w| w == marker),
+            "{role:?}: plaintext in the sealed file"
+        );
+    }
+
+    // A sealed file renamed to another role fails to decrypt.
+    let out = rig.drive9.join("out");
+    for role in FileRole::ALL {
+        for other in FileRole::ALL.into_iter().filter(|o| *o != role) {
+            assert!(
+                suspend::decrypt_snapshot_file(
+                    &SUSPEND_KEY,
+                    &run,
+                    other,
+                    &dir.join(role.sealed_name()),
+                    &out,
+                )
+                .is_err(),
+                "{role:?} sealed file opened as {other:?}"
+            );
+            assert!(!out.exists());
+        }
+    }
+
+    // A sealed file copied from another run fails to decrypt.
+    let other_run = rig.drive9.join("other-run");
+    std::fs::create_dir(&other_run).unwrap();
+    std::fs::write(other_run.join(suspend::STATE_FILE), SUSPEND_STATE).unwrap();
+    std::fs::write(other_run.join(suspend::MEMORY_FILE), &rig.memory).unwrap();
+    std::fs::write(other_run.join(suspend::DISK_FILE), SUSPEND_DISK).unwrap();
+    suspend::seal_snapshot(&SUSPEND_KEY, "some-other-run", &other_run).unwrap();
+    for role in FileRole::ALL {
+        assert!(
+            suspend::decrypt_snapshot_file(
+                &SUSPEND_KEY,
+                &run,
+                role,
+                &other_run.join(role.sealed_name()),
+                &out,
+            )
+            .is_err(),
+            "{role:?} from another run opened"
+        );
+        // Control: the same file opens under the run it was sealed for.
+        suspend::decrypt_snapshot_file(
+            &SUSPEND_KEY,
+            "some-other-run",
+            role,
+            &other_run.join(role.sealed_name()),
+            &out,
+        )
+        .unwrap();
+        std::fs::remove_file(&out).unwrap();
+    }
     rig.finish().await;
 }
 
@@ -4269,6 +4365,16 @@ fn boot_paths(store: &SqliteWorkflowStore, run_id: &str) -> Vec<String> {
         .collect()
 }
 
+/// The sorted file names in a snapshot folder.
+fn sealed_names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 /// The `suspend` lines of the run's receipt, as the receipt builder renders them.
 fn receipt_suspend_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<String> {
     let input = vam_orchestrator::receipt::gather(store, run_id, None).unwrap();
@@ -4313,11 +4419,10 @@ impl SuspendRig {
             unix_now() - 30,
         )
         .unwrap();
-        std::fs::write(dir.join(suspend::STATE_FILE), b"vm state").unwrap();
+        std::fs::write(dir.join(suspend::STATE_FILE), SUSPEND_STATE).unwrap();
         std::fs::write(dir.join(suspend::MEMORY_FILE), &self.memory).unwrap();
-        suspend::encrypt_memory_file(key, run, &dir).unwrap();
         std::fs::write(dir.join(suspend::DISK_FILE), SUSPEND_DISK).unwrap();
-        let bytes = suspend::dir_bytes(&dir).unwrap();
+        let bytes = suspend::seal_snapshot(key, run, &dir).unwrap();
         assert!(suspend::mark_suspended(store, run, bytes).unwrap());
         dir
     }
@@ -4416,7 +4521,11 @@ async fn suspend_resume_loads_snapshot() {
         workspace_manager.head(&rig.wait.workspace_id).unwrap()
     );
     assert!(!row.workspace_head.is_empty());
-    let dir = suspend::snapshot_dir(&rig.drive9, &run);
+    assert_eq!(
+        sealed_names(&suspend::snapshot_dir(&rig.drive9, &run)).len(),
+        3,
+        "memory, state and disk, all sealed"
+    );
 
     let request = rig
         .decide()
@@ -4449,7 +4558,11 @@ async fn suspend_resume_loads_snapshot() {
         .join(suspend::MEMORY_FILE);
     let load = at(format!("load_snapshot:{}:", memory_file.display()))
         .unwrap_or_else(|| panic!("no load_snapshot of the decrypted memory: {history:?}"));
-    let state_file = dir.join(suspend::STATE_FILE);
+    let state_file = rig
+        .layout
+        .session_dir(&resumed.session_id)
+        .join("suspend-resume")
+        .join(suspend::STATE_FILE);
     assert!(
         history[load].contains(&state_file.display().to_string()),
         "{history:?}"
@@ -4518,7 +4631,7 @@ async fn resume_falls_back_on_each_reason() {
         (
             "master-key",
             Wrong::MasterKey,
-            "suspend fell back: the snapshot memory could not be decrypted (node key changed or file damaged)",
+            "suspend fell back: a snapshot file could not be decrypted (node key changed, file damaged or swapped)",
         ),
         (
             "head",
@@ -4528,7 +4641,7 @@ async fn resume_falls_back_on_each_reason() {
         (
             "file",
             Wrong::FileMissing,
-            "suspend fell back: snapshot file missing (vm_state.bin)",
+            "suspend fell back: snapshot file missing (vm_state.bin.enc)",
         ),
         (
             "expired",
@@ -4596,7 +4709,7 @@ async fn resume_falls_back_on_each_reason() {
             .park_with_snapshot(&golden_key, head, expires_at, &key)
             .await;
         if matches!(wrong, Wrong::FileMissing) {
-            std::fs::remove_file(dir.join(suspend::STATE_FILE)).unwrap();
+            std::fs::remove_file(dir.join(suspend::STATE_ENC_FILE)).unwrap();
         }
 
         let request = rig.decide().await;
@@ -4664,6 +4777,64 @@ async fn resume_falls_back_on_each_reason() {
         std::env::remove_var("VAM_RESEED_TIMEOUT_SECS");
     }
     RESEED_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[tokio::test]
+async fn swapped_snapshot_files_fall_back() {
+    use vam_orchestrator::suspend;
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = isolate_state();
+    RESEED_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
+    let rig = suspend_rig(seed_paused_hitl("suspend-swapped"), state, None);
+    std::fs::remove_file(
+        rig.drive9
+            .join("workspaces")
+            .join(&rig.wait.workspace_id)
+            .join("HEAD"),
+    )
+    .unwrap();
+    let store = rig.wait.store.clone();
+    let run = rig.wait.run_id.clone();
+    store.set_suspend_config(suspend_config(true, 86_400, u64::MAX));
+    let dir = rig
+        .park_with_snapshot(&node_golden_key(), "", unix_now() + 3_600, &SUSPEND_KEY)
+        .await;
+    // The state and memory files trade names: each is a valid sealed file, under the wrong role.
+    let (mem, state_file) = (
+        dir.join(suspend::MEMORY_ENC_FILE),
+        dir.join(suspend::STATE_ENC_FILE),
+    );
+    let aside = dir.join("swap");
+    std::fs::rename(&mem, &aside).unwrap();
+    std::fs::rename(&state_file, &mem).unwrap();
+    std::fs::rename(&aside, &state_file).unwrap();
+
+    let request = rig.decide().await;
+
+    // Today's resume on a fresh machine; nothing was loaded; the snapshot and every decrypted
+    // file are gone; the receipt says why.
+    assert!(request.is_some(), "the resume task still ran");
+    assert_eq!(store.get_run_state(&run).unwrap(), "SUCCEEDED");
+    assert_eq!(boot_paths(&store, &run), vec!["cold".to_string()]);
+    rig.assert_no_snapshot_left();
+    let history = rig.history();
+    assert!(
+        !history.iter().any(|a| a.starts_with("load_snapshot:")),
+        "{history:?}"
+    );
+    let resumed = rig.resumed_session();
+    assert!(!rig
+        .layout
+        .session_dir(&resumed.session_id)
+        .join("suspend-resume")
+        .exists());
+    let lines = receipt_suspend_lines(&store, &run);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("suspend fell back: a snapshot file could not be decrypted"),
+        "{lines:?}"
+    );
+    rig.finish().await;
 }
 
 #[tokio::test]

@@ -35,9 +35,14 @@ pub const SUSPEND_DIR: &str = "suspend";
 pub const MEMORY_ENC_FILE: &str = "vm_mem.bin.enc";
 /// Name of the plaintext memory file the VMM writes (removed once encrypted).
 pub const MEMORY_FILE: &str = "vm_mem.bin";
-/// Name of the VM state file inside a snapshot folder.
+/// Name of the encrypted VM state file inside a snapshot folder.
+pub const STATE_ENC_FILE: &str = "vm_state.bin.enc";
+/// Name of the plaintext VM state file the VMM writes (removed once encrypted).
 pub const STATE_FILE: &str = "vm_state.bin";
-/// Name of the session's own data disk image inside a snapshot folder, kept unchanged.
+/// Name of the encrypted copy of the session's own data disk image inside a snapshot folder.
+pub const DISK_ENC_FILE: &str = "disk.ext4.enc";
+/// Name of the session's own data disk image as the park moves it in (removed once encrypted)
+/// and as a resume decrypts it.
 pub const DISK_FILE: &str = "disk.ext4";
 
 const ENV_ENABLED: &str = "VAMD_SUSPEND";
@@ -46,7 +51,10 @@ const ENV_MAX_BYTES: &str = "VAMD_SUSPEND_MAX_BYTES";
 const DEFAULT_TTL_SECS: i64 = 86_400;
 const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
-const MAGIC: &[u8; 8] = b"VAMSUS1\0";
+/// Version 2: the file's role is bound into the key derivation and every chunk's associated
+/// data (SU-R16). Version 1 files (memory only, no role) are simply refused, so the resume falls
+/// back; there is no migration, because suspend is unreleased and off by default.
+const MAGIC: &[u8; 8] = b"VAMSUS2\0";
 /// Plaintext bytes per encrypted chunk.
 const CHUNK_BYTES: usize = 1024 * 1024;
 const TAG_BYTES: usize = 16;
@@ -445,11 +453,12 @@ pub fn startup_cleanup(
     Ok(rows + ended + plain + sweep_orphan_folders(&connection, drive9_root)?)
 }
 
-/// The folder a resume decrypts the memory file into, inside the new session's folder.
+/// The folder a resume decrypts the memory, state and disk files into, inside the new session's
+/// folder (SU-R16).
 pub const RESUME_MEMORY_DIR: &str = "suspend-resume";
 
 /// Deletes every `suspend-resume` folder under `sessions/*` and `kept/*`: a decrypted memory
-/// file a crashed resume left there must not outlive the restart (it runs before the dead
+/// file, state file or disk a crashed resume left there must not outlive the restart (it runs before the dead
 /// session trees are settled, so a failed settle never keeps one under `kept/`).
 fn remove_decrypted_leftovers(drive9_root: &Path) -> usize {
     let mut removed = 0;
@@ -723,7 +732,7 @@ impl std::fmt::Display for Refusal {
             Refusal::FileMissing(name) => write!(f, "snapshot file missing ({name})"),
             Refusal::CannotDecrypt => write!(
                 f,
-                "the snapshot memory could not be decrypted (node key changed or file damaged)"
+                "a snapshot file could not be decrypted (node key changed, file damaged or swapped)"
             ),
             Refusal::DiskNotPlaced => write!(f, "the kept disk image could not be put in place"),
             Refusal::LoadFailed => write!(f, "the VMM could not load the snapshot"),
@@ -747,31 +756,36 @@ pub struct ResumeChecks<'a> {
     pub now: i64,
 }
 
-/// A snapshot that passed the checks: its row is `RESUMING` and its memory is decrypted.
+/// A snapshot that passed the checks: its row is `RESUMING` and its three files are decrypted
+/// into the resume folder.
 #[derive(Debug, Clone)]
 pub struct Prepared {
     pub row: SuspendRow,
     /// The decrypted memory file, in the folder the caller named.
     pub memory: PathBuf,
+    /// The decrypted VM state file, in the same folder.
     pub state: PathBuf,
-    /// The kept disk image, still in the snapshot folder.
+    /// The decrypted disk image, in the same folder: the caller renames it into the session's
+    /// image path (same filesystem), so it does not stay behind.
     pub disk: PathBuf,
     /// Seconds between the park and now.
     pub age_secs: i64,
 }
 
-/// SU-R6: checks the run's snapshot, marks it `RESUMING` and decrypts its memory file into
-/// `memory_dir` (created mode 0700; the file is 0644 inside it, because a jailed VMM reads the
-/// file it is linked to as another user, and nobody can reach it through the folder). `Ok(None)`
-/// when the run has no snapshot. An `Err` leaves the row and files as they are: the caller
-/// deletes them ([`delete`]) and the run resumes on a fresh VM (SU-R8).
+/// SU-R6, SU-R16: checks the run's snapshot, marks it `RESUMING` and decrypts its memory, state
+/// and disk files into `resume_dir` (created mode 0700; the memory and state files are 0644
+/// inside it, because a jailed VMM reads the files it is linked to as another user, and nobody
+/// can reach them through the folder; the disk stays 0600). `Ok(None)` when the run has no
+/// snapshot. An `Err` leaves the row and the snapshot as they are, and removes any decrypted
+/// file it wrote: the caller deletes the rest ([`delete`]) and the run resumes on a fresh VM
+/// (SU-R8).
 pub fn prepare_resume(
     store: &SqliteWorkflowStore,
     master_key: &[u8; 32],
     drive9_root: &Path,
     run_id: &str,
     checks: ResumeChecks<'_>,
-    memory_dir: &Path,
+    resume_dir: &Path,
 ) -> Result<Option<Prepared>, Refusal> {
     let row = match get(store, run_id) {
         Ok(Some(row)) => row,
@@ -796,16 +810,9 @@ pub fn prepare_resume(
         return Err(Refusal::HeadMoved);
     }
     let dir = snapshot_dir(drive9_root, run_id);
-    let state = dir.join(STATE_FILE);
-    let encrypted = dir.join(MEMORY_ENC_FILE);
-    let disk = dir.join(DISK_FILE);
-    for (name, path) in [
-        (STATE_FILE, &state),
-        (MEMORY_ENC_FILE, &encrypted),
-        (DISK_FILE, &disk),
-    ] {
-        if !path.is_file() {
-            return Err(Refusal::FileMissing(name));
+    for role in FileRole::ALL {
+        if !dir.join(role.sealed_name()).is_file() {
+            return Err(Refusal::FileMissing(role.sealed_name()));
         }
     }
     match mark_resuming(store, run_id) {
@@ -816,23 +823,35 @@ pub fn prepare_resume(
             return Err(Refusal::NotReady("its row could not be updated"));
         }
     }
-    let memory = memory_dir.join(MEMORY_FILE);
-    let decrypted = create_private_dir(memory_dir)
-        .and_then(|()| decrypt_memory_file(master_key, run_id, &encrypted, &memory))
-        .and_then(|_| {
-            fs::set_permissions(&memory, fs::Permissions::from_mode(0o644)).map_err(Into::into)
-        });
+    let out = |role: FileRole| resume_dir.join(role.plain_name());
+    let decrypted = create_private_dir(resume_dir).and_then(|()| {
+        FileRole::ALL.into_iter().try_for_each(|role| {
+            decrypt_snapshot_file(
+                master_key,
+                run_id,
+                role,
+                &dir.join(role.sealed_name()),
+                &out(role),
+            )?;
+            if role != FileRole::Disk {
+                fs::set_permissions(out(role), fs::Permissions::from_mode(0o644))?;
+            }
+            Ok(())
+        })
+    });
     if let Err(e) = decrypted {
-        tracing::warn!("[suspend] run '{run_id}': the snapshot memory did not decrypt: {e}");
-        let _ = fs::remove_file(&memory);
+        tracing::warn!("[suspend] run '{run_id}': the snapshot did not decrypt: {e}");
+        for role in FileRole::ALL {
+            let _ = fs::remove_file(out(role));
+        }
         return Err(Refusal::CannotDecrypt);
     }
     Ok(Some(Prepared {
         age_secs: (checks.now - row.created_at).max(0),
         row,
-        memory,
-        state,
-        disk,
+        memory: out(FileRole::Memory),
+        state: out(FileRole::State),
+        disk: out(FileRole::Disk),
     }))
 }
 
@@ -1017,18 +1036,69 @@ fn hkdf_sha256(
 /// Random bytes written after the magic of every encrypted file and mixed into its key.
 const FILE_SALT_BYTES: usize = 32;
 
-/// The per-snapshot key: HKDF-SHA256(master key, salt = run hash || the file's random salt,
-/// info = a fixed label). The random salt makes every snapshot's key unique, even when one run
-/// is suspended more than once, so the counter nonces are never reused under one key.
+/// Which of a snapshot's three files a sealed file is. The role is bound into the key and every
+/// chunk's associated data, so a sealed file cannot be passed off as another role's (SU-R16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileRole {
+    Memory,
+    State,
+    Disk,
+}
+
+impl FileRole {
+    /// Every role, in the order a park seals them and a resume opens them.
+    pub const ALL: [FileRole; 3] = [FileRole::Memory, FileRole::State, FileRole::Disk];
+
+    fn byte(self) -> u8 {
+        match self {
+            FileRole::Memory => 1,
+            FileRole::State => 2,
+            FileRole::Disk => 3,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            FileRole::Memory => "memory",
+            FileRole::State => "state",
+            FileRole::Disk => "disk",
+        }
+    }
+
+    /// The plaintext name inside a snapshot folder (park) or a resume folder (resume).
+    pub fn plain_name(self) -> &'static str {
+        match self {
+            FileRole::Memory => MEMORY_FILE,
+            FileRole::State => STATE_FILE,
+            FileRole::Disk => DISK_FILE,
+        }
+    }
+
+    /// The sealed name inside a snapshot folder.
+    pub fn sealed_name(self) -> &'static str {
+        match self {
+            FileRole::Memory => MEMORY_ENC_FILE,
+            FileRole::State => STATE_ENC_FILE,
+            FileRole::Disk => DISK_ENC_FILE,
+        }
+    }
+}
+
+/// The per-file key: HKDF-SHA256(master key, salt = run hash || the file's random salt,
+/// info = a fixed label || the file's role). The random salt makes every file's key unique, even
+/// when one run is suspended more than once, so the counter nonces are never reused under one
+/// key; the run hash and the role tie the key to one run and one role.
 pub fn snapshot_key(
     master_key: &[u8; 32],
     run_id: &str,
+    role: FileRole,
     file_salt: &[u8; FILE_SALT_BYTES],
 ) -> Result<[u8; 32], OrchestratorError> {
     let mut salt = run_hash(run_id).into_bytes();
     salt.extend_from_slice(file_salt);
+    let info = format!("vam suspend snapshot v2 {}", role.label());
     let mut key = [0u8; 32];
-    hkdf_sha256(master_key, &salt, b"vam suspend snapshot v1", &mut key)?;
+    hkdf_sha256(master_key, &salt, info.as_bytes(), &mut key)?;
     Ok(key)
 }
 
@@ -1038,12 +1108,13 @@ fn chunk_nonce(index: u64) -> [u8; 12] {
     nonce
 }
 
-/// The chunk's index and whether it is the last one are bound in, so a dropped, reordered or
-/// truncated chunk fails to decrypt.
-fn chunk_aad(index: u64, last: bool) -> [u8; 9] {
-    let mut aad = [0u8; 9];
-    aad[..8].copy_from_slice(&index.to_be_bytes());
-    aad[8] = u8::from(last);
+/// The file's role, the chunk's index and whether it is the last one are bound in, so a dropped,
+/// reordered or truncated chunk, or a file used under another role, fails to decrypt.
+fn chunk_aad(role: FileRole, index: u64, last: bool) -> [u8; 10] {
+    let mut aad = [0u8; 10];
+    aad[0] = role.byte();
+    aad[1..9].copy_from_slice(&index.to_be_bytes());
+    aad[9] = u8::from(last);
     aad
 }
 
@@ -1063,29 +1134,58 @@ fn read_full(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(filled)
 }
 
-/// Encrypts `<dir>/vm_mem.bin` to `<dir>/vm_mem.bin.enc` (mode 0600, written under a temporary
-/// name and renamed) and removes the plaintext, on success and on failure. Returns the size of
-/// the encrypted file.
-pub fn encrypt_memory_file(
+/// Encrypts the role's plaintext file in `dir` (for example `vm_mem.bin`) to its sealed name (for
+/// example `vm_mem.bin.enc`; mode 0600, written under a temporary name and renamed) and removes
+/// the plaintext, on success and on failure. Returns the size of the sealed file.
+pub fn encrypt_snapshot_file(
+    master_key: &[u8; 32],
+    run_id: &str,
+    role: FileRole,
+    dir: &Path,
+) -> Result<u64, OrchestratorError> {
+    let plain = dir.join(role.plain_name());
+    let result = encrypt_file(
+        master_key,
+        run_id,
+        role,
+        &plain,
+        &dir.join(role.sealed_name()),
+    );
+    let _ = fs::remove_file(&plain);
+    result
+}
+
+/// SU-R16: seals the memory, state and disk files of a snapshot folder. On any failure every
+/// plaintext and sealed file in the folder is removed, so a failed park leaves nothing readable.
+/// Returns the folder's size once all three are sealed.
+pub fn seal_snapshot(
     master_key: &[u8; 32],
     run_id: &str,
     dir: &Path,
 ) -> Result<u64, OrchestratorError> {
-    let plain = dir.join(MEMORY_FILE);
-    let result = encrypt_file(master_key, run_id, &plain, &dir.join(MEMORY_ENC_FILE));
-    let _ = fs::remove_file(&plain);
-    result
+    let sealed = FileRole::ALL
+        .into_iter()
+        .try_for_each(|role| encrypt_snapshot_file(master_key, run_id, role, dir).map(|_| ()));
+    if let Err(e) = sealed {
+        for role in FileRole::ALL {
+            let _ = fs::remove_file(dir.join(role.plain_name()));
+            let _ = fs::remove_file(dir.join(role.sealed_name()));
+        }
+        return Err(e);
+    }
+    dir_bytes(dir)
 }
 
 fn encrypt_file(
     master_key: &[u8; 32],
     run_id: &str,
+    role: FileRole,
     plain: &Path,
     enc: &Path,
 ) -> Result<u64, OrchestratorError> {
     let mut file_salt = [0u8; FILE_SALT_BYTES];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut file_salt);
-    let key = snapshot_key(master_key, run_id, &file_salt)?;
+    let key = snapshot_key(master_key, run_id, role, &file_salt)?;
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
     let tmp = enc.with_extension("enc.tmp");
@@ -1117,7 +1217,7 @@ fn encrypt_file(
                     Nonce::from_slice(&chunk_nonce(index)),
                     Payload {
                         msg: &current[..current_len],
-                        aad: &chunk_aad(index, last),
+                        aad: &chunk_aad(role, index, last),
                     },
                 )
                 .map_err(|_| crypto_error("encrypt failed"))?;
@@ -1146,15 +1246,17 @@ fn encrypt_file(
     }
 }
 
-/// Decrypts the encrypted memory file `enc` to `out` (mode 0600). A wrong key, a changed byte, a
-/// dropped chunk or a truncated file is an error and leaves no `out` behind.
-pub fn decrypt_memory_file(
+/// Decrypts the sealed file `enc` of the given role to `out` (mode 0600). A wrong key, another
+/// run's file, a file of another role, a changed byte, a dropped chunk or a truncated file is an
+/// error and leaves no `out` behind.
+pub fn decrypt_snapshot_file(
     master_key: &[u8; 32],
     run_id: &str,
+    role: FileRole,
     enc: &Path,
     out: &Path,
 ) -> Result<u64, OrchestratorError> {
-    let result = decrypt_file(master_key, run_id, enc, out);
+    let result = decrypt_file(master_key, run_id, role, enc, out);
     if result.is_err() {
         let _ = fs::remove_file(out);
     }
@@ -1164,6 +1266,7 @@ pub fn decrypt_memory_file(
 fn decrypt_file(
     master_key: &[u8; 32],
     run_id: &str,
+    role: FileRole,
     enc: &Path,
     out: &Path,
 ) -> Result<u64, OrchestratorError> {
@@ -1176,7 +1279,7 @@ fn decrypt_file(
     if read_full(&mut input, &mut file_salt)? != FILE_SALT_BYTES {
         return Err(crypto_error("truncated"));
     }
-    let key = snapshot_key(master_key, run_id, &file_salt)?;
+    let key = snapshot_key(master_key, run_id, role, &file_salt)?;
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|e| OrchestratorError::SecretsMasterKey(e.to_string()))?;
     let mut output = fs::OpenOptions::new()
@@ -1212,7 +1315,7 @@ fn decrypt_file(
                 Nonce::from_slice(&chunk_nonce(index)),
                 Payload {
                     msg: &sealed[..len],
-                    aad: &chunk_aad(index, last),
+                    aad: &chunk_aad(role, index, last),
                 },
             )
             .map_err(|_| crypto_error("decrypt failed"))?;
@@ -1392,7 +1495,7 @@ mod tests {
 
         let plain = memory_bytes();
         fs::write(dir.join(MEMORY_FILE), &plain).unwrap();
-        let size = encrypt_memory_file(&master, "run-1", &dir).unwrap();
+        let size = encrypt_snapshot_file(&master, "run-1", FileRole::Memory, &dir).unwrap();
 
         // No plaintext file, and the ciphertext holds no trace of the marker.
         assert!(!dir.join(MEMORY_FILE).exists());
@@ -1416,13 +1519,27 @@ mod tests {
         // The right key round-trips; a wrong master key or another run's key fails.
         let out = dir.join("round-trip");
         assert_eq!(
-            decrypt_memory_file(&master, "run-1", &dir.join(MEMORY_ENC_FILE), &out).unwrap(),
+            decrypt_snapshot_file(
+                &master,
+                "run-1",
+                FileRole::Memory,
+                &dir.join(MEMORY_ENC_FILE),
+                &out
+            )
+            .unwrap(),
             plain.len() as u64
         );
         assert_eq!(fs::read(&out).unwrap(), plain);
         fs::remove_file(&out).unwrap();
         for (key, run) in [([8u8; 32], "run-1"), (master, "run-2")] {
-            assert!(decrypt_memory_file(&key, run, &dir.join(MEMORY_ENC_FILE), &out).is_err());
+            assert!(decrypt_snapshot_file(
+                &key,
+                run,
+                FileRole::Memory,
+                &dir.join(MEMORY_ENC_FILE),
+                &out
+            )
+            .is_err());
             assert!(!out.exists(), "a failed decrypt leaves no output");
         }
 
@@ -1430,10 +1547,78 @@ mod tests {
         let mut tampered = enc.clone();
         tampered[enc.len() / 2] ^= 1;
         fs::write(dir.join("tampered"), &tampered).unwrap();
-        assert!(decrypt_memory_file(&master, "run-1", &dir.join("tampered"), &out).is_err());
-        let first_chunk_end = 8 + 4 + CHUNK_BYTES + TAG_BYTES;
+        assert!(decrypt_snapshot_file(
+            &master,
+            "run-1",
+            FileRole::Memory,
+            &dir.join("tampered"),
+            &out
+        )
+        .is_err());
+        let first_chunk_end = 8 + FILE_SALT_BYTES + 4 + CHUNK_BYTES + TAG_BYTES;
         fs::write(dir.join("short"), &enc[..first_chunk_end]).unwrap();
-        assert!(decrypt_memory_file(&master, "run-1", &dir.join("short"), &out).is_err());
+        assert!(decrypt_snapshot_file(
+            &master,
+            "run-1",
+            FileRole::Memory,
+            &dir.join("short"),
+            &out
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_sealed_file_only_opens_under_its_role_and_run() {
+        let root = tempfile::tempdir().unwrap();
+        let master = [3u8; 32];
+        let dir = root.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        for role in FileRole::ALL {
+            fs::write(dir.join(role.plain_name()), MARKER).unwrap();
+        }
+        let size = seal_snapshot(&master, "run-a", &dir).unwrap();
+        let mut names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![DISK_ENC_FILE, MEMORY_ENC_FILE, STATE_ENC_FILE],
+            "only the sealed files remain"
+        );
+        assert_eq!(
+            size,
+            FileRole::ALL
+                .iter()
+                .map(|r| fs::metadata(dir.join(r.sealed_name())).unwrap().len())
+                .sum::<u64>()
+        );
+        let out = dir.join("out");
+        for role in FileRole::ALL {
+            let enc = dir.join(role.sealed_name());
+            decrypt_snapshot_file(&master, "run-a", role, &enc, &out).unwrap();
+            assert_eq!(fs::read(&out).unwrap(), MARKER);
+            fs::remove_file(&out).unwrap();
+            // Another role's name for the same bytes, and another run, both fail.
+            for other in FileRole::ALL.into_iter().filter(|o| *o != role) {
+                assert!(decrypt_snapshot_file(&master, "run-a", other, &enc, &out).is_err());
+            }
+            assert!(decrypt_snapshot_file(&master, "run-b", role, &enc, &out).is_err());
+            assert!(!out.exists());
+        }
+    }
+
+    #[test]
+    fn a_failed_seal_leaves_nothing_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        // The state file is missing: the memory is sealed first, then the seal fails.
+        fs::write(dir.join(MEMORY_FILE), MARKER).unwrap();
+        fs::write(dir.join(DISK_FILE), MARKER).unwrap();
+        assert!(seal_snapshot(&[3u8; 32], "run", &dir).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
 
     #[test]
@@ -1445,9 +1630,16 @@ mod tests {
             fs::create_dir(&dir).unwrap();
             let plain = vec![0xA5u8; len];
             fs::write(dir.join(MEMORY_FILE), &plain).unwrap();
-            encrypt_memory_file(&master, "run", &dir).unwrap();
+            encrypt_snapshot_file(&master, "run", FileRole::Memory, &dir).unwrap();
             let out = dir.join("out");
-            decrypt_memory_file(&master, "run", &dir.join(MEMORY_ENC_FILE), &out).unwrap();
+            decrypt_snapshot_file(
+                &master,
+                "run",
+                FileRole::Memory,
+                &dir.join(MEMORY_ENC_FILE),
+                &out,
+            )
+            .unwrap();
             assert_eq!(fs::read(&out).unwrap(), plain, "length {len}");
         }
     }
@@ -1600,7 +1792,7 @@ mod tests {
         let mut sealed = Vec::new();
         for _ in 0..2 {
             fs::write(dir.path().join(MEMORY_FILE), MARKER).unwrap();
-            encrypt_memory_file(&master, "run-twice", dir.path()).unwrap();
+            encrypt_snapshot_file(&master, "run-twice", FileRole::Memory, dir.path()).unwrap();
             sealed.push(fs::read(dir.path().join(MEMORY_ENC_FILE)).unwrap());
         }
         assert_ne!(
@@ -1608,9 +1800,10 @@ mod tests {
             "same run, same plaintext: ciphertexts must differ"
         );
         let out = dir.path().join("plain.out");
-        decrypt_memory_file(
+        decrypt_snapshot_file(
             &master,
             "run-twice",
+            FileRole::Memory,
             &dir.path().join(MEMORY_ENC_FILE),
             &out,
         )
