@@ -15,8 +15,11 @@
 //! - **Id is the outbox sequence.** A resume names the last sequence the client saw; the feed
 //!   sends the caller's events after it, once each, in order.
 //! - **Hints are live only.** `notifications.changed` has no id and is never replayed.
-//! - **The token is checked again** before anything is sent after the open (an event, a reset,
-//!   a hint or a heartbeat); a revoked or expired token ends the stream.
+//! - **The token is checked again** before every frame is sent after the open (an event, a
+//!   reset, a hint or a heartbeat), frames already waiting in the queue included; a revoked,
+//!   expired, narrowed or re-owned token ends the stream and drops what was waiting.
+//! - **The outbox is read in slices** of at most [`SCAN_SPAN`] sequences, each under its own
+//!   store lock, so a fresh `after=0` on a long outbox never holds the store for the whole scan.
 //! - **At most [`MAX_STREAMS_PER_PERSON`] streams per person**; opening one more closes the
 //!   oldest.
 
@@ -46,6 +49,10 @@ pub const POLL: Duration = Duration::from_millis(250);
 pub const MAX_STREAMS_PER_PERSON: usize = 4;
 /// Rows read from the outbox at a time.
 const BATCH: usize = 200;
+/// Most outbox sequences one read looks at, whoever they belong to. A read that finds nothing of
+/// the caller's in its slice moves the cursor to the end of the slice and reads the next one, so
+/// the store lock is let go between slices.
+pub(crate) const SCAN_SPAN: i64 = 5_000;
 
 /// One frame of the stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +123,9 @@ pub(crate) struct Fetched {
     pub rows: Vec<Row>,
     /// The highest sequence in the whole outbox when the rows were read (same lock).
     pub latest: i64,
+    /// Every sequence up to here was looked at: when fewer than `limit` rows came back, none of
+    /// the caller's events up to this sequence is missing from them.
+    pub scanned_to: i64,
 }
 
 /// Adds `workflow_outbox.emitted_at`, set by a trigger on insert, so a resume can tell how old
@@ -171,8 +181,8 @@ impl SqliteWorkflowStore {
         )?)
     }
 
-    /// Up to `limit` of `user`'s events after `after`, oldest first, and the outbox's highest
-    /// sequence read under the same lock. `user` is an owner id from an authenticated key.
+    /// Up to `limit` of `user`'s events after `after`, oldest first, looking at no more than
+    /// [`SCAN_SPAN`] sequences, and the outbox's highest sequence read under the same lock. `user` is an owner id from an authenticated key.
     pub(crate) fn stream_fetch(
         &self,
         user: &str,
@@ -190,10 +200,12 @@ impl SqliteWorkflowStore {
         )?;
         let mut stmt = connection.prepare(&format!(
             "SELECT o.sequence, o.run_id, o.event_type, o.payload, o.emitted_at {OWN_RUNS}
+               AND o.sequence <= ?4
              ORDER BY o.sequence ASC LIMIT ?3"
         ))?;
+        let scanned_to = after.saturating_add(SCAN_SPAN).min(latest).max(after);
         let rows = stmt
-            .query_map(params![after, user, limit as i64], |row| {
+            .query_map(params![after, user, limit as i64, scanned_to], |row| {
                 Ok(Row {
                     sequence: row.get(0)?,
                     run_id: row.get(1)?,
@@ -203,7 +215,11 @@ impl SqliteWorkflowStore {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Fetched { rows, latest })
+        Ok(Fetched {
+            rows,
+            latest,
+            scanned_to,
+        })
     }
 
     /// How many of `user`'s events lie after `after`, counted up to `cap`.
@@ -341,7 +357,11 @@ pub struct Feed {
 }
 
 enum Fill {
+    /// Frames were queued.
     Queued,
+    /// Nothing of the caller's in the slice that was read, and more outbox lies beyond it.
+    More,
+    /// Caught up with the outbox; nothing to send.
     Idle,
     Ended,
 }
@@ -388,11 +408,22 @@ impl Feed {
                 return None;
             }
             if let Some(frame) = self.queue.pop_front() {
+                // Nothing leaves before the credential is checked again, however long the
+                // frame has waited in the queue.
+                if !(self.valid)() {
+                    self.queue.clear();
+                    return None;
+                }
                 return Some(frame);
             }
             match self.fill() {
                 Fill::Ended => return None,
                 Fill::Queued => continue,
+                Fill::More => {
+                    // Let go of the thread between slices of a long outbox.
+                    tokio::task::yield_now().await;
+                    continue;
+                }
                 Fill::Idle => {}
             }
             let beat_at = self.last_beat + HEARTBEAT;
@@ -450,12 +481,13 @@ impl Feed {
                     next_cursor = row.sequence;
                 }
                 if !full {
-                    // Nothing of the caller's is left up to `latest`: do not scan it again.
-                    next_cursor = next_cursor.max(fetched.latest);
+                    // Nothing of the caller's is left up to the end of the slice: do not scan
+                    // it again.
+                    next_cursor = next_cursor.max(fetched.scanned_to);
                 }
             }
         } else {
-            next_cursor = next_cursor.max(fetched.latest);
+            next_cursor = next_cursor.max(fetched.scanned_to);
         }
         match self.store.stream_notification_fingerprint(&self.user) {
             Ok(fp) if fp != self.notifications => {
@@ -465,15 +497,14 @@ impl Feed {
             Ok(_) => {}
             Err(e) => tracing::warn!("stream notification read failed: {e}"),
         }
-        if frames.is_empty() {
-            self.cursor = next_cursor;
-            return Fill::Idle;
-        }
-        // Nothing leaves before the credential is checked again.
-        if !(self.valid)() {
-            return Fill::Ended;
-        }
         self.cursor = next_cursor;
+        if frames.is_empty() {
+            return if next_cursor < fetched.latest {
+                Fill::More
+            } else {
+                Fill::Idle
+            };
+        }
         self.queue.extend(frames);
         Fill::Queued
     }

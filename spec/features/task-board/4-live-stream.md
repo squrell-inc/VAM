@@ -43,7 +43,7 @@ Nothing about stored events or REST reads changes; polling keeps working.
 
 ## Requirements
 
-**TB-R39.** WHEN `GET /v1/stream` is called with a user token holding `runs:read` THE SYSTEM SHALL answer 200 `text/event-stream` with `Cache-Control: no-cache`; without auth 401; without the scope 403; with an App key 403 `app_keys_not_supported`.
+**TB-R39.** WHEN `GET /v1/stream` is called with a user token holding `runs:write` THE SYSTEM SHALL answer 200 `text/event-stream` with `Cache-Control: no-cache`; without auth 401; without the scope 403; with an App key 403 `app_keys_not_supported`.
 Scenario: `the-app-stream-carries-a-runs-events-live` (new); unit test `stream_refuses_app_keys` (new)
 Status: met
 
@@ -93,5 +93,8 @@ Status: met
 | 2026-12-10 | TB-R40 | A | coordinator | | A run of a shared App is never sent, even to the owner who may read it over REST: those runs belong to the App's end users. Narrows the rule, never widens it. |
 | 2026-12-10 | TB-R41, TB-R42 | A | coordinator | | The stream has one read path (resume and live share a cursor), so no gap or duplicate is possible. A cursor beyond the end of the outbox is answered with `stream.reset`. `stream.reset` carries `id` = `latest`. Event age comes from a new `workflow_outbox.emitted_at` column (set by a trigger); rows older than the column read as old. |
 | 2026-12-10 | TB-R46 | A | coordinator | | The feed is pulled by the connection, so a slow client costs no memory; the check runs when it reads again and drops the backlog with one reset. |
+| 2026-12-10 | TB-R40 | A | coordinator | | A run is placed (its App and Space stamped) before its first event is stored, so the events a shared App's run starts with are never read as a person's own. The start path stamps right after the run row is written, before `model.resolved`. |
+| 2026-12-10 | TB-R42 | A | coordinator | | The first read of a resume looks at the outbox in slices of at most 5,000 sequences, one store lock per slice, so a fresh `after=0` never holds the store while it scans a long outbox. The answer (replay or `stream.reset`) is the same as one whole scan. |
+| 2026-12-10 | TB-R45 | A | coordinator | | The token is checked again before each frame is sent, queued frames included, not only when frames are read from the outbox: a revoked, expired, narrowed or re-owned token sends nothing more. |
 
 No class B change.

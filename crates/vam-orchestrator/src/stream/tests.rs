@@ -324,6 +324,100 @@ async fn revoked_token_ends_stream() {
     assert!(g.next().await.is_none());
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_revocation_drops_frames_already_waiting_in_the_queue() {
+    let store = store();
+    run(&store, "r1", "alice");
+    let s1 = event(&store, "r1", "vam.v1.a", "{}");
+    event(&store, "r1", "vam.v1.b", "{}");
+    event(&store, "r1", "vam.v1.c", "{}");
+    let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let check = {
+        let live = live.clone();
+        move || live.load(std::sync::atomic::Ordering::SeqCst)
+    };
+    let mut f = Feed::open(store.clone(), "alice", Some(0), Box::new(check)).unwrap();
+    // One read queued all three; the first goes out while the token holds.
+    assert_eq!(seq(&next_within(&mut f, 100).await.unwrap()), s1);
+    live.store(false, std::sync::atomic::Ordering::SeqCst);
+    // The two that were already waiting are not sent.
+    assert!(f.next().await.is_none());
+    assert!(f.queue.is_empty());
+}
+
+/// `n` outbox rows of someone else's run, in one statement.
+fn filler(store: &SqliteWorkflowStore, n: i64) {
+    sql(
+        store,
+        &format!(
+            "INSERT INTO workflow_outbox (run_id, event_type, payload)
+             WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < {n})
+             SELECT 'his', 'vam.v1.filler', '{{}}' FROM c"
+        ),
+    );
+}
+
+#[test]
+fn one_read_looks_at_a_bounded_slice_of_the_outbox() {
+    let store = store();
+    run(&store, "his", "bob");
+    run(&store, "mine", "alice");
+    filler(&store, SCAN_SPAN * 2 + 500);
+    let mine = event(&store, "mine", "vam.v1.late", "{}");
+    let first = store.stream_fetch("alice", 0, BATCH).unwrap();
+    assert!(
+        first.rows.is_empty(),
+        "alice's event lies past the first slice"
+    );
+    assert_eq!(first.scanned_to, SCAN_SPAN);
+    assert_eq!(first.latest, mine);
+    let second = store
+        .stream_fetch("alice", first.scanned_to, BATCH)
+        .unwrap();
+    assert!(second.rows.is_empty());
+    assert_eq!(second.scanned_to, SCAN_SPAN * 2);
+    let third = store
+        .stream_fetch("alice", second.scanned_to, BATCH)
+        .unwrap();
+    assert_eq!(
+        third.rows.iter().map(|r| r.sequence).collect::<Vec<_>>(),
+        vec![mine]
+    );
+    assert_eq!(third.scanned_to, mine);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fresh_resume_over_a_long_outbox_still_finds_the_callers_events() {
+    let store = store();
+    run(&store, "his", "bob");
+    run(&store, "mine", "alice");
+    filler(&store, SCAN_SPAN * 3);
+    let mine = event(&store, "mine", "vam.v1.late", "{}");
+    let mut f = feed(&store, "alice", Some(0));
+    // Found across slices at once: no poll wait between them.
+    assert_eq!(seq(&next_within(&mut f, 100).await.unwrap()), mine);
+    assert!(next_within(&mut f, 600).await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_event_past_the_first_slice_still_resets() {
+    let store = store();
+    run(&store, "his", "bob");
+    run(&store, "mine", "alice");
+    filler(&store, SCAN_SPAN * 2);
+    let mine = event(&store, "mine", "vam.v1.ancient", "{}");
+    sql(
+        &store,
+        &format!("UPDATE workflow_outbox SET emitted_at = 1 WHERE sequence = {mine}"),
+    );
+    let mut f = feed(&store, "alice", Some(0));
+    assert_eq!(
+        next_within(&mut f, 100).await.unwrap(),
+        Frame::Reset { latest: mine }
+    );
+    assert!(next_within(&mut f, 600).await.is_none());
+}
+
 #[test]
 fn frames_are_single_sse_messages() {
     let e = Frame::Event {

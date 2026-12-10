@@ -2705,6 +2705,65 @@ async fn create_run_valid_traceparent_is_accepted() {
     );
 }
 
+/// TB-R40: a run is placed (App and Space stamped) before its first event is stored, so a
+/// shared App's `run.created` or `model.resolved` can never reach a stream that is not allowed
+/// to see them. A trigger on the outbox records what the run row said at each insert.
+#[tokio::test]
+async fn a_started_run_is_placed_before_its_first_event_is_stored() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let dir = tempfile::tempdir().expect("db dir");
+    let db = dir.path().join("placed-first.db");
+    let store = Arc::new(SqliteWorkflowStore::open(&db).unwrap());
+    store.initialize_catalog_schema().unwrap();
+    let secret = mint_api_key_secret();
+    let scopes: Vec<String> = BOOTSTRAP_SCOPES.iter().map(|s| s.to_string()).collect();
+    store
+        .set_user_role(vam_orchestrator::users::LOCAL_USER_ID, UserRole::Operator)
+        .unwrap();
+    store
+        .create_api_key("test-key", "test", &secret, "User::\"tester\"", &scopes)
+        .unwrap();
+    seed_test_playbook(&store);
+    let spy = rusqlite::Connection::open(&db).unwrap();
+    spy.execute_batch(
+        "CREATE TABLE outbox_spy (event_type TEXT, space_id TEXT, app_id TEXT);
+         CREATE TRIGGER outbox_spy_t AFTER INSERT ON workflow_outbox
+         BEGIN
+             INSERT INTO outbox_spy
+                 SELECT NEW.event_type, space_id, app_id FROM runs WHERE run_id = NEW.run_id;
+         END;",
+    )
+    .unwrap();
+    let app = test_app(app_state_http_only(store));
+    save_run_fixture_agent(&app, &secret, serde_json::json!({}), "fixture-agent").await;
+    let run_body = create_run_body(
+        "urn:vam:run:local.vam.dev/acme/run-placed-first",
+        "run-idem-placed-first",
+    );
+    let (status, body) =
+        post_json(&app, "/v1/runs", &secret, "run-idem-placed-first", run_body).await;
+    assert!(status.is_success(), "{body}");
+    let mut stmt = spy
+        .prepare("SELECT event_type, space_id FROM outbox_spy ORDER BY rowid")
+        .unwrap();
+    let seen: Vec<(String, Option<String>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        seen.iter().any(|(t, _)| t.ends_with("model.resolved")),
+        "the start stores model.resolved: {seen:?}"
+    );
+    for (event, space) in &seen {
+        assert!(
+            space.as_deref().is_some_and(|s| !s.is_empty()),
+            "{event} was stored before the run was placed: {seen:?}"
+        );
+    }
+}
+
 #[test]
 fn extract_http_traceparent_drops_invalid() {
     let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
