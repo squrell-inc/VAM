@@ -65,6 +65,9 @@ pub struct ModelCatalogEntry {
     /// guest asks for "the model's cap" (`max_completion_tokens` 0). 0 means the provider
     /// default. Never stored in model records or shown on `GET /v1/models`.
     pub max_output_tokens: u32,
+    /// Code-only: the model reads images (its record's `input_modalities` holds `image`).
+    /// `view_page` is offered and image parts are sent only when true (read-anything RA-R25).
+    pub input_image: bool,
 }
 
 /// The output cap of the Claude 5.5 entries (design §9 answer 1).
@@ -175,6 +178,7 @@ impl ModelCatalog {
                 adapter: None,
                 profile: None,
                 max_output_tokens: 0,
+                input_image: true,
             },
         );
 
@@ -202,6 +206,7 @@ impl ModelCatalog {
                 adapter: None,
                 profile: None,
                 max_output_tokens: CLAUDE_5_5_MAX_OUTPUT_TOKENS,
+                input_image: true,
             },
         );
         entries.insert(
@@ -224,6 +229,7 @@ impl ModelCatalog {
                 adapter: None,
                 profile: None,
                 max_output_tokens: CLAUDE_5_5_MAX_OUTPUT_TOKENS,
+                input_image: true,
             },
         );
 
@@ -248,6 +254,7 @@ impl ModelCatalog {
                 adapter: None,
                 profile: None,
                 max_output_tokens: 0,
+                input_image: false,
             },
         );
 
@@ -553,6 +560,7 @@ impl ModelCatalog {
             adapter: d.adapter.clone(),
             profile: d.profile.clone(),
             max_output_tokens: 0,
+            input_image: d.input_image,
         })
     }
 

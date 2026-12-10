@@ -79,7 +79,12 @@ impl ModelRow {
             supports_tools: entry.supports_tools,
             supports_structured_output: entry.supports_structured_output,
             enabled: true,
-            input_modalities: vec!["text".to_string()],
+            // The built-in Claude entries read images (read-anything RA-R25).
+            input_modalities: if entry.input_image {
+                vec!["text".to_string(), "image".to_string()]
+            } else {
+                vec!["text".to_string()]
+            },
             output_modalities: vec!["text".to_string()],
         }
     }
@@ -103,6 +108,8 @@ impl ModelRow {
             context_window: self.context_window,
             supports_tools: self.supports_tools,
             supports_structured_output: self.supports_structured_output,
+            // Code-only: the record's modalities decide whether the model reads images (RA-R25).
+            input_image: self.input_modalities.iter().any(|m| m == "image"),
             ..Default::default()
         }
     }
@@ -706,6 +713,26 @@ mod tests {
         SqliteWorkflowStore::in_memory().unwrap()
     }
 
+    #[test]
+    fn to_entry_maps_image_input_and_the_builtin_claude_entries_read_images() {
+        let mut row = operator_row("team-haiku", "team-haiku");
+        assert!(!row.to_entry().input_image);
+        row.input_modalities.push("image".into());
+        assert!(row.to_entry().input_image);
+        let s = store();
+        s.initialize_models().unwrap();
+        let catalog = s.model_catalog();
+        for claude in [
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-3-5-sonnet-latest",
+        ] {
+            assert!(catalog.get(claude).unwrap().input_image, "{claude}");
+        }
+        assert!(!catalog.get("mock-model").unwrap().input_image);
+        assert!(!catalog.get("gpt-4o").unwrap().input_image);
+    }
+
     fn operator_row(id: &str, model_name: &str) -> ModelRow {
         ModelRow {
             id: id.into(),
@@ -794,7 +821,13 @@ mod tests {
                 .find(|r| r.id == id && r.source == SOURCE_BUILTIN)
                 .unwrap_or_else(|| panic!("no builtin row {id}"));
             assert_eq!(row.display_name, entry.model_name);
-            assert_eq!(row.input_modalities, vec!["text"]);
+            // The built-in Claude entries read images (read-anything RA-R25).
+            let input: Vec<&str> = if entry.input_image {
+                vec!["text", "image"]
+            } else {
+                vec!["text"]
+            };
+            assert_eq!(row.input_modalities, input);
             assert_eq!(row.output_modalities, vec!["text"]);
             assert_eq!(row.embedding_dimensions, 0);
             assert!(row.enabled);

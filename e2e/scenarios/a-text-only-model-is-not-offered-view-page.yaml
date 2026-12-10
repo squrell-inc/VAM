@@ -65,5 +65,4 @@ mock:
     reply: { toolCall: { name: view_page, args: { path: photo.png }, unoffered: true } }
   - when: { step: denied }
     reply: { text: done }
-status: pending
-expectFail: { step: when.4, class: product }
+status: active

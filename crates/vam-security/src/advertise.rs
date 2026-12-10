@@ -30,7 +30,8 @@ when {
         Tool::"grep",
         Tool::"run",
         Tool::"todo_write",
-        Tool::"load_skill"
+        Tool::"load_skill",
+        Tool::"view_page"
     ].contains(resource)
 };
 
@@ -79,6 +80,7 @@ pub const BUILTIN_TOOL_NAMES: &[&str] = &[
     "run",
     "todo_write",
     "load_skill",
+    "view_page",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

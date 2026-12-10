@@ -369,7 +369,8 @@ pub fn build_crash_context(
         ));
     }
     let sources: Vec<Box<dyn crate::thread_context::ContextSource>> = vec![Box::new(
-        crate::thread_context::ThreadLogSource::new(materialized, thread_ref),
+        crate::thread_context::ThreadLogSource::new(materialized, thread_ref)
+            .with_images(crate::thread_context::image_store_for_run(store, run_id)),
     )];
     let base = crate::thread_context::build_context(run_id, &sources)
         .map_err(|e: ContextError| ContextRefusal::Unavailable(e.to_string()))?;
@@ -436,6 +437,7 @@ mod tests {
                 })
                 .collect(),
             tool_call_id: id.into(),
+            images: Vec::new(),
         }
     }
 

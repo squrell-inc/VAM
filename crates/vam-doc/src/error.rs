@@ -17,6 +17,9 @@ pub enum DocError {
     UnsupportedType(String),
     #[error("bad_selector: {0}")]
     BadSelector(String),
+    /// A page or image could not be turned into an image part (read-anything RA-R21, R22).
+    #[error("render_failed: {0}")]
+    RenderFailed(String),
 }
 
 impl DocError {
@@ -29,6 +32,7 @@ impl DocError {
             DocError::ParseFailed(_) => "parse_failed",
             DocError::UnsupportedType(_) => "unsupported_type",
             DocError::BadSelector(_) => "bad_selector",
+            DocError::RenderFailed(_) => "render_failed",
         }
     }
 

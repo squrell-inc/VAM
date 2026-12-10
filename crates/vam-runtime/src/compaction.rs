@@ -268,6 +268,7 @@ mod tests {
             content: content.into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         }
     }
 
@@ -281,6 +282,7 @@ mod tests {
                 arguments: "{}".into(),
             }],
             tool_call_id: String::new(),
+            images: Vec::new(),
         }
     }
 
@@ -290,6 +292,7 @@ mod tests {
             content: content.into(),
             tool_calls: vec![],
             tool_call_id: id.into(),
+            images: Vec::new(),
         }
     }
 

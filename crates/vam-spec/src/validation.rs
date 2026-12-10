@@ -3747,6 +3747,7 @@ pub fn reserved_builtin_tool_names() -> &'static [&'static str] {
         "run",
         "todo_write",
         "load_skill",
+        "view_page",
     ]
 }
 

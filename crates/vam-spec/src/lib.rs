@@ -18,6 +18,7 @@ pub mod extends;
 pub mod harness;
 pub mod image_dir;
 pub mod image_lock;
+pub mod image_part;
 pub mod image_ref;
 pub mod jig;
 pub mod marketplace;

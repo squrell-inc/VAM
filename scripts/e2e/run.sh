@@ -71,6 +71,11 @@ elif [ -z "${VAM_E2E_SKIP_BUILD:-}" ]; then
   cp -f "$target_dir/debug/vam-runtime" "$bin_dir/vam-runtime"
   # read_file's document reader, found next to the guest binary (read-anything RA-R15).
   cp -f "$target_dir/debug/vam-doc" "$bin_dir/vam-doc"
+  # view_page's page renderer and the pinned PDFium it loads, both found next to it (RA-R34).
+  cp -f "$target_dir/debug/vam-doc-render" "$bin_dir/vam-doc-render"
+  pdfium_arch="$(uname -m)"; [ "$pdfium_arch" = arm64 ] && pdfium_arch=aarch64
+  scripts/base/fetch-pdfium.sh "$pdfium_arch" "$bin_dir" >/dev/null \
+    || echo "warning: no PDFium for $pdfium_arch; view_page on a PDF answers render_failed" >&2
   # The built `vam` (with the `upgrade-seam` test feature: `vam upgrade` reaches the fixture release
   # server through VAM_UPGRADE_API_URL), for the verify-receipt and upgrade steps.
   cp -f "$target_dir/debug/vam" "$bin_dir/vam"

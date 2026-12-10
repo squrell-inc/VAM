@@ -82,5 +82,4 @@ mock:
       toolCall:
         name: view_page
         args: {"path": "photo.png"}
-status: pending
-expectFail: { step: when.4, class: product }
+status: active

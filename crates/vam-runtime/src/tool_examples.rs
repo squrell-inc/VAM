@@ -12,6 +12,7 @@ use vam_spec::v1::ToolSpec;
 pub fn example_args(tool: &str) -> Option<&'static str> {
     Some(match tool {
         "read_file" => r#"{"path":"src/main.rs","limit":50}"#,
+        "view_page" => r#"{"path":"report.pdf","page":3}"#,
         "write_file" => r#"{"path":"notes/todo.txt","content":"first line\n"}"#,
         "edit_file" => r#"{"path":"src/lib.rs","old_string":"foo()","new_string":"bar()"}"#,
         "delete_file" => r#"{"path":"tmp/old.log"}"#,
