@@ -197,7 +197,7 @@ They are deferred, not dropped (§IV.4):
 | A13 | Guest task timeout is 120 s when the run has no active budget. | `api/mod.rs:2991` |
 | A14 | `ExecuteTask` is one request, one reply: no progress messages or questions mid-run. | `proto/vam/v1/vsock_rpc.proto:99` |
 | A15 | No sub-agents; `run` blocks until the command exits. | `primitives.rs` |
-| A16 | One golden-restored session at a time (shared CID 3); others cold-boot. | tracker log, 2026-10-14 |
+| A16 | One golden-restored session at a time (shared CID 3); others cold-boot. **Fixed by RR1** (2026-12): every session takes its own slot, the guest keeps CID 3 (`design/runtime-restores.md`). | tracker log, 2026-10-14 |
 | A18 | The workspace is an ext4 image committed to Drive9 only at session end. If the commit fails, the session's work is discarded. | `vam-storage/src/workspace.rs:447`; `vam-orchestrator/src/manager.rs:1959`, `:1966` |
 | A19 | On restart, `vamd` adopts live Firecracker processes. Whether an in-flight run's result is recovered was not checked. | `vam-orchestrator/src/reconcile.rs:91` |
 | A20 | The app sends the agent's `defaultPlaybookRef` with the first message of every thread, whatever the message says. Later messages are plain runs. | `the VAM app/src/types/vamPlaybookInputs.ts:237`; `hooks/useVamChat.ts:178` |

@@ -169,6 +169,8 @@ pub struct MockVmm {
     /// When set, `create_snapshot` writes `(memory file, state file)` with these bytes, so a
     /// caller can check what it does with the files a real VMM would have written.
     pub snapshot_files: Option<(Vec<u8>, Vec<u8>)>,
+    /// When set, `load_snapshot` records the call and fails with this message.
+    pub load_snapshot_error: Option<String>,
 }
 
 impl Default for MockVmm {
@@ -185,6 +187,7 @@ impl MockVmm {
             configure_error: None,
             snapshot_error: None,
             snapshot_files: None,
+            load_snapshot_error: None,
         }
     }
 
@@ -195,6 +198,7 @@ impl MockVmm {
             configure_error: None,
             snapshot_error: None,
             snapshot_files: None,
+            load_snapshot_error: None,
         }
     }
 
@@ -309,6 +313,9 @@ impl Vmm for MockVmm {
                 "load_snapshot_vsock_override:{}",
                 uds_path.display()
             ));
+        }
+        if let Some(ref err) = self.load_snapshot_error {
+            return Err(VamCoreError::InvalidConfig(err.clone()));
         }
         Ok(())
     }
