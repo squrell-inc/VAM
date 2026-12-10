@@ -759,10 +759,19 @@ pub(crate) fn record(
         .read_head(&checked.main_space_id)
         .map_err(|_| unchecked("the Space's files"))?
         .unwrap_or_default();
-    manifests
-        .copy_files_without_vam(&checked.main_space_id, &base, &copy_space_id)
-        .map_err(|_| unchecked("the Space's files"))?;
     let remove_copy = || crate::app_retention::remove_space_tree_in(layout, &copy_space_id);
+    // The marker goes first: a crash after this leaves a tree the start-up sweep may remove.
+    if review::mark_copy_tree(layout, &copy_space_id).is_err() {
+        remove_copy();
+        return Err(unchecked("the Space's files"));
+    }
+    if manifests
+        .copy_files_without_vam(&checked.main_space_id, &base, &copy_space_id)
+        .is_err()
+    {
+        remove_copy();
+        return Err(unchecked("the Space's files"));
+    }
 
     let mut caller = checked.caller.clone();
     caller.source = Some(crate::api::run_start::RunSource::Background {
@@ -2336,6 +2345,82 @@ mod tests {
     }
 
     #[test]
+    fn a_path_cannot_forge_a_card_line() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        let forged =
+            "workspace/a.txt\n  added workspace/safe.txt (0 bytes)\rx\ty\u{1b}[2J\u{85}\u{202e}z";
+        let long = format!("workspace/{}", "d".repeat(400));
+        let changes = vec![
+            vam_storage::Change {
+                path: forged.to_string(),
+                kind: vam_storage::ChangeKind::Added,
+                size_bytes: 1,
+            },
+            vam_storage::Change {
+                path: long.clone(),
+                kind: vam_storage::ChangeKind::Added,
+                size_bytes: 1,
+            },
+        ];
+        let conflicts = vec![forged.to_string(), long.clone()];
+        end_run(&store, &job.run_id, "SUCCEEDED", "");
+        assert!(review::open_gate(
+            &store,
+            &job,
+            review::GateKind::Review {
+                reply: String::new(),
+                changes,
+                conflicts,
+            },
+        )
+        .unwrap());
+        let escaped = "workspace/a.txt\\n  added workspace/safe.txt (0 bytes)\\rx\\ty\\u{001b}[2J\\u{0085}\\u{202e}z";
+        let gate = store.get_approval(&gate_id(&job)).unwrap();
+        let text = &gate.approval_message;
+        // No line of the card starts with the forged text: the newline stayed inside one line.
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.trim_start().starts_with("added workspace/safe.txt")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("  added {escaped} (1 bytes)")),
+            "{text}"
+        );
+        assert!(text.contains(&format!("  {escaped}\n")), "{text}");
+        assert!(
+            !text
+                .chars()
+                .any(|c| (c.is_control() && c != '\n') || c == '\u{202e}'),
+            "{text}"
+        );
+        // The cap: 256 characters and an ellipsis, in the card and in the stored lists.
+        let capped = format!("workspace/{}…", "d".repeat(246));
+        assert_eq!(capped.chars().count(), 257);
+        assert!(text.contains(&capped), "{text}");
+        assert!(!text.contains(&"d".repeat(247)), "{text}");
+        let after = store.get_background_job(&job.job_id).unwrap().unwrap();
+        let changed: serde_json::Value =
+            serde_json::from_str(after.changed_files.as_deref().unwrap()).unwrap();
+        assert_eq!(changed["files"][0]["path"], escaped);
+        assert_eq!(changed["files"][1]["path"], capped);
+        let kept: serde_json::Value =
+            serde_json::from_str(after.conflicts.as_deref().unwrap()).unwrap();
+        assert_eq!(kept["paths"][0], escaped);
+        assert_eq!(kept["paths"][1], capped);
+        let data: serde_json::Value = serde_json::from_str(&gate.requested_args_json).unwrap();
+        assert_eq!(data["changedFiles"], changed);
+        assert_eq!(data["conflicts"], kept);
+        // Escaping is stable: a stored path shown again does not change.
+        assert_eq!(review::display_path(&capped), capped);
+        assert_eq!(review::display_path(escaped), escaped);
+    }
+
+    #[test]
     fn failed_job_is_discard_only() {
         let (store, space) = world();
         board(&store, &space);
@@ -3203,9 +3288,22 @@ mod tests {
         let orphan = "sp_orphanorphanorphanorphan2a";
         assert!(crate::spaces::is_space_id(orphan));
         write_orphan(&layout, orphan);
+        // A tree the copy step did not mark is never swept, whatever it holds: it may be a
+        // workspace dir of some other writer.
+        let unmarked = "sp_unmarkedunmarkedunmarked2a";
+        assert!(crate::spaces::is_space_id(unmarked));
+        write_orphan(&layout, unmarked);
+        review::mark_copy_tree(&layout, orphan).unwrap();
         assert!(layout.workspaces_dir().join(orphan).exists());
         assert_eq!(sweep_orphan_copies(&store, &layout), 1);
         assert!(!layout.workspaces_dir().join(orphan).exists());
+        assert!(layout.workspaces_dir().join(unmarked).exists());
+        // A marked tree that has a job is kept too (the live copy is marked by the copy step).
+        assert!(layout
+            .workspaces_dir()
+            .join(&job.copy_space_id)
+            .join(review::COPY_MARKER)
+            .is_file());
         // The main Space and the live copy are kept; a second pass finds nothing.
         assert!(layout.workspaces_dir().join(&space).exists());
         assert!(layout.workspaces_dir().join(&job.copy_space_id).exists());

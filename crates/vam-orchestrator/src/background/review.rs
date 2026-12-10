@@ -200,11 +200,46 @@ pub fn compare(layout: &Drive9Layout, job: &JobRow) -> Result<ThreeWay, Drive9Er
     Ok(vam_storage::three_way(&base, &copy, &main))
 }
 
+/// Most characters of a path the card and the stored lists keep; a longer one is cut and ends
+/// with an ellipsis.
+pub const MAX_PATH_CHARS: usize = 256;
+
+/// A path as the card shows it. The agent chooses file paths, so none goes in raw: a newline, a
+/// carriage return or a tab becomes `\n`, `\r` or `\t`; any other control character (C0, DEL, C1)
+/// and any Unicode bidirectional control becomes `\u{..}`; then the path is cut to
+/// [`MAX_PATH_CHARS`] characters and ends with `…`. Applying it twice changes nothing more.
+pub(crate) fn display_path(path: &str) -> String {
+    let mut out = String::new();
+    let mut chars = 0usize;
+    for c in path.chars() {
+        let piece = match c {
+            '\n' => "\\n".to_string(),
+            '\r' => "\\r".to_string(),
+            '\t' => "\\t".to_string(),
+            c if c.is_control() || is_bidi_control(c) => format!("\\u{{{:04x}}}", c as u32),
+            c => c.to_string(),
+        };
+        for ch in piece.chars() {
+            if chars == MAX_PATH_CHARS {
+                out.push('…');
+                return out;
+            }
+            out.push(ch);
+            chars += 1;
+        }
+    }
+    out
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 fn listing_of_changes(changes: &[Change]) -> serde_json::Value {
     json!({
         "total": changes.len(),
         "files": changes.iter().take(MAX_LISTED_PATHS).map(|c| json!({
-            "path": c.path,
+            "path": display_path(&c.path),
             "change": c.kind.as_str(),
             "size": c.size_bytes,
         })).collect::<Vec<_>>(),
@@ -214,7 +249,7 @@ fn listing_of_changes(changes: &[Change]) -> serde_json::Value {
 fn listing_of_paths(paths: &[String]) -> serde_json::Value {
     json!({
         "total": paths.len(),
-        "paths": paths.iter().take(MAX_LISTED_PATHS).collect::<Vec<_>>(),
+        "paths": paths.iter().take(MAX_LISTED_PATHS).map(|p| display_path(p)).collect::<Vec<_>>(),
     })
 }
 
@@ -263,7 +298,7 @@ pub fn review_card(f: &CardFacts<'_>) -> (String, serde_json::Value) {
                 text.push_str(&format!(
                     "  {} {} ({} bytes)\n",
                     file["change"].as_str().unwrap_or_default(),
-                    file["path"].as_str().unwrap_or_default(),
+                    display_path(file["path"].as_str().unwrap_or_default()),
                     file["size"].as_u64().unwrap_or(0),
                 ));
             }
@@ -276,7 +311,10 @@ pub fn review_card(f: &CardFacts<'_>) -> (String, serde_json::Value) {
                 "\nConflicts ({n_conflicts}): the Space changed these files too, so they cannot be applied:\n"
             ));
             for path in paths {
-                text.push_str(&format!("  {}\n", path.as_str().unwrap_or_default()));
+                text.push_str(&format!(
+                    "  {}\n",
+                    display_path(path.as_str().unwrap_or_default())
+                ));
             }
             if n_conflicts > paths.len() {
                 text.push_str(&format!("  and {} more\n", n_conflicts - paths.len()));
@@ -865,8 +903,21 @@ pub(crate) fn erase_copies_in(
     Ok(())
 }
 
-/// At start: removes every Space tree that has no Space row. A copy's files are written before
-/// its rows, so a crash between the two leaves a tree with no job and no Space (BG-R6).
+/// The file the copy step writes in a copy's tree before any of its files, so the sweep can tell
+/// a copy's tree from any other. It sits in the tree's root, beside `HEAD` and `manifests/`,
+/// outside every manifest.
+pub(crate) const COPY_MARKER: &str = ".background-copy";
+
+/// Writes [`COPY_MARKER`] for a tree the copy step is about to fill.
+pub(crate) fn mark_copy_tree(layout: &Drive9Layout, copy_space_id: &str) -> std::io::Result<()> {
+    let dir = layout.workspace_dir(copy_space_id);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(COPY_MARKER), b"background copy\n")
+}
+
+/// At start: removes every tree the background copy step created that has no Space row and no
+/// job. A copy's files are written before its rows, so a crash between the two leaves a marked
+/// tree with neither (BG-R6). A tree without the marker is never touched, whatever it holds.
 /// Returns how many went. A failed lookup keeps the tree: only a clear "no row" deletes.
 pub fn sweep_orphan_copies(store: &SqliteWorkflowStore, layout: &Drive9Layout) -> usize {
     let Ok(entries) = std::fs::read_dir(layout.workspaces_dir()) else {
@@ -878,6 +929,10 @@ pub fn sweep_orphan_copies(store: &SqliteWorkflowStore, layout: &Drive9Layout) -
             continue;
         };
         if !crate::spaces::is_space_id(&name) {
+            continue;
+        }
+        let marked = entry.path().join(COPY_MARKER);
+        if !std::fs::symlink_metadata(&marked).is_ok_and(|m| m.is_file()) {
             continue;
         }
         let known = store.connection.lock().ok().and_then(|c| {
@@ -937,7 +992,10 @@ pub fn decide(
 ) -> Result<Option<(ApprovalRecord, StoredApproval)>, OrchestratorError> {
     let stored = match store.get_approval_for_owner(d.request_id, d.user_id) {
         Ok(stored) if is_review_gate(&stored) => stored,
-        _ => return Ok(None),
+        // Not a review gate, or not there for this person: the playbook path decides it.
+        Ok(_) | Err(OrchestratorError::ApprovalNotFound(_)) => return Ok(None),
+        // A store error is not "not found": it must not send a gate down the playbook path.
+        Err(e) => return Err(e),
     };
     if !stored.published {
         return Err(OrchestratorError::ApprovalNotFound(
