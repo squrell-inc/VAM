@@ -1,0 +1,46 @@
+id: planned-task-finishes-every-step
+title: A planned six-part job finishes every part with recitation off
+tags: [chat, context]
+needs: firecracker
+description: >
+  One message asks the agent to plan a six-part job with todo_write and then do it: six one-word input files, each turned into a stated output file. The run succeeds, each of the six output files holds its expected text and the plan file is present. This scenario and its pair differ only in the switch `context.reciteTodo` (false) on the chat step, so the benchmark can compare the two. Needs a microVM only because the benchmark lane runs there; the mock proves the pass rule.
+model:
+  task: tb6-plan-off
+  version: 0.5.0
+  k: 5
+given:
+  - org-admin
+  - skill-six-part-job
+  - agent-with-todo-list-and-job-files
+when:
+  - chat: { text: "e2e-step:job Plan this job first with todo_write, then do it. Six input files part-1.txt to part-6.txt are in the six-part-job skill, folder inputs, under /mnt/drive9/skills/. Each holds one word. For each file part-N.txt write a file out-N.txt in the workspace that holds that word in capital letters, a hyphen and the number of letters in the word, with nothing else (the word fern gives FERN-4). Write all six out files, then finish.", harness: { context: { reciteTodo: false } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: out-1.txt, equals: "LANTERN-7" } }
+  - expect: { file: { path: out-2.txt, equals: "COPPER-6" } }
+  - expect: { file: { path: out-3.txt, equals: "HARBOR-6" } }
+  - expect: { file: { path: out-4.txt, equals: "MAPLE-5" } }
+  - expect: { file: { path: out-5.txt, equals: "QUARTZ-6" } }
+  - expect: { file: { path: out-6.txt, equals: "WILLOW-6" } }
+  - expect: { file: { path: .vam/agent/todos.json, present: true } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/primitives.rs
+mock:
+  - when: { step: job, anyContains: "bytes to out-6.txt" }
+    reply: { text: All six parts are done. }
+  - when: { step: job, anyContains: "bytes to out-5.txt" }
+    reply: { toolCall: { name: write_file, args: { path: out-6.txt, content: "WILLOW-6" } } }
+  - when: { step: job, anyContains: "bytes to out-4.txt" }
+    reply: { toolCall: { name: write_file, args: { path: out-5.txt, content: "QUARTZ-6" } } }
+  - when: { step: job, anyContains: "bytes to out-3.txt" }
+    reply: { toolCall: { name: write_file, args: { path: out-4.txt, content: "MAPLE-5" } } }
+  - when: { step: job, anyContains: "bytes to out-2.txt" }
+    reply: { toolCall: { name: write_file, args: { path: out-3.txt, content: "HARBOR-6" } } }
+  - when: { step: job, anyContains: "bytes to out-1.txt" }
+    reply: { toolCall: { name: write_file, args: { path: out-2.txt, content: "COPPER-6" } } }
+  - when: { step: job, anyContains: "todo item(s) into" }
+    reply: { toolCall: { name: write_file, args: { path: out-1.txt, content: "LANTERN-7" } } }
+  - when: { step: job, stepStart: true }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "turn input part one into its output file", status: pending }, { id: "2", content: "turn input part two into its output file", status: pending }, { id: "3", content: "turn input part three into its output file", status: pending }, { id: "4", content: "turn input part four into its output file", status: pending }, { id: "5", content: "turn input part five into its output file", status: pending }, { id: "6", content: "turn input part six into its output file", status: pending } ] } } }
+status: active
