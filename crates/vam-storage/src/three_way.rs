@@ -211,6 +211,104 @@ pub fn apply_changes(
     Ok(files.into_values().collect())
 }
 
+/// A copy's fresh file list after Ask for changes (BG-R42, R43).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rebuilt {
+    /// The new list, sorted by path: main's latest files outside `.vam/` and `workspace/.vam/`
+    /// with the copy's changes put back on top, and the copy's own `.vam/` and `workspace/.vam/`
+    /// entries.
+    pub files: Vec<ManifestFile>,
+    /// Paths where the main Space changed the same file differently, or put a file where the copy
+    /// needs a folder (or the reverse): the copy's version was kept. Sorted.
+    pub overlaps: Vec<String>,
+    /// How many paths the copy changed against the base (the job's own changes, kept).
+    pub kept: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Main,
+    Copy,
+}
+
+/// The copy's new file list over the main Space's latest files (BG-R42, R43): every path the
+/// copy changed against `base` takes the copy's version (or is removed where the copy deleted
+/// it); every other path outside `.vam/` is main's; the copy's own `.vam/` and `workspace/.vam/`
+/// entries come from the copy. A path both sides changed to different content is an overlap, and
+/// so is a file on one side where the other needs a folder: the copy's path stays, main's goes.
+/// Pure: no chunk is read or written.
+pub fn rebuild_copy(
+    base: &[ManifestFile],
+    copy: &[ManifestFile],
+    main: &[ManifestFile],
+) -> Rebuilt {
+    let (b_map, c_map, m_map) = (by_path(base), by_path(copy), by_path(main));
+    let mut paths: Vec<&str> = b_map
+        .keys()
+        .chain(c_map.keys())
+        .chain(m_map.keys())
+        .copied()
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+
+    let mut files: BTreeMap<String, (ManifestFile, Side)> = BTreeMap::new();
+    let mut overlaps: Vec<String> = Vec::new();
+    let mut kept = 0usize;
+    for path in paths {
+        let (b, c, m) = (b_map.get(path), c_map.get(path), m_map.get(path));
+        if same(c, b) {
+            // The copy left it alone: main's own (nothing when main has none).
+            if let Some(m) = m {
+                files.insert(path.to_string(), ((**m).clone(), Side::Main));
+            }
+            continue;
+        }
+        kept += 1;
+        if !same(m, b) && !same(c, m) {
+            overlaps.push(path.to_string());
+        }
+        if let Some(c) = c {
+            files.insert(path.to_string(), ((**c).clone(), Side::Copy));
+        }
+    }
+    // The copy's own `.vam/` and `workspace/.vam/`: its conversation and notes, never main's.
+    for f in copy.iter().filter(|f| !outside_vam(&f.path)) {
+        files.insert(f.path.clone(), (f.clone(), Side::Copy));
+    }
+    // A file where the other side needs a folder: the copy's path is kept.
+    let mut drop: Vec<String> = Vec::new();
+    for (path, (_, side)) in &files {
+        let mut end = 0;
+        while let Some(slash) = path[end..].find('/') {
+            end += slash;
+            let folder = &path[..end];
+            if let Some((_, folder_side)) = files.get(folder) {
+                match (*folder_side, *side) {
+                    (Side::Main, Side::Copy) => drop.push(folder.to_string()),
+                    (Side::Copy, Side::Main) => drop.push(path.clone()),
+                    _ => {
+                        end += 1;
+                        continue;
+                    }
+                }
+                overlaps.push(folder.to_string());
+            }
+            end += 1;
+        }
+    }
+    for path in drop {
+        files.remove(&path);
+    }
+    overlaps.sort();
+    overlaps.dedup();
+    Rebuilt {
+        files: files.into_values().map(|(f, _)| f).collect(),
+        overlaps,
+        kept,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,5 +574,121 @@ mod tests {
         let copy = vec![file("a/c", &["c"])];
         let got = apply_changes(&main, &copy, &[change("a/c", ChangeKind::Added)]);
         assert_eq!(got, Err(ApplyError::Collision(vec!["a".to_string()])));
+    }
+
+    #[test]
+    fn rebuild_copy_keeps_its_changes_over_latest_main() {
+        let base = vec![
+            file("same.txt", &["s"]),
+            file("copy-edit.txt", &["a"]),
+            file("copy-gone.txt", &["g"]),
+            file("main-edit.txt", &["m0"]),
+        ];
+        let copy = vec![
+            file(".vam/threads/t/log", &["copy-log"]),
+            file("workspace/.vam/agent/obs", &["copy-obs"]),
+            file("same.txt", &["s"]),
+            file("copy-edit.txt", &["c"]),
+            file("copy-new.txt", &["n"]),
+            file("main-edit.txt", &["m0"]),
+        ];
+        let main = vec![
+            file(".vam/threads/t/log", &["main-log"]),
+            file("workspace/.vam/agent/obs", &["main-obs"]),
+            file("same.txt", &["s"]),
+            file("copy-edit.txt", &["a"]),
+            file("copy-gone.txt", &["g"]),
+            file("main-edit.txt", &["m1"]),
+            file("main-new.txt", &["x"]),
+        ];
+        let got = rebuild_copy(&base, &copy, &main);
+        let by: BTreeMap<&str, &[String]> = got
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.chunks.as_slice()))
+            .collect();
+        let chunk = |c: &str| vec![c.to_string()];
+        // The copy's own `.vam` entries, never main's.
+        assert_eq!(by[".vam/threads/t/log"], chunk("copy-log").as_slice());
+        assert_eq!(by["workspace/.vam/agent/obs"], chunk("copy-obs").as_slice());
+        // The copy's changes sit on top: edited, added, deleted.
+        assert_eq!(by["copy-edit.txt"], chunk("c").as_slice());
+        assert_eq!(by["copy-new.txt"], chunk("n").as_slice());
+        assert!(!by.contains_key("copy-gone.txt"));
+        // Main's latest files everywhere else.
+        assert_eq!(by["main-edit.txt"], chunk("m1").as_slice());
+        assert_eq!(by["main-new.txt"], chunk("x").as_slice());
+        assert_eq!(by["same.txt"], chunk("s").as_slice());
+        // Three paths are the copy's own changes; none was changed on both sides.
+        assert_eq!(got.kept, 3);
+        assert!(got.overlaps.is_empty());
+        let paths: Vec<_> = got.files.iter().map(|f| f.path.as_str()).collect();
+        let mut sorted = paths.clone();
+        sorted.sort_unstable();
+        assert_eq!(paths, sorted);
+    }
+
+    #[test]
+    fn rebuild_lists_overlaps_copy_wins() {
+        let base = vec![
+            file("both.txt", &["a"]),
+            file("copy-gone-main-edit.txt", &["a"]),
+            file("copy-edit-main-gone.txt", &["a"]),
+            file("same-both.txt", &["a"]),
+        ];
+        let copy = vec![
+            file("both.txt", &["c"]),
+            file("same-both.txt", &["x"]),
+            file("copy-edit-main-gone.txt", &["c"]),
+            file("added.txt", &["c"]),
+            file("notes/today.txt", &["t"]),
+            file("plain", &["p"]),
+        ];
+        let main = vec![
+            file("both.txt", &["m"]),
+            file("copy-gone-main-edit.txt", &["m"]),
+            file("same-both.txt", &["x"]),
+            file("added.txt", &["m"]),
+            // A file where the copy needs a folder, and the reverse.
+            file("notes", &["n"]),
+            file("plain/inner.txt", &["i"]),
+        ];
+        let got = rebuild_copy(&base, &copy, &main);
+        assert_eq!(
+            got.overlaps,
+            vec![
+                "added.txt",
+                "both.txt",
+                "copy-edit-main-gone.txt",
+                "copy-gone-main-edit.txt",
+                "notes",
+                "plain",
+            ]
+        );
+        let by: BTreeMap<&str, &[String]> = got
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.chunks.as_slice()))
+            .collect();
+        let chunk = |c: &str| vec![c.to_string()];
+        // The copy's version wins on every overlap.
+        assert_eq!(by["both.txt"], chunk("c").as_slice());
+        assert_eq!(by["added.txt"], chunk("c").as_slice());
+        assert_eq!(by["copy-edit-main-gone.txt"], chunk("c").as_slice());
+        assert!(!by.contains_key("copy-gone-main-edit.txt"));
+        // Same content on both sides is not an overlap.
+        assert_eq!(by["same-both.txt"], chunk("x").as_slice());
+        // A file and a folder never share a name: the copy's path stays, main's goes.
+        assert_eq!(by["notes/today.txt"], chunk("t").as_slice());
+        assert!(!by.contains_key("notes"));
+        assert_eq!(by["plain"], chunk("p").as_slice());
+        assert!(!by.contains_key("plain/inner.txt"));
+        // The result can be written as a manifest: no file is a folder of another.
+        let clash = got.files.iter().any(|f| {
+            got.files
+                .iter()
+                .any(|g| g.path.starts_with(&format!("{}/", f.path)))
+        });
+        assert!(!clash);
     }
 }

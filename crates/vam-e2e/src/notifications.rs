@@ -600,7 +600,10 @@ impl Engine {
             Step::Expect(e) if e.approval.as_deref() == Some("pending")
                 || e.gate.as_deref() == Some("pending")
         );
-        let decided = matches!(st, Step::Approve(_) | Step::Deny(_) | Step::DecideGate(_));
+        let decided = matches!(
+            st,
+            Step::Approve(_) | Step::Deny(_) | Step::DecideGate(_) | Step::Submit(_)
+        );
         if !parked && !decided {
             return;
         }

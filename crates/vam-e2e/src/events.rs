@@ -6,6 +6,7 @@ pub const PREFIX: &str = "vam.v1.";
 
 pub const KNOWN_EVENTS: &[&str] = &[
     "background.discarded",
+    "background.record",
     "background.review_ready",
     "background.started",
     "card.skipped",
