@@ -39,5 +39,4 @@ mock:
     reply: { toolCall: { name: find_tools, args: { query: "exchange rate currency" } } }
   - when: { step: find, stepStart: true }
     reply: { text: No find_tools or no connection line. }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active

@@ -33,5 +33,4 @@ mock:
     reply: { toolCall: { name: find_tools, args: { query: zeppelin } } }
   - when: { step: none, stepStart: true }
     reply: { text: No find_tools. }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active

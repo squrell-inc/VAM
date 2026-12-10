@@ -82,7 +82,7 @@ R5, R8, R11, R12.
 | Wave | Items | Turns green | Requirements | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
 | W0 | 12-tool mock MCP server piece; S1-S7 as `pending` with `expectFail { step, class: product }` (S2 `active`) | none (red for the right reason) | all, as tests | Sonnet 5.5 medium | 45 min | spec | `CI: scenarios=<S1..S7 ids>` | [ ] | |
-| W1 | TS1.1 switch free + profiles off (R1); TS1.2 built-in name, policy, catalog gate (R2); TS1.3 guest hold-back, prompt lines, `find_tools` BM25 + `select:`, answers, errors, direct calls, resume replay, clearing (R3-R12); TS1.4 docs (R13). Flip S1-S7 `active`, TS-R `met` | S1-S7 | TS-R1 to R13 | Sonnet 5.5 high | 2 h | W0 | W0 line plus `tests=workspace` (vam-spec, vam-security change) | [ ] | |
+| W1 | TS1.1 switch free + profiles off (R1); TS1.2 built-in name, policy, catalog gate (R2); TS1.3 guest hold-back, prompt lines, `find_tools` BM25 + `select:`, answers, errors, direct calls, resume replay, clearing (R3-R12); TS1.4 docs (R13). Flip S1-S7 `active`, TS-R `met` | S1-S7 | TS-R1 to R13 | Sonnet 5.5 high | 2 h | W0 | W0 line plus `tests=workspace` (vam-spec, vam-security change) | [x] | |
 
 Reviewer: Sonnet 5.5 high (TS-R10 is a security requirement). Cost: two PRs into the lane, fast
 tier plus seven process scenarios; W1 runs the workspace tests once.
@@ -99,3 +99,4 @@ tier plus seven process scenarios; W1 runs the workspace tests once.
 
 | Date | Wave | PR | Scenarios green/red | Fix cycles | Wall |
 |---|---|---|---|---|---|
+| 2026-12-10 | W1 | (local commit, push after W0 merges) | 7/0 (S1-S7 green on the process lane) | 0 | about 1 h 10 min (disk filled once, cleared ts-w0 target) |
