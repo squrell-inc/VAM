@@ -14,7 +14,7 @@ use vam_orchestrator::api::{self, AppState};
 use vam_orchestrator::daemon::DaemonConfig;
 use vam_orchestrator::manager::{
     drive9_layout, drive9_runtime, net_pool_for_runtime, run_manager_loop, sweep_active_duration,
-    sweep_expired_approvals, sweep_keep_warm, SessionManager,
+    sweep_expired_approvals, sweep_keep_warm_with, SessionManager,
 };
 use vam_orchestrator::reconcile::run_startup_reconciliation;
 use vam_orchestrator::secrets::SecretsVault;
@@ -1026,6 +1026,32 @@ async fn main() {
         }
     });
 
+    // Suspend at park (SU-R1, R2): off unless `VAMD_SUSPEND` is on. The memory file's key comes
+    // from the same master key the secrets vault uses. A node that cannot read it parks as before.
+    let suspend_park = {
+        let settings = vam_orchestrator::suspend::Settings::from_env();
+        if settings.enabled {
+            match vam_orchestrator::secrets::load_or_create_master_key(db_path) {
+                Ok(master_key) => {
+                    tracing::info!(
+                        "[vamd] suspend on: ttl {}s, node limit {} bytes",
+                        settings.ttl_secs,
+                        settings.max_bytes
+                    );
+                    Some(vam_orchestrator::suspend::ParkConfig {
+                        settings,
+                        master_key,
+                    })
+                }
+                Err(e) => {
+                    tracing::error!("[vamd] suspend off: the master key is not readable: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    };
     let store_sweeper = store.clone();
     let sweeper_layout = drive9_layout();
     let idle_ttl_secs = config.session_idle_ttl_secs;
@@ -1148,7 +1174,14 @@ async fn main() {
                     Err(e) => tracing::error!("[vamd] grant expiry sweeper join error: {}", e),
                 }
             }
-            match sweep_keep_warm(&store_sweeper, &manager_sweeper, &sweeper_layout).await {
+            match sweep_keep_warm_with(
+                &store_sweeper,
+                &manager_sweeper,
+                &sweeper_layout,
+                suspend_park.as_ref(),
+            )
+            .await
+            {
                 Ok(0) => {}
                 Ok(parked) => {
                     tracing::info!("[vamd] parked {} run(s) after keep-warm", parked);

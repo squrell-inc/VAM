@@ -11,7 +11,9 @@
 //!   HKDF-SHA256(node master key, salt = run hash). The plaintext is removed once the encrypted
 //!   file is in place.
 //!
-//! Nothing here is called from park or resume yet, and nothing changes while `VAMD_SUSPEND` is off.
+//! The park (`manager::sweep_keep_warm_with`, SU-R2) writes a snapshot with these helpers when
+//! `VAMD_SUSPEND` is on and the run is eligible ([`check_eligible`], SU-R5). Nothing changes while
+//! the switch is off. Nothing here is called from resume yet.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -33,6 +35,10 @@ pub const SUSPEND_DIR: &str = "suspend";
 pub const MEMORY_ENC_FILE: &str = "vm_mem.bin.enc";
 /// Name of the plaintext memory file the VMM writes (removed once encrypted).
 pub const MEMORY_FILE: &str = "vm_mem.bin";
+/// Name of the VM state file inside a snapshot folder.
+pub const STATE_FILE: &str = "vm_state.bin";
+/// Name of the session's own data disk image inside a snapshot folder, kept unchanged.
+pub const DISK_FILE: &str = "disk.ext4";
 
 const ENV_ENABLED: &str = "VAMD_SUSPEND";
 const ENV_TTL: &str = "VAMD_SUSPEND_TTL_SECS";
@@ -445,6 +451,148 @@ pub fn sweep(
     Ok(rows + sweep_orphan_folders(&connection, drive9_root)?)
 }
 
+// ---- park: eligibility and bookkeeping (SU-R2, R5) ------------------------------------------
+
+/// Why a run parks the old way instead of being suspended (SU-R5). `Display` is the reason text:
+/// it is logged at info level, and the receipt line is `suspend skipped: <reason>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Skip {
+    ProcessMode,
+    AppSession,
+    StorageProfile(String),
+    BackgroundWork,
+    /// The node's snapshots plus this one would pass `VAMD_SUSPEND_MAX_BYTES`.
+    NodeFull {
+        used: u64,
+        estimate: u64,
+        limit: u64,
+    },
+    /// Something the write needs is missing (the image, the golden key, the master key).
+    Unavailable(String),
+}
+
+impl std::fmt::Display for Skip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Skip::ProcessMode => write!(f, "process mode"),
+            Skip::AppSession => write!(f, "app session"),
+            Skip::StorageProfile(profile) => {
+                write!(f, "storage profile {profile} (only default suspends)")
+            }
+            Skip::BackgroundWork => write!(f, "a background process or worker is running"),
+            Skip::NodeFull {
+                used,
+                estimate,
+                limit,
+            } => write!(
+                f,
+                "node snapshot limit (VAMD_SUSPEND_MAX_BYTES {limit}; {used} used, about {estimate} more)"
+            ),
+            Skip::Unavailable(what) => write!(f, "{what}"),
+        }
+    }
+}
+
+/// What the eligibility check looks at.
+#[derive(Debug, Clone)]
+pub struct ParkFacts<'a> {
+    /// The node runs process guests, not microVMs.
+    pub process_mode: bool,
+    /// `sessions.origin` of the parked session.
+    pub origin: &'a str,
+    pub storage_profile: &'a str,
+    /// A background process or worker is running in the guest.
+    pub background_work: bool,
+    /// Bytes the node's snapshots already hold.
+    pub node_bytes: u64,
+    /// What this snapshot would add (guest memory plus the disk image).
+    pub estimate_bytes: u64,
+}
+
+/// SU-R5: `Ok` when the run may be suspended, otherwise the first reason it may not.
+pub fn check_eligible(settings: &Settings, facts: &ParkFacts<'_>) -> Result<(), Skip> {
+    if facts.process_mode {
+        return Err(Skip::ProcessMode);
+    }
+    if facts.origin == "app" {
+        return Err(Skip::AppSession);
+    }
+    if facts.storage_profile != "default" {
+        return Err(Skip::StorageProfile(facts.storage_profile.to_string()));
+    }
+    if facts.background_work {
+        return Err(Skip::BackgroundWork);
+    }
+    if facts.node_bytes.saturating_add(facts.estimate_bytes) > settings.max_bytes {
+        return Err(Skip::NodeFull {
+            used: facts.node_bytes,
+            estimate: facts.estimate_bytes,
+            limit: settings.max_bytes,
+        });
+    }
+    Ok(())
+}
+
+/// The vm size as the row keeps it: `<vcpu>x<memory MiB>`, as `VAMD_VM_SIZES` writes a class.
+pub fn vm_size_text(vcpu: u8, mem_mib: usize) -> String {
+    format!("{vcpu}x{mem_mib}")
+}
+
+/// The bytes the node's snapshot rows hold.
+pub fn total_bytes(store: &SqliteWorkflowStore) -> Result<u64, OrchestratorError> {
+    let connection = lock(store)?;
+    let total: i64 = connection.query_row(
+        "SELECT COALESCE(SUM(bytes), 0) FROM run_suspend",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(total).unwrap_or(0))
+}
+
+/// Sets the `workspace_head` of a row still being written (the head is known only after the
+/// settle). False when the run has no `WRITING` row.
+pub fn record_head(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    workspace_head: &str,
+) -> Result<bool, OrchestratorError> {
+    let connection = lock(store)?;
+    let changed = connection.execute(
+        "UPDATE run_suspend SET workspace_head = ?2 WHERE run_id = ?1 AND state = 'WRITING'",
+        params![run_id, workspace_head],
+    )?;
+    Ok(changed == 1)
+}
+
+/// The size of the files directly inside a snapshot folder.
+pub fn dir_bytes(dir: &Path) -> Result<u64, OrchestratorError> {
+    let mut total = 0u64;
+    for entry in fs::read_dir(dir)? {
+        let meta = entry?.metadata()?;
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    Ok(total)
+}
+
+/// What the keep-warm sweep needs to write snapshots: the operator's settings and the node's
+/// secrets master key (the key the memory file's key derives from, SU-R3).
+#[derive(Clone)]
+pub struct ParkConfig {
+    pub settings: Settings,
+    pub master_key: [u8; 32],
+}
+
+impl std::fmt::Debug for ParkConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParkConfig")
+            .field("settings", &self.settings)
+            .field("master_key", &"<redacted>")
+            .finish()
+    }
+}
+
 // ---- encryption ------------------------------------------------------------------------------
 
 fn hmac(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], OrchestratorError> {
@@ -724,6 +872,101 @@ mod tests {
 
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    fn facts<'a>() -> ParkFacts<'a> {
+        ParkFacts {
+            process_mode: false,
+            origin: "run",
+            storage_profile: "default",
+            background_work: false,
+            node_bytes: 0,
+            estimate_bytes: 1024,
+        }
+    }
+
+    fn on(max_bytes: u64) -> Settings {
+        Settings {
+            enabled: true,
+            ttl_secs: 60,
+            max_bytes,
+        }
+    }
+
+    #[test]
+    fn each_ineligible_reason_is_named() {
+        assert_eq!(check_eligible(&on(1024), &facts()), Ok(()));
+        let cases: [(ParkFacts<'_>, Skip, &str); 5] = [
+            (
+                ParkFacts {
+                    process_mode: true,
+                    ..facts()
+                },
+                Skip::ProcessMode,
+                "process mode",
+            ),
+            (
+                ParkFacts {
+                    origin: "app",
+                    ..facts()
+                },
+                Skip::AppSession,
+                "app session",
+            ),
+            (
+                ParkFacts {
+                    storage_profile: "fast",
+                    ..facts()
+                },
+                Skip::StorageProfile("fast".into()),
+                "storage profile fast (only default suspends)",
+            ),
+            (
+                ParkFacts {
+                    background_work: true,
+                    ..facts()
+                },
+                Skip::BackgroundWork,
+                "a background process or worker is running",
+            ),
+            (
+                ParkFacts {
+                    node_bytes: 1,
+                    ..facts()
+                },
+                Skip::NodeFull {
+                    used: 1,
+                    estimate: 1024,
+                    limit: 1024,
+                },
+                "node snapshot limit (VAMD_SUSPEND_MAX_BYTES 1024; 1 used, about 1024 more)",
+            ),
+        ];
+        for (facts, skip, text) in cases {
+            let got = check_eligible(&on(1024), &facts).unwrap_err();
+            assert_eq!(got, skip);
+            assert_eq!(got.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn park_bookkeeping_counts_and_records_head() {
+        let store = store();
+        let dir = tempfile::tempdir().unwrap();
+        let begin = |run: &str| begin_write(&store, dir.path(), &snapshot(run, 99), 5).unwrap();
+        let one = begin("run-a");
+        fs::write(one.join(DISK_FILE), [0u8; 100]).unwrap();
+        assert!(record_head(&store, "run-a", "head-2").unwrap());
+        assert!(mark_suspended(&store, "run-a", dir_bytes(&one).unwrap()).unwrap());
+        assert_eq!(total_bytes(&store).unwrap(), 100);
+        assert_eq!(
+            get(&store, "run-a").unwrap().unwrap().workspace_head,
+            "head-2"
+        );
+        // The head of a run that is not being written is not changed.
+        assert!(!record_head(&store, "run-a", "head-3").unwrap());
+        assert!(!record_head(&store, "run-b", "head-3").unwrap());
+        assert_eq!(vm_size_text(2, 512), "2x512");
     }
 
     #[test]
