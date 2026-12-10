@@ -635,6 +635,10 @@ pub struct DecideOpts {
     pub via: Option<crate::engine::notifications::Via>,
     /// On `approve`: decide AMENDED with these argument values (`amendedArgs`).
     pub amend: Option<BTreeMap<String, serde_yaml::Value>>,
+    /// Decide the newest pending gate with this step id, across the scenario's runs, instead of
+    /// a tool approval: `approve` gives APPROVED and `deny` gives REJECTED. Not with `always`
+    /// or `amend`.
+    pub gate: Option<String>,
 }
 
 impl Decide {
