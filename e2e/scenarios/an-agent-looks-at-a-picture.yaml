@@ -1,0 +1,60 @@
+id: an-agent-looks-at-a-picture
+title: "An agent looks at a large picture, scaled down, and a text file is not an image"
+description: >
+  The agent saves a 3000x2000 PNG and looks at it with view_page: it comes back scaled to 1568x1045 px. view_page on a text file is refused with unsupported_type.
+  The model record lets the mock model read images.
+tags: [workspace]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-file-and-view-tools
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/models/mock-model, status: 200, body: {"provider": "mock", "modelName": "mock-model", "displayName": "Mock model", "inputModalities": ["text", "image"], "outputModalities": ["text"], "contextWindow": 64000, "supportsTools": true, "supportsStructuredOutput": true, "prices": {"inputMicro": 0, "outputMicro": 0, "cacheReadMicro": 0, "cacheWriteMicro": 0}, "enabled": true} }
+  - chat: "e2e-step:write-photo Save photo.png"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-note Save notes.txt", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:look Look at photo.png", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:look-text Look at notes.txt", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Image photo.png, 1568x1045 px." } }
+  - expect: { thread: { role: tool, contains: "unsupported_type" } }
+  - identity-request: { as: admin, credential: key, method: delete, path: /v1/node/models/mock-model, status: 200 }
+guards:
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-inference/src/provider.rs
+  - vam:crates/vam-doc
+  - vam:proto/vam/v1/inference.proto
+mock:
+  - when: { step: write-photo, afterTool: write_file }
+    reply: { text: done }
+  - when: { step: write-photo }
+    reply:
+      toolCall:
+        name: write_file
+        args: {"path": "photo.png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAC7gAAAfQAgMAAAAvfPqpAAAADFBMVEXIHh4eoDwePMjmyChyJ9+MAAAVcUlEQVR42u3SQQEAAAQEMCWVVJIY97BlWBUJTYJ4uuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uumOe7rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66I57uuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vumKe77uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+6Ip7vu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orjvm6a47uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuO+Lprju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrrju6647uuqO77uiuO7rrjnm6647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66647uuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vuuqO77uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K677uiuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuuuO7rrju66o7vu6K47uuv+sfuQsCTorrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orjvm6a47uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66667ebrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rrrju66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66455uuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuutunu66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+66o7vu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uumOe7rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqbp7vu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orrvu6K47uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77pinu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7orju6647uuqO77uiuu+7m6a47uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju66647uuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuuuO7rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77rqju+7orju6647uuqO77g8d9rrpSz187aIAAAAASUVORK5CYII="}
+  - when: { step: write-note, afterTool: write_file }
+    reply: { text: done }
+  - when: { step: write-note }
+    reply:
+      toolCall:
+        name: write_file
+        args: {"path": "notes.txt", "content": "Plain text, not a picture.\n"}
+  - when: { step: look, afterTool: view_page }
+    reply: { text: done }
+  - when: { step: look }
+    reply:
+      toolCall:
+        name: view_page
+        args: {"path": "photo.png"}
+  - when: { step: look-text, afterTool: view_page }
+    reply: { text: done }
+  - when: { step: look-text }
+    reply:
+      toolCall:
+        name: view_page
+        args: {"path": "notes.txt"}
+status: pending
+expectFail: { step: when.6, class: product }

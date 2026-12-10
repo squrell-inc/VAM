@@ -5,7 +5,7 @@ Run: python3 make_fixtures.py   (writes next to this script, plus manifest.txt w
 sha256 and base64 for inlining in scenario mock args).
 Needs reportlab, pypdf, python-docx, python-pptx, openpyxl.
 """
-import base64, datetime as dt, hashlib, io, os, zipfile
+import base64, datetime as dt, hashlib, io, os, struct, zipfile, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXED = dt.datetime(2026, 1, 1, 0, 0, 0)
@@ -198,6 +198,31 @@ def make_zip():
     return b.getvalue()
 
 
+def make_photo(w=3000, h=2000):
+    """3000x2000 PNG, 2-bit palette, four flat colour blocks (about 5 KiB), deterministic."""
+    colours = [(200, 30, 30), (30, 160, 60), (30, 60, 200), (230, 200, 40)]
+    def row(top):
+        px = [(top * 2) + (x * 2 // w) for x in range(w)]
+        bits = bytearray()
+        for i in range(0, w, 4):
+            b = 0
+            for p in px[i:i + 4]:
+                b = (b << 2) | p
+            bits.append(b)
+        return b"\x00" + bytes(bits)
+
+    raw = b"".join(row(y * 2 // h) for y in range(h))
+
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 2, 3, 0, 0, 0)
+    plte = b"".join(bytes(c) for c in colours)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"PLTE", plte)
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
 def main():
     pdf3 = make_pdf3()
     files = {
@@ -209,6 +234,7 @@ def main():
         "truncated.pdf": pdf3[: len(pdf3) // 2],
         "locked.pdf": make_encrypted(pdf3),
         "scan.pdf": make_pdf_imageonly(),
+        "photo.png": make_photo(),
     }
     lines = []
     for n, d in files.items():
