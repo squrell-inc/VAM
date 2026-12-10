@@ -3,7 +3,7 @@ id: the-app-stream-carries-a-runs-events-live
 title: The app stream carries a run's events live
 tags: [chat]
 needs: process
-status: pending
+status: active
 description: >
   A member opens `GET /v1/stream` (200, `text/event-stream`, no-cache), then starts a task that writes a board. The stream delivers the run's `plan.snapshot` and its `run.completed` as SSE events with an `id` and `data` of `{runId, payload}`. Red today: the route does not exist.
 given:
@@ -25,4 +25,3 @@ mock:
     reply: { text: planned }
   - when: { step: plan }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: collect-the-figures-12, status: pending }, { id: "2", content: draft-the-summary-12, status: pending } ] } } }
-expectFail: { step: when.0, class: product }

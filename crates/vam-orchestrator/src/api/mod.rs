@@ -57,6 +57,7 @@ pub mod skill_packages;
 pub mod space_upgrade;
 pub mod spaces;
 mod stop;
+pub mod stream;
 pub mod telemetry_stream;
 pub mod threads;
 pub mod users_admin;
@@ -280,6 +281,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/terminate", post(terminate_session))
         .route("/v1/sessions/{id}/snapshots", post(create_snapshot))
         .route("/v1/sessions/restore", post(restore_session))
+        .route("/v1/stream", get(stream::get_stream))
         .route("/v1/runs", post(create_run).get(list_runs))
         // Catch-all so run URNs with slashes (`urn:vam:run:registry/ns/name`) match.
         // Axum 0.6 wildcards must be the last path segment, so /events and /cancel

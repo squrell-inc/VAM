@@ -10946,6 +10946,100 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream the signed-in person's run events (server-sent events)
+         * @description One long-lived `text/event-stream` of the caller's own runs, for the signed-in app. Read it
+         *     with `fetch` and a streaming body and the bearer header (a browser `EventSource` cannot send
+         *     `Authorization`). Polling `GET /v1/runs/{urn}/events` and `GET /v1/notifications/summary`
+         *     keeps working and is the fall-back when the stream cannot open.
+         *
+         *     People only: a user token (login session or personal key) holding the scope that reads runs
+         *     (`runs:write`, as `GET /v1/runs/{urn}/events` needs). An App key is refused with 403
+         *     `app_keys_not_supported`. The stream never carries another person's run, and never a run of a
+         *     shared App.
+         *
+         *     Each stored event of the caller's runs is one message: `id` is the event's outbox sequence
+         *     (the same `sequence` the events read returns), `event` is its type (`vam.v1.plan.snapshot`),
+         *     and `data` is `{"runId": "<run urn>", "payload": <stored payload>}` (the payload parsed as
+         *     JSON when it is JSON, otherwise one string). A change to one of the caller's notifications
+         *     is a live-only `notifications.changed` message with no `id` and `data` `{}`; re-read
+         *     `GET /v1/notifications/summary` on it and after every reconnect. A comment line
+         *     (`: keep-alive`) goes out every 20 seconds.
+         *
+         *     Resume: send `Last-Event-ID: <last id seen>` (or `?after=<seq>`; the header wins). The
+         *     stream first sends the caller's stored events after that sequence in order, then live
+         *     events, each once. With no cursor it carries live events only. If more than 1,000 events
+         *     are waiting, the first is older than 24 hours, or the cursor is beyond the end of the
+         *     outbox, the stream sends one `stream.reset` message (`id` and `data.latest` are the newest
+         *     sequence) instead of the replay; reload with REST, then read on. A client that reads too
+         *     slowly gets the same message and its backlog is dropped.
+         *
+         *     A person holds at most 4 open streams; opening a 5th closes the oldest. A token that
+         *     expires or is revoked ends its stream at the next event or heartbeat.
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Resume after this event id. `Last-Event-ID` wins when both are sent. */
+                    after?: number;
+                };
+                header?: {
+                    /** @description The last event id the client saw. */
+                    "Last-Event-ID"?: number;
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description An open event stream (`Cache-Control: no-cache`). */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": string;
+                    };
+                };
+                /** @description `Last-Event-ID` or `after` is not an event id. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The token lacks the run-read scope, or is an App key (`app_keys_not_supported`). */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs": {
         parameters: {
             query?: never;

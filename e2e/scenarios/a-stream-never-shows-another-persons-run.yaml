@@ -3,7 +3,7 @@ id: a-stream-never-shows-another-persons-run
 title: A stream never shows another person's run
 tags: [chat]
 needs: process
-status: pending
+status: active
 description: >
   Two members each hold a stream open and each run a task. Each stream carries `run.completed` for its own member's run and never one for the other's. Red today: the route does not exist.
 given:
@@ -28,4 +28,3 @@ guards:
 mock:
   - when: { step: hi, stepStart: true }
     reply: { text: "Hello." }
-expectFail: { step: when.0, class: product }

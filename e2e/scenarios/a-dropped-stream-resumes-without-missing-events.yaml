@@ -3,7 +3,7 @@ id: a-dropped-stream-resumes-without-missing-events
 title: A dropped stream resumes from the last id without missing events
 tags: [chat]
 needs: process
-status: pending
+status: active
 description: >
   The stream sees the first run's `plan.snapshot` and the member keeps its id, then the connection drops. A second run on the same thread moves a step while no stream is open. Reopened with `Last-Event-ID`, the stream sends the missed `plan.snapshot` version 2 and `plan.step` exactly once, and does not send version 1 again. Red today: the route does not exist.
 given:
@@ -35,4 +35,3 @@ mock:
     reply: { text: moved }
   - when: { step: advance }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: collect-the-figures-13, status: completed } ] } } }
-expectFail: { step: when.0, class: product }
