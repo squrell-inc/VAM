@@ -139,8 +139,8 @@ docs left untouched here).
   (`:536`, a second parser used by tests). Both read only `delta.content` and
   `delta.tool_calls`; `reasoning` / `reasoning_content` are silently dropped.
   `build_openai_body` (`:941`) sends `temperature` and `max_tokens` from
-  `ModelPreference`, never `tool_choice` or an effort field. Anthropic drops
-  thinking deltas (`:1362`) and must never send `tool_choice` or `temperature`
+  `ModelPreference`, never `tool_choice` or an effort field. Anthropic kept
+  no thinking until HB3 (now kept, stored on the host and replayed) and must never send `tool_choice` or `temperature`
   (`:1064`, current Claude models reject them).
 - Wire: `InferenceResponseChunk` (`proto/vam/v1/inference.proto:58`) has no
   reasoning field; `ChatMessage` has none; `ContextHint.reason` is a free
@@ -283,8 +283,8 @@ Paid run (wave 5, **owner's word**, within the owner's approved budget, on a KVM
       entry's disable parameter; `keep` per Q6. Tool-call markup found inside
       reasoning is recorded and counted, never silently lost; the entry of a
       model that does this has thinking `off`. The mock emits reply
-      `reasoning` through the same broker step. Anthropic thinking stays as
-      today. *Accept:* SSE fixture tests per field name, per mode; default
+      `reasoning` through the same broker step. Anthropic thinking stayed as
+      today until HB3 (lane harness-basics: kept and replayed, effort sent). *Accept:* SSE fixture tests per field name, per mode; default
       mode leaves requests and guest-visible chunks byte-identical (test);
       no reasoning reaches the guest. *Test:* `cargo test -p vam-inference`,
       `-p vam-orchestrator brokers`, scenarios. *Turns green:*
@@ -295,7 +295,8 @@ Paid run (wave 5, **owner's word**, within the owner's approved budget, on a KVM
       sends `tool_choice` when the run's value is not `auto` and the entry
       supports it, and the entry's effort field when the value is not
       `default`; unsupported means not sent and recorded on
-      `inference.completed`. Anthropic body unchanged. *Accept:* body unit
+      `inference.completed`. Anthropic body unchanged here; since HB3 it carries
+      `output_config.effort` for `low`, `medium` and `high`. *Accept:* body unit
       tests per value and per support flag; defaults byte-identical. *Test:*
       `cargo test -p vam-inference provider`. *Turns green:* none (unit proof;
       no profile sets them in H1, Q7).

@@ -332,6 +332,35 @@ fn flatten_overrides(v: &Value, prefix: &str, out: &mut Vec<String>) {
 /// The receipt document as markdown. The signed host facts come first; the
 /// model appendix is last, under its label, and is the only place model text
 /// appears.
+/// `75% (read 15,120 / written 1,230)`: the hit ratio rounded down to a whole percent, with the
+/// counts the node signed. `None` when the receipt has no `cacheHitPermille` (HB-R7).
+fn cache_line(m: &Value) -> Option<String> {
+    let permille = m.get("cacheHitPermille")?.as_i64()?;
+    let count = |key: &str| m.get(key).and_then(Value::as_i64).unwrap_or(0);
+    Some(format!(
+        "{}% (read {} / written {})",
+        permille.max(0) / 10,
+        thousands(count("cacheReadTokens")),
+        thousands(count("cacheWriteTokens"))
+    ))
+}
+
+/// `151200` as `151,200`.
+fn thousands(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 {
+        out.insert(0, '-');
+    }
+    out
+}
+
 pub fn render_markdown(doc: &Value) -> String {
     let empty = Value::Null;
     let r = doc.get("receipt").unwrap_or(&empty);
@@ -544,6 +573,7 @@ pub fn render_markdown(doc: &Value) -> String {
         field(&mut out, "Completion tokens", get(m, "completionTokens"));
         field(&mut out, "Approvals", get(m, "approvals"));
         field(&mut out, "Turns", get(m, "turns"));
+        field(&mut out, "Cache", cache_line(m));
     }
 
     if let Some(e) = r.get("effects") {
@@ -589,4 +619,33 @@ pub fn render_markdown(doc: &Value) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cache_line_formats_thousands() {
+        let m =
+            json!({"cacheHitPermille": 829, "cacheReadTokens": 151200, "cacheWriteTokens": 12300});
+        assert_eq!(
+            cache_line(&m).as_deref(),
+            Some("82% (read 151,200 / written 12,300)")
+        );
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_000), "1,000");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+        // No ratio, no line (counts alone print nothing).
+        let none = json!({"cacheReadTokens": 0, "cacheWriteTokens": 0});
+        assert_eq!(cache_line(&none), None);
+        let doc = json!({"receipt": {"metering": m}});
+        assert!(
+            render_markdown(&doc).contains("- **Cache:** 82% (read 151,200 / written 12,300)\n")
+        );
+        let doc = json!({"receipt": {"metering": none}});
+        assert!(!render_markdown(&doc).contains("Cache"));
+    }
 }

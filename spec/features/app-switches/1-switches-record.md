@@ -3,7 +3,8 @@ feature: App switches
 code: AS
 lane: app-switches (branch feat/app-switches)
 phase: AS1
-status: verified
+status: shipped
+shipped: 2026-12-10
 approved_by: coordinator for Roshan (owner), 2026-12-10, harness delegation
 design: design/app-switches.md (§3 switches and presets, §4 Data, §5 GET/PUT and CLI, §6 Safety, §7 Failure paths, §9 AS1, §11 answers 6 and 7)
 new_routes:

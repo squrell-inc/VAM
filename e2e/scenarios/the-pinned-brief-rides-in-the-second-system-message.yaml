@@ -1,0 +1,50 @@
+# Proves: HB-R15
+id: the-pinned-brief-rides-in-the-second-system-message
+title: The pinned brief rides in the second system message, and another person's run has none
+description: >
+  The user asks the assistant to remember a preference and pin it. In their next thread the
+  pinned context section and the saved text are in the second system message (the per-run one)
+  and not in the first (the static one). Another person running the same agent has no pinned
+  context in any system message.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:save Please remember that I like replies in German, and keep it pinned"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: "e2e-step:brief What do you know about me?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "brief in the second message" } }
+then:
+  - chat: { text: "e2e-step:other What do you know about me?", agent: agent-that-remembers, as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "no brief" } }
+guards:
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply in German", category: preference, scope: personal, pin: true }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when:
+      step: brief
+      systemAt:
+        - { index: 0, lacks: ["## Pinned context", "Reply in German"] }
+        - { index: 1, contains: ["## Pinned context", "Reply in German"] }
+    reply: { text: brief in the second message }
+  - when: { step: brief }
+    reply: { text: brief elsewhere }
+  - when: { step: other, systemContains: "## Pinned context" }
+    reply: { text: brief leaked }
+  - when: { step: other }
+    reply: { text: no brief }
+status: active

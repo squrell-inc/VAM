@@ -1,0 +1,34 @@
+id: claude-effort-is-sent-only-when-the-run-sets-it
+title: A Claude request carries an effort only when the run sets one
+tags: [chat]
+needs: process
+description: With the effort switch at high the Claude request carries effort high. Without it the request carries none.
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - set-node: { allowedModels: ["mock-model", "claude-haiku-5-5"], defaultModel: mock-model }
+  - chat: { text: "e2e-step:eff Say hi", model: none, harness: { reliability: { fallback: true }, adapter: { effort: high } } }
+  - expect: { thread: { role: assistant, contains: effort-high } }
+  - chat: { text: "e2e-step:plain Say hi", model: none, harness: { reliability: { fallback: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: effort-none } }
+guards:
+  - vam:crates/vam-inference/src/provider.rs
+  - vam:crates/vam-inference/src/wire.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  # The node default fails every attempt, so the task moves to the Claude model, which the test node serves
+  # from the scripted mock on the same path the real Anthropic provider uses (HB3 wave 0).
+  - when: { model: mock-model }
+    reply: { fail: { status: 503 } }
+  - when: { model: claude-haiku-5-5, step: eff, effort: high }
+    reply: { text: effort-high }
+  - when: { model: claude-haiku-5-5, step: eff }
+    reply: { text: effort-wrong }
+  - when: { model: claude-haiku-5-5, step: plain, effort: none }
+    reply: { text: effort-none }
+  - when: { model: claude-haiku-5-5, step: plain }
+    reply: { text: effort-wrong }
+status: active

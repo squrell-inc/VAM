@@ -1,0 +1,38 @@
+# Proves: HB-R2, HB-R3, HB-R4, HB-R6, HB-R7
+id: a-run-receipt-shows-cache-read-write-and-hit-ratio
+title: A run's receipt shows the cache read and write tokens and the hit ratio, and the CLI prints a cache line
+tags: [chat]
+needs: process
+description: >
+  The mock model reports 20,000 prompt tokens, of which 15,120 were read from the cache and 1,230
+  written to it. The receipt's served model and its metering carry both counts, metering carries
+  cacheHitPermille 756 (15,120 x 1000 / 20,000, rounded down), the receipt still verifies offline,
+  and `vam receipt show` prints one cache line in the Metering section.
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: "e2e-step:cached Say hi"
+  - expect: { run: succeeded }
+then:
+  - expect:
+      receipt:
+        fields:
+          receipt.model.0.promptTokens: 20000
+          receipt.model.0.cacheReadTokens: 15120
+          receipt.model.0.cacheWriteTokens: 1230
+          receipt.metering.promptTokens: 20000
+          receipt.metering.cacheReadTokens: 15120
+          receipt.metering.cacheWriteTokens: 1230
+          receipt.metering.cacheHitPermille: 756
+  - verify-receipt: {}
+  - identity-request: { as: org-admin, credential: key, path: "/v1/runs?pageSize=1", status: 200, remember: { field: statuses.0.runId.urn, as: run } }
+  - cli: { as: org-admin, args: [receipt, show, "{{run}}"], root: { from: version/empty }, exit: ok, contains: ["## Metering", "- **Cache:** 75% (read 15,120 / written 1,230)"] }
+guards:
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/run_facts.rs
+  - vam:crates/vam-cli/src/cmd/receipt.rs
+mock:
+  - when: { step: cached }
+    reply: { text: hi, usage: { promptTokens: 20000, cacheReadTokens: 15120, cacheWriteTokens: 1230 } }
+status: active

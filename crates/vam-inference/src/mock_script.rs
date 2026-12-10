@@ -38,6 +38,12 @@
 //! - `offersTool`: the request offers a tool with this name (the request's tool list, not a
 //!   description).
 //! - `systemContains`: a substring of the `content` of any `system` message in the request.
+//! - `systemAt`: `{ index, contains, lacks }` (or a list of them): the `system` message at that
+//!   position, counted from 0 among system messages, holds every `contains` text and none of the
+//!   `lacks` texts. A missing message lacks everything.
+//! - `replayedThinking` / `effort` (HB3): the request replays a thinking block with this signature, or
+//!   carries this `output_config.effort` (`none`: carries none). They read the wire options of a mock that
+//!   stands in for a `claude-*` model on the Anthropic path (a node that serves such a model as the mock).
 //! - `afterTool` / `notAfterTool`: a tool result from this tool does (or does not) appear among the
 //!   messages after the labelled message and before the last one. Without a labelled message the
 //!   scope is the whole conversation.
@@ -52,6 +58,9 @@
 //! rule index counted from zero, `<step>` the active label (`nostep` when none) and `<n>` the number
 //! of assistant tool calls already in the request, so repeated runs of one script produce the same
 //! ids and no two calls of a thread share one.
+//!
+//! On that path a reply may also set `thinking {text, signature, fillerBytes}`, `redactedThinking` and
+//! `inputTransformations`: they ride host-only, exactly like the Anthropic provider's parsed blocks.
 //!
 //! **Trace.** Each scripted request reports one `MockTrace` (rule matched, or why nothing matched)
 //! to the callback set with `MockProvider::with_trace`; vamd turns it into a run event.
@@ -124,6 +133,68 @@ pub struct MockCondition {
     /// A substring of the `content` of any `system` message. A list holds several substrings,
     /// each of which must be in some `system` message.
     pub system_contains: Option<TextOrList>,
+    /// The `system` message at a position (counted from 0 among system messages) holds every
+    /// `contains` text and none of the `lacks` texts (HB2). A missing message holds nothing, so
+    /// it lacks everything. One entry or a list (all must hold).
+    pub system_at: Option<OneOrMany<MockSystemAt>>,
+    /// The request replays a thinking block with this signature (HB3). Only a mock standing in
+    /// for a Claude model on the Anthropic path (`claude-*`) ever replays one.
+    pub replayed_thinking: Option<String>,
+    /// The request carries this `output_config.effort`; `none` holds when it carries none (HB3).
+    pub effort: Option<String>,
+}
+
+/// What a request's wire options say, for the conditions that read them (HB3).
+#[derive(Debug, Clone, Default)]
+pub struct WireFacts {
+    /// Signatures of the thinking blocks the request replays.
+    pub replayed_signatures: Vec<String>,
+    /// The `output_config.effort` the request carries.
+    pub effort: Option<String>,
+}
+
+/// `systemAt`: see [`MockCondition::system_at`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MockSystemAt {
+    pub index: usize,
+    pub contains: Option<TextOrList>,
+    pub lacks: Option<TextOrList>,
+}
+
+impl MockSystemAt {
+    fn holds(&self, messages: &[ChatMessage]) -> bool {
+        let text = messages
+            .iter()
+            .filter(|m| m.role == "system")
+            .nth(self.index)
+            .map(|m| m.content.as_str());
+        let has = |needle: &String| text.is_some_and(|t| t.contains(needle.as_str()));
+        self.contains
+            .as_ref()
+            .is_none_or(|want| want.texts().iter().all(has))
+            && self
+                .lacks
+                .as_ref()
+                .is_none_or(|not| !not.texts().iter().any(has))
+    }
+}
+
+/// One value, or a list of them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum OneOrMany<T> {
+    One(T),
+    Many(Vec<T>),
+}
+
+impl<T> OneOrMany<T> {
+    pub fn items(&self) -> &[T] {
+        match self {
+            OneOrMany::One(t) => std::slice::from_ref(t),
+            OneOrMany::Many(v) => v,
+        }
+    }
 }
 
 /// One text, or a list of texts (all must hold).
@@ -167,6 +238,40 @@ pub struct MockReply {
     /// Reasoning the model returns before its answer. The mock carries it in the plan; nothing
     /// streams it until the inference chunk has a reasoning field.
     pub reasoning: Option<String>,
+    /// What the reply reports as usage, in place of the estimate (HB1 cache scenarios).
+    pub usage: Option<MockUsage>,
+    /// A thinking block with a signature, on a Claude-path mock (HB3). Kept on the host only.
+    pub thinking: Option<MockThinking>,
+    /// A redacted thinking block with this `data` (HB3).
+    pub redacted_thinking: Option<String>,
+    /// The `input_transformations` the response reports (HB3), e.g. `{"type": "thinking_dropped"}`.
+    #[serde(default)]
+    pub input_transformations: Vec<serde_json::Value>,
+}
+
+/// `thinking`: the text and signature of the reply's thinking block. `fillerBytes` pads the text.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MockThinking {
+    pub text: String,
+    pub signature: String,
+    #[serde(default)]
+    pub filler_bytes: usize,
+}
+
+/// `usage`: `promptTokens` replaces the estimate; `cacheReadTokens` and `cacheWriteTokens` are
+/// reported as the provider's cache fields; `cacheFields: false` reports no cache fields at all
+/// (the provider said nothing about the cache), and then takes no cache counts. Without `usage`
+/// the mock reports cache read and write as 0.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MockUsage {
+    pub prompt_tokens: Option<i32>,
+    #[serde(default)]
+    pub cache_read_tokens: i32,
+    #[serde(default)]
+    pub cache_write_tokens: i32,
+    pub cache_fields: Option<bool>,
 }
 
 /// `fail`: the HTTP status the provider answers with.
@@ -312,7 +417,19 @@ pub fn plan_with_trace_for(
     resampled: bool,
     model: Option<&str>,
 ) -> (Result<MockPlan, MockMatchError>, MockTrace) {
-    let planned = plan_reply_for(script, tools, messages, resampled, model);
+    plan_with_trace_with(script, tools, messages, resampled, model, None)
+}
+
+/// As [`plan_with_trace_for`], with what the request's wire options say (HB3).
+pub fn plan_with_trace_with(
+    script: &MockScript,
+    tools: &[ToolSpec],
+    messages: &[ChatMessage],
+    resampled: bool,
+    model: Option<&str>,
+    facts: Option<&WireFacts>,
+) -> (Result<MockPlan, MockMatchError>, MockTrace) {
+    let planned = plan_reply_with(script, tools, messages, resampled, model, facts);
     let trace = match &planned {
         Ok(plan) => MockTrace::RuleMatched {
             script: script.id.clone(),
@@ -355,6 +472,15 @@ pub struct MockPlan {
     pub reasoning: Option<String>,
     pub prompt_tokens: i32,
     pub completion_tokens: i32,
+    /// Cache tokens the reply reports; ignored when `cache_unknown`.
+    pub cache_read_tokens: i32,
+    pub cache_write_tokens: i32,
+    /// The reply reports no cache fields.
+    pub cache_unknown: bool,
+    /// The thinking block, redacted block and reported transformations of a Claude-path reply.
+    pub thinking: Option<MockThinking>,
+    pub redacted_thinking: Option<String>,
+    pub input_transformations: Vec<serde_json::Value>,
 }
 
 impl MockScripts {
@@ -480,6 +606,19 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
             return Err("systemContains must not be empty".to_string());
         }
     }
+    if let Some(at) = &when.system_at {
+        for a in at.items() {
+            let texts = || {
+                a.contains
+                    .iter()
+                    .chain(a.lacks.iter())
+                    .flat_map(|l| l.texts().iter())
+            };
+            if texts().next().is_none() || texts().any(|t| t.is_empty()) {
+                return Err("systemAt needs a non-empty contains or lacks".to_string());
+            }
+        }
+    }
     if let Some(d) = &when.tool_described {
         if d.tool.is_empty() || d.contains.is_empty() {
             return Err("toolDescribed needs a tool and a non-empty contains".to_string());
@@ -504,6 +643,9 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
             || reply.filler_bytes.is_some()
             || reply.reasoning.is_some()
             || reply.delay_ms.is_some()
+            || reply.thinking.is_some()
+            || reply.redacted_thinking.is_some()
+            || !reply.input_transformations.is_empty()
         {
             return Err(
                 "fail is the whole reply; it cannot be combined with other keys".to_string(),
@@ -513,6 +655,14 @@ fn validate_rule(rule: &MockRule) -> Result<(), String> {
     }
     if reply.reasoning.as_deref() == Some("") {
         return Err("reasoning must not be empty".to_string());
+    }
+    if let Some(t) = &reply.thinking {
+        if t.signature.is_empty() {
+            return Err("thinking needs a signature".to_string());
+        }
+    }
+    if reply.redacted_thinking.as_deref() == Some("") {
+        return Err("redactedThinking must not be empty".to_string());
     }
     if reply.text.is_none() && reply.tool_call.is_none() && reply.filler_bytes.is_none() {
         return Err("reply sets no text, toolCall or fillerBytes".to_string());
@@ -592,9 +742,22 @@ pub fn plan_reply_for(
     resampled: bool,
     model: Option<&str>,
 ) -> Result<MockPlan, MockMatchError> {
+    plan_reply_with(script, tools, messages, resampled, model, None)
+}
+
+/// As [`plan_reply_for`], with what the request's wire options say (HB3).
+pub fn plan_reply_with(
+    script: &MockScript,
+    tools: &[ToolSpec],
+    messages: &[ChatMessage],
+    resampled: bool,
+    model: Option<&str>,
+    facts: Option<&WireFacts>,
+) -> Result<MockPlan, MockMatchError> {
     let mut history = History::new(messages);
     history.resampled = resampled;
     history.model = model;
+    history.facts = facts;
     let last = messages.last();
     for (index, rule) in script.rules.iter().enumerate() {
         if condition_holds(&rule.when, &history, messages, tools, last) {
@@ -624,6 +787,8 @@ struct History<'a> {
     resampled: bool,
     /// The model the request is for, when the caller knows it.
     model: Option<&'a str>,
+    /// What the request's wire options say (HB3), when the caller knows it.
+    facts: Option<&'a WireFacts>,
 }
 
 impl<'a> History<'a> {
@@ -663,6 +828,7 @@ impl<'a> History<'a> {
             earlier_tools,
             resampled: false,
             model: None,
+            facts: None,
         }
     }
 }
@@ -734,6 +900,23 @@ fn condition_holds(
                     .any(|m| m.role == "system" && m.content.contains(needle.as_str()))
             })
         })
+        && when.replayed_thinking.as_deref().is_none_or(|sig| {
+            history
+                .facts
+                .is_some_and(|f| f.replayed_signatures.iter().any(|s| s == sig))
+        })
+        && when.effort.as_deref().is_none_or(|want| {
+            let sent = history.facts.and_then(|f| f.effort.as_deref());
+            if want == "none" {
+                sent.is_none()
+            } else {
+                sent == Some(want)
+            }
+        })
+        && when
+            .system_at
+            .as_ref()
+            .is_none_or(|at| at.items().iter().all(|a| a.holds(messages)))
         && when.tool_described.as_ref().is_none_or(|want| {
             tools
                 .iter()
@@ -761,6 +944,12 @@ fn build_plan(
             reasoning: None,
             prompt_tokens: 0,
             completion_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_unknown: false,
+            thinking: None,
+            redacted_thinking: None,
+            input_transformations: Vec::new(),
         });
     }
     let mut text = reply.text.clone().unwrap_or_default();
@@ -815,6 +1004,8 @@ fn build_plan(
             .iter()
             .map(|call| call.arguments.len())
             .sum::<usize>();
+    let usage = reply.usage.clone().unwrap_or_default();
+    let cache_unknown = usage.cache_fields == Some(false);
     Ok(MockPlan {
         rule_index: index,
         step: history.step.map(str::to_string),
@@ -824,8 +1015,25 @@ fn build_plan(
         delay_ms: reply.delay_ms.unwrap_or(0),
         fail_status: None,
         reasoning: reply.reasoning.clone(),
-        prompt_tokens: tokens(prompt_bytes),
+        prompt_tokens: usage
+            .prompt_tokens
+            .map(|n| n.max(0))
+            .unwrap_or_else(|| tokens(prompt_bytes)),
         completion_tokens: tokens(reply_bytes),
+        cache_read_tokens: if cache_unknown {
+            0
+        } else {
+            usage.cache_read_tokens.max(0)
+        },
+        cache_write_tokens: if cache_unknown {
+            0
+        } else {
+            usage.cache_write_tokens.max(0)
+        },
+        cache_unknown,
+        thinking: reply.thinking.clone(),
+        redacted_thinking: reply.redacted_thinking.clone(),
+        input_transformations: reply.input_transformations.clone(),
     })
 }
 
@@ -1652,6 +1860,39 @@ mod tests {
         assert!(MockScripts::from_scripts(vec![bad]).is_err());
         let bad = script(
             r#"{"id":"b","rules":[{"when":{"systemContains":["a",""]},"reply":{"text":"x"}}]}"#,
+        );
+        assert!(MockScripts::from_scripts(vec![bad]).is_err());
+    }
+
+    #[test]
+    fn system_at_reads_one_system_message_by_position() {
+        let s = script(
+            r###"{"id":"p","rules":[
+              {"when":{"systemAt":[{"index":0,"lacks":"## Pinned context"},{"index":1,"contains":["## Pinned context","German"]}]},"reply":{"text":"second"}},
+              {"when":{"systemAt":{"index":1,"lacks":"## Pinned context"}},"reply":{"text":"absent"}},
+              {"reply":{"text":"other"}}]}"###,
+        );
+        MockScripts::from_scripts(vec![s.clone()]).expect("valid");
+        let text = |msgs: &[ChatMessage]| plan_reply(&s, &[], msgs).unwrap().text;
+        let split = [
+            message("system", "STATIC"),
+            message("system", "## Pinned context\nGerman"),
+            message("user", "hi"),
+        ];
+        let joined = [
+            message("system", "STATIC ## Pinned context\nGerman"),
+            message("user", "hi"),
+        ];
+        let none = [message("system", "STATIC"), message("user", "hi")];
+        assert_eq!(text(&split), "second");
+        assert_eq!(
+            text(&joined),
+            "absent",
+            "no second message: it lacks everything"
+        );
+        assert_eq!(text(&none), "absent");
+        let bad = script(
+            r#"{"id":"b","rules":[{"when":{"systemAt":{"index":0}},"reply":{"text":"x"}}]}"#,
         );
         assert!(MockScripts::from_scripts(vec![bad]).is_err());
     }

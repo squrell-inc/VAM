@@ -1,0 +1,26 @@
+id: dropped-claude-thinking-is-counted-on-the-event
+title: Thinking the API drops from the request is counted on the call's event
+tags: [chat]
+needs: process
+description: A Claude response reports two dropped thinking blocks and one entry of a kind the host does not know. The call's event notes two dropped blocks.
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - set-node: { allowedModels: ["mock-model", "claude-haiku-5-5"], defaultModel: mock-model }
+  - chat: { text: "e2e-step:drop Say hi", model: none, harness: { reliability: { fallback: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { event: inference.completed, fields: { data.adapterNotes.0: "thinking_dropped:2" } }
+guards:
+  - vam:crates/vam-inference/src/provider.rs
+  - vam:crates/vam-inference/src/wire.rs
+  - vam:crates/vam-inference/src/broker.rs
+mock:
+  # The node default fails every attempt, so the task moves to the Claude model, which the test node serves
+  # from the scripted mock on the same path the real Anthropic provider uses (HB3 wave 0).
+  - when: { model: mock-model }
+    reply: { fail: { status: 503 } }
+  - when: { model: claude-haiku-5-5, step: drop }
+    reply: { text: hi, inputTransformations: [{ type: thinking_dropped, reason: prefix_binding_mismatch }, { type: some_new_kind }, { type: thinking_dropped, reason: prefix_binding_mismatch }] }
+status: active
