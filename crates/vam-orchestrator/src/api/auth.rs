@@ -153,7 +153,7 @@ struct Row {
 
 /// Default deny: the only routes an App key may call. One row per route; `OwnApp` matches the
 /// key's own App id. Later phases add rows here and nowhere else.
-fn app_key_allowlist() -> [Row; 12] {
+fn app_key_allowlist() -> [Row; 13] {
     [
         Row {
             method: Method::GET,
