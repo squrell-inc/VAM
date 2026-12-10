@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: app-switches
-current_phase: AS2 build
+current_phase: AS3 build
 branch: feat/app-switches
 design_docs:
   - design/app-switches.md            # approved 2026-12-10 (coordinator, harness delegation)
@@ -41,8 +41,8 @@ Do not re-litigate without editing this list.
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
 | AS1 | Switches record, presets, GET/PUT, App key read, CLI | S–M | nothing | verified, merged into lane (PR 395) |
-| AS2 | Switches enforced on runs, note, receipt, raw harness refused | M | AS1 | built, PR open; memory value read_write waits for Roshan |
-| AS3 | SDK 0.2.0 | S | AS2 | — |
+| AS2 | Switches enforced on runs, note, receipt, raw harness refused | M | AS1 | verified, merged into lane (PR 399); memory read_write + tools tightening approved by Roshan |
+| AS3 | SDK 0.2.0 | S | AS2 | built, PR open |
 
 ### Phase AS1 — Switches record and routes
 
@@ -110,3 +110,4 @@ Budget: one PR, at most two fix cycles.
 | 2026-12-10 | Design, AS1-AS3 specs approved and committed | — |
 | 2026-12-10 | AS1 built in one PR (W0 scenarios, then code) | 6/6 scenarios green locally, 41 unit tests, 0 fix cycles; one W0 scenario corrected before merge (the plain agent offers no `kb.search`) |
 | 2026-12-10 | AS2 built in one PR | 8/8 new scenarios green; 3 old approval scenarios get a setup step (agent preset); 2 old memory scenarios wait on the read_write choice |
+| 2026-12-10 | AS2 merged (PR 399, one CI run plus a fmt fix); AS3 built in one PR | SDK 21 unit tests, 2 SDK scenarios green locally |
