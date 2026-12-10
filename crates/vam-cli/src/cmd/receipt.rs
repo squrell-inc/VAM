@@ -272,7 +272,11 @@ fn pin_line(p: &Value) -> String {
 fn switches_line(s: &Value) -> String {
     let preset = s.get("preset").and_then(Value::as_str).unwrap_or("?");
     let digest = s.get("digest").and_then(Value::as_str).unwrap_or("");
-    let short: String = digest.trim_start_matches("sha256:").chars().take(12).collect();
+    let short: String = digest
+        .trim_start_matches("sha256:")
+        .chars()
+        .take(12)
+        .collect();
     let mut line = format!("switches {} {}", super::access::clean(preset), short);
     let sw = s.get("switches").cloned().unwrap_or(Value::Null);
     let mut off: Vec<&str> = Vec::new();

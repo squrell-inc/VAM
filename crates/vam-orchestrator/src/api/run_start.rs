@@ -797,7 +797,10 @@ pub async fn start_run(
         &spec.space_id,
     );
     // The App's memory switch (AS-R29): `space` only when it is `read`.
-    if surface_plan.as_ref().is_some_and(|p| !p.surface.memory_read) {
+    if surface_plan
+        .as_ref()
+        .is_some_and(|p| !p.surface.memory_read)
+    {
         offer.space = false;
     }
     spec.inputs = crate::memory_tool::insert_kinds(spec.inputs.clone(), offer);

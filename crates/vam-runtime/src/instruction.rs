@@ -777,7 +777,10 @@ mod tests {
         );
         let prompt = build_system_prompt(&dir, Some(&inputs), &tools, "", "");
         let pinned = hook_context_section(Some(&inputs));
-        assert!(prompt.contains(&format!("{pinned}{section}")), "after pinned context");
+        assert!(
+            prompt.contains(&format!("{pinned}{section}")),
+            "after pinned context"
+        );
         assert_eq!(surface_note_section(None), "");
         assert_eq!(surface_note_section(Some(&hook_inputs("x"))), "");
     }

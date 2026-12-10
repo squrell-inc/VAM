@@ -238,7 +238,8 @@ pub fn plan_surface(
                     ))
                 }
             };
-            base.narrow(&json).map_err(OrchestratorError::InvalidContract)?
+            base.narrow(&json)
+                .map_err(OrchestratorError::InvalidContract)?
         }
     };
     surface.apply_show();
@@ -257,8 +258,7 @@ pub fn stamp_surface(spec: &mut RunSpec, plan: Option<&SurfacePlan>) {
     inputs.fields.remove(INPUT_KEY);
     inputs.fields.remove(NOTE_FIELD);
     if let Some(plan) = plan {
-        if let Some(record) =
-            vam_spec::harness::json_to_struct(&plan.surface.record(plan.narrowed))
+        if let Some(record) = vam_spec::harness::json_to_struct(&plan.surface.record(plan.narrowed))
         {
             inputs.fields.insert(
                 INPUT_KEY.to_string(),
@@ -282,7 +282,10 @@ pub fn stamp_surface(spec: &mut RunSpec, plan: Option<&SurfacePlan>) {
 
 /// The digest stamped on a stored run spec, if it has one.
 pub fn stamped_digest(spec: &RunSpec) -> Option<String> {
-    match caller_input(spec, crate::app_surface::INPUT_KEY)?.kind.as_ref()? {
+    match caller_input(spec, crate::app_surface::INPUT_KEY)?
+        .kind
+        .as_ref()?
+    {
         prost_types::value::Kind::StructValue(s) => match s.fields.get("digest")?.kind.as_ref()? {
             prost_types::value::Kind::StringValue(d) => Some(d.clone()),
             _ => None,

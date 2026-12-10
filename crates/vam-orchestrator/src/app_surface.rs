@@ -491,7 +491,10 @@ impl Surface {
             .get("switches")
             .ok_or_else(|| "the stamped switches are missing".to_string())?;
         let s = Self::from_stored(&switches.to_string())?;
-        Ok((s, record.get("narrowed").and_then(Value::as_bool) == Some(true)))
+        Ok((
+            s,
+            record.get("narrowed").and_then(Value::as_bool) == Some(true),
+        ))
     }
 
     /// The forbid groups for a session (AS-R24, AS-R25): `(reason, policy text)` pairs, each text
@@ -661,7 +664,9 @@ mod tests {
     #[test]
     fn a_run_only_narrows() {
         let app = Surface::preset("assistant").unwrap();
-        let (s, changed) = app.narrow(&json!({"make": false, "tools": "read_only"})).unwrap();
+        let (s, changed) = app
+            .narrow(&json!({"make": false, "tools": "read_only"}))
+            .unwrap();
         assert!(changed && !s.make && s.tools == Tools::ReadOnly);
         let (_, same) = app.narrow(&json!({"make": true})).unwrap();
         assert!(!same);
@@ -726,7 +731,15 @@ mod tests {
             .into_iter()
             .map(|(_, t)| t)
             .collect();
-        for name in ["ask_user", "ask_person", "delegate_run", "page_publish", "show", "remember", "kb.write"] {
+        for name in [
+            "ask_user",
+            "ask_person",
+            "delegate_run",
+            "page_publish",
+            "show",
+            "remember",
+            "kb.write",
+        ] {
             assert!(all.contains(&format!("Tool::\"{name}\"")), "{name}");
         }
         for name in ["kb.search", "write_file", "post_message"] {
@@ -741,15 +754,34 @@ mod tests {
             .collect();
         assert!(agent.contains("Tool::\"remember\""));
         // read_write leaves remember to the memory broker's own rules; a run may narrow it.
-        let rw = Surface::apply_put(&Surface::preset("agent").unwrap(), &json!({"memory":"read_write"})).unwrap();
-        let rw_text: String = rw.forbids(app, &catalog).into_iter().map(|(_, t)| t).collect();
+        let rw = Surface::apply_put(
+            &Surface::preset("agent").unwrap(),
+            &json!({"memory":"read_write"}),
+        )
+        .unwrap();
+        let rw_text: String = rw
+            .forbids(app, &catalog)
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect();
         assert!(!rw_text.contains("Tool::\"remember\""));
         assert_eq!(rw.to_json()["memory"], "read_write");
         assert!(rw.narrow(&json!({"memory":"read"})).is_ok());
-        assert!(Surface::preset("agent").unwrap().narrow(&json!({"memory":"read_write"})).is_err());
+        assert!(Surface::preset("agent")
+            .unwrap()
+            .narrow(&json!({"memory":"read_write"}))
+            .is_err());
         assert!(!agent.contains("delegate_run") && !agent.contains("hitl_approved"));
-        let listed = Surface::apply_put(&Surface::preset("agent").unwrap(), &json!({"tools": ["kb.search"]})).unwrap();
-        let text: String = listed.forbids(app, &catalog).into_iter().map(|(_, t)| t).collect();
+        let listed = Surface::apply_put(
+            &Surface::preset("agent").unwrap(),
+            &json!({"tools": ["kb.search"]}),
+        )
+        .unwrap();
+        let text: String = listed
+            .forbids(app, &catalog)
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect();
         assert!(text.contains("kb.write") && !text.contains("Tool::\"kb.search\""));
     }
 
@@ -763,7 +795,10 @@ mod tests {
         assert!(note.len() <= NOTE_MAX_BYTES);
         let mut agent = Surface::preset("agent").unwrap();
         agent.show = vec!["cards".into(), "asks".into()];
-        assert_eq!(agent.note(), "Reply in plain text; this chat does not show markdown.");
+        assert_eq!(
+            agent.note(),
+            "Reply in plain text; this chat does not show markdown."
+        );
     }
 
     #[test]

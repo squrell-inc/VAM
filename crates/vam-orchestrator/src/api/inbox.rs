@@ -511,7 +511,9 @@ pub fn admit(c: Candidate<'_>) -> Result<Admit, ApiError> {
     // A live task keeps the switches it started with (AS-R21).
     if let Some(digest) = c.surface_digest.as_deref() {
         if super::app_runs::stamped_digest(&live).as_deref() != Some(digest) {
-            return Err(OrchestratorError::Conflict("a live task keeps its switches".into()).into());
+            return Err(
+                OrchestratorError::Conflict("a live task keeps its switches".into()).into(),
+            );
         }
     }
     let live_thread = crate::run_context::extract_thread_ref(&live).ok();

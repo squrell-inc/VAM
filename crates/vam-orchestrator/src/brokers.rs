@@ -1470,8 +1470,7 @@ pub(crate) fn app_switch_gates(
     let (spec_json, _, _) = store.get_run_spec_context(&run_id)?;
     let spec = spec_json
         .and_then(|json| {
-            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json)
-                .ok()
+            vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json).ok()
         })
         .ok_or_else(|| OrchestratorError::Core(format!("run spec of {run_id} is unreadable")))?;
     let catalog: Vec<(String, i32)> = store
@@ -2068,15 +2067,22 @@ mod egress_authorizer_tests {
         // Stamped as the agent preset: whatever the App says now, the gates follow the stamp.
         let mut agent = Surface::preset("agent").expect("agent");
         agent.apply_show();
-        let gates = switch_gates_from_spec("run-1", app, &spec_with(Some(agent.record(false))), &catalog)
-            .expect("gates");
+        let gates = switch_gates_from_spec(
+            "run-1",
+            app,
+            &spec_with(Some(agent.record(false))),
+            &catalog,
+        )
+        .expect("gates");
         let answer = Surface::preset("answer").expect("answer");
         assert_eq!(gates.len(), agent.forbids(app, &catalog).len());
         assert_ne!(gates.len(), answer.forbids(app, &catalog).len());
         // No stamp (a run from before switches): no switch gates.
-        assert!(switch_gates_from_spec("run-1", app, &spec_with(None), &catalog)
-            .expect("none")
-            .is_empty());
+        assert!(
+            switch_gates_from_spec("run-1", app, &spec_with(None), &catalog)
+                .expect("none")
+                .is_empty()
+        );
         // A stamp that does not read stops the session instead of running unguarded.
         let bad = spec_with(Some(serde_json::json!({"preset": "answer"})));
         assert!(switch_gates_from_spec("run-1", app, &bad, &catalog).is_err());
