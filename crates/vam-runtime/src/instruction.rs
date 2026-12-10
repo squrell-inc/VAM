@@ -744,6 +744,7 @@ impl SystemPrompt {
             content: content.to_string(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         };
         let mut out = vec![message(&self.fixed)];
         if !self.per_run.is_empty() {

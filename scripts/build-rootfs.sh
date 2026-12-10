@@ -16,6 +16,13 @@
 #   VAM_IMAGE=base|python|node  same choice as --image by environment (default base)
 #   VAM_ROOTFS_OUT=PATH         image path (default target/rootfs.ext4)
 #   VAM_ROOTFS_SKIP_BUN=1       minimal only: leave Bun out
+#   VAM_DOC_PATH=PATH           inject PATH as /usr/local/bin/vam-doc instead of building it
+#                               (static x86_64 ELF); with --runtime and no VAM_DOC_PATH the image
+#                               has no vam-doc and read_file keeps the binary line for documents
+#   VAM_DOC_RENDER_PATH=PATH    inject PATH as /usr/local/bin/vam-doc-render instead of building it
+#                               (glibc x86_64 ELF); the standard base only, with the pinned PDFium
+#                               from scripts/base/fetch-pdfium.sh as /usr/local/lib/vam-doc/libpdfium.so.
+#                               Without either, view_page answers render_failed for PDF pages
 #
 # Beside the image it writes <image without .ext4>.base.json (the base manifest vamd reads)
 # and, for the standard base, <image without .ext4>.packages.txt. The standard base is built
@@ -99,6 +106,51 @@ else
   RUNTIME_SOURCE=built
 fi
 RUNTIME_SHA256="$(sha256sum "$BINARY_PATH" | cut -d' ' -f1)"
+
+# The document reader read_file runs as a child process (read-anything RA-R15): static musl,
+# release-guest profile, injected beside vam-runtime at the end.
+VAM_DOC_BINARY=""
+if [ -n "${VAM_DOC_PATH:-}" ]; then
+  check_runtime "$VAM_DOC_PATH" || exit 2
+  VAM_DOC_BINARY="$VAM_DOC_PATH"
+elif [ -z "$RUNTIME_PATH" ]; then
+  echo "=== Building static vam-doc (x86_64-unknown-linux-musl, release-guest) ===" >&2
+  if [ -z "${CC_x86_64_unknown_linux_musl:-}" ] && ! command -v x86_64-linux-musl-gcc >/dev/null 2>&1; then
+    if command -v musl-gcc >/dev/null 2>&1; then export CC_x86_64_unknown_linux_musl=musl-gcc; fi
+  fi
+  RUSTFLAGS="-C target-feature=+crt-static" cargo build \
+    --manifest-path "$WORKSPACE_ROOT/Cargo.toml" \
+    --target x86_64-unknown-linux-musl --profile release-guest \
+    -p vam-doc --bin vam-doc >&2
+  VAM_DOC_BINARY="${CARGO_TARGET_DIR:-$WORKSPACE_ROOT/target}/x86_64-unknown-linux-musl/release-guest/vam-doc"
+  check_runtime "$VAM_DOC_BINARY" || exit 2
+else
+  echo "WARNING: --runtime without VAM_DOC_PATH: the image has no vam-doc" >&2
+fi
+
+# The page renderer view_page runs as a child process (read-anything RA-R34): a separate glibc
+# binary that loads the pinned PDFium, so vam-doc stays static musl. The standard base only
+# (glibc); the minimal base has no renderer and view_page answers render_failed for PDF pages.
+VAM_DOC_RENDER_BINARY=""
+if [ "$VAM_BASE" = standard ]; then
+  if [ -n "${VAM_DOC_RENDER_PATH:-}" ]; then
+    VAM_DOC_RENDER_BINARY="$VAM_DOC_RENDER_PATH"
+  elif [ -z "$RUNTIME_PATH" ]; then
+    echo "=== Building vam-doc-render (x86_64-unknown-linux-gnu, release-guest) ===" >&2
+    cargo build \
+      --manifest-path "$WORKSPACE_ROOT/Cargo.toml" \
+      --target x86_64-unknown-linux-gnu --profile release-guest \
+      -p vam-doc --bin vam-doc-render >&2
+    VAM_DOC_RENDER_BINARY="${CARGO_TARGET_DIR:-$WORKSPACE_ROOT/target}/x86_64-unknown-linux-gnu/release-guest/vam-doc-render"
+  else
+    echo "WARNING: --runtime without VAM_DOC_RENDER_PATH: the image has no page renderer" >&2
+  fi
+fi
+if [ -n "$VAM_DOC_RENDER_BINARY" ]; then
+  [ -f "$VAM_DOC_RENDER_BINARY" ] || { echo "no vam-doc-render at $VAM_DOC_RENDER_BINARY" >&2; exit 2; }
+  PDFIUM_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vam-pdfium.XXXXXX")"
+  "$SCRIPT_DIR/base/fetch-pdfium.sh" x86_64 "$PDFIUM_DIR" >/dev/null
+fi
 
 echo "=== Creating staging directory ($VAM_BASE base) ==="
 STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vam-rootfs-staging.XXXXXX")"
@@ -308,6 +360,30 @@ $SUDO mkdir -p "$STAGING_DIR/sbin"
 $SUDO rm -f "$STAGING_DIR/sbin/init"
 $SUDO cp "$BINARY_PATH" "$STAGING_DIR/sbin/init"
 $SUDO chmod +x "$STAGING_DIR/sbin/init"
+# vam-doc goes in with it, so no image content can replace the document reader either.
+if [ -n "$VAM_DOC_BINARY" ]; then
+  echo "=== Injecting vam-doc as /usr/local/bin/vam-doc ==="
+  $SUDO mkdir -p "$STAGING_DIR/usr/local/bin"
+  $SUDO rm -f "$STAGING_DIR/usr/local/bin/vam-doc"
+  $SUDO cp "$VAM_DOC_BINARY" "$STAGING_DIR/usr/local/bin/vam-doc"
+  $SUDO chmod 0755 "$STAGING_DIR/usr/local/bin/vam-doc"
+  $SUDO chown root:root "$STAGING_DIR/usr/local/bin/vam-doc"
+  ls -l "$STAGING_DIR/usr/local/bin/vam-doc"
+fi
+# The page renderer and its PDFium go in with them, for the same reason.
+if [ -n "$VAM_DOC_RENDER_BINARY" ]; then
+  echo "=== Injecting vam-doc-render and PDFium ==="
+  $SUDO mkdir -p "$STAGING_DIR/usr/local/bin" "$STAGING_DIR/usr/local/lib/vam-doc/licenses"
+  $SUDO rm -f "$STAGING_DIR/usr/local/bin/vam-doc-render" "$STAGING_DIR/usr/local/lib/vam-doc/libpdfium.so"
+  $SUDO cp "$VAM_DOC_RENDER_BINARY" "$STAGING_DIR/usr/local/bin/vam-doc-render"
+  $SUDO chmod 0755 "$STAGING_DIR/usr/local/bin/vam-doc-render"
+  $SUDO cp "$PDFIUM_DIR/libpdfium.so" "$STAGING_DIR/usr/local/lib/vam-doc/libpdfium.so"
+  $SUDO cp "$PDFIUM_DIR"/licenses/* "$STAGING_DIR/usr/local/lib/vam-doc/licenses/"
+  $SUDO chmod 0644 "$STAGING_DIR/usr/local/lib/vam-doc/libpdfium.so" "$STAGING_DIR"/usr/local/lib/vam-doc/licenses/*
+  $SUDO chown -R root:root "$STAGING_DIR/usr/local/bin/vam-doc-render" "$STAGING_DIR/usr/local/lib/vam-doc"
+  rm -rf "$PDFIUM_DIR"
+  ls -l "$STAGING_DIR/usr/local/bin/vam-doc-render" "$STAGING_DIR/usr/local/lib/vam-doc/libpdfium.so"
+fi
 
 echo "=== Adjusting ownerships to root:root inside rootfs ==="
 # Since mke2fs -d preserves the source files' uid/gid, the minimal image (extracted as the

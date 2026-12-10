@@ -16,6 +16,7 @@ pub mod app_handler;
 pub mod compaction;
 pub mod context_window;
 pub mod denial_line;
+pub mod docs;
 pub mod drive9;
 pub mod egress;
 pub mod exec;
@@ -36,6 +37,7 @@ pub mod skill_index;
 pub mod skills;
 pub mod telemetry;
 pub mod tool_examples;
+pub mod view_page;
 
 pub use agent::{run_react_agent_loop, run_react_agent_loop_with_trace};
 pub use drive9::{Drive9Client, Drive9GuestError};

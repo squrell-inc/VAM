@@ -245,6 +245,12 @@ fn to_wire(m: &vam_spec::v1::ChatMessage) -> WireMessage {
             .map(|c| (c.id.clone(), c.name.clone(), c.arguments.clone()))
             .collect(),
         tool_call_id: m.tool_call_id.clone(),
+        // Media type and sha256 only: the bytes go to the prompt store once (RA-R31).
+        images: m
+            .images
+            .iter()
+            .map(|p| (p.media_type.clone(), p.sha256.clone()))
+            .collect(),
     }
 }
 
@@ -263,6 +269,15 @@ fn spec_wire(m: &vam_spec::v1::ChatMessage) -> vam_spec::thread_context::WireMes
             })
             .collect(),
         tool_call_id: m.tool_call_id.clone(),
+        images: m
+            .images
+            .iter()
+            .map(|p| vam_spec::thread_context::WireImage {
+                media_type: p.media_type.clone(),
+                sha256: p.sha256.clone(),
+                data: String::new(),
+            })
+            .collect(),
     }
 }
 
@@ -1131,6 +1146,42 @@ impl ThreadRecorder {
             }
         }
 
+        // Image parts: each image's bytes once per workspace by sha256, counted against the
+        // log limit; the message record keeps media type and sha256 (RA-R31). The broker
+        // checked every part (sha256 included) before the observer saw the request.
+        let images: Vec<Vec<u8>> = rest
+            .iter()
+            .flat_map(|m| m.images.iter().map(|p| p.data.clone()))
+            .collect();
+        if !images.is_empty() {
+            let prompts = scope.prompts.clone();
+            let stored = tokio::task::spawn_blocking(move || -> Result<(), PromptStoreError> {
+                for bytes in &images {
+                    prompts.put(PromptKind::Image, bytes)?;
+                }
+                Ok(())
+            })
+            .await;
+            match stored {
+                Ok(Ok(())) => {}
+                Ok(Err(PromptStoreError::QuotaExceeded { limit, used })) => {
+                    return Err(self
+                        .note_quota(&scope, &mut st, "workspace", limit, used)
+                        .await);
+                }
+                Ok(Err(e)) => {
+                    self.note_failure(&scope, &mut st, "prompt_store_error", &e.to_string())
+                        .await;
+                    return self.after_failure(&st);
+                }
+                Err(e) => {
+                    self.note_failure(&scope, &mut st, "prompt_store_error", &e.to_string())
+                        .await;
+                    return self.after_failure(&st);
+                }
+            }
+        }
+
         // Match the request against the recorded context.
         let hashes: Vec<String> = rest.iter().map(|m| wire_sha256(&to_wire(m))).collect();
         let mut k = 0;
@@ -1436,6 +1487,7 @@ impl ThreadRecorder {
             content: resp.text.clone(),
             tool_calls,
             tool_call_id: String::new(),
+            images: Vec::new(),
         });
         let usage = resp.usage.as_ref().map(|u| {
             json!({
@@ -1751,6 +1803,7 @@ impl ThreadRecorder {
             content,
             tool_calls,
             tool_call_id: String::new(),
+            images: Vec::new(),
         };
         let message = LogMessage::from_wire(&wire);
         let prefix_stable = self
@@ -1957,6 +2010,7 @@ impl ThreadRecorder {
                 content: message.content.clone(),
                 tool_calls: vec![],
                 tool_call_id: message.tool_call_id.clone(),
+                images: Vec::new(),
             };
             let log_message = LogMessage::from_wire(&wire);
             added.push(log_message.msg_sha256());
@@ -2224,12 +2278,14 @@ impl ThreadRecorder {
                             content: String::new(),
                             tool_calls: vec![call.clone()],
                             tool_call_id: String::new(),
+                            images: Vec::new(),
                         };
                         let result_wire = WireMessage {
                             role: "tool".to_string(),
                             content,
                             tool_calls: vec![],
                             tool_call_id: call.0.clone(),
+                            images: Vec::new(),
                         };
                         for wire in [call_wire, result_wire] {
                             let message = LogMessage::from_wire(&wire);
@@ -2274,6 +2330,7 @@ impl ThreadRecorder {
                                     }),
                                 tool_calls: vec![],
                                 tool_call_id: call_id.clone(),
+                                images: Vec::new(),
                             };
                             let message = LogMessage::from_wire(&wire);
                             host_results.push(message.msg_sha256());

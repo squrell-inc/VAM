@@ -65,6 +65,9 @@ pub trait ContextSource: Send + Sync {
 pub struct ThreadLogSource {
     store: TreeThreadStore,
     thread: String,
+    /// Where the bytes of the thread's image parts are kept (RA-R31). Without it, or for an
+    /// image it does not hold, the part is left out of the context.
+    images: Option<vam_storage::prompt_store::PromptStore>,
 }
 
 impl ThreadLogSource {
@@ -72,12 +75,55 @@ impl ThreadLogSource {
         Self {
             store: TreeThreadStore::new(materialized),
             thread: thread.to_string(),
+            images: None,
         }
+    }
+
+    /// Hands the guest the image parts of the history with their bytes, from `images`.
+    pub fn with_images(mut self, images: Option<vam_storage::prompt_store::PromptStore>) -> Self {
+        self.images = images;
+        self
     }
 }
 
-fn to_spec(message: &vam_storage::thread_log::LogMessage) -> WireMessage {
+/// The store that holds the image bytes of `workspace_id`'s threads (the node's prompt store).
+pub fn image_store(workspace_id: &str) -> Option<vam_storage::prompt_store::PromptStore> {
+    let layout = Drive9Layout::new(crate::api::drive9_root());
+    vam_storage::prompt_store::PromptStore::new(&layout, workspace_id).ok()
+}
+
+/// [`image_store`] for the workspace of `run_id`'s session.
+pub fn image_store_for_run(
+    store: &crate::workflow::SqliteWorkflowStore,
+    run_id: &str,
+) -> Option<vam_storage::prompt_store::PromptStore> {
+    let session = store.get_run_spec_context(run_id).ok()?.1?;
+    let (workspace, _) =
+        crate::run_checkpoint::thread_scope_for_session(store, &session, run_id).ok()?;
+    image_store(&workspace)
+}
+
+fn to_spec(
+    message: &vam_storage::thread_log::LogMessage,
+    images: Option<&vam_storage::prompt_store::PromptStore>,
+) -> WireMessage {
+    use base64::Engine as _;
     let wire = message.to_wire();
+    let images = wire
+        .images
+        .iter()
+        .filter_map(|(media_type, sha)| {
+            let bytes = images?
+                .get(vam_storage::prompt_store::PromptKind::Image, sha)
+                .ok()
+                .flatten()?;
+            Some(vam_spec::thread_context::WireImage {
+                media_type: media_type.clone(),
+                sha256: sha.clone(),
+                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            })
+        })
+        .collect();
     WireMessage {
         role: wire.role,
         content: wire.content,
@@ -91,6 +137,7 @@ fn to_spec(message: &vam_storage::thread_log::LogMessage) -> WireMessage {
             })
             .collect(),
         tool_call_id: wire.tool_call_id,
+        images,
     }
 }
 
@@ -119,7 +166,11 @@ impl ContextSource for ThreadLogSource {
             return Ok(out);
         }
         let assembled = assemble_context(&records, MAIN_LANE).map_err(map_assemble_error)?;
-        out.messages = assembled.messages.iter().map(to_spec).collect();
+        out.messages = assembled
+            .messages
+            .iter()
+            .map(|m| to_spec(m, self.images.as_ref()))
+            .collect();
         out.head = assembled.head.map(|h| (h.seq, h.digest));
         out.system_sha256 = assembled.system_sha256;
         out.tools_sha256 = assembled.tools_sha256;
@@ -335,6 +386,7 @@ mod tests {
             content: text.into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         });
         let mut r = NewRecord::new(kind::MESSAGE, "broker", message_body(&m, None));
         r.run = run.into();

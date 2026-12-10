@@ -228,9 +228,13 @@ pub enum Part {
     Text {
         text: String,
     },
+    /// An image part: `ref` is the sha256 of its bytes, which the host keeps once in the
+    /// workspace's prompt store (read-anything RA-R31). The log never holds the bytes.
     Image {
         #[serde(rename = "ref")]
         reference: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        media_type: String,
     },
     ToolUse {
         id: String,
@@ -266,6 +270,8 @@ pub struct WireMessage {
     /// `(id, name, arguments)`
     pub tool_calls: Vec<(String, String, String)>,
     pub tool_call_id: String,
+    /// Image parts as `(media_type, sha256)`; the bytes are never in the log.
+    pub images: Vec<(String, String)>,
 }
 
 /// A logged message: a role and typed parts.
@@ -280,12 +286,21 @@ impl LogMessage {
     pub fn from_wire(wire: &WireMessage) -> Self {
         let mut parts = Vec::new();
         match wire.role.as_str() {
-            "tool" => parts.push(Part::ToolResult {
-                tool_use_id: wire.tool_call_id.clone(),
-                content: vec![Part::Text {
+            "tool" => {
+                let mut content = vec![Part::Text {
                     text: wire.content.clone(),
-                }],
-            }),
+                }];
+                for (media_type, sha) in &wire.images {
+                    content.push(Part::Image {
+                        reference: sha.clone(),
+                        media_type: media_type.clone(),
+                    });
+                }
+                parts.push(Part::ToolResult {
+                    tool_use_id: wire.tool_call_id.clone(),
+                    content,
+                })
+            }
             _ => {
                 if !wire.content.is_empty() || wire.tool_calls.is_empty() {
                     parts.push(Part::Text {
@@ -307,12 +322,14 @@ impl LogMessage {
         }
     }
 
-    /// The chat wire shape. `reasoning`, `image`, `opaque` and unknown parts
-    /// carry no wire text and are dropped here (they stay in the log).
+    /// The chat wire shape. `reasoning`, `opaque` and unknown parts carry no wire
+    /// text and are dropped here (they stay in the log). An `image` inside a tool
+    /// result becomes an image reference of the wire shape.
     pub fn to_wire(&self) -> WireMessage {
         let mut content = String::new();
         let mut tool_calls = Vec::new();
         let mut tool_call_id = String::new();
+        let mut images = Vec::new();
         for part in &self.parts {
             match part {
                 Part::Text { text } => content.push_str(text),
@@ -327,8 +344,13 @@ impl LogMessage {
                 } => {
                     tool_call_id = tool_use_id.clone();
                     for p in inner {
-                        if let Part::Text { text } = p {
-                            content.push_str(text);
+                        match p {
+                            Part::Text { text } => content.push_str(text),
+                            Part::Image {
+                                reference,
+                                media_type,
+                            } => images.push((media_type.clone(), reference.clone())),
+                            _ => {}
                         }
                     }
                 }
@@ -340,6 +362,7 @@ impl LogMessage {
             content,
             tool_calls,
             tool_call_id,
+            images,
         }
     }
 
@@ -349,7 +372,9 @@ impl LogMessage {
     }
 }
 
-/// Digest of the canonical wire form: `(role, content, tool_calls, tool_call_id)`.
+/// Digest of the canonical wire form: `(role, content, tool_calls, tool_call_id)`, plus
+/// `images` (media type and sha256 of each part) only when the message has parts, so a message
+/// without parts hashes as it always did. Same value as `vam_spec::compaction::message_digest`.
 pub fn wire_sha256(wire: &WireMessage) -> String {
     let calls: Vec<Value> = wire
         .tool_calls
@@ -358,12 +383,20 @@ pub fn wire_sha256(wire: &WireMessage) -> String {
             serde_json::json!({"id": id, "name": name, "arguments": arguments})
         })
         .collect();
-    let value = serde_json::json!({
+    let mut value = serde_json::json!({
         "role": wire.role,
         "content": wire.content,
         "tool_calls": calls,
         "tool_call_id": wire.tool_call_id,
     });
+    if !wire.images.is_empty() {
+        let images: Vec<Value> = wire
+            .images
+            .iter()
+            .map(|(media_type, sha)| serde_json::json!({"media_type": media_type, "sha256": sha}))
+            .collect();
+        value["images"] = Value::Array(images);
+    }
     sha256_hex(canonical_json(&value).as_bytes())
 }
 
