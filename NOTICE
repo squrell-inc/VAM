@@ -21,5 +21,18 @@ This repository includes third-party code that keeps its own licence:
   definition, https://github.com/firecracker-microvm/firecracker
   (Copyright Amazon.com, Inc. or its affiliates, Apache-2.0).
 
+The guest rootfs built by scripts/build-rootfs.sh (standard base) also carries:
+
+* PDFium, used by vam-doc-render to draw PDF pages for view_page
+  Prebuilt libpdfium.so from https://github.com/bblanchon/pdfium-binaries,
+  release chromium/8206 (PDFium 161.0.8206.0), pinned by sha256 in
+  scripts/base/pins and installed as /usr/local/lib/vam-doc/libpdfium.so.
+  Copyright 2014 The PDFium Authors
+  Licensed under the BSD 3-Clause licence. Its licence text and the licences of
+  the libraries built into it (FreeType, HarfBuzz, ICU, libjpeg-turbo, libpng,
+  OpenJPEG, Little CMS, zlib, Abseil and others) are installed beside it in
+  /usr/local/lib/vam-doc/licenses/. The archive is fetched at build time, not
+  kept in this repository.
+
 Third-party dependencies fetched by Cargo, pnpm or Bun are not part of this
 repository and are distributed under their own licences.

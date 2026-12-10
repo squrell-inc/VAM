@@ -21,6 +21,17 @@ message ChatMessage {
   string content = 2;   // text content
   repeated ToolCall tool_calls = 3;
   string tool_call_id = 4;
+  // Images a `view_page` tool result carries (read-anything RA2). Empty on every
+  // other message. The host checks each part before the provider sees it.
+  repeated ImagePart images = 5;
+}
+
+// One image on a tool message: `image/png` or `image/jpeg`, at most 2 MiB and
+// 1568 px on its long edge. `sha256` is the lowercase hex digest of `data`.
+message ImagePart {
+  string media_type = 1;
+  bytes data = 2;
+  string sha256 = 3;
 }
 
 message InferenceRequest {

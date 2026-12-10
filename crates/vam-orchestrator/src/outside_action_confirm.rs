@@ -640,6 +640,7 @@ pub(crate) fn seed_targets(
     let mcp_plan = crate::mcp_registry::seed_mcp_skills(skills_dir, store, session_id, &owner)
         .map_err(fail)?;
     let mut builtins = crate::session::builtin_tool_catalog();
+    crate::session::gate_image_tools(&mut builtins, store, session_id);
     builtins.extend(crate::outbox::catalog_entries());
     builtins.push(crate::memory_tool::catalog_entry());
     builtins.push(crate::page_publish::catalog_entry());

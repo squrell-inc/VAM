@@ -29,10 +29,31 @@ const DANGLING_RESULT: &str = "No result was recorded for this call (the task en
      finished). Check whether it took effect before retrying.";
 const TASK_COMPLETE_RESULT: &str = "Task marked complete.";
 
+/// A message of a host-assembled context as the loop holds it. Image parts come with their
+/// bytes (the host keeps them, RA-R31); a part whose bytes are missing or unreadable is left
+/// out and its pointer takes its place.
 pub fn wire_to_chat(wire: &WireMessage) -> ChatMessage {
+    use base64::Engine as _;
+    let mut images = Vec::new();
+    let mut lost = 0;
+    for image in &wire.images {
+        match base64::engine::general_purpose::STANDARD.decode(image.data.as_bytes()) {
+            Ok(data) if !data.is_empty() => images.push(vam_spec::v1::ImagePart {
+                media_type: image.media_type.clone(),
+                data,
+                sha256: image.sha256.clone(),
+            }),
+            _ => lost += 1,
+        }
+    }
+    let mut content = wire.content.clone();
+    for _ in 0..lost {
+        content.push('\n');
+        content.push_str(&vam_spec::image_part::cleared_pointer(&wire.content));
+    }
     ChatMessage {
         role: wire.role.clone(),
-        content: wire.content.clone(),
+        content,
         tool_calls: wire
             .tool_calls
             .iter()
@@ -43,9 +64,11 @@ pub fn wire_to_chat(wire: &WireMessage) -> ChatMessage {
             })
             .collect(),
         tool_call_id: wire.tool_call_id.clone(),
+        images,
     }
 }
 
+/// A message in the wire shape: image parts by media type and sha256, never their bytes.
 pub fn chat_to_wire(message: &ChatMessage) -> WireMessage {
     WireMessage {
         role: message.role.clone(),
@@ -60,7 +83,24 @@ pub fn chat_to_wire(message: &ChatMessage) -> WireMessage {
             })
             .collect(),
         tool_call_id: message.tool_call_id.clone(),
+        images: message
+            .images
+            .iter()
+            .map(|p| vam_spec::thread_context::WireImage {
+                media_type: p.media_type.clone(),
+                sha256: p.sha256.clone(),
+                data: String::new(),
+            })
+            .collect(),
     }
+}
+
+/// A message as a checkpoint keeps it: each image part replaced by its cleared pointer, so a
+/// checkpoint never carries image bytes or references (RA-R32).
+pub fn chat_to_checkpoint_wire(message: &ChatMessage) -> WireMessage {
+    let mut message = message.clone();
+    vam_spec::image_part::replace_parts(&mut message, vam_spec::image_part::cleared_pointer);
+    chat_to_wire(&message)
 }
 
 /// `text` cut to at most `max` bytes at a character boundary.
@@ -185,6 +225,7 @@ pub fn repair_dangling_calls(messages: &mut Vec<ChatMessage>) {
                     },
                     tool_calls: vec![],
                     tool_call_id: call.id.clone(),
+                    images: Vec::new(),
                 })
                 .collect();
             let added = missing.len();
@@ -265,6 +306,36 @@ pub fn clear_old_results_keeping(
     file_of: impl Fn(&str) -> Option<String>,
     mut keep: impl FnMut(&str, &str, &str) -> bool,
 ) -> usize {
+    let images = clear_seen_images(messages, floor);
+    images + clear_text_results(messages, floor, file_of, &mut keep)
+}
+
+/// Image parts go first (RA-R29): every part the model has already seen (on a tool result
+/// before the last assistant message, at `floor` or after) is replaced by its pointer, whatever
+/// the token count. Returns how many messages changed.
+pub fn clear_seen_images(messages: &mut [ChatMessage], floor: usize) -> usize {
+    let Some(last_assistant) = messages.iter().rposition(|m| m.role == "assistant") else {
+        return 0;
+    };
+    let mut changed = 0;
+    for message in messages
+        .iter_mut()
+        .take(last_assistant)
+        .skip(floor)
+        .filter(|m| m.role == "tool" && !m.images.is_empty())
+    {
+        vam_spec::image_part::replace_parts(message, vam_spec::image_part::cleared_pointer);
+        changed += 1;
+    }
+    changed
+}
+
+fn clear_text_results(
+    messages: &mut [ChatMessage],
+    floor: usize,
+    file_of: impl Fn(&str) -> Option<String>,
+    keep: &mut impl FnMut(&str, &str, &str) -> bool,
+) -> usize {
     let tool_indices: Vec<usize> = messages
         .iter()
         .enumerate()
@@ -321,7 +392,61 @@ mod tests {
             content: content.into(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         }
+    }
+
+    fn image_result(id: &str, text: &str) -> ChatMessage {
+        let mut m = chat("tool", text);
+        m.tool_call_id = id.into();
+        m.images.push(vam_spec::v1::ImagePart {
+            media_type: "image/png".into(),
+            data: vec![1, 2, 3],
+            sha256: "abc".into(),
+        });
+        m
+    }
+
+    #[test]
+    fn clearing_drops_seen_images_first_and_leaves_the_pointer() {
+        let mut messages = vec![
+            chat("user", "look"),
+            assistant(vec![call("c1", "view_page")]),
+            image_result("c1", "Page 2 of chart.pdf, 1109x1568 px."),
+            assistant(vec![call("c2", "view_page")]),
+            image_result("c2", "Image photo.png, 1568x1045 px."),
+        ];
+        // Too little text to clear any text result; the seen image goes anyway.
+        assert_eq!(clear_old_results(&mut messages, |_| None), 1);
+        assert!(messages[2].images.is_empty());
+        assert!(messages[2]
+            .content
+            .ends_with("[image of page 2 of chart.pdf cleared; call view_page again to see it]"));
+        // The model has not seen the newest result yet: it keeps its image.
+        assert_eq!(messages[4].images.len(), 1);
+    }
+
+    #[test]
+    fn a_checkpoint_never_carries_image_bytes() {
+        let m = image_result("c1", "Image photo.png, 1568x1045 px.");
+        let wire = chat_to_checkpoint_wire(&m);
+        let json = serde_json::to_string(&wire).unwrap();
+        assert!(!json.contains("images"));
+        assert!(json.contains("[image of photo.png cleared; call view_page again to see it]"));
+        // The live wire shape names the part by sha256 only.
+        let live = serde_json::to_string(&chat_to_wire(&m)).unwrap();
+        assert!(live.contains("\"sha256\":\"abc\"") && !live.contains("\"data\""));
+    }
+
+    #[test]
+    fn a_restored_part_brings_its_bytes_back() {
+        let mut wire = chat_to_wire(&image_result("c1", "Image a.png, 1x1 px."));
+        wire.images[0].data = "AQID".into();
+        assert_eq!(wire_to_chat(&wire).images[0].data, vec![1, 2, 3]);
+        wire.images[0].data = String::new();
+        let lost = wire_to_chat(&wire);
+        assert!(lost.images.is_empty());
+        assert!(lost.content.contains("[image of a.png cleared"));
     }
 
     fn call(id: &str, name: &str) -> ToolCall {
@@ -338,6 +463,7 @@ mod tests {
             content: String::new(),
             tool_calls: calls,
             tool_call_id: String::new(),
+            images: Vec::new(),
         }
     }
 
@@ -347,6 +473,7 @@ mod tests {
             content: content.into(),
             tool_calls: vec![],
             tool_call_id: id.into(),
+            images: Vec::new(),
         }
     }
 
@@ -373,6 +500,7 @@ mod tests {
                     content: "go".into(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    images: Vec::new(),
                 },
                 WireMessage {
                     role: "assistant".into(),
@@ -383,6 +511,7 @@ mod tests {
                         arguments: "{}".into(),
                     }],
                     tool_call_id: String::new(),
+                    images: Vec::new(),
                 },
             ],
             suspend: None,

@@ -181,12 +181,28 @@ pub fn is_context_too_long(details: &str) -> bool {
         || d.contains("request_too_large")
 }
 
+/// The built-in tool that returns an image part (read-anything RA2).
+pub const VIEW_PAGE_TOOL: &str = "view_page";
+pub use vam_spec::image_part::{IMAGE_INVALID, IMAGE_REJECTED};
+
+/// True when a provider's error body, for a request that carried image parts, says it could
+/// not take an image (RA-R33).
+pub fn is_image_rejection(details: &str) -> bool {
+    details.to_ascii_lowercase().contains("image")
+}
+
 /// The message sent to the guest for a provider failure: a context-window
-/// failure gets the stable `context_too_long:` prefix.
-fn provider_error_message(e: &VamInferenceError) -> String {
+/// failure gets the stable `context_too_long:` prefix; a refused image (when the request had
+/// image parts) gets `image_rejected:`, and the guest replaces the parts and retries once.
+fn provider_error_message(e: &VamInferenceError, had_images: bool) -> String {
     match e {
         VamInferenceError::ProviderError { details, .. } if is_context_too_long(details) => {
             format!("{CONTEXT_TOO_LONG}: the prompt does not fit the model's context window")
+        }
+        VamInferenceError::ProviderError { details, .. }
+            if had_images && is_image_rejection(details) =>
+        {
+            format!("{IMAGE_REJECTED}: the model did not accept an image ({details})")
         }
         other => other.to_string(),
     }
@@ -255,6 +271,19 @@ impl FallbackHook {
             as_mock,
         });
         true
+    }
+}
+
+/// The image gates of a model that reads text only (read-anything RA-R26, RA-R27): no
+/// `view_page` in the tools, and each image part sent as a text note. Applied to the first
+/// model's request and again to a fallback model's.
+fn apply_image_gates(entry: &crate::catalog::ModelCatalogEntry, req: &mut InferenceRequest) {
+    if entry.input_image {
+        return;
+    }
+    req.tools.retain(|t| t.name != VIEW_PAGE_TOOL);
+    for message in req.messages.iter_mut() {
+        vam_spec::image_part::replace_parts(message, vam_spec::image_part::text_only_note);
     }
 }
 
@@ -453,8 +482,9 @@ impl InferenceBrokerServer {
             }
         });
 
-        // Reader loop with reassembler (max 10 MiB message limit)
-        let mut reassembler = MessageReassembler::new(10 * 1024 * 1024);
+        // Reader loop with reassembler: 16 MiB per message, room for five 2 MiB image parts
+        // (read-anything RA-R24) beside the text.
+        let mut reassembler = MessageReassembler::new(16 * 1024 * 1024);
 
         loop {
             match Frame::read_from(&mut reader).await {
@@ -579,6 +609,20 @@ impl InferenceBrokerServer {
         let mut req = InferenceRequest::decode(payload.as_ref())
             .map_err(|e| VamInferenceError::Serialization(e.to_string()))?;
 
+        // 1a. Image parts come from the untrusted guest: every one is checked before the
+        // provider is called or the budget charged (read-anything RA-R24).
+        if let Err(e) = crate::image_check::check_parts(&req.messages) {
+            Self::send_error(
+                correlation_id,
+                VamErrorCode::InvalidArgument,
+                &format!("{IMAGE_INVALID}: {e}"),
+                &tx,
+            )
+            .await;
+            return Ok(());
+        }
+        let had_images = req.messages.iter().any(|m| !m.images.is_empty());
+
         // 1b. Defense-in-depth: intersect guest tools with host-advertised names
         if let Some(ref provider) = advertised_tools {
             let allowed: std::collections::HashSet<String> =
@@ -645,6 +689,12 @@ impl InferenceBrokerServer {
                     entry = next;
                 }
             }
+        }
+
+        // 3d. A model that reads text only is never offered `view_page` (read-anything RA-R26):
+        // the entry decides, never the loop.
+        if !entry.input_image {
+            req.tools.retain(|t| t.name != VIEW_PAGE_TOOL);
         }
 
         // 4. Secret API Key lookup
@@ -782,6 +832,10 @@ impl InferenceBrokerServer {
                 return Ok(());
             }
         }
+        // 5c. A model that reads text only gets each image part as a text note (RA-R27). The
+        // observer recorded the parts as the guest sent them, so the next request still
+        // extends the log.
+        apply_image_gates(&entry, &mut req);
         let abort = |observer: &Option<Arc<dyn ExchangeObserver>>| {
             if let Some(observer) = observer {
                 observer.on_abort(exchange_id);
@@ -848,7 +902,7 @@ impl InferenceBrokerServer {
                 Self::send_error(
                     correlation_id,
                     VamErrorCode::Internal,
-                    &provider_error_message(&e),
+                    &provider_error_message(&e, had_images),
                     &tx,
                 )
                 .await;
@@ -881,6 +935,10 @@ impl InferenceBrokerServer {
                                 } else {
                                     CachePlan::for_entry(&next_entry, cache_key.clone())
                                 };
+                            // The fallback model gets the same image gates as the first one
+                            // (RA-R26, RA-R27): a text-only model sees no `view_page` and no parts.
+                            let mut retry_req = retry_req;
+                            apply_image_gates(&next_entry, &mut retry_req);
                             let next_wire = build_wire(&next_entry, &retry_req);
                             match next_provider
                                 .infer_with(
@@ -1019,7 +1077,7 @@ impl InferenceBrokerServer {
                     Self::send_error(
                         correlation_id,
                         VamErrorCode::Internal,
-                        &provider_error_message(&e),
+                        &provider_error_message(&e, had_images),
                         &tx,
                     )
                     .await;
@@ -1245,6 +1303,7 @@ mod tests {
                 content: "please run-echo now".to_string(),
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             }],
             tools: vec![],
             context_hint: None,
@@ -1319,6 +1378,7 @@ mod tests {
                 content: "hi".to_string(),
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             }],
             tools: vec![],
             context_hint: None,
@@ -1455,12 +1515,14 @@ mod tests {
                     content: "SYS".to_string(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    images: Vec::new(),
                 },
                 ChatMessage {
                     role: "user".to_string(),
                     content: "please run-echo now".to_string(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    images: Vec::new(),
                 },
             ],
             tools: tools
@@ -1564,7 +1626,7 @@ mod tests {
                 details: body.into(),
             };
             assert!(
-                provider_error_message(&e).starts_with("context_too_long: "),
+                provider_error_message(&e, false).starts_with("context_too_long: "),
                 "{body}"
             );
         }
@@ -1572,7 +1634,22 @@ mod tests {
             provider: "p".into(),
             details: "HTTP Status 500: overloaded".into(),
         };
-        assert!(!provider_error_message(&other).starts_with("context_too_long"));
+        assert!(!provider_error_message(&other, false).starts_with("context_too_long"));
+    }
+
+    #[test]
+    fn a_provider_refusal_of_an_image_is_typed_only_when_the_request_had_one() {
+        let err = VamInferenceError::ProviderError {
+            provider: "anthropic".into(),
+            details: "400: Could not process image".into(),
+        };
+        assert!(provider_error_message(&err, true).starts_with("image_rejected: "));
+        assert!(!provider_error_message(&err, false).starts_with("image_rejected"));
+        let other = VamInferenceError::ProviderError {
+            provider: "anthropic".into(),
+            details: "500: overloaded".into(),
+        };
+        assert!(!provider_error_message(&other, true).starts_with("image_rejected"));
     }
 
     #[tokio::test]
@@ -1680,6 +1757,7 @@ data: [DONE]\n\n";
                 content: "prompt_cache_key=attacker cache_control".to_string(),
                 tool_calls: vec![],
                 tool_call_id: String::new(),
+                images: Vec::new(),
             }],
             tools: vec![],
             context_hint: Some(vam_spec::v1::ContextHint {
@@ -1915,6 +1993,7 @@ data: [DONE]\n\n";
             content: text.to_string(),
             tool_calls: vec![],
             tool_call_id: String::new(),
+            images: Vec::new(),
         }
     }
 
@@ -2028,12 +2107,14 @@ data: [DONE]\n\n";
                 arguments: "{}".to_string(),
             }],
             tool_call_id: String::new(),
+            images: Vec::new(),
         };
         let tool = ChatMessage {
             role: "tool".to_string(),
             content: "contents".to_string(),
             tool_calls: vec![],
             tool_call_id: "call_1".to_string(),
+            images: Vec::new(),
         };
         let second = rig
             .ask(
@@ -2160,12 +2241,58 @@ data: [DONE]\n\n";
                     content: "mock-script:t".to_string(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    images: Vec::new(),
                 }],
                 &[],
             )
             .await;
         assert!(frames.iter().all(|f| !contains(f, "mock-secret-3")));
         assert_eq!(extras.lock().unwrap()[0].reasoning_bytes, Some(13));
+    }
+
+    #[test]
+    fn image_gates_strip_view_page_and_parts_for_a_text_only_entry() {
+        let mut req = InferenceRequest {
+            model_preference: None,
+            messages: vec![ChatMessage {
+                role: "tool".to_string(),
+                content: "Page 7 of r.pdf, 10x10 px.".to_string(),
+                tool_calls: vec![],
+                tool_call_id: "c1".to_string(),
+                images: vec![vam_spec::v1::ImagePart {
+                    media_type: "image/png".to_string(),
+                    data: vec![1, 2, 3],
+                    sha256: "ab".repeat(32),
+                }],
+            }],
+            tools: vec![
+                vam_spec::v1::ToolSpec {
+                    name: VIEW_PAGE_TOOL.to_string(),
+                    ..Default::default()
+                },
+                vam_spec::v1::ToolSpec {
+                    name: "read_file".to_string(),
+                    ..Default::default()
+                },
+            ],
+            context_hint: None,
+        };
+        let catalog = ModelCatalog::new();
+        let mut seeing = catalog.get(FIRST).unwrap().clone();
+        seeing.input_image = true;
+        let mut kept = req.clone();
+        apply_image_gates(&seeing, &mut kept);
+        assert_eq!(kept.tools.len(), 2);
+        assert_eq!(kept.messages[0].images.len(), 1);
+        let mut text_only = seeing.clone();
+        text_only.input_image = false;
+        apply_image_gates(&text_only, &mut req);
+        assert_eq!(req.tools.len(), 1);
+        assert_eq!(req.tools[0].name, "read_file");
+        assert!(req.messages[0].images.is_empty());
+        assert!(req.messages[0]
+            .content
+            .contains("this model reads text only"));
     }
 
     // ---- AR-4.8: fallback within the allowlist ----
@@ -2239,6 +2366,7 @@ data: [DONE]\n\n";
                     content: "mock-script:fb hi".to_string(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    images: Vec::new(),
                 }],
                 tools: vec![],
                 context_hint: None,
