@@ -1205,12 +1205,13 @@ fn originals(records: &[Record]) -> Vec<Original> {
     let mut scanned = 0usize;
     let mut newest_first = Vec::new();
     for original in found.into_iter().rev() {
-        if scanned >= RUN_SCAN_BYTES {
-            break;
-        }
-        if !seen.insert(original.call_id.clone()) {
+        if seen.contains(&original.call_id) {
             continue;
         }
+        if scanned + original.text.len() > RUN_SCAN_BYTES {
+            break;
+        }
+        seen.insert(original.call_id.clone());
         scanned += original.text.len();
         newest_first.push(original);
     }
