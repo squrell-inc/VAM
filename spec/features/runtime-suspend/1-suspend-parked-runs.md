@@ -1,0 +1,118 @@
+---
+feature: Suspend and resume
+code: SU
+lane: runtime-suspend (branch feat/runtime-suspend)
+phase: SU1
+status: approved
+approved_by: coordinator for Roshan (owner), 2026-12-10 15:52Z, under Roshan's 2026-12-09 delegation for the harness lanes (answers: settle at last turn commit, gate keepWarm in scenarios)
+design: design/runtime-suspend.md (§2 flows, §3 Data, §4 Interfaces, §5 safety, §6 failure paths, §8 SU1, §9 answers 1-5)
+tracker: .cursor/workstreams/agent-runtime.md (A11, Phase 5 park)
+new_routes: []
+locked_decisions_relied_on:
+  - H3 (approved 2026-12-09): session suspend replaces "one run, one VM" with today's path as fall-back; snapshots encrypted; erase and forget drop snapshots; expiry no longer than the erase promise
+  - Keep-warm park of a run waiting on a person (docs/src/content/docs/runtime/workflow.md, sweep_keep_warm in manager.rs); the parked run keeps its workspace reserved
+  - Resume from the host's own checkpoint (HITL checkpoint, crash resume); the guest is never the source of the conversation
+  - Golden restore onto the session's own vsock socket (vsock_override) and a free allocator slot per session (RR1, design/runtime-restores.md)
+  - The instance id, not the CID, binds a guest to its session; a restored guest is reseeded (driver::reseed_guest_after_snapshot), not re-handshaken
+  - Nothing parks while a background process or worker runs (design/long-work.md §8)
+depends_on: RR1 (feat/runtime-restores) merged to main; no SU1 wave that restores a run snapshot is built before that
+---
+
+# SU1: Suspend parked runs
+
+## Intent
+
+When a run parked on a person (approval or question) reaches the end of its keep-warm window, the
+node saves its VM to disk, memory included, instead of throwing it away. When the decision arrives,
+the run resumes on that saved machine, so its processes and loaded state survive. Every failure
+falls back to today's fresh-VM resume. Off by default (`VAMD_SUSPEND=0`). Blocked on RR1 reaching
+main (a resumed snapshot takes a free allocator slot, as RR1 makes golden restores do).
+
+## Out of scope
+
+- Suspend between runs of a thread (SU2); diff snapshots and lazy memory (SU3); warm pool (SU4); fork.
+- Turning suspend on by default (waits for the memory erase hook M12).
+- Any new API route, built-in tool, guest message or app change. A guest code change is allowed only
+  if R7 needs it (then the deploy note says: rebuild the guest image).
+- A new keep-warm setting: scenarios use the existing playbook gate field `keepWarm`.
+- Process mode, App sessions, storage profiles other than `default`.
+- Keeping snapshots across kernel, rootfs, Firecracker or size changes (they fall back).
+
+## Allowed routes
+
+None. Only changes: the `session.booted` event value `bootPath: suspended`, one receipt line, three operator settings.
+
+## Requirements
+
+**SU-R1.** WHEN `VAMD_SUSPEND` is unset or `0`, THE SYSTEM SHALL park and resume runs exactly as today and SHALL write no snapshot.
+Scenario: hermetic test `suspend_off_parks_as_today` (new; microVM path with mock VMM: no `create_snapshot` call, no `suspend/` folder, no `run_suspend` row). Existing `approval-suspends-and-resumes` and `parked-approval-survives-a-restart` (process mode) still pass.
+Status: approved
+
+**SU-R2.** WHEN `VAMD_SUSPEND=1` on a microVM node and a run's keep-warm window ends, THE SYSTEM SHALL, in this order: pause the VM; write a full snapshot (VM state and memory) with the existing `create_snapshot` call into `<drive9 root>/suspend/<run hash>/`; move the session's own disk image there unchanged as `disk.ext4`; kill the VMM without a guest Shutdown; settle the workspace at the last complete turn commit (the base a stop uses; a parked run writes nothing after its approval round); release the write lock and reserve the workspace as `sweep_keep_warm` does today. No host-to-guest freeze message is sent.
+Scenario: `a-parked-run-resumes-on-its-own-machine` (new); hermetic test `keep_warm_end_writes_a_snapshot` (new)
+Status: approved
+
+**SU-R3.** WHEN a snapshot is written, THE SYSTEM SHALL encrypt the memory file with AES-256-GCM in chunks under a per-snapshot key derived (HKDF-SHA256, salt = run hash) from the node's secrets master key (`VAMD_SECRETS_MASTER_KEY` or its key file, `secrets.rs`), SHALL create the folder mode 0700 owned by vamd's uid (never a jail uid), and SHALL leave no plaintext memory file on disk once the write ends.
+Unproven: hermetic test `snapshot_memory_is_encrypted_at_rest` (new; no plaintext file left, ciphertext does not contain a marker the mock guest memory held, wrong key fails to decrypt, folder mode is 0700 and owned by vamd's uid)
+Status: approved
+
+**SU-R4.** WHEN a snapshot is being written or is kept, THE SYSTEM SHALL hold one `run_suspend` row for the run with `state` (`WRITING`, `SUSPENDED`, `RESUMING`), `golden_key`, `workspace_head`, `vm_size`, `dir`, `bytes`, `expires_at` and `created_at`, (a new table created by vamd's schema setup, `run_id` the primary key), and SHALL never hold more than one snapshot per run.
+Unproven: hermetic test `keep_warm_end_writes_a_snapshot` (row fields asserted; a second write for the same run is refused and leaves one folder)
+Status: approved
+
+**SU-R5.** WHEN the keep-warm window ends for a run that cannot be suspended (process mode, an App session, a storage profile other than `default`, a background process or worker running, by the same check that stops a wait from parking, or the node's snapshots would pass `VAMD_SUSPEND_MAX_BYTES`, default 20 GiB), THE SYSTEM SHALL park it the old way and log the reason at info level; the receipt of that run, once it resumes, SHALL say `suspend skipped: <reason>`.
+Unproven: hermetic test `ineligible_runs_park_the_old_way` (new; one case per reason, receipt text asserted)
+Status: approved
+
+**SU-R6.** WHEN the decision for a suspended run arrives and its snapshot is usable (the row is `SUSPENDED`; the node's golden key for the run's image and size equals `golden_key`; workspace HEAD equals `workspace_head`; `vm_state.bin`, `vm_mem.bin.enc` and `disk.ext4` exist under `dir`; the memory file decrypts; `expires_at` is in the future), THE SYSTEM SHALL mark the row `RESUMING`, decrypt the memory file into the session's state folder, take a free allocator slot, load the snapshot with the new session's vsock path and the kept disk image, resume the VM, and SHALL emit `session.booted` with `data.bootPath: suspended`. The kept `disk.ext4` SHALL be attached as the data drive unchanged (no new session image is built for it).
+Scenario: `a-parked-run-resumes-on-its-own-machine` (new); hermetic test `suspend_resume_loads_snapshot` (new; mock VMM sees `load_snapshot` with the new vsock path and the kept disk, the session holds a free slot, bootPath `suspended`)
+Status: approved
+
+**SU-R7.** WHEN a guest resumes from a run snapshot, THE SYSTEM SHALL reseed the guest as for a golden restore before brokers start and before the session is Running, the guest SHALL drop any task whose transport died, and the host SHALL then send the same resume task it sends today, from its own checkpoint. If the guest needs a change for this, it is made in `vam-runtime` with a guest unit test, and the deploy note says to rebuild the guest image.
+Scenario: `a-parked-run-resumes-on-its-own-machine` (new; a file the agent wrote to guest tmpfs before the park is still there after Approve, which a fresh VM cannot have)
+Status: approved
+
+**SU-R8.** WHEN a suspended resume cannot go ahead (golden key changed, node master key changed so decryption fails, HEAD moved, a file missing, expired, the load fails, or the reseed does not complete within the boot timeout, in which case the VM is killed first), THE SYSTEM SHALL delete the snapshot and resume the run on a fresh VM as today, and the receipt SHALL say `suspend fell back: <reason>`.
+Scenario: `a-parked-run-falls-back-when-its-snapshot-is-gone` (new; snapshot folder removed while parked, run still succeeds with bootPath `restore` or `cold`); hermetic test `resume_falls_back_on_each_reason` (new; receipt text asserted for each reason)
+Status: approved
+
+**SU-R9.** WHEN a run resumed from its snapshot, THE SYSTEM SHALL delete the snapshot files and row, and the receipt SHALL carry the line `resumed from suspend` with the snapshot's age.
+Scenario: `a-parked-run-resumes-on-its-own-machine` (new; receipt line asserted)
+Status: approved
+
+**SU-R10.** WHEN a suspended run reaches any end state (including stop while suspended, and the end a resume refused for a revoked or deleted agent leads to), is deleted, or its Space is erased, THE SYSTEM SHALL delete its snapshot files and row.
+Scenario: `stopping-a-suspended-run-drops-its-snapshot` (new); hermetic test `run_end_and_space_erase_drop_snapshots` (new)
+Status: approved
+
+**SU-R11.** WHEN vamd records a memory `forget` answered for a person, THE SYSTEM SHALL delete the snapshots of every suspended run of that person. (Erase of a person's memory joins through the M12 erase hook when it lands; until then suspend stays off by default.)
+Unproven: hermetic test `forget_drops_the_persons_snapshots` (new)
+Status: approved
+
+**SU-R12.** WHEN a snapshot passes `expires_at` (park time plus `VAMD_SUSPEND_TTL_SECS`, default 86400, never later than the workspace reservation's expiry), THE SYSTEM SHALL delete it in a sweep, and the run SHALL later resume the old way.
+Unproven: hermetic test `expired_snapshots_are_swept` (new; also asserts `expires_at` is clamped to the reservation's expiry when that is sooner)
+Status: approved
+
+**SU-R13.** WHEN vamd starts, THE SYSTEM SHALL delete files of rows in `WRITING` or `RESUMING` and leave `SUSPENDED` rows in place; at start and in each expiry sweep it SHALL delete folders under `suspend/` with no row; a run whose resume was cut short SHALL be taken by today's crash resume.
+Unproven: hermetic test `startup_cleans_half_written_snapshots` (new)
+Status: approved
+
+**SU-R14.** WHEN writing a snapshot fails (disk full, VMM error), THE SYSTEM SHALL delete the partial files and row and park the run the old way.
+Unproven: hermetic test `failed_write_parks_the_old_way` (new; mock VMM fails `create_snapshot`)
+Status: approved
+
+**SU-R15.** WHEN the change ships, THE SYSTEM SHALL have docs that say so: `docs/.../runtime/workflow.md` describes suspend at park with its settings and fall-back, `docs/.../architecture/cold-start.md` updates "Not built", `design/agent-runtime.md` notes A11 now has a suspend path (off by default), and the operator settings `VAMD_SUSPEND`, `VAMD_SUSPEND_TTL_SECS`, `VAMD_SUSPEND_MAX_BYTES` are listed where other `VAMD_` settings are.
+Unproven: docs; `cargo run -p vam-e2e -- check` passes and the spec review greps the three setting names in the docs.
+Status: approved
+
+## Scenarios
+
+All new ones are `needs: firecracker`, mock replies, no model cost, in the advisory `firecracker` CI job, and run vamd with `VAMD_SUSPEND=1`. The agent's approval sits on a playbook gate with `keepWarm` of a few seconds (existing gate field), so the test waits past keep-warm cheaply.
+
+- `a-parked-run-resumes-on-its-own-machine`: an agent with a shell and a guarded tool writes a marker to `/tmp`, then asks for approval; the test waits past keep-warm; Approve; the run's shell finds the marker; `session.booted` has `bootPath: suspended`; receipt has `resumed from suspend`.
+- `a-parked-run-falls-back-when-its-snapshot-is-gone`: as above, the snapshot folder is removed while parked; Approve; the run succeeds, the marker is gone, receipt says `suspend fell back`.
+- `stopping-a-suspended-run-drops-its-snapshot`: park past keep-warm, stop the run; run is `stopped`; no folder under `suspend/` remains.
+
+## Spec changes
+
+| Date | Requirement | Class | Approved by | PR | Note |
+|---|---|---|---|---|---|
