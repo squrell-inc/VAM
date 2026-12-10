@@ -97,7 +97,7 @@ Status: met
 **MC-R9** WHEN `open` names a call id that was never cleared in this task, was cleared in an earlier
 task or before a resume, or whose result was summarized by compaction, THE SYSTEM SHALL answer `memory_not_found:` with text that says to
 re-run the tool.
-Proves: a-result-summarized-by-compaction-is-not-found-in-memory; Unproven (unit test: vam-runtime::memory::unknown_call_is_not_found)
+Proves: a-result-summarized-by-compaction-is-reopened-from-the-log (amended by RC1); Unproven (unit test: vam-runtime::memory::unknown_call_is_not_found)
 Status: met
 
 **MC-R10** WHEN `kind` is unknown, both or neither of `query` and `open` are given, `open` is
@@ -180,4 +180,5 @@ Status: met
 | 2026-12-07 | MC-R11 | A | orchestrator (fast-track) | spec | Simpler than design §6 "rebuilt from the thread log on resume": the thread log keeps originals only before a `rollback`, so rebuilding needs a host read. Copies now live only while the VM holds the task; design updated to match. |
 | 2026-12-07 | MC-R1, MC-R2 | A | orchestrator (fast-track) | spec | "Offered to every agent" reads as "decided by the tool policy like other built-ins": a `default: deny` policy needs an allow rule (M3 adds one to Squrell PA). |
 | 2026-12-07 | MC-R1, MC-R6 | A | orchestrator (fast-track) | release review (#320) | MC-R1: "never asks" read as "read-only, so allowed by default"; under `default: ask` it asks like every built-in. MC-R6: a result written to a file keeps its file placeholder (MC-R5) and no copy; a result restored from an earlier task gets none either (MC-R8). Wording to match the behaviour already approved. |
+| 2026-12-10 | MC-R9, MC-R11 | B | Roshan (N2, 2026-12-09; whole-thread scope on the run recall design card, 2026-12-10) | run recall RC1 | With `context.recallFromLog` on (the default), a call with no VM copy is answered by vamd from the thread log (RC-R1 to RC-R5); `memory_not_found:` only when the log has no original (RC-R8). The VM copies still start empty after a resume (MC-R11 unchanged in the VM). Scenario `a-result-summarized-by-compaction-is-not-found-in-memory` replaced by `a-result-summarized-by-compaction-is-reopened-from-the-log`. |
 | 2026-12-07 | MC-R13 | A | Roshan ("merge, fix receipt next") | memory follow-up PR | Release review (#320): a log read error fails receipt issuance (retried later) instead of signing a receipt without `memory`; refusals are the tool's four codes only. |
