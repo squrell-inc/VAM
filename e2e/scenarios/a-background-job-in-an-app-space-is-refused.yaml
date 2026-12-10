@@ -1,0 +1,31 @@
+id: a-background-job-in-an-app-space-is-refused
+title: A background job in a shared App's Space is refused
+tags: [apps]
+needs: process
+description: >
+  A person runs a shared App in its Space and the agent calls `background_start`. The call answers `background_not_here` with no card, so the run ends without parking, and no second Space is made for the App.
+given:
+  - org-publisher
+  - agent-that-plans-and-starts-background-jobs
+  - shared-app-that-starts-background-jobs
+when:
+  - identity-request: { as: shared-app-that-starts-background-jobs, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-starts-background-jobs}}/spaces", status: 201, body: { ref: cust-3 }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:go Start a job", app: shared-app-that-starts-background-jobs, space: "{{sp}}", wait: true }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: background_not_here } }
+  - identity-request: { as: shared-app-that-starts-background-jobs, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app-that-starts-background-jobs}}/spaces", status: 200, fields: { "spaces.1": { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/queue.rs
+mock:
+  - when: { step: go, toolName: background_start }
+    reply: { text: "Not here." }
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: background_start, args: { title: "App job", message: "e2e-step:bg Write the report. mock-script:a-background-job-in-an-app-space-is-refused" } } }
+status: pending
+expectFail: { step: then.0, class: product }

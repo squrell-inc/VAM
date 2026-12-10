@@ -55,7 +55,14 @@ pub fn bare(name: &str) -> &str {
 
 /// Events a pending scenario names before vamd emits them. Move a name to `KNOWN_EVENTS` in the
 /// wave that emits it (the sync test reads vamd's sources for `KNOWN_EVENTS` only).
-pub const PLANNED_EVENTS: &[&str] = &["plan.snapshot", "plan.step"];
+pub const PLANNED_EVENTS: &[&str] = &[
+    "background.applied",
+    "background.discarded",
+    "background.review_ready",
+    "background.started",
+    "plan.snapshot",
+    "plan.step",
+];
 
 pub fn is_known(name: &str) -> bool {
     KNOWN_EVENTS.contains(&bare(name)) || PLANNED_EVENTS.contains(&bare(name))

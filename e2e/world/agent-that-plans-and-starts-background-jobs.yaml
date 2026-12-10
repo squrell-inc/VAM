@@ -1,0 +1,21 @@
+piece: agent-that-plans-and-starts-background-jobs
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Assistant that keeps a board and starts background jobs
+    description: Assistant offered run, read_file, write_file (asks), todo_write, delegate_run and background_start
+    role: Tester
+    systemInstructions: Keep your plan with todo_write and start long work in the background with background_start, naming the step. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:run", decision: allow }
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: ask }
+          - { target: "builtin:todo_write", decision: allow }
+          - { target: "builtin:delegate_run", decision: allow }
+          - { target: "builtin:background_start", decision: ask }

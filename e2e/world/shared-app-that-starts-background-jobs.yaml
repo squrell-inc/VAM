@@ -1,0 +1,7 @@
+piece: shared-app-that-starts-background-jobs
+kind: app
+# A shared App owned by the publisher on an agent offered background_start.
+requires: [org-publisher, agent-that-plans-and-starts-background-jobs]
+agent: agent-that-plans-and-starts-background-jobs
+body:
+  name: "{{name}}"

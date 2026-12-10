@@ -1,0 +1,59 @@
+id: a-background-start-that-is-denied-or-over-the-limit-starts-nothing
+title: A background start that is denied or over the limit starts nothing
+tags: [approval]
+needs: process
+description: >
+  The member denies the card of a background start: the tool answers "not started", the thread lists no children and the member has no second Space. Two further starts are approved, so the Space holds two open jobs. A third call answers `background_limit` at once, with no card, and the run ends without parking.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-plans-and-starts-background-jobs, as: boss }
+when:
+  - chat: { text: "e2e-step:deny Start a background job", agent: boss, as: member }
+  - expect: { approval: pending, tool: background_start }
+  - deny: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "not started" } }
+  - expect: { thread-info: { fields: { children: [] } } }
+  - identity-request: { as: member, credential: key, path: /v1/spaces, status: 200, fields: { "spaces.1": { absent: true } } }
+  - chat: { text: "e2e-step:one Start the first job", agent: boss, as: member }
+  - expect: { approval: pending, tool: background_start }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:two Start the second job", agent: boss, as: member }
+  - expect: { approval: pending, tool: background_start }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss, label: bg }
+  - chat: { text: "e2e-step:three Start the third job", agent: boss, as: member }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: background_limit } }
+  - identity-request: { as: member, credential: key, path: /v1/spaces, status: 200, fields: { "spaces.1": { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/queue.rs
+mock:
+  - when: { step: deny, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Not started." }
+  - when: { step: deny, stepStart: true }
+    reply: { toolCall: { name: background_start, args: { title: "Denied job", message: "e2e-step:bg Write the report. mock-script:a-background-start-that-is-denied-or-over-the-limit-starts-nothing" } } }
+  - when: { step: one, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started." }
+  - when: { step: one, stepStart: true }
+    reply: { toolCall: { name: background_start, args: { title: "First job", message: "e2e-step:bg Say done. mock-script:a-background-start-that-is-denied-or-over-the-limit-starts-nothing" } } }
+  - when: { step: two, lastRole: user, contains: "has already executed" }
+    reply: { text: "Started." }
+  - when: { step: two, stepStart: true }
+    reply: { toolCall: { name: background_start, args: { title: "Second job", message: "e2e-step:bg Say done. mock-script:a-background-start-that-is-denied-or-over-the-limit-starts-nothing" } } }
+  - when: { step: three, toolName: background_start }
+    reply: { text: "Over the limit." }
+  - when: { step: three, stepStart: true }
+    reply: { toolCall: { name: background_start, args: { title: "Third job", message: "e2e-step:bg Say done. mock-script:a-background-start-that-is-denied-or-over-the-limit-starts-nothing" } } }
+  - when: { step: bg }
+    reply: { text: done }
+status: pending
+expectFail: { step: when.1, class: product }

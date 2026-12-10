@@ -756,6 +756,11 @@ mod tests {
         assert!(matches!(s, Step::NotificationMark(m) if m.status == Some(409)));
         let s: Step = serde_yaml::from_str("approve: { via: cli }").unwrap();
         assert!(matches!(s, Step::Approve(d) if d.opts().via == Some(Via::Cli)));
+        let s: Step =
+            serde_yaml::from_str("deny: { gate: background_review, as: member }").unwrap();
+        assert!(
+            matches!(s, Step::Deny(d) if d.opts().gate.as_deref() == Some("background_review"))
+        );
         assert!(serde_yaml::from_str::<Step>("approve: { via: slack }").is_err());
         assert!(serde_yaml::from_str::<Step>("expect: { notifications: { kinds: x } }").is_err());
     }
