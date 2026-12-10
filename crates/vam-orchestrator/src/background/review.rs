@@ -42,14 +42,11 @@ pub const EVENT_EXPIRED: &str = "vam.v1.background.expired";
 /// board's form (`by: "host"`, `line`), written to the same run as the event.
 pub const EVENT_RECORD: &str = "vam.v1.background.record";
 
-/// The refusal text of an Apply that is not built yet (W3 replaces it).
-const APPLY_NOT_YET: &str = "Apply is not available yet; reject the review to discard the job";
-
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     crate::catalog::unix_timestamp()
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -57,14 +54,14 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 // Events written in a store step and told to the event bus after it commits
 // ---------------------------------------------------------------------------------------------
 
-struct Emitted {
+pub(super) struct Emitted {
     run_id: String,
     seq: i64,
     event_type: &'static str,
     payload: String,
 }
 
-fn append_json(
+pub(super) fn append_json(
     tx: &Connection,
     run_id: &str,
     event_type: &'static str,
@@ -96,7 +93,7 @@ fn raw_outbox(
     Ok(())
 }
 
-fn publish(store: &SqliteWorkflowStore, events: Vec<Emitted>) {
+pub(super) fn publish(store: &SqliteWorkflowStore, events: Vec<Emitted>) {
     if let Some(bus) = store.event_bus() {
         for e in events {
             bus.publish(crate::events::cloud_event_from_raw(
@@ -111,7 +108,7 @@ fn publish(store: &SqliteWorkflowStore, events: Vec<Emitted>) {
 
 /// Where a job's events go: the parent run while it lives, else the latest run of the main
 /// thread (BG-R32), as the board's host ticks do (TB-R31). The parent run is the last resort.
-fn event_run(c: &Connection, job: &JobRow) -> String {
+pub(super) fn event_run(c: &Connection, job: &JobRow) -> String {
     let parent_live = c
         .query_row(
             "SELECT state FROM runs WHERE run_id = ?1",
@@ -150,7 +147,7 @@ fn event_run(c: &Connection, job: &JobRow) -> String {
 }
 
 /// An event of a job: ids, title, state and counts only, never contents (BG-R32).
-fn job_event(job: &JobRow, state: &str, counts: serde_json::Value) -> serde_json::Value {
+pub(super) fn job_event(job: &JobRow, state: &str, counts: serde_json::Value) -> serde_json::Value {
     let mut payload = json!({
         "jobId": job.job_id,
         "title": job.title,
@@ -172,6 +169,17 @@ fn job_event(job: &JobRow, state: &str, counts: serde_json::Value) -> serde_json
 /// each by its chunk list (see `vam_storage::three_way`). W3's apply calls this again.
 pub fn compare(layout: &Drive9Layout, job: &JobRow) -> Result<ThreeWay, Drive9Error> {
     let manifests = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()));
+    let main_head = manifests.read_head(&job.main_space_id)?;
+    compare_at(&manifests, job, main_head.as_deref())
+}
+
+/// [`compare`] with the main Space's HEAD named, so an apply compares the very HEAD it then
+/// writes over (BG-R25).
+pub(crate) fn compare_at(
+    manifests: &ManifestManager,
+    job: &JobRow,
+    main_head: Option<&str>,
+) -> Result<ThreeWay, Drive9Error> {
     let base = if job.base_manifest.is_empty() {
         Vec::new()
     } else {
@@ -196,7 +204,14 @@ pub fn compare(layout: &Drive9Layout, job: &JobRow) -> Result<ThreeWay, Drive9Er
             )))
         }
     };
-    let main = head_files(&job.main_space_id)?.unwrap_or_default();
+    let main = main_head
+        .map(|hash| {
+            manifests
+                .get_manifest(&job.main_space_id, hash)
+                .map(|m| m.files)
+        })
+        .transpose()?
+        .unwrap_or_default();
     Ok(vam_storage::three_way(&base, &copy, &main))
 }
 
@@ -235,7 +250,7 @@ fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-fn listing_of_changes(changes: &[Change]) -> serde_json::Value {
+pub(super) fn listing_of_changes(changes: &[Change]) -> serde_json::Value {
     json!({
         "total": changes.len(),
         "files": changes.iter().take(MAX_LISTED_PATHS).map(|c| json!({
@@ -246,7 +261,7 @@ fn listing_of_changes(changes: &[Change]) -> serde_json::Value {
     })
 }
 
-fn listing_of_paths(paths: &[String]) -> serde_json::Value {
+pub(super) fn listing_of_paths(paths: &[String]) -> serde_json::Value {
     json!({
         "total": paths.len(),
         "paths": paths.iter().take(MAX_LISTED_PATHS).map(|p| display_path(p)).collect::<Vec<_>>(),
@@ -254,7 +269,7 @@ fn listing_of_paths(paths: &[String]) -> serde_json::Value {
 }
 
 /// `total` of a stored listing (`changed_files`, `conflicts`); 0 when absent.
-fn total_of(stored: Option<&str>) -> usize {
+pub(super) fn total_of(stored: Option<&str>) -> usize {
     stored
         .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
         .and_then(|v| v.get("total").and_then(serde_json::Value::as_u64))
@@ -418,7 +433,7 @@ fn run_result(store: &SqliteWorkflowStore, run_id: &str) -> Option<serde_json::V
 }
 
 /// The background agent's final reply: the answer its result holds, empty when it has none.
-fn final_reply(store: &SqliteWorkflowStore, run_id: &str) -> String {
+pub(super) fn final_reply(store: &SqliteWorkflowStore, run_id: &str) -> String {
     run_result(store, run_id)
         .and_then(|v| v.get("answer").and_then(|a| a.as_str()).map(str::to_string))
         .unwrap_or_default()
@@ -517,29 +532,17 @@ pub(crate) fn open_gate(
         if moved == 0 {
             return Ok(false);
         }
-        tx.execute(
-            "INSERT INTO approvals (
-                request_id, run_id, step_id, attempt_id, checkpoint_digest,
-                continuation_generation, approval_message, tool_name, requested_args_json,
-                amendable_schema_json, args_digest, required_roles_json, created_at,
-                expires_at, decision_revision, published, session_id, owner_user_id,
-                approver_user_id, kind
-             ) VALUES (
-                ?1, ?2, ?3, ?4, '', 0, ?5, '', ?6, '{}', ?7, '[]', ?8, ?9, 0, 1,
-                (SELECT session_id FROM runs WHERE run_id = ?2), ?10, ?10, 'gate'
-             )",
-            params![
-                request_id,
-                job.run_id,
-                REVIEW_STEP,
-                format!("gate:{REVIEW_STEP}"),
-                text,
-                data.to_string(),
-                digest,
+        insert_gate(
+            &tx,
+            job,
+            &GateRow {
+                request_id: &request_id,
+                text: &text,
+                data: &data,
+                digest: &digest,
                 at,
                 expires_at,
-                crate::owner::resolved_owner(&job.owner_user_id),
-            ],
+            },
         )?;
         crate::notifications::record_for_approval(&tx, &request_id)?;
         let counts = json!({
@@ -561,12 +564,62 @@ pub(crate) fn open_gate(
     Ok(true)
 }
 
+/// A review gate row to insert.
+pub(crate) struct GateRow<'a> {
+    pub request_id: &'a str,
+    pub text: &'a str,
+    pub data: &'a serde_json::Value,
+    pub digest: &'a str,
+    pub at: i64,
+    pub expires_at: i64,
+}
+
+/// Inserts a review gate on the background run, approver = owner, with the notification record
+/// the caller adds after it.
+pub(crate) fn insert_gate(
+    tx: &Connection,
+    job: &JobRow,
+    gate: &GateRow<'_>,
+) -> Result<(), OrchestratorError> {
+    tx.execute(
+        "INSERT INTO approvals (
+            request_id, run_id, step_id, attempt_id, checkpoint_digest,
+            continuation_generation, approval_message, tool_name, requested_args_json,
+            amendable_schema_json, args_digest, required_roles_json, created_at,
+            expires_at, decision_revision, published, session_id, owner_user_id,
+            approver_user_id, kind
+         ) VALUES (
+            ?1, ?2, ?3, ?4, '', 0, ?5, '', ?6, '{}', ?7, '[]', ?8, ?9, 0, 1,
+            (SELECT session_id FROM runs WHERE run_id = ?2), ?10, ?10, 'gate'
+         )",
+        params![
+            gate.request_id,
+            job.run_id,
+            REVIEW_STEP,
+            format!("gate:{REVIEW_STEP}"),
+            gate.text,
+            gate.data.to_string(),
+            gate.digest,
+            gate.at,
+            gate.expires_at,
+            crate::owner::resolved_owner(&job.owner_user_id),
+        ],
+    )?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Settling a job: Discard, Stop, expiry, a revoked agent (BG-R14, R16, R28 to R30, R36)
 // ---------------------------------------------------------------------------------------------
 
 /// How an open gate ends with its job.
 pub(crate) enum GateEnd<'a> {
+    /// The owner approved it (Apply): the job goes on to `applying`.
+    Approved {
+        principal: &'a str,
+        user_id: &'a str,
+        surface: &'a str,
+    },
     /// The owner (or a stop) rejected it.
     Rejected {
         principal: &'a str,
@@ -719,7 +772,7 @@ pub(crate) fn settle(
 
 /// Settles the job's gate in the same step: `decision` set by compare-and-set, its decision
 /// record closed, the event written.
-fn end_gate(
+pub(crate) fn end_gate(
     tx: &Connection,
     request_id: &str,
     how: &GateEnd<'_>,
@@ -751,6 +804,33 @@ fn end_gate(
         |r| r.get(0),
     )?;
     match how {
+        GateEnd::Approved {
+            principal,
+            user_id,
+            surface,
+        } => {
+            tx.execute(
+                "UPDATE approvals SET decision = 'APPROVED', decision_revision = ?2,
+                        reviewer_principal = ?3, decided_at = ?4,
+                        decided_surface = ?5, decided_by_user_id = ?6, resume_state = 'delivered'
+                 WHERE request_id = ?1 AND decision IS NULL",
+                params![request_id, revision, principal, at, surface, user_id],
+            )?;
+            crate::notifications::resolve(
+                tx,
+                request_id,
+                "acted",
+                Some(crate::notifications::Acted {
+                    surface,
+                    by_user_id: user_id,
+                }),
+            )?;
+            if let Ok(json) = crate::events::hitl_decided_json(
+                &run_id, sequence, request_id, "APPROVED", principal, &digest, revision,
+            ) {
+                raw_outbox(tx, &run_id, "vam.v1.hitl.decided", &json)?;
+            }
+        }
         GateEnd::Rejected {
             principal,
             surface,
@@ -981,9 +1061,9 @@ pub fn is_review_gate(stored: &StoredApproval) -> bool {
 /// Takes a decision on a review gate before anything is recorded; `None` when `request_id` is
 /// not one, so the playbook path decides it as before (BG-R21).
 ///
-/// The owner only (the store's approver check). REJECTED discards the job. APPROVED is refused
-/// with the gate left open until Apply is built (tracker open question 7). AMENDED and
-/// SUBMITTED are invalid and leave the gate open. The gate never claims or resumes the run: it
+/// The owner only (the store's approver check). REJECTED discards the job. APPROVED starts the
+/// apply ([`super::apply::approve`]): refused with the gate left open for a failed job or an agent
+/// the owner may no longer run. AMENDED and SUBMITTED are invalid and leave the gate open. The gate never claims or resumes the run: it
 /// has ended.
 pub fn decide(
     store: &SqliteWorkflowStore,
@@ -1013,8 +1093,7 @@ pub fn decide(
         ));
     }
     match d.decision {
-        "REJECTED" => {}
-        "APPROVED" => return Err(OrchestratorError::InvalidContract(APPLY_NOT_YET.into())),
+        "REJECTED" | "APPROVED" => {}
         _ => {
             return Err(OrchestratorError::InvalidContract(
                 "a background review is decided with APPROVED (Apply) or REJECTED (Discard)".into(),
@@ -1037,25 +1116,31 @@ pub fn decide(
     let job = store
         .get_background_job_of_gate(d.request_id)?
         .ok_or_else(|| OrchestratorError::ApprovalNotFound(d.request_id.to_string()))?;
-    let reason = if d.rejection_reason.is_empty() {
-        "discarded"
+    if d.decision == "APPROVED" {
+        // Apply: the job goes on to `applying` and the decision is answered at once; the apply
+        // itself is a host step the queue pass runs (BG-R22).
+        super::apply::approve(store, &job, d)?;
     } else {
-        d.rejection_reason
-    };
-    let ending = Ending {
-        state: STATE_DISCARDED,
-        gate: GateEnd::Rejected {
-            principal: d.principal,
-            surface: d.surface,
-            reason,
-        },
-        by: Some(d.user_id),
-        why: "discarded",
-    };
-    if !settle(store, layout, &job, &ending)? {
-        return Err(OrchestratorError::ApprovalAlreadyDecided(
-            d.request_id.to_string(),
-        ));
+        let reason = if d.rejection_reason.is_empty() {
+            "discarded"
+        } else {
+            d.rejection_reason
+        };
+        let ending = Ending {
+            state: STATE_DISCARDED,
+            gate: GateEnd::Rejected {
+                principal: d.principal,
+                surface: d.surface,
+                reason,
+            },
+            by: Some(d.user_id),
+            why: "discarded",
+        };
+        if !settle(store, layout, &job, &ending)? {
+            return Err(OrchestratorError::ApprovalAlreadyDecided(
+                d.request_id.to_string(),
+            ));
+        }
     }
     let after = store.get_approval(d.request_id)?;
     let record = ApprovalRecord {
@@ -1177,7 +1262,10 @@ pub(crate) fn on_review_timeout_with(
 /// Whether the job's owner may still run its agent: the person as they are now, the agent as a
 /// start reads it. A store error is `Err`; the caller fails open on the check, since the next
 /// tool call asks again.
-fn owner_may_run(store: &SqliteWorkflowStore, job: &JobRow) -> Result<bool, OrchestratorError> {
+pub(super) fn owner_may_run(
+    store: &SqliteWorkflowStore,
+    job: &JobRow,
+) -> Result<bool, OrchestratorError> {
     let stored: Option<String> = store
         .connection
         .lock()

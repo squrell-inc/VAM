@@ -165,7 +165,7 @@ Status: met
 
 **BG-R21.** WHEN a `background_review` gate is decided THE SYSTEM SHALL take a decision only from the job's owner (the store's existing approver check), take only APPROVED (Apply) and REJECTED (Discard), refuse AMENDED and SUBMITTED as an invalid decision with the gate left open, never resume or restart the background run, and offer no agent tool that decides it.
 Unit test: `review_gate_takes_only_apply_or_discard` (new)
-Status: pending
+Status: met
 
 ### Comparing files
 
@@ -179,7 +179,7 @@ Roshan chose Apply as a host step on 2026-12-10 (design question 1); Undo apply 
 
 **BG-R22.** WHEN the owner decides APPROVED on a job in `review` THE SYSTEM SHALL set the job `applying`, answer the decision at once, and run the apply as a host step (no model call) only when the main Space has no live task, otherwise in the same pass that starts queued work once the Space frees.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new), `a-background-job-waits-for-the-main-task-before-applying` (new)
-Status: pending
+Status: met
 
 **BG-R24.** WHEN the apply finds one or more conflicts THE SYSTEM SHALL write no file, set the job back to `review`, reopen the gate with the new changed-file and conflict lists, keep `review_at` and the 7-day expiry unchanged, and emit `vam.v1.background.review_ready` again.
 Scenario: `a-background-job-that-conflicts-is-not-applied` (new)
@@ -187,15 +187,15 @@ Status: pending
 
 **BG-R25.** WHEN the apply writes files THE SYSTEM SHALL write the new manifest first, record the snapshot, and move the main Space's HEAD last only if it still equals the HEAD the apply read (recomputing otherwise), so a crash leaves the main Space either unchanged or fully applied and the job `applying`, which vamd retries on start.
 Unit test: `apply_moves_head_last_and_retries` (new)
-Status: pending
+Status: met
 
 **BG-R26.** WHEN the apply moves HEAD THE SYSTEM SHALL set the job `applied` with `decided_at`, write the host record in the main thread (BG-R36), emit `vam.v1.background.applied` with the files count, move the board step (BG-R34), and drop the copy (BG-R14); a later Stop on the main thread rolls back only to that later task's start, so it does not undo the apply.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new)
-Status: pending
+Status: met
 
 **BG-R27.** WHEN the owner may no longer run the job's agent (agent removed or access revoked) THE SYSTEM SHALL refuse APPROVED on its review gate with the gate left open and the reason on the card, and still take REJECTED.
 Unit test: `revoked_agent_job_can_only_be_discarded` (new)
-Status: pending
+Status: met
 
 ### Discard, expiry and erase
 
@@ -219,7 +219,7 @@ Status: met
 
 **BG-R32.** WHEN a job starts, becomes ready for review (or fails), is applied, discarded or expires THE SYSTEM SHALL append `vam.v1.background.started`, `.review_ready`, `.applied`, `.discarded` or `.expired` with `jobId`, `title`, `threadId`, `state` and counts only (never file contents or reply text) to the parent run's outbox while it lives, else to the latest run of the main thread, whether or not the main thread has ended.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new; expects started, review_ready, applied); unit test `background_events_carry_no_contents` (new)
-Status: pending
+Status: met
 
 **BG-R33.** WHEN `background_start` names a `step` on the main thread's board THE SYSTEM SHALL set that step's `link_kind` `background`, `link_id` = `job_id`, `assignee` `background` and state `in_progress` with `plan.snapshot` and `plan.step` `by: "host"`, and WHEN the step is not on the board SHALL start the job unlinked and add the line `step "<id>" is not on the board, not linked` to the tool result.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new; step linked); unit test `background_start_unknown_step_goes_unlinked` (new)
@@ -227,7 +227,7 @@ Status: met
 
 **BG-R34.** WHEN a linked job moves THE SYSTEM SHALL set its step by host tick directly from its current state, as TB3's host ticks do (keeping `agent_state`, TB-R31): start to `in_progress` with line `Step {n} started: background job`, review ready to `blocked` with `Step {n} blocked: Review ready`, applied to `completed` with `Step {n} done: background job applied`, and discarded, expired or failed to `canceled` with `Step {n} canceled: background job {discarded|expired|failed}`; a conflict reopen keeps `blocked`.
 Unit test: `background_states_move_the_step` (new)
-Status: pending
+Status: met
 
 **BG-R35.** WHEN a job starts THE SYSTEM SHALL add one line to the main run's receipt (title, job id), and the background run SHALL keep its own receipt.
 Unit test: `receipt_lists_background_jobs` (new)
@@ -235,11 +235,11 @@ Status: met
 
 **BG-R36.** WHEN a job is applied, discarded or expires THE SYSTEM SHALL write a host record in the main thread with who decided (or "expired"), when, the job title and the files count, never file contents.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new), `a-discarded-background-job-changes-nothing` (new)
-Status: pending
+Status: met
 
 **BG-R37.** WHEN BG1 ships THE SYSTEM SHALL document `background_start`, the review gate, the five events, the `background` origin and link kinds and the hidden copy Space (`openapi.yaml`, agent tools, approvals and events docs).
 Check: docs CI
-Status: pending
+Status: met
 
 ## Scenarios (new)
 

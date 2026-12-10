@@ -8,6 +8,7 @@ proves:
   - injected-text-cannot-start-a-playbook
   - gate-decided-finishes-the-run
   - a-discarded-background-job-changes-nothing
+  - a-background-job-comes-back-for-review-and-applies
   - gate-offers-its-options-and-stop-ends-the-run
   - approval-suspends-and-resumes
   - always-allow-and-always-deny-are-remembered
@@ -52,8 +53,12 @@ A background job's review is a gate that a playbook never wrote. When the job's 
 kind `gate` with step id `background_review` on that run (already finished), for the job's owner, with `expires_at`
 7 days ahead, and a notification for the owner. Deciding it never claims or resumes the run, and it needs no playbook:
 `POST /v1/approvals/{id}/decide` hands it to the job before the playbook path. Only the owner may decide it.
-REJECTED (Discard) ends the job and settles the gate. AMENDED, SUBMITTED and a standing rule (`remember`) are refused as
-an invalid decision with the gate left open. APPROVED (Apply) is refused the same way until Apply is built. After 7 days
+REJECTED (Discard) ends the job and settles the gate. APPROVED (Apply) settles the gate, sets the job `applying` and is
+answered at once; vamd then writes the files as a host step when the main Space is free (see
+[Tools](/runtime/tools/#background-jobs)). If the apply finds a conflict it writes nothing and opens a new gate on the
+same job with the new lists and the first expiry. A failed job, and a job whose owner may no longer use its agent,
+refuse APPROVED with the gate left open. AMENDED, SUBMITTED and a standing rule (`remember`) are refused as
+an invalid decision with the gate left open. After 7 days
 the gate timeout (not the playbook `on_timeout` lookup, and not the parked-run approval sweep) expires the job and
 settles the gate as EXPIRED; a run that has ended is left as it was. See [Tools](/runtime/tools/#background-jobs).
 

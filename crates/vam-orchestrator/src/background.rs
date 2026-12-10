@@ -21,7 +21,9 @@ use crate::error::OrchestratorError;
 use crate::session::ToolCatalogEntry;
 use crate::workflow::SqliteWorkflowStore;
 
+mod apply;
 mod review;
+pub use apply::{apply_pending, EVENT_APPLIED};
 pub use review::{
     compare, decide, is_review_gate, on_review_timeout, on_run_state, review_card, revoked_refusal,
     runs_to_stop, stop_before_start, stop_ended_job, sweep_orphan_copies, CardFacts, Decision,
@@ -2447,7 +2449,7 @@ mod tests {
         let plan =
             crate::task_board::plan_for_read(&store, &space, "th_main", || serde_json::json!(null));
         assert_eq!(plan["items"][1]["status"], "canceled");
-        // Apply is not offered: only Discard decides it.
+        // Apply is refused for a failed job: only Discard decides it, and the gate stays open.
         let id = gate_id(&job);
         let refused = decide(&store, &layout, &decision(&job, "u1", "APPROVED", &id));
         assert!(refused.is_err());
@@ -2549,14 +2551,7 @@ mod tests {
             );
             untouched(&store);
         }
-        // Apply is W3: refused with the gate left open and the run as it was.
-        let err =
-            decide(&store, &layout, &decision(&job, "u1", "APPROVED", &id)).expect_err("refused");
-        assert!(
-            matches!(err, OrchestratorError::InvalidContract(_)),
-            "{err}"
-        );
-        untouched(&store);
+        // (APPROVED is Apply, taken by `apply_moves_head_last_and_retries`.)
         // No standing rule.
         let mut remember = decision(&job, "u1", "REJECTED", &id);
         remember.remember = true;
@@ -3322,5 +3317,448 @@ mod tests {
         });
         let hash = manifests.commit_manifest(&manifest).unwrap();
         manifests.write_head(space, &hash).unwrap();
+    }
+
+    // ---- W3: apply ----------------------------------------------------------------------------
+
+    fn approve_review(
+        store: &SqliteWorkflowStore,
+        layout: &vam_storage::Drive9Layout,
+        job: &JobRow,
+    ) -> JobRow {
+        let id = job.review_approval_id.clone().unwrap();
+        decide(store, layout, &decision(job, "u1", "APPROVED", &id))
+            .unwrap()
+            .expect("taken");
+        store.get_background_job(&job.job_id).unwrap().unwrap()
+    }
+
+    fn manifests_of(layout: &vam_storage::Drive9Layout) -> vam_storage::ManifestManager {
+        vam_storage::ManifestManager::new(
+            layout.clone(),
+            vam_storage::ChunkStore::new(layout.clone()),
+        )
+    }
+
+    /// The paths and chunk lists of a Space's HEAD, by path.
+    fn head_files(
+        layout: &vam_storage::Drive9Layout,
+        space: &str,
+    ) -> std::collections::BTreeMap<String, Vec<String>> {
+        let m = manifests_of(layout);
+        let head = m.read_head(space).unwrap().unwrap();
+        m.get_manifest(space, &head)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| (f.path, f.chunks))
+            .collect()
+    }
+
+    fn chunk_of(layout: &vam_storage::Drive9Layout, body: &str) -> Vec<String> {
+        vec![vam_storage::ChunkStore::new(layout.clone())
+            .put_chunk(body.as_bytes())
+            .unwrap()]
+    }
+
+    /// A job in review whose copy added `workspace/report.txt` and changed `workspace/notes.txt`.
+    fn job_in_review(store: &SqliteWorkflowStore, layout: &vam_storage::Drive9Layout) -> JobRow {
+        let job = start_job(store, layout, "call-1", None);
+        write_in(
+            layout,
+            &job.copy_space_id,
+            "workspace/report.txt",
+            "the report",
+        );
+        write_in(
+            layout,
+            &job.copy_space_id,
+            "workspace/notes.txt",
+            "better notes",
+        );
+        reach_review(store, layout, &job, "Wrote the report.")
+    }
+
+    fn reserved_by(store: &SqliteWorkflowStore, space: &str) -> Option<String> {
+        store
+            .workspace_reservation(space)
+            .unwrap()
+            .map(|r| r.run_id)
+    }
+
+    #[test]
+    fn apply_moves_head_last_and_retries() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, base, _) = layout_with_files(dir.path(), &space);
+        let job = job_in_review(&store, &layout);
+        assert_eq!(job.state, STATE_REVIEW);
+        let id = gate_id(&job);
+
+        // APPROVED is answered at once: `applying`, the gate decided, nothing written yet.
+        let applying = approve_review(&store, &layout, &job);
+        assert_eq!(applying.state, STATE_APPLYING);
+        assert_eq!(applying.decided_at, None);
+        let gate = store.get_approval(&id).unwrap();
+        assert_eq!(gate.decision.as_deref(), Some("APPROVED"));
+        assert_eq!(
+            manifests_of(&layout).read_head(&space).unwrap().as_deref(),
+            Some(base.as_str())
+        );
+        assert!(events_of(&store, EVENT_APPLIED).is_empty());
+        // A second APPROVED finds it decided.
+        assert!(matches!(
+            decide(&store, &layout, &decision(&job, "u1", "APPROVED", &id)).expect_err("refused"),
+            OrchestratorError::ApprovalAlreadyDecided(_)
+        ));
+        // Nothing resumes the ended run.
+        assert!(events_of(&store, "vam.v1.hitl.resumed").is_empty());
+
+        // A task holds the main Space: the apply waits and writes nothing.
+        store
+            .reserve_workspace(&space, MAIN_RUN, crate::catalog::unix_timestamp() + 3600)
+            .unwrap();
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::Waiting
+        );
+        assert_eq!(apply::apply_pending_with(&store, &layout), 0);
+        assert_eq!(
+            manifests_of(&layout).read_head(&space).unwrap().as_deref(),
+            Some(base.as_str())
+        );
+        assert_eq!(reserved_by(&store, &space).as_deref(), Some(MAIN_RUN));
+        store.release_run_reservation(MAIN_RUN).unwrap();
+
+        // Free: applied, with the compare's files only; main's own `.vam/` is kept.
+        let new_head = {
+            assert_eq!(
+                apply::apply_one(&store, &layout, &job.job_id),
+                apply::Outcome::Applied(2)
+            );
+            let m = manifests_of(&layout);
+            let head = m.read_head(&space).unwrap().unwrap();
+            assert_ne!(head, base);
+            // The new manifest is a child of the old HEAD, under the main Space's id.
+            let manifest = m.get_manifest(&space, &head).unwrap();
+            assert_eq!(manifest.workspace_id, space);
+            assert_eq!(
+                manifest.parent_manifest_hash.as_deref(),
+                Some(base.as_str())
+            );
+            head
+        };
+        let files = head_files(&layout, &space);
+        assert_eq!(
+            files["workspace/report.txt"],
+            chunk_of(&layout, "the report")
+        );
+        assert_eq!(
+            files["workspace/notes.txt"],
+            chunk_of(&layout, "better notes")
+        );
+        assert_eq!(
+            files[".vam/threads/th_main/log"],
+            chunk_of(&layout, "the main conversation")
+        );
+        assert_eq!(files.len(), 3);
+        // The snapshot of the main Space names the new manifest.
+        assert_eq!(
+            store
+                .find_latest_snapshot_for_workspace(&space)
+                .unwrap()
+                .map(|s| s.drive9_manifest_hash),
+            Some(new_head.clone())
+        );
+        // Applied: state, time, events, the copy and the reservation are gone.
+        let done = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(done.state, STATE_APPLIED);
+        assert!(done.decided_at.is_some());
+        let applied = events_of(&store, EVENT_APPLIED);
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0]["files"], 2);
+        assert_eq!(applied[0]["state"], "applied");
+        let record = events_of(&store, EVENT_RECORD);
+        assert_eq!(record.len(), 1);
+        assert_eq!(record[0]["by"], "u1");
+        assert_eq!(record[0]["files"], 2);
+        assert!(record[0]["line"].as_str().unwrap().contains("Tidy notes"));
+        // No paths or contents in either.
+        for e in applied.iter().chain(record.iter()) {
+            let text = e.to_string();
+            assert!(
+                !text.contains("report.txt") && !text.contains("better notes"),
+                "{text}"
+            );
+        }
+        assert_eq!(space_rows(&store, &job.copy_space_id), 0);
+        assert!(!layout.workspaces_dir().join(&job.copy_space_id).exists());
+        assert_eq!(reserved_by(&store, &space), None);
+        // A second try finds nothing to do.
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::NotApplying
+        );
+
+        // A crash after HEAD moved leaves the job `applying`; the retry finishes it without
+        // writing again and reports the files the apply carried.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE background_jobs SET state = 'applying', decided_at = NULL WHERE job_id = ?1",
+                [&job.job_id],
+            )
+            .unwrap();
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::Applied(2)
+        );
+        assert_eq!(
+            manifests_of(&layout).read_head(&space).unwrap().as_deref(),
+            Some(new_head.as_str())
+        );
+        assert_eq!(
+            store
+                .get_background_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_APPLIED
+        );
+    }
+
+    #[test]
+    fn apply_computes_again_when_main_moves_before_head() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, base, _) = layout_with_files(dir.path(), &space);
+        let job = approve_review(&store, &layout, &job_in_review(&store, &layout));
+        // Main gains a file between the compare and the HEAD move, in the first round only.
+        let moved = std::cell::Cell::new(None);
+        let outcome = apply::apply_one_hooked(&store, &layout, &job.job_id, &|round| {
+            if round == 0 {
+                write_in(&layout, &space, "workspace/other.txt", "main's own");
+                moved.set(manifests_of(&layout).read_head(&space).unwrap());
+            }
+        });
+        assert_eq!(outcome, apply::Outcome::Applied(2));
+        let moved = moved.take().expect("main moved");
+        assert_ne!(moved, base);
+        // HEAD is a child of the HEAD the second round read, and holds both sides' files.
+        let m = manifests_of(&layout);
+        let head = m.read_head(&space).unwrap().unwrap();
+        assert_eq!(
+            m.get_manifest(&space, &head).unwrap().parent_manifest_hash,
+            Some(moved)
+        );
+        let files = head_files(&layout, &space);
+        assert_eq!(
+            files["workspace/other.txt"],
+            chunk_of(&layout, "main's own")
+        );
+        assert_eq!(
+            files["workspace/report.txt"],
+            chunk_of(&layout, "the report")
+        );
+        assert_eq!(files.len(), 4);
+    }
+
+    #[test]
+    fn a_conflict_at_apply_writes_nothing_and_reopens_the_gate() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = job_in_review(&store, &layout);
+        assert!(job.conflicts.as_deref().unwrap().contains("\"total\":0"));
+        let old_gate = gate_id(&job);
+        let review_at = job.review_at.unwrap();
+        // After the review, the main Space changes the file the job changed.
+        write_in(&layout, &space, "workspace/notes.txt", "main's notes");
+        let main_head = manifests_of(&layout).read_head(&space).unwrap().unwrap();
+        approve_review(&store, &layout, &job);
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::Reopened
+        );
+        // Nothing was written.
+        assert_eq!(
+            manifests_of(&layout).read_head(&space).unwrap().as_deref(),
+            Some(main_head.as_str())
+        );
+        assert_eq!(
+            head_files(&layout, &space)["workspace/notes.txt"],
+            chunk_of(&layout, "main's notes")
+        );
+        assert!(!head_files(&layout, &space).contains_key("workspace/report.txt"));
+        assert!(events_of(&store, EVENT_APPLIED).is_empty());
+        // Back to review, with the same `review_at`, a new gate and the same expiry.
+        let back = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(back.state, STATE_REVIEW);
+        assert_eq!(back.review_at, Some(review_at));
+        assert_eq!(back.decided_at, None);
+        let new_gate = back.review_approval_id.clone().unwrap();
+        assert_ne!(new_gate, old_gate);
+        assert_eq!(
+            store.get_approval(&old_gate).unwrap().decision.as_deref(),
+            Some("APPROVED")
+        );
+        let card = store.get_approval(&new_gate).unwrap();
+        assert!(card.decision.is_none());
+        assert_eq!(card.expires_at, Some(review_at + REVIEW_SECS));
+        assert!(
+            card.approval_message.contains("workspace/notes.txt"),
+            "{}",
+            card.approval_message
+        );
+        assert!(card.approval_message.contains("Apply did not run"));
+        assert!(back
+            .conflicts
+            .as_deref()
+            .unwrap()
+            .contains("workspace/notes.txt"));
+        assert_eq!(events_of(&store, EVENT_REVIEW_READY).len(), 2);
+        assert_eq!(events_of(&store, EVENT_REVIEW_READY)[1]["conflicts"], 1);
+        // The copy stays for the next decision; the Space is not left reserved.
+        assert_eq!(space_rows(&store, &job.copy_space_id), 1);
+        assert_eq!(reserved_by(&store, &space), None);
+        // The reopened gate can be discarded like the first.
+        decide(
+            &store,
+            &layout,
+            &decision(&back, "u1", "REJECTED", &new_gate),
+        )
+        .unwrap()
+        .expect("taken");
+        assert_eq!(
+            store
+                .get_background_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_DISCARDED
+        );
+    }
+
+    #[test]
+    fn apply_that_would_set_a_file_where_a_folder_is_needed_is_reopened() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        // The copy adds a file under `workspace/notes`; main's `workspace/notes` is added later
+        // as a file (no change at the same path in the copy, so the compare sees no conflict).
+        write_in(
+            &layout,
+            &job.copy_space_id,
+            "workspace/notes/today.txt",
+            "today",
+        );
+        let job = reach_review(&store, &layout, &job, "Done.");
+        write_in(&layout, &space, "workspace/notes", "a file");
+        approve_review(&store, &layout, &job);
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::Reopened
+        );
+        let back = store.get_background_job(&job.job_id).unwrap().unwrap();
+        assert_eq!(back.state, STATE_REVIEW);
+        assert!(back
+            .conflicts
+            .as_deref()
+            .unwrap()
+            .contains("workspace/notes"));
+        assert!(!head_files(&layout, &space).contains_key("workspace/notes/today.txt"));
+    }
+
+    #[test]
+    fn revoked_agent_job_can_only_be_discarded() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, base, _) = layout_with_files(dir.path(), &space);
+        let job = job_in_review(&store, &layout);
+        let id = gate_id(&job);
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE background_jobs SET agent_urn = ?2 WHERE job_id = ?1",
+                params![job.job_id, "urn:vam:agent:local.vam.dev/acme/gone"],
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let err = decide(&store, &layout, &decision(&job, "u1", "APPROVED", &id))
+                .expect_err("refused");
+            assert!(
+                matches!(err, OrchestratorError::PermissionDenied(_)),
+                "{err}"
+            );
+            // The gate stays open, the job in review, the Space as it was.
+            let gate = store.get_approval(&id).unwrap();
+            assert!(gate.decision.is_none());
+            assert_eq!(
+                gate.approval_message.matches(apply::REVOKED_LINE).count(),
+                1
+            );
+            assert!(gate.requested_args_json.contains("applyRefused"));
+            assert_eq!(
+                store
+                    .get_background_job(&job.job_id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                STATE_REVIEW
+            );
+            assert_eq!(
+                manifests_of(&layout).read_head(&space).unwrap().as_deref(),
+                Some(base.as_str())
+            );
+        }
+        // Discard is still taken.
+        decide(&store, &layout, &decision(&job, "u1", "REJECTED", &id))
+            .unwrap()
+            .expect("taken");
+        assert_eq!(
+            store
+                .get_background_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_DISCARDED
+        );
+    }
+
+    #[test]
+    fn apply_pending_applies_each_approved_job_and_skips_the_rest() {
+        let (store, space) = world();
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let approved = approve_review(&store, &layout, &job_in_review(&store, &layout));
+        let waiting = {
+            let job = start_job(&store, &layout, "call-2", None);
+            write_in(&layout, &job.copy_space_id, "workspace/second.txt", "two");
+            reach_review(&store, &layout, &job, "ok")
+        };
+        assert_eq!(apply::apply_pending_with(&store, &layout), 1);
+        assert_eq!(
+            store
+                .get_background_job(&approved.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_APPLIED
+        );
+        // A job still in review is not applied by the pass.
+        assert_eq!(
+            store
+                .get_background_job(&waiting.job_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_REVIEW
+        );
+        assert!(!head_files(&layout, &space).contains_key("workspace/second.txt"));
     }
 }

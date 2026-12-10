@@ -686,6 +686,42 @@ impl ManifestManager {
         }
     }
 
+    /// Moves HEAD to `new_hash` only if it still reads `expected` (`None`: no HEAD yet). Holds an
+    /// advisory lock on `HEAD.lock` across the read and the write, so two callers that both use
+    /// this cannot both win. `Ok(false)` when HEAD is something else; nothing is written then.
+    /// The manifest `new_hash` names must already be committed.
+    pub fn compare_and_set_head(
+        &self,
+        workspace_id: &str,
+        expected: Option<&str>,
+        new_hash: &str,
+    ) -> Result<bool, Drive9Error> {
+        let head_path = self.layout.head_path(workspace_id);
+        if let Some(parent) = head_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(head_path.with_extension("lock"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: `flock` on a descriptor this function owns; it is released when `lock`
+            // is closed at the end of the function.
+            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                return Err(Drive9Error::Io(std::io::Error::last_os_error()));
+            }
+        }
+        if self.read_head(workspace_id)?.as_deref() != expected {
+            return Ok(false);
+        }
+        self.write_head(workspace_id, new_hash)?;
+        drop(lock);
+        Ok(true)
+    }
+
     /// Writes/commits the active manifest hash to HEAD file (compare-and-swap style logic on caller if needed).
     pub fn write_head(&self, workspace_id: &str, hash: &str) -> Result<(), Drive9Error> {
         let head_path = self.layout.head_path(workspace_id);
@@ -831,6 +867,22 @@ mod tests {
         );
         assert_eq!(m.copy_files_without_vam("main", "", "none").unwrap(), None);
         assert_eq!(m.read_head("none").unwrap(), None);
+    }
+
+    #[test]
+    fn compare_and_set_head_moves_only_from_the_head_it_read() {
+        let dir = tempdir().unwrap();
+        let m = manager(dir.path());
+        // No HEAD yet: only "none" matches.
+        assert!(!m.compare_and_set_head("w", Some("old"), "one").unwrap());
+        assert_eq!(m.read_head("w").unwrap(), None);
+        assert!(m.compare_and_set_head("w", None, "one").unwrap());
+        assert_eq!(m.read_head("w").unwrap().as_deref(), Some("one"));
+        // A stale expectation writes nothing.
+        assert!(!m.compare_and_set_head("w", Some("zero"), "two").unwrap());
+        assert_eq!(m.read_head("w").unwrap().as_deref(), Some("one"));
+        assert!(m.compare_and_set_head("w", Some("one"), "two").unwrap());
+        assert_eq!(m.read_head("w").unwrap().as_deref(), Some("two"));
     }
 
     const LIMITS: DataLimits = DataLimits {
