@@ -36,19 +36,19 @@ None.
 
 **HP-R21.** WHEN a run starts that is not an App run and has a Space id, THE SYSTEM SHALL offer the `pages` memory kind, written into `memory_kinds` after `space` (order `run,agents,personal,space,pages`); an App run or a run with no Space id SHALL not be offered it.
 Unproven: run input; unit test `pages_kind_offered_off_apps_with_a_space` (new). Scenario: `an-agent-lists-the-persons-pages-in-this-space` (new).
-Status: pending
+Status: met
 
 **HP-R22.** WHEN the guest offers `memory` with the `pages` kind, THE SYSTEM SHALL list `pages` in the kind enum and add one description sentence ("kind pages: the person's pages in this Space, newest first; pass query to filter by title, or no query to list them"), and SHALL accept `kind: "pages"` with no query or with a query, refusing `open` as for other host kinds.
 Unproven: guest checks; unit test `pages_kind_takes_an_optional_query` (new).
-Status: pending
+Status: met
 
 **HP-R23.** WHEN vamd answers `kind: "pages"`, THE SYSTEM SHALL return JSON `{"pages":[{pageId,title,kind,path,version,updatedAt,pinned}],"more":bool}` for the pages the run's person owns in the run's Space, newest `updatedAt` first, at most 20, keeping only titles containing every query word (case ignored) when a query is given, with `pinned` true when that person has a pin on the page, and the answer within 4 KiB (pages dropped whole to fit, `more` true).
 Scenario: `an-agent-lists-the-persons-pages-in-this-space` (new); unit test `pages_answer_lists_own_pages_in_this_space` (new)
-Status: pending
+Status: met
 
 **HP-R24.** WHEN `kind: "pages"` reaches vamd for an App run, a run with no Space id, or a run whose `memory_kinds` lacks `pages`, THE SYSTEM SHALL answer `memory_kind_unavailable:` and read nothing.
 Unproven: host recheck; unit test `pages_answer_refuses_unoffered_runs` (new).
-Status: pending
+Status: met
 
 ## Scenarios (new)
 

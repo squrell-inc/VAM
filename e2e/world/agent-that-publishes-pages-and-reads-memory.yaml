@@ -1,0 +1,19 @@
+piece: agent-that-publishes-pages-and-reads-memory
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that publishes pages and reads memory
+    description: Agent offered read_file, write_file, page_publish and memory (all allowed, default deny)
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:page_publish", decision: allow }
+          - { target: "builtin:memory", decision: allow }
