@@ -78,6 +78,30 @@ Reviewer: Sonnet 5.5 high on W1 (security path), medium on W0 and W2. One PR per
 2. If the e2e runner cannot assert the thread read's `plan`, W0 adds a minimal `expect: { plan: ... }` check. Default: yes, test-only.
 3. W1 is one PR (guest + host) to keep CI runs down, as HB1 did. Default: yes.
 
+### TB3 + TB4 wave plan (draft 2026-12-10)
+
+TB3 (delegate/ask hand-offs, host ticks, `GET /v1/runs/{id}/status`) and TB4 (`GET /v1/stream` SSE)
+touch different files and both routes are already in locked decision 3, so they run in parallel
+after one shared wave 0.
+
+| Scenario | Change | Requirement ids |
+|---|---|---|
+| `a-delegated-step-ticks-itself-off` | new | TB3 hand-off link and host tick |
+| `a-step-asked-of-a-colleague-ticks-itself-off` | new | TB3 ask_person link and tick |
+| `a-hand-off-to-an-unknown-step-goes-ahead` | new | TB3 unknown step |
+| `where-are-you-is-answered-without-a-model-call` | new | TB3 status route |
+| `the-app-stream-carries-a-runs-events-live` | new | TB4 stream |
+| `a-dropped-stream-resumes-without-missing-events` | new | TB4 resume |
+| `a-stream-never-shows-another-persons-run` | new | TB4 isolation |
+
+| Wave | Builds | Model | Depends on |
+|---|---|---|---|
+| W3 | The 7 scenarios as `pending`, red for the right reason | Sonnet 5.5 low | TB1 (done) |
+| W4 | All of TB3 in one PR (R24-R38) | Sonnet 5.5 high (ownership and Cedar on the status route) | W3 |
+| W5 | All of TB4 in one PR (R39-R47) | Sonnet 5.5 high (auth, no cross-person leak) | W3 |
+
+Reviewer: Sonnet 5.5 high on W4 and W5. Merge commit into the lane on green CI plus spec review.
+
 ## Progress log
 
 | Date | What | Scenarios | Fix cycles |
