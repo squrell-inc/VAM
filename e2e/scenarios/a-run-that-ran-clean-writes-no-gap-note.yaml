@@ -12,11 +12,10 @@ when:
   - chat: { text: "e2e-step:hi Say hi" }
 then:
   - expect: { run: succeeded }
-  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/gap-notes, status: 200, fields: { totals.notes: "0", totals.runs: "0" } }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/gap-notes?agent={{urn:agent-plain}}", status: 200, fields: { totals.notes: "0", totals.runs: "0" } }
 guards:
   - vam:crates/vam-orchestrator/src/gap_notes.rs
 mock:
   - when: { step: hi }
     reply: { text: hi }
-status: pending
-expectFail: { step: then.1, class: product }
+status: active
