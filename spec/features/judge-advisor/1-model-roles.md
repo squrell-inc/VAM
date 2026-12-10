@@ -4,7 +4,8 @@ code: JA
 lane: feat/judge-advisor
 phase: JA1
 title: Model roles
-status: approved
+status: verified
+verified_at: 2026-12-10  # VAM #430 (W0 + build folded, merge 4560218); 10 scenarios active, CI green; spec review passed with notes
 approved_by: coordinator (Roshan's harness delegation, 2026-12-09 20:00Z); the three new proto fields approved by Roshan 2026-12-10 18:07Z (decision card)
 approved_at: 2026-12-10
 design: design/judge-advisor.md (sections 2, 3, 4, 5, 6, 7, 8 row JA1)
@@ -123,10 +124,9 @@ Proves: the-helper-writes-the-compaction-summary, a-role-model-off-the-allowlist
 Contract: proto vam.v1.RunReceipt
 Status: met
 
-**JA-R12** WHEN a process-guest test node runs an agent whose roles name `mock-helper` or
-`mock-advisor` THE SYSTEM SHALL resolve them as mock models (`require_mock_model` and the broker's
-one-model pin become a set: `mock-model` plus the run's resolved role models), let mock scripts
-pick replies by model name, and refuse every other model as today.
+**JA-R12** WHEN a process-guest test node runs an agent with model roles THE SYSTEM SHALL serve the
+run's resolved role models from the scripted mock, each under its own model id (as fallback models
+are), let mock scripts pick replies by model name, and refuse every other model as today.
 Proves: the-helper-writes-the-compaction-summary
 Status: met
 
