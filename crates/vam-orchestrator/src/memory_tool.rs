@@ -1063,6 +1063,7 @@ mod tests {
                 .collect(),
             tool_call_id: id.into(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let mut r = NewRecord::new(
             record_kind::MESSAGE,
@@ -2304,6 +2305,7 @@ mod tests {
                 .collect(),
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         for (id, _, _, result) in calls {
             push(WireMessage {
@@ -2312,6 +2314,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: id.to_string(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             });
         }
         tree.append("t1", records).unwrap();

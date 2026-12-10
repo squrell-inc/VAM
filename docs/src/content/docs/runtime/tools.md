@@ -56,7 +56,7 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `run` | run a shell command through the process supervisor (below) |
 | `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |
 | `load_skill` | read a skill ([Agent loop](/runtime/agent/)) |
-| `find_tools` | find tools that are held back from the request ([below](#find_tools-and-held-back-tools)); offered only when the run's `tools.deferred` switch is on |
+| `find_tools` | find tools that are held back from the request ([below](#finding-tools-on-demand)); offered only when the run's `tools.deferred` switch is on |
 
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
 playbook may be started. Three more come from the talk-back path: `post_message`, `show` (only with the `human.jig`
@@ -66,14 +66,15 @@ of these goes to the host or to MCP.
 Proved by `thread-history-lists-tool-results` (results appear in the thread) and
 `tool-call-first-try-saves-a-draft`.
 
-## `find_tools` and held-back tools
+## Finding tools on demand
 
 With `tools.deferred` on, vamd puts the read-only built-in `find_tools` in the session's catalog (an agent on
 `tools.default: deny` also needs a `builtin:find_tools` allow rule; with the switch off the PEP denies a call to it).
 At run start or resume the guest looks at the tools the host advertised. When `find_tools` is advertised and 10 or
 more of them belong to MCP connections (a `host_exec` adapter id starting `mcp:`, counted across all connections
 together), it leaves those tools out of the request and offers `find_tools` instead. With fewer, or without
-`find_tools`, every advertised tool is offered and `find_tools` is not. This is the same on every provider. Only MCP
+`find_tools`, every advertised tool is offered and `find_tools` is not. What the model is offered is the same on every
+provider; how the request carries it differs on Claude (below). Only MCP
 connection tools are held back; built-ins, host tools, playbook tools and skill tools loaded with `load_skill` never
 are.
 
@@ -98,6 +99,19 @@ nothing is loaded.
 A held-back tool the model calls by name without searching runs as any offered tool (argument check, PEP and Cedar,
 execution or the typed error) and is then added to the tool list, also when its arguments were refused.
 
+**Deferred tools on Claude.** The guest sends every held-back tool in the request's tool list from the first request,
+after the offered ones in name order, marked `deferred`, and puts the names a `find_tools` result (or a first direct
+call to a held-back tool) loaded on that result message as its `tool_references`. The list then stays the same for the
+rest of the run, so loading a tool never changes the request's tools and the prompt cache holds through every load.
+The one exception is after compaction: a loaded tool whose references were all removed with the summarised messages is
+sent with `deferred` off (compaction already starts a new cache). Clearing and compaction keep `tool_references` on
+every message they retain, and the thread log, a resumed run and a context the host hands a guest carry them like image
+parts. The Anthropic provider sends a deferred tool with `defer_loading: true` and a result with references as a
+`tool_result` made of `tool_reference` blocks, with the answer text right after; every other provider is offered the
+plain tools plus each tool a message references, as before, and sends no reference ([Inference](/runtime/inference/#deferred-tools)).
+The host refuses a request whose `tool_references` name a tool not left in its tools, or sit on a message that is not a
+tool result. The system messages never change either way.
+
 Holding back changes only what the model is shown. Only tools the host advertised at run start (Cedar filtered) can
 be found, added or run through this path, and every call to a found tool goes through the PEP as before. On a resume
 the guest applies the recorded `find_tools` results and direct calls again in their order, and clearing or compaction
@@ -106,7 +120,7 @@ of a result keeps the tools it loaded. The switch is off in every profile.
 Proved by `an-agent-finds-a-held-back-connection-tool`, `with-tool-search-off-every-connection-tool-is-offered`,
 `a-small-connection-is-not-held-back`, `an-agent-loads-held-back-tools-by-name`,
 `a-search-that-finds-nothing-names-the-connections`, `an-agent-calls-a-held-back-tool-without-searching` and
-`tool-search-never-finds-a-denied-tool`. Resume order and clearing are guest internals proved by unit tests only.
+`tool-search-never-finds-a-denied-tool`. Resume order, clearing, the fixed tool list and the references are proved by unit tests only (`held_back_tools_are_sent_deferred`, `tool_list_is_stable_across_loads`, `compacted_references_undefer_their_tools`, `tool_references_round_trip_the_thread_log`, `resume_keeps_tool_references`, `unknown_tool_reference_is_refused`, `filtered_out_reference_is_refused`); the seven scenarios also guard what the other providers are offered.
 
 ## `todo_write` and the task board
 

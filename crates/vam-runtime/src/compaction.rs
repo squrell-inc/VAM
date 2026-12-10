@@ -269,6 +269,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -283,6 +284,7 @@ mod tests {
             }],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -293,6 +295,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: id.into(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -531,6 +534,24 @@ mod tests {
         assert!(spec::is_summary_message(&out[1]));
         assert!(out[1].content.contains("use bravo.txt"));
         assert_eq!(out[2].content, "now");
+    }
+
+    #[test]
+    fn compaction_keeps_tool_references_on_retained_messages() {
+        let mut kept = m("tool", "loaded");
+        kept.tool_call_id = "c9".into();
+        kept.tool_references = vec!["box__get_invoice".into()];
+        let mut dropped = m("tool", "old");
+        dropped.tool_references = vec!["box__list_refunds".into()];
+        let msgs = vec![m("system", "s"), m("user", "go"), dropped, kept.clone()];
+        let cut = Cut {
+            keep_from: 3,
+            lead: 1,
+        };
+        let out = compacted_messages(&msgs, cut, "Summary.");
+        assert_eq!(out.last(), Some(&kept));
+        let left: Vec<&String> = out.iter().flat_map(|m| &m.tool_references).collect();
+        assert_eq!(left, ["box__get_invoice"]);
     }
 
     #[test]

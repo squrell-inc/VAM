@@ -181,6 +181,33 @@ impl ToolSearch {
         out
     }
 
+    /// The tools of one request (TS-R15). `offered` is the guest's list: what was offered at run
+    /// start, then what was loaded. With tools held back, the request carries the non-held tools
+    /// in that order, then every held-back tool in name order, marked `deferred` unless it was
+    /// loaded and no message of the request references it any more (compaction removed the
+    /// reference): that tool is sent plain, the one change of the list in a run. With nothing held
+    /// back the list is `offered` unchanged.
+    pub fn request_tools(&self, offered: &[ToolSpec], messages: &[ChatMessage]) -> Vec<ToolSpec> {
+        if !self.is_active() {
+            return offered.to_vec();
+        }
+        let mut out: Vec<ToolSpec> = offered
+            .iter()
+            .filter(|t| !self.is_held(&t.name))
+            .cloned()
+            .collect();
+        for h in &self.held {
+            let loaded = offered.iter().any(|t| t.name == h.spec.name);
+            let referenced = messages
+                .iter()
+                .any(|m| m.tool_references.contains(&h.spec.name));
+            let mut spec = h.spec.clone();
+            spec.deferred = !loaded || referenced;
+            out.push(spec);
+        }
+        out
+    }
+
     /// The tools `find_tools` returned for `args`, as specs to append (the caller drops the ones
     /// already offered), or the typed error.
     pub fn specs_found(&self, args: &Value) -> Result<Vec<ToolSpec>, CallError> {
@@ -890,6 +917,7 @@ mod tests {
         messages.push(ChatMessage {
             role: "tool".into(),
             tool_call_id: "c0".into(),
+            tool_references: vec!["box__get_exchange_rate".into()],
             content: format!(
                 "box__get_exchange_rate: Read the rate\n{}\n{NOW_AVAILABLE}",
                 "x".repeat(20_000)
@@ -919,10 +947,118 @@ mod tests {
             "{}",
             messages[1].content
         );
+        // Clearing keeps the references of the result it cleared (TS-R15).
+        assert_eq!(messages[1].tool_references, ["box__get_exchange_rate"]);
         // The tool list is not made of the messages: it still holds the loaded tool, and a
         // resume from the cleared messages loads it again.
         assert!(names(&loaded).contains(&"box__get_exchange_rate"));
         let restored = search.restore(twelve(), &messages, append);
         assert_eq!(names(&restored), names(&loaded));
+    }
+
+    /// A tool result that loaded `refs`.
+    fn loaded_result(id: &str, refs: &[&str]) -> ChatMessage {
+        ChatMessage {
+            role: "tool".into(),
+            tool_call_id: id.into(),
+            content: format!("loaded\n{NOW_AVAILABLE}"),
+            tool_references: refs.iter().map(|r| r.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn deferred_names(tools: &[ToolSpec]) -> Vec<&str> {
+        tools
+            .iter()
+            .filter(|t| t.deferred)
+            .map(|t| t.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn held_back_tools_are_sent_deferred() {
+        let (offered, search) = plan(twelve());
+        let sent = search.request_tools(&offered, &[]);
+        // The offered tools first and plain, then every held-back tool in name order, deferred,
+        // from the first request.
+        assert_eq!(sent.len(), 14);
+        assert_eq!(names(&sent)[..2], ["read_file", TOOL_NAME]);
+        assert!(sent[..2].iter().all(|t| !t.deferred));
+        let held: Vec<&str> = names(&sent)[2..].to_vec();
+        let mut sorted = held.clone();
+        sorted.sort();
+        assert_eq!(held, sorted);
+        assert_eq!(deferred_names(&sent), held);
+        // With nothing held back the list is the offered one, none deferred.
+        let mut nine = twelve();
+        nine.truncate(2 + 9);
+        let (offered, search) = plan(nine);
+        assert_eq!(search.request_tools(&offered, &[]), offered);
+    }
+
+    #[test]
+    fn tool_list_is_stable_across_loads() {
+        let (offered, search) = plan(twelve());
+        let before = search.request_tools(&offered, &[]);
+        // A `find_tools` load: the guest appends the tool to its list and the result names it.
+        let args = serde_json::json!({"query":"exchange rate","limit":1});
+        let loaded = append(&offered, search.specs_found(&args).unwrap());
+        let mut messages = vec![
+            assistant(&[(TOOL_NAME, &args.to_string())]),
+            loaded_result("c0", &["box__get_exchange_rate"]),
+        ];
+        let after = search.request_tools(&loaded, &messages);
+        assert_eq!(after, before);
+        // A direct call to a held-back tool (TS-R9) loads the same way and changes nothing.
+        let direct = append(&loaded, search.for_direct_call(&loaded, "box__get_invoice"));
+        messages.push(assistant(&[("box__get_invoice", "{}")]));
+        messages.push(loaded_result("c0", &["box__get_invoice"]));
+        assert_eq!(search.request_tools(&direct, &messages), before);
+        // Loading it twice, or loading a second tool by search, changes nothing either.
+        let again = append(&direct, search.specs_found(&args).unwrap());
+        assert_eq!(search.request_tools(&again, &messages), before);
+    }
+
+    #[test]
+    fn compacted_references_undefer_their_tools() {
+        let (offered, search) = plan(twelve());
+        let loaded = append(
+            &offered,
+            search.specs_of(&[
+                "box__get_exchange_rate".to_string(),
+                "box__get_invoice".to_string(),
+            ]),
+        );
+        let early = loaded_result("c0", &["box__get_exchange_rate"]);
+        let late = loaded_result("c1", &["box__get_invoice"]);
+        let both = search.request_tools(&loaded, &[early.clone(), late.clone()]);
+        assert_eq!(deferred_names(&both).len(), 12);
+        // Compaction kept only the late result: the early tool has no reference left and is sent
+        // plain, in the same place; the tool whose reference is kept stays deferred.
+        let kept = search.request_tools(&loaded, std::slice::from_ref(&late));
+        assert_eq!(names(&kept), names(&both));
+        let plain: Vec<&str> = kept
+            .iter()
+            .skip(2)
+            .filter(|t| !t.deferred)
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(plain, ["box__get_exchange_rate"]);
+        // A tool that was never loaded stays deferred whatever the messages hold.
+        assert!(kept
+            .iter()
+            .find(|t| t.name == "box__list_refunds")
+            .is_some_and(|t| t.deferred));
+        // No reference left at all: both loaded tools are plain.
+        let none = search.request_tools(&loaded, &[]);
+        assert_eq!(deferred_names(&none).len(), 10);
+        // Clearing keeps the references: a cleared result still names its tool.
+        let mut messages = vec![early];
+        messages[0].content = "[Cleared]".into();
+        let cleared = search.request_tools(&loaded, &messages);
+        assert!(cleared
+            .iter()
+            .find(|t| t.name == "box__get_exchange_rate")
+            .is_some_and(|t| t.deferred));
     }
 }
