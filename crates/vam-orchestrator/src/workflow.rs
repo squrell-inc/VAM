@@ -709,6 +709,7 @@ impl SqliteWorkflowStore {
             crate::session_image::initialize_schema(&connection)?;
             crate::hook_context::initialize_schema(&connection)?;
             crate::task_board::initialize_schema(&connection)?;
+            crate::run_status::initialize_schema(&connection)?;
             crate::pages::initialize_schema(&connection)?;
             crate::pins::initialize_schema(&connection)?;
             crate::pin_stored_calls::initialize_schema(&connection)?;
@@ -3161,9 +3162,11 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        // `at` (unix seconds) is what the status route's `lastTool.at` reads (TB-R33); only these
+        // trajectory rows carry it, an older or other row reads null.
         connection.execute(
-            "INSERT INTO workflow_outbox (run_id, event_type, payload) VALUES (?1, ?2, ?3)",
-            params![run_id, event_type, payload],
+            "INSERT INTO workflow_outbox (run_id, event_type, payload, at) VALUES (?1, ?2, ?3, ?4)",
+            params![run_id, event_type, payload, unix_timestamp()],
         )?;
         let seq = connection.last_insert_rowid();
 

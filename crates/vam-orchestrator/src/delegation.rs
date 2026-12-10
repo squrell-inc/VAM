@@ -102,6 +102,8 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     // R220): written with `reported_at`, in the same store step.
     crate::spaces::add_column_if_missing(connection, "delegations", "report_run_id", "TEXT")?;
     crate::spaces::add_column_if_missing(connection, "delegations", "report_digest", "TEXT")?;
+    // The board step the agent named in `delegate_run` (TB-R24), set when it was linked.
+    crate::spaces::add_column_if_missing(connection, "delegations", "plan_step", "TEXT")?;
     Ok(())
 }
 
@@ -202,6 +204,9 @@ impl SqliteWorkflowStore {
                 "delegation '{child_run_id}' not found"
             )));
         }
+        drop(c);
+        // A step linked to this child moves from this row (TB-R29).
+        crate::task_board::on_delegation_state(self, child_run_id, state, reason);
         Ok(())
     }
 
@@ -564,6 +569,9 @@ pub struct Checked {
     pub kind: crate::spaces::DefaultKind,
     /// The asking run's caller, re-read now; the child starts as a copy of it (decision 14).
     pub caller: crate::inbox::QueuedCaller,
+    /// The board step the agent named (`step`, TB-R25): linked once the child is recorded, and
+    /// never read for anything else.
+    pub step: Option<String>,
 }
 
 /// A string argument: `None` when absent or null, an error when it is another type.
@@ -579,8 +587,10 @@ fn string_arg(args: &Struct, key: &str) -> Result<Option<String>, String> {
 }
 
 /// The argument shape (PA-R209): `agentUrn` set, `title` 1 to 80 characters with no control
-/// characters, `message` 1 to 32 KiB in bytes, `threadId` a string when given.
-fn check_shape(args: &Struct) -> Result<(String, String, String, Option<String>), String> {
+/// characters, `message` 1 to 32 KiB in bytes, `threadId` and `step` strings when given.
+type Shape = (String, String, String, Option<String>, Option<String>);
+
+fn check_shape(args: &Struct) -> Result<Shape, String> {
     let invalid = |advice: &str| refuse("delegate_invalid", advice);
     let agent = string_arg(args, "agentUrn")?.unwrap_or_default();
     if agent.trim().is_empty() {
@@ -605,7 +615,25 @@ fn check_shape(args: &Struct) -> Result<(String, String, String, Option<String>)
     let thread = string_arg(args, "threadId")?
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
-    Ok((agent.trim().to_string(), title.to_string(), message, thread))
+    let step = string_arg(args, "step")?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if step
+        .as_deref()
+        .is_some_and(|s| s.chars().count() > crate::task_board::STEP_REF_MAX_CHARS)
+    {
+        return Err(invalid(&format!(
+            "step must be at most {} characters",
+            crate::task_board::STEP_REF_MAX_CHARS
+        )));
+    }
+    Ok((
+        agent.trim().to_string(),
+        title.to_string(),
+        message,
+        thread,
+        step,
+    ))
 }
 
 /// Every refusal of `delegate_run` after Allow, in the approved order: run source, argument
@@ -691,7 +719,7 @@ pub(crate) fn check_with_limit(
     let parent_thread = run_spec.thread_id.trim().to_string();
 
     // 2. Argument shape (PA-R209).
-    let (agent_urn, title, message, thread_id) = check_shape(args)?;
+    let (agent_urn, title, message, thread_id, step) = check_shape(args)?;
 
     // 3. Self (PA-R205): the asking run's own agent, or a child that would run in the asking
     // Space. The default Spaces are read, never made.
@@ -798,6 +826,7 @@ pub(crate) fn check_with_limit(
         thread,
         kind,
         caller,
+        step,
     })
 }
 
@@ -816,9 +845,20 @@ pub struct Answer {
     /// [`ANSWER_STARTED`], or [`ANSWER_QUEUED`] when a live task held the target Space and the
     /// child was queued behind it as a whole run (PA-R215).
     pub state: &'static str,
+    /// The not-linked line for a `step` that is not on the board (TB-R27); `None` otherwise.
+    /// Not part of the JSON: [`Answer::to_text`] adds it as its own line.
+    pub step_note: Option<String>,
 }
 
 impl Answer {
+    /// The tool result: the JSON, then the not-linked line when the step was not on the board.
+    pub fn to_text(&self) -> String {
+        match &self.step_note {
+            Some(note) => format!("{}\n{note}", self.to_json()),
+            None => self.to_json(),
+        }
+    }
+
     pub fn to_json(&self) -> String {
         serde_json::json!({
             "childRunId": self.child_run_id,
@@ -926,6 +966,7 @@ fn replayed(
         space_id: spec.space_id,
         thread_id: spec.thread_id,
         state: answer_state(answered.as_deref()),
+        step_note: None,
     })
 }
 
@@ -1147,8 +1188,40 @@ pub(crate) fn record_child(
         params![child_run_id, caller_json, answered],
     )
     .map_err(db)?;
+    // The step the agent named is linked in the same store step (TB-R26, R27): the child cannot
+    // end before the link exists. A step that is not on the board, or a board that cannot be
+    // written, leaves the child unlinked and never fails the call.
+    let link = crate::task_board::link_in_tx(
+        &tx,
+        &crate::task_board::HandOff {
+            space_id: checked.parent_space_id.clone(),
+            thread_id: checked.parent_thread_id.clone(),
+            run_id: checked.parent_run_id.clone(),
+            kind: crate::task_board::LINK_DELEGATION,
+            link_id: child_run_id.clone(),
+            assignee: crate::task_board::agent_assignee(&checked.agent_label),
+            label: checked.agent_label.clone(),
+        },
+        checked.step.as_deref(),
+    );
+    if link.linked() {
+        tx.execute(
+            "UPDATE delegations SET plan_step = ?2 WHERE child_run_id = ?1",
+            params![child_run_id, checked.step],
+        )
+        .map_err(db)?;
+    }
     tx.commit().map_err(db)?;
     drop(c);
+    let linked = link.linked();
+    if let Some(pending) = link.pending {
+        pending.publish(store);
+    }
+    // A child recorded already queued behind its Space's live task says so on the linked step
+    // (TB-R29), after the line that started the step.
+    if linked && queued.is_some() {
+        crate::task_board::on_delegation_state(store, &child_run_id, STATE_QUEUED, "");
+    }
     if let Some((live_run, seq)) = &queued {
         crate::inbox::emit_received(store, live_run, *seq, "QUEUE");
     }
@@ -1160,6 +1233,7 @@ pub(crate) fn record_child(
         space_id,
         thread_id: thread.thread_id,
         state: answered,
+        step_note: link.note,
     })
 }
 
@@ -1321,6 +1395,7 @@ pub fn queue_after_busy_start(store: &SqliteWorkflowStore, child_run_id: &str) -
         seq
     };
     crate::inbox::emit_received(store, &live_run, seq, "QUEUE");
+    crate::task_board::on_delegation_state(store, child_run_id, STATE_QUEUED, "");
     emit_card(store, child_run_id, Some(STATE_QUEUED));
     true
 }
@@ -1347,7 +1422,7 @@ pub fn run(
     let answer = record_child(store, &checked, call, max_per_task())?;
     emit_card(store, &answer.child_run_id, None);
     store.queue_wake.notify_one();
-    Ok(answer.to_json())
+    Ok(answer.to_text())
 }
 
 /// The typed refusal of a `delegate_run` call that carries no call id.
@@ -1403,6 +1478,7 @@ fn replay_answer(
         thread_id: spec.thread_id,
         // The first answer as recorded: `queued` for a child that was queued (W4 follow-up).
         state: answer_state(answered.as_deref()),
+        step_note: None,
     }))
 }
 
@@ -1459,6 +1535,7 @@ pub fn never_started(store: &SqliteWorkflowStore, child_run_id: &str, reason: &s
         .unwrap_or(0);
     if changed > 0 {
         tracing::info!("delegation: {child_run_id}: not started ({reason})");
+        crate::task_board::on_delegation_state(store, child_run_id, STATE_NOT_STARTED, reason);
         emit_card(store, child_run_id, Some(STATE_NOT_STARTED));
         report_not_started_child(store, child_run_id);
     }
@@ -2715,6 +2792,9 @@ mod tests {
             4,
         )
         .unwrap();
+        // step: at most 64 characters, so a long text is never stored.
+        invalid(&with(&[("step", &"s".repeat(65))]));
+        check_with_limit(&store, &person, &with(&[("step", &"s".repeat(64))]), 4).unwrap();
         // Missing and mistyped arguments.
         invalid(&args(&[("title", "T"), ("message", "M")]));
         invalid(&with(&[("agentUrn", "  ")]));
@@ -3651,6 +3731,66 @@ mod tests {
                 params![row.run_id, row.seq, serde_json::to_string(&start).unwrap()],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn a_linked_step_of_a_child_recorded_queued_says_it_is_waiting() {
+        use crate::task_board::{apply_todo_write, BoardScope};
+        use vam_spec::call_check::check_todo_items;
+        let store = std::sync::Arc::new(world());
+        let person = person_run(&store);
+        busy_kid_space(&store);
+        let board = check_todo_items(&serde_json::json!({
+            "todos": [{"id": "1", "content": "write the note", "status": "pending"}]
+        }))
+        .unwrap();
+        let scope = BoardScope {
+            space_id: assistant_space(&store),
+            thread_id: "th_asking".to_string(),
+            run_id: person.clone(),
+        };
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR IGNORE INTO threads (space_id, thread_id, label, state, created_via, \
+                 created_at) VALUES (?1, 'th_asking', 't', 'live', 'api', 1)",
+                [&scope.space_id],
+            )
+            .unwrap();
+        apply_todo_write(&store, &scope, &board).unwrap().unwrap();
+        let mut call = good(KID);
+        call.fields.extend(args(&[("step", "1")]).fields);
+        let answer: serde_json::Value =
+            serde_json::from_str(&run(&store, &person, &call, "call-1").unwrap()).unwrap();
+        assert_eq!(answer["state"], "queued", "{answer}");
+        let lines: Vec<String> = store
+            .read_outbox(0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event_type == crate::task_board::EVENT_STEP)
+            .map(|e| {
+                let p: serde_json::Value = serde_json::from_str(&e.payload).unwrap();
+                p["line"].as_str().unwrap_or_default().to_string()
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with("Started step 1 of 1"), "{lines:?}");
+        assert!(
+            lines[1].starts_with("Step 1 waiting: ") && lines[1].ends_with(" is busy"),
+            "{lines:?}"
+        );
+        // An unlinked queued child (no step) writes no waiting line.
+        let before = store.read_outbox(0).unwrap().len();
+        let _ = queued_child(&store, &person, "call-2");
+        let waiting = store
+            .read_outbox(before as i64)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event_type == crate::task_board::EVENT_STEP)
+            .count();
+        assert_eq!(waiting, 0);
     }
 
     #[tokio::test]

@@ -3,13 +3,13 @@ id: a-delegated-step-ticks-itself-off
 title: A delegated step ticks itself off when the child reports
 tags: [delegation, chat]
 needs: process
-status: pending
+status: active
 description: >
-  The assistant writes a two step board, hands step 2 to another agent with `delegate_run {step: "2"}` and, before the child reports, ticks step 2 completed itself. Once the member approves, step 2 is `in_progress` on the host side, linked to the child run, with the agent's early tick kept as `agentState`. When the child reports, vamd sets step 2 `completed` with a host line and a `plan.step` event `by: host`. Red today: `step` is not a hand-off argument, so no link and no host events.
+  The assistant writes a two step board, hands step 2 to another agent with `delegate_run {step: "2"}` and, before the child reports, ticks step 2 completed itself. Once the member approves, step 2 is `in_progress` on the host side, linked to the child run, with the agent's early tick kept as `agentState`. When the child reports, vamd sets step 2 `completed` with a host line and a `plan.step` event `by: host`. The child is slow (a shell sleep) so the in-progress state can be read before it reports.
 given:
   - { piece: org-member, as: member }
   - { piece: agent-that-plans-and-delegates, as: boss }
-  - { piece: agent-plain, as: kid }
+  - { piece: agent-with-shell, as: kid }
 when:
   - chat: { text: "e2e-step:go Plan the check and hand step 2 to {{name:kid}}", agent: boss, as: member }
   - expect: { approval: pending, tool: delegate_run }
@@ -49,6 +49,7 @@ mock:
           step: "2"
   - when: { step: go, stepStart: true }
     reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: gather-the-figures-8, status: pending }, { id: "2", content: run-the-check-8, status: pending } ] } } }
-  - when: { step: child, stepStart: true }
+  - when: { step: child, toolName: run }
     reply: { text: done }
-expectFail: { step: when.4, class: product }
+  - when: { step: child, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 6" } } }

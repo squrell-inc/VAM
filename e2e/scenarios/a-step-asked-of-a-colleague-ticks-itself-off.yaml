@@ -3,9 +3,9 @@ id: a-step-asked-of-a-colleague-ticks-itself-off
 title: A step asked of a colleague ticks itself off when she replies
 tags: [members, delegation, chat]
 needs: process
-status: pending
+status: active
 description: >
-  The assistant writes a one step board and asks a tagged colleague with `ask_person {step: "1"}`. After the asker approves, step 1 is `in_progress`, assigned to `person:` and linked to the request. When the colleague approves her reply, vamd sets step 1 `completed` with the line `Step 1: <name> replied` and a `plan.step` event `by: host`. Red today: `step` is not an `ask_person` argument, so nothing links.
+  The assistant writes a one step board and asks a tagged colleague with `ask_person {step: "1"}`. After the asker approves, step 1 is `in_progress`, assigned to `person:` and linked to the request. When the colleague approves her reply, vamd sets step 1 `completed` with the line `Step 1: <name> replied` and a `plan.step` event `by: host`.
 given:
   - { piece: org-member, as: asker }
   - { piece: org-member-email, as: ada }
@@ -29,7 +29,7 @@ when:
   - expect: { run: succeeded }
 then:
   - expect: { of: 0, thread-info: { fields: { plan.items.0.status: completed } } }
-  - expect: { of: 0, event: plan.step, fields: { stepId: "1", from: in_progress, to: completed, by: host, line: { contains: "replied" } } }
+  - expect: { of: 1, event: plan.step, fields: { stepId: "1", from: in_progress, to: completed, by: host, line: { contains: "replied" } } }
 guards:
   - vam:crates/vam-orchestrator/src/ask_person.rs
   - vam:crates/vam-orchestrator/src/requests.rs
@@ -60,4 +60,3 @@ mock:
     reply: { text: "Done." }
   - when: { step: ada, stepStart: true }
     reply: { toolCall: { name: request_reply, args: { text: "Figures: revenue 4.2M." } } }
-expectFail: { step: when.6, class: product }

@@ -11139,6 +11139,127 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/runs/{urn}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Where is a run
+         * @description "Where are you?" answered from stored rows, with no model call: the run's state, its current
+         *     board step, its last tool, what it waits on, its spend and a few fixed lines. The guest is never
+         *     started, woken or messaged. Same auth, scope and visibility as `GET /v1/runs/{urn}`: a person
+         *     reads only their own runs, an App key only runs of its own App; anything else is 401, 403 or 404
+         *     as for the run read. A run that has ended answers with its final state, its board, `currentStep`
+         *     and `lastTool` as last known, and an empty `waitingOn`.
+         *
+         *     Every line is a fixed template over stored rows (a state, an assignee label, a time or a count).
+         *     A line never carries a tool result, model text or a board note; a step's `content` is cut to 120
+         *     characters.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @example urn:vam:run:local.vam.dev/acme/run-20260826-001 */
+                    urn: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The run's status. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            runId: string;
+                            /** @description `PENDING`, `RUNNING`, `PAUSED`, `SUCCEEDED`, `FAILED`, `CANCELLED`, `TIMED_OUT`, `EXPIRED` or `REJECTED`. */
+                            state: string;
+                            /** @description Active seconds; time parked on an approval is not counted. */
+                            elapsedSec: number;
+                            /** @description The first `in_progress` step of the run's thread board, or null. */
+                            currentStep: {
+                                id?: string;
+                                content?: string;
+                                /** Format: date-time */
+                                since?: string;
+                            } | null;
+                            /** @description The run's last `tool.invoked` event, or null. */
+                            lastTool: {
+                                name?: string;
+                                /**
+                                 * Format: date-time
+                                 * @description Null for an event written before this route existed.
+                                 */
+                                at?: string | null;
+                            } | null;
+                            /** @description Oldest first. Empty for a run that has ended. */
+                            waitingOn: {
+                                /** @enum {string} */
+                                kind?: "approval" | "question" | "request" | "delegation";
+                                id?: string;
+                                /** @description The tool name, the person's display name or the agent's label. */
+                                label?: string;
+                                /** Format: date-time */
+                                since?: string;
+                            }[];
+                            spend: {
+                                costMicros?: number;
+                                /** @description Prompt plus completion tokens. */
+                                tokens?: number;
+                            };
+                            steps: {
+                                id?: string;
+                                content?: string;
+                                /** @description `pending`, `in_progress`, `blocked`, `completed`, `canceled` or `failed`. */
+                                state?: string;
+                                assignee?: string;
+                                /** @description A fixed template over the step's state, assignee label and time. */
+                                line?: string;
+                            }[];
+                            /** @description The current step's line, then one line per `waitingOn` entry. */
+                            lines: string[];
+                        };
+                    };
+                };
+                /** @description No credentials. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The key lacks the scope, or an App key asked for another App's run. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unknown run, or a run that is not yours. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs/{urn}/events": {
         parameters: {
             query?: never;
