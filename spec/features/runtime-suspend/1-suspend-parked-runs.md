@@ -52,7 +52,7 @@ Status: approved
 Scenario: `a-parked-run-resumes-on-its-own-machine` (new); hermetic test `keep_warm_end_writes_a_snapshot` (new)
 Status: approved
 
-**SU-R3.** WHEN a snapshot is written, THE SYSTEM SHALL encrypt the memory file with AES-256-GCM in chunks under a per-snapshot key derived (HKDF-SHA256, salt = run hash) from the node's secrets master key (`VAMD_SECRETS_MASTER_KEY` or its key file, `secrets.rs`), SHALL create the folder mode 0700 owned by vamd's uid (never a jail uid), and SHALL leave no plaintext memory file on disk once the write ends.
+**SU-R3.** WHEN a snapshot is written, THE SYSTEM SHALL encrypt the memory file with AES-256-GCM in chunks under a per-snapshot key derived (HKDF-SHA256, salt = run hash plus a random per-file salt stored in the file header) from the node's secrets master key (`VAMD_SECRETS_MASTER_KEY` or its key file, `secrets.rs`), SHALL create the folder mode 0700 owned by vamd's uid (never a jail uid), and SHALL leave no plaintext memory file on disk once the write ends.
 Unproven: hermetic test `snapshot_memory_is_encrypted_at_rest` (new; no plaintext file left, ciphertext does not contain a marker the mock guest memory held, wrong key fails to decrypt, folder mode is 0700 and owned by vamd's uid)
 Status: met
 
@@ -116,3 +116,5 @@ All new ones are `needs: firecracker`, mock replies, no model cost, in the advis
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-10 | SU-R3 | A | coordinator (harness drive) | #423 | HKDF salt adds a random per-file salt so a run suspended twice never reuses a key with the counter nonces; stronger, same behaviour |
+| 2026-12-10 | SU-R10 | A | coordinator (harness drive) | #423 | Scenario `stopping-a-suspended-run-drops-its-snapshot` lands in wave 4 with the runner step that checks `suspend/` is empty; it cannot fail for the right reason before that |

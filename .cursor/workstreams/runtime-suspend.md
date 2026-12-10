@@ -68,7 +68,7 @@ fall-back. Later phases: suspend between runs (SU2), smaller snapshots (SU3), wa
 | 1 | SU-1.1 | hermetic tests R3, R4, R12, R13 | vam | Sonnet medium | 60 min | 0 | [x] | |
 | 2 | SU-1.2 | hermetic tests R1, R2, R5, R14 | vam | Sonnet high (VM lifecycle) | 90 min | 1 | [ ] | |
 | 3 | SU-1.3 | resume and fall-back scenarios; tests R6-R9 | vam | Sonnet high (VM lifecycle) | 90 min | 2, RR1 on main | [ ] | |
-| 4 | SU-1.4 | stop scenario; tests R10, R11; docs R15 | vam | Sonnet medium | 60 min | 3 | [ ] | |
+| 4 | SU-1.4 + runner steps (remove snapshot folder, `suspend/` empty) | stop scenario (written here); tests R10, R11; docs R15 | vam | Sonnet medium | 60 min | 3 | [ ] | |
 
 CI lines: waves 1-2 `CI: tests=vam-orchestrator`; waves 3-4 `CI: scenarios=a-parked-run-resumes-on-its-own-machine,a-parked-run-falls-back-when-its-snapshot-is-gone,stopping-a-suspended-run-drops-its-snapshot lane=yes`.
 

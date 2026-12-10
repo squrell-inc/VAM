@@ -35,4 +35,4 @@ mock:
   - when: { step: run }
     reply: { toolCall: { name: run, args: { command: "echo parked-marker > /tmp/marker" } } }
 status: pending
-expectFail: { step: then.1, class: product }
+expectFail: { step: then.2, class: product }
