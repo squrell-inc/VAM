@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: run-recall
-current_phase: RC1 build
+current_phase: RC1 verified, release next
 branch: feat/run-recall
 design_docs:
   - design/run-recall.md                         # approved 2026-12-10 (coordinator, harness delegation)
@@ -34,7 +34,7 @@ over 1 s on a 64 MB thread.
 
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
-| RC1 | Recall from the log (open miss + query top-up), lever, text, MC-R9/R11 amended | S | nothing | wave plan below |
+| RC1 | Recall from the log (open miss + query top-up), lever, text, MC-R9/R11 amended | S | nothing | verified, merged into lane (PR 417, 8e2acb3) |
 | RC2 | FTS5 ranking, erased with the Space and on redact | S | RC1 measurement, memory M12 | not planned |
 
 ### Phase RC1 — Recall from the log
@@ -98,3 +98,4 @@ Budget: one PR, at most two fix cycles. Deploy: roll out vamd before the rebuilt
 |---|---|---|
 | 2026-12-10 | Design and RC1 spec approved (coordinator); design committed 81d2b81; Roshan picked whole-thread scope (RC-R5) | — |
 | 2026-12-10 | RC1 built in one PR (W0 scenarios, then code), built in this thread on Opus | 3/3 new scenarios + 2 existing memory scenarios green locally; 13 new unit tests; 64 MB timing (debug build): log read 4.8 s, open 0.15 s, query 0.41 s |
+| 2026-12-10 | PR 417 merged into the lane on green CI; spec review 16/16 met after one fix (vamd 20 s limit, RC-R10 class A); RC1 verified | 1 fix cycle |
