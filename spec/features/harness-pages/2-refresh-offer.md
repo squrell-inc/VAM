@@ -54,15 +54,15 @@ Status: met
 
 **HP-R18.** WHEN the app reads a page card event, THE SYSTEM SHALL read `offers` as a list of known offer names, dropping unknown values and non-strings, and treat a missing or malformed `offers` as none.
 Unproven: app parsing; unit test in `src/utils/pageCard.test.ts` (new cases).
-Status: pending
+Status: met
 
 **HP-R19.** WHEN a chat card of kind `card` carries the `refresh_daily` offer, THE SYSTEM SHALL draw a "Refresh every morning" button beside Pin; a tap SHALL put `Please refresh the card "<title>" every morning: set up a schedule that refreshes it.` in the message box and focus it, and SHALL send nothing by itself.
 Unproven: app UI; component test in `src/components/pages/PageCard.test.tsx` and a `DashboardChatView` test (new cases).
-Status: pending
+Status: met
 
 **HP-R20.** WHEN a card has no `refresh_daily` offer (an old event included), THE SYSTEM SHALL draw no refresh button, and Pin and Open SHALL work as today.
 Unproven: app UI; component test in `src/components/pages/PageCard.test.tsx` (new case).
-Status: pending
+Status: met
 
 ## Scenarios (new)
 
