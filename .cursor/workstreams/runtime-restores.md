@@ -9,7 +9,7 @@ Branch `feat/runtime-restores`. Design `design/runtime-restores.md`. Spec code `
 
 ## Phases
 
-- [ ] RR1 Concurrent golden restores — spec `spec/features/runtime-restores/1-concurrent-golden-restores.md`. One wave (size S): manager slot change, hermetic tests `two_golden_restores_run_at_once` and `failed_restore_boots_cold_on_the_same_slot`, scenario `two-sessions-restore-from-the-golden-snapshot-at-once`, docs.
+- [x] RR1 Concurrent golden restores (verified 2026-12-10, PR #408; firecracker scenario passed on CI) — spec `spec/features/runtime-restores/1-concurrent-golden-restores.md`. One wave (size S): manager slot change, hermetic tests `two_golden_restores_run_at_once` and `failed_restore_boots_cold_on_the_same_slot`, scenario `two-sessions-restore-from-the-golden-snapshot-at-once`, docs.
 
 ## Later, tracked
 

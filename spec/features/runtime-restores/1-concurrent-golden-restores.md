@@ -3,7 +3,8 @@ feature: Concurrent restores
 code: RR
 lane: runtime-restores (branch feat/runtime-restores)
 phase: RR1
-status: approved
+status: shipped
+shipped_at: 2026-12-10
 approved_by: coordinator for Roshan (owner), 2026-12-10 09:34Z, under Roshan's 2026-12-09 delegation for the harness lanes
 design: design/runtime-restores.md (§3 flow, §4 Data, §6 safety, §7 failure paths, §9 RR1, §10 answers 1-3)
 new_routes: []
