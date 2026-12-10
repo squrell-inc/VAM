@@ -22,5 +22,4 @@ guards:
 mock:
   - when: { step: hi }
     reply: { text: hi }
-expectFail: { step: given, class: product }
-status: pending
+status: active

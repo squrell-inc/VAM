@@ -12,5 +12,4 @@ then:
 guards:
   - vam:crates/vam-spec/src/encoding.rs
   - vam:crates/vam-spec/src/validation.rs
-expectFail: { step: given, class: product }
-status: pending
+status: active

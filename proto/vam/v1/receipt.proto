@@ -40,6 +40,8 @@ message RunReceipt {
   // The run's effective harness (H-0.3). Absent for a run created before the
   // harness input existed.
   ReceiptHarness harness = 13;
+  // Host facts about model roles (design/judge-advisor.md). Absent on older receipts.
+  ReceiptReview review = 14;
 }
 
 // The profile the run used and what the caller changed in it. The full switch
@@ -92,6 +94,14 @@ message ReceiptModel {
   // Host name only, never a path or query.
   string endpoint_host = 3;
   int64 calls = 4;
+  // `main` or `helper` (later `advisor`, `judge`, `reader`). One row per model and role.
+  string role = 5;
+}
+
+message ReceiptReview {
+  // One fixed line per model role the run could not use, e.g.
+  // "helper openai/gpt-4o is not allowed on this node; not used".
+  repeated string role_notes = 1;
 }
 
 message ReceiptWorkspace {

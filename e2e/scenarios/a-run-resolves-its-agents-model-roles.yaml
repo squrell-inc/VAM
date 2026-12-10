@@ -28,5 +28,4 @@ mock:
     reply: { text: "Report written." }
   - when: { step: first, stepStart: true }
     reply: { text: Saved., fillerBytes: 200000 }
-expectFail: { step: given, class: product }
-status: pending
+status: active

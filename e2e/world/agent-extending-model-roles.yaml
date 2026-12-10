@@ -8,6 +8,6 @@ body:
     displayName: Agent that extends one with model roles
     description: Plain chat agent that extends the agent with a helper and sets no roles of its own
     role: Tester
-    systemInstructions: Answer briefly. Finish with task_complete.
+    overlay: { instructions: { append: "Answer briefly." } }
     allowAnyPlaybook: true
     extends: { resourceId: { urn: "{{urn:agent-with-model-roles}}" } }

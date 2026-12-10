@@ -12,7 +12,8 @@ pub use broker::{
     AdvertisedToolsProvider, BudgetRefusalCallback, CompletionExtras, ExchangeObserver,
     ExchangeRefusal, ExchangeRequest, ExchangeResponse, FallbackCallback, FallbackPlan,
     FallbackSource, HarnessSource, InferenceBrokerServer, InferenceCompletionCallback,
-    ModelFallback, SecretLookup, SimpleSecretLookup, CONTEXT_TOO_LONG,
+    ModelFallback, RoleFailureCallback, RolePlan, RoleSource, SecretLookup, SimpleSecretLookup,
+    CONTEXT_TOO_LONG, ROLE_HELPER,
 };
 pub use budget::{EstimatedCost, SessionBudget, UsageSummaryWithProvenance};
 pub use cache::{

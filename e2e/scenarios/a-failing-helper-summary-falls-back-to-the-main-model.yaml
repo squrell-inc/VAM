@@ -9,6 +9,7 @@ given:
   - org-admin
   - agent-with-model-roles
 when:
+  - set-node: { allowedModels: ["mock-model", "claude-haiku-5-5", "claude-sonnet-5-5"], defaultModel: mock-model }
   - chat: "e2e-step:first Save the note"
   - chat: { text: "e2e-step:next Now write the report", thread: continue }
 then:
@@ -29,5 +30,4 @@ mock:
     reply: { text: "Report written." }
   - when: { step: first, stepStart: true }
     reply: { text: Saved., fillerBytes: 200000 }
-expectFail: { step: given, class: product }
-status: pending
+status: active

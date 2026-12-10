@@ -398,6 +398,8 @@ pub struct Input {
     pub harness: Option<HarnessFact>,
     /// The App switches stamped on a shared-App run (spec AS2, AS-R31); `None` for any other run.
     pub surface: Option<Value>,
+    /// Fixed lines for model roles the run could not use (judge-advisor JA-R5).
+    pub role_notes: Vec<String>,
     /// The run's effect journal rows, oldest first. `None` for a run created before the
     /// node first started with the effects section (the Phase 1 object is written).
     pub effects: Option<Vec<EffectRow>>,
@@ -548,6 +550,10 @@ pub fn gather(
         trajectory_digest: trajectory,
         harness: spec.as_ref().and_then(harness_fact),
         surface: spec.as_ref().and_then(surface_fact),
+        role_notes: spec
+            .as_ref()
+            .map(crate::allowed_models::role_notes)
+            .unwrap_or_default(),
         effects,
         delegation: crate::delegation::receipt_facts(store, run_id),
         memory: crate::memory_tool::receipt_facts(store, run_id)?,
@@ -1192,6 +1198,7 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
                         "provider": m.provider,
                         "endpointHost": m.endpoint_host,
                         "calls": m.calls,
+                        "role": m.role,
                         "promptTokens": m.prompt_tokens,
                         "completionTokens": m.completion_tokens,
                         "cacheReadTokens": m.cache_read_tokens,
@@ -1201,6 +1208,8 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
                 .collect(),
         ),
     );
+    // Judge-advisor JA-R11: host facts about model roles, never model text.
+    r.insert("review".into(), json!({ "roleNotes": input.role_notes }));
     let (iso, image) = isolation(&input.facts.isolation);
     r.insert("isolation".into(), iso);
     put(&mut r, "image", with_machine(image, &input.facts.images));
@@ -1580,6 +1589,7 @@ mod tests {
             trajectory_digest: Some("t".into()),
             harness: None,
             surface: None,
+            role_notes: Vec::new(),
             effects: None,
             delegation: DelegationFacts::default(),
             memory: MemoryFacts::default(),
@@ -1606,6 +1616,7 @@ mod tests {
             cache_read_tokens: read,
             cache_write_tokens: write,
             cache_reported_calls: reported,
+            role: "main".into(),
         }
     }
 
