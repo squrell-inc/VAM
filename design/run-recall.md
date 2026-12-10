@@ -1,6 +1,6 @@
 # Run recall: design
 
-Status: approved by the coordinator 2026-12-10 under Roshan's harness drive (questions 2 to 5 as recommended; question 1, earlier tasks of the same thread, waits on Roshan). Design page: https://claude.ai/artifact/Np6carcMuUz2bkNbX5rWeX.
+Status: approved by the coordinator 2026-12-10 under Roshan's harness drive (questions 2 to 5 as recommended; question 1: Roshan picked the whole thread, 2026-12-10). Design page: https://claude.ai/artifact/Np6carcMuUz2bkNbX5rWeX.
 Scope: https://claude.ai/artifact/UtYHfvBmGKd7cHVz2D9amw (lane 4, choice N2). Plan: https://claude.ai/artifact/JHbG1kZJSV82eBqbjAKH1Q. Spec code: RC, specs at `spec/features/run-recall/`.
 
 ## 1. What it solves
@@ -118,7 +118,7 @@ Text the model sees (map line and tool description) changes from "tool results o
 | Revoked agent, ended run | No lease, no answer; the run is already over |
 | Deleted Space | Log gone, `memory_not_found:` |
 | Torn last log line | Reader skips it (existing behaviour) |
-| New guest, old vamd | Host refuses kind run; guest answers `memory_not_found:` as today. Roll out vamd first |
+| New guest, old vamd | Old host answers `memory_unavailable:`; guest shows the run text that says to re-run the tool. Roll out vamd first |
 | New vamd, old guest | Guest never forwards; today's behaviour |
 
 ## 7. What it changes in existing designs
@@ -127,7 +127,7 @@ Text the model sees (map line and tool description) changes from "tool results o
 |---|---|---|
 | Memory decision D5, "run kind opens only results cleared since the last compaction" (`design/memory.md`) | Deviates, approved | Roshan approved N2 on 2026-12-09: the run kind reads the host log after a compaction, park or crash |
 | MC-R11 (copies gone after resume, answer not found) | Deviates, approved under N2 | The VM part stays; vamd now answers from the log |
-| Earlier tasks in the same thread | Extends N2: **your choice** | N2 names compaction, park and crash. Recommended: also earlier tasks of the same thread (one conversation) |
+| Earlier tasks in the same thread | Extends N2, Roshan's choice | Roshan picked yes on 2026-12-10: earlier tasks of the same thread are included |
 | Ledger and memory rule (harness decision 9) | Builds on | Host truth about work, read only when the model asks |
 | Lane 1 static and per-run system blocks | Builds on | The map line is static text; one cache change at rollout |
 | Lane 5 memory switch (N1, shipped) | Builds on | Lane 5 keeps the `memory` run kind for every run, also with `memory: off` (`design/app-switches.md:79`), so recall works there too: it is host truth about this conversation, not memory |
@@ -143,7 +143,7 @@ Text the model sees (map line and tool description) changes from "tool results o
 
 ## 9. Questions
 
-1. **Your choice (Roshan):** include earlier tasks of the same thread, not only the current task after a compaction, park or crash? Recommended: yes. It is the same conversation the agent already sees, it is the case people hit most ("use the numbers you pulled yesterday"), and it costs nothing extra.
+1. **Answered by Roshan, 2026-12-10: yes.** Include earlier tasks of the same thread, not only the current task after a compaction, park or crash? Recommended: yes. It is the same conversation the agent already sees, it is the case people hit most ("use the numbers you pulled yesterday"), and it costs nothing extra.
 2. Does RC1 need a paid benchmark row before it is on by default (harness decision 3)? Recommended: no. It only changes answers that fail today, and the lever lets a benchmark turn it off. Unit and e2e scenarios prove it.
 3. Scan cap of 64 MB per thread? Recommended: yes; most threads are far smaller, and RC2 lifts it if needed.
 4. Return a result that is still in view (a duplicate)? Recommended: yes in RC1; snippets are short, and filtering needs a second pass over the live context.
