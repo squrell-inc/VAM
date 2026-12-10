@@ -10184,10 +10184,13 @@ export interface paths {
         /**
          * Get one thread
          * @description Thread metadata, the full-chain `integrity` (`ok` or `broken_at:<seq>`), the log
-         *     head, and `plan`: the latest plan, folded from every `todo_write` call on the main
-         *     lane in log order (merged by id, sorted by id, rolled-back calls excluded; `seq` is
-         *     the last call's). A failed `todo_write` call cannot be told from a good one. `plan`
-         *     is null when the agent never wrote one.
+         *     head, and `plan`. For a thread with task board rows (`run_plans`, written by vamd after
+         *     an allowed `todo_write`) `plan` is the board: `seq` is the board version and `items`
+         *     follow the order the agent named the steps. For a thread with no rows it is the older
+         *     reading: the latest plan, folded from every `todo_write` call on the main lane in log
+         *     order (merged by id, sorted by id, rolled-back calls excluded; `seq` is the last call's;
+         *     a failed call cannot be told from a good one), with no `agentState`. `plan` is null when
+         *     the agent never wrote one.
          *
          */
         get: {
@@ -10236,7 +10239,20 @@ export interface paths {
                                 items?: {
                                     id?: string;
                                     content?: string;
+                                    /** @description The board state; with a board, one of `pending`, `in_progress`, `blocked`, `completed`, `canceled`. */
                                     status?: string;
+                                    /** @description `self`, `background`, `agent:<name>` or `person:<user id>`. Board rows only. */
+                                    assignee?: string;
+                                    /** @description At most 200 characters. Agent text, shown as data. */
+                                    note?: string;
+                                    /** @description The state the agent last wrote for the step; differs from `status` only when vamd moved a linked step. Board rows only. */
+                                    agentState?: string;
+                                    /** @description Set by vamd when the step is tied to other work. */
+                                    link?: {
+                                        /** @description `delegation` or `request`. */
+                                        kind?: string;
+                                        id?: string;
+                                    };
                                 }[];
                             } | null;
                         };
