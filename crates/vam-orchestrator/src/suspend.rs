@@ -440,6 +440,8 @@ pub fn startup_cleanup(
     store: &SqliteWorkflowStore,
     drive9_root: &Path,
 ) -> Result<usize, OrchestratorError> {
+    // First, so a store error below never leaves decrypted memory behind.
+    let plain = remove_decrypted_leftovers(drive9_root);
     let connection = lock(store)?;
     let mut statement = connection
         .prepare("SELECT run_id FROM run_suspend WHERE state IN ('WRITING','RESUMING')")?;
@@ -449,8 +451,7 @@ pub fn startup_cleanup(
     drop(statement);
     let rows = drop_rows(&connection, drive9_root, &half_done)?;
     let ended = drop_finished_runs(&connection)?;
-    let plain = remove_decrypted_leftovers(drive9_root);
-    Ok(rows + ended + plain + sweep_orphan_folders(&connection, drive9_root)?)
+    Ok(plain + rows + ended + sweep_orphan_folders(&connection, drive9_root)?)
 }
 
 /// The folder a resume decrypts the memory, state and disk files into, inside the new session's
