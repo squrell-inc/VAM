@@ -1,0 +1,85 @@
+# Workstream: Task board and steer ingest (harness lane 3)
+
+```yaml
+status: active
+slug: task-board
+current_phase: TB1 + TB2 (wave plan awaiting coordinator OK)
+design_docs:
+  - design/task-board.md
+  - spec/features/task-board/
+```
+
+## Goal
+
+The agent's to-do list becomes a host-kept task board the app shows live; "where are you?" is
+answered from host facts with no model; one SSE stream pushes events; the person's mid-task
+messages become memory episodes. Branch `feat/task-board` (VAM, later Squrell-App for TB5).
+
+## Out of scope
+
+Second cut (summary sentence, inbox mode `ASK`, `reply.delta`), the 2-minute quiet line,
+background agents (lane 7), App-key streaming. See design §13.
+
+## Locked decisions
+
+Do not re-litigate without editing this list.
+
+1. The board is host truth about the work (ledger rule N0), written only after Cedar allows `todo_write`.
+2. No separate thread plan route; the thread read's `plan` field carries the board (Roshan, 2026-12-10).
+3. Routes added by this lane: only `GET /v1/runs/{id}/status` (T1) and `GET /v1/stream` (T5).
+4. Steers are ingested on delivery under the prompt-ingest gates; never in App or shared-App runs (N4).
+5. Linked steps move only from host rows; the agent's tick on them is kept as `agentState`.
+6. VAM commits carry only Roshan's Signed-off-by; no AI trailers.
+
+## Phases
+
+| Phase | Spec | Status |
+|---|---|---|
+| TB1 Board record | `1-board-record.md` (TB-R1..R16) | approved, wave plan below |
+| TB2 Steer ingest | `2-steer-ingest.md` (TB-R17..R23) | approved, wave plan below |
+| TB3 Hand-offs and status | `3-hand-offs-and-status.md` (TB-R24..R38) | approved |
+| TB4 Live stream | `4-live-stream.md` (TB-R39..R47) | approved |
+| TB5 App board | not written | — |
+| TB6 Recitation on | not written; needs Roshan's word for one paid run | — |
+
+### TB1 + TB2 wave plan (draft 2026-12-10)
+
+TB1 and TB2 touch separate files (TB1: vam-runtime primitives, vam-spec call check, orchestrator
+security/threads/retention; TB2: orchestrator inbox and memory_ingest), so they run in parallel
+after one shared wave 0.
+
+**Scenario delta**
+
+| Scenario | Change | Requirement ids |
+|---|---|---|
+| `a-planned-task-shows-its-board-on-the-thread` | new | TB-R1, R8, R10, R11, R12 |
+| `old-todo-calls-still-work` | new | TB-R2 |
+| `a-bad-todo-state-is-refused-and-the-board-is-unchanged` | new | TB-R3, R4 |
+| `a-denied-todo-write-leaves-no-board` | new | TB-R9 |
+| `old-thread-plan-still-reads-from-the-log` | new | TB-R12 |
+| `space-erase-removes-the-board` | new | TB-R14 |
+| `the-assistant-recalls-what-the-person-said-mid-task` | new | TB-R17, R19, R21 |
+| `a-steer-in-a-shared-app-keeps-no-episode` | new | TB-R18 |
+
+**Waves**
+
+| Wave | Builds | Model | Lane (VM path) | CI: | Depends on |
+|---|---|---|---|---|---|
+| W0 | The 8 scenarios as `pending`, red for the right reason; any small runner check needed for the thread `plan` (no behaviour) | Sonnet 5.5 low | no | the 8 scenario ids | — |
+| W1 | TB1 all items: todo_write states/assignee/note in guest + call check + tool text (R1-R6); `run_plans`, mirror after Cedar allow, snapshot/step events, thread `plan` from the board, rollback rebuild, Space erase (R7-R15); docs + openapi (R16) | Sonnet 5.5 high (Cedar allow path, board write concurrency) | yes (vam-runtime guest tool) | the 6 TB1 scenarios + `todo-is-recited-each-turn-when-enabled`, `steer-changes-the-running-task` | W0 |
+| W2 | TB2 all items: read steer text before clear in `ack_through`, gates, spawned ingest with steer key, `source` on `memory.ingested`, repeat-ack key (R17-R22); docs + MEI spec-change note (R23) | Sonnet 5.5 medium | no | the 2 TB2 scenarios + `steer-changes-the-running-task`, `the-assistant-recalls-what-the-person-said-in-an-earlier-thread`, `a-shared-app-run-keeps-no-episode`, `a-message-with-a-secret-is-not-kept` | W0 |
+
+Reviewer: Sonnet 5.5 high on W1 (security path), medium on W0 and W2. One PR per wave into
+`feat/task-board`, merge commit on green CI and spec review (standing approval).
+
+**Open questions (defaults)**
+
+1. TB-R15 "board text is never parsed" has no scenario; prove it with a unit test plus a review item. Default: yes.
+2. If the e2e runner cannot assert the thread read's `plan`, W0 adds a minimal `expect: { plan: ... }` check. Default: yes, test-only.
+3. W1 is one PR (guest + host) to keep CI runs down, as HB1 did. Default: yes.
+
+## Progress log
+
+| Date | What | Scenarios | Fix cycles |
+|---|---|---|---|
+| 2026-12-10 | Design + TB1-TB4 specs committed (3da87e2) | — | — |

@@ -30,6 +30,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `primary-agent` | Primary agent, Part 1 (My assistant): a per-user assistant and a node default on `/v1/me`, depth-one delegation with reports, the app opens on the assistant (`design/primary-agent.md`, specs in `spec/features/primary-agent/`); branch `feat/primary-agent` | active | PA1 verified 2026-12-02 (#267, #269, #273, #275; listing vam-marketplace #25 held); PA2 verified 2026-12-02 (#265, #266, #268, #270) |
 | `ask-colleague` | Ask a colleague (Primary agent, Part 2): display names, tag a colleague and ask through your assistant, the approved reply reported back (`design/ask-colleague.md`, specs in `spec/features/ask-colleague/`); branch `feat/ask-colleague` (VAM and Squrell-App) | active | AC0 breakdown drafted 2026-12-07, awaiting approval |
 | `memory` | Memory layer Parts 1 and 2: memory map, read-only `memory` tool, agent discovery (`design/memory.md`, specs in `spec/features/memory/`); branch `feat/memory` (VAM and vam-marketplace) | active | M1-M3 built and verified 2026-12-07; release to `main` on the owner's word |
+| `task-board` | Task board and steer ingest (harness lane 3): host-kept board from `todo_write`, status route, one SSE stream, steers as memory episodes (`design/task-board.md`, specs in `spec/features/task-board/`); branch `feat/task-board` | active | TB1 + TB2 wave plan drafted 2026-12-10 |
 
 ## Backlog (no tracker)
 
