@@ -426,6 +426,9 @@ impl Surface {
                     (Tools::Named(have), Tools::Named(want)) => {
                         want.iter().all(|w| have.contains(w))
                     }
+                    // A named list is checked by name only, so from `read_only` it could name a
+                    // tool that changes things: refused as a widening.
+                    (Tools::ReadOnly, Tools::Named(_)) => false,
                     (have, want) => tools_rank(want) >= tools_rank(have),
                 },
                 _ => false,
@@ -656,6 +659,9 @@ mod tests {
         assert!(listed.narrow(&json!({"tools": ["a"]})).is_ok());
         assert!(listed.narrow(&json!({"tools": ["c"]})).is_err());
         assert!(listed.narrow(&json!({"tools": "read_only"})).is_err());
+        // From read_only a name list is refused: it could name a tool that changes things.
+        let ro = Surface::preset("answer").unwrap();
+        assert!(ro.narrow(&json!({"tools": ["kb.write"]})).is_err());
         let answer = Surface::default_record();
         assert!(answer.narrow(&json!({"approvals": "owner"})).is_err());
         assert!(answer.narrow(&json!({"memory": "read"})).is_err());

@@ -1615,13 +1615,18 @@ impl SessionSecurityContext {
             let shadow = self.pdp.evaluate(&shadow_request);
             // An App that denies approvals (AS-R27, R28): the shadow pass is refused by the
             // App's switch, so the call is denied with the switch's own text and never parks.
+            // A call the App's limit or another switch already refused keeps that reason.
+            let already_by_app = matches!(&outcome, DecisionOutcome::Deny { matching_policies, .. }
+                if matching_policies.iter().any(|p| p == vam_security::app_limit::APP_SWITCH_POLICY_ID
+                    || p == vam_security::app_limit::APP_LIMIT_POLICY_ID));
             if let DecisionOutcome::Deny {
                 matching_policies, ..
             } = &shadow
             {
-                if matching_policies
-                    .iter()
-                    .any(|p| p == vam_security::app_limit::APP_SWITCH_POLICY_ID)
+                if !already_by_app
+                    && matching_policies
+                        .iter()
+                        .any(|p| p == vam_security::app_limit::APP_SWITCH_POLICY_ID)
                 {
                     decided_by = crate::run_facts::decided_by::APP_LIMIT;
                     outcome = shadow.clone();
@@ -1702,6 +1707,34 @@ impl SessionSecurityContext {
             }
         }
 
+        // When the App denies approvals, the host gates below refuse instead of parking
+        // (AS-R28). Only asked of an allowed call: the approved-context pass is then refused by
+        // nothing but the App's approvals switch.
+        let approvals_refused: Option<String> = if outcome.is_allowed() {
+            let mut ctx = eval_context.clone();
+            ctx.hitl_approved = Some(true);
+            match self.pdp.evaluate(&EvaluationRequest {
+                principal: eval_request.principal.clone(),
+                action: eval_request.action.clone(),
+                resource: eval_request.resource.clone(),
+                context: ctx,
+                entities: eval_request.entities.clone(),
+            }) {
+                DecisionOutcome::Deny {
+                    diagnostic_message,
+                    matching_policies,
+                } if matching_policies
+                    .iter()
+                    .any(|p| p == vam_security::app_limit::APP_SWITCH_POLICY_ID) =>
+                {
+                    Some(diagnostic_message)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         // start_playbook: Cedar allowed the call. The host now refuses a start
         // it cannot honour, or parks it for a person to confirm. This only adds
         // a step before the start; it never allows what Cedar refused.
@@ -1712,6 +1745,7 @@ impl SessionSecurityContext {
                 &canonical_args_json,
                 &computed_digest,
                 outcome,
+                approvals_refused.as_deref(),
             );
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
@@ -1732,7 +1766,13 @@ impl SessionSecurityContext {
         // from its own templates and parks the call for the run's owner to decide. It never
         // allows what Cedar refused, and a proposal is decided each time.
         if tool_name == vam_spec::outbox::PROPOSE_CHANGE_TOOL && outcome.is_allowed() {
-            outcome = self.gate_propose_change(store, &request, &computed_digest, outcome);
+            outcome = self.gate_propose_change(
+                store,
+                &request,
+                &computed_digest,
+                outcome,
+                approvals_refused.as_deref(),
+            );
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
             }
@@ -1766,7 +1806,7 @@ impl SessionSecurityContext {
         // resolved arguments first. This only adds a step; it never allows what
         // Cedar refused.
         if tool_name == crate::playbook_flight::RUN_STEP_TOOL && outcome.is_allowed() {
-            outcome = self.gate_run_step(store, &request, outcome);
+            outcome = self.gate_run_step(store, &request, outcome, approvals_refused.as_deref());
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
             }
@@ -1801,6 +1841,7 @@ impl SessionSecurityContext {
                 &canonical_args_json,
                 run_id,
                 outcome,
+                approvals_refused.as_deref(),
             );
             if !outcome.is_allowed() {
                 decided_by = crate::run_facts::decided_by::GATE;
@@ -2326,6 +2367,7 @@ impl SessionSecurityContext {
         args_json: &serde_json::Value,
         run_id: &str,
         allowed: DecisionOutcome,
+        refuse_park: Option<&str>,
     ) -> DecisionOutcome {
         if run_id.is_empty() {
             return allowed;
@@ -2371,6 +2413,13 @@ impl SessionSecurityContext {
             .tool_hitl_timeout_secs()
             .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
         let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        // An App that denies approvals never parks a call for a person (AS-R28).
+        if let Some(text) = refuse_park {
+            return DecisionOutcome::Deny {
+                diagnostic_message: text.to_string(),
+                matching_policies: vec![vam_security::app_limit::APP_SWITCH_POLICY_ID.to_string()],
+            };
+        }
         match store.register_hitl_suspend_custom(
             &key,
             &self.session_id,
@@ -2469,6 +2518,7 @@ impl SessionSecurityContext {
         args_json: &serde_json::Value,
         args_digest: &str,
         allowed: DecisionOutcome,
+        refuse_park: Option<&str>,
     ) -> DecisionOutcome {
         let deny = |message: String| DecisionOutcome::Deny {
             diagnostic_message: message,
@@ -2530,6 +2580,13 @@ impl SessionSecurityContext {
             .tool_hitl_timeout_secs()
             .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
         let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        // An App that denies approvals never parks a call for a person (AS-R28).
+        if let Some(text) = refuse_park {
+            return DecisionOutcome::Deny {
+                diagnostic_message: text.to_string(),
+                matching_policies: vec![vam_security::app_limit::APP_SWITCH_POLICY_ID.to_string()],
+            };
+        }
         match store.register_hitl_suspend_custom(
             &key,
             &self.session_id,
@@ -2795,6 +2852,7 @@ impl SessionSecurityContext {
         request: &ToolIntentRequest,
         args_digest: &str,
         _allowed: DecisionOutcome,
+        refuse_park: Option<&str>,
     ) -> DecisionOutcome {
         let deny = |message: String| DecisionOutcome::Deny {
             diagnostic_message: message,
@@ -2834,6 +2892,13 @@ impl SessionSecurityContext {
             .tool_hitl_timeout_secs()
             .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
         let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        // An App that denies approvals never parks a call for a person (AS-R28).
+        if let Some(text) = refuse_park {
+            return DecisionOutcome::Deny {
+                diagnostic_message: text.to_string(),
+                matching_policies: vec![vam_security::app_limit::APP_SWITCH_POLICY_ID.to_string()],
+            };
+        }
         match store.register_hitl_suspend_custom(
             &key,
             &self.session_id,
@@ -2874,6 +2939,7 @@ impl SessionSecurityContext {
         store: &SqliteWorkflowStore,
         request: &ToolIntentRequest,
         allowed: DecisionOutcome,
+        refuse_park: Option<&str>,
     ) -> DecisionOutcome {
         let run_id = request
             .lease
@@ -2934,6 +3000,13 @@ impl SessionSecurityContext {
             .tool_hitl_timeout_secs()
             .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
         let expires_at = unix_timestamp().saturating_add(timeout_secs);
+        // An App that denies approvals never parks a call for a person (AS-R28).
+        if let Some(text) = refuse_park {
+            return DecisionOutcome::Deny {
+                diagnostic_message: text.to_string(),
+                matching_policies: vec![vam_security::app_limit::APP_SWITCH_POLICY_ID.to_string()],
+            };
+        }
         match store.register_hitl_suspend_custom(
             &key,
             &self.session_id,
