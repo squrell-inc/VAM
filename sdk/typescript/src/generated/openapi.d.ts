@@ -14551,10 +14551,14 @@ export interface components {
             runId?: components["schemas"]["ResourceId"];
             agentRef?: components["schemas"]["ResourceId"];
             playbookRef?: components["schemas"]["ResourceId"];
-            /** @example {
+            /**
+             * @description Run inputs. On an App-key run, `surface` narrows the App's switches for this run (any switch of `Surface` except `preset`; a wider value is refused with 400, and a steer into a live task with different switches with 409). vamd replaces it with the effective record it stamps. `harness` is refused for App keys.
+             *
+             * @example {
              *       "prompt": "Inspect the database and output migration suggestions.",
              *       "model": "claude-3-5-sonnet"
-             *     } */
+             *     }
+             */
             inputs?: {
                 [key: string]: unknown;
             };
