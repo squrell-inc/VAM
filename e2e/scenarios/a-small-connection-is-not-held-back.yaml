@@ -31,5 +31,4 @@ mock:
     reply: { toolCall: { name: linear__list_issues, args: {} } }
   - when: { step: few, stepStart: true }
     reply: { text: Linear tools missing. }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active

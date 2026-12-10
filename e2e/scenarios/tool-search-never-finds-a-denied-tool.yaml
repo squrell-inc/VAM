@@ -38,5 +38,4 @@ mock:
     reply: { toolCall: { name: find_tools, args: { query: "select:box__toolbox_get_exchange_rate,box__toolbox_get_stock_level" } } }
   - when: { step: deny, stepStart: true }
     reply: { text: No find_tools. }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active

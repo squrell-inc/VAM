@@ -31,5 +31,4 @@ mock:
     reply: { toolCall: { name: box__toolbox_get_exchange_rate, args: {}, unoffered: true } }
   - when: { step: direct, stepStart: true }
     reply: { text: No find_tools. }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active

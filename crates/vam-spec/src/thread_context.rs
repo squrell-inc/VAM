@@ -328,6 +328,7 @@ pub fn tool_may_write_files(name: &str) -> bool {
         name,
         "read_file"
             | "view_page"
+            | "find_tools"
             | "glob"
             | "grep"
             | "load_skill"

@@ -167,15 +167,22 @@ async fn run_react_loop(
             termination,
         );
     }
+    // TS-R3: with `find_tools` advertised and 10 or more MCP connection tools advertised, those
+    // tools are held back; otherwise everything is offered and `find_tools` is not.
+    let (offered, tool_search) = crate::tool_search::ToolSearch::plan(tools_list, |name| {
+        skills_runtime.skill_name_of_tool(name)
+    });
+    tools_list = offered;
     let ws_root = crate::primitives::workspace_root();
     // Parsed document copies whose source is gone or changed go at session start (RA-R13).
     crate::docs::sweep(&ws_root);
-    let mut system_prompt = build_agent_system_prompt(
+    let mut system_prompt = build_run_system_prompt(
         &ws_root,
         inputs,
         &tools_list,
         &skills_catalog,
         &skills_runtime.extensions_text(),
+        &tool_search,
     );
     tracing::debug!(
         "system prompt: {} chars; tools ({}): {:?}",
@@ -237,12 +244,15 @@ async fn run_react_loop(
                     termination,
                 );
             }
-            system_prompt = build_agent_system_prompt(
+            tools_list =
+                tool_search.restore(tools_list, &checkpoint_history(&cp), append_new_tools);
+            system_prompt = build_run_system_prompt(
                 &ws_root,
                 inputs,
                 &tools_list,
                 &skills_catalog,
                 &skills_runtime.extensions_text(),
+                &tool_search,
             );
             let denied_nudge = hitl_denied_note(inputs).unwrap_or_else(default_hitl_denied_nudge);
             apply_hitl_checkpoint_restore(
@@ -337,12 +347,14 @@ async fn run_react_loop(
                     termination,
                 );
             }
-            system_prompt = build_agent_system_prompt(
+            tools_list = tool_search.restore(tools_list, &checkpoint_history(cp), append_new_tools);
+            system_prompt = build_run_system_prompt(
                 &ws_root,
                 inputs,
                 &tools_list,
                 &skills_catalog,
                 &skills_runtime.extensions_text(),
+                &tool_search,
             );
         }
         // A question's answer is the human decision itself: it is the tool result,
@@ -375,19 +387,23 @@ async fn run_react_loop(
                 if playbook_started(&tool_name, &observation) && offer_start {
                     playbook_procedure = procedure_without_status(&observation);
                     offer_start = false;
-                    tools_list = rebuild_tools_list(
-                        &skills_runtime,
-                        &allowed_names,
-                        &playbook_procedure,
-                        offer_start,
-                        termination,
+                    tools_list = tool_search.keep_loaded(
+                        rebuild_tools_list(
+                            &skills_runtime,
+                            &allowed_names,
+                            &playbook_procedure,
+                            offer_start,
+                            termination,
+                        ),
+                        &tools_list,
                     );
-                    system_prompt = build_agent_system_prompt(
+                    system_prompt = build_run_system_prompt(
                         &ws_root,
                         inputs,
                         &tools_list,
                         &skills_catalog,
                         &skills_runtime.extensions_text(),
+                        &tool_search,
                     );
                 }
                 if let Some(cp) = checkpoint {
@@ -459,12 +475,14 @@ async fn run_react_loop(
                         termination,
                     );
                 }
-                system_prompt = build_agent_system_prompt(
+                tools_list = tool_search.restore(tools_list, &history, append_new_tools);
+                system_prompt = build_run_system_prompt(
                     &ws_root,
                     inputs,
                     &tools_list,
                     &skills_catalog,
                     &skills_runtime.extensions_text(),
+                    &tool_search,
                 );
                 // The conversation is the logged one: the task's own prompt is already in it.
                 let mut restored = system_prompt.messages();
@@ -840,8 +858,18 @@ async fn run_react_loop(
             let results_from = messages.len();
 
             for tc in tool_calls {
+                // TS-R9: a held-back tool called by name is offered from the next request on,
+                // whatever becomes of the call (invalid arguments included). Only a tool that
+                // was advertised at run start is held back, so nothing else is ever added.
+                tools_list = append_new_tools(
+                    &tools_list,
+                    tool_search.for_direct_call(&tools_list, &tc.name),
+                );
                 // A result the log already holds is put back, not run again.
                 if let Some(done) = resumed_answers.remove(&tc.id) {
+                    if tc.name == crate::tool_search::TOOL_NAME {
+                        load_found_tools(&tool_search, &mut tools_list, &tc.arguments);
+                    }
                     messages.push(done);
                     continue;
                 }
@@ -1191,7 +1219,22 @@ async fn run_react_loop(
                 // Image parts of this result: only `view_page` sets them (RA-R21).
                 let mut tool_images: Vec<vam_spec::v1::ImagePart> = Vec::new();
                 let tool_output = if let Some(recorded) = replayed_output {
+                    if tool_name == crate::tool_search::TOOL_NAME {
+                        load_found_tools(&tool_search, &mut tools_list, &tc.arguments);
+                    }
                     recorded
+                } else if tool_name == crate::tool_search::TOOL_NAME {
+                    // The arguments passed `checked_tool_args` and the PEP; the search is
+                    // answered in the guest and appends what it finds (TS-R5).
+                    let value = serde_json::from_str::<serde_json::Value>(&args_canonical)
+                        .unwrap_or_default();
+                    match tool_search.run(&tools_list, &value) {
+                        Ok(found) => {
+                            load_found_tools(&tool_search, &mut tools_list, &args_canonical);
+                            found.text
+                        }
+                        Err(e) => e.message().to_string(),
+                    }
                 } else if tool_name == "load_skill" {
                     match execute_load_skill(&mut skills_runtime, &args_struct, pages_offered) {
                         Ok(msg) => {
@@ -1204,6 +1247,7 @@ async fn run_react_loop(
                                 &playbook_procedure,
                                 offer_start,
                                 termination,
+                                &tool_search,
                             );
                             msg
                         }
@@ -1381,19 +1425,23 @@ async fn run_react_loop(
                     // prompt-cache miss.
                     playbook_procedure = procedure_without_status(&tool_output);
                     offer_start = false;
-                    tools_list = rebuild_tools_list(
-                        &skills_runtime,
-                        &allowed_names,
-                        &playbook_procedure,
-                        offer_start,
-                        termination,
+                    tools_list = tool_search.keep_loaded(
+                        rebuild_tools_list(
+                            &skills_runtime,
+                            &allowed_names,
+                            &playbook_procedure,
+                            offer_start,
+                            termination,
+                        ),
+                        &tools_list,
                     );
-                    system_prompt = build_agent_system_prompt(
+                    system_prompt = build_run_system_prompt(
                         &ws_root,
                         inputs,
                         &tools_list,
                         &skills_catalog,
                         &skills_runtime.extensions_text(),
+                        &tool_search,
                     );
                     replace_system_messages(&mut messages, &system_prompt);
                 }
@@ -1771,6 +1819,12 @@ fn checked_tool_args(
     tools_list: &[vam_spec::v1::ToolSpec],
 ) -> Result<serde_json::Value, vam_spec::call_check::CallError> {
     let value = vam_spec::call_check::parse_args(tool_name, raw_args)?;
+    // `find_tools` has its own rules (a length cap, `select:`, no extra field), checked with or
+    // without `calls.validate` like the board's (TS-R8).
+    if tool_name == crate::tool_search::TOOL_NAME {
+        crate::tool_search::check_args(&value)?;
+        return Ok(value);
+    }
     // The board's rules are not a schema switch: a bad state or assignee is refused with or
     // without `calls.validate` (TB-R3, R4, R5). vamd runs the same check before it mirrors.
     if tool_name == "todo_write" {
@@ -3406,20 +3460,46 @@ fn tools_after_skill_load(
     playbook_procedure: &str,
     offer_start: bool,
     termination: Termination,
+    tool_search: &crate::tool_search::ToolSearch,
 ) -> Vec<vam_spec::v1::ToolSpec> {
-    let rebuilt = rebuild_tools_list(
+    // The held-back tools are not new: a skill load never offers them (TS-R3).
+    let rebuilt = tool_search.present(rebuild_tools_list(
         skills_runtime,
         allowed_names,
         playbook_procedure,
         offer_start,
         termination,
-    );
+    ));
     append_new_tools(offered, rebuilt)
+}
+
+/// The conversation a HITL checkpoint holds, for replaying `find_tools` loads (TS-R11).
+fn checkpoint_history(checkpoint: &HitlContinuation) -> Vec<ChatMessage> {
+    checkpoint
+        .messages
+        .iter()
+        .cloned()
+        .map(ChatMessage::from)
+        .collect()
+}
+
+/// Appends what a `find_tools` call with `args_json` returns, without an answer: a call whose
+/// result the log already holds, or the host replayed, still loads its tools (TS-R11).
+fn load_found_tools(
+    tool_search: &crate::tool_search::ToolSearch,
+    tools_list: &mut Vec<vam_spec::v1::ToolSpec>,
+    args_json: &str,
+) {
+    let args = serde_json::from_str::<serde_json::Value>(args_json)
+        .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
+    if let Ok(specs) = tool_search.specs_found(&args) {
+        *tools_list = append_new_tools(tools_list, specs);
+    }
 }
 
 /// The tool list after a skill load (HB-R21): every tool already offered keeps its place, and
 /// the tools `rebuilt` adds (already through the advertised filter) follow, sorted by name.
-fn append_new_tools(
+pub(crate) fn append_new_tools(
     offered: &[vam_spec::v1::ToolSpec],
     rebuilt: Vec<vam_spec::v1::ToolSpec>,
 ) -> Vec<vam_spec::v1::ToolSpec> {
@@ -3434,6 +3514,7 @@ fn append_new_tools(
     out
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_agent_system_prompt(
     workspace_root: &std::path::Path,
     inputs: Option<&Struct>,
@@ -3441,16 +3522,38 @@ fn build_agent_system_prompt(
     skills_catalog: &str,
     skill_extensions: &str,
 ) -> crate::instruction::SystemPrompt {
-    let reminders = vam_spec::harness::Harness::from_inputs(inputs)
-        .map(|h| h.context.reminders)
-        .unwrap_or(true);
-    crate::instruction::build_system_parts_with(
+    build_run_system_prompt(
         workspace_root,
         inputs,
         tools,
         skills_catalog,
         skill_extensions,
+        &crate::tool_search::ToolSearch::default(),
+    )
+}
+
+/// The system prompt of a run. The inventory lists the offered tools except the held-back ones
+/// (loaded since or not) and adds one line per held-back connection, so the static text is the
+/// same whatever `find_tools` has loaded (TS-R4).
+fn build_run_system_prompt(
+    workspace_root: &std::path::Path,
+    inputs: Option<&Struct>,
+    tools: &[vam_spec::v1::ToolSpec],
+    skills_catalog: &str,
+    skill_extensions: &str,
+    tool_search: &crate::tool_search::ToolSearch,
+) -> crate::instruction::SystemPrompt {
+    let reminders = vam_spec::harness::Harness::from_inputs(inputs)
+        .map(|h| h.context.reminders)
+        .unwrap_or(true);
+    crate::instruction::build_system_parts_held(
+        workspace_root,
+        inputs,
+        &tool_search.inventory_tools(tools),
+        skills_catalog,
+        skill_extensions,
         reminders,
+        &tool_search.connection_lines(),
     )
 }
 
@@ -3963,6 +4066,7 @@ mod prompt_tests {
             "",
             false,
             Termination::ExplicitClaim,
+            &crate::tool_search::ToolSearch::default(),
         );
         // Every offered tool keeps its place; the new ones follow, sorted by name.
         assert_eq!(&after[..offered.len()], &offered[..]);
@@ -3976,6 +4080,7 @@ mod prompt_tests {
             "",
             false,
             Termination::ExplicitClaim,
+            &crate::tool_search::ToolSearch::default(),
         );
         assert_eq!(again, after);
     }
@@ -3988,8 +4093,15 @@ mod prompt_tests {
         let mut runtime = SkillsRuntime::default();
         let offered = rebuild_tools_list(&runtime, &allowed, "", false, Termination::Unset);
         runtime.load_with_mount("extra-tools", &mount).unwrap();
-        let after =
-            tools_after_skill_load(&offered, &runtime, &allowed, "", false, Termination::Unset);
+        let after = tools_after_skill_load(
+            &offered,
+            &runtime,
+            &allowed,
+            "",
+            false,
+            Termination::Unset,
+            &crate::tool_search::ToolSearch::default(),
+        );
         assert!(!names(&after).contains(&"not_advertised"));
         assert!(names(&after).contains(&"zz_tool"));
     }
@@ -4012,7 +4124,15 @@ mod prompt_tests {
         );
         assert!(result.contains("Use zz_tool, then aa_tool."));
         // The live loop keeps the messages built at run start: the skill text is not in them.
-        let _ = tools_after_skill_load(&offered, &runtime, &allowed, "", false, Termination::Unset);
+        let _ = tools_after_skill_load(
+            &offered,
+            &runtime,
+            &allowed,
+            "",
+            false,
+            Termination::Unset,
+            &crate::tool_search::ToolSearch::default(),
+        );
         assert_eq!(messages, prompt.messages());
         assert!(!messages.iter().any(|m| m.content.contains("Use zz_tool")));
     }
@@ -4074,6 +4194,7 @@ mod prompt_tests {
             "",
             false,
             Termination::ExplicitClaim,
+            &crate::tool_search::ToolSearch::default(),
         );
         // Resume rebuilds in boot order: the same tools, task_complete last again.
         let resumed = rebuild_tools_list(&runtime, &allowed, "", false, Termination::ExplicitClaim);
