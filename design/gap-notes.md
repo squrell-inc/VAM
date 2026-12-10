@@ -19,7 +19,7 @@ flowchart TD
   L --> E
   E --> END{"Run reaches an end state"}
   END --> W["Gap-note writer in vamd: reads this run's records once"]
-  W --> K["Maps each record to a closed kind: denial + reason, loop_warning, loop_stop, repair_budget"]
+  W --> K["Maps each record to a closed kind: denial with a fix (or quota), loop_warning, loop_stop, repair_budget"]
   K --> T[("gap_notes: one row per run, kind, reason, subject. Host facts only, no model text")]
   T --> API["GET /v1/node/gap-notes: grouped, counted, node admins only"]
   API --> CLI["vam node gap-notes"]
@@ -78,7 +78,7 @@ GN5 adds `session_egress_allows` (`session_id`, `host`, `decided_by`, `created_a
 
 ### Route (GN1) (Your choice)
 
-`GET /v1/node/gap-notes?from=YYYY-MM-DD&to=YYYY-MM-DD&agent=<urn>`, scope as `GET /v1/node/model-usage` (node admins). Default range the last 30 days; at most 92 days.
+`GET /v1/node/gap-notes?from=YYYY-MM-DD&to=YYYY-MM-DD&agent=<urn>`, org admins (`users:admin`, the Org settings scope), shaped like `GET /v1/node/model-usage`. Default range the last 30 days; at most 92 days.
 
 Response `vam.v1.GetNodeGapNotesResponse`:
 
@@ -119,7 +119,7 @@ Lever `context.capabilityMap` (bool, default `false`) in the `harness` struct; a
 ## 5. Permissions and safety
 
 - Only vamd writes gap notes (GN1-GN3). The guest cannot add, change or remove one; model and tool text never enters a note. The loop kinds count the fixed prefixes vamd already counts (`call_check.rs`), so a guest can at worst add a loop count to its own run.
-- The admin route needs the node admin scope; others get 403. The view names agents and counts runs, never people.
+- The admin route needs `users:admin` (org admins); others get 403. The view names agents and counts runs, never people.
 - `note_gap` text (GN4) is untrusted: stored fenced, shown labelled "The agent said", plain text, no links, never sent to memory or any model. Lessons reach memory only as owner-approved `recipe` proposals through the review run (N5, memory M14).
 - The capability map is presentation only (harness decision 6): Cedar still gates every call; a line in the map grants nothing. It carries no memory facts (decision 9): host truth only.
 - GN5: only org admins approve; the allow lives for one session; the card names the risk ("this agent will reach this site until the task ends"); the receipt lists each task-only host; private and internal names are refused with `invalid_target` before a card is made. Rate limit as today (`denial_fix.rs` dedupe per requester and agent).
