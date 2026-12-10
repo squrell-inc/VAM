@@ -904,6 +904,11 @@ impl SessionSecurityContext {
                 &run_id,
                 &request.call_id,
                 &args,
+                // HP-R15: the card offers a daily refresh only when the run may call
+                // `schedule_create` (allowed or asks first).
+                self.advertised_tool_names(store)
+                    .iter()
+                    .any(|name| name == "schedule_create"),
             )
             .await;
             crate::trajectory::emit_guest_tool_outcome(

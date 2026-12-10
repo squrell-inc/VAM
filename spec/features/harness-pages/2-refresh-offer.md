@@ -40,15 +40,15 @@ None. `outbox.card` gains one field.
 
 **HP-R15.** WHEN `page_publish` posts the `outbox.card` event of a page (show true), THE SYSTEM SHALL put `offers`, an array of strings, in its data, and SHALL include `"refresh_daily"` only when the kind is `card` and `schedule_create` is in the run's advertised tools (allowed or asks first) at publish time.
 Scenario: `a-published-card-offers-a-daily-refresh-when-schedules-are-allowed` (new)
-Status: pending
+Status: met
 
 **HP-R16.** WHEN the kind is not `card`, or `schedule_create` is not advertised to the run, THE SYSTEM SHALL send `offers` as an empty array.
 Scenario: `an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page` (existing, gains a `data.offers: []` check in `when`, an added step not a changed `then`); unit test `page_card_offers_follow_kind_and_schedule` (new)
-Status: pending
+Status: met
 
 **HP-R17.** THE SYSTEM SHALL keep every other field of the page card event, the receipt page lines and the publish tool result unchanged.
 Scenario: `an-agent-publishes-a-blocks-card-and-the-card-event-names-the-page` (existing) still passes
-Status: pending
+Status: met
 
 ### Squrell-App
 
