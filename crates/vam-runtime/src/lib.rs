@@ -16,6 +16,7 @@ pub mod app_handler;
 pub mod compaction;
 pub mod context_window;
 pub mod denial_line;
+pub mod docs;
 pub mod drive9;
 pub mod egress;
 pub mod exec;
