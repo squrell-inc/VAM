@@ -1,0 +1,18 @@
+piece: agent-with-guarded-todo-list
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent whose todo_write waits for approval
+    description: Agent offered read_file, write_file and todo_write, the last behind an approval
+    role: Tester
+    systemInstructions: Keep your plan with todo_write. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:todo_write", decision: ask }

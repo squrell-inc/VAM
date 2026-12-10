@@ -1,0 +1,27 @@
+# Proves: TB-R12
+id: old-thread-plan-still-reads-from-the-log
+title: A thread with no board rows still shows its plan from the log
+tags: [chat]
+needs: process
+status: pending
+description: >
+  A todo_write call the host refuses (state `failed`) writes no board row, so the thread has a call in its log and no rows. The thread read keeps today's fold of the log: `plan` holds the item the call named, with its `seq`. The call is refused with a tool error naming the five states. Red today: the call is accepted and no error names the states.
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: "e2e-step:plan Plan with a state the board does not know"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "in_progress, blocked, completed, canceled" } }
+  - expect: { event: plan.snapshot, absent: true }
+  - expect: { thread-info: { fields: { plan.seq: { present: true }, plan.items.0.id: "1", plan.items.0.content: only-in-the-log-4, plan.items.0.status: failed, plan.items.0.agentState: { absent: true } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-spec/src/call_check.rs
+mock:
+  - when: { step: plan, afterTool: todo_write }
+    reply: { text: refused }
+  - when: { step: plan }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: only-in-the-log-4, status: failed } ] } } }
+expectFail: { step: then.0, class: product }

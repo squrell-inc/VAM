@@ -1,0 +1,37 @@
+# Proves: TB-R1, TB-R8, TB-R10, TB-R11, TB-R12
+id: a-planned-task-shows-its-board-on-the-thread
+title: A planned task shows its board on the thread
+tags: [chat]
+needs: process
+status: pending
+description: >
+  The model writes a three step plan with todo_write (one step carries an assignee and a note), then in a second run on the same thread moves step 1 to completed and step 2 to in_progress. vamd keeps the plan as the thread's board: each write sends a `plan.snapshot` event, the two moves send one `plan.step` line each, and the thread read's `plan` holds three items in order with `seq` 2, the new `agentState` field and the assignee. Red today: no `plan.snapshot` event and no `agentState` on the thread read.
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: "e2e-step:plan Plan the report"
+  - expect: { run: succeeded }
+  - expect: { event: plan.snapshot, fields: { data.version: 1 } }
+  - chat: { text: "e2e-step:advance Step one is done", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { event: plan.snapshot, fields: { data.version: 2 } }
+  - expect: { event: plan.step, fields: { data.stepId: "1", data.from: pending, data.to: completed, data.by: agent, data.line: "Step 1 done: collect-the-figures-7" } }
+  - expect: { event: plan.step, fields: { data.stepId: "2", data.from: pending, data.to: in_progress, data.by: agent, data.line: "Started step 2 of 3: draft-the-summary-7" } }
+  - expect: { thread-info: { fields: { plan.seq: 2, plan.items.0.id: "1", plan.items.0.status: completed, plan.items.0.agentState: completed, plan.items.1.id: "2", plan.items.1.status: in_progress, plan.items.2.id: "3", plan.items.2.status: pending, plan.items.2.assignee: background, plan.items.2.note: needs the export, plan.items.3: { absent: true } } } }
+guards:
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-spec/src/call_check.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+mock:
+  - when: { step: plan, afterTool: todo_write }
+    reply: { text: planned }
+  - when: { step: plan }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: collect-the-figures-7, status: pending }, { id: "2", content: draft-the-summary-7, status: pending }, { id: "3", content: send-it-out-7, status: pending, assignee: background, note: needs the export } ] } } }
+  - when: { step: advance, afterTool: todo_write }
+    reply: { text: moved }
+  - when: { step: advance }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: collect-the-figures-7, status: completed }, { id: "2", content: draft-the-summary-7, status: in_progress } ] } } }
+expectFail: { step: when.2, class: product }

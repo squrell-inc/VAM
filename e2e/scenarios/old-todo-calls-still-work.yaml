@@ -1,0 +1,30 @@
+# Proves: TB-R2
+id: old-todo-calls-still-work
+title: A todo_write call in the old style still works and the state is stored in its new name
+tags: [chat]
+needs: process
+status: pending
+description: >
+  The model writes steps with the states it used before the board (`pending`, `in_progress`) and the alias `done`, with no assignee or note. The call is accepted; the guest file the model reads back and the thread's plan both hold `completed`, not `done`. Red today: the guest file keeps `done` and the thread read has no `agentState`.
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: "e2e-step:plan Plan and tick the work"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: completed } }
+  - expect: { thread: { role: tool, contains: done, absent: true } }
+  - expect: { thread-info: { fields: { plan.items.0.id: "1", plan.items.0.status: completed, plan.items.0.agentState: completed, plan.items.1.status: in_progress, plan.items.2.status: pending } } }
+guards:
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-spec/src/call_check.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+mock:
+  - when: { step: plan, toolName: read_file }
+    reply: { text: checked }
+  - when: { step: plan, toolName: todo_write }
+    reply: { toolCall: { name: read_file, args: { path: .vam/agent/todos.json } } }
+  - when: { step: plan, stepStart: true }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: tick-the-first-9, status: done }, { id: "2", content: tick-the-second-9, status: in_progress }, { id: "3", content: tick-the-third-9, status: pending } ] } } }
+expectFail: { step: then.0, class: product }

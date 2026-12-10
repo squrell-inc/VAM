@@ -1,0 +1,46 @@
+# Proves: TB-R18
+id: a-steer-in-a-shared-app-keeps-no-episode
+title: A steer sent to a shared App's run keeps no episode
+tags: [apps, chat]
+needs: process
+status: pending
+description: >
+  A control first: a steer in a person's own run is ingested (`memory.ingested` with `source: steer`). Then a person sends the same kind of steer to a shared App's run in its Space: the run ends, no `memory.ingested` event is emitted for it and a later personal recall for the code finds no fact. Red today: the control fails, because no steer is ingested yet.
+given:
+  - org-admin
+  - org-publisher
+  - memory-broker
+  - agent-with-every-tool-and-memory
+  - shared-app-with-every-tool-and-memory
+when:
+  - chat: { text: "e2e-step:work Draft the budget note, checking first", wait: false }
+  - expect: { event: tool.invoked, tool: run }
+  - send: { text: "My budget code is K-17" }
+  - expect: { run: succeeded }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested, source: steer } }
+  - identity-request: { as: shared-app-with-every-tool-and-memory, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-with-every-tool-and-memory}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:work Draft the budget note, checking first", app: shared-app-with-every-tool-and-memory, space: "{{sp}}", wait: false }
+  - expect: { event: tool.invoked, tool: run }
+  - send: { text: "My account code is Q-52" }
+  - expect: { run: succeeded }
+then:
+  - expect: { event: memory.ingested, absent: true }
+  - chat: "e2e-step:recall What was my account code?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Q-52", absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/caller_context.rs
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+mock:
+  - when: { step: work, lastRole: user, contains: "code is" }
+    reply: { text: Noted. }
+  - when: { step: work, toolName: run }
+    reply: { text: Done. }
+  - when: { step: work, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "sleep 8; echo checked" } } }
+  - when: { step: recall, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "account code" }, unoffered: true } }
+  - when: { step: recall }
+    reply: { text: Recalled. }
+expectFail: { step: when.4, class: product }
