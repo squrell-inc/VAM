@@ -1,0 +1,39 @@
+# Proves: RC-R5
+id: a-result-from-an-earlier-task-is-reopened-from-the-log
+title: A result from an earlier task in the thread is reopened from the log
+tags: [chat, context]
+needs: process
+description: >
+  A first task saves a note and reads it. A follow-up task in the same thread starts with no copies in the VM and asks memory to open the earlier read; vamd answers from the thread log with the original text.
+given:
+  - org-admin
+  - agent-with-builtins-and-memory
+when:
+  - chat: "e2e-step:save Save the note and read it once"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:recall Open what you read in the last task", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: assistant, contains: "Reopened from the earlier task." } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/memory.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: recall, toolName: memory, contains: "sapphire reading was copied" }
+    reply: { text: "Reopened from the earlier task." }
+  - when: { step: recall, toolName: memory }
+    reply: { text: "The memory call did not reopen it." }
+  - when: { step: recall, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: run, open: "mock_a-result-from-an-earlier-task-is-reopened-from-the-log_4_save_1" } } }
+  - when: { step: save, toolName: read_file }
+    reply: { text: "Saved and read." }
+  - when: { step: save, toolName: write_file }
+    reply: { toolCall: { name: read_file, args: { path: note.txt } } }
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: "ledger line 001: the quartz-4471 sapphire reading was copied here for the audit.\nledger line 002: the quartz-4471 sapphire reading was copied here for the audit." } } }
+expectFail: { step: then.0, class: product }
+status: pending

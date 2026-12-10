@@ -97,7 +97,7 @@ Status: met
 **MC-R9** WHEN `open` names a call id that was never cleared in this task, was cleared in an earlier
 task or before a resume, or whose result was summarized by compaction, THE SYSTEM SHALL answer `memory_not_found:` with text that says to
 re-run the tool.
-Proves: a-result-summarized-by-compaction-is-not-found-in-memory; Unproven (unit test: vam-runtime::memory::unknown_call_is_not_found)
+Proves: a-result-summarized-by-compaction-is-reopened-from-the-log (amended by RC1); Unproven (unit test: vam-runtime::memory::unknown_call_is_not_found)
 Status: met
 
 **MC-R10** WHEN `kind` is unknown, both or neither of `query` and `open` are given, `open` is
