@@ -939,9 +939,35 @@ impl SessionSecurityContext {
             || tool_name == crate::memory_tool::TOOL
             || adapter_id.starts_with("memory:")
         {
-            // The `run` kind never reaches the host. `personal` and `space` go to the memory
-            // broker's `recall` (MS-R3, MS-R15); everything else is the agents kind (MD-R2). Run,
-            // person, Space and admin flag come from the leased run, never from the arguments.
+            // The `run` kind reaches the host only when the VM has no copy: vamd answers it from
+            // the leased run's thread log (RC1). `personal` and `space` go to the memory broker's
+            // `recall` (MS-R3, MS-R15); everything else is the agents kind (MD-R2). Run, person,
+            // Space and admin flag come from the leased run, never from the arguments.
+            if crate::memory_tool::is_run_kind(&args) {
+                // A plain read of the log, as receipt issuance does; the guest's 20 s limit bounds it.
+                let outcome = crate::memory_tool::answer_run(store, &run_id, &args);
+                crate::trajectory::emit_guest_tool_outcome(
+                    store,
+                    &run_id,
+                    &serde_json::json!({
+                        "tool_name": tool_name,
+                        "exit_code": i32::from(outcome.is_err()),
+                        "host": true,
+                    }),
+                    outcome.is_err(),
+                );
+                let text_result = match outcome {
+                    Ok(text) => text,
+                    Err(msg) => msg,
+                };
+                return ExecuteHostToolResponse {
+                    text_result,
+                    artifact_relpath: String::new(),
+                    artifact_bytes: Vec::new(),
+                    extra_artifacts: Vec::new(),
+                    error: None,
+                };
+            }
             if let Some(kind) = crate::memory_tool::recall_kind(&args) {
                 let outcome = crate::memory_tool::answer_recall(
                     store,
