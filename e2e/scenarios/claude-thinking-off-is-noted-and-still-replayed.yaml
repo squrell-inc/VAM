@@ -25,7 +25,7 @@ mock:
   - when: { model: claude-haiku-5-5, step: off, toolName: write_file, replayedThinking: sig-marker-6 }
     reply: { text: replayed }
   - when: { model: claude-haiku-5-5, step: off, toolName: write_file }
-    reply: { text: not replayed }
+    reply: { text: no-replay }
   - when: { model: claude-haiku-5-5, step: off, stepStart: true }
     reply: { thinking: { text: think-marker-6, signature: sig-marker-6 }, toolCall: { name: write_file, args: { path: out.txt, content: done } } }
 status: active

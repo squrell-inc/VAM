@@ -120,12 +120,14 @@ impl UsageTracker {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cut {
     pub keep_from: usize,
+    /// Leading system messages (one or two): the host indexes the messages after them.
+    pub lead: usize,
 }
 
 impl Cut {
-    /// The index the host's hint uses: among the messages after the system one.
+    /// The index the host's hint uses: among the messages after the system ones.
     pub fn hint_index(&self) -> u32 {
-        (self.keep_from - 1) as u32
+        (self.keep_from - self.lead) as u32
     }
 }
 
@@ -179,7 +181,10 @@ pub fn plan_cut(
             None => break,
         }
     }
-    Some(Cut { keep_from: start })
+    Some(Cut {
+        keep_from: start,
+        lead,
+    })
 }
 
 /// The tool results of one round together may take at most this share of the
@@ -363,6 +368,22 @@ mod tests {
     }
 
     #[test]
+    fn the_hint_index_skips_both_leading_system_messages() {
+        let mut msgs = vec![
+            m("system", "static"),
+            m("system", "per run"),
+            m("user", "task"),
+        ];
+        for i in 0..6 {
+            msgs.push(call(&format!("c{i}")));
+            msgs.push(result(&format!("c{i}"), "ok"));
+        }
+        let cut = plan_cut(&msgs, Some(2), Some(100_000), KEEP_ROUNDS).unwrap();
+        assert_eq!(cut.lead, 2);
+        assert_eq!(cut.hint_index() as usize, cut.keep_from - 2);
+    }
+
+    #[test]
     fn the_current_user_message_is_kept_when_it_fits() {
         let msgs = vec![
             m("system", "s"),
@@ -497,7 +518,10 @@ mod tests {
             m("assistant", "ok"),
             m("user", "now"),
         ];
-        let cut = Cut { keep_from: 3 };
+        let cut = Cut {
+            keep_from: 3,
+            lead: 1,
+        };
         let out = compacted_messages(&msgs, cut, "Summary: ok.");
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].role, "system");

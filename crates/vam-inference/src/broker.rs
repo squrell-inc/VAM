@@ -1053,22 +1053,7 @@ impl InferenceBrokerServer {
             }
         }
 
-        // Send final empty chunk to complete stream reassembly
-        let final_stream_chunk = StreamChunk {
-            seq,
-            end_of_message: true,
-            payload: Bytes::new(),
-        };
-
-        let final_frame = Frame {
-            frame_type: FrameType::StreamInference,
-            correlation_id,
-            payload: final_stream_chunk.encode(),
-        };
-
-        let _ = tx.send(final_frame).await;
-
-        // Claude: the provider left the reply's blocks in the host-only slot. Store the whole
+        // Claude: stored before the end frame goes out, so the guest's next request finds it. The provider left the reply's blocks in the host-only slot. Store the whole
         // reply for replay, and report what the API did with earlier thinking.
         let mut notes = wire.plan.notes.clone();
         let mut claude_thinking_bytes = 0usize;
@@ -1099,6 +1084,22 @@ impl InferenceBrokerServer {
             }
         }
         let reasoning_bytes = reasoning_bytes + claude_thinking_bytes;
+
+        // Send final empty chunk to complete stream reassembly
+        let final_stream_chunk = StreamChunk {
+            seq,
+            end_of_message: true,
+            payload: Bytes::new(),
+        };
+
+        let final_frame = Frame {
+            frame_type: FrameType::StreamInference,
+            correlation_id,
+            payload: final_stream_chunk.encode(),
+        };
+
+        let _ = tx.send(final_frame).await;
+
         // `keep`: remember this reply's reasoning for the next request's assistant message.
         if wire.plan.thinking == ThinkingMode::Keep
             && !wire.plan.claude
