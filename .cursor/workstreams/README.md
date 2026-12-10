@@ -32,6 +32,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `ask-colleague` | Ask a colleague (Primary agent, Part 2): display names, tag a colleague and ask through your assistant, the approved reply reported back (`design/ask-colleague.md`, specs in `spec/features/ask-colleague/`); branch `feat/ask-colleague` (VAM and Squrell-App) | active | AC0 breakdown drafted 2026-12-07, awaiting approval |
 | `memory` | Memory layer Parts 1 and 2: memory map, read-only `memory` tool, agent discovery (`design/memory.md`, specs in `spec/features/memory/`); branch `feat/memory` (VAM and vam-marketplace) | active | M1-M3 built and verified 2026-12-07; release to `main` on the owner's word |
 | `task-board` | Task board and steer ingest (harness lane 3): host-kept board from `todo_write`, status route, one SSE stream, steers as memory episodes (`design/task-board.md`, specs in `spec/features/task-board/`); branch `feat/task-board` | active | TB1 + TB2 wave plan drafted 2026-12-10 |
+| `background-agents` | Background agents (harness lane 7): a job on a hidden copy Space, review gate on the approvals queue, host apply (`design/background-agents.md`, specs in `spec/features/background-agents/`); branch `feat/background-agents` | active | BG1 wave plan 2026-12-10; W3 Apply waits on Roshan |
 
 ## Backlog (no tracker)
 
