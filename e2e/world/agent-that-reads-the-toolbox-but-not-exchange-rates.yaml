@@ -1,0 +1,28 @@
+piece: agent-that-reads-the-toolbox-but-not-exchange-rates
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that reads the toolbox connection but is denied exchange rates
+    description: Agent that reads the toolbox connection but is denied exchange rates
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:find_tools", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_search_invoices", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_get_invoice", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_list_customers", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_get_customer", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_list_shipments", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_track_shipment", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_list_warehouses", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_get_stock_level", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_list_suppliers", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_get_purchase_order", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_list_refunds", decision: allow }
+          - { target: "mcp:mcp.toolbox.example/mcp/toolbox_get_exchange_rate", decision: deny }
