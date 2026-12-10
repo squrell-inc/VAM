@@ -1,0 +1,22 @@
+id: a-run-that-ran-clean-writes-no-gap-note
+title: A plain chat that nothing held back leaves no gap note
+description: >
+  A member chats and the run succeeds with no refusal, loop or spent budget. The gap notes route answers 200 and
+  counts no note.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:hi Say hi" }
+then:
+  - expect: { run: succeeded }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/gap-notes, status: 200, fields: { totals.notes: "0", totals.runs: "0" } }
+guards:
+  - vam:crates/vam-orchestrator/src/gap_notes.rs
+mock:
+  - when: { step: hi }
+    reply: { text: hi }
+status: pending
+expectFail: { step: then.1, class: product }

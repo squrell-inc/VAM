@@ -49,7 +49,7 @@ columns of design section 3 (`id`, `run_id`, `space_id`, `agent_urn`, `agent_ver
 `reason`, `subject`, `fix_change`, `hits`, `created_at`), `UNIQUE(run_id, kind, reason, subject)`
 and an index on `created_at`, and no column that holds a user id, email or display name.
 Proves: a-denied-site-becomes-a-gap-note; gap-notes-name-no-people-and-only-admins-read-them
-Status: pending
+Status: met
 
 **GN-R2** WHEN a run reaches a terminal state (`receipt::TERMINAL_STATES`, so a stop or timeout
 counts) THE SYSTEM SHALL run the gap-note writer once for that run, after the terminal state is
@@ -57,7 +57,7 @@ committed, reading only that run's host records: its `vam.v1.policy.decided` eve
 run's own copies of `vam.v1.egress.decided` (`events.rs` writes one under the run id), its run
 error, and its thread log.
 Proves: a-denied-site-becomes-a-gap-note; a-loop-stop-becomes-gap-notes
-Status: pending
+Status: met
 
 **GN-R3** WHEN the writer finds a decided event that carries a typed denial with a `fix`, or a
 denial with reason `QUOTA`, THE SYSTEM SHALL write one note with `kind` `denial`, `reason` the
@@ -65,49 +65,49 @@ denial with reason `QUOTA`, THE SYSTEM SHALL write one note with `kind` `denial`
 empty), and `hits` the number of such events in the run with the same reason and subject; when those
 events carry different fixes, `fix_change` is the first event's.
 Proves: a-denied-site-becomes-a-gap-note; gap-notes-group-across-runs-and-respect-the-range
-Status: pending
+Status: met
 
 **GN-R4** WHEN a denial has no `fix` and its reason is not `QUOTA` (a platform floor, an
 owner's explicit deny, a publisher's rule) THE SYSTEM SHALL write no note for it.
 Proves: a-denied-site-becomes-a-gap-note (the metadata address in the same run writes no note)
-Status: pending
+Status: met
 
 **GN-R5** WHEN the run's thread log has user messages that start with `LOOP_OBSERVATION_PREFIX`
 THE SYSTEM SHALL write one note with `kind` `loop_warning`, empty `reason` and `subject`, and
 `hits` their count.
 Proves: a-loop-stop-becomes-gap-notes
-Status: pending
+Status: met
 
 **GN-R6** WHEN the run error starts with `LOOP_STOP_PREFIX` or `REPAIR_BUDGET_PREFIX` THE SYSTEM
 SHALL write one note with `kind` `loop_stop` or `repair_budget`, `hits` 1, and `subject` the tool
 name found by matching the error text against the run's advertised tool names: the one tool when
 exactly one advertised name appears, else empty (an A-B alternation names two, so it is empty).
 Proves: a-loop-stop-becomes-gap-notes; a-spent-repair-budget-becomes-a-gap-note (subject checked in both)
-Status: pending
+Status: met
 
 **GN-R7** WHEN the writer builds a note THE SYSTEM SHALL copy no model, tool or guest text into
 it: `subject` comes only from the denial's subject or the run's advertised tool names, and loop
 kinds store counts only.
 Proves: a-loop-stop-becomes-gap-notes (body lacks the observation text)
-Status: pending
+Status: met
 
 **GN-R8** WHEN the writer fails (storage error, lock) or vamd stops before it runs THE SYSTEM
 SHALL leave the run's terminal state, result and events unchanged, log the failure, and not retry.
 Unproven: needs a fault injected between commit and write; proved by a unit test in the writer
 module (`writer_failure_leaves_the_run_unchanged`).
-Status: pending
+Status: met
 
 **GN-R9** WHEN a run ends with nothing held back THE SYSTEM SHALL write no note; and WHEN one
 run would produce more than 64 notes THE SYSTEM SHALL keep the first 64 by event order (the design's limit, as
 `MAX_DENIAL_ROWS_PER_SESSION`).
 Proves: a-run-that-ran-clean-writes-no-gap-note. The cap: unit test `writer_caps_notes_per_run`.
-Status: pending
+Status: met
 
 **GN-R10** WHEN a Space is erased (`erase_space_rows`) THE SYSTEM SHALL delete the gap notes whose
 `space_id` is that Space in the same transaction; and WHEN a note is older than 90 days THE
 SYSTEM SHALL delete it in vamd's periodic sweep.
 Proves: erasing-a-space-erases-its-gap-notes. The sweep: unit test `sweep_drops_notes_older_than_90_days`.
-Status: pending
+Status: met
 
 **GN-R11** (route; only if Roshan approves) WHEN an org admin (`users:admin`, the scope of the
 Org settings routes) calls `GET /v1/node/gap-notes` with optional `from`, `to` (UTC dates) and

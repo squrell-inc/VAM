@@ -1,0 +1,49 @@
+id: gap-notes-group-across-runs-and-respect-the-range
+title: Two runs refused the same host make one row with two runs, and the date range is checked
+description: >
+  Two runs are each refused the same public host. The route groups them into one row counting two runs and at
+  least two hits. A call with no dates answers 200 with a window ending on a date. A range whose start is after its
+  end, and a range of 100 days, answer 400 invalid_range.
+tags: [chat, egress]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-shell-and-no-internet
+when:
+  - chat: "e2e-step:probe Ask for two hosts"
+  - expect: { run: succeeded }
+  - chat: "e2e-step:probe Ask again"
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/gap-notes, status: 200, contains: '"subject":"example.com"', fields: { rows.0.runs: "2", totals.runs: "2", from: { matches: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }, to: { matches: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" } } }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/gap-notes?from=2026-12-05&to=2026-12-01", status: 400, contains: invalid_range }
+  - identity-request: { as: admin, credential: key, method: get, path: "/v1/node/gap-notes?from=2026-01-01&to=2026-04-11", status: 400, contains: invalid_range }
+guards:
+  - vam:crates/vam-orchestrator/src/gap_notes.rs
+mock:
+  - when: { step: probe, afterTool: run }
+    reply: { text: Asked. }
+  - when: { step: probe }
+    reply:
+      toolCall:
+        name: run
+        args:
+          command: |
+            HP=${HTTP_PROXY#http://}
+            H=${HP%:*}
+            P=${HP##*:}
+            ask() {
+              n=0
+              while [ "$n" -lt 3 ]; do
+                out=$(printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$1" "$2" | timeout 20 nc "$H" "$P" 2>/dev/null | head -c 12)
+                [ -n "$out" ] && break
+                n=$((n + 1))
+                sleep 1
+              done
+              printf '%s' "$out"
+            }
+            verdict() { case "${1#HTTP/* }" in 4*|5*) echo "$2"-"refused" ;; 2*) echo "$2"-"served" ;; *) echo "$2"-"silent" ;; esac; }
+            verdict "$(ask http://169.254.169.254/latest/meta-data/ 169.254.169.254)" metadata
+            verdict "$(ask http://example.com/ example.com)" ungranted
+status: pending
+expectFail: { step: then.0, class: product }
