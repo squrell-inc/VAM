@@ -174,4 +174,4 @@ GN1 is the simple first cut: no model change, no guest change.
 
 ## 10. Please confirm
 
-Approved by the coordinator under the harness drive on 10 Dec 2026, questions 2 to 7 as recommended. Question 1 (the route) waits on Roshan; GN1 writes the route requirements as pending his answer. Next: `/spec` GN1.
+Approved by the coordinator under the harness drive on 10 Dec 2026, questions 2 to 7 as recommended. Roshan approved question 1 (the route GET /v1/node/gap-notes) on 10 Dec 2026, so the `--local` CLI fallback was withdrawn. GN1 shipped.

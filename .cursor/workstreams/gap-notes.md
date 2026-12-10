@@ -13,7 +13,7 @@ specs:
 ## Goal
 
 vamd records what held each run back as host-written gap notes, admins read them grouped
-(route pending Roshan), later the Squrell App shows them, the agent gets a capability map
+(route approved by Roshan 10 Dec 2026), later the Squrell App shows them, the agent gets a capability map
 frozen per run, can add its own note, and can ask for any public site for one task.
 
 ## Out of scope
@@ -34,7 +34,7 @@ See design/gap-notes.md section 8 and each phase spec's "Out of scope".
 
 ### Phase GN1 — Host gap notes
 
-**Goal:** gap notes written from host records at run end; admin route and CLI (route pending Roshan).
+**Goal:** gap notes written from host records at run end; admin route and CLI (route approved by Roshan 10 Dec 2026).
 **Depends on:** main
 **Plan:** approved 2026-12-10 (coordinator, harness delegation)
 **Exit:** GN-R1..R10 met with unit tests; GN-R11..R15 (or R16) met; 7 scenarios active and green.
@@ -71,7 +71,7 @@ All seven read notes through the route (or `--local` if Roshan declines it), so 
 | 2 | GN-1.6 | R11-R15 and all 7 scenarios | vam | Sonnet medium | 60 min | 0+1, Roshan's route answer | [x] merged cb95373 | #418 |
 
 CI line, wave 0+1: `CI: none active (7 scenarios pending until W2)`.
-CI line, wave 2: `CI: a-denied-site-becomes-a-gap-note, a-loop-stop-becomes-gap-notes, a-spent-repair-budget-becomes-a-gap-note, a-run-that-ran-clean-writes-no-gap-note, gap-notes-group-across-runs-and-respect-the-range, gap-notes-name-no-people-and-only-admins-read-them, erasing-a-space-erases-its-gap-notes`.
+CI line, wave 2: `CI: scenarios=a-denied-site-becomes-a-gap-note,a-loop-stop-becomes-gap-notes,a-spent-repair-budget-becomes-a-gap-note,a-run-that-ran-clean-writes-no-gap-note,gap-notes-group-across-runs-and-respect-the-range,gap-notes-name-no-people-and-only-admins-read-them,erasing-a-space-erases-its-gap-notes`.
 
 **Open questions** (each with a default)
 

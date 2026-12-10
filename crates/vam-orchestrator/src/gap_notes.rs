@@ -56,6 +56,9 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             UNIQUE (run_id, kind, reason, subject)
         );
         CREATE INDEX IF NOT EXISTS idx_gap_notes_created_at ON gap_notes(created_at);
+        -- The writer reads a run's outbox events on every terminal run; without this index
+        -- that read scans every run's events under the store lock.
+        CREATE INDEX IF NOT EXISTS idx_outbox_run_sequence ON workflow_outbox(run_id, sequence);
         ",
     )?;
     Ok(())
