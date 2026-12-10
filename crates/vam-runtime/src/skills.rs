@@ -13,6 +13,35 @@ pub const START_PLAYBOOK_TOOL_NAME: &str = "start_playbook";
 /// Name of the read-only notification list tool.
 pub const NOTIFICATIONS_LIST_TOOL_NAME: &str = "notifications_list";
 pub const PAGE_PUBLISH_TOOL_NAME: &str = "page_publish";
+/// The built-in pages skill vamd seeds into every session (HP-R8).
+pub const PAGES_SKILL_ID: &str = "vam-pages";
+
+/// HP-R10: the pages skill is offered only when the run may call both `page_publish` and
+/// `load_skill`. An empty list (the host list could not be read) offers nothing.
+pub fn pages_skill_offered(advertised: &[String]) -> bool {
+    let has = |name: &str| advertised.iter().any(|n| n == name);
+    has(PAGE_PUBLISH_TOOL_NAME) && has("load_skill")
+}
+
+/// The catalog this run lists: `vam-pages` left out unless it is offered (HP-R11).
+pub fn catalog_for_run(
+    entries: Vec<SkillCatalogEntry>,
+    pages_offered: bool,
+) -> Vec<SkillCatalogEntry> {
+    entries
+        .into_iter()
+        .filter(|e| pages_offered || e.skill_id != PAGES_SKILL_ID)
+        .collect()
+}
+
+/// HP-R11: loading `vam-pages` when it is not offered answers as a missing skill, before any
+/// other check (already loaded included).
+pub fn check_pages_skill_offered(skill_id: &str, pages_offered: bool) -> Result<(), String> {
+    if skill_id == PAGES_SKILL_ID && !pages_offered {
+        return Err(format!("unknown skill '{}'", skill_id));
+    }
+    Ok(())
+}
 /// Name of the host tool that hands a job to another agent (PA-R201).
 pub const DELEGATE_RUN_TOOL_NAME: &str = "delegate_run";
 /// Run input with the agents `delegate_run` offers (host-written JSON `[{urn, label}]`).
@@ -571,7 +600,7 @@ pub fn notifications_list_tool_spec() -> ToolSpec {
 pub fn page_publish_tool_spec() -> ToolSpec {
     ToolSpec {
         name: PAGE_PUBLISH_TOOL_NAME.to_string(),
-        description: "Publish a page you wrote in the workspace so the person can open it again. kind is `document` or `deck` (an HTML file; its images and fonts are the files it names) `card`, or `app` (path names the app folder's `page.json`; its Blocks page, handler and files are published together). The file must be saved in an earlier step: write it, then publish in your next step. title is 1 to 120 characters. size (`s`, `m` or `l`) is for cards only. refresh is an optional note, up to 1000 characters, on how to refresh the page. show (default true) posts the page in chat. Publishing the same path again adds a new version."
+        description: "Load the `vam-pages` skill before writing a card, document, deck or app; then publish the page you wrote in the workspace so the person can open it again. kind is `document` or `deck` (an HTML file; its images and fonts are the files it names), `card`, or `app` (path names the app folder's `page.json`; its Blocks page, handler and files are published together). The file must be saved in an earlier step: write it, then publish in your next step. title is 1 to 120 characters. size (`s`, `m` or `l`) is for cards only. refresh is an optional note, up to 1000 characters, on how to refresh the page. show (default true) posts the page in chat. Publishing the same path again adds a new version."
             .to_string(),
         input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
             .to_string(),
@@ -1683,5 +1712,76 @@ mod tests {
         let boot = boot_candidate_tools(&[], "", false);
         assert!(boot.iter().any(|t| t.name == REQUEST_REPLY_TOOL_NAME));
         assert!(boot.iter().any(|t| t.name == REQUEST_DECLINE_TOOL_NAME));
+    }
+
+    #[test]
+    fn page_publish_description_names_vam_pages() {
+        let spec = page_publish_tool_spec();
+        let first = spec.description.split(';').next().unwrap();
+        assert!(first.contains("Load the `vam-pages` skill"));
+        assert!(spec.description.contains("names), `card`, or `app`"));
+        for rule in [
+            "title is 1 to 120 characters",
+            "size (`s`, `m` or `l`) is for cards only",
+            "show (default true)",
+            "Publishing the same path again adds a new version",
+        ] {
+            assert!(spec.description.contains(rule), "lost: {rule}");
+        }
+        assert_eq!(
+            spec.input_schema_json,
+            r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
+        );
+    }
+
+    fn entry(id: &str) -> SkillCatalogEntry {
+        SkillCatalogEntry {
+            skill_id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            preloaded: false,
+        }
+    }
+
+    #[test]
+    fn pages_skill_offered_needs_both_tools() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(pages_skill_offered(&s(&[
+            "load_skill",
+            "page_publish",
+            "read_file"
+        ])));
+        assert!(!pages_skill_offered(&s(&["page_publish"])));
+        assert!(!pages_skill_offered(&s(&["load_skill"])));
+        let listed = catalog_for_run(vec![entry("a"), entry(PAGES_SKILL_ID)], true);
+        assert_eq!(listed.len(), 2);
+    }
+
+    #[test]
+    fn vam_pages_hidden_without_load_skill() {
+        let advertised = vec!["page_publish".to_string()];
+        let offered = pages_skill_offered(&advertised);
+        let listed = catalog_for_run(vec![entry("a"), entry(PAGES_SKILL_ID)], offered);
+        assert_eq!(
+            listed
+                .iter()
+                .map(|e| e.skill_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a"]
+        );
+        assert_eq!(
+            check_pages_skill_offered(PAGES_SKILL_ID, offered).unwrap_err(),
+            "unknown skill 'vam-pages'"
+        );
+        assert!(check_pages_skill_offered("a", offered).is_ok());
+    }
+
+    #[test]
+    fn vam_pages_hidden_when_advertise_fails() {
+        // A failed host list is an empty allowlist (fail closed).
+        let offered = pages_skill_offered(&[]);
+        assert!(!offered);
+        assert!(catalog_for_run(vec![entry(PAGES_SKILL_ID)], offered).is_empty());
+        assert!(check_pages_skill_offered(PAGES_SKILL_ID, offered).is_err());
     }
 }

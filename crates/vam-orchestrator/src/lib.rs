@@ -109,6 +109,7 @@ pub mod page_clean;
 pub mod page_publish;
 pub mod page_share;
 pub mod pages;
+pub mod pages_skill;
 #[cfg(test)]
 mod paging_store_tests;
 pub mod password;
