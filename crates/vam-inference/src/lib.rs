@@ -2,6 +2,7 @@ pub mod broker;
 pub mod budget;
 pub mod cache;
 pub mod catalog;
+pub mod defer;
 pub mod error;
 pub mod image_check;
 pub mod mock_script;

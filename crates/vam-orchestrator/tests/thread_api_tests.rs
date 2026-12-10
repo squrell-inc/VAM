@@ -110,6 +110,7 @@ fn wire(role: &str, content: &str) -> WireMessage {
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     }
 }
 
@@ -120,6 +121,7 @@ fn call(id: &str, name: &str, args: &str) -> WireMessage {
         tool_calls: vec![(id.into(), name.into(), args.into())],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     }
 }
 
@@ -130,6 +132,7 @@ fn result(id: &str, content: &str) -> WireMessage {
         tool_calls: vec![],
         tool_call_id: id.into(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     }
 }
 

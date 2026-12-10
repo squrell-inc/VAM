@@ -754,6 +754,9 @@ pub fn plan_reply_with(
     model: Option<&str>,
     facts: Option<&WireFacts>,
 ) -> Result<MockPlan, MockMatchError> {
+    // The tools the model sees: the same list every other provider renders (TS-R18).
+    let rendered = vam_spec::tool_defer::rendered_tools(tools, messages);
+    let tools = rendered.as_slice();
     let mut history = History::new(messages);
     history.resampled = resampled;
     history.model = model;
@@ -1168,6 +1171,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -1182,6 +1186,7 @@ mod tests {
             }],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -1192,6 +1197,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: call_id.to_string(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 

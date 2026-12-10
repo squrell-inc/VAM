@@ -7276,6 +7276,7 @@ mod thread_start_tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         let mut r = NewRecord::new(kind::MESSAGE, "broker", message_body(&m, None));
         r.run = run.into();
@@ -7437,6 +7438,7 @@ mod thread_start_tests {
             tool_calls: vec![("c1".into(), "write_file".into(), "{}".into())],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         let mut call = NewRecord::new(kind::MESSAGE, "broker", message_body(&assistant, None));
         call.run = RUN.into();

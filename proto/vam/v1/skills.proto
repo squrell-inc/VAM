@@ -102,6 +102,9 @@ message ToolSpec {
   repeated ToolEgress egress = 14;
   // Cards for this tool's result (show) and its approval (ask). Names of jig files in the package.
   ToolUi ui = 15;
+  // Held back by tool search (TS2): sent in the request but not shown to the model until a
+  // tool message references it. Unset: shown as always.
+  bool deferred = 16;
 }
 
 // Names of the skill's cards for one tool. Empty means no card.

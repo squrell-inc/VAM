@@ -207,6 +207,7 @@ async fn run_react_loop(
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     });
     // The call an approval just ran on resume: its result is this task's, not restored history.
     let mut approved_call_id: Option<String> = None;
@@ -290,6 +291,7 @@ async fn run_react_loop(
                 }],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             });
             messages.push(ChatMessage {
                 role: "tool".to_string(),
@@ -300,6 +302,7 @@ async fn run_react_loop(
                 tool_calls: vec![],
                 tool_call_id: tool_call_id.clone(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             });
             let denied_nudge = hitl_denied_note(inputs).unwrap_or_else(default_hitl_denied_nudge);
             messages.push(ChatMessage {
@@ -308,6 +311,7 @@ async fn run_react_loop(
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             });
             force_finalize = true;
         }
@@ -608,7 +612,7 @@ async fn run_react_loop(
                         &client,
                         &model_pref,
                         &messages,
-                        &tools_view,
+                        &tool_search.request_tools(&tools_view, &messages),
                         cut,
                         reason,
                         todo_plan.as_deref(),
@@ -665,8 +669,15 @@ async fn run_react_loop(
                 .recite_todo
                 .then(|| read_todo_plan(&ws_root))
                 .flatten();
-            let inf_req =
-                build_inference_request(&model_pref, &messages, &tools_view, recitation.as_deref());
+            // TS2: held-back tools ride in the request marked deferred; the list is the same
+            // every round unless compaction dropped a loaded tool's last reference.
+            let request_tools = tool_search.request_tools(&tools_view, &messages);
+            let inf_req = build_inference_request(
+                &model_pref,
+                &messages,
+                &request_tools,
+                recitation.as_deref(),
+            );
             let resample_req = (harness.adapter.resample_on_invalid > 0).then(|| inf_req.clone());
 
             // Call broker for inference stream. The model call is charged to the round.
@@ -773,6 +784,7 @@ async fn run_react_loop(
                         tool_calls: tool_calls.clone(),
                         tool_call_id: String::new(),
                         images: Vec::new(),
+                        tool_references: Vec::new(),
                     });
                     for tc in &tool_calls {
                         messages.push(ChatMessage {
@@ -784,6 +796,7 @@ async fn run_react_loop(
                             tool_calls: vec![],
                             tool_call_id: tc.id.clone(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         });
                     }
                     messages.push(ChatMessage {
@@ -792,6 +805,7 @@ async fn run_react_loop(
                         tool_calls: vec![],
                         tool_call_id: String::new(),
                         images: Vec::new(),
+                        tool_references: Vec::new(),
                     });
                     continue;
                 }
@@ -851,24 +865,35 @@ async fn run_react_loop(
                 tool_calls: tool_calls.clone(),
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             });
             let round_may_write = tool_calls
                 .iter()
                 .any(|tc| vam_spec::thread_context::tool_may_write_files(&tc.name));
             let results_from = messages.len();
+            // TS2: tools each call of this round loaded, by call id; set on its result below.
+            let mut call_refs: std::collections::HashMap<String, Vec<String>> =
+                std::collections::HashMap::new();
 
             for tc in tool_calls {
                 // TS-R9: a held-back tool called by name is offered from the next request on,
                 // whatever becomes of the call (invalid arguments included). Only a tool that
                 // was advertised at run start is held back, so nothing else is ever added.
-                tools_list = append_new_tools(
-                    &tools_list,
-                    tool_search.for_direct_call(&tools_list, &tc.name),
-                );
+                let direct = tool_search.for_direct_call(&tools_list, &tc.name);
+                if !direct.is_empty() {
+                    call_refs.insert(
+                        tc.id.clone(),
+                        direct.iter().map(|t| t.name.clone()).collect(),
+                    );
+                }
+                tools_list = append_new_tools(&tools_list, direct);
                 // A result the log already holds is put back, not run again.
                 if let Some(done) = resumed_answers.remove(&tc.id) {
                     if tc.name == crate::tool_search::TOOL_NAME {
-                        load_found_tools(&tool_search, &mut tools_list, &tc.arguments);
+                        let names = load_found_tools(&tool_search, &mut tools_list, &tc.arguments);
+                        if !names.is_empty() {
+                            call_refs.insert(tc.id.clone(), names);
+                        }
                     }
                     messages.push(done);
                     continue;
@@ -903,6 +928,7 @@ async fn run_react_loop(
                             tool_calls: vec![],
                             tool_call_id: tc.id.clone(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         });
                         if let Some(detector) = loop_detector.as_mut() {
                             detector.observe(tool_name, args_json.trim(), &message);
@@ -955,6 +981,7 @@ async fn run_react_loop(
                             tool_calls: vec![],
                             tool_call_id: tc.id.clone(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         });
                         continue;
                     }
@@ -978,6 +1005,7 @@ async fn run_react_loop(
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
+                                tool_references: Vec::new(),
                             });
                             continue;
                         }
@@ -1000,6 +1028,7 @@ async fn run_react_loop(
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
+                                tool_references: Vec::new(),
                             });
                             continue;
                         }
@@ -1058,6 +1087,7 @@ async fn run_react_loop(
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
+                                tool_references: Vec::new(),
                             });
                             continue;
                         }
@@ -1208,6 +1238,7 @@ async fn run_react_loop(
                                 tool_calls: vec![],
                                 tool_call_id: tc.id.clone(),
                                 images: Vec::new(),
+                                tool_references: Vec::new(),
                             });
                             continue;
                         }
@@ -1220,7 +1251,10 @@ async fn run_react_loop(
                 let mut tool_images: Vec<vam_spec::v1::ImagePart> = Vec::new();
                 let tool_output = if let Some(recorded) = replayed_output {
                     if tool_name == crate::tool_search::TOOL_NAME {
-                        load_found_tools(&tool_search, &mut tools_list, &tc.arguments);
+                        let names = load_found_tools(&tool_search, &mut tools_list, &tc.arguments);
+                        if !names.is_empty() {
+                            call_refs.insert(tc.id.clone(), names);
+                        }
                     }
                     recorded
                 } else if tool_name == crate::tool_search::TOOL_NAME {
@@ -1230,7 +1264,11 @@ async fn run_react_loop(
                         .unwrap_or_default();
                     match tool_search.run(&tools_list, &value) {
                         Ok(found) => {
-                            load_found_tools(&tool_search, &mut tools_list, &args_canonical);
+                            let names =
+                                load_found_tools(&tool_search, &mut tools_list, &args_canonical);
+                            if !names.is_empty() {
+                                call_refs.insert(tc.id.clone(), names);
+                            }
                             found.text
                         }
                         Err(e) => e.message().to_string(),
@@ -1454,6 +1492,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: tc.id.clone(),
                     images: tool_images,
+                    tool_references: Vec::new(),
                 });
                 append_tool_observation(
                     &ws_root,
@@ -1475,6 +1514,13 @@ async fn run_react_loop(
             // The results of one round together stay within a share of the window,
             // so the context can never jump from under the trigger past what a
             // summary request can carry.
+            for message in &mut messages[results_from..] {
+                if let Some(names) = call_refs.remove(&message.tool_call_id) {
+                    if message.role == "tool" {
+                        message.tool_references = names;
+                    }
+                }
+            }
             crate::compaction::cap_round_results(&mut messages[results_from..], context_window);
             if let Some(detector) = loop_detector.as_mut() {
                 match detector.end_round() {
@@ -1486,6 +1532,7 @@ async fn run_react_loop(
                             tool_calls: vec![],
                             tool_call_id: String::new(),
                             images: Vec::new(),
+                            tool_references: Vec::new(),
                         });
                     }
                     crate::loop_detect::Verdict::Stop(kind, detail) => {
@@ -1537,6 +1584,7 @@ async fn run_react_loop(
                         tool_calls: vec![],
                         tool_call_id: String::new(),
                         images: Vec::new(),
+                        tool_references: Vec::new(),
                     });
                 }
                 messages.push(ChatMessage {
@@ -1545,6 +1593,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 });
                 continue;
             }
@@ -1557,6 +1606,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 });
                 continue;
             }
@@ -1573,6 +1623,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 });
                 messages.push(ChatMessage {
                     role: "user".to_string(),
@@ -1580,6 +1631,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 });
                 continue;
             }
@@ -1598,6 +1650,7 @@ async fn run_react_loop(
                     tool_calls: vec![],
                     tool_call_id: String::new(),
                     images: Vec::new(),
+                    tool_references: Vec::new(),
                 });
                 continue;
             }
@@ -1626,6 +1679,7 @@ async fn run_react_loop(
                         tool_calls: vec![],
                         tool_call_id: String::new(),
                         images: Vec::new(),
+                        tool_references: Vec::new(),
                     });
                     messages.push(ChatMessage {
                         role: "user".to_string(),
@@ -1633,6 +1687,7 @@ async fn run_react_loop(
                         tool_calls: vec![],
                         tool_call_id: String::new(),
                         images: Vec::new(),
+                        tool_references: Vec::new(),
                     });
                     continue;
                 }
@@ -1678,6 +1733,7 @@ fn apply_steer(
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     });
     if let Some(detector) = loop_detector.as_mut() {
         detector.clear();
@@ -2585,6 +2641,7 @@ fn apply_hitl_resume_fallback(
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     });
     messages.push(ChatMessage {
         role: "assistant".to_string(),
@@ -2596,6 +2653,7 @@ fn apply_hitl_resume_fallback(
         }],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     });
     messages.push(ChatMessage {
         role: "tool".to_string(),
@@ -2603,6 +2661,7 @@ fn apply_hitl_resume_fallback(
         tool_calls: vec![],
         tool_call_id,
         images: Vec::new(),
+        tool_references: Vec::new(),
     });
     if !resume_nudge.is_empty() {
         messages.push(ChatMessage {
@@ -2611,6 +2670,7 @@ fn apply_hitl_resume_fallback(
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
     }
     if !observation.trim().is_empty() && !vam_spec::outbox::parks_for_answer(tool_name) {
@@ -3484,16 +3544,22 @@ fn checkpoint_history(checkpoint: &HitlContinuation) -> Vec<ChatMessage> {
 }
 
 /// Appends what a `find_tools` call with `args_json` returns, without an answer: a call whose
-/// result the log already holds, or the host replayed, still loads its tools (TS-R11).
+/// result the log already holds, or the host replayed, still loads its tools (TS-R11). Returns
+/// the names the call returned: the references its result carries (TS-R15).
 fn load_found_tools(
     tool_search: &crate::tool_search::ToolSearch,
     tools_list: &mut Vec<vam_spec::v1::ToolSpec>,
     args_json: &str,
-) {
+) -> Vec<String> {
     let args = serde_json::from_str::<serde_json::Value>(args_json)
         .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
-    if let Ok(specs) = tool_search.specs_found(&args) {
-        *tools_list = append_new_tools(tools_list, specs);
+    match tool_search.specs_found(&args) {
+        Ok(specs) => {
+            let names = specs.iter().map(|t| t.name.clone()).collect();
+            *tools_list = append_new_tools(tools_list, specs);
+            names
+        }
+        Err(_) => Vec::new(),
     }
 }
 
@@ -4031,6 +4097,7 @@ mod prompt_tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let summary = vam_spec::compaction::summary_message("earlier work", &[]);
         let two = vec![
@@ -4167,6 +4234,7 @@ mod prompt_tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         // A playbook start swaps both system messages and keeps the rest.
         let fresh = crate::instruction::SystemPrompt {
@@ -4758,6 +4826,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -5672,6 +5741,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let mut calls = msg("assistant", "");
         calls.tool_calls = ["c1", "c2"]
@@ -5908,6 +5978,7 @@ mod tests {
                 .collect(),
             tool_call_id: id.into(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }
     }
 
@@ -6244,6 +6315,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
             ChatMessage {
                 role: "tool".into(),
@@ -6251,6 +6323,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: "call-1".into(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
         ]
     }
@@ -6348,6 +6421,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let mut call = msg("assistant", "");
         call.tool_calls = vec![WireToolCall {
@@ -7259,6 +7333,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: "c1".to_string(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }];
         apply_steer(&mut messages, "new plan".to_string(), &mut detector);
         let last = messages.last().unwrap();
@@ -7983,6 +8058,7 @@ mod tests {
                     content: "Post then read notes.".to_string(),
                     tool_calls: vec![],
                     tool_call_id: String::new(),
+                    tool_references: vec![],
                 },
                 hitl_checkpoint::SerdeChatMessage {
                     role: "assistant".to_string(),
@@ -8000,6 +8076,7 @@ mod tests {
                         },
                     ],
                     tool_call_id: String::new(),
+                    tool_references: vec![],
                 },
             ],
             loaded_skill_ids: vec!["slack-notify".to_string()],
@@ -8149,6 +8226,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         }];
         let mut last_answer_candidate = String::new();
         let mut force_finalize = false;
@@ -8315,6 +8393,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
             ChatMessage {
                 role: "user".to_string(),
@@ -8322,6 +8401,7 @@ mod tests {
                 tool_calls: vec![],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
             ChatMessage {
                 role: "assistant".to_string(),
@@ -8333,6 +8413,7 @@ mod tests {
                 }],
                 tool_call_id: String::new(),
                 images: Vec::new(),
+                tool_references: Vec::new(),
             },
         ];
         let continuation = HitlContinuation {
@@ -8612,6 +8693,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         };
         let ctx = ThreadContext {
             format: THREAD_CONTEXT_FORMAT.into(),

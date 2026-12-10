@@ -108,7 +108,7 @@ TS-R18. One wave:
 
 | Wave | Items | Requirements | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|
-| W2 | Proto fields; guest fixed list + references + compaction undefer; broker filter + reference check + recorder/WireMessage/digest; Anthropic rendering + fallback store; shared TS1 renderer for OpenAI-compatible, OpenRouter, mock; docs. Flip TS-R14..R21 `met` | TS-R14 to R21 | Sonnet 5.5 high | 2.5 h | TS1 | `CI: scenarios=<7 TS1 ids> tests=workspace` (proto change) | [ ] | |
+| W2 | Proto fields; guest fixed list + references + compaction undefer; broker filter + reference check + recorder/WireMessage/digest; Anthropic rendering + fallback store; shared TS1 renderer for OpenAI-compatible, OpenRouter, mock; docs. Flip TS-R14..R21 `met` | TS-R14 to R21 | Sonnet 5.5 high | 2.5 h | TS1 | `CI: scenarios=<7 TS1 ids> tests=workspace` (proto change) | [x] | |
 
 Paid check after release (Roshan's Mac): one Haiku 5.5 run with a 12-tool connection and
 `tools.deferred: true`; the receipt shows cache reads on the request after `find_tools`.
@@ -119,6 +119,7 @@ Paid check after release (Roshan's Mac): one Haiku 5.5 run with a 12-tool connec
 |---|---|---|---|---|---|
 | 2026-12-10 | W0 | #424 | 1/6 (S2 green, others red for the right reason) | 0 | about 30 min |
 | 2026-12-10 | W1 | #427 | 7/0 (S1-S7 green on the process lane) | 0 | about 1 h 10 min (disk filled once, cleared ts-w0 target) |
+| 2026-12-10 | W2 | (not pushed) | 7/0 (the seven TS1 scenarios green, unchanged, on the process lane) | 0 | about 2 h |
 
 TS1 verified 2026-12-10: every TS-R met; S1-S7 active and green; spec `status: verified`.
 
