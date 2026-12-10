@@ -55,5 +55,4 @@ mock:
     reply: { toolCall: { name: background_start, args: { title: "Third job", message: "e2e-step:bg Say done. mock-script:a-background-start-that-is-denied-or-over-the-limit-starts-nothing" } } }
   - when: { step: bg }
     reply: { text: done }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

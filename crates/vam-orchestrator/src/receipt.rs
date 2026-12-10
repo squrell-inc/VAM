@@ -341,6 +341,13 @@ pub struct RequestReplyFact {
     pub replied_run_id: Option<String>,
 }
 
+/// A background job the run started (BG-R35): its id and title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundJobFact {
+    pub job_id: String,
+    pub title: String,
+}
+
 /// The delegation facts of one run (PA-R231); all empty for a run that took no part.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DelegationFacts {
@@ -352,6 +359,8 @@ pub struct DelegationFacts {
     pub requests: Vec<AskedRequest>,
     /// The asking run: its children, oldest first.
     pub delegations: Vec<DelegatedChild>,
+    /// The asking run: the background jobs it started, oldest first (BG-R35).
+    pub background: Vec<BackgroundJobFact>,
     /// The child run: `(parent run id, the child's agent urn)`.
     pub requested_by: Option<(String, String)>,
     /// The report run: one `(child run id, child receipt digest)` per joined child.
@@ -1039,6 +1048,15 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
             })
             .collect();
         r.insert("delegations".into(), Value::Array(children));
+    }
+    // BG-R35: one line per background job the run started, title and job id.
+    if !d.background.is_empty() {
+        let jobs: Vec<Value> = d
+            .background
+            .iter()
+            .map(|j| json!({"jobId": j.job_id, "title": j.title}))
+            .collect();
+        r.insert("backgroundJobs".into(), Value::Array(jobs));
     }
     // AC-R39: the requests this run made, ids and digests only, never the message.
     if !d.requests.is_empty() {
@@ -1791,6 +1809,22 @@ mod tests {
         let mut without = r.clone();
         without.as_object_mut().unwrap().remove("requestTrigger");
         assert_eq!(without, person);
+    }
+
+    #[test]
+    fn the_asking_run_lists_the_background_jobs_it_started() {
+        let (plain, _) = build(&input()).unwrap();
+        assert!(plain.get("backgroundJobs").is_none());
+        let mut i = input();
+        i.delegation.background = vec![BackgroundJobFact {
+            job_id: "bg_1".into(),
+            title: "Match invoices".into(),
+        }];
+        let (r, _) = build(&i).unwrap();
+        assert_eq!(
+            r["backgroundJobs"],
+            json!([{"jobId": "bg_1", "title": "Match invoices"}])
+        );
     }
 
     #[test]

@@ -77,6 +77,58 @@ pub async fn start_children(state: &AppState) -> usize {
     started
 }
 
+/// Starts every recorded background job whose run has not started yet (BG-R7): as the person
+/// who asked (the caller copy, re-checked), in the job's hidden copy Space, so it runs beside the
+/// main Space's live task in its own VM. Returns how many started. Called inside the queue
+/// starter's pass, which also runs once when vamd starts, so a job starts even if the asking
+/// run's VM died, or vamd restarted, after the tool answered (BG-R18).
+pub async fn start_backgrounds(state: &AppState) -> usize {
+    let store = &state.store;
+    let mut started = 0;
+    for job in crate::background::jobs_to_start(store) {
+        let Some(prepared) = crate::background::prepare_start(store, &job) else {
+            continue;
+        };
+        if store.queue_start_in_progress(&prepared.run_id) {
+            continue;
+        }
+        let opts = StartOpts {
+            skip_if_busy: false,
+            idempotency_key: prepared.spec.idempotency_key.clone(),
+            traceparent: None,
+        };
+        let req = CreateRunRequest {
+            spec: Some(prepared.spec),
+            ..Default::default()
+        };
+        // Marks the PENDING row as being started, so `start_run` adopts it.
+        let starting = store.begin_queue_start(&prepared.run_id);
+        match start_run(state, &prepared.caller, req, opts).await {
+            Ok(_) => started += 1,
+            // Nothing else runs in a fresh copy Space; a busy answer means a start of this very
+            // run is in flight. The next pass looks again.
+            Err(StartError::Busy { .. }) => drop(starting),
+            Err(err) => {
+                let err = err.into_api();
+                if (err.status == StatusCode::CONFLICT
+                    || err.status == StatusCode::TOO_MANY_REQUESTS)
+                    && err.retryable
+                {
+                    continue;
+                }
+                if let Ok(Some(row)) = store.get_background_job(&job) {
+                    crate::background::not_started(
+                        store,
+                        &row,
+                        &format!("the background run was not started: {}", err.message),
+                    );
+                }
+            }
+        }
+    }
+    started
+}
+
 /// Starts every recorded report run that can start now (PA-3.8, PA-R224), as the person (the
 /// delegation's caller copy, re-checked) and the parent Space's agent. A busy parent Space
 /// queues the report behind its live task as a whole run, never a steer (W7 joins waiting

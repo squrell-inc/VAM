@@ -41,5 +41,4 @@ mock:
           message: "e2e-step:grandchild Never starts. mock-script:a-background-agent-cannot-start-another-or-delegate"
   - when: { step: bg, stepStart: true }
     reply: { toolCall: { name: background_start, args: { title: "Another job", message: "e2e-step:grandchild Never starts. mock-script:a-background-agent-cannot-start-another-or-delegate" } } }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

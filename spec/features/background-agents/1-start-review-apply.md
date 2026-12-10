@@ -75,23 +75,23 @@ values only; `docs/api/openapi.yaml` is updated for them.
 
 **BG-R1.** WHEN vamd builds the tool list for a run THE SYSTEM SHALL offer `background_start` as a built-in host tool with side effect "asks first" and input `title` (required, 1 to 120 chars), `message` (required, 1 byte to 8 KiB) and `step` (optional, at most 64 chars), in the advertised schema and the host call check.
 Unit tests: `background_start_schema` (new), `call_check_background_start` (new)
-Status: pending
+Status: met
 
 **BG-R2.** WHEN `background_start` is called with a missing, empty or over-long `title` or `message`, or a `step` over 64 chars, THE SYSTEM SHALL refuse it with the typed tool error `background_invalid` naming the limit, before any card, and record nothing.
 Unit test: `background_start_input_limits` (new)
-Status: pending
+Status: met
 
 **BG-R3.** WHEN `background_start` is called from a shared App's run or an App Space, or from a run that may not hand off (`may_hand_off` false: a background run, a delegated child, a report run), THE SYSTEM SHALL refuse it with the typed tool error `background_not_here`, before any card, and record nothing.
 Scenario: `a-background-agent-cannot-start-another-or-delegate` (new), `a-background-job-in-an-app-space-is-refused` (new); unit test `delegated_child_cannot_start_background` (new)
-Status: pending
+Status: met
 
 **BG-R4.** WHEN starting the job would give the main Space more than 2 open jobs or the owner more than 4 open jobs (open = `running`, `review`, `applying` or `failed`) THE SYSTEM SHALL refuse the call with the typed tool error `background_limit`, checked before the card and again in the same store transaction that records the job after approval.
-Scenario: `a-third-background-job-in-a-space-is-refused` (new); unit test `background_caps_per_space_and_person` (new)
-Status: pending
+Scenario: `a-background-start-that-is-denied-or-over-the-limit-starts-nothing` (new); unit test `background_caps_per_space_and_person` (new)
+Status: met
 
 **BG-R5.** WHEN an allowed `background_start` call passes its checks THE SYSTEM SHALL raise the normal approval card to the run's owner showing the title, the first 300 chars of the brief and the line that the files land only after review, and on a denial SHALL answer the tool result "not started" and record nothing.
-Scenario: `a-denied-background-start-starts-nothing` (new)
-Status: pending
+Scenario: `a-background-start-that-is-denied-or-over-the-limit-starts-nothing` (new)
+Status: met
 
 **BG-R6.** WHEN the person approves the start THE SYSTEM SHALL, in one store transaction, insert a `background_jobs` row (`job_id` `bg_…`, state `running`, owner, agent, main Space, main thread, parent run, title, `plan_step`, `created_at`) and a copy Space row with `hidden_for_job` = `job_id` and the main Space's owner, agent and pinned agent version, and set `base_manifest` and the copy's Drive9 HEAD to the main Space's HEAD read at that moment.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new); unit test `copy_space_head_is_main_head` (new)
@@ -103,7 +103,7 @@ Status: pending
 
 **BG-R8.** WHEN the same `background_start` call (same parent run and call id) is answered again after a resume or replay THE SYSTEM SHALL return the job it recorded and make no second copy, thread or run.
 Unit test: `background_start_replay_starts_one_job` (new)
-Status: pending
+Status: met
 
 **BG-R9.** WHEN the background run runs THE SYSTEM SHALL use the main run's owner, agent, pinned agent version, model and policy, run it in its own VM alongside the main Space's live task, and send its tool approvals to the same person with the card naming "Background: <title>".
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new; one tool approval in the background run)
@@ -113,7 +113,7 @@ Status: pending
 
 **BG-R10.** WHEN vamd starts THE SYSTEM SHALL have the table `background_jobs` with the design's columns (§3) and the nullable column `spaces.hidden_for_job TEXT`, added when missing.
 Unit test: `background_jobs_table_and_hidden_column_added` (new)
-Status: pending
+Status: met
 
 **BG-R11.** WHEN a Space has `hidden_for_job` set THE SYSTEM SHALL leave it out of every Space list and refuse, as not found, any run start or delegation that names it from a person or a run, while the owner's thread reads and stop route still work on its background thread by id.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new; Space list holds only the main Space); unit test `hidden_space_cannot_be_named` (new)
@@ -121,11 +121,11 @@ Status: pending
 
 **BG-R12.** WHEN a background run calls `delegate_run` THE SYSTEM SHALL refuse it with the existing `delegate_not_from_person` error and start nothing.
 Scenario: `a-background-agent-cannot-start-another-or-delegate` (new)
-Status: pending
+Status: met
 
 **BG-R13.** WHEN a background run reads memory THE SYSTEM SHALL serve the owner's personal memory and the main Space's memory (the copy Space reads as its main Space), and WHEN it calls `remember` SHALL refuse it with a tool error saying no person is present, saving nothing.
 Unit tests: `background_run_reads_main_space_memory` (new), `remember_refused_in_background_run` (new)
-Status: pending
+Status: met
 
 **BG-R14.** WHEN a job's copy is dropped THE SYSTEM SHALL remove the hidden Space row, its HEAD, snapshots, turn commits and threads, and leave the chunks to the existing garbage collector.
 Unit test: `dropping_a_copy_removes_space_head_and_snapshots` (new)
@@ -139,7 +139,7 @@ Status: pending
 
 **BG-R38.** WHEN the main thread or its messages are read and a board step is linked to a job THE SYSTEM SHALL show that step with `link.kind: "background"` and `link.id` = `job_id`.
 Unit test: `thread_read_shows_background_link` (new)
-Status: pending
+Status: met
 
 **BG-R16.** WHEN the person stops the background thread's run THE SYSTEM SHALL set the job `discarded`, drop the copy (BG-R14), cancel any open review gate and leave the main Space unchanged.
 Scenario: `stopping-a-background-job-discards-it` (new)
@@ -151,7 +151,7 @@ Status: pending
 
 **BG-R18.** WHEN vamd restarts or the background run's VM crashes mid-job THE SYSTEM SHALL resume the background run from its last turn commit like any run and keep the job `running`.
 Unit test: `background_job_survives_a_restart` (new)
-Status: pending
+Status: met
 
 ### The review gate
 
@@ -231,7 +231,7 @@ Status: pending
 
 **BG-R35.** WHEN a job starts THE SYSTEM SHALL add one line to the main run's receipt (title, job id), and the background run SHALL keep its own receipt.
 Unit test: `receipt_lists_background_jobs` (new)
-Status: pending
+Status: met
 
 **BG-R36.** WHEN a job is applied, discarded or expires THE SYSTEM SHALL write a host record in the main thread with who decided (or "expired"), when, the job title and the files count, never file contents.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new), `a-discarded-background-job-changes-nothing` (new)
@@ -244,8 +244,7 @@ Status: pending
 ## Scenarios (new)
 
 - `a-background-job-comes-back-for-review-and-applies`: board of 2 steps; `background_start {step: "2"}` approved; tool answers `started`, main agent replies; Space list shows only the main Space; background run asks one tool approval ("Background: …"), writes a file, replies; `review_ready` event, gate card lists the file, step 2 `blocked`; APPROVED; file in the main Space, host record, `applied` event, step 2 `completed`.
-- `a-denied-background-start-starts-nothing`: card denied; tool result "not started"; no job, no Space, no thread.
-- `a-third-background-job-in-a-space-is-refused`: two jobs open; third call answers `background_limit`; no card.
+- `a-background-start-that-is-denied-or-over-the-limit-starts-nothing`: card denied; tool result "not started"; no job, no Space, no thread. Then two jobs open; the third call answers `background_limit`; no card.
 - `a-background-agent-cannot-start-another-or-delegate`: background run calls `background_start` (`background_not_here`) and `delegate_run` (`delegate_not_from_person`).
 - `a-background-job-in-an-app-space-is-refused`: shared App run calls `background_start`; `background_not_here`.
 - `stopping-a-background-job-discards-it`: Stop on the background thread; job `discarded`, main files unchanged.
@@ -268,3 +267,5 @@ Existing scenarios that must stay green: `a-delegated-agent-cannot-delegate-agai
 | 2026-12-10 | BG-R17, BG-R32 | A | coordinator 2026-12-10 | — | A failed job raises a Discard-only gate and emits `review_ready` with `state: failed` (no separate failed event); at 7 days it becomes `discarded` |
 | 2026-12-10 | BG-R24, BG-R25 | A | coordinator 2026-12-10 | — | Reopen keeps `review_at`; HEAD moves by compare-and-set, recomputed if main moved |
 | 2026-12-10 | BG-R32 | A | coordinator 2026-12-10 | — | Events go to the latest run of the main thread when the parent run has ended, as TB-R31 |
+| 2026-12-10 | BG-R4, BG-R5 | A | coordinator 2026-12-10 | — | W0 merged the scenarios `a-denied-background-start-starts-nothing` and `a-third-background-job-in-a-space-is-refused` into `a-background-start-that-is-denied-or-over-the-limit-starts-nothing` (one world, a denial then a cap); R4 and R5 name it |
+| 2026-12-10 | BG-R6 | A | coordinator 2026-12-10 | — | The copy's HEAD is the main HEAD's files without `.vam/`, re-committed over the same chunks under the copy's id (tracker open question 4); `base_manifest` is the main HEAD hash. The host keeps the start-time caller in an internal column of `background_jobs` for the second check, as `delegations` does |

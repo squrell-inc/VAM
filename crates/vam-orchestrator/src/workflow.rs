@@ -697,6 +697,7 @@ impl SqliteWorkflowStore {
             crate::denials::initialize_schema(&connection)?;
             crate::change_proposal::initialize_schema(&connection)?;
             crate::delegation::initialize_schema(&connection)?;
+            crate::background::initialize_schema(&connection)?;
             crate::denial_fix::migrate_fix_requests(&connection)?;
             crate::contacts::initialize_schema(&connection)?;
             crate::node_notify::initialize_schema(&connection)?;
@@ -984,7 +985,15 @@ impl SqliteWorkflowStore {
                 crate::delegation::approval_message_for_run(self, &key.run_id, &args_value)
             }
             None => {
-                render_approval_message_with_description(tool_name, model_description.as_deref())
+                let message = render_approval_message_with_description(
+                    tool_name,
+                    model_description.as_deref(),
+                );
+                // A tool approval of a background job's run names the job (BG-R9).
+                match crate::background::run_title(self, &key.run_id) {
+                    Some(title) => format!("{title}\n{message}"),
+                    None => message,
+                }
             }
         };
         let created_at = unix_timestamp();

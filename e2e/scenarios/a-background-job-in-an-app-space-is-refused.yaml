@@ -3,12 +3,13 @@ title: A background job in a shared App's Space is refused
 tags: [apps]
 needs: process
 description: >
-  A person runs a shared App in its Space and the agent calls `background_start`. The call answers `background_not_here` with no card, so the run ends without parking, and no second Space is made for the App.
+  A person runs a shared App (set to the agent preset, so the tool is on offer) in its Space and the agent calls `background_start`. The call answers `background_not_here` with no card, so the run ends without parking, and no second Space is made for the App.
 given:
   - org-publisher
   - agent-that-plans-and-starts-background-jobs
   - shared-app-that-starts-background-jobs
 when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-that-starts-background-jobs}}/surface", status: 200, body: { preset: agent } }
   - identity-request: { as: shared-app-that-starts-background-jobs, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-starts-background-jobs}}/spaces", status: 201, body: { ref: cust-3 }, remember: { field: spaceId, as: sp } }
   - chat: { text: "e2e-step:go Start a job", app: shared-app-that-starts-background-jobs, space: "{{sp}}", wait: true }
   - expect: { run: succeeded }
@@ -23,9 +24,8 @@ guards:
   - vam:crates/vam-orchestrator/src/api/run_start.rs
   - vam:crates/vam-orchestrator/src/api/queue.rs
 mock:
-  - when: { step: go, toolName: background_start }
+  - when: { step: go, lastRole: tool, contains: background_not_here }
     reply: { text: "Not here." }
   - when: { step: go, stepStart: true }
     reply: { toolCall: { name: background_start, args: { title: "App job", message: "e2e-step:bg Write the report. mock-script:a-background-job-in-an-app-space-is-refused" } } }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active
