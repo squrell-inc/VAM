@@ -274,6 +274,19 @@ impl FallbackHook {
     }
 }
 
+/// The image gates of a model that reads text only (read-anything RA-R26, RA-R27): no
+/// `view_page` in the tools, and each image part sent as a text note. Applied to the first
+/// model's request and again to a fallback model's.
+fn apply_image_gates(entry: &crate::catalog::ModelCatalogEntry, req: &mut InferenceRequest) {
+    if entry.input_image {
+        return;
+    }
+    req.tools.retain(|t| t.name != VIEW_PAGE_TOOL);
+    for message in req.messages.iter_mut() {
+        vam_spec::image_part::replace_parts(message, vam_spec::image_part::text_only_note);
+    }
+}
+
 /// Why a failed provider call may move to another model: 429, 529, 5xx, or a transport error.
 /// Read only for an error that arrived before the first streamed byte. A 4xx (a bad request, a
 /// refused key, a full context) is the request's fault and another model would refuse it too.
@@ -822,11 +835,7 @@ impl InferenceBrokerServer {
         // 5c. A model that reads text only gets each image part as a text note (RA-R27). The
         // observer recorded the parts as the guest sent them, so the next request still
         // extends the log.
-        if !entry.input_image {
-            for message in req.messages.iter_mut() {
-                vam_spec::image_part::replace_parts(message, vam_spec::image_part::text_only_note);
-            }
-        }
+        apply_image_gates(&entry, &mut req);
         let abort = |observer: &Option<Arc<dyn ExchangeObserver>>| {
             if let Some(observer) = observer {
                 observer.on_abort(exchange_id);
@@ -926,6 +935,10 @@ impl InferenceBrokerServer {
                                 } else {
                                     CachePlan::for_entry(&next_entry, cache_key.clone())
                                 };
+                            // The fallback model gets the same image gates as the first one
+                            // (RA-R26, RA-R27): a text-only model sees no `view_page` and no parts.
+                            let mut retry_req = retry_req;
+                            apply_image_gates(&next_entry, &mut retry_req);
                             let next_wire = build_wire(&next_entry, &retry_req);
                             match next_provider
                                 .infer_with(
@@ -2235,6 +2248,51 @@ data: [DONE]\n\n";
             .await;
         assert!(frames.iter().all(|f| !contains(f, "mock-secret-3")));
         assert_eq!(extras.lock().unwrap()[0].reasoning_bytes, Some(13));
+    }
+
+    #[test]
+    fn image_gates_strip_view_page_and_parts_for_a_text_only_entry() {
+        let mut req = InferenceRequest {
+            model_preference: None,
+            messages: vec![ChatMessage {
+                role: "tool".to_string(),
+                content: "Page 7 of r.pdf, 10x10 px.".to_string(),
+                tool_calls: vec![],
+                tool_call_id: "c1".to_string(),
+                images: vec![vam_spec::v1::ImagePart {
+                    media_type: "image/png".to_string(),
+                    data: vec![1, 2, 3],
+                    sha256: "ab".repeat(32),
+                }],
+            }],
+            tools: vec![
+                vam_spec::v1::ToolSpec {
+                    name: VIEW_PAGE_TOOL.to_string(),
+                    ..Default::default()
+                },
+                vam_spec::v1::ToolSpec {
+                    name: "read_file".to_string(),
+                    ..Default::default()
+                },
+            ],
+            context_hint: None,
+        };
+        let catalog = ModelCatalog::new();
+        let mut seeing = catalog.get(FIRST).unwrap().clone();
+        seeing.input_image = true;
+        let mut kept = req.clone();
+        apply_image_gates(&seeing, &mut kept);
+        assert_eq!(kept.tools.len(), 2);
+        assert_eq!(kept.messages[0].images.len(), 1);
+        let mut text_only = seeing.clone();
+        text_only.input_image = false;
+        apply_image_gates(&text_only, &mut req);
+        assert_eq!(req.tools.len(), 1);
+        assert_eq!(req.tools[0].name, "read_file");
+        assert!(req.messages[0].images.is_empty());
+        assert!(req.messages[0]
+            .content
+            .contains("this model reads text only"));
     }
 
     // ---- AR-4.8: fallback within the allowlist ----
