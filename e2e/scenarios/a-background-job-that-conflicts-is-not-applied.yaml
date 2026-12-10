@@ -30,7 +30,7 @@ when:
 then:
   - expect: { of: 2, gate: pending, step: background_review, fields: { approvalMessage: { contains: "shared.txt" } } }
   - expect: { of: 0, file: { path: shared.txt, equals: "main change" } }
-  - expect: { of: 0, event: background.review_ready }
+  - expect: { of: 1, event: background.review_ready }
   - expect: { of: 1, event: background.applied, absent: true }
   - expect: { of: 1, thread-info: { fields: { children.0.state: review } } }
 guards:
@@ -71,5 +71,4 @@ mock:
     reply: { text: "Changed the note." }
   - when: { step: bg, stepStart: true }
     reply: { toolCall: { name: write_file, args: { path: shared.txt, content: "background change" } } }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active

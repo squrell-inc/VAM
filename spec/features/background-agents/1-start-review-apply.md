@@ -155,7 +155,7 @@ Status: met
 
 ### The review gate
 
-**BG-R19.** WHEN the background run reaches its final reply THE SYSTEM SHALL compute the changed files and conflicts (BG-R23) over paths outside `.vam/`, and in one store step set the job `review` with `review_at`, `changed_files` and `conflicts`, and create an approval of kind `gate` with step id `background_review` on the background run, approver = owner, `on_timeout` = expire at `review_at` + 7 days, stored as `review_approval_id`.
+**BG-R19.** WHEN the background run reaches its final reply THE SYSTEM SHALL compute the changed files and conflicts (BG-R23) over paths outside `.vam/` and the guest's `workspace/.vam/`, and in one store step set the job `review` with `review_at`, `changed_files` and `conflicts`, and create an approval of kind `gate` with step id `background_review` on the background run, approver = owner, `on_timeout` = expire at `review_at` + 7 days, stored as `review_approval_id`.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new)
 Status: met
 
@@ -169,7 +169,7 @@ Status: met
 
 ### Comparing files
 
-**BG-R23.** WHEN the apply (or the review in BG-R19) compares files by content hash THE SYSTEM SHALL, per path outside `.vam/`, keep main where the copy equals base, take the copy's version (or delete) where the copy changed, added or deleted and main equals base, keep main where both changed to the same content, and list a conflict where both changed differently (a delete on one side and a change on the other included); both sides deleting, or both adding the same content, is no conflict.
+**BG-R23.** WHEN the apply (or the review in BG-R19) compares files by content hash THE SYSTEM SHALL, per path outside `.vam/` and the guest's `workspace/.vam/`, keep main where the copy equals base, take the copy's version (or delete) where the copy changed, added or deleted and main equals base, keep main where both changed to the same content, and list a conflict where both changed differently (a delete on one side and a change on the other included); both sides deleting, or both adding the same content, is no conflict.
 Unit test: `apply_three_way_table` (new)
 Status: met
 
@@ -183,7 +183,7 @@ Status: met
 
 **BG-R24.** WHEN the apply finds one or more conflicts THE SYSTEM SHALL write no file, set the job back to `review`, reopen the gate with the new changed-file and conflict lists, keep `review_at` and the 7-day expiry unchanged, and emit `vam.v1.background.review_ready` again.
 Scenario: `a-background-job-that-conflicts-is-not-applied` (new)
-Status: pending
+Status: met
 
 **BG-R25.** WHEN the apply writes files THE SYSTEM SHALL write the new manifest first, record the snapshot, and move the main Space's HEAD last only if it still equals the HEAD the apply read (recomputing otherwise), so a crash leaves the main Space either unchanged or fully applied and the job `applying`, which vamd retries on start.
 Unit test: `apply_moves_head_last_and_retries` (new)
@@ -275,3 +275,10 @@ Existing scenarios that must stay green: `a-delegated-agent-cannot-delegate-agai
 | 2026-12-10 | BG-R16 | A | Roshan 2026-12-10 | #422 | Stop on a job in review or failed (run already ended) discards it and cancels its gate |
 | 2026-12-10 | — | A | Roshan 2026-12-10 | #422 | e2e harness `wait-run` follows a run's events from cursor 0; one mock rule in `a-discarded-background-job-changes-nothing` matches the resume message; no scenario `then` changed |
 | 2026-12-10 | BG-R20, BG-R14 | A | Roshan 2026-12-10 | #422 | Review card and stored lists escape control characters in paths and cap each at 256 chars; the orphan sweep removes only copy trees marked by the copy step |
+| 2026-12-10 | — (scenario) | B | Roshan 2026-12-10 | #433 | `a-background-job-that-conflicts-is-not-applied` `then.2` reads `review_ready` from run 1 (the main thread's run, where R32 puts it), not run 0 (the seed run) |
+| 2026-12-10 | BG-R19, BG-R23 | A | Roshan 2026-12-10 | #433 | "Outside `.vam/`" also excludes the guest's `workspace/.vam/` (agent notes every run writes); without it every job conflicted |
+| 2026-12-10 | BG-R26, BG-R32 | A | Roshan 2026-12-10 | #433 | `applied` payload is `{jobId, title, threadId, state, files}` |
+| 2026-12-10 | BG-R27 | A | Roshan 2026-12-10 | #433 | A refused Apply for a revoked agent answers 403 with the reason on the card (`applyRefused`) |
+| 2026-12-10 | BG-R25 | A | Roshan 2026-12-10 | #433 | The apply intent is kept inside the job's `changed_files` JSON (key `applying`); no schema change |
+| 2026-12-10 | BG-R24 | A | Roshan 2026-12-10 | #433 | A file-versus-folder clash, like other changes that cannot be written, reopens the gate as a conflict |
+| 2026-12-10 | BG-R22, BG-R25 | A | coordinator (pending) | #433 | Tuning: apply reservation TTL 120 s, retry throttle 30 s per job, up to 3 recompute rounds |
