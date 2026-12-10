@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: read-anything
-current_phase: RA1
+current_phase: RA2
 branch: feat/read-anything
 design_docs:
   - design/read-anything.md          # approved 2026-12-10
@@ -42,7 +42,7 @@ Do not re-litigate without editing this list.
 
 | Phase | Outcome | Size | Depends on | Plan |
 |---|---|---|---|---|
-| RA1 | Read documents | M | main | breakdown below, awaiting coordinator OK |
+| RA1 | Read documents | M | main | verified 2026-12-10 (VAM #391, #396) |
 | RA2 | See pages and images | M | RA1, harness basics on main | not drafted |
 
 ### Phase RA1 — Read documents
@@ -89,8 +89,8 @@ by the spec: R5, R10, R11, R12, R13, R15, R16, R17, R18.
 
 | Wave | Items | Turns green | Requirements | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| W0 | Fixtures + generator; S1-S5 as `pending` with `expectFail { step, class: product }` | none (red for the right reason) | all, as tests | Sonnet 5.5 low | 45 min | spec | `CI: scenarios=an-agent-reads-an-attached-pdf-by-outline-and-pages,an-agent-reads-a-word-file-and-a-deck,an-agent-reads-a-spreadsheet-range,a-broken-or-locked-document-gives-an-honest-error,a-deleted-document-leaves-no-parsed-copy` | [ ] | |
-| W1 | RA1.1 `crates/vam-doc` lib + CLI: PDF text and bookmarks, DOCX parts, PPTX slides and notes, XLSX/XLS/ODS via calamine, cards ≤ 4 KiB, page/row 16 KiB stop, typed errors, no-text pages, deterministic output (R1-R5, R8, R9, R16, R18 at crate level); measure binary size and peak memory (48-page PDF, 5,000-row XLSX) into the spec change table. RA1.2 runtime: `read_file` selectors and routing (R1-R7, R14), child process limits and binary lookup (R10, R15), cache + index + modes (R11, R12), sweep at session start and on `delete_file`, 64 MiB cap (R13), schema (R17); rootfs injection and `run.sh -p vam-doc` (R15). Flip S1-S5 `active`, RA-R `met` | S1-S5 | RA-R1 to R18 | Opus 5.5 high (security-relevant parser isolation) | 2.5 h | W0 | same as W0 plus `tests=workspace` (new crate, Cargo.lock) | [ ] | |
+| W0 | Fixtures + generator; S1-S5 as `pending` with `expectFail { step, class: product }` | none (red for the right reason) | all, as tests | Sonnet 5.5 low | 45 min | spec | `CI: scenarios=an-agent-reads-an-attached-pdf-by-outline-and-pages,an-agent-reads-a-word-file-and-a-deck,an-agent-reads-a-spreadsheet-range,a-broken-or-locked-document-gives-an-honest-error,a-deleted-document-leaves-no-parsed-copy` | [x] | #391 |
+| W1 | RA1.1 `crates/vam-doc` lib + CLI: PDF text and bookmarks, DOCX parts, PPTX slides and notes, XLSX/XLS/ODS via calamine, cards ≤ 4 KiB, page/row 16 KiB stop, typed errors, no-text pages, deterministic output (R1-R5, R8, R9, R16, R18 at crate level); measure binary size and peak memory (48-page PDF, 5,000-row XLSX) into the spec change table. RA1.2 runtime: `read_file` selectors and routing (R1-R7, R14), child process limits and binary lookup (R10, R15), cache + index + modes (R11, R12), sweep at session start and on `delete_file`, 64 MiB cap (R13), schema (R17); rootfs injection and `run.sh -p vam-doc` (R15). Flip S1-S5 `active`, RA-R `met` | S1-S5 | RA-R1 to R18 | Opus 5.5 high (security-relevant parser isolation) | 2.5 h | W0 | same as W0 plus `tests=workspace` (new crate, Cargo.lock) | [x] | #396 |
 
 One build PR (W1) instead of two to save CI (lane build tips); the reviewer runs on Sonnet 5.5
 high because RA-R10/R12 are isolation requirements.
@@ -113,4 +113,15 @@ rootfs script, which the release PR's lane covers).
 
 | Date | Phase | Note |
 |---|---|---|
-| 2026-12-10 | RA1 | Tracker opened; design 2109bde, specs dcb7d0d on the lane; breakdown sent to the coordinator |
+| 2026-12-10 | RA1 | Tracker opened; design 2109bde, specs dcb7d0d on the lane; breakdown approved by the coordinator |
+| 2026-12-10 | RA1 | W0 #391 merged (5 scenarios red at then.0). W1 #396 merged: 5/5 active and green plus the FU binary scenario unchanged, RA-R1..R18 met, spec verified. PDF crate lopdf (pdf_oxide pulls ttf-parser, RUSTSEC-2026-0192). Review fixes in #396: link bypass of the .vam/docs write guard, parser fed the hashed bytes on a pipe, sweep never follows a linked .vam. One fix cycle on CI: calamine turns flate2 to zlib-rs workspace-wide, so the skill-deps gzip bomb bound moved from 2,000 to 4,096 bytes. |
+
+### Follow-ups (RA1)
+
+- Review LOWs left: `enforce_cap` never drops the entry just written (one parse can pass 64 MiB); `sweep` re-hashes every indexed source on each `delete_file`.
+- musl build of vam-doc not measured in the container (target not installed); the release lane builds the rootfs.
+
+### Team checklist (deploy, with the lane release)
+
+- Rebuild the guest image (new /usr/local/bin/vam-doc, vam-runtime changed) and roll out vamd.
+- After rollout: attach a PDF and an .xlsx in the Squrell App, ask the agent about page 2 and a sheet range; check it answers from the card and pages.
