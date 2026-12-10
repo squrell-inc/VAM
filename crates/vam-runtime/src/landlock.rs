@@ -4,14 +4,26 @@
 
 #![allow(dead_code)]
 
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 use std::ffi::CStr;
 
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 const SYS_LANDLOCK_CREATE_RULESET: i64 = 444;
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 const SYS_LANDLOCK_ADD_RULE: i64 = 445;
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 const SYS_LANDLOCK_RESTRICT_SELF: i64 = 446;
 
 const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
@@ -82,7 +94,10 @@ pub fn supported_fs_access_mask(abi: i32) -> u64 {
 /// Probes the kernel's Landlock ABI version.
 /// Returns positive ABI version integer (e.g. 1..7) or negative error code if unsupported.
 pub fn probe_landlock_abi() -> i32 {
-    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     unsafe {
         let abi = libc::syscall(
             SYS_LANDLOCK_CREATE_RULESET,
@@ -92,7 +107,10 @@ pub fn probe_landlock_abi() -> i32 {
         );
         abi as i32
     }
-    #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    #[cfg(not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
     {
         -1
     }
@@ -195,7 +213,10 @@ pub fn apply_landlock_sandbox_deny_tcp(policy: &LandlockPolicy) -> Result<bool, 
 }
 
 fn apply_landlock(policy: &LandlockPolicy, deny_tcp: bool) -> Result<bool, std::io::Error> {
-    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     unsafe {
         let abi = probe_landlock_abi();
         if abi < 1 || (deny_tcp && abi < NET_ABI) {
@@ -283,7 +304,10 @@ fn apply_landlock(policy: &LandlockPolicy, deny_tcp: bool) -> Result<bool, std::
         Ok(true)
     }
 
-    #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    #[cfg(not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
     {
         let _ = (policy, deny_tcp);
         Ok(false)
