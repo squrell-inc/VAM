@@ -1,0 +1,47 @@
+# Proves: TB-R27
+id: a-hand-off-to-an-unknown-step-goes-ahead
+title: A hand-off that names a step not on the board goes ahead unlinked
+tags: [delegation, chat]
+needs: process
+status: pending
+description: >
+  The assistant writes a one step board and hands work to another agent naming step 9, which is not on the board. The delegation runs and the child reports as usual; the tool result adds the line `step "9" is not on the board, not linked`, and the board is unchanged: version 1, step 1 still pending and unlinked. Red today: the result has no such line.
+given:
+  - { piece: org-member, as: member }
+  - { piece: agent-that-plans-and-delegates, as: boss }
+  - { piece: agent-plain, as: kid }
+when:
+  - chat: { text: "e2e-step:go Plan one step and hand step 9 to {{name:kid}}", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "step \"9\" is not on the board, not linked" } }
+then:
+  - wait-run: { agent: kid, label: child }
+  - expect: { run: succeeded }
+  - expect: { of: 0, thread-info: { fields: { children.0.state: { present: true }, plan.seq: 1, plan.items.0.status: pending, plan.items.0.link: { absent: true }, plan.items.1: { absent: true } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/task_board.rs
+  - vam:crates/vam-spec/src/call_check.rs
+mock:
+  - when: { step: go, lastRole: user, contains: "has already executed" }
+    reply: { text: "Handed off." }
+  - when: { step: go, toolName: delegate_run }
+    reply: { text: "Handed off." }
+  - when: { step: go, toolName: todo_write }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Quick check"
+          message: "e2e-step:child Say done. mock-script:a-hand-off-to-an-unknown-step-goes-ahead"
+          step: "9"
+  - when: { step: go, stepStart: true }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: gather-the-figures-9, status: pending } ] } } }
+  - when: { contains: "<vam:report" }
+    reply: { text: "Done." }
+  - when: { step: child, stepStart: true }
+    reply: { text: done }
+expectFail: { step: when.4, class: product }

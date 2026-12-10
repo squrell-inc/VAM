@@ -1,0 +1,31 @@
+# Proves: TB-R40
+id: a-stream-never-shows-another-persons-run
+title: A stream never shows another person's run
+tags: [chat]
+needs: process
+status: pending
+description: >
+  Two members each hold a stream open and each run a task. Each stream carries `run.completed` for its own member's run and never one for the other's. Red today: the route does not exist.
+given:
+  - { piece: org-member, as: alice }
+  - { piece: org-member, as: bob }
+  - { piece: agent-plain, as: plain }
+when:
+  - stream-open: { name: sa, as: alice }
+  - stream-open: { name: sb, as: bob }
+  - chat: { text: "e2e-step:hi Hello from Alice", agent: plain, as: alice }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:hi Hello from Bob", agent: plain, as: bob }
+  - expect: { run: succeeded }
+then:
+  - stream-expect: { name: sa, event: run.completed, fields: { data.runId: "{{run:0}}" } }
+  - stream-expect: { name: sb, event: run.completed, fields: { data.runId: "{{run:1}}" } }
+  - stream-expect: { name: sa, fields: { data.runId: "{{run:1}}" }, absent: true }
+  - stream-expect: { name: sb, fields: { data.runId: "{{run:0}}" }, absent: true }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/outbox.rs
+mock:
+  - when: { step: hi, stepStart: true }
+    reply: { text: "Hello." }
+expectFail: { step: when.0, class: product }

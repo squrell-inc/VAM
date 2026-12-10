@@ -1,0 +1,18 @@
+piece: agent-that-plans-and-delegates
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Assistant that keeps a board and hands steps to other agents
+    description: Assistant offered run, todo_write and delegate_run (delegation asks first)
+    role: Tester
+    systemInstructions: Keep your plan with todo_write and hand a step to another agent with delegate_run, naming the step. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:run", decision: allow }
+          - { target: "builtin:todo_write", decision: allow }
+          - { target: "builtin:delegate_run", decision: ask }

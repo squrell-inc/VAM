@@ -246,6 +246,8 @@ struct Ctx {
     cli_brokers: Vec<String>,
     /// Marketplace steps (`marketplace.rs`).
     mkt: marketplace::MktState,
+    /// Open `stream-open` connections by name (`stream.rs`); dropped with the scenario.
+    streams: HashMap<String, stream::Handle>,
 }
 
 type Check = Box<dyn Fn(&mut Engine) -> Result<Probe, Fail>>;
@@ -296,6 +298,8 @@ pub mod outcomes;
 pub mod schedule;
 #[path = "steer.rs"]
 pub mod steer;
+#[path = "stream.rs"]
+pub mod stream;
 #[path = "triggers.rs"]
 pub mod triggers;
 
@@ -860,7 +864,7 @@ impl Engine {
     }
 
     /// The key to act as: `None` is the bootstrap key. `alias` must name an `org` piece.
-    fn key_of(&self, alias: Option<&str>) -> Result<Option<String>, Fail> {
+    pub(super) fn key_of(&self, alias: Option<&str>) -> Result<Option<String>, Fail> {
         let Some(a) = alias else { return Ok(None) };
         match self.ctx.pieces.get(a) {
             Some(p) if p.kind == PieceKind::Org => {
@@ -2459,7 +2463,7 @@ impl Engine {
     }
 
     /// `expand_chat_text` over every string of a matcher value.
-    fn expand_chat_words_in(&self, v: &mut serde_yaml::Value) -> Result<(), Fail> {
+    pub(super) fn expand_chat_words_in(&self, v: &mut serde_yaml::Value) -> Result<(), Fail> {
         match v {
             serde_yaml::Value::String(s) => *s = self.expand_chat_text(s)?,
             serde_yaml::Value::Mapping(m) => {
@@ -3106,6 +3110,9 @@ impl Engine {
             Step::RenameThread(x) => self.rename_thread(x),
             Step::WaitScheduledRun(w) => self.wait_scheduled_run(w),
             Step::WaitRun(w) => self.wait_run(w),
+            Step::StreamOpen(x) => self.stream_open(x),
+            Step::StreamExpect(x) => self.stream_expect(x),
+            Step::StreamClose(x) => self.stream_close(x),
             Step::StopBroker(x) => self.stop_broker(x),
             Step::StartBroker(x) => self.start_broker(x),
             Step::NotificationMark(m) => self.notification_mark(m),
