@@ -3,7 +3,7 @@ feature: Background agents
 code: BG
 lane: background-agents (branch feat/background-agents, VAM and Squrell-App)
 phase: BG3
-status: verified
+status: shipped
 approved_by: coordinator for Roshan (owner), 2026-12-10 21:15Z, under Roshan's harness delegation (class A rows and BG3's class B app-scope rows included)
 design: design/background-agents.md (§2 flow and states, §4 "The review gate" card fields and decisions, events and task board, §5 "Nothing lands without the person", §6 failed jobs Discard only, §8 BG3)
 depends_on: [BG1, BG2]   # their JSON, not their builds: scenarios run against a mocked vamd

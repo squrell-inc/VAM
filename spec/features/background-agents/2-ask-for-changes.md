@@ -3,7 +3,7 @@ feature: Background agents
 code: BG
 lane: background-agents (branch feat/background-agents, cut from feat/task-board)
 phase: BG2
-status: verified
+status: shipped
 approved_by: coordinator for Roshan (owner), 2026-12-10 21:15Z, under Roshan's harness delegation (class A rows and BG3's class B app-scope rows included)
 design: design/background-agents.md (§2 flow and states, §3 Data (`base_manifest` refreshed on Ask for changes, `run_id` the current background run), §4 review gate decisions, §5 Permissions and safety, §6 Failure paths, §8 BG2; Roshan chose Apply as a host step on 2026-12-10)
 depends_on: [BG1]

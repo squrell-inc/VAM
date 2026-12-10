@@ -3,7 +3,7 @@ feature: Background agents
 code: BG
 lane: background-agents (branch feat/background-agents, cut from feat/task-board)
 phase: BG1
-status: verified
+status: shipped
 approved_by: coordinator for Roshan (owner), 2026-12-10 13:08Z, under Roshan's harness delegation, class A details included; Roshan chose Apply as a host step (design question 1) on 2026-12-10
 design: design/background-agents.md (§2 flow, states and apply table, §3 Data, §4 Interfaces, §5 Permissions and safety, §6 Failure paths, §8 BG1; questions 2 to 6 approved as recommended, question 1 open)
 depends_on: [TB1, TB3, RR1]
