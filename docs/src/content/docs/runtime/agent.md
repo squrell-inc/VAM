@@ -73,6 +73,7 @@ a model ([Inference](/runtime/inference/)); the catalog never applies it on its 
 | `tools.examples` | one `Example:` line on each built-in tool description | `tool-descriptions-carry-one-example-when-enabled` |
 | `tools.deferred` | with 10 or more MCP connection tools advertised, holds them back and offers `find_tools` to load them ([Tools](/runtime/tools/#finding-tools-on-demand)); off in every profile | `an-agent-finds-a-held-back-connection-tool` |
 | `human.jig` | offers the `show` tool ([Jig](/runtime/jig/)) | `progress-shows-while-the-task-runs` |
+| `context.recallFromLog` | on by default; off, the `memory` run kind answers from the VM's copies only, never from the thread log ([Tools](/runtime/tools/)) | `vam-runtime::memory::the_recall_lever_off_keeps_todays_behaviour` |
 
 The receipt printing is proved by `harness-switches-print-on-the-receipt` and, for a named profile,
 `named-profile-prints-on-the-receipt-with-its-own-digest`.

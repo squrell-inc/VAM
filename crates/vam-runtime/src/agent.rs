@@ -88,6 +88,8 @@ async fn run_react_loop(
     crate::skills::set_mentioned_people(crate::skills::mentioned_people_from_inputs(inputs));
     // The memory kinds the host offers this task (`memory_kinds`; absent means `run`).
     crate::memory::set_task_kinds(crate::memory::kinds_from_inputs(inputs));
+    // Run recall (RC-R12): the harness lever, per task.
+    crate::memory::set_recall_from_log(harness.context.recall_from_log);
     let hitl_denied = parse_hitl_denied_inputs(inputs);
     let hitl_resume = if hitl_denied.is_some() {
         None
@@ -1337,7 +1339,19 @@ async fn run_react_loop(
                     answer
                 } else if let Some(request) = memory_request.as_ref() {
                     let started = std::time::Instant::now();
-                    let answer = crate::memory::run(&memory_copies, request);
+                    // RC-R1, RC-R4: a miss in the VM's copies is asked of vamd (the thread log).
+                    let answer = if crate::memory::wants_host(&memory_copies, request) {
+                        let host = forward_run_recall(
+                            lease,
+                            &args_struct,
+                            capability_token.as_ref(),
+                            &tc.id,
+                        )
+                        .await;
+                        crate::memory::recall_answer(&memory_copies, request, host)
+                    } else {
+                        crate::memory::run(&memory_copies, request)
+                    };
                     let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
                     crate::exec::record_local_tool_exec(
                         tool_name,
@@ -3027,7 +3041,7 @@ async fn execute_hitl_approved_tool_observation(
 
     // `memory` under an ask policy: answered as in the loop. The host already checked that the
     // agents kind is offered to this run; the copies of cleared results did not survive the
-    // suspension (MC-R11), so a `run` kind call finds nothing.
+    // suspension (MC-R11), so a `run` kind call is answered by vamd from the log (RC-R3).
     if tool_name == crate::memory::TOOL_NAME {
         let checked = serde_json::from_str::<serde_json::Value>(&struct_to_json_string(tool_args))
             .map_err(|e| format!("memory_bad_request: {e}"))
@@ -3061,7 +3075,18 @@ async fn execute_hitl_approved_tool_observation(
                 };
                 crate::memory::host_answer(kind, host)
             }
-            Ok(request) => crate::memory::run(&crate::memory::CopyStore::default(), &request),
+            Ok(request) => {
+                // No copies survive a suspension: with run recall on, vamd answers from the log.
+                let empty = crate::memory::CopyStore::default();
+                if crate::memory::wants_host(&empty, &request) {
+                    let host =
+                        forward_run_recall(lease, tool_args, Some(&capability_token), call_id)
+                            .await;
+                    crate::memory::recall_answer(&empty, &request, host)
+                } else {
+                    crate::memory::run(&empty, &request)
+                }
+            }
         });
     }
 
@@ -3486,6 +3511,35 @@ fn extract_workspace_path(content: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Run recall (RC1): a run-kind `memory` call the VM cannot answer alone, forwarded to vamd as a
+/// host call of the `memory` tool with the very arguments the PEP authorized (the capability
+/// token binds their digest). Any failure, including the guest's 20 s limit, is `Err`.
+async fn forward_run_recall(
+    lease: &ExecutionLease,
+    args: &Struct,
+    capability_token: Option<&vam_spec::v1::SignedEnvelope>,
+    call_id: &str,
+) -> Result<String, String> {
+    let Some(token) = capability_token else {
+        return Err("no capability token".into());
+    };
+    let call =
+        crate::pep::execute_host_tool(lease, crate::memory::TOOL_NAME, Some(args), token, call_id);
+    match tokio::time::timeout(
+        Duration::from_secs(crate::memory::AGENTS_TIMEOUT_SECS),
+        call,
+    )
+    .await
+    {
+        Ok(Ok(resp)) => match resp.error {
+            None => Ok(resp.text_result),
+            Some(e) => Err(e.message),
+        },
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("timed out".to_string()),
+    }
 }
 
 /// Where clearing may start on a resumed thread: after everything when its history opens with a

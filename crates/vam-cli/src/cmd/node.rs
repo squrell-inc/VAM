@@ -101,6 +101,18 @@ pub enum NodeCmd {
         #[arg(long)]
         to: Option<String>,
     },
+    /// What held agents back, grouped and counted over a UTC date range (org admin).
+    GapNotes {
+        /// First UTC day, YYYY-MM-DD (default: 29 days before `--to`).
+        #[arg(long)]
+        from: Option<String>,
+        /// Last UTC day, YYYY-MM-DD (default: today).
+        #[arg(long)]
+        to: Option<String>,
+        /// Only notes of this agent urn.
+        #[arg(long)]
+        agent: Option<String>,
+    },
     /// The node default assistant (operator): show it, set it, or clear it.
     Pa {
         #[command(subcommand)]
@@ -281,6 +293,27 @@ pub async fn run(host: Option<String>, token: Option<String>, cmd: NodeCmd) -> R
             let body = c.get(&path).await?;
             if !crate::output::is_json() {
                 for line in usage_lines(&body) {
+                    println!("{line}");
+                }
+                return Ok(());
+            }
+            client::print_json(&body);
+        }
+        NodeCmd::GapNotes { from, to, agent } => {
+            let mut query = Vec::new();
+            for (key, value) in [("from", &from), ("to", &to), ("agent", &agent)] {
+                if let Some(value) = value {
+                    query.push(format!("{key}={}", client::encode_path_segment(value)));
+                }
+            }
+            let path = if query.is_empty() {
+                "/v1/node/gap-notes".to_string()
+            } else {
+                format!("/v1/node/gap-notes?{}", query.join("&"))
+            };
+            let body = c.get(&path).await?;
+            if !crate::output::is_json() {
+                for line in gap_note_lines(&body) {
                     println!("{line}");
                 }
                 return Ok(());
@@ -496,6 +529,62 @@ pub fn usage_lines(body: &str) -> Vec<String> {
         total.push_str(&format!(" unpriced-calls={unpriced}"));
     }
     lines.push(total);
+    lines
+}
+
+/// The fixed sentence for one gap-note row (GN-R15). Subjects are shown as text.
+fn gap_sentence(kind: &str, reason: &str, subject: &str) -> String {
+    match (kind, reason) {
+        ("denial", "EGRESS_RULE") => format!("refused the site {subject}"),
+        ("denial", "POLICY_RULE") => format!("refused the tool {subject}"),
+        ("denial", "SECRET_MISSING") => format!("missing the secret {subject}"),
+        ("denial", "CONNECTOR_NOT_CONNECTED") => format!("connector {subject} not connected"),
+        ("denial", "CONNECTOR_DISABLED") => format!("connector {subject} disabled"),
+        ("denial", "AGENT_NOT_GRANTED") => format!("no access to agent {subject}"),
+        ("denial", "QUOTA") => "hit a quota".to_string(),
+        ("denial", other) => format!("refused ({other}) {subject}")
+            .trim_end()
+            .to_string(),
+        ("loop_warning", _) => "loop warnings".to_string(),
+        ("loop_stop", _) if subject.is_empty() => "stopped in a loop".to_string(),
+        ("loop_stop", _) => format!("stopped in a loop on {subject}"),
+        ("repair_budget", _) if subject.is_empty() => "ran out of repairs".to_string(),
+        ("repair_budget", _) => format!("ran out of repairs on {subject}"),
+        (other, _) => other.to_string(),
+    }
+}
+
+/// The lines of a `GET /v1/node/gap-notes` body: one per row, then a total line (GN-R15).
+pub fn gap_note_lines(body: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let mut lines: Vec<String> = v["rows"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|r| {
+                    format!(
+                        "{} runs={} agents={} last-seen={}",
+                        gap_sentence(
+                            r["kind"].as_str().unwrap_or(""),
+                            r["reason"].as_str().unwrap_or(""),
+                            r["subject"].as_str().unwrap_or("")
+                        ),
+                        count(&r["runs"]),
+                        count(&r["agents"]),
+                        r["lastSeen"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let t = &v["totals"];
+    lines.push(format!(
+        "total runs={} notes={} ({} to {})",
+        count(&t["runs"]),
+        count(&t["notes"]),
+        v["from"].as_str().unwrap_or("?"),
+        v["to"].as_str().unwrap_or("?")
+    ));
     lines
 }
 
@@ -829,6 +918,26 @@ mod tests {
     use super::{find_model, merge_model, model_lines, ModelFlags};
 
     const MODELS: &str = r#"{"models":[{"id":"team-haiku","provider":"anthropic","modelName":"team-haiku","inputModalities":["text"],"outputModalities":["text"],"contextWindow":8000,"prices":{"inputMicro":"1500000","outputMicro":5000000},"enabled":true,"allowed":false,"source":"operator"}]}"#;
+
+    #[test]
+    fn gap_note_lines_print_a_sentence_per_row_and_a_total() {
+        let body = r#"{"from":"2026-11-11","to":"2026-12-10","rows":[
+          {"kind":"denial","reason":"EGRESS_RULE","subject":"example.com","runs":"2","hits":"3","agents":1,"lastSeen":"2026-12-09T14:02:00Z"},
+          {"kind":"loop_stop","reason":"","subject":"","runs":1,"agents":1,"lastSeen":"2026-12-09T10:00:00Z"}],
+          "totals":{"runs":"3","notes":"2"}}"#;
+        assert_eq!(
+            super::gap_note_lines(body),
+            [
+                "refused the site example.com runs=2 agents=1 last-seen=2026-12-09T14:02:00Z",
+                "stopped in a loop runs=1 agents=1 last-seen=2026-12-09T10:00:00Z",
+                "total runs=3 notes=2 (2026-11-11 to 2026-12-10)"
+            ]
+        );
+        assert_eq!(
+            super::gap_note_lines("{}"),
+            ["total runs=0 notes=0 (? to ?)"]
+        );
+    }
 
     #[test]
     fn usage_lines_print_a_line_per_row_and_a_total() {

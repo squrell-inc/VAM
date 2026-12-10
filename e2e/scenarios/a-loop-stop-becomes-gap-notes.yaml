@@ -1,0 +1,31 @@
+id: a-loop-stop-becomes-gap-notes
+title: A run stopped for repeating one call leaves a loop warning note and a loop stop note naming the tool, without the observation text
+description: >
+  With loop detection on, the mock repeats one identical read_file call. The thread carries the loop observation
+  and the run fails naming the loop. An admin reading the gap notes sees a loop warning row and a loop stop row
+  whose subject is read_file. The body counts the warnings and never holds the observation text.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:seed Save the note"
+  - expect: { file: { path: note.txt, present: true } }
+  - chat: { text: "e2e-step:spin Read the note", harness: { loop: { detect: true } } }
+then:
+  - expect: { run: failed }
+  - expect: { thread: { role: user, contains: "repeated the same call" } }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/gap-notes, status: 200, contains: '"kind":"loop_warning"', lacks: "you repeated" }
+  - identity-request: { as: admin, credential: key, method: get, path: /v1/node/gap-notes, status: 200, contains: '"kind":"loop_stop","reason":"","subject":"read_file"' }
+guards:
+  - vam:crates/vam-orchestrator/src/gap_notes.rs
+  - vam:crates/vam-runtime/src/agent.rs
+mock:
+  - when: { step: seed, afterTool: write_file }
+    reply: { text: saved }
+  - when: { step: seed }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: fern } } }
+  - when: { step: spin }
+    reply: { toolCall: { name: read_file, args: { path: note.txt } } }
+status: active

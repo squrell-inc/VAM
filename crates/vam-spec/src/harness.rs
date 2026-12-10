@@ -191,6 +191,16 @@ pub struct Context {
     pub file_memory: bool,
     pub recite_todo: bool,
     pub reminders: bool,
+    /// Run recall (RC1): the `memory` run kind asks vamd for a cleared result the VM has no copy
+    /// of, answered from the thread log. On by default; off keeps the VM-only answers (RC-R12).
+    /// Left out of the record when on, so a guest built before RC1 (which denies unknown fields)
+    /// still reads the default harness during a vamd-first rollout.
+    #[serde(skip_serializing_if = "is_true")]
+    pub recall_from_log: bool,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl Default for Context {
@@ -202,6 +212,7 @@ impl Default for Context {
             file_memory: false,
             recite_todo: false,
             reminders: true,
+            recall_from_log: true,
         }
     }
 }
@@ -382,6 +393,8 @@ fn rule_for(path: &str) -> Rule {
         | "loop.identicalErrors"
         | "context.reciteTodo"
         | "context.reminders"
+        // Built in run recall RC1: with it off, the run kind answers from VM copies only.
+        | "context.recallFromLog"
         // Built in AR-3.9: with it on, the agent is offered `show`.
         | "human.jig"
         // Built in self-aware S3: with it on, the agent is offered `propose_change`.
@@ -522,8 +535,15 @@ impl Harness {
             }
         };
         let given = &given;
-        let base = serde_json::to_value(chosen.harness())
+        let chosen_harness = chosen.harness();
+        let mut base = serde_json::to_value(&chosen_harness)
             .map_err(|e| HarnessError::Record(e.to_string()))?;
+        // Switches left out of the record while at their default can still be overridden.
+        if let Some(Value::Object(context)) = base.get_mut("context") {
+            context
+                .entry("recallFromLog")
+                .or_insert(Value::Bool(chosen_harness.context.recall_from_log));
+        }
         let mut merged = base.clone();
         let mut changed = Map::new();
         walk(given, &base, &mut merged, &mut changed, "")?;
@@ -1179,10 +1199,21 @@ mod tests {
     }
 
     #[test]
+    fn recall_from_log_is_recorded_only_when_off() {
+        let on = Harness::record(&resolve(json!({})).unwrap()).unwrap();
+        assert!(on["switches"]["context"].get("recallFromLog").is_none());
+        let off = resolve(json!({"context": {"recallFromLog": false}})).unwrap();
+        let rec = Harness::record(&off).unwrap();
+        assert_eq!(rec["switches"]["context"]["recallFromLog"], false);
+        assert_ne!(rec["digest"], on["digest"]);
+    }
+
+    #[test]
     fn base_digest_is_the_published_one() {
         // Changed when `reliability.journal` became fixed `true` (the effect journal is always on),
         // when `human.proposeChange` was added (self-aware S3) and when `sampling.maxOutputTokens`
         // became 0, the model's cap (HB1); runs recorded before keep the digest they ran under.
+        // `context.recallFromLog` (RC1) is left out of the record while on, so it does not move it.
         let r = resolve(json!({})).unwrap();
         let rec = Harness::record(&r).unwrap();
         assert_eq!(
