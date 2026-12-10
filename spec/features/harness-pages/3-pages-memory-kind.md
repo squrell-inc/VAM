@@ -3,7 +3,7 @@ feature: Harness pages for every agent
 code: HP
 lane: harness-pages (branch feat/harness-pages)
 phase: HP3
-status: verified
+status: shipped (2026-12-10, release harness-pages HP1-HP3)
 verified_at: 2026-12-10 (VAM #409, Squrell-App #100; CI green, Sonnet spec review PASS)
 approved_by: coordinator for Roshan (owner), 2026-12-10, under Roshan's 2026-12-09 delegation for the harness lanes
 design: design/harness-pages.md (§3 Data row 3, §4 "(HP3) memory kind pages", §5 bullet 5, §6 row 4, §8 HP3, §9 answer 6)

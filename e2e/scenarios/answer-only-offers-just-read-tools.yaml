@@ -1,0 +1,37 @@
+id: answer-only-offers-just-read-tools
+title: A shared App with nothing set offers only read tools and no asking, delegating or pages
+description: >
+  A shared App on an agent with one read tool and two tools that change things has no switches set, so it runs as answer only. Its run is offered the read tool, and not the tools that change things, ask_user, delegate_run or page_publish.
+tags: [apps]
+needs: process
+given:
+  - org-publisher
+  - agent-with-effect-tools
+  - shared-app-effect-tools
+when:
+  - identity-request: { as: shared-app-effect-tools, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-effect-tools}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:look Find the ticket", app: shared-app-effect-tools, space: "{{sp}}", wait: true }
+then:
+  - expect: { run: succeeded }
+  - expect: { event: run.completed, fields: { answer: "read tools only" } }
+guards:
+  - vam:crates/vam-orchestrator/src/brokers.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-security/src/app_limit.rs
+  - vam:crates/vam-orchestrator/src/app_surface.rs
+mock:
+  - when: { step: look, offersTool: echo_create_ticket }
+    reply: { text: "a write tool was offered" }
+  - when: { step: look, offersTool: echo_create_note }
+    reply: { text: "a write tool was offered" }
+  - when: { step: look, offersTool: ask_user }
+    reply: { text: "ask_user was offered" }
+  - when: { step: look, offersTool: delegate_run }
+    reply: { text: "delegate_run was offered" }
+  - when: { step: look, offersTool: page_publish }
+    reply: { text: "page_publish was offered" }
+  - when: { step: look, offersTool: echo_find_ticket }
+    reply: { text: "read tools only" }
+  - when: { step: look }
+    reply: { text: "the read tool is missing" }
+status: active
