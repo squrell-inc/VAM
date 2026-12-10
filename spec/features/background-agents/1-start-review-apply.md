@@ -4,7 +4,7 @@ code: BG
 lane: background-agents (branch feat/background-agents, cut from feat/task-board)
 phase: BG1
 status: approved
-approved_by: coordinator for Roshan (owner), 2026-12-10 13:08Z, under Roshan's harness delegation, class A details included; the Apply requirements (BG-R22, BG-R24 to BG-R27) stay pending Roshan's answer to design question 1
+approved_by: coordinator for Roshan (owner), 2026-12-10 13:08Z, under Roshan's harness delegation, class A details included; Roshan chose Apply as a host step (design question 1) on 2026-12-10
 design: design/background-agents.md (§2 flow, states and apply table, §3 Data, §4 Interfaces, §5 Permissions and safety, §6 Failure paths, §8 BG1; questions 2 to 6 approved as recommended, question 1 open)
 depends_on: [TB1, TB3, RR1]
 tracker: .cursor/workstreams/background-agents.md (to be created at breakdown)
@@ -173,29 +173,29 @@ Status: pending
 Unit test: `apply_three_way_table` (new)
 Status: pending
 
-### Apply (open: owner question 1)
+### Apply (host step, Roshan 2026-12-10)
 
-If the owner picks the model-turn option (Apply as a normal turn in the main thread that Stop can undo), BG-R22, BG-R25, BG-R26 and the apply parts of BG-R24 and BG-R27 are rewritten before build. BG-R23 (the compare) holds either way.
+Roshan chose Apply as a host step on 2026-12-10 (design question 1); Undo apply stays on the later list.
 
 **BG-R22.** WHEN the owner decides APPROVED on a job in `review` THE SYSTEM SHALL set the job `applying`, answer the decision at once, and run the apply as a host step (no model call) only when the main Space has no live task, otherwise in the same pass that starts queued work once the Space frees.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new), `a-background-job-waits-for-the-main-task-before-applying` (new)
-Status: pending (open Q1)
+Status: pending
 
 **BG-R24.** WHEN the apply finds one or more conflicts THE SYSTEM SHALL write no file, set the job back to `review`, reopen the gate with the new changed-file and conflict lists, keep `review_at` and the 7-day expiry unchanged, and emit `vam.v1.background.review_ready` again.
 Scenario: `a-background-job-that-conflicts-is-not-applied` (new)
-Status: pending (open Q1)
+Status: pending
 
 **BG-R25.** WHEN the apply writes files THE SYSTEM SHALL write the new manifest first, record the snapshot, and move the main Space's HEAD last only if it still equals the HEAD the apply read (recomputing otherwise), so a crash leaves the main Space either unchanged or fully applied and the job `applying`, which vamd retries on start.
 Unit test: `apply_moves_head_last_and_retries` (new)
-Status: pending (open Q1)
+Status: pending
 
 **BG-R26.** WHEN the apply moves HEAD THE SYSTEM SHALL set the job `applied` with `decided_at`, write the host record in the main thread (BG-R36), emit `vam.v1.background.applied` with the files count, move the board step (BG-R34), and drop the copy (BG-R14); a later Stop on the main thread rolls back only to that later task's start, so it does not undo the apply.
 Scenario: `a-background-job-comes-back-for-review-and-applies` (new)
-Status: pending (open Q1)
+Status: pending
 
 **BG-R27.** WHEN the owner may no longer run the job's agent (agent removed or access revoked) THE SYSTEM SHALL refuse APPROVED on its review gate with the gate left open and the reason on the card, and still take REJECTED.
 Unit test: `revoked_agent_job_can_only_be_discarded` (new)
-Status: pending (open Q1)
+Status: pending
 
 ### Discard, expiry and erase
 

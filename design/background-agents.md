@@ -1,6 +1,6 @@
 # Background agents (harness lane 7)
 
-Status: approved (coordinator, under Roshan's harness delegation, 2026-12-10; questions 2 to 6 as recommended); question 1 (Apply as a host step) waits on Roshan · lane `feat/background-agents` (cut from `feat/task-board` until that lane is on main) · spec code `BG` · specs at `spec/features/background-agents/`
+Status: approved (coordinator, under Roshan's harness delegation, 2026-12-10; questions 2 to 6 as recommended); question 1: Roshan chose Apply as a host step, Undo apply later (2026-12-10) · lane `feat/background-agents` (cut from `feat/task-board` until that lane is on main) · spec code `BG` · specs at `spec/features/background-agents/`
 Read against VAM `feat/task-board` `7caedeb` (main `b38f34d` plus the task board).
 Scope: [Better VAM harness: scope](https://claude.ai/artifact/UtYHfvBmGKd7cHVz2D9amw), lane 7, and the earlier [Background agents scope](https://claude.ai/artifact/HKGbjfUmEkQv2Tr2m8URmS) (approved: 2 live per Space, 4 per person, unreviewed copies expire after 7 days). Research: `resourceful-harness/research/5`.
 
@@ -165,7 +165,7 @@ A step named by `background_start` gets `assignee = background` and link `backgr
 | Delegation (primary agent) | **Builds on**: same child-run start and depth-one rule; `origin_kind` gains `background` |
 | Approvals and gates | **Extends**: a host-made gate on a run that reached its final reply |
 | Task board (TB) | **Builds on**: uses the reserved `background` assignee; no new state (uses `blocked` + host line) |
-| Background agents scope: "Apply is a normal turn, Stop can undo it" | **Deviates**, *Your choice*: Apply is a host step (no model, no tokens), recorded in the main thread; it is not undone by Stop. See question 1 |
+| Background agents scope: "Apply is a normal turn, Stop can undo it" | **Deviates**, approved by Roshan 2026-12-10: Apply is a host step (no model, no tokens), recorded in the main thread; it is not undone by Stop. Undo apply is tracked for later |
 | Background agents scope: tools `background_apply`, `background_discard` | **Deferred** (later, tracked): BG1 keeps Apply with the person only |
 | Long work design | **Unchanged**: workers and background processes stay later |
 
@@ -190,4 +190,4 @@ Later, tracked: `background_apply` / `background_discard` for the primary agent 
 
 ## 10. Please confirm
 
-Approved by the coordinator on 2026-12-10 with questions 2 to 6 as recommended. Question 1 is with Roshan.
+Approved by the coordinator on 2026-12-10 with questions 2 to 6 as recommended. Roshan chose the host step for question 1 on 2026-12-10.
