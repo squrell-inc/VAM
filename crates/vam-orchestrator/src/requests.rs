@@ -65,6 +65,8 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         CREATE INDEX IF NOT EXISTS idx_requests_thread ON requests(to_space_id, to_thread_id);
         ",
     )?;
+    // The board step the agent named in `ask_person` (TB-R24), set when it was linked.
+    crate::spaces::add_column_if_missing(connection, "requests", "plan_step", "TEXT")?;
     Ok(())
 }
 
@@ -446,6 +448,8 @@ pub fn end_request(
     };
     match ended {
         Some(row) => {
+            // A step linked to this request moves from this row (TB-R30).
+            crate::task_board::on_request_end(store, &row);
             emit_end_card(store, &row);
             queue_reply_report(store, request_id);
             Ok(Ended::Now(row))
@@ -1343,6 +1347,11 @@ mod tests {
 
     /// An asking run with its thread, and a request from it to `to`.
     fn ask(store: &SqliteWorkflowStore, run: &str, to: &str) -> String {
+        ask_step(store, run, to, None)
+    }
+
+    /// [`ask`], with a two step board on the asking thread and `step` named in the call.
+    fn ask_step(store: &SqliteWorkflowStore, run: &str, to: &str, step: Option<&str>) -> String {
         {
             let c = store.connection.lock().unwrap();
             c.execute(
@@ -1365,20 +1374,42 @@ mod tests {
             c.execute(
                 "INSERT OR IGNORE INTO threads (space_id, thread_id, label, state, created_via, \
                  created_at) VALUES (?1, 'th_asking', 't', 'live', 'api', 1)",
-                [space],
+                [&space],
             )
             .unwrap();
+            drop(c);
+            if step.is_some() {
+                let todos = vam_spec::call_check::check_todo_items(&serde_json::json!({"todos": [
+                    {"id": "1", "content": "get the figures", "status": "pending"},
+                    {"id": "2", "content": "write them up", "status": "pending"},
+                ]}))
+                .unwrap();
+                let scope = crate::task_board::BoardScope {
+                    space_id: space,
+                    thread_id: "th_asking".into(),
+                    run_id: run.into(),
+                };
+                crate::task_board::apply_todo_write(store, &scope, &todos).unwrap();
+            }
         }
-        let out: serde_json::Value = serde_json::from_str(
-            &crate::ask_person::run_with_limits(
-                store,
-                run,
-                &args(to, "Please send the Q3 figures"),
-                &crate::ask_person::Limits::default(),
-            )
-            .unwrap(),
+        let mut call = args(to, "Please send the Q3 figures");
+        if let Some(step) = step {
+            call.fields.insert(
+                "step".to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(step.to_string())),
+                },
+            );
+        }
+        let text = crate::ask_person::run_with_limits(
+            store,
+            run,
+            &call,
+            &crate::ask_person::Limits::default(),
         )
         .unwrap();
+        let json = text.lines().next().unwrap();
+        let out: serde_json::Value = serde_json::from_str(json).unwrap();
         out["requestId"].as_str().unwrap().to_string()
     }
 
@@ -1421,6 +1452,133 @@ mod tests {
             text: "Here they are".into(),
             run: "run-ada".into(),
         }
+    }
+
+    fn board_of(store: &SqliteWorkflowStore, row: &RequestRow) -> crate::task_board::Board {
+        crate::task_board::read_board(store, &row.from_space_id, &row.from_thread_id)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn host_lines(store: &SqliteWorkflowStore) -> Vec<(String, String, String)> {
+        store
+            .read_outbox(0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event_type == crate::task_board::EVENT_STEP)
+            .map(|e| serde_json::from_str::<serde_json::Value>(&e.payload).unwrap())
+            .filter(|p| p["by"] == "host")
+            .map(|p| {
+                (
+                    p["from"].as_str().unwrap_or("").to_string(),
+                    p["to"].as_str().unwrap().to_string(),
+                    p["line"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn request_ends_move_the_step() {
+        let secret = "the colleague's own words";
+        let cases = [
+            (replied(), "completed", Some("Step 1: Ada Rao replied")),
+            (
+                End::Declined {
+                    reason: Some(secret.into()),
+                    run: "run-ada".into(),
+                },
+                "blocked",
+                Some("Step 1 blocked: Ada Rao declined"),
+            ),
+            (
+                End::Expired,
+                "blocked",
+                Some("Step 1 blocked: Ada Rao request expired"),
+            ),
+            // A request the system closes leaves the step as it is.
+            (End::Closed, "in_progress", None),
+        ];
+        for (end, state, line) in cases {
+            let store = world();
+            let id = ask_step(&store, "run-1", "ada", Some("1"));
+            let row = row_of(&store, &id);
+            let board = board_of(&store, &row);
+            let step = &board.steps[0];
+            assert_eq!(step.link, Some(("request".to_string(), id.clone())));
+            assert_eq!(step.state, "in_progress");
+            assert_eq!(step.assignee, "person:ada");
+            assert_eq!(board.steps[1].link, None, "only the named step is linked");
+            let stored: Option<String> = store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT plan_step FROM requests WHERE request_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(stored.as_deref(), Some("1"));
+            let version = board.version;
+            end_request(&store, &id, end).unwrap();
+            let after = board_of(&store, &row);
+            assert_eq!(after.steps[0].state, state);
+            assert_eq!(
+                after.steps[0].agent_state, "pending",
+                "the agent's tick is kept apart"
+            );
+            let lines = host_lines(&store);
+            match line {
+                Some(line) => {
+                    assert_eq!(after.version, version + 1);
+                    let last = lines.last().unwrap();
+                    assert_eq!((last.1.as_str(), last.2.as_str()), (state, line));
+                    assert!(lines.iter().all(|l| !l.2.contains(secret)));
+                }
+                None => assert_eq!(after.version, version),
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_not_on_the_board_leaves_the_request_unlinked() {
+        let store = world();
+        let id = ask_step(&store, "run-1", "ada", Some("9"));
+        let row = row_of(&store, &id);
+        let board = board_of(&store, &row);
+        assert!(board.steps.iter().all(|s| s.link.is_none()));
+        assert_eq!(board.version, 1);
+        let stored: Option<String> = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT plan_step FROM requests WHERE request_id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, None);
+        // The tool result gets its own line.
+        let mut call = args("ada", "A second, different request");
+        call.fields.insert(
+            "step".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("9".into())),
+            },
+        );
+        let text = crate::ask_person::run_with_limits(
+            &store,
+            "run-1",
+            &call,
+            &crate::ask_person::Limits::default(),
+        )
+        .unwrap();
+        assert!(
+            text.ends_with("\nstep \"9\" is not on the board, not linked"),
+            "{text}"
+        );
     }
 
     #[test]

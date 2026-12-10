@@ -1,0 +1,18 @@
+piece: agent-that-plans-and-asks-colleagues
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Assistant that keeps a board and asks colleagues for steps
+    description: Assistant offered run, todo_write and ask_person (every request asks the person first)
+    role: Tester
+    systemInstructions: Keep your plan with todo_write and ask the tagged person with ask_person, naming the step. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:run", decision: allow }
+          - { target: "builtin:todo_write", decision: allow }
+          - { target: "builtin:ask_person", decision: ask }

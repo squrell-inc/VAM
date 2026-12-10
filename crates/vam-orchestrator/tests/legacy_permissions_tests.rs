@@ -264,6 +264,32 @@ fn string_fields(pairs: &[(&str, &str)]) -> Struct {
     args
 }
 
+/// One valid step: the host call check (TB-R1..R5) now refuses a `todos` that is not a list.
+fn todo_write_args() -> Struct {
+    use prost_types::{value::Kind, ListValue, Value};
+    let mut item = Struct::default();
+    for (key, value) in [("id", "1"), ("content", "check"), ("status", "pending")] {
+        item.fields.insert(
+            key.to_string(),
+            Value {
+                kind: Some(Kind::StringValue(value.to_string())),
+            },
+        );
+    }
+    let mut args = Struct::default();
+    args.fields.insert(
+        "todos".to_string(),
+        Value {
+            kind: Some(Kind::ListValue(ListValue {
+                values: vec![Value {
+                    kind: Some(Kind::StructValue(item)),
+                }],
+            })),
+        },
+    );
+    args
+}
+
 fn execute_args(tool: &str) -> Option<Struct> {
     match tool {
         "read_file" | "delete_file" | "glob" | "grep" => {
@@ -277,7 +303,7 @@ fn execute_args(tool: &str) -> Option<Struct> {
             ("path", WORKSPACE_FILE),
             ("new_string", "hello"),
         ])),
-        "todo_write" => Some(string_fields(&[("todos", "[]")])),
+        "todo_write" => Some(todo_write_args()),
         "query_db" => Some(string_fields(&[("query", "SELECT id FROM facts")])),
         _ => None,
     }

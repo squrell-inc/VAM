@@ -26,6 +26,8 @@ pub enum Kind {
     Agents,
     Personal,
     Space,
+    /// HP-R22: the person's pages in this Space, answered by vamd.
+    Pages,
 }
 
 impl Kind {
@@ -35,6 +37,7 @@ impl Kind {
             Kind::Agents => "agents",
             Kind::Personal => "personal",
             Kind::Space => "space",
+            Kind::Pages => "pages",
         }
     }
 
@@ -49,6 +52,7 @@ impl Kind {
             "agents" => Some(Kind::Agents),
             "personal" => Some(Kind::Personal),
             "space" => Some(Kind::Space),
+            "pages" => Some(Kind::Pages),
             _ => None,
         }
     }
@@ -88,7 +92,7 @@ pub fn kinds_from_inputs(inputs: Option<&prost_types::Struct>) -> Vec<Kind> {
         })
         .unwrap_or("");
     let mut kinds = vec![Kind::Run];
-    for kind in [Kind::Agents, Kind::Personal, Kind::Space] {
+    for kind in [Kind::Agents, Kind::Personal, Kind::Space, Kind::Pages] {
         if text.split(',').any(|w| w.trim() == kind.as_str()) {
             kinds.push(kind);
         }
@@ -204,6 +208,11 @@ fn description_with(kinds: &[Kind], recall: bool) -> String {
             " kind space: what people in this Space told any agent here, readable by everyone in the Space; pass query (required).",
         );
     }
+    if kinds.contains(&Kind::Pages) {
+        text.push_str(
+            " kind pages: the person's pages in this Space, newest first; pass query to filter by title, or no query to list them.",
+        );
+    }
     text.push_str(" Read-only.");
     text
 }
@@ -300,6 +309,7 @@ pub fn unavailable_text(kind: Kind) -> &'static str {
         Kind::Personal => "memory_unavailable: personal memory is not available right now; carry on without it and ask the person if you need the detail",
         Kind::Space => "memory_unavailable: Space memory is not available right now; carry on without it",
         Kind::Run => RUN_UNAVAILABLE,
+        Kind::Pages => "memory_unavailable: the page list is not available right now; carry on without it",
         _ => "memory_unavailable: agent search is not available right now; try again later",
     }
 }
@@ -396,7 +406,9 @@ pub fn check_args(args: &Value, offered: &[Kind]) -> Result<Request, String> {
         Some(Value::String(id)) if !id.is_empty() => Some(id.clone()),
         Some(_) => return Err(bad("open must be a call id")),
     };
-    if query.is_some() == open.is_some() {
+    // HP-R22: `pages` may list with no query.
+    let list_pages = kind == Kind::Pages && query.is_none() && open.is_none();
+    if query.is_some() == open.is_some() && !list_pages {
         return Err(bad("give exactly one of query and open"));
     }
     let offset = int_arg(args, "offset", 0, i64::MAX)?;
@@ -430,7 +442,11 @@ pub fn check_args(args: &Value, offered: &[Kind]) -> Result<Request, String> {
             query,
             limit: limit.unwrap_or(DEFAULT_LIMIT),
         },
-        _ => unreachable!("exactly one of open and query"),
+        (None, None) => Request::Host {
+            kind,
+            query: String::new(),
+            limit: limit.unwrap_or(DEFAULT_LIMIT),
+        },
     })
 }
 
@@ -1027,5 +1043,33 @@ mod tests {
         // Nothing added by vamd: the VM's list, unfenced, as today.
         let only = recall_answer(&s, &q, Ok(json!({"results": []}).to_string()));
         assert!(only.starts_with("{\"results\""), "{only}");
+    }
+
+    #[test]
+    fn pages_kind_takes_an_optional_query() {
+        let offered = [Kind::Run, Kind::Pages];
+        assert!(matches!(
+            check_args(&json!({"kind":"pages"}), &offered),
+            Ok(Request::Host {
+                kind: Kind::Pages,
+                ..
+            })
+        ));
+        assert!(matches!(
+            check_args(&json!({"kind":"pages","query":"sales"}), &offered),
+            Ok(Request::Host {
+                kind: Kind::Pages,
+                ..
+            })
+        ));
+        assert!(check_args(&json!({"kind":"pages","open":"c1"}), &offered).is_err());
+        assert!(check_args(&json!({"kind":"run"}), &offered).is_err());
+        let unoffered = check_args(&json!({"kind":"pages"}), &[Kind::Run]).unwrap_err();
+        assert!(unoffered.starts_with("memory_kind_unavailable"));
+        let spec = tool_spec(&offered).unwrap();
+        assert!(spec.input_schema_json.contains("\"pages\""));
+        assert!(spec
+            .description
+            .contains("kind pages: the person's pages in this Space"));
     }
 }

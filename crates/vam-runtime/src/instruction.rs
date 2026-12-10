@@ -238,7 +238,7 @@ pub fn environment_guidance_with(tools: &[ToolSpec], reminders: bool) -> String 
 }
 
 /// One line, only when `post_message` is in the tool list.
-const PROGRESS_GUIDANCE: &str = "## Progress\n\nOn a long task, post a short progress message with `post_message` now and then, so the user can follow along.";
+const PROGRESS_GUIDANCE: &str = "## Progress\n\nPost a short `post_message` when something surprising turns up. vamd shows your step changes itself, so you do not need to post each one.";
 
 fn environment_guidance_base(tools: &[ToolSpec], reminders: bool) -> String {
     let has_file = has_file_tool(tools);

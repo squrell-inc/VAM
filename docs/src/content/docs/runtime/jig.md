@@ -96,8 +96,9 @@ file holds a frame and a generator rule: one form element per property
 A task can tell the user how it is going while it works.
 
 - `post_message {text}` posts a short plain-text progress message (at most 4 KiB).
-  It is always offered. The system prompt asks the model to post one now and then
-  on a long task.
+  It is always offered. The system prompt asks the model to post one when
+  something surprising turns up, and says that vamd shows the agent's to-do step
+  changes itself (see [Tools](/runtime/tools/#todo_write-and-the-task-board)).
 - `show {jig, data}` shows a built-in card. The only one built is
   `vam.progress` (`{label, done, total, message?, card_id?}`, at most 16 KiB of
   data). It is offered only when the run turns the harness switch `human.jig` on

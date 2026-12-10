@@ -2705,6 +2705,65 @@ async fn create_run_valid_traceparent_is_accepted() {
     );
 }
 
+/// TB-R40: a run is placed (App and Space stamped) before its first event is stored, so a
+/// shared App's `run.created` or `model.resolved` can never reach a stream that is not allowed
+/// to see them. A trigger on the outbox records what the run row said at each insert.
+#[tokio::test]
+async fn a_started_run_is_placed_before_its_first_event_is_stored() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let dir = tempfile::tempdir().expect("db dir");
+    let db = dir.path().join("placed-first.db");
+    let store = Arc::new(SqliteWorkflowStore::open(&db).unwrap());
+    store.initialize_catalog_schema().unwrap();
+    let secret = mint_api_key_secret();
+    let scopes: Vec<String> = BOOTSTRAP_SCOPES.iter().map(|s| s.to_string()).collect();
+    store
+        .set_user_role(vam_orchestrator::users::LOCAL_USER_ID, UserRole::Operator)
+        .unwrap();
+    store
+        .create_api_key("test-key", "test", &secret, "User::\"tester\"", &scopes)
+        .unwrap();
+    seed_test_playbook(&store);
+    let spy = rusqlite::Connection::open(&db).unwrap();
+    spy.execute_batch(
+        "CREATE TABLE outbox_spy (event_type TEXT, space_id TEXT, app_id TEXT);
+         CREATE TRIGGER outbox_spy_t AFTER INSERT ON workflow_outbox
+         BEGIN
+             INSERT INTO outbox_spy
+                 SELECT NEW.event_type, space_id, app_id FROM runs WHERE run_id = NEW.run_id;
+         END;",
+    )
+    .unwrap();
+    let app = test_app(app_state_http_only(store));
+    save_run_fixture_agent(&app, &secret, serde_json::json!({}), "fixture-agent").await;
+    let run_body = create_run_body(
+        "urn:vam:run:local.vam.dev/acme/run-placed-first",
+        "run-idem-placed-first",
+    );
+    let (status, body) =
+        post_json(&app, "/v1/runs", &secret, "run-idem-placed-first", run_body).await;
+    assert!(status.is_success(), "{body}");
+    let mut stmt = spy
+        .prepare("SELECT event_type, space_id FROM outbox_spy ORDER BY rowid")
+        .unwrap();
+    let seen: Vec<(String, Option<String>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        seen.iter().any(|(t, _)| t.ends_with("model.resolved")),
+        "the start stores model.resolved: {seen:?}"
+    );
+    for (event, space) in &seen {
+        assert!(
+            space.as_deref().is_some_and(|s| !s.is_empty()),
+            "{event} was stored before the run was placed: {seen:?}"
+        );
+    }
+}
+
 #[test]
 fn extract_http_traceparent_drops_invalid() {
     let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -14275,4 +14334,55 @@ async fn mentions_are_checked_in_one_message_and_stored_deduplicated() {
     let rows = store.list_inbox_messages(INBOX_RUN).unwrap();
     assert_eq!(rows[2].mode, "QUEUE");
     assert_eq!(rows[2].mention_ids(), vec![ada.clone()]);
+}
+
+/// `GET /v1/runs/{id}/status` has the run read's auth (TB-R33): 401 without a credential, 403
+/// for a key without `runs:write`, 404 for another person's run, 200 for the owner.
+#[tokio::test]
+async fn run_status_route_has_the_run_reads_auth() {
+    let _process = PROCESS_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let alice = mint_user_key(&store, "alice", UserRole::Member, MEMBER_SCOPES);
+    let _bob = mint_user_key(&store, "bob", UserRole::Member, MEMBER_SCOPES);
+    let reader = mint_user_key(&store, "carol", UserRole::Operator, &["node:read"]);
+    let mut runs = Vec::new();
+    for owner in ["alice", "bob"] {
+        let run = format!("urn:vam:run:local.vam.dev/acme/run-{owner}");
+        store
+            .persist_run_spec_with_owner(
+                &run,
+                "{}",
+                None,
+                "urn:vam:agent:x",
+                None,
+                &format!("User::\"{owner}\""),
+                owner,
+            )
+            .unwrap();
+        runs.push(format!("/v1/runs/{}/status", encode_run_path(&run)));
+    }
+    let app = test_app(app_state_http_only(store));
+    let status_of = |req: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap().status() }
+    };
+    let unauthenticated = Request::builder()
+        .method("GET")
+        .uri(&runs[0])
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(status_of(unauthenticated).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        status_of(bearer_get(&runs[0], &reader)).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status_of(bearer_get(&runs[1], &alice)).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        status_of(bearer_get(&runs[0], &alice)).await,
+        StatusCode::OK
+    );
 }

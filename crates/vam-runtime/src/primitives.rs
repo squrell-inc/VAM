@@ -857,14 +857,17 @@ struct TodoItem {
     id: String,
     content: String,
     status: String,
+    /// `self` when absent; a file written before the task board has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 fn todo_write(args: &Struct) -> Result<String, String> {
-    let todos_val = args.fields.get("todos").ok_or_else(|| {
-        "todo_write requires 'todos' array with objects {id, content, status}".to_string()
-    })?;
-
-    let items = parse_todo_items(todos_val)?;
+    // The same check vamd runs before it mirrors the call onto the board (TB-R1 to R5): a bad
+    // state, assignee or size refuses the whole call and nothing is written.
+    let items = parse_todo_items(args).map_err(|e| e.message().to_string())?;
     let todo_path = resolve_jailed_path(TODO_FILE, true)?;
     if let Some(parent) = todo_path.parent() {
         fs::create_dir_all(parent)
@@ -882,8 +885,18 @@ fn todo_write(args: &Struct) -> Result<String, String> {
         }
     }
 
+    // The file is per workspace, so threads of one Space share it while the host board is per
+    // thread (TB-R5). The cap applies to net growth only: a call that adds no new id is always
+    // allowed, even when another thread (or an older build) left the file over the cap.
+    let mut adds_new_id = false;
     for item in items {
+        adds_new_id |= !existing.contains_key(&item.id);
         existing.insert(item.id.clone(), item);
+    }
+    if adds_new_id && existing.len() > vam_spec::call_check::TODO_STEPS_MAX {
+        return Err(vam_spec::call_check::todo_board_full_error(existing.len())
+            .message()
+            .to_string());
     }
 
     let mut merged: Vec<TodoItem> = existing.into_values().collect();
@@ -895,65 +908,35 @@ fn todo_write(args: &Struct) -> Result<String, String> {
         .map_err(|e| format!("failed to write todos file: {}", e))?;
 
     Ok(format!(
-        "Merged {} todo item(s) into {}",
+        "{}{} todo item(s) into {}",
+        vam_spec::call_check::TODO_WRITE_OK_PREFIX,
         merged.len(),
         TODO_FILE
     ))
 }
 
-fn parse_todo_items(value: &prost_types::Value) -> Result<Vec<TodoItem>, String> {
-    let list = match &value.kind {
-        Some(prost_types::value::Kind::ListValue(l)) => &l.values,
-        _ => {
-            return Err("'todos' must be an array".to_string());
-        }
-    };
-
-    let mut items = Vec::new();
-    for entry in list {
-        let fields = match &entry.kind {
-            Some(prost_types::value::Kind::StructValue(s)) => &s.fields,
-            _ => return Err("each todo must be an object".to_string()),
-        };
-        let id = fields
-            .get("id")
-            .and_then(|v| {
-                if let Some(prost_types::value::Kind::StringValue(s)) = &v.kind {
-                    Some(s.clone())
-                } else {
-                    None
-                }
-            })
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "todo item requires non-empty 'id'".to_string())?;
-        let content = fields
-            .get("content")
-            .and_then(|v| {
-                if let Some(prost_types::value::Kind::StringValue(s)) = &v.kind {
-                    Some(s.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_default();
-        let status = fields
-            .get("status")
-            .and_then(|v| {
-                if let Some(prost_types::value::Kind::StringValue(s)) = &v.kind {
-                    Some(s.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| "pending".to_string());
-        items.push(TodoItem {
-            id,
-            content,
-            status,
-        });
-    }
-    Ok(items)
+fn parse_todo_items(args: &Struct) -> Result<Vec<TodoItem>, vam_spec::call_check::CallError> {
+    let value = vam_spec::harness::struct_to_json(args);
+    let steps = vam_spec::call_check::check_todo_items(&value)?;
+    Ok(steps
+        .into_iter()
+        .map(|step| TodoItem {
+            id: step.id,
+            content: step.content,
+            status: step.status.to_string(),
+            assignee: (step.assignee != "self").then_some(step.assignee),
+            note: step.note,
+        })
+        .collect())
 }
+
+/// Tool text for `todo_write` (TB-R6): when to plan and how to keep the list.
+const TODO_WRITE_DESCRIPTION: &str = "Keep your task list in .vam/agent/todos.json, merged by id. \
+Plan with it when the job has 3 or more steps, several asks or long work. Keep one step \
+`in_progress` at a time and tick each step as it ends. `status` is pending, in_progress, blocked, \
+completed or canceled. Set `assignee` (self, background, agent:<name> or person:<user id>) when \
+someone else does a step. Use `blocked` with a `note` saying what it waits on. A step's `content` \
+is at most 500 characters, its `note` at most 200, and the list holds at most 50 steps.";
 
 pub fn builtin_tool_specs() -> Vec<ToolSpec> {
     reserved_builtin_tool_names()
@@ -1001,8 +984,8 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     SideEffectClass::MutableLocal as i32,
                 ),
                 "todo_write" => (
-                    "Merge todos by id into .vam/agent/todos.json.",
-                    r#"{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"content":{"type":"string"},"status":{"type":"string"}},"required":["id","content","status"]}}},"required":["todos"]}"#,
+                    TODO_WRITE_DESCRIPTION,
+                    r#"{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"content":{"type":"string","maxLength":500},"status":{"type":"string","description":"pending, in_progress, blocked, completed or canceled"},"assignee":{"type":"string","description":"self, background, agent:<name> or person:<user id>"},"note":{"type":"string","maxLength":200}},"required":["id","content","status"]}}},"required":["todos"]}"#,
                     SideEffectClass::MutableLocal as i32,
                 ),
                 "view_page" => (
@@ -1773,5 +1756,183 @@ mod tests {
             builtin_digest("read_file"),
             vam_spec::validation::builtin_tool_digest("read_file")
         );
+    }
+
+    fn todo_call(items: Vec<Vec<(&str, &str)>>) -> Struct {
+        let values = items
+            .into_iter()
+            .map(|fields| Value {
+                kind: Some(prost_types::value::Kind::StructValue(Struct {
+                    fields: fields
+                        .into_iter()
+                        .map(|(k, v)| string_field(k, v))
+                        .collect(),
+                })),
+            })
+            .collect();
+        let mut args = Struct::default();
+        args.fields.insert(
+            "todos".into(),
+            Value {
+                kind: Some(prost_types::value::Kind::ListValue(
+                    prost_types::ListValue { values },
+                )),
+            },
+        );
+        args
+    }
+
+    fn stored_todos(ws: &std::path::Path) -> Vec<TodoItem> {
+        serde_json::from_str(&fs::read_to_string(ws.join(".vam/agent/todos.json")).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn todo_write_accepts_assignee_and_note() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let args = todo_call(vec![
+            vec![("id", "1"), ("content", "first"), ("status", "pending")],
+            vec![
+                ("id", "2"),
+                ("content", "second"),
+                ("status", "blocked"),
+                ("assignee", "agent:finance"),
+                ("note", "waits on the export"),
+            ],
+        ]);
+        execute_builtin("todo_write", Some(&args)).unwrap();
+        let stored = stored_todos(&ws);
+        assert_eq!(stored[0].assignee, None);
+        assert_eq!(stored[1].assignee.as_deref(), Some("agent:finance"));
+        assert_eq!(stored[1].note.as_deref(), Some("waits on the export"));
+        assert_eq!(stored[1].status, "blocked");
+    }
+
+    #[test]
+    fn todo_write_stores_the_canonical_state_and_refuses_a_bad_call_whole() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let args = todo_call(vec![
+            vec![("id", "1"), ("content", "a"), ("status", "done")],
+            vec![("id", "2"), ("content", "b"), ("status", "cancelled")],
+            vec![("id", "3"), ("content", "c"), ("status", "todo")],
+        ]);
+        execute_builtin("todo_write", Some(&args)).unwrap();
+        let states: Vec<String> = stored_todos(&ws).into_iter().map(|t| t.status).collect();
+        assert_eq!(states, ["completed", "canceled", "pending"]);
+
+        // One bad item: nothing of the call is written.
+        let before = fs::read_to_string(ws.join(".vam/agent/todos.json")).unwrap();
+        let bad = todo_call(vec![
+            vec![("id", "1"), ("content", "changed"), ("status", "pending")],
+            vec![("id", "9"), ("content", "x"), ("status", "failed")],
+        ]);
+        let err = execute_builtin("todo_write", Some(&bad)).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("in_progress, blocked, completed, canceled"));
+        assert_eq!(
+            fs::read_to_string(ws.join(".vam/agent/todos.json")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn todo_write_caps_the_merged_file_at_50_steps() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let ids: Vec<String> = (0..50).map(|n| n.to_string()).collect();
+        let args = todo_call(
+            ids.iter()
+                .map(|id| vec![("id", id.as_str()), ("content", "c"), ("status", "pending")])
+                .collect(),
+        );
+        execute_builtin("todo_write", Some(&args)).unwrap();
+        // Updating an existing step stays inside the cap; a 51st step does not.
+        let update = todo_call(vec![vec![
+            ("id", "7"),
+            ("content", "d"),
+            ("status", "completed"),
+        ]]);
+        execute_builtin("todo_write", Some(&update)).unwrap();
+        let extra = todo_call(vec![vec![
+            ("id", "x"),
+            ("content", "c"),
+            ("status", "pending"),
+        ]]);
+        let err = execute_builtin("todo_write", Some(&extra)).unwrap_err();
+        assert!(err.to_string().contains("limited to 50 steps"), "{err}");
+        assert_eq!(stored_todos(&ws).len(), 50);
+    }
+
+    #[test]
+    fn todo_write_over_cap_file_allows_updates_of_existing_ids_only() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        // A file another thread (or an older build) left with 52 steps.
+        let seeded: Vec<TodoItem> = (0..52)
+            .map(|n| TodoItem {
+                id: format!("{n:02}"),
+                content: "c".into(),
+                status: "pending".into(),
+                assignee: None,
+                note: None,
+            })
+            .collect();
+        fs::create_dir_all(ws.join(".vam/agent")).unwrap();
+        fs::write(
+            ws.join(".vam/agent/todos.json"),
+            serde_json::to_string_pretty(&seeded).unwrap(),
+        )
+        .unwrap();
+        // Completing or canceling an id already in the file is allowed, and keeps every other step.
+        let update = todo_call(vec![
+            vec![("id", "03"), ("content", "d"), ("status", "completed")],
+            vec![("id", "04"), ("content", "d"), ("status", "canceled")],
+        ]);
+        execute_builtin("todo_write", Some(&update)).unwrap();
+        let stored = stored_todos(&ws);
+        assert_eq!(stored.len(), 52);
+        assert_eq!(stored[3].status, "completed");
+        assert_eq!(stored[4].status, "canceled");
+        // A call that adds a new id is refused, even beside an update of an existing id.
+        let grow = todo_call(vec![
+            vec![("id", "05"), ("content", "d"), ("status", "completed")],
+            vec![("id", "new"), ("content", "c"), ("status", "pending")],
+        ]);
+        let err = execute_builtin("todo_write", Some(&grow)).unwrap_err();
+        assert!(err.to_string().contains("limited to 50 steps"), "{err}");
+        let stored = stored_todos(&ws);
+        assert_eq!(stored.len(), 52, "a refused call writes nothing");
+        assert_eq!(stored[5].status, "pending");
+    }
+
+    #[test]
+    fn todo_write_description_has_plan_rules() {
+        let spec = builtin_tool_specs()
+            .into_iter()
+            .find(|s| s.name == "todo_write")
+            .unwrap();
+        for phrase in [
+            "3 or more steps",
+            "several asks",
+            "long work",
+            "one step",
+            "in_progress",
+            "tick each step",
+            "assignee",
+            "blocked",
+            "note",
+        ] {
+            assert!(spec.description.contains(phrase), "missing '{phrase}'");
+        }
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        let props = &schema["properties"]["todos"]["items"]["properties"];
+        assert!(props.get("assignee").is_some() && props.get("note").is_some());
+        let required = schema["properties"]["todos"]["items"]["required"]
+            .as_array()
+            .unwrap();
+        assert_eq!(required.len(), 3, "assignee and note stay optional");
     }
 }

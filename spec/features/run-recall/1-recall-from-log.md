@@ -4,7 +4,8 @@ code: RC
 lane: run-recall (branch feat/run-recall)
 phase: RC1
 title: Recall from the log
-status: verified
+status: shipped
+shipped_on: 2026-12-10 (release PR to main)
 approved_by: coordinator for Roshan (harness drive), 2026-12-10; RC-R5 scope picked by Roshan on the design card, 2026-12-10
 design: design/run-recall.md (sections 2 to 7, 8 row RC1, 9 answers 2 to 5)
 new_routes: []

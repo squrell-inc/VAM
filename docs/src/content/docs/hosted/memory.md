@@ -25,6 +25,8 @@ proves:
   - ingest-is-never-offered-to-the-model
   - a-shared-app-run-keeps-no-episode
   - a-message-with-a-secret-is-not-kept
+  - the-assistant-recalls-what-the-person-said-mid-task
+  - a-steer-in-a-shared-app-keeps-no-episode
   - brokers/vam-memory/src/ingest.rs::secret_shaped_text_is_refused_whole
   - brokers/vam-memory/src/ingest.rs::text_over_4000_chars_is_refused
   - brokers/vam-memory/src/ingest.rs::episode_memory_off_refuses
@@ -184,17 +186,18 @@ At run start `vamd` calls the broker's `OnRequest` hook, and the broker answers 
 
 ## Episodes
 
-When a run that a person started ends, `vamd` sends that person's own message to the broker's `ingest` export, and the broker keeps it as an **episode**, so a later conversation can find what the person said. An episode is one row of lobe `episode` beside the facts, found by `memory {kind: personal}` and marked `category: "episode"` (never pinned).
+When a run that a person started ends (and, for a message sent to the running task, when the task has taken it in), `vamd` sends that person's own message to the broker's `ingest` export, and the broker keeps it as an **episode**, so a later conversation can find what the person said. An episode is one row of lobe `episode` beside the facts, found by `memory {kind: personal}` and marked `category: "episode"` (never pinned).
 
-**What is kept.** The message that started the run (the run's `prompt` input), verbatim apart from trimming, with the time the run was created as its date. It is kept per person and agent, in the personal scope, with the ids `vamd` stamps on the call. Nothing else is kept: no tool, web or model text, no file, no answer typed inside a run.
+**What is kept.** The message that started the run (the run's `prompt` input), verbatim apart from trimming, with the time the run was created as its date. Also each message the person sends to the running task (a steer), kept when the task has taken it in: the words as typed (a tag such as `@Maya` stays as typed), with the time it was received as its date, under the same rules as the first message and only when the steer is the run's own person's. The steer is sent in the background, so it never slows the task; a retried acknowledgement keeps one episode, not two. It is kept per person and agent, in the personal scope, with the ids `vamd` stamps on the call. Nothing else is kept: no tool, web or model text, no file, no answer typed inside a run.
 
 **What is never kept.**
 
 * A run in a shared App. Space memory stays explicit facts only, and episodes are never returned for `scope: space`.
 * A triggered, delegated or report run: no person typed its message.
+* A steer in a shared App, in a triggered, delegated or report run, or from anyone but the run's own person, and a queued message (it starts its own run, whose first message is kept).
 * A run whose `vam.memory` broker is not registered with an enabled approval, or whose message is empty.
 
-**Refusals.** The broker stores nothing, and records no idempotency key, when the message is over 4000 characters (`memory_refused: episode over 4000 chars (locked)`; it is refused whole, not cut), when it looks like a credential as a whole or in any word (`memory_refused: no secrets (locked rule)`, the same check as `remember`), when the 20000-episode cap of the person and agent is reached (`memory_full:`), or when the arguments are bad (`memory_bad_request:`). The run is never affected: `vamd` records the outcome (`ingested`, `refused` or `unavailable`) in the outbox event `vam.v1.memory.ingested`, with no text and no fact id. The receipt has no field for it.
+**Refusals.** The broker stores nothing, and records no idempotency key, when the message is over 4000 characters (`memory_refused: episode over 4000 chars (locked)`; it is refused whole, not cut), when it looks like a credential as a whole or in any word (`memory_refused: no secrets (locked rule)`, the same check as `remember`), when the 20000-episode cap of the person and agent is reached (`memory_full:`), or when the arguments are bad (`memory_bad_request:`). The run is never affected: `vamd` records the outcome (`ingested`, `refused` or `unavailable`) in the outbox event `vam.v1.memory.ingested`, with no text and no fact id, and a `source` of `prompt` (the first message) or `steer` (a message sent to the running task). The receipt has no field for it.
 
 **The `episode_memory` switch.** The optional rules key `episode_memory` (boolean, default `true`, also when a rules file omits it) turns episodes off: with `false`, `ingest` answers `memory_refused: episode memory is off (rules file)`. A value that is not a boolean stops the broker at start.
 

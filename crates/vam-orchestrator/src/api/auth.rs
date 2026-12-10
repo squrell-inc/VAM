@@ -153,7 +153,7 @@ struct Row {
 
 /// Default deny: the only routes an App key may call. One row per route; `OwnApp` matches the
 /// key's own App id. Later phases add rows here and nowhere else.
-fn app_key_allowlist() -> [Row; 12] {
+fn app_key_allowlist() -> [Row; 13] {
     [
         Row {
             method: Method::GET,
@@ -251,6 +251,17 @@ fn app_key_allowlist() -> [Row; 12] {
                 Seg::Lit("events"),
             ],
         },
+        // The run's status lines (TB-R33): the same read as the run itself, so the handler
+        // narrows it to the key's own App's runs.
+        Row {
+            method: Method::GET,
+            segs: &[
+                Seg::Lit("v1"),
+                Seg::Lit("runs"),
+                Seg::RunId,
+                Seg::Lit("status"),
+            ],
+        },
     ]
 }
 
@@ -341,8 +352,14 @@ pub async fn app_key_narrowing_layer(req: Request<Body>, next: Next) -> Response
         None => false,
     };
     if refuse {
-        let err: crate::api::error::ApiError =
-            OrchestratorError::PermissionDenied(APP_KEY_REFUSAL.to_string()).into();
+        // The stream is for signed-in people: its refusal names the reason (TB-R39) and keeps
+        // the standard text after it.
+        let msg = if req.uri().path() == "/v1/stream" {
+            format!("app_keys_not_supported: {APP_KEY_REFUSAL}")
+        } else {
+            APP_KEY_REFUSAL.to_string()
+        };
+        let err: crate::api::error::ApiError = OrchestratorError::PermissionDenied(msg).into();
         return err.into_response();
     }
     next.run(req).await
@@ -677,6 +694,7 @@ mod tests {
                 "GET /v1/runs".to_string(),
                 "GET /v1/runs/{run}".to_string(),
                 "GET /v1/runs/{run}/events".to_string(),
+                "GET /v1/runs/{run}/status".to_string(),
             ]
         );
     }
@@ -693,6 +711,16 @@ mod tests {
         assert!(app_key_allows(
             &Method::GET,
             &format!("/v1/runs/{run}/events"),
+            APP
+        ));
+        assert!(app_key_allows(
+            &Method::GET,
+            &format!("/v1/runs/{run}/status"),
+            APP
+        ));
+        assert!(!app_key_allows(
+            &Method::POST,
+            &format!("/v1/runs/{run}/status"),
             APP
         ));
         assert!(app_key_allows(&Method::POST, "/v1/runs", APP));
@@ -871,7 +899,7 @@ mod tests {
     }
 }
 
-fn extract_bearer(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn extract_bearer(headers: &HeaderMap) -> Option<String> {
     headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

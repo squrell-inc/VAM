@@ -1,9 +1,9 @@
 # Workstream: Run recall
 
 ```yaml
-status: active
+status: shipped
 slug: run-recall
-current_phase: RC1 verified, release next
+current_phase: RC1 shipped
 branch: feat/run-recall
 design_docs:
   - design/run-recall.md                         # approved 2026-12-10 (coordinator, harness delegation)

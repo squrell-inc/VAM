@@ -1,0 +1,31 @@
+# Proves: TB-R14
+id: space-erase-removes-the-board
+title: Erasing a Space that has a board succeeds
+tags: [apps, workspace]
+needs: process
+status: active
+description: >
+  Smoke test: it proves the erase succeeds with a board present. A shared App's run in its Space writes a plan (the `plan.snapshot` event shows the board was written; the personal thread read answers 404 for an App's Space, so the board is not read back through it). The App key deletes the Space (200); a read of it answers 404 and a new Space under the same ref has a different id. That the `run_plans` rows are deleted is proved by the unit test `erase_space_rows_removes_run_plans`, not here.
+given:
+  - org-admin
+  - org-publisher
+  - agent-with-todo-list
+  - shared-app-that-keeps-a-todo-list
+when:
+  - identity-request: { as: shared-app-that-keeps-a-todo-list, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-keeps-a-todo-list}}/spaces", status: 201, body: { ref: cust-9 }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:plan Plan the visit", app: shared-app-that-keeps-a-todo-list, space: "{{sp}}", wait: true }
+  - expect: { run: succeeded }
+  - expect: { event: plan.snapshot, fields: { version: 1 } }
+  - identity-request: { as: shared-app-that-keeps-a-todo-list, credential: app-key, method: delete, path: "/v1/apps/{{app:shared-app-that-keeps-a-todo-list}}/spaces/{{sp}}", status: 200 }
+then:
+  - identity-request: { as: shared-app-that-keeps-a-todo-list, credential: app-key, method: get, path: "/v1/apps/{{app:shared-app-that-keeps-a-todo-list}}/spaces/{{sp}}", status: 404 }
+  - identity-request: { as: shared-app-that-keeps-a-todo-list, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-keeps-a-todo-list}}/spaces", status: 201, body: { ref: cust-9 }, fields: { spaceId: { matches: "^sp_" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/app_retention.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+mock:
+  - when: { step: plan, toolName: todo_write }
+    reply: { text: planned }
+  - when: { step: plan }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: visit-the-site-8, status: pending } ] } } }

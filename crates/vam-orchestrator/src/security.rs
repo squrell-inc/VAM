@@ -1871,6 +1871,19 @@ impl SessionSecurityContext {
             }
         }
 
+        // todo_write: Cedar (and the WriteFile limb) allowed the call. The host runs the call
+        // check on the items before the board may be written (TB-R3 to R5, R9). It only adds a
+        // refusal; it never allows what Cedar refused.
+        if tool_name == "todo_write" && outcome.is_allowed() {
+            if let Some(reason) = self.refuse_bad_todo_write(store, &canonical_args_json) {
+                decided_by = crate::run_facts::decided_by::GATE;
+                outcome = DecisionOutcome::Deny {
+                    diagnostic_message: reason,
+                    matching_policies: vec![],
+                };
+            }
+        }
+
         // Deny-only, after Cedar. A Cedar deny (including the FS limb) is left
         // as-is, so a satisfied guard cannot grant what Cedar refused.
         if !outcome.is_denied() {
@@ -2067,6 +2080,11 @@ impl SessionSecurityContext {
 
         match outcome {
             DecisionOutcome::Allow { .. } => {
+                // The board is written only here: Cedar allowed the call, every gate and guard
+                // passed, and the call check passed (TB-R8, R9).
+                if tool_name == "todo_write" {
+                    self.mirror_todo_write(store, &canonical_args_json);
+                }
                 let now_secs = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
@@ -2611,6 +2629,38 @@ impl SessionSecurityContext {
         }
     }
 
+    /// The call check of `todo_write` on the host side (TB-R3 to R5): the same check the guest
+    /// runs, plus the 50-step cap against the stored board. `Some(message)` refuses the call.
+    fn refuse_bad_todo_write(
+        &self,
+        store: &SqliteWorkflowStore,
+        args: &serde_json::Value,
+    ) -> Option<String> {
+        let steps = match vam_spec::call_check::check_todo_items(args) {
+            Ok(steps) => steps,
+            Err(e) => return Some(e.message().to_string()),
+        };
+        let scope = crate::task_board::scope_for_session(store, &self.session_id)?;
+        crate::task_board::check_board_cap(store, &scope, &steps)
+            .err()
+            .map(|e| e.message().to_string())
+    }
+
+    /// Mirrors an allowed `todo_write` onto the thread's task board (TB-R8, R10, R11). A failure
+    /// is logged and never blocks the call: the board is "what the agent says", the next call
+    /// merges again, and the guest's own file is untouched.
+    fn mirror_todo_write(&self, store: &SqliteWorkflowStore, args: &serde_json::Value) {
+        let Ok(steps) = vam_spec::call_check::check_todo_items(args) else {
+            return;
+        };
+        let Some(scope) = crate::task_board::scope_for_session(store, &self.session_id) else {
+            return;
+        };
+        if let Err(e) = crate::task_board::apply_todo_write(store, &scope, &steps) {
+            tracing::warn!(session = %self.session_id, "task board not written: {e:?}");
+        }
+    }
+
     /// Decide an `ask_user` call after Cedar allowed it: refuse (with a message
     /// the model can act on) or park it as a question approval.
     fn gate_ask_user(
@@ -2721,10 +2771,19 @@ impl SessionSecurityContext {
             message: crate::ask_person::approval_message(&checked.recipient, &checked.message),
             locked_reason: Some(crate::ask_person::LOCKED_REASON.to_string()),
         };
-        let requested = serde_json::json!({
+        let mut requested = serde_json::json!({
             "toUserId": checked.recipient.user_id,
             "message": checked.message,
         });
+        // The optional `step` (TB-R25) is part of the call the person approves: the resumed call
+        // is made from these requested args, so leaving it out would change the args digest and
+        // park the run on a second approval card.
+        if let Some(step) = args.fields.get("step").and_then(|v| match &v.kind {
+            Some(prost_types::value::Kind::StringValue(text)) => Some(text.clone()),
+            _ => None,
+        }) {
+            requested["step"] = serde_json::Value::String(step);
+        }
         let request_id = self.allocate_hitl_request_id();
         let timeout_secs = store
             .tool_hitl_timeout_secs()
@@ -6168,6 +6227,63 @@ pub(crate) mod permissions_mode_tests {
         )
     }
 
+    /// TB-R25: the resumed call is made from the requested args, so they carry the `step` the
+    /// model named. Without it the digest of the resumed call differs from the one the person
+    /// approved and the run parks on a second card.
+    #[test]
+    fn an_ask_person_card_keeps_step_in_the_requested_args() {
+        let store = ask_world(&[("builtin:ask_person", PermissionDecision::Ask)]);
+        let ctx = context(&store);
+        let mut args = ask_args("ada", "Please send the figures");
+        args.fields.insert(
+            "step".to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("1".to_string())),
+            },
+        );
+        let request = ToolIntentRequest {
+            lease: Some(lease()),
+            tool_name: "ask_person".to_string(),
+            arguments: Some(args),
+            arguments_digest: None,
+            script_digest: Some(ask_script_digest()),
+            call_id: "call-ask".to_string(),
+        };
+        let digest = vam_spec::canonical_args_digest(request.arguments.as_ref()).unwrap();
+        let outcome = ctx.gate_ask_person(
+            &store,
+            &request,
+            &digest,
+            DecisionOutcome::Allow {
+                matching_policies: vec![],
+            },
+        );
+        assert!(
+            matches!(outcome, DecisionOutcome::Suspend { .. }),
+            "{outcome:?}"
+        );
+        let requested: String = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT requested_args_json FROM hitl_pending WHERE tool_name = 'ask_person'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&requested).unwrap();
+        assert_eq!(value["step"], "1", "{requested}");
+        // The resumed call sends these fields as protobuf, whose canonical form sorts the keys.
+        let sorted: std::collections::BTreeMap<_, _> =
+            value.as_object().unwrap().clone().into_iter().collect();
+        assert_eq!(
+            crate::events::args_digest_from_json(&serde_json::to_value(sorted).unwrap()),
+            digest,
+            "the requested args digest to what the person approved: {requested}"
+        );
+    }
+
     /// A draft run by its owner (so a generic card WOULD offer "always") whose agent has the
     /// given rules, with `ada` tagged in its task.
     fn ask_world(rules: &[(&str, PermissionDecision)]) -> SqliteWorkflowStore {
@@ -7890,5 +8006,232 @@ mod advanced_policy_mode_tests {
             load_advanced_policy(&store, "s1", &session(mode, Vec::new()), &floating())
                 .expect_err("no release means no policy outside Draft mode");
         }
+    }
+}
+
+/// The `todo_write` path through the PEP: Cedar, the host's call check and the task board write
+/// (TB-R3 to R5, R8 to R11). The board is written only for an allowed, checked call.
+#[cfg(test)]
+mod todo_board_tests {
+    use super::*;
+    use crate::session::builtin_tool_catalog;
+    use crate::task_board::{read_board, scope_for_session, EVENT_SNAPSHOT, EVENT_STEP};
+    use crate::workflow::SqliteWorkflowStore;
+    use std::sync::Arc;
+    use vam_inference::SessionBudget;
+    use vam_spec::v1::tool_intent_response::Disposition;
+    use vam_spec::v1::{ExecutionLease, ResourceId, ToolIntentRequest, ToolIntentResponse};
+    use vam_spec::validation::builtin_tool_digest;
+
+    const SESSION: &str = "sess-todo-board";
+    const AGENT: &str = "urn:vam:agent:bun-assistant";
+    const RUN: &str = "urn:vam:run:local.vam.dev/acme/todo-board";
+    const DENY_TODO_POLICY: &str = r#"
+        permit(
+            principal,
+            action == Action::"ExecuteTool",
+            resource == Tool::"read_file"
+        );
+    "#;
+
+    fn ctx(policy: &str) -> SessionSecurityContext {
+        SessionSecurityContext::new(
+            SESSION.to_string(),
+            AGENT.to_string(),
+            policy,
+            PolicyMode::Enforce,
+            1,
+            ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]),
+            None,
+            Arc::new(SessionBudget::new(None)),
+        )
+        .expect("security context")
+    }
+
+    fn lease() -> ExecutionLease {
+        ExecutionLease {
+            run_id: Some(ResourceId { urn: RUN.into() }),
+            step_id: "step-1".into(),
+            attempt_id: Some(ResourceId {
+                urn: "urn:vam:attempt:local.vam.dev/acme/todo-board".into(),
+            }),
+            lease_id: Some(ResourceId {
+                urn: "urn:vam:lease:local.vam.dev/acme/todo-board".into(),
+            }),
+            lifecycle_generation: 1,
+            fencing_token: vec![1],
+            expires_at: Some(prost_types::Timestamp {
+                seconds: 4_102_444_800,
+                nanos: 0,
+            }),
+            idempotency_key: "idem-todo-board".into(),
+        }
+    }
+
+    fn store() -> SqliteWorkflowStore {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        store.initialize_catalog_schema().expect("catalog");
+        store
+            .create_session(SESSION, None, "vm-test", "ws-test", "storage-default")
+            .expect("session");
+        store
+            .record_tool_catalog(SESSION, &builtin_tool_catalog())
+            .expect("catalog");
+        store
+            .persist_run_spec(RUN, "{}", Some(SESSION), AGENT, None, "User::\"tester\"")
+            .expect("run");
+        store.issue_lease(&lease()).expect("lease");
+        store
+    }
+
+    fn call(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        todos: serde_json::Value,
+    ) -> ToolIntentResponse {
+        ctx.handle_tool_intent_request(
+            store,
+            ToolIntentRequest {
+                lease: Some(lease()),
+                tool_name: "todo_write".into(),
+                arguments: vam_spec::harness::json_to_struct(
+                    &serde_json::json!({ "todos": todos }),
+                ),
+                arguments_digest: None,
+                script_digest: Some(vam_spec::v1::Digest {
+                    algorithm: 1,
+                    hex_hash: builtin_tool_digest("todo_write"),
+                }),
+                call_id: String::new(),
+            },
+        )
+    }
+
+    fn plan_events(store: &SqliteWorkflowStore) -> Vec<String> {
+        store
+            .read_outbox(0)
+            .expect("outbox")
+            .into_iter()
+            .filter(|e| e.event_type == EVENT_SNAPSHOT || e.event_type == EVENT_STEP)
+            .map(|e| e.event_type)
+            .collect()
+    }
+
+    fn board_len(store: &SqliteWorkflowStore) -> usize {
+        let scope = scope_for_session(store, SESSION).expect("scope");
+        read_board(store, &scope.space_id, &scope.thread_id)
+            .expect("read")
+            .map_or(0, |b| b.steps.len())
+    }
+
+    fn assert_gate_refusal(resp: &ToolIntentResponse, store: &SqliteWorkflowStore, needle: &str) {
+        assert_eq!(resp.disposition, Disposition::Denied as i32, "{resp:?}");
+        assert!(resp.capability_token.is_none());
+        let message = format!("{:?}", resp.error);
+        assert!(message.contains(needle), "{needle:?} not in {message}");
+        assert_eq!(board_len(store), 0, "a refused call writes no row");
+        assert!(plan_events(store).is_empty(), "and no plan.* event");
+    }
+
+    #[test]
+    fn an_allowed_call_writes_the_board_and_appends_plan_events() {
+        let store = store();
+        let ctx = ctx(EXAMPLE_BUN_POLICY);
+        let resp = call(
+            &ctx,
+            &store,
+            serde_json::json!([
+                {"id": "1", "content": "collect", "status": "in_progress"},
+                {"id": "2", "content": "draft", "status": "pending"},
+            ]),
+        );
+        assert_eq!(resp.disposition, Disposition::Authorized as i32, "{resp:?}");
+        assert_eq!(board_len(&store), 2);
+        assert_eq!(
+            plan_events(&store),
+            [EVENT_SNAPSHOT, EVENT_STEP],
+            "one snapshot, one step line for the step that started"
+        );
+        // The same call again changes nothing: no rows touched, no new events.
+        let again = call(
+            &ctx,
+            &store,
+            serde_json::json!([
+                {"id": "1", "content": "collect", "status": "in_progress"},
+                {"id": "2", "content": "draft", "status": "pending"},
+            ]),
+        );
+        assert_eq!(again.disposition, Disposition::Authorized as i32);
+        assert_eq!(plan_events(&store).len(), 2);
+    }
+
+    #[test]
+    fn a_cedar_deny_writes_nothing_and_emits_no_plan_event() {
+        let store = store();
+        let ctx = ctx(DENY_TODO_POLICY);
+        let resp = call(
+            &ctx,
+            &store,
+            serde_json::json!([{"id": "1", "content": "collect", "status": "pending"}]),
+        );
+        assert_eq!(resp.disposition, Disposition::Denied as i32, "{resp:?}");
+        assert_eq!(board_len(&store), 0);
+        assert!(plan_events(&store).is_empty());
+    }
+
+    #[test]
+    fn a_bad_state_is_a_gate_refusal_that_writes_nothing() {
+        let store = store();
+        let ctx = ctx(EXAMPLE_BUN_POLICY);
+        // `failed` is vamd's own state; the agent may not write it.
+        let resp = call(
+            &ctx,
+            &store,
+            serde_json::json!([{"id": "1", "content": "collect", "status": "failed"}]),
+        );
+        assert_gate_refusal(&resp, &store, "status");
+    }
+
+    #[test]
+    fn a_bad_assignee_is_a_gate_refusal_that_writes_nothing() {
+        let store = store();
+        let ctx = ctx(EXAMPLE_BUN_POLICY);
+        let resp = call(
+            &ctx,
+            &store,
+            serde_json::json!([
+                {"id": "1", "content": "collect", "status": "pending", "assignee": "root"}
+            ]),
+        );
+        assert_gate_refusal(&resp, &store, "assignee");
+    }
+
+    #[test]
+    fn a_51st_step_is_a_gate_refusal_that_writes_nothing() {
+        let store = store();
+        let ctx = ctx(EXAMPLE_BUN_POLICY);
+        // 50 steps are fine in one call, so build the over-cap board across two: the first fills
+        // the board to the cap, the second asks for one more.
+        let fill: Vec<_> = (0..50)
+            .map(|n| serde_json::json!({"id": n.to_string(), "content": "c", "status": "pending"}))
+            .collect();
+        let ok = call(&ctx, &store, serde_json::Value::Array(fill));
+        assert_eq!(ok.disposition, Disposition::Authorized as i32, "{ok:?}");
+        assert_eq!(board_len(&store), 50);
+        let events_before = plan_events(&store).len();
+        let resp = call(
+            &ctx,
+            &store,
+            serde_json::json!([{"id": "extra", "content": "one too many", "status": "pending"}]),
+        );
+        assert_eq!(resp.disposition, Disposition::Denied as i32, "{resp:?}");
+        assert!(resp.capability_token.is_none());
+        assert!(format!("{:?}", resp.error).contains("50"));
+        assert_eq!(board_len(&store), 50, "the board is as it was");
+        assert_eq!(
+            plan_events(&store).len(),
+            events_before,
+            "no new plan.* event"
+        );
     }
 }

@@ -1,6 +1,6 @@
 # Run recall: design
 
-Status: approved by the coordinator 2026-12-10 under Roshan's harness drive (questions 2 to 5 as recommended; question 1: Roshan picked the whole thread, 2026-12-10). Design page: https://claude.ai/artifact/Np6carcMuUz2bkNbX5rWeX.
+Status: **shipped 2026-12-10** (RC1). Approved by the coordinator 2026-12-10 under Roshan's harness drive (questions 2 to 5 as recommended; question 1: Roshan picked the whole thread, 2026-12-10). Design page: https://claude.ai/artifact/Np6carcMuUz2bkNbX5rWeX.
 Scope: https://claude.ai/artifact/UtYHfvBmGKd7cHVz2D9amw (lane 4, choice N2). Plan: https://claude.ai/artifact/JHbG1kZJSV82eBqbjAKH1Q. Spec code: RC, specs at `spec/features/run-recall/`.
 
 ## 1. What it solves

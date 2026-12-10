@@ -1,0 +1,7 @@
+piece: shared-app-with-every-tool-and-memory
+kind: app
+# A shared App owned by the publisher on an agent offered every tool, the memory broker's included.
+requires: [org-publisher, agent-with-every-tool-and-memory]
+agent: agent-with-every-tool-and-memory
+body:
+  name: "{{name}}"
