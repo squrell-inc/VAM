@@ -18,6 +18,7 @@ when:
   - chat: { text: "e2e-step:second Hello", agent: b, wait: false }
 then:
   - expect: { of: 1, event: session.booted, fields: { data.bootPath: restore } }
+  - expect: { of: 0, run: running }
   - expect: { of: 0, run: succeeded }
   - expect: { of: 1, run: succeeded }
 guards:
