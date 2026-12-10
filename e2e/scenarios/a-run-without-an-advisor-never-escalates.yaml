@@ -1,0 +1,38 @@
+id: a-run-without-an-advisor-never-escalates
+title: A run whose agent names no advisor never asks one, even when the caller turns escalation on
+description: >
+  The agent names no advisor. The caller sends loop detection and escalation on; the run stores
+  escalation off, so the loop warning gets no advice and the run stops on the loop as it does today.
+  The receipt shows no advisor calls and no escalation override.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:seed Save the note"
+  - expect: { file: { path: note.txt, present: true } }
+  - chat: { text: "e2e-step:spin Read the note", thread: continue, harness: { loop: { detect: true, escalate: true } } }
+then:
+  - expect: { thread: { role: user, contains: "repeated the same call" } }
+  - expect: { run: failed }
+  - expect: { event: run.completed, fields: { error: { contains: loop } } }
+  - expect: { receipt: { fields: { receipt.harness.overrides.loop.escalate: { absent: true }, receipt.review.advisorCalls: { absent: true } } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/review.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/run_context.rs
+mock:
+  - when: { model: claude-sonnet-5-5 }
+    reply: { text: "This advice must never be asked for." }
+  - when: { step: seed, afterTool: write_file }
+    reply: { text: saved }
+  - when: { step: seed }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: fern } } }
+  - when: { step: spin }
+    reply: { toolCall: { name: read_file, args: { path: note.txt } } }
+status: pending
+expectFail: { step: when.2, class: product }

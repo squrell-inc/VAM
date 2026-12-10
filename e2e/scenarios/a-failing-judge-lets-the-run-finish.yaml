@@ -1,0 +1,36 @@
+id: a-failing-judge-lets-the-run-finish
+title: When the judge call fails, the run finishes as it would have without the judge
+description: >
+  The run turns verifyBeforeFinish on and the agent keeps a two-item plan. The judge provider
+  answers 503; the answer is final anyway and the run succeeds. The receipt reads error with one
+  judge call.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: { text: "e2e-step:go Write the report", harness: { loop: { verifyBeforeFinish: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.review.judgeVerdict: error, receipt.review.judgeCalls: 1 } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/review.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/run_context.rs
+mock:
+  - when: { systemContains: "[vam judge]" }
+    reply: { fail: { status: 503 } }
+  - when: { step: go, anyContains: "Report saved." }
+    reply: { text: "Report saved." }
+  - when: { step: go, toolName: write_file }
+    reply: { text: "Report saved." }
+  - when: { step: go, toolName: todo_write }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "total 42" } } }
+  - when: { step: go }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "Gather the numbers", status: completed }, { id: "2", content: "Write the report", status: completed } ] } } }
+status: pending
+expectFail: { step: when.0, class: product }

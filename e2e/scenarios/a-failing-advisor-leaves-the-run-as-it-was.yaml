@@ -1,0 +1,33 @@
+id: a-failing-advisor-leaves-the-run-as-it-was
+title: When the advisor fails, the run goes on as it would have without one and its repair budget still ends it
+description: >
+  The agent names an advisor and the run validates calls with a repair budget of 2. The advisor
+  provider answers 503, so no advice is added; the model repeats the invalid call and the run fails
+  on the repair budget, as it does with no advisor. The receipt still counts the failed advisor call.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-an-advisor-and-builtins
+when:
+  - set-node: { allowedModels: ["mock-model", "claude-haiku-5-5", "claude-sonnet-5-5"], defaultModel: mock-model }
+  - chat: { text: "e2e-step:fix Save the note", harness: { calls: { validate: true, repairBudget: 2 } } }
+then:
+  - expect: { run: failed }
+  - expect: { event: run.completed, fields: { error: { contains: "repair_budget_exhausted:" } } }
+  - expect: { file: { path: note.txt, absent: true } }
+  - expect: { receipt: { fields: { receipt.review.advisorCalls: 1 } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/review.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/run_context.rs
+mock:
+  - when: { model: claude-sonnet-5-5 }
+    reply: { fail: { status: 503 } }
+  - when: { step: fix }
+    reply: { toolCall: { name: write_file, rawArgs: '{"path": "note.txt", "content": "fe' } }
+status: pending
+expectFail: { step: then.3, class: product }

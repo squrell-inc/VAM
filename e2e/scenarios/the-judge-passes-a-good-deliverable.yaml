@@ -1,0 +1,37 @@
+id: the-judge-passes-a-good-deliverable
+title: With verify-before-finish on, a run with a two-step plan is checked by the judge once and finishes on a pass
+description: >
+  The run turns verifyBeforeFinish on. The agent keeps a plan of two items, writes the report and
+  answers; before the answer is final a judge request with no tools is sent and passes it. With no
+  advisor the judge runs on the run's own model. The receipt shows a judge row, one call and pass.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: { text: "e2e-step:go Write the report", harness: { loop: { verifyBeforeFinish: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: report.txt, present: true } }
+  - expect: { receipt: { fields: { receipt.model.1.name: mock-model, receipt.model.1.role: judge, receipt.model.1.calls: 1, receipt.review.judgeVerdict: pass, receipt.review.judgeCalls: 1 } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/review.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/run_context.rs
+mock:
+  - when: { systemContains: "[vam judge]" }
+    reply: { text: '{"verdict":"pass"}' }
+  - when: { step: go, anyContains: "Report saved." }
+    reply: { text: "Report saved." }
+  - when: { step: go, toolName: write_file }
+    reply: { text: "Report saved." }
+  - when: { step: go, toolName: todo_write }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "total 42" } } }
+  - when: { step: go }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "Gather the numbers", status: completed }, { id: "2", content: "Write the report", status: completed } ] } } }
+status: pending
+expectFail: { step: when.0, class: product }

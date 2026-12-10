@@ -1,0 +1,46 @@
+id: the-judge-sends-work-back-once
+title: A judge that fails the first finish sends its reasons back once, and the second finish is judged again
+description: >
+  The run turns verifyBeforeFinish on and the agent keeps a two-item plan. The judge fails the
+  first answer; its reasons come back as one harness message, the model fixes the report, and the
+  next finish is judged once more and passes. The receipt reads fail_then_pass with two judge calls.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: { text: "e2e-step:go Write the report", harness: { loop: { verifyBeforeFinish: true } } }
+then:
+  - expect: { thread: { role: user, contains: "A reviewer found problems (not from the person):" } }
+  - expect: { thread: { role: user, contains: "the total is missing" } }
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.model.1.role: judge, receipt.review.judgeVerdict: fail_then_pass, receipt.review.judgeCalls: 2 } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/review.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/run_context.rs
+mock:
+  - when: { systemContains: "[vam judge]", contains: "Report fixed." }
+    reply: { text: '{"verdict":"pass"}' }
+  - when: { systemContains: "[vam judge]" }
+    reply: { text: '{"verdict":"fail","reasons":["the total is missing"]}' }
+  - when: { step: go, anyContains: "Report fixed." }
+    reply: { text: "Report fixed." }
+  - when: { step: go, toolName: write_file, anyContains: "A reviewer found problems" }
+    reply: { text: "Report fixed." }
+  - when: { step: go, contains: "A reviewer found problems" }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "total 42" } } }
+  - when: { step: go, anyContains: "Draft saved." }
+    reply: { text: "Draft saved." }
+  - when: { step: go, toolName: write_file }
+    reply: { text: "Draft saved." }
+  - when: { step: go, toolName: todo_write }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "draft" } } }
+  - when: { step: go }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "Gather the numbers", status: completed }, { id: "2", content: "Write the report", status: completed } ] } } }
+status: pending
+expectFail: { step: when.0, class: product }

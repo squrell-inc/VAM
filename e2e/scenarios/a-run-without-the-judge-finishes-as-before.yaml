@@ -1,0 +1,39 @@
+id: a-run-without-the-judge-finishes-as-before
+title: Without verify-before-finish, a run with a two-step plan finishes unjudged as before
+description: >
+  The first run does not set verifyBeforeFinish, so it is off; the second sets it off by name, which
+  the node accepts now that the lever is built. In both the agent keeps a two-item plan and answers,
+  no judge request is sent and the receipt shows no judge calls.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: "e2e-step:go Write the report"
+  - expect: { receipt: { fields: { receipt.review.judgeCalls: { absent: true } } } }
+  - chat: { text: "e2e-step:go Write the report again", harness: { loop: { verifyBeforeFinish: false } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { file: { path: report.txt, present: true } }
+  - expect: { receipt: { fields: { receipt.review.judgeCalls: { absent: true }, receipt.review.judgeVerdict: { absent: true } } } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/review.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:crates/vam-orchestrator/src/thread_recorder.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/run_context.rs
+mock:
+  - when: { systemContains: "[vam judge]" }
+    reply: { text: '{"verdict":"fail","reasons":["must never be asked"]}' }
+  - when: { step: go, anyContains: "Report saved." }
+    reply: { text: "Report saved." }
+  - when: { step: go, toolName: write_file }
+    reply: { text: "Report saved." }
+  - when: { step: go, toolName: todo_write }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: "total 42" } } }
+  - when: { step: go }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: "1", content: "Gather the numbers", status: completed }, { id: "2", content: "Write the report", status: completed } ] } } }
+status: pending
+expectFail: { step: when.2, class: product }
