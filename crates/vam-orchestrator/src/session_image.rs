@@ -83,6 +83,19 @@ impl SqliteWorkflowStore {
             .optional()?;
         Ok(row)
     }
+
+    /// Gives session `to` the image and size row of session `from`, when it has one: a resumed
+    /// run's new session boots the machine the run was pinned to, so its snapshot's golden key
+    /// (SU-R6) and a fresh boot use the same image and size. Returns whether a row was copied.
+    pub fn copy_session_image(&self, from: &str, to: &str) -> Result<bool, OrchestratorError> {
+        match self.session_image(from)? {
+            Some(image) => {
+                self.set_session_image(to, &image)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -101,5 +114,22 @@ mod tests {
         assert_eq!(store.session_image("s1").unwrap(), None);
         store.set_session_image("s1", &img).unwrap();
         assert_eq!(store.session_image("s1").unwrap(), Some(img));
+    }
+
+    #[test]
+    fn a_resumed_session_keeps_the_runs_image_and_size() {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        let img = SessionImage {
+            image: "vam/custom:2".to_string(),
+            vcpu: 4,
+            mem_mib: 2048,
+            clamped: false,
+        };
+        store.set_session_image("parked", &img).unwrap();
+        assert!(store.copy_session_image("parked", "resumed").unwrap());
+        assert_eq!(store.session_image("resumed").unwrap(), Some(img));
+        // A run with no pin leaves the new session on the node's default, as before.
+        assert!(!store.copy_session_image("unpinned", "resumed-2").unwrap());
+        assert_eq!(store.session_image("resumed-2").unwrap(), None);
     }
 }

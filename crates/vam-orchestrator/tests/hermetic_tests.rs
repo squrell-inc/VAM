@@ -3894,6 +3894,17 @@ fn suspend_rig_with(
     snapshot_error: Option<&str>,
     load_error: Option<&str>,
 ) -> SuspendRig {
+    suspend_rig_full(wait, state, snapshot_error, load_error, false)
+}
+
+/// [`suspend_rig_with`], and a VMM still there after its shutdown when `alive_after_shutdown`.
+fn suspend_rig_full(
+    wait: PausedHitl,
+    state: tempfile::TempDir,
+    snapshot_error: Option<&str>,
+    load_error: Option<&str>,
+    alive_after_shutdown: bool,
+) -> SuspendRig {
     let drive9 = state.path().join("drive9");
     // The golden key hashes the kernel and rootfs the node would boot.
     let kernel = state.path().join("vmlinux");
@@ -3931,6 +3942,7 @@ fn suspend_rig_with(
         vmm.snapshot_files = Some((ram.clone(), SUSPEND_STATE.to_vec()));
         vmm.snapshot_error = failure.clone();
         vmm.load_snapshot_error = load_failure.clone();
+        vmm.alive_after_shutdown = alive_after_shutdown;
         Box::new(vmm)
     });
     let (manager, handle) = spawn_manager(wait.store.clone(), vmm_factory);
@@ -4335,7 +4347,7 @@ async fn snapshot_state_and_disk_are_encrypted_at_rest() {
     std::fs::write(other_run.join(suspend::STATE_FILE), SUSPEND_STATE).unwrap();
     std::fs::write(other_run.join(suspend::MEMORY_FILE), &rig.memory).unwrap();
     std::fs::write(other_run.join(suspend::DISK_FILE), SUSPEND_DISK).unwrap();
-    suspend::seal_snapshot(&SUSPEND_KEY, "some-other-run", &other_run).unwrap();
+    suspend::seal_snapshot(&SUSPEND_KEY, "some-other-run", &other_run, false).unwrap();
     for role in FileRole::ALL {
         assert!(
             suspend::decrypt_snapshot_file(
@@ -4476,6 +4488,96 @@ async fn failed_write_parks_the_old_way() {
         vam_orchestrator::suspend::total_bytes(&rig.wait.store).unwrap(),
         0
     );
+    rig.finish().await;
+}
+
+/// A suspend park whose VMM is still there after its shutdown (Firecracker returns `Ok` when its
+/// SIGKILL wait runs out) keeps no snapshot: the exit is not confirmed, so the row is never marked
+/// `SUSPENDED`, and the run parks the old way.
+#[tokio::test]
+async fn a_park_whose_vmm_exit_is_not_confirmed_keeps_no_snapshot() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = isolate_state();
+    let rig = suspend_rig_full(seed_paused_hitl("suspend-stuck"), state, None, None, true);
+    // The mock's own start time, so the pid still names the VMM after its shutdown.
+    rig.wait
+        .store
+        .record_vmm(&rig.wait.session_id, 12345, 123456789, 4)
+        .unwrap();
+    let parked = rig
+        .sweep(Some(&suspend_config(true, 86_400, u64::MAX)))
+        .await;
+    rig.assert_parked_the_old_way(parked);
+    let history = rig.history();
+    assert!(
+        history.iter().any(|a| a.starts_with("create_snapshot:")),
+        "{history:?}"
+    );
+    assert!(
+        history.iter().filter(|a| *a == "shutdown").count() >= 2,
+        "the suspend teardown, then the old park's: {history:?}"
+    );
+    assert_eq!(
+        vam_orchestrator::suspend::get(&rig.wait.store, &rig.wait.run_id).unwrap(),
+        None
+    );
+    assert_eq!(
+        vam_orchestrator::suspend::total_bytes(&rig.wait.store).unwrap(),
+        0
+    );
+    rig.finish().await;
+}
+
+/// The park's snapshot row is written only while the run still waits on its approval: a decision
+/// recorded first (during the park's checks) makes the row refused, so the decision never finds
+/// the VM paused under it, and the sweeper leaves that VM alone.
+#[tokio::test]
+async fn a_decision_before_the_park_row_is_never_paused_under() {
+    use vam_orchestrator::suspend;
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = isolate_state();
+    let rig = suspend_rig(seed_paused_hitl("suspend-decided"), state, None);
+    let store = rig.wait.store.clone();
+    let run = rig.wait.run_id.clone();
+    let key = node_golden_key();
+    let snapshot = suspend::NewSnapshot {
+        run_id: &run,
+        between_runs: None,
+        golden_key: &key,
+        workspace_head: "",
+        vm_size: "2x512",
+        expires_at: unix_now() + 3_600,
+    };
+    // Still undecided: the row is written.
+    suspend::begin_park_write(
+        &store,
+        &rig.drive9,
+        &snapshot,
+        unix_now(),
+        &rig.wait.session_id,
+    )
+    .expect("an undecided park opens its row");
+    suspend::delete(&store, &rig.drive9, &run).unwrap();
+
+    // Decided first: the row is refused and nothing is left.
+    let _ = decide_paused(&rig.wait);
+    let refused = suspend::begin_park_write(
+        &store,
+        &rig.drive9,
+        &snapshot,
+        unix_now(),
+        &rig.wait.session_id,
+    )
+    .expect_err("a decided park writes no row");
+    assert!(
+        matches!(
+            refused,
+            vam_orchestrator::OrchestratorError::InvalidState { expected, .. }
+                if expected == suspend::PARK_NOT_DUE
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(suspend::get(&store, &run).unwrap(), None);
     rig.finish().await;
 }
 
@@ -4623,9 +4725,18 @@ impl SuspendRig {
             assert!(suspend::record_diff_base(store, run, base).unwrap());
         }
         std::fs::write(dir.join(suspend::STATE_FILE), SUSPEND_STATE).unwrap();
-        std::fs::write(dir.join(suspend::MEMORY_FILE), &self.memory).unwrap();
+        if diff_base.is_some() {
+            // A diff memory file is sparse (SU-R28): a hole, then the dirty bytes.
+            use std::os::unix::fs::FileExt;
+            let file = std::fs::File::create(dir.join(suspend::MEMORY_FILE)).unwrap();
+            let hole = 1024 * 1024;
+            file.set_len(hole + self.memory.len() as u64).unwrap();
+            file.write_all_at(&self.memory, hole).unwrap();
+        } else {
+            std::fs::write(dir.join(suspend::MEMORY_FILE), &self.memory).unwrap();
+        }
         std::fs::write(dir.join(suspend::DISK_FILE), SUSPEND_DISK).unwrap();
-        let bytes = suspend::seal_snapshot(key, run, &dir).unwrap();
+        let bytes = suspend::seal_snapshot(key, run, &dir, diff_base.is_some()).unwrap();
         assert!(suspend::mark_suspended(store, run, bytes).unwrap());
         dir
     }
@@ -5288,7 +5399,7 @@ impl SuspendRig {
         std::fs::write(dir.join(suspend::STATE_FILE), SUSPEND_STATE).unwrap();
         std::fs::write(dir.join(suspend::MEMORY_FILE), &self.memory).unwrap();
         std::fs::write(dir.join(suspend::DISK_FILE), SUSPEND_DISK).unwrap();
-        let bytes = suspend::seal_snapshot(key, run, &dir).unwrap();
+        let bytes = suspend::seal_snapshot(key, run, &dir, false).unwrap();
         assert!(suspend::mark_suspended(store, run, bytes).unwrap());
         dir
     }

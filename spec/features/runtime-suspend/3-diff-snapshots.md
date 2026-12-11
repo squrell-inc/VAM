@@ -64,3 +64,4 @@ Status: met
 |---|---|---|---|---|---|
 | 2026-12-11 | SU-R29 | A | coordinator (wave plan) | SU3 PR A | until PR B, a diff row falls back at resume (`suspend fell back: diff resume is not built yet`) |
 | 2026-12-11 | SU-R29 | A | coordinator | SU3 PR B | the PR A guard is removed; diff rows resume. A diff row records the golden memory file it was taken against (`diff_base` is `<key>@<size>-<mtime>`): the key is a hash of the inputs, so a re-bake of an evicted snapshot has the same key and a different memory file, and such a diff falls back |
+| 2026-12-11 | SU-R28 | A | coordinator | review fixes for #455 | A diff memory file is sealed only when the filesystem reports its holes; with no hole detection, or a file that reports none, the diff is refused (the run parks or ends the old way), so a clean page is never sealed as data and written over the golden copy |

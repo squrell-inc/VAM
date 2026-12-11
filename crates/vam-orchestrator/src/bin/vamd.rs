@@ -797,8 +797,22 @@ async fn main() {
         })
         .await
         {
-            Ok(0) => {}
-            Ok(n) => tracing::info!("[vamd] stopped {n} pooled VM(s) left by an earlier start"),
+            Ok(found) => {
+                if found.stopped + found.gone > 0 {
+                    tracing::info!(
+                        "[vamd] pooled VM(s) left by an earlier start: {} stopped, {} already gone",
+                        found.stopped,
+                        found.gone
+                    );
+                }
+                if found.still_running > 0 {
+                    tracing::warn!(
+                        "[vamd] {} pooled VM(s) left by an earlier start are still running after \
+                         their shutdown; their records stay for the next start",
+                        found.still_running
+                    );
+                }
+            }
             Err(e) => tracing::warn!("[vamd] pool cleanup failed: {e}"),
         }
     }

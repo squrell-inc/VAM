@@ -184,6 +184,22 @@ pub trait Vmm: Send + Sync {
     /// signalling anything. The default does nothing: Firecracker teardown
     /// for a dead VM has always been skipped.
     fn cleanup_after_exit(&mut self) {}
+
+    /// Whether the VMM process `pid` is gone (a zombie counts), checked after a `shutdown` that
+    /// returned `Ok`: Firecracker's teardown returns `Ok` even when the pid is still there after
+    /// its SIGKILL wait. A caller that must not reuse the VM's resources while it may still run
+    /// checks this first.
+    fn process_exited(&self, pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            !jail::process_alive(pid)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            true
+        }
+    }
 }
 
 /// A mock implementation of `Vmm` for hermetic testing on non-KVM hosts.
@@ -208,6 +224,9 @@ pub struct MockVmm {
     pub patch_drive_error: Option<String>,
     /// When set, `resume` records the call and fails with this message (a claim that cannot resume).
     pub resume_error: Option<String>,
+    /// When set, the process looks still alive after `shutdown` (`process_exited` is false): a
+    /// VMM whose exit is not confirmed.
+    pub alive_after_shutdown: bool,
 }
 
 impl Default for MockVmm {
@@ -229,6 +248,7 @@ impl MockVmm {
             patch_drive_error: None,
             resume_error: None,
             on_load: None,
+            alive_after_shutdown: false,
         }
     }
 
@@ -244,6 +264,7 @@ impl MockVmm {
             patch_drive_error: None,
             resume_error: None,
             on_load: None,
+            alive_after_shutdown: false,
         }
     }
 
@@ -264,6 +285,16 @@ impl MockVmm {
     pub fn shared_history(&self) -> Arc<Mutex<Vec<String>>> {
         self.history.clone()
     }
+}
+
+/// The hole the mock leaves before the bytes of a diff memory file.
+pub const MOCK_DIFF_HOLE: u64 = 1024 * 1024;
+
+fn write_sparse(path: &std::path::Path, hole: u64, data: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let file = fs::File::create(path)?;
+    file.set_len(hole + data.len() as u64)?;
+    file.write_all_at(data, hole)
 }
 
 impl Vmm for MockVmm {
@@ -323,7 +354,14 @@ impl Vmm for MockVmm {
             return Err(VamCoreError::SnapshotFailed(err.clone()));
         }
         if let Some((mem, state)) = &self.snapshot_files {
-            std::fs::write(mem_file_path, mem)
+            let written = if diff {
+                // A diff memory file is sparse, as Firecracker writes it: the clean pages are a
+                // hole, and only the dirty ones (here the bytes given, after the hole) hold data.
+                write_sparse(mem_file_path, MOCK_DIFF_HOLE, mem)
+            } else {
+                std::fs::write(mem_file_path, mem)
+            };
+            written
                 .and_then(|()| std::fs::write(snapshot_path, state))
                 .map_err(|e| VamCoreError::SnapshotFailed(e.to_string()))?;
         }
@@ -444,6 +482,10 @@ impl Vmm for MockVmm {
 
     fn cleanup_after_exit(&mut self) {
         self.record("cleanup_after_exit");
+    }
+
+    fn process_exited(&self, _pid: u32) -> bool {
+        !self.alive_after_shutdown
     }
 }
 

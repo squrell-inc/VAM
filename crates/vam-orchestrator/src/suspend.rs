@@ -410,10 +410,54 @@ pub fn begin_write(
     snapshot: &NewSnapshot<'_>,
     now: i64,
 ) -> Result<PathBuf, OrchestratorError> {
+    begin_write_checked(store, drive9_root, snapshot, now, None)
+}
+
+/// The `expected` of the error [`begin_park_write`] returns when the park is no longer due.
+pub const PARK_NOT_DUE: &str = "a parked run whose approval is still undecided";
+
+/// [`begin_write`] for the park of a run on session `session_id` (SU-R2). The run must still be
+/// parked on that session, waiting on an undecided approval, when the row is written, checked in
+/// the same lock as the insert: a decision that came first is never followed by a pause of the VM
+/// it resumes into (the error is `InvalidState` with `expected` [`PARK_NOT_DUE`]), and a decision
+/// that comes after finds the `WRITING` row and waits for it.
+pub fn begin_park_write(
+    store: &SqliteWorkflowStore,
+    drive9_root: &Path,
+    snapshot: &NewSnapshot<'_>,
+    now: i64,
+    session_id: &str,
+) -> Result<PathBuf, OrchestratorError> {
+    begin_write_checked(store, drive9_root, snapshot, now, Some(session_id))
+}
+
+fn begin_write_checked(
+    store: &SqliteWorkflowStore,
+    drive9_root: &Path,
+    snapshot: &NewSnapshot<'_>,
+    now: i64,
+    parked_on: Option<&str>,
+) -> Result<PathBuf, OrchestratorError> {
     let dir = snapshot_dir(drive9_root, snapshot.run_id);
     // The connection lock is held across the folder creation so a sweep never sees the folder
     // without its row.
     let connection = lock(store)?;
+    if let Some(session_id) = parked_on {
+        let due: bool = connection.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM runs r INNER JOIN approvals a ON a.run_id = r.run_id
+                WHERE r.run_id = ?1 AND r.state = 'PAUSED' AND a.decision IS NULL
+                  AND a.published = 1 AND a.session_id = ?2)",
+            params![snapshot.run_id, session_id],
+            |row| row.get(0),
+        )?;
+        if !due {
+            return Err(OrchestratorError::InvalidState {
+                expected: PARK_NOT_DUE,
+                actual: "decided".to_string(),
+            });
+        }
+    }
     let (kind, owner) = match snapshot.between_runs {
         Some(owner) => (Kind::BetweenRuns, owner),
         None => (
@@ -693,6 +737,9 @@ pub enum Skip {
     CommitLimit,
     /// The workspace image holds something the run's newest turn commit does not (SU-R18).
     FilesChanged,
+    /// The approval was decided before the park's snapshot row was written: the decision resumes
+    /// the run on its VM, and the park leaves that VM alone (nothing is written or shut down).
+    Decided,
 }
 
 impl std::fmt::Display for Skip {
@@ -715,6 +762,7 @@ impl std::fmt::Display for Skip {
             Skip::Unavailable(what) => write!(f, "{what}"),
             Skip::CommitLimit => write!(f, "commit limit reached"),
             Skip::FilesChanged => write!(f, "files changed after the last commit"),
+            Skip::Decided => write!(f, "the approval was decided"),
         }
     }
 }
@@ -919,6 +967,8 @@ pub enum Refusal {
     ReseedFailed {
         timed_out: bool,
     },
+    /// The session's boot ended before it could load the snapshot (no free slot, say).
+    BootFailed,
 }
 
 impl std::fmt::Display for Refusal {
@@ -952,6 +1002,7 @@ impl std::fmt::Display for Refusal {
             Refusal::ReseedFailed { timed_out: false } => {
                 write!(f, "the restored guest refused the reseed")
             }
+            Refusal::BootFailed => write!(f, "the session did not boot"),
         }
     }
 }
@@ -1073,6 +1124,31 @@ pub fn prepare_resume(
         state: out(FileRole::State),
         disk: out(FileRole::Disk),
     }))
+}
+
+/// SU-R21: the highest lease generation the guest of run `run_id`'s machine has been given: the
+/// generation of its last session and of every lease issued for the run. The guest fences its
+/// lease generation and never lowers it on a reseed, so a machine kept for the thread's next run
+/// is reseeded above this (a lease below it would be stale). `None` when nothing is recorded.
+pub fn retained_lease_generation(store: &SqliteWorkflowStore, run_id: &str) -> Option<i64> {
+    let from_leases: Option<i64> = {
+        let connection = lock(store).ok()?;
+        connection
+            .query_row(
+                "SELECT MAX(lifecycle_generation) FROM attempts WHERE run_id = ?1",
+                params![run_id],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten()
+    };
+    let from_session = store
+        .get_run_session_id(run_id)
+        .ok()
+        .flatten()
+        .and_then(|session| store.load_session(&session).ok())
+        .map(|session| session.lifecycle_generation);
+    from_leases.into_iter().chain(from_session).max()
 }
 
 /// SU-R21: the thread's between-runs row, in any state.
@@ -1487,6 +1563,28 @@ pub fn encrypt_snapshot_file(
     role: FileRole,
     dir: &Path,
 ) -> Result<u64, OrchestratorError> {
+    encrypt_snapshot_file_as(master_key, run_id, role, dir, Holes::WholeIfUnknown)
+}
+
+/// How the data regions of a file are found when it is sealed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holes {
+    /// A full snapshot holds all its memory: a filesystem that cannot report holes seals the
+    /// file whole, which is still the file.
+    WholeIfUnknown,
+    /// A diff memory file (SU-R28, R29) is written over the golden copy at resume, so a clean
+    /// page sealed as data (zeros) would overwrite golden memory. The holes must be reported:
+    /// with no hole detection, or a file that reports none, the diff is refused.
+    Required,
+}
+
+fn encrypt_snapshot_file_as(
+    master_key: &[u8; 32],
+    run_id: &str,
+    role: FileRole,
+    dir: &Path,
+    holes: Holes,
+) -> Result<u64, OrchestratorError> {
     let plain = dir.join(role.plain_name());
     let result = encrypt_file(
         master_key,
@@ -1494,6 +1592,7 @@ pub fn encrypt_snapshot_file(
         role,
         &plain,
         &dir.join(role.sealed_name()),
+        holes,
     );
     let _ = fs::remove_file(&plain);
     result
@@ -1502,14 +1601,24 @@ pub fn encrypt_snapshot_file(
 /// SU-R16: seals the memory, state and disk files of a snapshot folder. On any failure every
 /// plaintext and sealed file in the folder is removed, so a failed park leaves nothing readable.
 /// Returns the folder's size once all three are sealed.
+///
+/// `diff` says the memory file is a `Diff` snapshot (SU-R27): it is sealed only when the
+/// filesystem reports its holes, so no clean page is ever sealed as data (a diff whose holes
+/// cannot be told is refused, and the run parks or ends the old way, SU-R14).
 pub fn seal_snapshot(
     master_key: &[u8; 32],
     run_id: &str,
     dir: &Path,
+    diff: bool,
 ) -> Result<u64, OrchestratorError> {
-    let sealed = FileRole::ALL
-        .into_iter()
-        .try_for_each(|role| encrypt_snapshot_file(master_key, run_id, role, dir).map(|_| ()));
+    let sealed = FileRole::ALL.into_iter().try_for_each(|role| {
+        let holes = if diff && role == FileRole::Memory {
+            Holes::Required
+        } else {
+            Holes::WholeIfUnknown
+        };
+        encrypt_snapshot_file_as(master_key, run_id, role, dir, holes).map(|_| ())
+    });
     if let Err(e) = sealed {
         for role in FileRole::ALL {
             let _ = fs::remove_file(dir.join(role.plain_name()));
@@ -1526,6 +1635,7 @@ fn encrypt_file(
     role: FileRole,
     plain: &Path,
     enc: &Path,
+    holes: Holes,
 ) -> Result<u64, OrchestratorError> {
     let mut file_salt = [0u8; FILE_SALT_BYTES];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut file_salt);
@@ -1535,7 +1645,11 @@ fn encrypt_file(
     let outcome = (|| -> Result<u64, OrchestratorError> {
         let input = fs::File::open(plain)?;
         let file_len = input.metadata()?.len();
-        let chunks = chunk_plan(&data_regions(&input, file_len)?);
+        let regions = match holes {
+            Holes::WholeIfUnknown => data_regions(&input, file_len)?,
+            Holes::Required => diff_regions(&input, file_len)?,
+        };
+        let chunks = chunk_plan(&regions);
         let mut output = fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -1584,14 +1698,36 @@ fn encrypt_file(
 /// are sealed. A filesystem that does not support the seeks, or a file with no holes, is one
 /// region of the whole file. The regions are in order and never overlap.
 fn data_regions(file: &fs::File, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
+    Ok(seek_regions(file, len)?.unwrap_or_else(|| whole_region(len)))
+}
+
+fn whole_region(len: u64) -> Vec<(u64, u64)> {
+    if len == 0 {
+        Vec::new()
+    } else {
+        vec![(0, len)]
+    }
+}
+
+/// The data regions of a diff memory file (SU-R28, R29). Refused (an error) when the filesystem
+/// cannot report holes, or reports none for a file that has data: its clean pages would then be
+/// sealed as zeros and written over the golden memory at resume, and AES-GCM would accept them.
+fn diff_regions(file: &fs::File, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
+    match seek_regions(file, len)? {
+        None => Err(std::io::Error::other(
+            "the filesystem reports no holes: a diff snapshot cannot be sealed",
+        )),
+        Some(regions) if len > 0 && regions == whole_region(len) => Err(std::io::Error::other(
+            "the diff memory file reports no holes: a diff snapshot is refused",
+        )),
+        Some(regions) => Ok(regions),
+    }
+}
+
+/// [`data_regions`] as the filesystem reports them; `None` when it cannot (no `SEEK_DATA` or
+/// `SEEK_HOLE`, or an answer that makes no sense).
+fn seek_regions(file: &fs::File, len: u64) -> std::io::Result<Option<Vec<(u64, u64)>>> {
     use std::os::unix::io::AsRawFd;
-    let whole = || {
-        if len == 0 {
-            Vec::new()
-        } else {
-            vec![(0, len)]
-        }
-    };
     let fd = file.as_raw_fd();
     let mut regions = Vec::new();
     let mut pos = 0u64;
@@ -1601,25 +1737,25 @@ fn data_regions(file: &fs::File, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
         if data < 0 {
             return match std::io::Error::last_os_error().raw_os_error() {
                 // Nothing but a hole to the end of the file.
-                Some(libc::ENXIO) => Ok(regions),
-                // The filesystem has no SEEK_DATA: treat the file as data from end to end.
-                _ => Ok(whole()),
+                Some(libc::ENXIO) => Ok(Some(regions)),
+                // The filesystem has no SEEK_DATA.
+                _ => Ok(None),
             };
         }
         let data = data as u64;
         // SAFETY: as above.
         let hole = unsafe { libc::lseek(fd, data as libc::off_t, libc::SEEK_HOLE) };
         if hole < 0 {
-            return Ok(whole());
+            return Ok(None);
         }
         let end = (hole as u64).min(len);
         if end <= data {
-            return Ok(whole());
+            return Ok(None);
         }
         regions.push((data, end - data));
         pos = end;
     }
-    Ok(regions)
+    Ok(Some(regions))
 }
 
 /// Splits data regions into chunks of at most [`CHUNK_BYTES`]. A file with no data (empty, or all
@@ -2135,7 +2271,7 @@ mod tests {
         for role in FileRole::ALL {
             fs::write(dir.join(role.plain_name()), MARKER).unwrap();
         }
-        let size = seal_snapshot(&master, "run-a", &dir).unwrap();
+        let size = seal_snapshot(&master, "run-a", &dir, false).unwrap();
         let mut names: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -2176,7 +2312,7 @@ mod tests {
         // The state file is missing: the memory is sealed first, then the seal fails.
         fs::write(dir.join(MEMORY_FILE), MARKER).unwrap();
         fs::write(dir.join(DISK_FILE), MARKER).unwrap();
-        assert!(seal_snapshot(&[3u8; 32], "run", &dir).is_err());
+        assert!(seal_snapshot(&[3u8; 32], "run", &dir, false).is_err());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
 
@@ -2253,7 +2389,7 @@ mod tests {
         sparse_file(&dir.join(MEMORY_FILE), len, runs);
         fs::write(dir.join(STATE_FILE), b"diff-state").unwrap();
         fs::write(dir.join(DISK_FILE), b"diff-disk").unwrap();
-        let bytes = seal_snapshot(master, run, &dir).unwrap();
+        let bytes = seal_snapshot(master, run, &dir, true).unwrap();
         assert!(mark_suspended(store, run, bytes).unwrap());
     }
 
@@ -2306,6 +2442,68 @@ mod tests {
             fs::read(&golden.vm_mem).unwrap(),
             vec![0x11u8; len as usize]
         );
+    }
+
+    /// SU-R28: a diff memory file on a filesystem whose seeks report no holes (here: its clean
+    /// pages are written out as zeros, so there are none). Sealed whole, its zeros land on the
+    /// golden copy at resume and AES-GCM accepts them; so a diff is refused instead, and nothing
+    /// of it is left.
+    #[test]
+    fn a_diff_with_no_reported_holes_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        let master = [9u8; 32];
+        let len = 4 * CHUNK_BYTES as u64;
+        let golden = fake_golden(root.path(), "gk", len, 0x11);
+        let identity = crate::golden::memory_identity(&golden).unwrap();
+        let page = (CHUNK_BYTES as u64, 0xA1u8);
+        let no_holes = |path: &Path| {
+            let mut bytes = vec![0u8; len as usize];
+            bytes[page.0 as usize..page.0 as usize + 8192].fill(page.1);
+            fs::write(path, bytes).unwrap();
+        };
+
+        // The hazard: sealed whole, every byte outside the data page comes back as zero.
+        let dir = begin_write(&store, root.path(), &snapshot("run-whole", 10_000), 100).unwrap();
+        assert!(record_diff_base(&store, "run-whole", &diff_base_text("gk", &identity)).unwrap());
+        no_holes(&dir.join(MEMORY_FILE));
+        fs::write(dir.join(STATE_FILE), b"s").unwrap();
+        fs::write(dir.join(DISK_FILE), b"d").unwrap();
+        let bytes = seal_snapshot(&master, "run-whole", &dir, false).unwrap();
+        assert!(mark_suspended(&store, "run-whole", bytes).unwrap());
+        let resume = root.path().join("resume-whole");
+        let prepared = prepare_resume(&store, &master, root.path(), "run-whole", checks(), &resume)
+            .unwrap()
+            .expect("prepared");
+        let memory = fs::read(&prepared.memory).unwrap();
+        assert_eq!(memory[0], 0, "golden byte overwritten by a clean page");
+        assert_eq!(memory[len as usize - 1], 0);
+
+        // The policy: a diff whose holes are not reported is not sealed, and no file is left.
+        let dir = begin_write(&store, root.path(), &snapshot("run-diff", 10_000), 100).unwrap();
+        assert!(record_diff_base(&store, "run-diff", &diff_base_text("gk", &identity)).unwrap());
+        no_holes(&dir.join(MEMORY_FILE));
+        fs::write(dir.join(STATE_FILE), b"s").unwrap();
+        fs::write(dir.join(DISK_FILE), b"d").unwrap();
+        assert!(seal_snapshot(&master, "run-diff", &dir, true).is_err());
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            0,
+            "nothing of the diff is left"
+        );
+
+        // A sparse diff (the holes reported) still seals only its data.
+        let file = root.path().join("sparse");
+        sparse_file(&file, len, &[page]);
+        let opened = fs::File::open(&file).unwrap();
+        assert_eq!(
+            diff_regions(&opened, len).unwrap(),
+            vec![(page.0, 8192)],
+            "this test needs a filesystem with SEEK_HOLE"
+        );
+        let full = root.path().join("full");
+        no_holes(&full);
+        assert!(diff_regions(&fs::File::open(&full).unwrap(), len).is_err());
     }
 
     /// SU-R29: a missing golden snapshot, or another bake of the same key, is "the golden base is
