@@ -6,7 +6,6 @@ phase: TR3
 title: Route in status and gap notes
 status: shipped
 shipped: 2026-12-11
-open_after_release: TR-R30 (Squrell App sentence) stays pending until GN2 is on Squrell-App main
 approved_by: coordinator on Roshan's behalf under the harness drive, 2026-12-11 11:11Z
 design: design/triage.md (sections 2, 3 row "Declines leave no trace", 5 "Status and gap notes (TR3)", 6, 7 row "Gap notes (GN1) not on main", 10 row TR3; question 6)
 design_page: https://claude.ai/artifact/RFGcoZ1iu1p8o46TaiLyFF
@@ -110,7 +109,7 @@ SHALL show the fixed sentence "Agents declined N requests" ("1 request" for one)
 `runs`, instead of the "Agents were held back" fallback. Built on a Squrell-App `feat/triage` branch
 cut from its main once GN2 is there; until then this requirement waits and the VAM half ships alone.
 Proves: Squrell-App unit test in `src/services/gapNotes.test.ts` (new case, vitest)
-Status: pending
+Status: met (Squrell-App PR #108, released alongside this lane)
 
 **TR-R31** WHEN TR3 ships THE SYSTEM SHALL describe the route line in the `lines[]` row of
 `docs/src/content/docs/orchestrator/session.md` ("Where is a run?") and in the status route's

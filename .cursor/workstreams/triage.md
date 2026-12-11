@@ -46,7 +46,7 @@ Do not re-litigate without editing this list.
 |---|---|---|---|---|
 | TR1 | Route tool and record | `1-route-tool.md` (TR-R1..R16) | main after lanes 9 (`feat/gap-notes`) and 10 (`feat/judge-advisor`, JA1) release | shipped 2026-12-11 (#453, #456; 16/16 met, 4 scenarios active) |
 | TR2 | Route tasks in the benchmark | `2-route-tasks.md` (TR-R17..R24) | TR1 | shipped 2026-12-11 (#460; R17-R22, R24 met; R23 paid row pending, owner step) |
-| TR3 | Route in status and gap notes | `3-route-status-and-notes.md` (TR-R25..R31) | TR1, GN1 on main | shipped 2026-12-11 (#459; TR-R30 Squrell App sentence pending until GN2 is on Squrell-App main) |
+| TR3 | Route in status and gap notes | `3-route-status-and-notes.md` (TR-R25..R31) | TR1, GN1 on main | shipped 2026-12-11 (#459; TR-R30 in Squrell-App #108) |
 
 ### Phase TR1 — Route tool and record
 
@@ -190,7 +190,7 @@ No scenario changes or retires. `where-are-you-is-answered-without-a-model-call`
 - [x] `TR-3.4` Report and contract: `declined` in `docs/api/openapi.yaml` `GapNoteRow.kind` and the route description, proto comment on `GapNoteRow.kind`, SDK types regenerated. TR-R28. Tests: `two_declining_runs_make_one_row_with_runs_2`.
 - [x] `TR-3.5` CLI: `gap_sentence` "declined requests". TR-R29. Tests: `gap_sentence_for_declined`.
 - [x] `TR-3.6` Docs: `orchestrator/session.md` ("Where is a run?"), the status `lines` description in openapi, `runtime/tools.md` `choose_route` section. TR-R31.
-- [ ] `TR-3.7` (open, not built here) Squrell App `gapSentence` for `declined` on a Squrell-App `feat/triage` branch cut from main once GN2 is there. TR-R30. Test: `src/services/gapNotes.test.ts` (vitest).
+- [x] `TR-3.7` (Squrell-App #108) Squrell App `gapSentence` for `declined` on a Squrell-App `feat/triage` branch cut from main once GN2 is there. TR-R30. Test: `src/services/gapNotes.test.ts` (vitest).
 
 **Waves** (wave 0 and wave 1 in one PR to save CI, as TR1)
 
