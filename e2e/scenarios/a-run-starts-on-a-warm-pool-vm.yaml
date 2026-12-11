@@ -1,0 +1,24 @@
+# Runs vamd with VAMD_WARM_POOL=1 through nodeEnv (golden restore is on for firecracker nodes).
+# `wait-pool` waits until the pool holds a VM: it fills when vamd starts and on the minute tick.
+id: a-run-starts-on-a-warm-pool-vm
+title: With a warm pool, a new run takes a pooled VM and replies
+tags: [chat]
+needs: firecracker
+nodeEnv: { VAMD_WARM_POOL: "1" }
+given:
+  - org-admin
+  - agent-plain
+when:
+  - wait-pool: {}
+  - chat: "e2e-step:first Hello"
+then:
+  - expect: { event: session.booted, fields: { data.bootPath: warm-pool } }
+  - expect: { run: succeeded }
+guards:
+  - vam:crates/vam-orchestrator/src/warm_pool.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+mock:
+  - when: { step: first }
+    reply: { text: first reply }
+status: active

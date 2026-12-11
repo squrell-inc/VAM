@@ -192,7 +192,7 @@ They are deferred, not dropped (§IV.4):
 | # | Finding | Where |
 |---|---|---|
 | A10 | One live session per workspace; a second message is rejected with `AgentRunning`. | `vam-orchestrator/src/api/mod.rs:1108` |
-| A11 | Every run terminates its VM at the end. | `api/mod.rs:2629` (`finalize_run_session`) |
+| A11 | Every run terminates its VM at the end. With `VAMD_SUSPEND=1` a parked run now has a suspend path: its VM ends but a snapshot of it is kept and a decision resumes from it (off by default; see `design/runtime-suspend.md`). | `api/mod.rs:2629` (`finalize_run_session`), `suspend.rs` |
 | A12 | Follow-ups get the last 10 turns as flattened text. | `vam-storage/src/vam_dir.rs:540` |
 | A13 | Guest task timeout is 120 s when the run has no active budget. | `api/mod.rs:2991` |
 | A14 | `ExecuteTask` is one request, one reply: no progress messages or questions mid-run. | `proto/vam/v1/vsock_rpc.proto:99` |

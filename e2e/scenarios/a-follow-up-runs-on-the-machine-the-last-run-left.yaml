@@ -1,0 +1,40 @@
+# Runs vamd with VAMD_SUSPEND=1 and VAMD_SUSPEND_BETWEEN_RUNS=1 through nodeEnv.
+id: a-follow-up-runs-on-the-machine-the-last-run-left
+title: A follow-up message in the same thread runs on the machine the last run left, with what it started still there
+tags: [chat]
+needs: firecracker
+nodeEnv: { VAMD_SUSPEND: "1", VAMD_SUSPEND_BETWEEN_RUNS: "1" }
+description: >
+  The first run writes a marker to the guest's tmpfs (`/tmp`) and ends. The second run, in the same
+  thread, reads it: the second run boots by `suspended`, not `restore`. `wait-suspended` makes sure the
+  first run's snapshot is sealed before the second run starts.
+given:
+  - org-admin
+  - agent-with-shell
+when:
+  - chat: "e2e-step:write Leave a marker in tmp"
+  - expect: { run: succeeded }
+  - wait-suspended: {}
+  - chat: { text: "e2e-step:read Look for the marker", thread: continue }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: between-runs-marker } }
+  - expect: { of: 1, event: session.booted, fields: { data.bootPath: suspended } }
+  - expect: { of: 1, receipt: { fields: { receipt.suspend.lines.0: { contains: "resumed from suspend" } } } }
+  - expect: { of: 0, receipt: { fields: { receipt.suspend.lines.0: { contains: "suspended for the next run" } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/suspend.rs
+  - vam:crates/vam-orchestrator/src/suspend_end.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+  - vam:crates/vam-orchestrator/src/golden.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: write, afterTool: run }
+    reply: { text: marker written }
+  - when: { step: write }
+    reply: { toolCall: { name: run, args: { command: "echo between-runs-marker > /tmp/marker" } } }
+  - when: { step: read, afterTool: run }
+    reply: { text: looked }
+  - when: { step: read }
+    reply: { toolCall: { name: run, args: { command: "cat /tmp/marker || echo marker-gone" } } }
+status: active

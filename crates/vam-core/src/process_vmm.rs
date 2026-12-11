@@ -318,7 +318,7 @@ impl crate::Vmm for ProcessVmm {
         Ok(())
     }
 
-    fn create_snapshot(&mut self, _: &Path, _: &Path) -> Result<(), VamCoreError> {
+    fn create_snapshot(&mut self, _: &Path, _: &Path, _: bool) -> Result<(), VamCoreError> {
         Err(unsupported("snapshots"))
     }
 
@@ -328,6 +328,7 @@ impl crate::Vmm for ProcessVmm {
         _: &Path,
         _: bool,
         _: Option<&Path>,
+        _: bool,
     ) -> Result<(), VamCoreError> {
         Err(unsupported("snapshots"))
     }
@@ -633,9 +634,11 @@ mod tests {
     fn unsupported_calls_error() {
         let f = fixture();
         let mut v = ProcessVmm::new("t-un".into(), "/bin/true".into(), 3, f.root.clone());
-        assert!(v.create_snapshot(Path::new("a"), Path::new("b")).is_err());
         assert!(v
-            .load_snapshot(Path::new("a"), Path::new("b"), true, None)
+            .create_snapshot(Path::new("a"), Path::new("b"), false)
+            .is_err());
+        assert!(v
+            .load_snapshot(Path::new("a"), Path::new("b"), true, None, false)
             .is_err());
         assert!(v.patch_data_drive_path("d", Path::new("p")).is_err());
         assert!(v.patch_vsock_uds_path(Path::new("p")).is_err());

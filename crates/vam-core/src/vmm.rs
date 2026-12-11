@@ -95,11 +95,14 @@ pub trait Vmm: Send + Sync {
     /// Resumes guest CPU execution.
     fn resume(&mut self) -> Result<(), VamCoreError>;
 
-    /// Creates a Firecracker VM memory and state snapshot.
+    /// Creates a Firecracker VM memory and state snapshot. `diff` writes a `Diff` snapshot: a
+    /// sparse memory file with only the pages dirtied since the snapshot was loaded with
+    /// `track_dirty_pages` (SU-R27); the state file is always in full. `false` is a `Full` one.
     fn create_snapshot(
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
+        diff: bool,
     ) -> Result<(), VamCoreError>;
 
     /// Puts what `load_snapshot` and `patch_data_drive_path` will need where the VMM can
@@ -117,15 +120,33 @@ pub trait Vmm: Send + Sync {
         Ok(())
     }
 
+    /// Stages a run's own snapshot (SU1 resume) into the jail before `load_snapshot`. Unlike a
+    /// golden snapshot, its memory and state are this session's own decrypted files: they go in
+    /// owned by the jail uid (never made world-readable). The snapshot records the data drive
+    /// under the session-drive name a golden restore patched in, so the kept disk goes in under
+    /// that name and needs no patch. Nothing for an unjailed VMM.
+    fn stage_suspended_restore(
+        &mut self,
+        _mem_file_path: &std::path::Path,
+        _snapshot_path: &std::path::Path,
+        _rootfs_path: &std::path::Path,
+        _disk_path: &std::path::Path,
+    ) -> Result<(), VamCoreError> {
+        Ok(())
+    }
+
     /// Restores a microVM from a previously captured snapshot.
     /// `vsock_uds_override` rebinds the restored vsock device to a new host UDS
     /// path at load time, so the path recorded in the snapshot is never bound.
+    /// `track_dirty_pages` asks Firecracker to track the pages the guest dirties after the load
+    /// (SU-R26); `false` sends today's body, without the field.
     fn load_snapshot(
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
         resume: bool,
         vsock_uds_override: Option<&std::path::Path>,
+        track_dirty_pages: bool,
     ) -> Result<(), VamCoreError>;
 
     /// Updates a guest data drive path after snapshot load (VM must be paused).
@@ -134,6 +155,12 @@ pub trait Vmm: Send + Sync {
         drive_id: &str,
         path_on_host: &std::path::Path,
     ) -> Result<(), VamCoreError>;
+
+    /// Jailed: links the host's vsock listeners, bound after the VM was loaded (a warm pool
+    /// claim), into its jail so the guest can reach them once resumed. The default does nothing.
+    fn link_vsock_listeners(&mut self) -> Result<(), VamCoreError> {
+        Ok(())
+    }
 
     /// Rebinds the guest vsock UDS mux path after snapshot load (VM must be paused).
     fn patch_vsock_uds_path(&mut self, uds_path: &std::path::Path) -> Result<(), VamCoreError>;
@@ -157,6 +184,22 @@ pub trait Vmm: Send + Sync {
     /// signalling anything. The default does nothing: Firecracker teardown
     /// for a dead VM has always been skipped.
     fn cleanup_after_exit(&mut self) {}
+
+    /// Whether the VMM process `pid` is gone (a zombie counts), checked after a `shutdown` that
+    /// returned `Ok`: Firecracker's teardown returns `Ok` even when the pid is still there after
+    /// its SIGKILL wait. A caller that must not reuse the VM's resources while it may still run
+    /// checks this first.
+    fn process_exited(&self, pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            !jail::process_alive(pid)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            true
+        }
+    }
 }
 
 /// A mock implementation of `Vmm` for hermetic testing on non-KVM hosts.
@@ -164,8 +207,26 @@ pub struct MockVmm {
     history: Arc<Mutex<Vec<String>>>,
     pub pid: Option<u32>,
     pub configure_error: Option<String>,
+    /// When set, `create_snapshot` fails with this message (nothing is written).
+    pub snapshot_error: Option<String>,
+    /// When set, `create_snapshot` writes `(memory file, state file)` with these bytes, so a
+    /// caller can check what it does with the files a real VMM would have written.
+    pub snapshot_files: Option<(Vec<u8>, Vec<u8>)>,
     /// When set, `load_snapshot` records the call and fails with this message.
     pub load_snapshot_error: Option<String>,
+    /// When set, `create_snapshot` calls it once the snapshot is written: a test uses it to make
+    /// something happen while the VMM is writing (a user's stop, say).
+    pub on_snapshot: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// When set, `load_snapshot` calls it after recording the load (a test binds the guest's
+    /// socket then, where a restore after a killed VM would otherwise find none).
+    pub on_load: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// When set, `patch_data_drive_path` fails with this message (a claim that cannot patch).
+    pub patch_drive_error: Option<String>,
+    /// When set, `resume` records the call and fails with this message (a claim that cannot resume).
+    pub resume_error: Option<String>,
+    /// When set, the process looks still alive after `shutdown` (`process_exited` is false): a
+    /// VMM whose exit is not confirmed.
+    pub alive_after_shutdown: bool,
 }
 
 impl Default for MockVmm {
@@ -180,7 +241,14 @@ impl MockVmm {
             history: Arc::new(Mutex::new(Vec::new())),
             pid: Some(12345),
             configure_error: None,
+            snapshot_error: None,
+            snapshot_files: None,
             load_snapshot_error: None,
+            on_snapshot: None,
+            patch_drive_error: None,
+            resume_error: None,
+            on_load: None,
+            alive_after_shutdown: false,
         }
     }
 
@@ -189,7 +257,14 @@ impl MockVmm {
             history,
             pid: Some(12345),
             configure_error: None,
+            snapshot_error: None,
+            snapshot_files: None,
             load_snapshot_error: None,
+            on_snapshot: None,
+            patch_drive_error: None,
+            resume_error: None,
+            on_load: None,
+            alive_after_shutdown: false,
         }
     }
 
@@ -210,6 +285,16 @@ impl MockVmm {
     pub fn shared_history(&self) -> Arc<Mutex<Vec<String>>> {
         self.history.clone()
     }
+}
+
+/// The hole the mock leaves before the bytes of a diff memory file.
+pub const MOCK_DIFF_HOLE: u64 = 1024 * 1024;
+
+fn write_sparse(path: &std::path::Path, hole: u64, data: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let file = fs::File::create(path)?;
+    file.set_len(hole + data.len() as u64)?;
+    file.write_all_at(data, hole)
 }
 
 impl Vmm for MockVmm {
@@ -245,6 +330,9 @@ impl Vmm for MockVmm {
 
     fn resume(&mut self) -> Result<(), VamCoreError> {
         self.record("resume");
+        if let Some(err) = &self.resume_error {
+            return Err(VamCoreError::InvalidConfig(err.clone()));
+        }
         Ok(())
     }
 
@@ -252,12 +340,34 @@ impl Vmm for MockVmm {
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
+        diff: bool,
     ) -> Result<(), VamCoreError> {
         self.record(&format!(
             "create_snapshot:{}:{}",
             mem_file_path.display(),
             snapshot_path.display()
         ));
+        if diff {
+            self.record("create_snapshot_diff");
+        }
+        if let Some(err) = &self.snapshot_error {
+            return Err(VamCoreError::SnapshotFailed(err.clone()));
+        }
+        if let Some((mem, state)) = &self.snapshot_files {
+            let written = if diff {
+                // A diff memory file is sparse, as Firecracker writes it: the clean pages are a
+                // hole, and only the dirty ones (here the bytes given, after the hole) hold data.
+                write_sparse(mem_file_path, MOCK_DIFF_HOLE, mem)
+            } else {
+                std::fs::write(mem_file_path, mem)
+            };
+            written
+                .and_then(|()| std::fs::write(snapshot_path, state))
+                .map_err(|e| VamCoreError::SnapshotFailed(e.to_string()))?;
+        }
+        if let Some(hook) = &self.on_snapshot {
+            hook();
+        }
         Ok(())
     }
 
@@ -278,12 +388,30 @@ impl Vmm for MockVmm {
         Ok(())
     }
 
+    fn stage_suspended_restore(
+        &mut self,
+        mem_file_path: &std::path::Path,
+        snapshot_path: &std::path::Path,
+        rootfs_path: &std::path::Path,
+        disk_path: &std::path::Path,
+    ) -> Result<(), VamCoreError> {
+        self.record(&format!(
+            "stage_suspended_restore:{}:{}:{}:{}",
+            mem_file_path.display(),
+            snapshot_path.display(),
+            rootfs_path.display(),
+            disk_path.display()
+        ));
+        Ok(())
+    }
+
     fn load_snapshot(
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
         resume: bool,
         vsock_uds_override: Option<&std::path::Path>,
+        track_dirty_pages: bool,
     ) -> Result<(), VamCoreError> {
         self.record(&format!(
             "load_snapshot:{}:{}:{}",
@@ -291,6 +419,9 @@ impl Vmm for MockVmm {
             snapshot_path.display(),
             resume
         ));
+        if track_dirty_pages {
+            self.record("load_snapshot_track_dirty_pages");
+        }
         if let Some(uds_path) = vsock_uds_override {
             self.record(&format!(
                 "load_snapshot_vsock_override:{}",
@@ -299,6 +430,9 @@ impl Vmm for MockVmm {
         }
         if let Some(ref err) = self.load_snapshot_error {
             return Err(VamCoreError::InvalidConfig(err.clone()));
+        }
+        if let Some(hook) = &self.on_load {
+            hook();
         }
         Ok(())
     }
@@ -313,11 +447,19 @@ impl Vmm for MockVmm {
             drive_id,
             path_on_host.display()
         ));
+        if let Some(err) = &self.patch_drive_error {
+            return Err(VamCoreError::InvalidConfig(err.clone()));
+        }
         Ok(())
     }
 
     fn patch_vsock_uds_path(&mut self, uds_path: &std::path::Path) -> Result<(), VamCoreError> {
         self.record(&format!("patch_vsock:{}", uds_path.display()));
+        Ok(())
+    }
+
+    fn link_vsock_listeners(&mut self) -> Result<(), VamCoreError> {
+        self.record("link_vsock_listeners");
         Ok(())
     }
 
@@ -340,6 +482,10 @@ impl Vmm for MockVmm {
 
     fn cleanup_after_exit(&mut self) {
         self.record("cleanup_after_exit");
+    }
+
+    fn process_exited(&self, _pid: u32) -> bool {
+        !self.alive_after_shutdown
     }
 }
 
@@ -482,6 +628,46 @@ impl FirecrackerVmm {
         self.jail = None;
     }
 
+    /// An adopted handle (built for a process another handle spawned) has no API client of its
+    /// own: connect one to the running Firecracker's API socket, so pause, resume and snapshot
+    /// reach it. A jailed VM's jail is known from its id. No-op once connected.
+    fn attach_adopted(&mut self) -> Result<(), VamCoreError> {
+        if self.instance.is_some() {
+            return Ok(());
+        }
+        let pid = self
+            .adopted_pid
+            .ok_or_else(|| VamCoreError::InvalidConfig("VMM not running".to_string()))?;
+        let exec = PathBuf::from(self.exec_name()?);
+        let (socket, jail_root) = if self.use_jailer {
+            let root = self
+                .jail_dir()
+                .ok_or_else(|| VamCoreError::InvalidConfig("no jail for the VMM".to_string()))?
+                .join("root");
+            (
+                root.join(jail::IN_JAIL_API_SOCKET.trim_start_matches('/')),
+                Some(root),
+            )
+        } else {
+            (self.socket_path.clone(), None)
+        };
+        // The command is never run: the process exists already.
+        let mut instance = Instance::new(
+            socket,
+            jail_root.clone(),
+            None,
+            Some(false),
+            std::process::Command::new("true"),
+            exec,
+        );
+        instance.attach(pid).map_err(VamCoreError::FirecrackerSdk)?;
+        if let Some(root) = jail_root {
+            self.jail = Some(Jail::new(root, self.jail_cfg.uid, self.jail_cfg.gid));
+        }
+        self.instance = Some(instance);
+        Ok(())
+    }
+
     /// Snapshot of a paused jailed VM. Firecracker writes `/mem.snap` and `/vm.state`
     /// inside the jail; then it is killed (nothing may hold those files while root
     /// publishes them) and each is given to root, mode 0644, and linked out to the
@@ -491,6 +677,7 @@ impl FirecrackerVmm {
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
+        diff: bool,
     ) -> Result<(), VamCoreError> {
         let jail = spawned_jail(&self.jail)?.clone();
         let instance = self
@@ -500,9 +687,7 @@ impl FirecrackerVmm {
         let params = vam_firecracker::models::snapshot_create_params::SnapshotCreateParams {
             mem_file_path: PathBuf::from(jail::IN_JAIL_MEM),
             snapshot_path: PathBuf::from(jail::IN_JAIL_STATE),
-            snapshot_type: Some(
-                vam_firecracker::models::snapshot_create_params::SnapshotType::Full,
-            ),
+            snapshot_type: Some(snapshot_type(diff)),
             version: None,
         };
         instance
@@ -583,6 +768,16 @@ impl FirecrackerVmm {
 fn link_host_to_jail(links: &mut Vec<PathBuf>, host: &std::path::Path, jail: &Jail, in_jail: &str) {
     if jail::replace_symlink(host, &jail.host_path(in_jail)).is_ok() {
         links.push(host.to_path_buf());
+    }
+}
+
+/// The Firecracker snapshot type of a `create_snapshot` call.
+fn snapshot_type(diff: bool) -> vam_firecracker::models::snapshot_create_params::SnapshotType {
+    use vam_firecracker::models::snapshot_create_params::SnapshotType;
+    if diff {
+        SnapshotType::Diff
+    } else {
+        SnapshotType::Full
     }
 }
 
@@ -930,6 +1125,7 @@ impl Vmm for FirecrackerVmm {
     }
 
     fn pause(&mut self) -> Result<(), VamCoreError> {
+        self.attach_adopted()?;
         let instance = self
             .instance
             .as_mut()
@@ -939,6 +1135,7 @@ impl Vmm for FirecrackerVmm {
     }
 
     fn resume(&mut self) -> Result<(), VamCoreError> {
+        self.attach_adopted()?;
         let instance = self
             .instance
             .as_mut()
@@ -951,9 +1148,11 @@ impl Vmm for FirecrackerVmm {
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
+        diff: bool,
     ) -> Result<(), VamCoreError> {
+        self.attach_adopted()?;
         if self.use_jailer {
-            return self.create_snapshot_jailed(mem_file_path, snapshot_path);
+            return self.create_snapshot_jailed(mem_file_path, snapshot_path, diff);
         }
         let instance = self
             .instance
@@ -962,9 +1161,7 @@ impl Vmm for FirecrackerVmm {
         let params = vam_firecracker::models::snapshot_create_params::SnapshotCreateParams {
             mem_file_path: mem_file_path.to_path_buf(),
             snapshot_path: snapshot_path.to_path_buf(),
-            snapshot_type: Some(
-                vam_firecracker::models::snapshot_create_params::SnapshotType::Full,
-            ),
+            snapshot_type: Some(snapshot_type(diff)),
             version: None,
         };
         instance
@@ -1001,12 +1198,37 @@ impl Vmm for FirecrackerVmm {
         Ok(())
     }
 
+    fn stage_suspended_restore(
+        &mut self,
+        mem_file_path: &std::path::Path,
+        snapshot_path: &std::path::Path,
+        rootfs_path: &std::path::Path,
+        disk_path: &std::path::Path,
+    ) -> Result<(), VamCoreError> {
+        if !self.use_jailer {
+            return Ok(());
+        }
+        let jail = spawned_jail(&self.jail)?;
+        jail.stage_owned(mem_file_path, jail::IN_JAIL_MEM)
+            .map_err(jail_err)?;
+        jail.stage_owned(snapshot_path, jail::IN_JAIL_STATE)
+            .map_err(jail_err)?;
+        jail.stage_shared(rootfs_path, jail::IN_JAIL_ROOTFS, "rootfs")
+            .map_err(jail_err)?;
+        jail.stage_owned(disk_path, jail::IN_JAIL_DATA_SESSION)
+            .map_err(jail_err)?;
+        jail.link_listener_sockets(&self.vsock_uds_path, jail::IN_JAIL_VSOCK)
+            .map_err(jail_err)?;
+        Ok(())
+    }
+
     fn load_snapshot(
         &mut self,
         mem_file_path: &std::path::Path,
         snapshot_path: &std::path::Path,
         resume: bool,
         vsock_uds_override: Option<&std::path::Path>,
+        track_dirty_pages: bool,
     ) -> Result<(), VamCoreError> {
         let jailed = self.use_jailer;
         if jailed {
@@ -1031,6 +1253,8 @@ impl Vmm for FirecrackerVmm {
             },
             resume_vm: Some(resume),
             enable_diff_snapshots: None,
+            // Omitted unless asked for: the body is exactly today's when tracking is off.
+            track_dirty_pages: track_dirty_pages.then_some(true),
             mem_backend: None,
             vsock_override: vsock_uds_override.map(|uds_path| {
                 vam_firecracker::models::VsockOverride {
@@ -1066,11 +1290,24 @@ impl Vmm for FirecrackerVmm {
         Ok(())
     }
 
+    fn link_vsock_listeners(&mut self) -> Result<(), VamCoreError> {
+        if !self.use_jailer {
+            return Ok(());
+        }
+        self.attach_adopted()?;
+        let jail = spawned_jail(&self.jail)?;
+        jail.link_listener_sockets(&self.vsock_uds_path, jail::IN_JAIL_VSOCK)
+            .map_err(jail_err)?;
+        Ok(())
+    }
+
     fn patch_data_drive_path(
         &mut self,
         drive_id: &str,
         path_on_host: &std::path::Path,
     ) -> Result<(), VamCoreError> {
+        // An adopted handle (a warm pool claim) reaches the running VMM and its jail first.
+        self.attach_adopted()?;
         let jail = if self.use_jailer {
             Some(spawned_jail(&self.jail)?.clone())
         } else {
@@ -1327,6 +1564,70 @@ mod tests {
         let _ = child.wait();
     }
 
+    /// An adopted handle reaches the running Firecracker through its API socket: pause sends
+    /// `PATCH /vm` there instead of failing with "VMM not running" (SU1 park).
+    #[cfg(unix)]
+    #[test]
+    fn an_adopted_handle_pauses_through_the_api_socket() {
+        use std::io::{Read, Write};
+        let id = format!("adopt-pause-{}", std::process::id());
+        let socket = PathBuf::from(format!("/tmp/vam-fc-{id}.socket"));
+        let _ = fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).unwrap();
+            conn.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let mut vmm = FirecrackerVmm::new_adopted(
+            id,
+            PathBuf::from("/nonexistent/firecracker"),
+            PathBuf::from("/nonexistent/jailer"),
+            false,
+            3,
+            u32::MAX,
+        );
+        vmm.pause().expect("pause through the socket");
+        let request = server.join().unwrap();
+        assert!(request.starts_with("PATCH /vm"), "{request}");
+        assert!(request.contains("Paused"), "{request}");
+        // No process to stop: keep teardown away from the made-up pid.
+        vmm.detach();
+        let _ = fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn an_adopted_handle_patches_a_drive_through_the_api_socket() {
+        use std::io::{Read, Write};
+        let id = format!("adopt-patch-{}", std::process::id());
+        let socket = PathBuf::from(format!("/tmp/vam-fc-{id}.socket"));
+        let _ = fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).unwrap();
+            conn.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let mut vmm = FirecrackerVmm::new_adopted(
+            id,
+            PathBuf::from("/nonexistent/firecracker"),
+            PathBuf::from("/nonexistent/jailer"),
+            false,
+            3,
+            u32::MAX,
+        );
+        vmm.patch_data_drive_path("data0", std::path::Path::new("/tmp/session.ext4"))
+            .expect("patch through the socket");
+        let request = server.join().unwrap();
+        assert!(request.starts_with("PATCH /drives/data0"), "{request}");
+        vmm.detach();
+        let _ = fs::remove_file(&socket);
+    }
+
     #[cfg(unix)]
     #[test]
     fn shutdown_waits_for_a_real_child_to_be_gone_even_when_it_ignores_sigterm() {
@@ -1413,6 +1714,7 @@ mod tests {
             std::path::Path::new("/tmp/state.bin"),
             false,
             Some(std::path::Path::new("/tmp/vsock.socket")),
+            true,
         )
         .unwrap();
         mock.patch_data_drive_path("data0", std::path::Path::new("/tmp/drive9.ext4"))
@@ -1421,6 +1723,9 @@ mod tests {
 
         let history = mock.get_history();
         assert!(history.iter().any(|h| h.starts_with("load_snapshot:")));
+        assert!(history
+            .iter()
+            .any(|h| h == "load_snapshot_track_dirty_pages"));
         assert!(history
             .iter()
             .any(|h| h.starts_with("patch_data_drive:data0:")));

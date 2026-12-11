@@ -2282,6 +2282,8 @@ impl SqliteWorkflowStore {
                 run_id,
                 unix_timestamp(),
             )?;
+            // Nor a saved machine to resume it on (SU-R10).
+            crate::suspend::drop_run_on(&transaction, run_id)?;
         }
         transaction.commit()?;
         drop(connection);
@@ -2351,6 +2353,8 @@ impl SqliteWorkflowStore {
                 run_id,
                 unix_timestamp(),
             )?;
+            // Nor a saved machine to resume it on (SU-R10).
+            crate::suspend::drop_run_on(&transaction, run_id)?;
         }
         transaction.commit()?;
         drop(connection);

@@ -24,6 +24,11 @@ pub struct SnapshotLoadParams {
     )]
     pub enable_diff_snapshots: Option<bool>,
 
+    /// Track the pages the guest dirties after the load, so a later `Diff` snapshot can
+    /// write only those (Firecracker 1.16; replaces `enable_diff_snapshots`).
+    #[serde(rename = "track_dirty_pages", skip_serializing_if = "Option::is_none")]
+    pub track_dirty_pages: Option<bool>,
+
     /// Path to the file that contains the guest memory to be loaded.
     /// It is only allowed if `mem_backend` is not present. This parameter has
     /// been deprecated and it will be removed in future Firecracker release.
@@ -61,6 +66,7 @@ mod tests {
     fn params(vsock_override: Option<VsockOverride>) -> SnapshotLoadParams {
         SnapshotLoadParams {
             enable_diff_snapshots: None,
+            track_dirty_pages: None,
             mem_file_path: Some(PathBuf::from("/g/vm_mem.bin")),
             mem_backend: None,
             resume_vm: Some(false),
@@ -85,5 +91,16 @@ mod tests {
     fn vsock_override_is_omitted_when_unset() {
         let json = serde_json::to_value(params(None)).unwrap();
         assert!(json.get("vsock_override").is_none());
+    }
+
+    #[test]
+    fn track_dirty_pages_is_omitted_unless_set() {
+        let json = serde_json::to_value(params(None)).unwrap();
+        assert!(json.get("track_dirty_pages").is_none());
+        assert!(json.get("enable_diff_snapshots").is_none());
+        let mut tracked = params(None);
+        tracked.track_dirty_pages = Some(true);
+        let json = serde_json::to_value(tracked).unwrap();
+        assert_eq!(json["track_dirty_pages"], true);
     }
 }

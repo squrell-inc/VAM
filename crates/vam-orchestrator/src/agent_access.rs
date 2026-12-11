@@ -705,6 +705,10 @@ pub(crate) fn revoke_on(
          WHERE request_id = ?1",
         params![live.request_id, by, unix_timestamp(), reason],
     )?;
+    // SU-R23: the machines the agent kept for this person's threads go with the access.
+    if let Err(e) = crate::suspend::drop_between_runs_of_agent(c, urn, user) {
+        tracing::warn!("[suspend] could not drop the snapshots of a revoked agent: {e}");
+    }
     read_request(c, &live.request_id)?.ok_or_else(|| {
         OrchestratorError::CorruptState("access row missing after revoke".to_string())
     })

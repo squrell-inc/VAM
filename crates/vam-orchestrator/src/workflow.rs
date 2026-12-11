@@ -441,6 +441,13 @@ pub struct SqliteWorkflowStore {
     pub(crate) model_catalog: std::sync::RwLock<std::sync::Arc<vam_inference::ModelCatalog>>,
     /// The open `GET /v1/stream` connections of each person (TB-R45).
     pub streams: std::sync::Arc<crate::stream::Streams>,
+    /// The suspend settings and the node's master key, set by `vamd` at start (SU1). A resume
+    /// reads the key from here to decrypt a run's snapshot; with none set, no snapshot is used.
+    pub(crate) suspend_config: std::sync::RwLock<Option<crate::suspend::ParkConfig>>,
+    /// Sessions restored from a golden snapshot with dirty-page tracking on (SU-R26), by session
+    /// id, with the golden key each loaded. In memory only: after a vamd restart a session is
+    /// not found here and parks as a full snapshot.
+    pub(crate) dirty_tracked: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 /// Marks the `intended` journal row that waits on `approval_id` as failed (`denied` or
@@ -662,6 +669,8 @@ impl SqliteWorkflowStore {
                 vam_inference::ModelCatalog::from_records(Vec::new()),
             )),
             streams: std::sync::Arc::default(),
+            suspend_config: std::sync::RwLock::new(None),
+            dirty_tracked: std::sync::Mutex::default(),
         };
         store.initialize_users_schema()?;
         store.initialize_api_keys_schema()?;
@@ -718,6 +727,7 @@ impl SqliteWorkflowStore {
             crate::agent_access::initialize_schema(&connection)?;
             crate::session_image::initialize_schema(&connection)?;
             crate::hook_context::initialize_schema(&connection)?;
+            crate::suspend::initialize_schema(&connection)?;
             crate::task_board::initialize_schema(&connection)?;
             crate::stream::initialize_schema(&connection)?;
             crate::run_status::initialize_schema(&connection)?;
@@ -3011,6 +3021,7 @@ impl SqliteWorkflowStore {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         lock.remove(session_id);
+        self.forget_dirty_tracking(session_id);
     }
 
     /// Persisted counters for `run_id`, or `None` when the run has not been metered.

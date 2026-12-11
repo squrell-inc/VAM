@@ -421,6 +421,9 @@ pub struct Input {
     /// The sites an org admin allowed for this run only, `{host, decidedBy}` sorted by host
     /// (GN-R68). Empty for almost every run.
     pub task_hosts: Vec<Value>,
+    /// What suspend did for the run, one line each, oldest first: `resumed from suspend (...)`,
+    /// `suspend fell back: <reason>`, `suspend skipped: <reason>` (SU-R5, R8, R9).
+    pub suspend: Vec<String>,
 }
 
 // ---- gather -------------------------------------------------------------------------------
@@ -572,6 +575,7 @@ pub fn gather(
         pages: crate::page_publish::receipt_lines(store, run_id),
         app_calls: crate::app_call::receipt_lines(store, run_id),
         task_hosts: task_host_lines(store, run_id),
+        suspend: crate::suspend::notes(store, run_id).unwrap_or_default(),
     })
 }
 
@@ -1231,6 +1235,10 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
     if !input.task_hosts.is_empty() {
         r.insert("taskHosts".into(), Value::Array(input.task_hosts.clone()));
     }
+    // SU-R5, R8, R9: what suspend did for this run; absent when it did nothing (switch off).
+    if !input.suspend.is_empty() {
+        r.insert("suspend".into(), json!({ "lines": input.suspend }));
+    }
     put(&mut r, "startedAt", input.facts.created_at.map(Value::from));
     put(&mut r, "endedAt", input.facts.ended_at.map(Value::from));
 
@@ -1679,6 +1687,7 @@ mod tests {
             pages: vec![],
             app_calls: vec![],
             task_hosts: vec![],
+            suspend: vec![],
         }
     }
 

@@ -1,0 +1,45 @@
+# Runs vamd with VAMD_SUSPEND=1 and VAMD_SUSPEND_BETWEEN_RUNS=1 through nodeEnv.
+id: a-follow-up-after-the-workspace-moved-starts-fresh
+title: A follow-up whose workspace moved since the last run starts on a fresh machine and says why
+tags: [chat]
+needs: firecracker
+nodeEnv: { VAMD_SUSPEND: "1", VAMD_SUSPEND_BETWEEN_RUNS: "1" }
+description: >
+  The first run writes a marker to `/tmp` and ends. A run in another thread of the same agent and
+  Space then writes a file, which moves the Space's HEAD. The follow-up in the first thread does not
+  find the marker, and its receipt says the snapshot was not used.
+given:
+  - org-admin
+  - agent-with-shell
+when:
+  - chat: "e2e-step:write Leave a marker in tmp"
+  - expect: { run: succeeded }
+  - wait-suspended: {}
+  - identity-request: { as: org-admin, credential: key, path: /v1/spaces, status: 200, remember: { field: "spaces.name={{name:agent-with-shell}}.spaceId", as: sp } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/spaces/{{sp}}", status: 200, remember: { field: threads.0.threadId, as: first_thread } }
+  - chat: "e2e-step:other Write a file in another thread"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read Look for the marker", thread: { id: "{{first_thread}}", space: "{{sp}}" } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: marker-gone } }
+  - expect: { receipt: { fields: { receipt.suspend.lines.0: { contains: "suspend fell back" } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/suspend.rs
+  - vam:crates/vam-orchestrator/src/suspend_end.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: write, afterTool: run }
+    reply: { text: marker written }
+  - when: { step: write }
+    reply: { toolCall: { name: run, args: { command: "echo between-runs-marker > /tmp/marker" } } }
+  - when: { step: other, afterTool: write_file }
+    reply: { text: file written }
+  - when: { step: other }
+    reply: { toolCall: { name: write_file, args: { path: elsewhere.txt, content: moved } } }
+  - when: { step: read, afterTool: run }
+    reply: { text: looked }
+  - when: { step: read }
+    reply: { toolCall: { name: run, args: { command: "cat /tmp/marker || echo marker-gone" } } }
+status: active
