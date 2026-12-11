@@ -106,14 +106,15 @@ CI lines: waves 1-2 `CI: tests=vam-orchestrator`; waves 3-4 `CI: scenarios=a-par
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | Status | PR |
 |---|---|---|---|---|---|---|---|---|
 | 0 | scenarios | — (pending) | vam | Sonnet low | 30 min | — | [x] | |
-| PR1 | SU-2.1 | hermetic tests R17-R20, R25 | vam | Sonnet high (VM lifecycle) | 90 min | 0 | [x] | |
-| PR2 | SU-2.2 | both scenarios; tests R21-R23; docs R24 | vam | Sonnet high (VM lifecycle) | 90 min | PR1 | [ ] | |
+| PR1 | SU-2.1 | hermetic tests R17-R20, R25 | vam | Sonnet high (VM lifecycle) | 90 min | 0 | [x] | #446 |
+| PR2 | SU-2.2 | both scenarios; tests R21-R23; docs R24 | vam | Sonnet high (VM lifecycle) | 90 min | PR1 | [x] | #447 |
 
 CI lines: PR1 `CI: tests=vam-orchestrator`; PR2 `CI: scenarios=a-follow-up-runs-on-the-machine-the-last-run-left,a-follow-up-after-the-workspace-moved-starts-fresh lane=yes`.
 
 **Open questions** (each with a default)
 
 - The one-per-thread index is on (`workspace_id`, `thread_ref`), because a `thread_ref` such as `main` is only unique inside its Space. Default: keep it; the spec's "per thread" reads the same.
+- SU2 VERIFIED 2026-12-11 (#446, #447). The e2e suspend steps now look only at folders made since the scenario started (an SU2 follow-up leaves a between-runs snapshot behind on the shared node).
 - A stop recorded while a run's end writes its snapshot (SU-R25) drops the snapshot; the run is already `succeeded` and keeps that result, as any stop that comes after a run finished does today.
 
 
