@@ -14,7 +14,8 @@ when:
   - wait-suspended: {}
   - stop: {}
 then:
-  - expect: { run: stopped }
+  - expect: { run: failed }
+  - expect: { event: run.completed, fields: { error: { contains: "stopped by user" } } }
   - suspend-dir-empty: {}
 guards:
   - vam:crates/vam-orchestrator/src/suspend.rs

@@ -16,9 +16,9 @@ when:
   - decide-gate: { option: go }
 then:
   - expect: { run: succeeded }
-  - expect: { thread: { role: tool, contains: parked-marker } }
-  - expect: { event: session.booted, fields: { data.bootPath: suspended } }
   - expect: { receipt: { fields: { receipt.suspend.lines.0: { contains: "resumed from suspend" } } } }
+  - expect: { event: session.booted, fields: { data.bootPath: suspended } }
+  - expect: { thread: { role: tool, contains: parked-marker } }
 guards:
   - vam:crates/vam-orchestrator/src/suspend.rs
   - vam:crates/vam-orchestrator/src/manager.rs

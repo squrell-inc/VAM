@@ -114,7 +114,7 @@ All new ones are `needs: firecracker`, mock replies, no model cost, in the advis
 
 - `a-parked-run-resumes-on-its-own-machine`: an agent with a shell and a guarded tool writes a marker to `/tmp`, then asks for approval; the test waits past keep-warm; Approve; the run's shell finds the marker; `session.booted` has `bootPath: suspended`; receipt has `resumed from suspend`.
 - `a-parked-run-falls-back-when-its-snapshot-is-gone`: as above, the snapshot folder is removed while parked; Approve; the run succeeds, the marker is gone, receipt says `suspend fell back`.
-- `stopping-a-suspended-run-drops-its-snapshot`: park past keep-warm, stop the run; run is `stopped`; no folder under `suspend/` remains.
+- `stopping-a-suspended-run-drops-its-snapshot`: park past keep-warm, stop the run; the run ends as today's stop does (FAILED, "stopped by user"); no folder under `suspend/` remains.
 
 ## Spec changes
 
@@ -128,3 +128,4 @@ All new ones are `needs: firecracker`, mock replies, no model cost, in the advis
 | 2026-12-10 | SU-R10, R11 | A | coordinator (harness drive) | #423 | The forget hook sits where vamd answers a hosted `remember` call (the broker answer reports `Forgot f_...`), and the run end hook sits in the transaction that records the end (`update_run_state`, `complete_run_with_result`) with a sweep as the safety net; runner steps `remove-snapshot` and `suspend-dir-empty` are added for the scenarios |
 | 2026-12-10 | SU-R16 (new) | B | coordinator (harness drive), from security review finding F5 | resume PR | VM state and kept disk were left in plaintext and unbound to the run; now sealed like the memory file, with the file role bound in |
 | 2026-12-10 | SU-R6, R13 | A | coordinator (harness drive) | #434 | Wording after SU-R16: the kept disk is decrypted into place; startup also removes decrypted leftovers of a resume cut short |
+| 2026-12-11 | SU-R10 | A | coordinator (harness drive) | #434 | The stop scenario expects today's stop result (run FAILED, error "stopped by user", per api/stop.rs), not a STOPPED state that a parked run never gets |
