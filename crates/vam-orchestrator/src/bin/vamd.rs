@@ -368,6 +368,9 @@ async fn main() {
     let rename_user = config.rename_user.clone();
     let bootstrap_admin = config.bootstrap_admin.clone();
     let bootstrap_admin_oneshot = config.bootstrap_admin_oneshot;
+    // Set when the database did not open and vamd runs on an empty in-memory store: nothing on
+    // disk is deleted for having no row in it (suspend snapshots, SU-R13).
+    let mut degraded_store = false;
     let store = match SqliteWorkflowStore::open(db_path) {
         Ok(store) => Arc::new(store),
         Err(e)
@@ -384,6 +387,7 @@ async fn main() {
                 db_path,
                 e
             );
+            degraded_store = true;
             Arc::new(SqliteWorkflowStore::in_memory().or_exit("cannot open the in-memory database"))
         }
     };
@@ -709,13 +713,24 @@ async fn main() {
     }
     // Suspend snapshots: files of half-written or half-resumed ones go, kept ones stay, and a
     // folder with no row goes (SU-R13).
-    match vam_orchestrator::suspend::startup_cleanup(
-        &store,
-        &vam_orchestrator::suspend::node_root(),
-    ) {
-        Ok(0) => {}
-        Ok(n) => tracing::info!("[vamd] removed {n} stale suspend snapshot(s)"),
-        Err(e) => tracing::warn!("[vamd] suspend cleanup failed: {e}"),
+    // On the in-memory fallback store every snapshot folder would look like an orphan: only the
+    // decrypted leftovers go then.
+    if degraded_store {
+        let n = vam_orchestrator::suspend::startup_cleanup_degraded(
+            &vam_orchestrator::suspend::node_root(),
+        );
+        tracing::warn!(
+            "[vamd] the database did not open: suspend snapshots are kept as they are ({n} decrypted leftover(s) removed)"
+        );
+    } else {
+        match vam_orchestrator::suspend::startup_cleanup(
+            &store,
+            &vam_orchestrator::suspend::node_root(),
+        ) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("[vamd] removed {n} stale suspend snapshot(s)"),
+            Err(e) => tracing::warn!("[vamd] suspend cleanup failed: {e}"),
+        }
     }
     // Gap notes older than 90 days (GN-R10).
     match vam_orchestrator::gap_notes::sweep_old_notes(&store, vam_orchestrator::spaces::now()) {
@@ -790,6 +805,9 @@ async fn main() {
     };
     // Pooled VMs an earlier vamd left (SU-R34): they have no session row, so reconciliation never
     // saw them. Stopped before anything fills the pool again, whether or not the pool is on now.
+    // Those whose exit is not confirmed keep their slots (reserved here, before any session is
+    // admitted) and their records (the pool, when on, keeps naming them).
+    let mut pool_left_over = vam_orchestrator::warm_pool::LeftOver::default();
     if vm_node {
         let (root, factory) = (drive9_root.clone(), vmm_factory.clone());
         match tokio::task::spawn_blocking(move || {
@@ -806,12 +824,15 @@ async fn main() {
                     );
                 }
                 if found.still_running > 0 {
+                    let reserved = found.reserve_slots(&cid_allocator);
                     tracing::warn!(
                         "[vamd] {} pooled VM(s) left by an earlier start are still running after \
-                         their shutdown; their records stay for the next start",
+                         their shutdown (or could not be checked); their records stay for the next \
+                         start and {reserved} slot(s) stay reserved",
                         found.still_running
                     );
                 }
+                pool_left_over = found;
             }
             Err(e) => tracing::warn!("[vamd] pool cleanup failed: {e}"),
         }
@@ -1108,6 +1129,8 @@ async fn main() {
         })
     };
     if let Some(pool) = warm_pool.clone() {
+        // Before its first write of the state file, so the left-over records stay in it.
+        pool.adopt_left_over(&pool_left_over);
         tokio::task::spawn_blocking(move || pool.tick());
     }
     let pool_sweeper = warm_pool.clone();
@@ -1164,7 +1187,13 @@ async fn main() {
                 Err(e) => tracing::error!("[vamd] hook context sweeper error: {e}"),
             }
             // Expired suspend snapshots and folders with no row (SU-R12, R13).
-            match vam_orchestrator::suspend::sweep(
+            // On the in-memory fallback store no folder is deleted for having no row.
+            let suspend_sweep = if degraded_store {
+                vam_orchestrator::suspend::sweep_degraded
+            } else {
+                vam_orchestrator::suspend::sweep
+            };
+            match suspend_sweep(
                 &store_sweeper,
                 &vam_orchestrator::suspend::node_root(),
                 vam_orchestrator::spaces::now(),

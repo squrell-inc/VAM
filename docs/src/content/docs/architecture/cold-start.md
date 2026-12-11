@@ -99,7 +99,9 @@ patched in, no identity and no reseed: nothing of a run is in it. It costs RAM, 
 and a slot of the node's CID allocator, each. The pool fills when vamd starts and on the minute tick, and
 gives its VMs up first: a session that finds the node full takes a pooled VM's slot, the pool stops
 refilling for a few minutes, and a new golden snapshot, a lower N or a shutdown drains it. A VM an earlier
-vamd left behind is stopped at start.
+vamd left behind is stopped at start. A pooled VM is only counted as stopped once its exit is confirmed: one
+still there after its shutdown, or whose process start time cannot be read, keeps its CID slot (reserved at
+start before any session is admitted) and its record in `warm-pool.json` until a later start confirms it.
 
 A run started through `POST /v1/runs` on the node's default image and size takes one pooled VM and uses its
 session id. The session emits `session.booted` with `data.bootPath: warm-pool`, and one replacement is

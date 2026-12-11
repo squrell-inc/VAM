@@ -383,19 +383,24 @@ pub fn golden_files_valid(paths: &GoldenSnapshotPaths, expected_key: &str) -> bo
     meta.key == expected_key
 }
 
-/// What names one particular memory file of a golden snapshot: its length and modification time.
-/// The golden key is a hash of the inputs (kernel, rootfs, size), so evicting a snapshot and
-/// baking it again gives the same key and a different memory file; a diff snapshot (SU-R29)
-/// records this next to the key and is only rebuilt on the memory file it was taken against.
-/// `None` when the file is not there.
+/// What names one particular memory file of a golden snapshot: its length, modification time,
+/// device and inode (`<size>-<mtime>.<nsec>-<dev>.<ino>`). The golden key is a hash of the inputs
+/// (kernel, rootfs, size), so evicting a snapshot and baking it again gives the same key and a
+/// different memory file; a diff snapshot (SU-R29) records this next to the key and is only
+/// rebuilt on the memory file it was taken against. The inode tells a file replaced by another of
+/// the same size and modification time apart. An identity recorded in an older form (without the
+/// device and inode) never matches, so its diff snapshot falls back. `None` when the file is not
+/// there.
 pub fn memory_identity(paths: &GoldenSnapshotPaths) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(&paths.vm_mem).ok()?;
     Some(format!(
-        "{}-{}.{}",
+        "{}-{}.{}-{}.{}",
         meta.size(),
         meta.mtime(),
-        meta.mtime_nsec()
+        meta.mtime_nsec(),
+        meta.dev(),
+        meta.ino()
     ))
 }
 
@@ -1720,6 +1725,49 @@ pub fn golden_bytes(golden_base: &Path) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    /// SU-R29: a memory file replaced by another of the same size whose modification time was
+    /// kept (a copy with `cp -p`, say) is another file: its identity differs, so a diff snapshot
+    /// taken against the first is never rebuilt on the second. An identity in the older form
+    /// (size and time only) matches neither.
+    #[test]
+    fn a_replaced_memory_file_with_the_same_size_and_mtime_has_another_identity() {
+        let dir = tempfile::tempdir().expect("dir");
+        let paths = super::golden_paths_for_key(dir.path(), "key");
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        std::fs::write(&paths.vm_mem, b"memory-a").unwrap();
+        let before = super::memory_identity(&paths).expect("identity");
+        let mtime = std::fs::metadata(&paths.vm_mem)
+            .unwrap()
+            .modified()
+            .unwrap();
+        // Keep the first file's inode taken, so the replacement cannot reuse it.
+        let held = dir.path().join("held");
+        std::fs::hard_link(&paths.vm_mem, &held).unwrap();
+
+        let replacement = paths.dir.join("vm_mem.bin.new");
+        std::fs::write(&replacement, b"memory-b").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        std::fs::rename(&replacement, &paths.vm_mem).unwrap();
+
+        let after = super::memory_identity(&paths).expect("identity");
+        assert_eq!(
+            std::fs::metadata(&paths.vm_mem)
+                .unwrap()
+                .modified()
+                .unwrap(),
+            mtime
+        );
+        assert_ne!(before, after, "same size and mtime, another file");
+        let (older_form, _) = before.rsplit_once('-').expect("size-mtime part");
+        assert_ne!(older_form, after);
+        assert_ne!(older_form, before);
+    }
+
     #[test]
     fn image_digests_hash_the_kernel_and_rootfs_files() {
         let dir = tempfile::tempdir().expect("dir");

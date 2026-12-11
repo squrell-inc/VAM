@@ -34,6 +34,7 @@ use vam_core::CidAllocator;
 
 use crate::error::OrchestratorError;
 use crate::golden::{self, GoldenLease};
+use crate::manager::VmmStartTime;
 use crate::VmmFactory;
 
 const ENV_POOL: &str = "VAMD_WARM_POOL";
@@ -169,7 +170,7 @@ impl Drop for PoolClaim {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StateRow {
     session_id: String,
     vm_id: String,
@@ -192,10 +193,12 @@ pub struct WarmPool {
     counter: AtomicU64,
     /// Serialises the state file's writes.
     state_lock: Mutex<()>,
-    /// Pooled VMs whose stop was not confirmed (the process was still there after `shutdown`):
-    /// their slots stay allocated, their leases held and their rows in the state file, so the
-    /// next start's [`cleanup_left_over`] tries again.
-    unconfirmed: Mutex<Vec<(StateRow, GoldenLease)>>,
+    /// Pooled VMs whose stop was not confirmed (the process was still there after `shutdown`, or
+    /// its start time was unreadable): their slots stay allocated, their leases held and their
+    /// rows in the state file, so the next start's [`cleanup_left_over`] tries again. VMs an
+    /// earlier vamd left that are still there ([`WarmPool::adopt_left_over`]) are here too, with
+    /// no lease (the golden key they mapped is not recorded).
+    unconfirmed: Mutex<Vec<(StateRow, Option<GoldenLease>)>>,
     /// When a session last needed a pooled VM's slot (unix seconds); the pool does not refill
     /// for a while after, so a full node does not keep trading pooled VMs for slots.
     slot_wanted_at: AtomicU64,
@@ -240,10 +243,34 @@ pub fn free_one_slot(allocator: &Arc<CidAllocator>) -> bool {
     })
 }
 
-/// The start time of `pid`, 0 when it cannot be read (gone). The mock's sentinel pid has a fixed
-/// one, in tests only ([`crate::manager::is_mock_pid`]).
-fn start_time_of(pid: u32) -> u64 {
-    crate::manager::vmm_start_time(pid).unwrap_or(0)
+/// The start time of `pid`, telling a pid that is gone from one whose start time cannot be read
+/// (unknown: never signalled, and never taken for gone). The mock's sentinel pid has a fixed one,
+/// in tests only ([`crate::manager::is_mock_pid`]).
+fn start_time_of(pid: u32) -> VmmStartTime {
+    crate::manager::probe_vmm_start_time(pid)
+}
+
+/// Whether the pooled VM recorded with (`pid`, `start_time`) is still that process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Liveness {
+    /// The pid still names the VM: it is stopped through it.
+    Ours,
+    /// Gone, or the pid names another process now: only its files are cleaned.
+    NotOurs,
+    /// The start time could not be read: the VM may still run. It is not signalled, and its
+    /// slot, lease and record are kept as for a stop that was not confirmed.
+    Unknown,
+}
+
+fn liveness(pid: u32, start_time: u64) -> Liveness {
+    if start_time == 0 {
+        return Liveness::NotOurs;
+    }
+    match start_time_of(pid) {
+        VmmStartTime::Is(now) if now == start_time => Liveness::Ours,
+        VmmStartTime::Is(_) | VmmStartTime::Gone => Liveness::NotOurs,
+        VmmStartTime::Unreadable => Liveness::Unknown,
+    }
 }
 
 impl WarmPool {
@@ -431,7 +458,10 @@ impl WarmPool {
             return Err(OrchestratorError::Core("pool: missing VMM pid".into()));
         };
         // Without its start time the pid could never be signalled safely: no VM is pooled then.
-        let start_time = start_time_of(pid);
+        let start_time = match start_time_of(pid) {
+            VmmStartTime::Is(start_time) => start_time,
+            VmmStartTime::Gone | VmmStartTime::Unreadable => 0,
+        };
         if start_time == 0 {
             let _ = vmm.shutdown();
             let _ = std::fs::remove_file(&vsock);
@@ -519,16 +549,20 @@ impl WarmPool {
     fn kill_vm(&self, vm: PooledVm, why: &str, free_slot: bool) -> bool {
         eprintln!("[pool] draining {}: {why}", vm.session_id);
         let mut vmm = crate::manager::adopted_vmm(&self.vmm_factory, &vm.vm_id, vm.slot, vm.pid);
-        let ours = vm.start_time != 0 && start_time_of(vm.pid) == vm.start_time;
-        let confirmed = if ours {
-            if let Err(e) = vmm.shutdown() {
-                eprintln!("[pool] could not stop {}: {e}", vm.vm_id);
+        let confirmed = match liveness(vm.pid, vm.start_time) {
+            Liveness::Ours => {
+                if let Err(e) = vmm.shutdown() {
+                    eprintln!("[pool] could not stop {}: {e}", vm.vm_id);
+                }
+                crate::manager::vmm_exit_confirmed(vmm.as_ref(), vm.pid, vm.start_time)
             }
-            crate::manager::vmm_exit_confirmed(vmm.as_ref(), vm.pid, vm.start_time)
-        } else {
-            // Gone, or the pid is someone else's now: never signal it, only clean its files.
-            vmm.cleanup_after_exit();
-            true
+            Liveness::NotOurs => {
+                // Gone, or the pid is someone else's now: never signal it, only clean its files.
+                vmm.cleanup_after_exit();
+                true
+            }
+            // Unknown: never signalled, and kept as a stop that is not confirmed.
+            Liveness::Unknown => false,
         };
         // Stopped once, on purpose: the handle's drop must not signal the pid again.
         vmm.detach();
@@ -545,7 +579,7 @@ impl WarmPool {
                 pid: vm.pid,
                 start_time: vm.start_time,
             };
-            lock(&self.unconfirmed).push((row, vm.lease));
+            lock(&self.unconfirmed).push((row, Some(vm.lease)));
             self.write_state();
             return false;
         }
@@ -560,6 +594,18 @@ impl WarmPool {
     /// How many pooled VMs were stopped without a confirmed exit (their slots stay allocated).
     pub fn unconfirmed_stops(&self) -> usize {
         lock(&self.unconfirmed).len()
+    }
+
+    /// Takes over the VMs an earlier vamd left whose exit [`cleanup_left_over`] could not confirm
+    /// (their slots are reserved already, [`LeftOver::reserve_slots`]): this pool's state file
+    /// keeps naming them, so a write of its own never drops their records before their exit is
+    /// confirmed by a later start.
+    pub fn adopt_left_over(&self, left_over: &LeftOver) {
+        if left_over.kept.is_empty() {
+            return;
+        }
+        lock(&self.unconfirmed).extend(left_over.kept.iter().map(|row| (row.clone(), None)));
+        self.write_state();
     }
 
     /// Fills the pool again in the background (after a claim). A pass in progress makes this one
@@ -604,20 +650,40 @@ impl WarmPool {
 }
 
 /// What [`cleanup_left_over`] found.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LeftOver {
     /// VMs stopped, their exit confirmed.
     pub stopped: usize,
     /// VMs already gone (or whose pid names another process now): only their files went.
     pub gone: usize,
-    /// VMs still there after their shutdown: their rows stay in the file for the next start.
+    /// VMs still there after their shutdown, or whose start time could not be read: their rows
+    /// stay in the file for the next start.
     pub still_running: usize,
+    /// The rows of the `still_running` VMs.
+    kept: Vec<StateRow>,
 }
 
 impl LeftOver {
     /// How many VMs the file named.
     pub fn named(&self) -> usize {
         self.stopped + self.gone + self.still_running
+    }
+
+    /// Reserves in `allocator` the slots of the VMs whose exit is not confirmed, before any
+    /// session is admitted: no session boots on the slot of a VM that may still run. Returns how
+    /// many were reserved; a slot already held is logged and left as it is.
+    pub fn reserve_slots(&self, allocator: &CidAllocator) -> usize {
+        let mut reserved = 0;
+        for row in &self.kept {
+            match allocator.reserve(row.slot) {
+                Ok(()) => reserved += 1,
+                Err(e) => eprintln!(
+                    "[pool] WARNING: slot {} of left-over {} not reserved: {e}",
+                    row.slot, row.vm_id
+                ),
+            }
+        }
+        reserved
     }
 }
 
@@ -646,7 +712,19 @@ pub fn cleanup_left_over(drive9_root: &Path, vmm_factory: &VmmFactory) -> LeftOv
     let mut kept = Vec::new();
     for row in rows {
         let mut vmm = crate::manager::adopted_vmm(vmm_factory, &row.vm_id, row.slot, row.pid);
-        if row.start_time != 0 && start_time_of(row.pid) == row.start_time {
+        let alive = liveness(row.pid, row.start_time);
+        if alive == Liveness::Unknown {
+            // The VM may still run: never signalled, never taken for gone.
+            eprintln!(
+                "[pool] WARNING: left-over {} (pid {}): its start time is unreadable; its record stays",
+                row.vm_id, row.pid
+            );
+            found.still_running += 1;
+            vmm.detach();
+            kept.push(row);
+            continue;
+        }
+        if alive == Liveness::Ours {
             eprintln!("[pool] stopping left-over {}", row.session_id);
             if let Err(e) = vmm.shutdown() {
                 eprintln!("[pool] could not stop {}: {e}", row.vm_id);
@@ -674,6 +752,7 @@ pub fn cleanup_left_over(drive9_root: &Path, vmm_factory: &VmmFactory) -> LeftOv
         vmm.detach();
         let _ = std::fs::remove_file(vam_core::jail::vsock_uds_path(&row.vm_id));
     }
+    found.kept = kept.clone();
     if kept.is_empty() {
         let _ = std::fs::remove_file(&path);
     } else {
@@ -782,13 +861,47 @@ mod tests {
             LeftOver {
                 stopped: 0,
                 gone: 0,
-                still_running: 1
+                still_running: 1,
+                kept: rows.clone(),
             }
         );
         let kept: Vec<StateRow> =
             serde_json::from_slice(&std::fs::read(state_file(dir.path())).unwrap()).unwrap();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].pid, 12345);
+
+        // Its slot is reserved before any session is admitted, and a pool started afterwards
+        // keeps naming it: its own writes of the state file never drop the record.
+        let allocator = Arc::new(CidAllocator::new(3, 10));
+        assert_eq!(found.reserve_slots(&allocator), 1);
+        assert!(allocator.is_allocated(7));
+        let pool = WarmPool::start(
+            allocator.clone(),
+            mock_factory(&history, false),
+            dir.path().to_path_buf(),
+            0,
+            false,
+        );
+        pool.adopt_left_over(&found);
+        assert_eq!(pool.unconfirmed_stops(), 1);
+        pool.drain_all("vamd shutdown");
+        let kept: Vec<StateRow> =
+            serde_json::from_slice(&std::fs::read(state_file(dir.path())).unwrap()).unwrap();
+        assert_eq!(
+            kept, rows,
+            "the left-over record stays until its exit is confirmed"
+        );
+        assert!(allocator.is_allocated(7), "its slot stays reserved");
+    }
+
+    /// A pid with no process is gone (its VM's files are cleaned, nothing signalled); only an
+    /// unreadable start time is unknown.
+    #[test]
+    fn a_missing_pid_is_gone_not_unknown() {
+        assert_eq!(start_time_of(4_000_000_000), VmmStartTime::Gone);
+        assert_eq!(liveness(4_000_000_000, 99), Liveness::NotOurs);
+        assert_eq!(liveness(12345, 0), Liveness::NotOurs);
+        assert_eq!(liveness(12345, 123456789), Liveness::Ours);
     }
 
     fn pooled(pool: &WarmPool, name: &str, start_time: u64) -> PooledVm {
