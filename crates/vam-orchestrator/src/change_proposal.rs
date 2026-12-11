@@ -881,6 +881,14 @@ impl SqliteWorkflowStore {
 const TERMINAL_RUN_STATES_SQL: &str =
     "'SUCCEEDED','FAILED','CANCELLED','TIMED_OUT','EXPIRED','REJECTED'";
 
+/// Closes the admins' open `change.requested` notification of every task row that ended
+/// `failed` (the task ended before anyone decided), so it stops asking for an action.
+const RESOLVE_FAILED_TASK_NOTES: &str = "UPDATE notifications
+     SET resolved_at = ?1, resolved_reason = 'run_ended', updated_at = ?1
+     WHERE kind = 'change.requested' AND resolved_at IS NULL
+       AND subject_key IN (SELECT proposal_id FROM change_proposals
+                           WHERE scope = 'task' AND state = 'failed')";
+
 /// GN-R64: in the transaction that ends `run_id`, drops the run's task-only allows and closes
 /// its unanswered task rows as `failed`, with no decider.
 pub(crate) fn close_task_rows_for_run(
@@ -902,6 +910,7 @@ pub(crate) fn close_task_rows_for_run(
          WHERE run_id = ?1 AND scope = 'task' AND state IN ('pending', 'deciding')",
         params![run_id, now, TASK_ENDED_REASON],
     )?;
+    conn.execute(RESOLVE_FAILED_TASK_NOTES, params![now])?;
     Ok(())
 }
 
@@ -914,6 +923,10 @@ impl SqliteWorkflowStore {
                  SET state = 'failed', decided_by = '', decision_reason = ?2, decided_at = ?3
                  WHERE proposal_id = ?1 AND state IN ('pending', 'deciding') AND scope = 'task'",
                 params![proposal_id, reason, crate::catalog::unix_timestamp()],
+            );
+            let _ = conn.execute(
+                RESOLVE_FAILED_TASK_NOTES,
+                params![crate::catalog::unix_timestamp()],
             );
         }
     }
@@ -1016,19 +1029,19 @@ impl SqliteWorkflowStore {
     }
 
     /// GN-R68: the hosts an org admin approved for the run, `(host, decided_by)`, sorted by host.
-    pub fn task_hosts_for_run(&self, run_id: &str) -> Vec<(String, String)> {
-        let Ok(conn) = self.proposals_conn() else {
-            return Vec::new();
-        };
-        let Ok(mut stmt) = conn.prepare(
+    pub fn task_hosts_for_run(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<(String, String)>, OrchestratorError> {
+        let conn = self.proposals_conn()?;
+        let mut stmt = conn.prepare(
             "SELECT target, decided_by FROM change_proposals
              WHERE run_id = ?1 AND scope = 'task' AND state = 'approved' ORDER BY target",
-        ) else {
-            return Vec::new();
-        };
-        stmt.query_map(params![run_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map(|rows| rows.flatten().collect())
-            .unwrap_or_default()
+        )?;
+        let rows = stmt
+            .query_map(params![run_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// Moves a pending task row to `deciding`; false if someone else holds it or it is closed.
@@ -1060,7 +1073,9 @@ impl SqliteWorkflowStore {
 
     /// Closes a claimed task row as `approved` (writing the allow in the same transaction) or
     /// `refused`. Returns false when the claim was lost (the run ended meanwhile); then no allow
-    /// is written. Nothing is written to any agent permission.
+    /// is written. Nothing is written to any agent permission. `answer_json`, when given, is
+    /// stored as the answer the run reads in the same transaction that settles the row, so the
+    /// answer and the allow cannot differ.
     pub fn settle_task_row(
         &self,
         proposal_id: &str,
@@ -1068,6 +1083,7 @@ impl SqliteWorkflowStore {
         decided_by: &str,
         reason: &str,
         now: i64,
+        answer_json: Option<&str>,
     ) -> Result<bool, OrchestratorError> {
         let conn = self.proposals_conn()?;
         let tx = conn.unchecked_transaction()?;
@@ -1095,17 +1111,67 @@ impl SqliteWorkflowStore {
                 params![proposal_id, decided_by, now],
             )?;
         }
+        if let (1, Some(answer)) = (changed, answer_json) {
+            tx.execute(
+                "UPDATE approvals SET amended_args_json = ?2
+                 WHERE request_id = ?1 AND kind = 'change_proposal'
+                   AND decision IN ('SUBMITTED', 'REJECTED')",
+                params![proposal_id, answer],
+            )?;
+        }
         tx.commit()?;
         Ok(changed == 1)
     }
 
-    /// GN-R65, at start: drops the allows of sessions that are `TERMINATED`, `FAILED` or gone, and
-    /// closes the pending task rows whose run is terminal or whose session is gone.
+    /// Moves the task-only rows of `run_id` (and the allows they wrote) from the session that
+    /// asked to the session the run resumed on, so the egress gate of the new session sees the
+    /// allow and the run's end still revokes it (GN-R60, GN-R64). Other runs' rows stay.
+    pub fn move_task_allows_to_session(
+        &self,
+        run_id: &str,
+        from_session: &str,
+        to_session: &str,
+    ) -> Result<(), OrchestratorError> {
+        if from_session == to_session || from_session.is_empty() || to_session.is_empty() {
+            return Ok(());
+        }
+        let conn = self.proposals_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE OR IGNORE session_egress_allows SET session_id = ?3
+             WHERE session_id = ?2 AND host IN (
+                SELECT p.target FROM change_proposals p
+                WHERE p.run_id = ?1 AND p.scope = 'task' AND p.state = 'approved'
+                  AND p.session_id = ?2)",
+            params![run_id, from_session, to_session],
+        )?;
+        tx.execute(
+            "UPDATE change_proposals SET session_id = ?3
+             WHERE run_id = ?1 AND scope = 'task' AND session_id = ?2",
+            params![run_id, from_session, to_session],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// GN-R65, at start: drops the allows of sessions that are `TERMINATED`, `FAILED` or gone
+    /// (except an approved allow of a run still parked: its session was taken down after the
+    /// keep-warm window and the resume moves the allow), and closes the pending task rows whose
+    /// run is terminal or whose session row is gone.
     pub fn sweep_task_allows(&self, now: i64) -> Result<usize, OrchestratorError> {
         let conn = self.proposals_conn()?;
         let dropped = conn.execute(
-            "DELETE FROM session_egress_allows WHERE session_id NOT IN
-               (SELECT session_id FROM sessions WHERE observed_state NOT IN ('TERMINATED','FAILED'))",
+            &format!(
+                "DELETE FROM session_egress_allows WHERE session_id NOT IN
+                   (SELECT session_id FROM sessions WHERE observed_state NOT IN ('TERMINATED','FAILED'))
+                 AND NOT EXISTS (
+                   SELECT 1 FROM change_proposals p
+                   WHERE p.scope = 'task' AND p.state = 'approved'
+                     AND p.session_id = session_egress_allows.session_id
+                     AND p.target = session_egress_allows.host
+                     AND p.run_id IN (SELECT run_id FROM runs WHERE state NOT IN ({TERMINAL_RUN_STATES_SQL}))
+                     AND p.session_id IN (SELECT session_id FROM sessions))"
+            ),
             [],
         )?;
         let closed = conn.execute(
@@ -1114,11 +1180,11 @@ impl SqliteWorkflowStore {
                  SET state = 'failed', decided_by = '', decision_reason = ?2, decided_at = ?1
                  WHERE scope = 'task' AND state IN ('pending', 'deciding')
                    AND (run_id NOT IN (SELECT run_id FROM runs WHERE state NOT IN ({TERMINAL_RUN_STATES_SQL}))
-                        OR session_id NOT IN
-                           (SELECT session_id FROM sessions WHERE observed_state NOT IN ('TERMINATED','FAILED')))"
+                        OR session_id NOT IN (SELECT session_id FROM sessions))"
             ),
             params![now, TASK_ENDED_REASON],
         )?;
+        conn.execute(RESOLVE_FAILED_TASK_NOTES, params![now])?;
         Ok(dropped + closed)
     }
 }
@@ -1728,7 +1794,9 @@ mod tests {
         assert!(!store.session_has_task_allow("sess-1", "portal.vendor.com"));
         assert!(store.claim_task_row("p1"));
         assert!(!store.claim_task_row("p1"), "one decider only");
-        assert!(store.settle_task_row("p1", true, "admin", "", 5).unwrap());
+        assert!(store
+            .settle_task_row("p1", true, "admin", "", 5, None)
+            .unwrap());
         let row = store.get_change_row("p1").unwrap().unwrap();
         assert_eq!(
             (row.state.as_str(), row.decided_by.as_str()),
@@ -1739,7 +1807,7 @@ mod tests {
         // The agent's permissions are not written: the agent here does not even exist, and an
         // ALLOW_HOST decided the lasting way would have had to find its draft.
         assert_eq!(
-            store.task_hosts_for_run("run-1"),
+            store.task_hosts_for_run("run-1").unwrap(),
             vec![("portal.vendor.com".to_string(), "admin".to_string())]
         );
     }
@@ -1750,10 +1818,10 @@ mod tests {
         park_task(&store, "p1", "run-1", &facts, &planned);
         assert!(store.claim_task_row("p1"));
         assert!(store
-            .settle_task_row("p1", false, "admin", "no", 5)
+            .settle_task_row("p1", false, "admin", "no", 5, None)
             .unwrap());
         assert!(!store.session_has_task_allow("sess-1", "portal.vendor.com"));
-        assert!(store.task_hosts_for_run("run-1").is_empty());
+        assert!(store.task_hosts_for_run("run-1").unwrap().is_empty());
         let err = store
             .check_proposal_limits("run-2", &facts, "ALLOW_HOST", "portal.vendor.com", 10)
             .unwrap_err();
@@ -1765,13 +1833,31 @@ mod tests {
         let (store, facts, planned) = task_fixture();
         park_task(&store, "p1", "run-1", &facts, &planned);
         assert!(store.claim_task_row("p1"));
-        store.settle_task_row("p1", true, "admin", "", 5).unwrap();
+        store
+            .settle_task_row("p1", true, "admin", "", 5, None)
+            .unwrap();
         let mut second = planned.clone();
         second.target = "other.vendor.com".into();
         park_task(&store, "p2", "run-1", &facts, &second);
         {
             let conn = store.proposals_conn().unwrap();
+            // An org admin's open "change requested" note for the unanswered row.
+            conn.execute(
+                "INSERT INTO notifications (id, user_id, kind, severity, subject_key, title, body,
+                    action, created_at, updated_at)
+                 VALUES ('n1', 'admin', 'change.requested', 'action', 'p2', 't', 'b', '{}', 1, 1)",
+                [],
+            )
+            .unwrap();
             close_task_rows_for_run(&conn, "run-1", 9).unwrap();
+            let resolved: Option<i64> = conn
+                .query_row(
+                    "SELECT resolved_at FROM notifications WHERE id = 'n1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(resolved, Some(9), "the admin's note closes with the task");
         }
         assert!(!store.session_has_task_allow("sess-1", "portal.vendor.com"));
         let closed = store.get_change_row("p2").unwrap().unwrap();
@@ -1783,7 +1869,88 @@ mod tests {
             store.get_change_row("p1").unwrap().unwrap().state,
             STATE_APPROVED
         );
-        assert_eq!(store.task_hosts_for_run("run-1").len(), 1);
+        assert_eq!(store.task_hosts_for_run("run-1").unwrap().len(), 1);
+    }
+
+    fn terminated_session(store: &SqliteWorkflowStore, id: &str) {
+        use crate::session::ObservedState;
+        store
+            .create_session(id, None, &format!("vm-{id}"), "ws", "prof")
+            .unwrap();
+        for s in [ObservedState::Terminating, ObservedState::Terminated] {
+            store.update_observed_state(id, s).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_cold_resume_moves_the_task_allow_to_the_new_session_and_the_run_end_revokes_it() {
+        let (store, facts, planned) = task_fixture();
+        let run = "urn:vam:run:local.vam.dev/acme/run-cold";
+        store
+            .create_run(&vam_spec::v1::ResourceId { urn: run.into() })
+            .unwrap();
+        terminated_session(&store, "sess-1");
+        park_task(&store, "p1", run, &facts, &planned);
+        // Another run's allow on the same old session is not moved.
+        let mut other = planned.clone();
+        other.target = "other.vendor.com".into();
+        store
+            .insert_change_proposal_for_session("p2", "run-other", &facts, "a", &other, 1, "sess-1")
+            .unwrap();
+        assert!(store.claim_task_row("p1"));
+        assert!(store
+            .settle_task_row("p1", true, "admin", "", 5, None)
+            .unwrap());
+        assert!(store.claim_task_row("p2"));
+        assert!(store
+            .settle_task_row("p2", true, "admin", "", 5, None)
+            .unwrap());
+        // The sweep keeps the parked run's allow although its session is terminated.
+        store.sweep_task_allows(9).unwrap();
+        assert!(store.session_has_task_allow("sess-1", "portal.vendor.com"));
+
+        store
+            .move_task_allows_to_session(run, "sess-1", "sess-2")
+            .unwrap();
+        assert!(store.session_has_task_allow("sess-2", "portal.vendor.com"));
+        assert!(!store.session_has_task_allow("sess-1", "portal.vendor.com"));
+        assert!(!store.session_has_task_allow("sess-2", "other.vendor.com"));
+        {
+            let conn = store.proposals_conn().unwrap();
+            close_task_rows_for_run(&conn, run, 9).unwrap();
+        }
+        assert!(!store.session_has_task_allow("sess-2", "portal.vendor.com"));
+    }
+
+    #[test]
+    fn the_sweep_keeps_a_pending_row_of_a_parked_run_whose_session_was_terminated() {
+        let (store, facts, planned) = task_fixture();
+        let run = "urn:vam:run:local.vam.dev/acme/run-parked";
+        store
+            .create_run(&vam_spec::v1::ResourceId { urn: run.into() })
+            .unwrap();
+        terminated_session(&store, "sess-1");
+        park_task(&store, "p1", run, &facts, &planned);
+        store.sweep_task_allows(9).unwrap();
+        assert_eq!(
+            store.get_change_row("p1").unwrap().unwrap().state,
+            STATE_PENDING
+        );
+        // A row whose session row is gone does close.
+        let mut gone = planned.clone();
+        gone.target = "gone.vendor.com".into();
+        store
+            .insert_change_proposal_for_session("p2", run, &facts, "a", &gone, 1, "no-such")
+            .unwrap();
+        store.sweep_task_allows(9).unwrap();
+        assert_eq!(
+            store.get_change_row("p2").unwrap().unwrap().state,
+            STATE_FAILED
+        );
+        assert_eq!(
+            store.get_change_row("p1").unwrap().unwrap().state,
+            STATE_PENDING
+        );
     }
 
     #[test]

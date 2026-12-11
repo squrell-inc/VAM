@@ -574,19 +574,22 @@ pub fn gather(
         memory: crate::memory_tool::receipt_facts(store, run_id)?,
         pages: crate::page_publish::receipt_lines(store, run_id),
         app_calls: crate::app_call::receipt_lines(store, run_id),
-        task_hosts: task_host_lines(store, run_id),
+        task_hosts: task_host_lines(store, run_id)?,
         suspend: crate::suspend::notes(store, run_id).unwrap_or_default(),
     })
 }
 
 /// The approved task-only rows of the run, read from `change_proposals` so a dropped allow is still
 /// listed (GN-R68).
-fn task_host_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Value> {
-    store
-        .task_hosts_for_run(run_id)
+fn task_host_lines(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<Vec<Value>, OrchestratorError> {
+    Ok(store
+        .task_hosts_for_run(run_id)?
         .into_iter()
         .map(|(host, decided_by)| json!({"host": host, "decidedBy": decided_by}))
-        .collect()
+        .collect())
 }
 
 // ---- build --------------------------------------------------------------------------------
@@ -1756,7 +1759,7 @@ mod tests {
                 .unwrap();
             }
         }
-        let lines = task_host_lines(&store, "run-1");
+        let lines = task_host_lines(&store, "run-1").unwrap();
         assert_eq!(
             lines,
             vec![
@@ -1764,7 +1767,7 @@ mod tests {
                 json!({"host": "b.vendor.com", "decidedBy": "admin"})
             ]
         );
-        assert!(task_host_lines(&store, "run-2").is_empty());
+        assert!(task_host_lines(&store, "run-2").unwrap().is_empty());
     }
 
     #[test]

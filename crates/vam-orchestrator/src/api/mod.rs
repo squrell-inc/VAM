@@ -4725,6 +4725,9 @@ async fn boot_resume_session(
     }
     // Still before the manager boots the session and starts its brokers.
     store.set_run_session_id(run_id, session_id)?;
+    // The sites an org admin allowed for this task move to the new session before its brokers
+    // start: the admin may have approved after the asking session was taken down (GN-R60).
+    store.move_task_allows_to_session(run_id, &prior.session_id, session_id)?;
     // A run with a suspended machine resumes on the image and size it was pinned to, so the
     // boot checks its snapshot against the key of that machine (SU-R6). Only then: a resume
     // with no snapshot boots as it always has.
