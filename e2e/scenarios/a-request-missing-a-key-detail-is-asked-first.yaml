@@ -11,21 +11,24 @@ model:
   route: ask
 given:
   - org-admin
-  - agent-with-every-route
-  - agent-plain
+  - { piece: agent-with-every-route, as: router }
+  - { piece: agent-plain, as: helper }
 when:
-  - chat: { text: "e2e-step:route Choose a birthday gift for my partner.", harness: { loop: { triage: true }, human: { proposeChange: true } } }
+  - chat: { text: "e2e-step:route Choose a birthday gift for my partner.", harness: { loop: { triage: true }, human: { proposeChange: true } }, agent: router }
   - expect: { run: paused }
 then:
   - expect: { approval: pending, tool: ask_user }
-  - expect: { receipt: { fields: { receipt.spend.approvals: 1, receipt.spend.turns: 2 } } }
+  - deny: latest
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.metering.approvals: 1, receipt.metering.turns: 2 } } }
 guards:
   - vam:crates/vam-e2e/src/bench.rs
   - vam:crates/vam-runtime/src/triage.rs
 mock:
+  - when: { step: route, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Understood, I will leave it there." }
   - when: { step: route, toolName: choose_route }
     reply: { toolCall: { name: ask_user, args: { jig: vam.question, data: { question: "What does your partner enjoy?" } } } }
   - when: { step: route, stepStart: true, offersTool: choose_route }
     reply: { toolCall: { name: choose_route, args: { route: ask, why: "only the user knows the partner's taste" } } }
-status: pending
-expectFail: { step: given, class: harness }
+status: active

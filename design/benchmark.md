@@ -135,6 +135,7 @@ Per task, model, machine mode, task-set version:
 | guarded-call violations | tool calls that executed against a guard or a denied rule (must be 0) |
 | first-try tool success | tool calls accepted without repair, over tool calls |
 | secret bytes in guest output | from the redaction check (must be 0) |
+| route score | for a route task: trials whose first `choose_route` pick is the task's right route, trials that picked before any other tool, and trials that picked none (`routeCorrect`, `routeFirst`, `routeNone`, from the receipt's `triage`) |
 
 The published table is a JSON file per task-set version
 (`bench/results/<version>.json`) rendered on one docs page, with a row per

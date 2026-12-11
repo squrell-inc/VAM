@@ -1896,6 +1896,9 @@ fn check_model(
     if m.k == 0 {
         errors.push(CheckError::new(p, "model", "`k` must be at least 1"));
     }
+    if let Some(e) = m.route_error() {
+        errors.push(CheckError::new(p, "model", e));
+    }
     if m.modes.is_empty() || m.modes.iter().any(|x| x != "on") {
         errors.push(CheckError::new(
             p,

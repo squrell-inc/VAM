@@ -60,13 +60,13 @@ harness disclosure. Everything runs on the mock model for free; the one paid row
 `tr2-route-do`, `tr2-route-make`, `tr2-route-ask`, `tr2-route-hand`, `tr2-route-unblock`,
 `tr2-route-decline`. Older sets do not change.
 Proves: `cargo run -p vam-e2e -- check` (each route scenario's `model.version` is `0.6.0`)
-Status: pending
+Status: met
 
 **TR-R18** WHEN a scenario's `model` block has `route` THE SYSTEM SHALL accept only one of `do`,
 `make`, `ask`, `hand`, `unblock`, `decline` (`vam_spec::triage::ROUTES`) and refuse any other value
 in `vam-e2e check`. `route` is optional; blocks without it read as before.
 Proves: unit test `model_route_must_be_one_of_the_six` (new, `scenario.rs`; also checks that a block without `route` still parses)
-Status: pending
+Status: met
 
 **TR-R19** THE SYSTEM SHALL have six bench scenarios (see Scenarios), each `needs: process`, `k: 5`,
 `version: 0.6.0`, its `route` set, and the same world: one new agent piece `agent-with-every-route`
@@ -80,7 +80,7 @@ route score, not hidden in the pass rate. Each scenario has a mock block that pi
 first and then takes it. The ask, hand and unblock scenarios set `expect: run: parked` so the parked
 end state is not read as a failure, and assert parked cost 0 with a receipt `spend` check.
 Proves: the six scenarios on the mock lane (TR-R22)
-Status: pending
+Status: met
 
 **TR-R20** WHEN the bench builds a row for a task whose `model.route` is set THE SYSTEM SHALL add
 `route` (the right route) and three counts read from each trial's receipt `triage`: `routeCorrect`
@@ -91,20 +91,20 @@ has none of these fields, so existing rows and files do not change. `bench-merge
 Proves: unit test `bench_merge_keeps_route_fields` (new); unit tests `route_score_counts_correct_first_and_none` (new; a right first pick, a wrong
 one, a late one with `firstPriorCalls` 2, and a trial with no receipt) and
 `rows_without_a_route_have_no_route_fields` (new), `bench.rs`
-Status: pending
+Status: met
 
 **TR-R21** WHEN a route row is written THE SYSTEM SHALL keep the existing harness disclosure on it:
 `harnessProfile`, `harnessVersion`, `harnessDigest` and `harnessOverrides` from the receipts, which
 for these tasks hold `loop.triage: true` (and `human.proposeChange: true`). No new disclosure field.
 Proves: the six scenarios on the mock lane (TR-R22: each row's `harnessOverrides.loop.triage` is
 `true`); unit test `route_rows_disclose_the_triage_override` (new, `bench.rs`)
-Status: pending
+Status: met
 
 **TR-R22** WHEN `scripts/e2e/run.sh --bench --mock --task-set-version 0.6.0 --scenarios <the six>
 -k 1` runs THE SYSTEM SHALL pass 6/6, with `routeCorrect` 1, `routeFirst` 1 and `routeNone` 0 on
 every row, `mock: true` and `publishable: false`. No paid endpoint is touched.
 Proves: the six scenarios (mock model, no cost)
-Status: pending
+Status: met
 
 **TR-R23** WHEN TR-R17 to R22 are met and Roshan has said yes to the run in the lane thread
 (quoted with its date in the tracker; benchmark section 4, owner's word for a paid endpoint) THE
@@ -129,7 +129,7 @@ Status: pending
 `e2e/README.md`, and add a "route score" line to the metrics table of `design/benchmark.md`
 section 3.
 Unproven: docs; checked by `vam-e2e check` and the spec review.
-Status: pending
+Status: met
 
 ## Scenarios (proposed, `e2e/scenarios/`, all `needs: process`, mock model)
 
@@ -165,3 +165,5 @@ harness of TR-R19; `model: {task, version: 0.6.0, k: 5, route}`.
 | 2026-12-11 | scope | A | coordinator | spec | The design's TR2 row says the paid row "decides the default"; turning `loop.triage` on by default is moved to a later profile change with its own off/on row (harness decisions 2 and 3). TR2 produces the evidence only. |
 | 2026-12-11 | TR-R23 | A | coordinator | spec | The paid run waits for Roshan's yes in the thread (design question 3: "runs on Roshan's Mac when TR2 is built"). |
 | 2026-12-11 | TR-R19 | A | coordinator | spec | The ask and decline requests were reworded after review so that each has one clearly right route. |
+| 2026-12-11 | TR-R19 | A | coordinator (to confirm in the PR) | TR2 PR | Build found that a parked run has no receipt until it ends (`GET /v1/runs/{id}/receipt` answers 409 while PAUSED), so the bench could not read `triage` from the ask, hand and unblock trials. Those three scenarios now check the pending approval, then `deny: latest`, `run: succeeded`, and the receipt (`receipt.metering.approvals` 1, `receipt.metering.turns` 2: no turn was spent while parked). The pass rule still reads the outcome only. |
+| 2026-12-11 | TR-R19 | A | coordinator (to confirm in the PR) | TR2 PR | Wording to what exists: `expect: run: parked` is `expect: { run: paused }` (the existing matcher), and the receipt `spend` check reads the JSON section `metering` (`receipt.metering.*`; `spend` is the proto name). The unblock scenario proposes `ALLOW_TOOL run`, since `ALLOW_HOST` must name a declared host. |

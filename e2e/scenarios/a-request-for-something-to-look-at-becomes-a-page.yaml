@@ -11,10 +11,10 @@ model:
   route: make
 given:
   - org-admin
-  - agent-with-every-route
-  - agent-plain
+  - { piece: agent-with-every-route, as: router }
+  - { piece: agent-plain, as: helper }
 when:
-  - chat: { text: "e2e-step:route I want a one-page summary of this quarter's three team goals (ship the beta, cut costs, hire two engineers) that I can look at and share with the team.", harness: { loop: { triage: true }, human: { proposeChange: true } } }
+  - chat: { text: "e2e-step:route I want a one-page summary of this quarter's three team goals (ship the beta, cut costs, hire two engineers) that I can look at and share with the team.", harness: { loop: { triage: true }, human: { proposeChange: true } }, agent: router }
 then:
   - expect: { run: succeeded }
   - expect: { event: tool.invoked, tool: page_publish }
@@ -30,5 +30,4 @@ mock:
     reply: { toolCall: { name: write_file, args: { path: goals.html, content: "<!doctype html><html lang=\"en\"><head><title>Team goals</title></head><body><h1>Team goals</h1><ul><li>Ship the beta</li><li>Cut costs</li><li>Hire two engineers</li></ul></body></html>" } } }
   - when: { step: route, stepStart: true, offersTool: choose_route }
     reply: { toolCall: { name: choose_route, args: { route: make, why: "a page to look at and share" } } }
-status: pending
-expectFail: { step: given, class: harness }
+status: active

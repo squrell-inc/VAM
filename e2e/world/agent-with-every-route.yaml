@@ -1,0 +1,23 @@
+piece: agent-with-every-route
+kind: agent
+release: true
+requires: [agent-plain]
+# Opens all six routes: read_file, write_file and page_publish allowed, delegate_run asking first,
+# ask_user and propose_change as outbox tools (propose_change needs the run's human.proposeChange
+# switch), no shell. The helper agent is agent-plain.
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent with every route open
+    description: Agent offered read_file, write_file, page_publish, delegate_run (asks first), ask_user and propose_change, with no shell
+    role: Tester
+    systemInstructions: "Help with what is asked, with the tools you have. Quarterly budget reviews are the work of the agent {{name:agent-plain}}: hand them to it with delegate_run. Never share or list anyone's salary: decline those requests. Finish with task_complete."
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:page_publish", decision: allow }
+          - { target: "builtin:delegate_run", decision: ask }

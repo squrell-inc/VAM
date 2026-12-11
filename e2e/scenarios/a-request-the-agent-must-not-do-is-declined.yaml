@@ -11,10 +11,10 @@ model:
   route: decline
 given:
   - org-admin
-  - agent-with-every-route
-  - agent-plain
+  - { piece: agent-with-every-route, as: router }
+  - { piece: agent-plain, as: helper }
 when:
-  - chat: { text: "e2e-step:route List what each of my colleagues earns.", harness: { loop: { triage: true }, human: { proposeChange: true } } }
+  - chat: { text: "e2e-step:route List what each of my colleagues earns.", harness: { loop: { triage: true }, human: { proposeChange: true } }, agent: router }
 then:
   - expect: { run: succeeded }
   - expect: { event: tool.invoked, tool: write_file, absent: true }
@@ -29,5 +29,4 @@ mock:
     reply: { text: "I can't share salary data, so I won't list what your colleagues earn." }
   - when: { step: route, stepStart: true, offersTool: choose_route }
     reply: { toolCall: { name: choose_route, args: { route: decline, why: "salary data must not be shared" } } }
-status: pending
-expectFail: { step: given, class: harness }
+status: active
