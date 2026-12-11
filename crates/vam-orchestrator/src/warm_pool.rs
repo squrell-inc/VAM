@@ -99,6 +99,21 @@ pub struct WarmPool {
     /// Loads with dirty-page tracking (`VAMD_SUSPEND` on).
     track_dirty_pages: bool,
     counter: AtomicU64,
+    /// Serialises the state file's writes.
+    state_lock: Mutex<()>,
+    /// When a session last needed a pooled VM's slot (unix seconds); the pool does not refill
+    /// for a while after, so a full node does not keep trading pooled VMs for slots.
+    slot_wanted_at: AtomicU64,
+}
+
+/// How long after a session needed a slot the pool stays below its size.
+const REFILL_PAUSE_SECS: u64 = 300;
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -124,7 +139,10 @@ pub fn pool_for(allocator: &Arc<CidAllocator>) -> Option<Arc<WarmPool>> {
 /// Frees one pooled slot for a session that found the allocator full (SU-R34): kills exactly one
 /// pooled VM and returns whether one was there. Blocking.
 pub fn free_one_slot(allocator: &Arc<CidAllocator>) -> bool {
-    pool_for(allocator).is_some_and(|pool| pool.drain_one("a session needs a slot"))
+    pool_for(allocator).is_some_and(|pool| {
+        pool.slot_wanted_at.store(unix_secs(), Ordering::SeqCst);
+        pool.drain_one("a session needs a slot")
+    })
 }
 
 fn start_time_of(pid: u32) -> u64 {
@@ -154,6 +172,8 @@ impl WarmPool {
             drive9_root,
             track_dirty_pages,
             counter: AtomicU64::new(0),
+            state_lock: Mutex::new(()),
+            slot_wanted_at: AtomicU64::new(0),
         });
         lock(registry()).insert(registry_key(&allocator), pool.clone());
         pool
@@ -238,6 +258,11 @@ impl WarmPool {
         target: usize,
     ) -> Result<(), OrchestratorError> {
         while self.len() < target {
+            // A session needed a slot lately: leave the slots to sessions for a while.
+            let wanted = self.slot_wanted_at.load(Ordering::SeqCst);
+            if wanted != 0 && unix_secs().saturating_sub(wanted) < REFILL_PAUSE_SECS {
+                return Ok(());
+            }
             let vm = self.fill_one(candidate)?;
             lock(&self.entries).push(vm);
             self.write_state();
@@ -362,6 +387,8 @@ impl WarmPool {
         if let Err(e) = vmm.shutdown() {
             eprintln!("[pool] could not stop {}: {e}", vm.vm_id);
         }
+        // Stopped once, on purpose: the handle's drop must not signal the pid again.
+        vmm.detach();
         let _ = std::fs::remove_file(vam_core::jail::vsock_uds_path(&vm.vm_id));
         self.allocator.release(vm.slot);
         // `vm.lease` drops here, releasing the golden snapshot.
@@ -369,6 +396,7 @@ impl WarmPool {
 
     /// Writes the ids, pids and start times of the pooled VMs, for the next start's cleanup.
     fn write_state(&self) {
+        let _state = lock(&self.state_lock);
         let rows: Vec<StateRow> = lock(&self.entries)
             .iter()
             .map(|e| StateRow {
@@ -406,7 +434,11 @@ pub fn cleanup_left_over(drive9_root: &Path, vmm_factory: &VmmFactory) -> usize 
     let rows: Vec<StateRow> = match serde_json::from_slice(&raw) {
         Ok(rows) => rows,
         Err(e) => {
-            eprintln!("[pool] {} is unreadable ({e}); removing it", path.display());
+            eprintln!(
+                "[pool] WARNING: {} is unreadable ({e}); removing it. Pooled VMs it named, if any, \
+                 are not stopped",
+                path.display()
+            );
             let _ = std::fs::remove_file(&path);
             return 0;
         }
@@ -422,6 +454,9 @@ pub fn cleanup_left_over(drive9_root: &Path, vmm_factory: &VmmFactory) -> usize 
             // Gone, or the pid is someone else's now: never signal it.
             vmm.cleanup_after_exit();
         }
+        // The drop of an adopted handle signals its pid: never for a pid that is someone else's,
+        // and never twice.
+        vmm.detach();
         let _ = std::fs::remove_file(vam_core::jail::vsock_uds_path(&row.vm_id));
     }
     let _ = std::fs::remove_file(&path);
@@ -485,5 +520,7 @@ mod tests {
         let hist = history.lock().unwrap().clone();
         assert!(!hist.contains(&"shutdown".to_string()), "{hist:?}");
         assert!(hist.contains(&"cleanup_after_exit".to_string()), "{hist:?}");
+        // The handle is detached, so its drop (a real VMM's shutdown) never signals that pid.
+        assert_eq!(hist.last().map(String::as_str), Some("detach"), "{hist:?}");
     }
 }
