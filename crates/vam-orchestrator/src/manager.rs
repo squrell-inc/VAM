@@ -2589,6 +2589,14 @@ async fn handle_create_session(
         let vsock_clone = vsock_uds_path.clone();
         let vmm_factory_restore = vmm_factory.clone();
         let slot = cid;
+        // Which golden memory file the load is about to map (SU-R29): read before the load and
+        // compared after, so a re-bake in between never names the wrong base.
+        let golden_identity_before = match &source {
+            RestoreSource::Golden(golden) if track_dirty_pages => {
+                crate::golden::memory_identity(&golden.paths)
+            }
+            _ => None,
+        };
         let restore_res: Result<(), OrchestratorError> = match &source {
             RestoreSource::Golden(golden) => {
                 let golden_clone = (**golden).clone();
@@ -2728,12 +2736,23 @@ async fn handle_create_session(
                             if track_dirty_pages {
                                 // Remembered only now that the session runs on this load.
                                 // The key and which memory file of it the load mapped (SU-R29).
-                                let identity = crate::golden::memory_identity(&golden.paths)
-                                    .unwrap_or_default();
-                                store.note_dirty_tracking(
-                                    &session_id,
-                                    &crate::suspend::diff_base_text(&golden.meta.key, &identity),
-                                );
+                                let after = crate::golden::memory_identity(&golden.paths);
+                                match (&golden_identity_before, after) {
+                                    (Some(before), Some(after)) if *before == after => {
+                                        store.note_dirty_tracking(
+                                            &session_id,
+                                            &crate::suspend::diff_base_text(
+                                                &golden.meta.key,
+                                                before,
+                                            ),
+                                        );
+                                    }
+                                    _ => tracing::warn!(
+                                        "[suspend] session '{session_id}': the golden memory file \
+                                         changed or could not be read around its load; it will \
+                                         park as a full snapshot"
+                                    ),
+                                }
                             }
                             let elapsed_ms = boot_start_instant.elapsed().as_millis() as u64;
                             let _ = vam_telemetry::report_slo_observation(
