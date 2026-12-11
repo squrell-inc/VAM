@@ -443,6 +443,38 @@ pub(crate) fn app_session_refuses(
     }
 }
 
+/// The run a guest names in a tool call's lease must be the run of the session the call arrived
+/// on (tool-call binding TC-R1, TC-R2), as `run_checkpoint::bind_checkpoint_lease` checks for
+/// checkpoints: host tools read "the leased run", and that is always the session's own.
+/// `Some(reason)` refuses the call.
+///
+/// * The session has a run: a lease that names another run is refused. A lease that names no run
+///   is let through as before; it reaches no run's rows.
+/// * The session has no run (an app session): a lease that names any run is refused.
+/// * The binding cannot be read: refused (fail closed).
+pub(crate) fn lease_run_refusal(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    lease: Option<&vam_spec::v1::ExecutionLease>,
+) -> Option<String> {
+    let named = lease
+        .and_then(|l| l.run_id.as_ref())
+        .map(|r| r.urn.as_str())
+        .unwrap_or("");
+    if named.is_empty() {
+        return None;
+    }
+    match store.find_run_id_for_session(session_id) {
+        Ok(Some(bound)) if bound == named => None,
+        Ok(Some(_)) => Some(LEASE_RUN_REFUSAL.to_string()),
+        Ok(None) => Some("the lease names a run, but this session has no run".to_string()),
+        Err(_) => Some("the session's run could not be read, so the call was refused".to_string()),
+    }
+}
+
+/// The refusal of a tool call whose lease names a run that is not the session's (TC-R1).
+pub(crate) const LEASE_RUN_REFUSAL: &str = "the lease's run does not match this session";
+
 /// The guest's `RequestToolAuthorization` on port 52: [`app_session_refuses`], then the
 /// session's policy.
 pub(crate) fn guest_tool_intent(
@@ -513,6 +545,17 @@ impl Port52Dispatch for Port52Session {
                 let Ok(req) = ToolIntentRequest::decode(&*env.payload) else {
                     return malformed_tool_intent_reply(&env);
                 };
+                // TC-R1: the lease's run is the session's own, before anything reads it.
+                if let Some(reason) =
+                    lease_run_refusal(&self.store, &self.sec_ctx.session_id, req.lease.as_ref())
+                {
+                    let resp = vam_spec::v1::ToolIntentResponse {
+                        disposition: vam_spec::v1::tool_intent_response::Disposition::Denied as i32,
+                        error: Some(port52_error_status(PORT52_PERMISSION_DENIED, reason)),
+                        ..Default::default()
+                    };
+                    return port52_typed_reply(&env, "RequestToolAuthorizationResponse", &resp);
+                }
                 // A resumed call whose answer was lost is settled first (a verify read, or a
                 // re-send of a read), then decided like any other.
                 self.sec_ctx
@@ -565,6 +608,16 @@ impl Port52Dispatch for Port52Session {
                 let Ok(req) = ExecuteHostToolRequest::decode(&*env.payload) else {
                     return malformed_execute_reply(&env);
                 };
+                // TC-R2: the same binding on the execute half of the call.
+                if let Some(reason) =
+                    lease_run_refusal(&self.store, &self.sec_ctx.session_id, req.lease.as_ref())
+                {
+                    let resp = vam_spec::v1::ExecuteHostToolResponse {
+                        error: Some(port52_error_status(PORT52_PERMISSION_DENIED, reason)),
+                        ..Default::default()
+                    };
+                    return port52_typed_reply(&env, "ExecuteHostToolResponse", &resp);
+                }
                 if app_session_refuses(&self.store, &self.sec_ctx.session_id, &req.tool_name) {
                     let resp = vam_spec::v1::ExecuteHostToolResponse {
                         error: Some(port52_error_status(
@@ -965,6 +1018,8 @@ pub async fn spawn_session_brokers(
                             cache_read_tokens: if cache.unknown { 0 } else { cache.read },
                             cache_write_tokens: if cache.unknown { 0 } else { cache.written },
                             cache_reported: !cache.unknown,
+                            role: extras.role.as_deref().unwrap_or("main"),
+                            review: extras.review.as_deref(),
                         })
                     {
                         tracing::warn!(run_id = bound, %error, "could not record the served model");
@@ -1094,6 +1149,91 @@ pub async fn spawn_session_brokers(
             })
         };
 
+        // Judge-advisor JA1: the run's model and roles, read per request from the stored run. A
+        // role's failed call is still a row on the receipt (0 tokens) under that role.
+        let role_source: vam_inference::RoleSource = {
+            let store = store_clone_53.clone();
+            let session_id = session_id_clone_53.clone();
+            Arc::new(move || store.role_plan_for_session(&session_id))
+        };
+        let role_failure: vam_inference::RoleFailureCallback = {
+            let store = store_clone_53.clone();
+            let session_id = session_id_clone_53.clone();
+            let catalog = catalog.clone();
+            Arc::new(move |model: &str, provider: &str, role: &str| {
+                let Ok(Some(run_id)) = store.find_run_id_for_session(&session_id) else {
+                    return;
+                };
+                let host = catalog
+                    .get(model)
+                    .map(|entry| crate::run_facts::endpoint_host(&entry.endpoint))
+                    .unwrap_or_default();
+                let model_id = catalog.pricing_record_id(model).unwrap_or_default();
+                if let Err(error) = store.record_model_usage(&crate::run_facts::ModelUsage {
+                    run_id: &run_id,
+                    model_id: &model_id,
+                    model,
+                    provider,
+                    endpoint_host: &host,
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                    cost_micro: 0,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    cache_reported: false,
+                    role,
+                    // A failed judge call reads as `error` on the receipt (JA-R27, JA-R28).
+                    review: (role == vam_inference::ROLE_JUDGE).then_some("error"),
+                }) {
+                    tracing::warn!(run_id, %error, "could not record the failed role call");
+                }
+            })
+        };
+
+        // Judge-advisor JA4: each document reader call is a `reader` row on the receipt, priced
+        // from the reader's record (JA-R34). The broker already charged the budget; the exchange
+        // observer and the thread recorder never see these calls.
+        let role_usage: vam_inference::RoleUsageCallback = {
+            let store = store_clone_53.clone();
+            let session_id = session_id_clone_53.clone();
+            let catalog = catalog.clone();
+            Arc::new(move |usage: &vam_inference::RoleUsage| {
+                let Ok(Some(run_id)) = store.find_run_id_for_session(&session_id) else {
+                    return;
+                };
+                let host = catalog
+                    .get(&usage.model)
+                    .map(|entry| crate::run_facts::endpoint_host(&entry.endpoint))
+                    .unwrap_or_default();
+                let model_id = catalog.pricing_record_id(&usage.model).unwrap_or_default();
+                if let Err(error) = store.record_model_usage(&crate::run_facts::ModelUsage {
+                    run_id: &run_id,
+                    model_id: &model_id,
+                    model: &usage.model,
+                    provider: &usage.provider,
+                    endpoint_host: &host,
+                    prompt_tokens: usage.prompt_tokens,
+                    completion_tokens: usage.completion_tokens,
+                    cost_micro: usage.cost_micro,
+                    cache_read_tokens: if usage.cache.unknown {
+                        0
+                    } else {
+                        usage.cache.read
+                    },
+                    cache_write_tokens: if usage.cache.unknown {
+                        0
+                    } else {
+                        usage.cache.written
+                    },
+                    cache_reported: !usage.cache.unknown && usage.prompt_tokens > 0,
+                    role: &usage.role,
+                    review: None,
+                }) {
+                    tracing::warn!(run_id, %error, "could not record the reader call");
+                }
+            })
+        };
+
         let mut broker = InferenceBrokerServer::with_advertised_tools(
             catalog,
             budget_clone_53,
@@ -1101,6 +1241,7 @@ pub async fn spawn_session_brokers(
             Some(advertised),
         )
         .with_fallback(fallback_source, Some(fallback_notice))
+        .with_roles(role_source, Some(role_failure), Some(role_usage))
         .with_cache_key_source(cache_key_source)
         .with_harness_source(harness_source)
         .with_completion_callback(inf_cb)
@@ -1510,6 +1651,16 @@ pub(crate) fn switch_gates_from_spec(
     };
     let (surface, _) = crate::app_surface::Surface::from_record(&record)
         .map_err(|e| OrchestratorError::Core(format!("App switches of run {run_id}: {e}")))?;
+    // TC-R5: `forbids` leaves out a name it cannot write into a policy. Such a tool would run
+    // with no `tools` forbid, so the session does not start with one in its catalog.
+    if let Some((name, _)) = catalog
+        .iter()
+        .find(|(name, _)| !crate::app_surface::policy_safe_name(name))
+    {
+        return Err(OrchestratorError::Core(format!(
+            "App switches of {app_id}: tool name {name:?} cannot be written into a policy"
+        )));
+    }
     surface
         .forbids(app_id, catalog)
         .into_iter()
@@ -1828,6 +1979,80 @@ fn egress_test_override() -> Option<EgressTestOverride> {
 }
 
 #[cfg(test)]
+mod lease_run_tests {
+    use super::{lease_run_refusal, LEASE_RUN_REFUSAL};
+    use crate::workflow::SqliteWorkflowStore;
+    use vam_spec::v1::{ExecutionLease, ResourceId};
+
+    const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-own";
+    const OTHER: &str = "urn:vam:run:local.vam.dev/acme/run-other";
+
+    fn lease(run: &str) -> ExecutionLease {
+        ExecutionLease {
+            run_id: Some(ResourceId { urn: run.into() }),
+            lifecycle_generation: 1,
+            ..Default::default()
+        }
+    }
+
+    fn world() -> SqliteWorkflowStore {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        for (session, run) in [("sess-own", RUN), ("sess-other", OTHER)] {
+            store
+                .create_session(session, None, session, "ws", "default")
+                .unwrap();
+            store
+                .persist_run_spec_with_owner(
+                    run,
+                    "{}",
+                    Some(session),
+                    "agent",
+                    Some(run),
+                    "p",
+                    crate::users::LOCAL_USER_ID,
+                )
+                .unwrap();
+        }
+        store
+            .create_session("sess-norun", None, "vm-3", "ws", "default")
+            .unwrap();
+        store
+    }
+
+    /// TC-R1, TC-R2: only the session's own run may be named.
+    #[test]
+    fn a_lease_for_another_sessions_run_is_refused() {
+        let store = world();
+        assert_eq!(
+            lease_run_refusal(&store, "sess-own", Some(&lease(RUN))),
+            None
+        );
+        assert_eq!(
+            lease_run_refusal(&store, "sess-own", Some(&lease(OTHER))).as_deref(),
+            Some(LEASE_RUN_REFUSAL)
+        );
+        // A run that does not exist is not the session's run either.
+        assert!(lease_run_refusal(&store, "sess-own", Some(&lease("urn:x"))).is_some());
+        // A session with no run may not name one; a lease that names none passes as before.
+        assert!(lease_run_refusal(&store, "sess-norun", Some(&lease(RUN))).is_some());
+        assert_eq!(
+            lease_run_refusal(&store, "sess-norun", Some(&lease(""))),
+            None
+        );
+        assert_eq!(lease_run_refusal(&store, "sess-norun", None), None);
+        assert_eq!(lease_run_refusal(&store, "sess-own", None), None);
+        // A binding that cannot be read refuses (fail closed).
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("DROP TABLE runs", [])
+            .unwrap();
+        assert!(lease_run_refusal(&store, "sess-own", Some(&lease(RUN))).is_some());
+    }
+}
+
+#[cfg(test)]
 mod egress_authorizer_tests {
     use super::*;
     use vam_network::{match_domain, EgressAuthorization, EgressAuthorizer};
@@ -2045,6 +2270,33 @@ mod egress_authorizer_tests {
             authorizer.authorize("c.test"),
             EgressAuthorization::Deny { .. }
         ));
+    }
+
+    /// TC-R5: a tool name that cannot be written into a forbid stops the session; it is never
+    /// left without its `tools` forbid.
+    #[test]
+    fn a_tool_name_that_cannot_be_forbidden_stops_the_session() {
+        use crate::app_surface::{Surface, INPUT_KEY};
+        let app = "app_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let answer = Surface::preset("answer").expect("answer");
+        let record = vam_spec::harness::json_to_struct(&answer.record(false)).expect("struct");
+        let spec = vam_spec::v1::RunSpec {
+            inputs: Some(prost_types::Struct {
+                fields: std::collections::BTreeMap::from([(
+                    INPUT_KEY.to_string(),
+                    prost_types::Value {
+                        kind: Some(prost_types::value::Kind::StructValue(record)),
+                    },
+                )]),
+            }),
+            ..Default::default()
+        };
+        let good = vec![("kb.write".to_string(), 3)];
+        assert!(switch_gates_from_spec("run-1", app, &spec, &good).is_ok());
+        for name in ["kb\"write", "kb\\write"] {
+            let bad = vec![("kb.write".to_string(), 3), (name.to_string(), 3)];
+            assert!(switch_gates_from_spec("run-1", app, &spec, &bad).is_err());
+        }
     }
 
     #[test]

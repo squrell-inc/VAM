@@ -582,8 +582,11 @@ async fn get_thread(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, false)?;
     state.pdp.authorize(&auth, "GetThread", SCOPE)?;
-    let workspace_id =
-        crate::spaces::space_for_route(&state.store, auth.owner_user_id(), &guest_workspace_id)?;
+    let workspace_id = crate::spaces::space_for_thread_read(
+        &state.store,
+        auth.owner_user_id(),
+        &guest_workspace_id,
+    )?;
     let thread = thread_id(&raw_thread)?;
     let plan = live_plan(&state, &workspace_id)?;
     let space_id = workspace_id.clone();
@@ -752,8 +755,11 @@ async fn list_messages(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, false)?;
     state.pdp.authorize(&auth, "ListThreadMessages", SCOPE)?;
-    let workspace_id =
-        crate::spaces::space_for_route(&state.store, auth.owner_user_id(), &guest_workspace_id)?;
+    let workspace_id = crate::spaces::space_for_thread_read(
+        &state.store,
+        auth.owner_user_id(),
+        &guest_workspace_id,
+    )?;
     let thread = thread_id(&raw_thread)?;
     let query = parse_query(&raw_query)?;
     let plan = live_plan(&state, &workspace_id)?;

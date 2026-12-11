@@ -79,6 +79,26 @@ pub async fn decide_as(
         ));
     }
     let decision = input.decision;
+    // A background job's review gate is decided before anything is recorded: it belongs to a run
+    // that has ended, so it never claims or resumes one (BG-R21).
+    let review = crate::background::Decision {
+        request_id: &request_id.urn,
+        user_id: &caller.user_id,
+        principal: &caller.principal,
+        surface: &caller.surface,
+        decision,
+        remember: input.remember.is_some(),
+        rejection_reason: &input.rejection_reason,
+        expected_revision: input.expected_revision,
+        response_json: input.response_json.as_deref(),
+    };
+    if let Some((record, stored)) = crate::background::decide(
+        &state.store,
+        &vam_storage::Drive9Layout::new(super::drive9_root()),
+        &review,
+    )? {
+        return Ok(Decided { record, stored });
+    }
     if !caller.allow_remember {
         if let Ok(pending) = state
             .store

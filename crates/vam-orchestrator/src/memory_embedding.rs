@@ -196,6 +196,8 @@ pub fn record_usage(
                 cost_micro: cost_micro(n, record.price_input_micro),
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
+                role: "main",
+                review: None,
                 cache_reported: false,
             },
             None => ModelUsage {
@@ -209,6 +211,8 @@ pub fn record_usage(
                 cost_micro: 0,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
+                role: "main",
+                review: None,
                 cache_reported: false,
             },
         };

@@ -32,11 +32,13 @@ pub mod outbox;
 pub mod pep;
 pub mod primitives;
 pub mod resample;
+pub mod review;
 pub mod seccomp;
 pub mod skill_index;
 pub mod skills;
 pub mod telemetry;
 pub mod tool_examples;
+pub mod tool_search;
 pub mod view_page;
 
 pub use agent::{run_react_agent_loop, run_react_agent_loop_with_trace};

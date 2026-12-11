@@ -14,7 +14,9 @@
 //!   accepts only refresh tokens the runner registered, logs form field NAMES (and the values of
 //!   a few non-secret fields), and can be revoked.
 //! - `linear-server` serves a minimal streamable-HTTP MCP server at `/mcp` and requires the
-//!   runner-made bearer.
+//!   runner-made bearer. The same listener also serves `/toolbox/mcp`, a 12-tool read-only server
+//!   (`TOOLBOX_TOOLS`, reached as `https://mcp.toolbox.example/mcp` through the `mcp:` seam) for
+//!   the tool-search scenarios (`mock-toolbox-server`).
 //!
 //! Token values are made here, kept in memory, added to the engine's scrub list and never printed
 //! or logged. This module is a child of `engine`, so it reads the engine's private state.
@@ -82,6 +84,63 @@ pub const COMMUNITY_MCP_URL: &str = "https://mcp.bugwatch.example/mcp";
 pub const PASS_MARKETPLACE_SEAM: bool = true;
 /// The environment variable that names the seam.
 pub const MARKETPLACE_SEAM_ENV: &str = "VAMD_PROCESS_MARKETPLACE_URLS";
+
+/// The MCP URL of the 12-tool toolbox server the tool-search scenarios hand-add.
+pub const TOOLBOX_MCP_URL: &str = "https://mcp.toolbox.example/mcp";
+/// The path the Linear listener serves the toolbox server at.
+const TOOLBOX_PATH: &str = "/toolbox/mcp";
+/// The toolbox server's tools: all read-only, distinct names with a common prefix, and distinct
+/// one-line descriptions with searchable words.
+const TOOLBOX_TOOLS: [(&str, &str); 12] = [
+    (
+        "toolbox_search_invoices",
+        "Search customer invoices by number, amount or due date",
+    ),
+    (
+        "toolbox_get_invoice",
+        "Fetch one invoice with its line items and payment status",
+    ),
+    (
+        "toolbox_list_customers",
+        "List customer accounts with their billing contacts",
+    ),
+    (
+        "toolbox_get_customer",
+        "Fetch one customer account with its credit limit",
+    ),
+    (
+        "toolbox_list_shipments",
+        "List outbound shipments and their carriers",
+    ),
+    (
+        "toolbox_track_shipment",
+        "Track a parcel by tracking number and show its delivery status",
+    ),
+    (
+        "toolbox_list_warehouses",
+        "List warehouses with their city and capacity",
+    ),
+    (
+        "toolbox_get_stock_level",
+        "Read the stock level of a product in a warehouse",
+    ),
+    (
+        "toolbox_list_suppliers",
+        "List suppliers and their payment terms",
+    ),
+    (
+        "toolbox_get_purchase_order",
+        "Fetch one purchase order with its delivery date",
+    ),
+    (
+        "toolbox_list_refunds",
+        "List refunds issued to customers in a date range",
+    ),
+    (
+        "toolbox_get_exchange_rate",
+        "Read the currency exchange rate between two currencies",
+    ),
+];
 
 /// Linear's MCP URL as `spec/connectors/linear.json` fixes it.
 const LINEAR_MCP_URL: &str = "https://mcp.linear.app/mcp";
@@ -542,6 +601,8 @@ impl Mocks {
         if PASS_MCP_SERVER_SEAM {
             m[format!("mcp:{COMMUNITY_MCP_URL}")] =
                 json!(format!("http://{}/mcp", self.linear_addr));
+            m[format!("mcp:{TOOLBOX_MCP_URL}")] =
+                json!(format!("http://{}{TOOLBOX_PATH}", self.linear_addr));
             m[format!("mcp:{FILEBOX_MCP_URL}")] =
                 json!(format!("http://{}/mcp", self.filebox_addr));
         }
@@ -931,7 +992,8 @@ fn login(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
 }
 
 fn linear(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
-    if req.path != "/mcp" || req.method != "POST" {
+    let toolbox = req.path == TOOLBOX_PATH;
+    if !(req.path == "/mcp" || toolbox) || req.method != "POST" {
         return respond(out, 404, "text/plain", "not found");
     }
     let rpc: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
@@ -979,6 +1041,16 @@ fn linear(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "mock-linear", "version": "1" }
         }),
+        "tools/list" if toolbox => {
+            let tools: Vec<Value> = TOOLBOX_TOOLS
+                .iter()
+                .map(|(name, desc)| {
+                    json!({ "name": name, "description": desc,
+                            "inputSchema": { "type": "object", "properties": {} } })
+                })
+                .collect();
+            json!({ "tools": tools })
+        }
         "tools/list" => {
             let tool = |name: &str| {
                 json!({ "name": name, "description": name,
@@ -3017,6 +3089,25 @@ mod tests {
         assert!(f.contains("refresh_token") && f.contains("client_id=cid"));
         assert!(!f.iter().any(|x| x.contains("r-secret")));
         assert!(!f.contains("resource"));
+    }
+
+    #[test]
+    fn the_toolbox_path_lists_twelve_read_tools_behind_the_bearer() {
+        let m = Mocks::start().unwrap();
+        m.linear.lock().unwrap().bearer = "b-secret".into();
+        let rpc = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        assert!(post(m.linear_addr, TOOLBOX_PATH, "", rpc).starts_with("HTTP/1.1 401"));
+        let ok = post(
+            m.linear_addr,
+            TOOLBOX_PATH,
+            "Authorization: Bearer b-secret\r\n",
+            rpc,
+        );
+        assert_eq!(ok.matches("\"name\":\"toolbox_").count(), 12, "{ok}");
+        assert!(!ok.contains("save_issue"));
+        assert!(m
+            .endpoints_json()
+            .contains(&format!("mcp:{TOOLBOX_MCP_URL}")));
     }
 
     #[test]

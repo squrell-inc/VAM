@@ -129,6 +129,10 @@ pub struct ModelUsage<'a> {
     pub cache_write_tokens: i64,
     /// True when the provider reported cache fields for the call, even as 0.
     pub cache_reported: bool,
+    /// `main`, or the model role that served the call (`helper`, `advisor`, `judge`).
+    pub role: &'a str,
+    /// The advisor's trigger or the judge's verdict, read by the host (JA2, JA3).
+    pub review: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +149,10 @@ pub struct RunModelFact {
     pub cache_write_tokens: i64,
     /// Calls that reported cache fields; 0 on rows written before HB1.
     pub cache_reported_calls: i64,
+    /// `main`, or the model role that served these calls (judge-advisor JA1).
+    pub role: String,
+    /// Advisor triggers or judge verdicts of these calls, in call order (JA2, JA3).
+    pub reviews: Vec<String>,
 }
 
 /// Who asked for the run, when it started and ended, and what was recorded.
@@ -335,6 +343,58 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     add_column_if_missing(connection, "run_requests", "caller_json", "TEXT")?;
     // IT-2.4: the rate-limit setting a run started under. NULL on rows written before it.
     add_column_if_missing(connection, "run_isolation", "rate_limits", "TEXT")?;
+    add_run_models_role(connection)?;
+    // JA2, JA3: host-read facts of advisor and judge calls (triggers, verdicts), comma-joined in
+    // call order on that role's row; empty on every other row.
+    add_column_if_missing(
+        connection,
+        "run_models",
+        "reviews",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    Ok(())
+}
+
+/// Judge-advisor JA1 (JA-R10): `run_models` rows are per model *and role*. SQLite cannot change a
+/// primary key, so a table without `role` is rebuilt once with the new key; every row is kept and
+/// reads as `main`.
+fn add_run_models_role(connection: &Connection) -> Result<(), OrchestratorError> {
+    let present: bool = connection.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('run_models') WHERE name = 'role'",
+        [],
+        |row| Ok(row.get::<_, i64>(0)? > 0),
+    )?;
+    if present {
+        return Ok(());
+    }
+    const COLUMNS: &str = "run_id, model, provider, endpoint_host, calls, prompt_tokens, \
+        completion_tokens, first_at, last_at, cost_micro, model_id, cache_read_tokens, \
+        cache_write_tokens, cache_reported_calls";
+    connection.execute_batch(&format!(
+        "SAVEPOINT run_models_role;
+         CREATE TABLE run_models_with_role (
+             run_id TEXT NOT NULL,
+             model TEXT NOT NULL,
+             provider TEXT NOT NULL,
+             endpoint_host TEXT NOT NULL,
+             calls INTEGER NOT NULL,
+             prompt_tokens INTEGER NOT NULL,
+             completion_tokens INTEGER NOT NULL,
+             first_at INTEGER NOT NULL,
+             last_at INTEGER NOT NULL,
+             cost_micro INTEGER NOT NULL DEFAULT 0,
+             model_id TEXT NOT NULL DEFAULT '',
+             cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+             cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+             cache_reported_calls INTEGER NOT NULL DEFAULT 0,
+             role TEXT NOT NULL DEFAULT 'main',
+             PRIMARY KEY (run_id, model, provider, endpoint_host, role)
+         );
+         INSERT INTO run_models_with_role ({COLUMNS}) SELECT {COLUMNS} FROM run_models;
+         DROP TABLE run_models;
+         ALTER TABLE run_models_with_role RENAME TO run_models;
+         RELEASE run_models_role;"
+    ))?;
     Ok(())
 }
 
@@ -504,6 +564,21 @@ impl SqliteWorkflowStore {
 
     /// Counts one served call against the model that served it and adds its cost (MR-R24,
     /// MR-R25). The one write every host-side usage writer goes through.
+    /// Calls the run made under `role` (`advisor`, `judge`, ...), made and failed alike: the sum
+    /// of its `run_models` rows. Read for the per-run caps, which hold across sessions.
+    pub fn role_calls(&self, run_id: &str, role: &str) -> Result<u32, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let calls: i64 = connection.query_row(
+            "SELECT COALESCE(SUM(calls), 0) FROM run_models WHERE run_id = ?1 AND role = ?2",
+            params![run_id, role],
+            |row| row.get(0),
+        )?;
+        Ok(u32::try_from(calls.max(0)).unwrap_or(u32::MAX))
+    }
+
     pub fn record_model_usage(&self, usage: &ModelUsage<'_>) -> Result<(), OrchestratorError> {
         let now = crate::catalog::unix_timestamp();
         let connection = self
@@ -514,9 +589,9 @@ impl SqliteWorkflowStore {
             "INSERT INTO run_models
                (run_id, model, provider, endpoint_host, calls, prompt_tokens,
                 completion_tokens, first_at, last_at, cost_micro, model_id,
-                cache_read_tokens, cache_write_tokens, cache_reported_calls)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12)
-             ON CONFLICT (run_id, model, provider, endpoint_host) DO UPDATE SET
+                cache_read_tokens, cache_write_tokens, cache_reported_calls, role, reviews)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT (run_id, model, provider, endpoint_host, role) DO UPDATE SET
                calls = calls + 1,
                prompt_tokens = prompt_tokens + excluded.prompt_tokens,
                completion_tokens = completion_tokens + excluded.completion_tokens,
@@ -526,6 +601,9 @@ impl SqliteWorkflowStore {
                cache_reported_calls = cache_reported_calls + excluded.cache_reported_calls,
                model_id = CASE WHEN excluded.model_id <> '' THEN excluded.model_id
                                ELSE model_id END,
+               reviews = CASE WHEN excluded.reviews = '' THEN reviews
+                              WHEN reviews = '' THEN excluded.reviews
+                              ELSE reviews || ',' || excluded.reviews END,
                last_at = excluded.last_at",
             params![
                 usage.run_id,
@@ -539,7 +617,13 @@ impl SqliteWorkflowStore {
                 usage.model_id,
                 usage.cache_read_tokens.max(0),
                 usage.cache_write_tokens.max(0),
-                usage.cache_reported as i64
+                usage.cache_reported as i64,
+                if usage.role.is_empty() {
+                    "main"
+                } else {
+                    usage.role
+                },
+                usage.review.unwrap_or("")
             ],
         )?;
         Ok(())
@@ -733,8 +817,9 @@ impl SqliteWorkflowStore {
         let mut models_stmt = connection.prepare(
             "SELECT model, provider, endpoint_host, calls, prompt_tokens, completion_tokens,
                     first_at, last_at, cache_read_tokens, cache_write_tokens,
-                    cache_reported_calls
-             FROM run_models WHERE run_id = ?1 ORDER BY first_at, model, provider",
+                    cache_reported_calls, role, reviews
+             FROM run_models WHERE run_id = ?1
+             ORDER BY CASE role WHEN 'main' THEN 0 ELSE 1 END, first_at, model, provider",
         )?;
         let models = models_stmt
             .query_map([run_id], |row| {
@@ -750,6 +835,13 @@ impl SqliteWorkflowStore {
                     cache_read_tokens: row.get(8)?,
                     cache_write_tokens: row.get(9)?,
                     cache_reported_calls: row.get(10)?,
+                    role: row.get(11)?,
+                    reviews: row
+                        .get::<_, String>(12)?
+                        .split(',')
+                        .filter(|r| !r.is_empty())
+                        .map(str::to_string)
+                        .collect(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1243,6 +1335,8 @@ mod run_facts {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             cache_reported: false,
+            role: "main",
+            review: None,
         }
     }
 
@@ -1298,6 +1392,119 @@ mod run_facts {
             )
             .unwrap();
         assert_eq!(present, 3);
+    }
+
+    #[test]
+    fn run_models_is_rebuilt_once_with_role_in_the_key_and_keeps_every_row() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE run_models (run_id TEXT NOT NULL, model TEXT NOT NULL,
+                   provider TEXT NOT NULL, endpoint_host TEXT NOT NULL, calls INTEGER NOT NULL,
+                   prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
+                   first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+                   PRIMARY KEY (run_id, model, provider, endpoint_host));
+                 INSERT INTO run_models VALUES ('r', 'm', 'p', 'h', 2, 3, 4, 5, 6);",
+            )
+            .unwrap();
+        // Twice: the second start finds `role` and changes nothing.
+        for _ in 0..2 {
+            add_column_if_missing(
+                &connection,
+                "run_models",
+                "cost_micro",
+                "INTEGER NOT NULL DEFAULT 0",
+            )
+            .unwrap();
+            add_column_if_missing(
+                &connection,
+                "run_models",
+                "model_id",
+                "TEXT NOT NULL DEFAULT ''",
+            )
+            .unwrap();
+            for name in [
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "cache_reported_calls",
+            ] {
+                add_column_if_missing(
+                    &connection,
+                    "run_models",
+                    name,
+                    "INTEGER NOT NULL DEFAULT 0",
+                )
+                .unwrap();
+            }
+            add_run_models_role(&connection).unwrap();
+        }
+        let kept: (i64, i64, String) = connection
+            .query_row(
+                "SELECT calls, prompt_tokens, role FROM run_models WHERE run_id = 'r'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (2, 3, "main".to_string()));
+        let key: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('run_models') WHERE pk > 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(key, 5, "run, model, provider, host and role");
+    }
+
+    #[test]
+    fn one_model_under_two_roles_is_two_receipt_rows_main_first() {
+        let store = store();
+        let run = "urn:vam:run:local.vam.dev/acme/r-roles";
+        let mut helper = usage(run, "small", 100, 10, 5);
+        helper.role = "helper";
+        store.record_model_usage(&helper).unwrap();
+        store
+            .record_model_usage(&usage(run, "big", 1000, 50, 50))
+            .unwrap();
+        store.record_model_usage(&helper).unwrap();
+        let facts = store.run_facts(run).unwrap();
+        assert_eq!(facts.models.len(), 2);
+        assert_eq!(
+            (
+                facts.models[0].model.as_str(),
+                facts.models[0].role.as_str()
+            ),
+            ("big", "main")
+        );
+        assert_eq!(
+            (
+                facts.models[1].model.as_str(),
+                facts.models[1].role.as_str(),
+                facts.models[1].calls
+            ),
+            ("small", "helper", 2)
+        );
+    }
+
+    /// The per-run advisor and judge caps read these counts, so they hold across sessions.
+    #[test]
+    fn role_calls_sum_a_runs_rows_for_one_role() {
+        let store = store();
+        let run = "urn:vam:run:local.vam.dev/acme/r-role-calls";
+        let mut advisor = usage(run, "big", 100, 10, 5);
+        advisor.role = "advisor";
+        store.record_model_usage(&advisor).unwrap();
+        store.record_model_usage(&advisor).unwrap();
+        let mut failed = usage(run, "big", 0, 0, 0);
+        failed.role = "advisor";
+        failed.provider = "other";
+        store.record_model_usage(&failed).unwrap();
+        store
+            .record_model_usage(&usage(run, "big", 1, 1, 1))
+            .unwrap();
+        assert_eq!(store.role_calls(run, "advisor").unwrap(), 3);
+        assert_eq!(store.role_calls(run, "judge").unwrap(), 0);
+        assert_eq!(store.role_calls("urn:vam:run:other", "advisor").unwrap(), 0);
     }
 
     #[test]

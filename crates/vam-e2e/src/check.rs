@@ -584,16 +584,6 @@ fn check_scenario(
                         ));
                     }
                 }
-                if c.inputs().is_some_and(|m| !m.is_empty())
-                    && c.inline_playbook().is_none()
-                    && c.app().is_none()
-                {
-                    errors.push(CheckError::new(
-                        p,
-                        "chat",
-                        format!("{pos}: `inputs` is read with `inlinePlaybook` or `app` only"),
-                    ));
-                }
                 if c.inline().is_some() && c.agent().is_some() {
                     errors.push(CheckError::new(
                         p,
@@ -920,9 +910,31 @@ fn check_scenario(
                 refer(errors, p, &pos, &aliases, r.agent.as_deref())
             }
             Step::Approve(d) | Step::Deny(d) => {
-                refer_org(errors, p, &pos, &org_aliases, d.opts().as_.as_deref())
+                let o = d.opts();
+                refer_org(errors, p, &pos, &org_aliases, o.as_.as_deref());
+                if let Some(g) = &o.gate {
+                    if g.trim().is_empty() || o.always || o.amend.is_some() {
+                        errors.push(CheckError::new(
+                            p,
+                            "gate",
+                            format!(
+                                "{pos}: `gate` names a step id and takes no `always` or `amend`"
+                            ),
+                        ));
+                    }
+                }
             }
             Step::DecideGate(g) => refer_org(errors, p, &pos, &org_aliases, g.as_.as_deref()),
+            Step::Submit(s) => {
+                refer_org(errors, p, &pos, &org_aliases, s.as_.as_deref());
+                if s.gate.trim().is_empty() || s.response.is_empty() {
+                    errors.push(CheckError::new(
+                        p,
+                        "submit",
+                        format!("{pos}: `submit` names a gate step id and a non-empty `response`"),
+                    ));
+                }
+            }
             Step::Send(m) => {
                 refer_org(errors, p, &pos, &org_aliases, m.as_.as_deref());
                 for text in

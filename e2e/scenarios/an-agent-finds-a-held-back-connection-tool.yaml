@@ -1,0 +1,42 @@
+# Proves: TS-R1, TS-R2, TS-R3, TS-R4, TS-R5, TS-R7
+id: an-agent-finds-a-held-back-connection-tool
+title: With tool search on, a 12-tool connection is held back and find_tools loads the match
+description: >
+  The switch is on and the agent has a 12-tool connection (box). The first request offers find_tools and none of the connection tools, and the static system message carries the connection line. The model searches for the exchange rate, the answer lists the tool and says it is now available, the next request offers it, and the call succeeds.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-member
+  - mock-toolbox-server
+  - agent-that-reads-the-toolbox
+when:
+  - connector-connect: { id: box, url: "https://mcp.toolbox.example/mcp", piece: mock-toolbox-server, as: org-member }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/mcp/connections/box/refresh, status: 200, body: { approveDrift: true } }
+  - chat: { text: "e2e-step:find Read the exchange rate", agent: agent-that-reads-the-toolbox, as: org-member, harness: { tools: { deferred: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "toolbox_get_exchange_rate" } }
+  - expect: { thread: { role: tool, contains: "Now available. Call them directly." } }
+  - expect: { thread: { role: assistant, contains: "Rate read" } }
+  - expect: { mock-requests: { piece: mock-toolbox-server, path: /toolbox/mcp, count: 1, with: "tool=toolbox_get_exchange_rate" } }
+guards:
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/instruction.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-spec/src/harness.rs
+mock:
+  - when: { step: find, toolName: box__toolbox_get_exchange_rate }
+    reply: { text: Rate read. }
+  - when: { step: find, toolName: find_tools, offersTool: box__toolbox_get_exchange_rate }
+    reply: { toolCall: { name: box__toolbox_get_exchange_rate, args: {} } }
+  - when: { step: find, toolName: find_tools }
+    reply: { text: Not offered after the search. }
+  - when: { step: find, stepStart: true, offersTool: box__toolbox_get_exchange_rate }
+    reply: { text: Offered up front. }
+  - when: { step: find, stepStart: true, offersTool: box__toolbox_search_invoices }
+    reply: { text: Offered up front. }
+  - when: { step: find, stepStart: true, offersTool: find_tools, systemContains: [find_tools, "12"] }
+    reply: { toolCall: { name: find_tools, args: { query: "exchange rate currency" } } }
+  - when: { step: find, stepStart: true }
+    reply: { text: No find_tools or no connection line. }
+status: active

@@ -78,6 +78,8 @@ pub struct MergedAgent {
     pub capabilities: Vec<String>,
     /// The nearest `image_ref` up the chain: a child's own, else its parent's.
     pub image_ref: Option<ResourceRef>,
+    /// The nearest `model_roles` up the chain, whole: a child's own, else its parent's.
+    pub model_roles: Option<crate::v1::ModelRoles>,
 }
 
 /// Why an `extends` chain could not be merged.
@@ -159,6 +161,7 @@ struct Accumulator {
     skills: Vec<ResourceRef>,
     granted: BTreeSet<String>,
     image_ref: Option<ResourceRef>,
+    model_roles: Option<crate::v1::ModelRoles>,
 }
 
 /// Merge `chain` from the root (no `extends`) through each child.
@@ -226,6 +229,7 @@ fn absorb_root(root: &AgentSpec) -> Accumulator {
         skills: root.skill_refs.clone(),
         granted: BTreeSet::new(),
         image_ref: root.image_ref.clone(),
+        model_roles: root.model_roles.clone(),
     }
 }
 
@@ -236,6 +240,9 @@ fn apply_child(
 ) -> Result<(), AgentMergeError> {
     if child.image_ref.is_some() {
         acc.image_ref = child.image_ref.clone();
+    }
+    if child.model_roles.is_some() {
+        acc.model_roles = child.model_roles.clone();
     }
     apply_instructions(acc, child.overlay.as_ref())?;
     apply_skills(acc, child.overlay.as_ref())?;
@@ -341,6 +348,7 @@ fn finish(
         skills: acc.skills,
         capabilities: capabilities.into_iter().collect(),
         image_ref: acc.image_ref,
+        model_roles: acc.model_roles,
     })
 }
 
@@ -1073,6 +1081,26 @@ mod image_ref_tests {
             image_ref: image.map(|i| short_to_ref(i).unwrap()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_child_inherits_the_parents_model_roles_whole_unless_it_sets_its_own() {
+        let none = BTreeMap::new();
+        let mut parent = root(None);
+        parent.model_roles = Some(crate::v1::ModelRoles {
+            helper: "small".into(),
+            advisor: "big".into(),
+        });
+        let m = merge_agent_chain(&[parent.clone(), child(None)], &none).unwrap();
+        assert_eq!(m.model_roles, parent.model_roles);
+        let mut own = child(None);
+        own.model_roles = Some(crate::v1::ModelRoles {
+            helper: "tiny".into(),
+            advisor: String::new(),
+        });
+        let m = merge_agent_chain(&[parent, own.clone()], &none).unwrap();
+        // Whole, no per-role merge: the child's empty advisor stays empty.
+        assert_eq!(m.model_roles, own.model_roles);
     }
 
     #[test]

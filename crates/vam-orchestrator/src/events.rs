@@ -950,6 +950,8 @@ mod tests {
             reasoning_mode: Some("strip".into()),
             adapter_notes: vec!["tool_choice_unsupported".into()],
             resamples: None,
+            role: None,
+            review: None,
         };
         let json = inference_completed_json(
             "urn:vam:run:local.vam.dev/acme/run-r",

@@ -205,6 +205,9 @@ message GetOperatorAllowedModelsResponse {
   // Where a slash model id the catalog does not know is sent: `vercel` or `openrouter`.
   // `vercel` when the operator has not set one.
   string default_gateway = 4;
+  // The node's document reader: a vision model that turns page images into text for runs whose
+  // model reads text only. Always present; empty when none is set.
+  optional string document_reader_model = 5;
 }
 
 message PutOperatorAllowedModelsRequest {
@@ -214,12 +217,17 @@ message PutOperatorAllowedModelsRequest {
   optional string default_model = 2;
   // Absent leaves the stored gateway as is. `vercel` or `openrouter`.
   optional string default_gateway = 3;
+  // Absent leaves the stored document reader as is; an empty string clears it. Must name an
+  // enabled model record that reads images and makes text, on a non-empty list.
+  optional string document_reader_model = 4;
 }
 
 message PutOperatorAllowedModelsResponse {
   repeated string models = 1;
   optional string default_model = 2;
   string default_gateway = 3;
+  // Always present; empty when none is set.
+  optional string document_reader_model = 4;
 }
 
 // Model records: GET /v1/models, PUT and DELETE /v1/node/models/{id}.
@@ -290,6 +298,42 @@ message GetNodeModelUsageResponse {
   ModelUsageTotals totals = 5;
   // Calls on rows with no cost and no record id.
   int64 unpriced_calls = 6;
+}
+
+// One group of gap notes in `GET /v1/node/gap-notes`: the same kind, reason and subject.
+message GapNoteRow {
+  // `denial`, `loop_warning`, `loop_stop` or `repair_budget`.
+  string kind = 1;
+  // The DenialReason name for a denial; empty otherwise.
+  string reason = 2;
+  string subject = 3;
+  // The FixChange name of the first note that had one; empty when none did.
+  string fix_change = 4;
+  // Distinct runs.
+  int64 runs = 5;
+  int64 hits = 6;
+  // Distinct agents.
+  int64 agents = 7;
+  // At most 5, sorted.
+  repeated string agent_urns = 8;
+  // RFC 3339 UTC.
+  string last_seen = 9;
+}
+
+message GapNoteTotals {
+  // Distinct runs with a note in the range.
+  int64 runs = 1;
+  // Note rows in the range.
+  int64 notes = 2;
+}
+
+// What held runs back, by the UTC day each note was written, `from` to `to` inclusive.
+message GetNodeGapNotesResponse {
+  string from = 1;
+  string to = 2;
+  // Most runs first, then latest seen; at most 200.
+  repeated GapNoteRow rows = 3;
+  GapNoteTotals totals = 4;
 }
 
 // The whole record: PUT replaces it. The id is the path; `source` and `allowed` are not sent.

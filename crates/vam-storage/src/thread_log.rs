@@ -236,6 +236,10 @@ pub enum Part {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         media_type: String,
     },
+    /// A tool a tool result loaded (tool search TS2). Only inside a `tool_result`.
+    ToolReference {
+        name: String,
+    },
     ToolUse {
         id: String,
         name: String,
@@ -272,6 +276,8 @@ pub struct WireMessage {
     pub tool_call_id: String,
     /// Image parts as `(media_type, sha256)`; the bytes are never in the log.
     pub images: Vec<(String, String)>,
+    /// Tool names a tool result loaded (tool search TS2); empty on every other message.
+    pub tool_references: Vec<String>,
 }
 
 /// A logged message: a role and typed parts.
@@ -295,6 +301,9 @@ impl LogMessage {
                         reference: sha.clone(),
                         media_type: media_type.clone(),
                     });
+                }
+                for name in &wire.tool_references {
+                    content.push(Part::ToolReference { name: name.clone() });
                 }
                 parts.push(Part::ToolResult {
                     tool_use_id: wire.tool_call_id.clone(),
@@ -330,6 +339,7 @@ impl LogMessage {
         let mut tool_calls = Vec::new();
         let mut tool_call_id = String::new();
         let mut images = Vec::new();
+        let mut tool_references = Vec::new();
         for part in &self.parts {
             match part {
                 Part::Text { text } => content.push_str(text),
@@ -350,6 +360,7 @@ impl LogMessage {
                                 reference,
                                 media_type,
                             } => images.push((media_type.clone(), reference.clone())),
+                            Part::ToolReference { name } => tool_references.push(name.clone()),
                             _ => {}
                         }
                     }
@@ -363,6 +374,7 @@ impl LogMessage {
             tool_calls,
             tool_call_id,
             images,
+            tool_references,
         }
     }
 
@@ -374,7 +386,8 @@ impl LogMessage {
 
 /// Digest of the canonical wire form: `(role, content, tool_calls, tool_call_id)`, plus
 /// `images` (media type and sha256 of each part) only when the message has parts, so a message
-/// without parts hashes as it always did. Same value as `vam_spec::compaction::message_digest`.
+/// without parts hashes as it always did; `tool_references` (the names) likewise only when
+/// non-empty. Same value as `vam_spec::compaction::message_digest`.
 pub fn wire_sha256(wire: &WireMessage) -> String {
     let calls: Vec<Value> = wire
         .tool_calls
@@ -396,6 +409,9 @@ pub fn wire_sha256(wire: &WireMessage) -> String {
             .map(|(media_type, sha)| serde_json::json!({"media_type": media_type, "sha256": sha}))
             .collect();
         value["images"] = Value::Array(images);
+    }
+    if !wire.tool_references.is_empty() {
+        value["tool_references"] = serde_json::json!(wire.tool_references);
     }
     sha256_hex(canonical_json(&value).as_bytes())
 }

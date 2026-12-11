@@ -38,6 +38,12 @@ async fn get_allowed_models(
         default_model: default,
         effective_default_model: effective,
         default_gateway: state.store.get_operator_default_gateway()?,
+        document_reader_model: Some(
+            state
+                .store
+                .get_operator_document_reader()?
+                .unwrap_or_default(),
+        ),
     };
     let (code, json) = json_response("vam.v1.GetOperatorAllowedModelsResponse", &resp)?;
     Ok(json_http_response(code, json))
@@ -66,17 +72,22 @@ async fn put_allowed_models(
     if let Some(gateway) = req.default_gateway.as_deref() {
         crate::allowed_models::validate_gateway(gateway)?;
     }
-    let (models, default_model) = state
-        .store
-        .replace_operator_models(&req.models, req.default_model.as_deref())?;
+    let records = state.store.effective_models()?;
+    let saved = state.store.replace_operator_model_settings(
+        &req.models,
+        req.default_model.as_deref(),
+        req.document_reader_model.as_deref(),
+        &records,
+    )?;
     let default_gateway = match req.default_gateway.as_deref() {
         Some(g) => state.store.set_operator_default_gateway(g)?,
         None => state.store.get_operator_default_gateway()?,
     };
     let resp = PutOperatorAllowedModelsResponse {
-        models,
-        default_model,
+        models: saved.models,
+        default_model: saved.default_model,
         default_gateway,
+        document_reader_model: Some(saved.document_reader_model.unwrap_or_default()),
     };
     let (code, json) = json_response("vam.v1.PutOperatorAllowedModelsResponse", &resp)?;
     Ok(json_http_response(code, json))

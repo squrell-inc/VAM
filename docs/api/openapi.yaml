@@ -541,6 +541,53 @@ paths:
         "403":
           description: Authenticated caller is missing `brokers:admin`.
 
+  /v1/node/gap-notes:
+    get:
+      summary: Read what held agents back
+      description: |
+        The gap notes vamd wrote when runs ended with something held back (a refused tool, site,
+        secret, connector or agent that someone could fix, a quota, a loop warning, a loop stop or
+        a spent repair budget), grouped by `kind`, `reason` and `subject`. A note counts on the
+        UTC day it was written, `from` to `to` inclusive. Rows are sorted by `runs`, then
+        `lastSeen`, highest first, at most 200. `agent` keeps only the notes of that agent urn.
+        The body names no user. Requires `users:admin` (org admin).
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: First UTC day. Default 29 days before `to`.
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: Last UTC day. Default today.
+        - name: agent
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Only notes of this agent urn.
+      responses:
+        "200":
+          description: The grouped notes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNodeGapNotesResponse"
+        "400":
+          description: >-
+            `invalid_range`: a date that is not YYYY-MM-DD, `from` after `to`, or a range over 92
+            days. The message starts with `invalid_range`.
+        "401":
+          description: Missing or invalid bearer token.
+        "403":
+          description: Authenticated caller is missing `users:admin`.
+
   /v1/pages:
     get:
       summary: List the caller's pages
@@ -5319,7 +5366,7 @@ paths:
                       - $ref: "#/components/schemas/ThreadRequest"
                   children:
                     type: array
-                    description: Delegations this thread made (sub-agents), oldest first. `label` is the child thread's label; `state` `waiting` means the child is paused on a person.
+                    description: "Delegations first, then background jobs this thread started, oldest first within each group. `label` is the child thread's label; `state` `waiting` means the child is paused on a person. A background job's entry carries `kind: background` and `jobId`; its `spaceId` is a hidden copy Space that no Space list shows."
                     items: { $ref: "#/components/schemas/ThreadChild" }
                   turns:
                     type: integer
@@ -5352,7 +5399,7 @@ paths:
                               type: object
                               description: Set by vamd when the step is tied to other work.
                               properties:
-                                kind: { type: string, description: "`delegation` or `request`." }
+                                kind: { type: string, description: "`delegation`, `request` or `background`. For `background`, `id` is the job id." }
                                 id: { type: string }
         "400":
           description: Invalid thread id.
@@ -6279,7 +6326,36 @@ paths:
   /v1/approvals/{id}/decide:
     post:
       summary: Decide Approval (Approve / Reject / Amend)
-      description: Submit an approval decision (1=APPROVED, 2=REJECTED, 3=AMENDED) to unblock or abort a paused run.
+      description: |
+        Submit an approval decision (1=APPROVED, 2=REJECTED, 3=AMENDED) to unblock or abort a paused run.
+
+        A background job's review is an approval of kind `gate` with step id `background_review`, on the
+        background run, which has already ended: deciding it never resumes that run. Only the job's owner may
+        decide it. REJECTED (Discard) ends the job as `discarded`, drops its hidden copy Space and leaves the
+        main Space unchanged. APPROVED (Apply) sets the job `applying` and is answered at once; vamd then
+        writes the changed files into the main Space as a host step (no model call) once that Space has no
+        live task, holding the Space's reservation while it writes. If the apply finds a conflict it writes
+        nothing, sets the job back to `review` and opens a new gate with the new lists and the same expiry.
+        APPROVED on a failed job, or for an owner who may no longer use the job's agent, is refused with the
+        gate left open (the card then carries the reason). SUBMITTED (decision 4) with `response`
+        `{choice: "changes", message}` is Ask for changes: `message` is 1 byte to 8 KiB, not white space only,
+        and passed on as sent; the response has exactly those two keys. Any other SUBMITTED, and AMENDED, are
+        refused as an invalid decision (400) with the gate left open, and so is a standing rule (`remember`).
+        Ask for changes is taken only for a job in `review`, only from its owner: a failed job answers 409 ("the
+        background job failed, so only Discard is taken"), a job already decided, applying or sent back answers
+        409 as already decided, and an owner who may no longer use the job's agent gets 403 with the reason on
+        the card (`applyRefused`), so only Discard is offered. When it is taken, the gate is settled as SUBMITTED
+        and answered at once, the job goes back to `running`, and vamd rebuilds the hidden copy from the main
+        Space's latest saved files with the job's own changes kept (the job's version wins where the main Space
+        changed the same file, and a file where the other side needs a folder: those paths are listed to the
+        agent as overlaps). A new run on the same background thread carries the message and a host note; its
+        final reply opens a new review against the refreshed base with a fresh 7 days. Rounds are not limited:
+        each needs the owner's own decision. The host writes one `vam.v1.background.record` event with
+        `state: running` and an `overlaps` count (see the event catalog). A review nobody decides expires 7 days after it opened: the job becomes `expired`
+        (a failed job, `discarded`). The card text and `requestedArgs` are built by vamd from host facts:
+        the title, up to 200 changed files (path, `added`, `changed` or `deleted`, size) and up to 200
+        conflicts with their totals, the expiry, and the background agent's final reply cut to 4 KiB and
+        labelled as its own words. A failed job's gate says "The background job failed" and lists nothing.
       parameters:
         - name: id
           in: path
@@ -7371,7 +7447,10 @@ components:
       type: object
       required: [kind]
       properties:
-        kind: { type: string, enum: [person, sub_agent, schedule, request] }
+        kind:
+          type: string
+          enum: [person, sub_agent, schedule, request, background]
+          description: "`background` is the thread of a background job, in a hidden copy Space; `fromSpaceId`, `fromThreadId` and `fromRunId` name the main thread and the run that started the job."
         fromUser:
           description: "A colleague's request (`kind: request`): who asked, read now. Never the asker's Space, thread or run ids."
           allOf:
@@ -7411,7 +7490,17 @@ components:
         label: { type: string }
         agentUrn: { type: string }
         agentLabel: { type: string }
-        state: { type: string, enum: [queued, running, waiting, done, failed, not_started] }
+        state:
+          type: string
+          description: "A delegation is `queued`, `running`, `waiting`, `done`, `failed` or `not_started`. A background job is `running`, `review` (the run ended and waits for the person), `applying`, `applied`, `failed` (the run failed; only Discard is offered), `discarded` or `expired`."
+          enum: [queued, running, waiting, done, failed, not_started, review, applying, applied, discarded, expired]
+        kind:
+          type: string
+          enum: [background]
+          description: Only on a background job's entry; delegation entries carry no `kind`.
+        jobId:
+          type: string
+          description: Only on a background job's entry (`bg_...`).
     MessageAuthor:
       type: object
       required: [kind, label]
@@ -7817,6 +7906,12 @@ components:
             unless the operator set `openrouter`. The host picks the provider at run
             creation and records it on `vam.v1.model.resolved`.
           example: "vercel"
+        documentReaderModel:
+          type: string
+          description: >-
+            The node's document reader, a vision model that turns page images into
+            text for runs whose model reads text only. Empty when none is set.
+          example: "claude-haiku-5-5"
 
     PutOperatorAllowedModelsRequest:
       type: object
@@ -7836,6 +7931,14 @@ components:
           enum: [vercel, openrouter]
           description: Where an unknown `provider/model` id goes. Omitted leaves it as stored.
           example: "openrouter"
+        documentReaderModel:
+          type: string
+          description: >-
+            Node document reader. Omitted leaves it as stored; an empty string clears
+            it. Must name an enabled model record that reads images and makes text and
+            is on a non-empty list (otherwise 400). A list that drops the stored reader
+            is refused.
+          example: "claude-haiku-5-5"
 
     PutOperatorAllowedModelsResponse:
       type: object
@@ -7852,6 +7955,9 @@ components:
           type: string
           enum: [vercel, openrouter]
           description: The stored node default gateway.
+        documentReaderModel:
+          type: string
+          description: The stored node document reader. Empty when none is set.
 
     ModelPrices:
       type: object
@@ -7991,6 +8097,69 @@ components:
         unpricedCalls:
           type: integer
           format: int64
+
+    GapNoteRow:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum: [denial, loop_warning, loop_stop, repair_budget]
+        reason:
+          type: string
+          description: The DenialReason name for a denial; empty otherwise.
+        subject:
+          type: string
+        fixChange:
+          type: string
+          description: The FixChange name of the first note that had one; empty when none did.
+        runs:
+          type: integer
+          format: int64
+          description: Distinct runs.
+        hits:
+          type: integer
+          format: int64
+        agents:
+          type: integer
+          format: int64
+          description: Distinct agents.
+        agentUrns:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+        lastSeen:
+          type: string
+          format: date-time
+
+    GapNoteTotals:
+      type: object
+      properties:
+        runs:
+          type: integer
+          format: int64
+          description: Distinct runs with a note in the range.
+        notes:
+          type: integer
+          format: int64
+          description: Note rows in the range.
+
+    GetNodeGapNotesResponse:
+      type: object
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        rows:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/GapNoteRow"
+        totals:
+          $ref: "#/components/schemas/GapNoteTotals"
 
     PutNodeModelRequest:
       type: object
@@ -8371,6 +8540,28 @@ components:
         allowAnyPlaybook:
           type: boolean
           example: true
+        modelRoles:
+          description: |
+            Extra models the agent's runs may use beside the run's own model. `helper` writes
+            compaction summaries (it must support tools); `advisor` is asked once when a run is
+            stuck (`loop.escalate`) and, with `loop.verifyBeforeFinish`, judges a finish.
+            Each value is a model name or model record id, a non-empty string of at most 256
+            bytes; any other key, or a bad value, is refused with 400 naming `modelRoles.<role>`.
+            At run start vamd keeps a role only when its model is enabled, makes text, is on the
+            node's allowlist and is not the run's model; a dropped role never blocks the run and
+            is listed in the receipt's `review.roleNotes`. An extending agent that sets no
+            `modelRoles` inherits its parent's in full.
+          type: object
+          additionalProperties: false
+          properties:
+            helper:
+              type: string
+              maxLength: 256
+              example: "claude-haiku-5-5"
+            advisor:
+              type: string
+              maxLength: 256
+              example: "claude-sonnet-5-5"
         imageRef:
           description: |
             The VAM image every run of this version boots. Authors may write the short form
@@ -9694,6 +9885,14 @@ components:
         workspaceId:
           type: string
           example: "assistant6"
+        spaceId:
+          type: string
+          description: "The Space the run belongs to. Absent for a run recorded before Spaces."
+          example: "sp_01hxyz"
+        threadId:
+          type: string
+          description: "The thread the run belongs to inside that Space. Absent for a run recorded before Spaces."
+          example: "th_01hxyz"
         prompt:
           type: string
           example: "Summarize the workspace timeline"
@@ -9930,7 +10129,7 @@ components:
         response:
           type: object
           additionalProperties: true
-          description: "The answer for decision 4. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending."
+          description: "The answer for decision 4. At most 16 KiB; checked against the question's result schema; a refused answer is a 4xx and the question stays pending. On a background review gate (step `background_review`) the only accepted response is `{choice: \"changes\", message}` (Ask for changes), with a `message` of 1 byte to 8 KiB that is not white space only."
         remember:
           type: string
           enum: [REMEMBER_UNSPECIFIED, REMEMBER_ALWAYS_ALLOW, REMEMBER_ALWAYS_DENY]

@@ -7,6 +7,8 @@ proves:
   - greeting-starts-no-playbook
   - injected-text-cannot-start-a-playbook
   - gate-decided-finishes-the-run
+  - a-discarded-background-job-changes-nothing
+  - a-background-job-comes-back-for-review-and-applies
   - gate-offers-its-options-and-stop-ends-the-run
   - approval-suspends-and-resumes
   - always-allow-and-always-deny-are-remembered
@@ -53,6 +55,42 @@ the run (`gate-decided-finishes-the-run`); stopping the run ends it (`gate-offer
 A human wait parks the run, not the VM. After a keep-warm window (5 minutes unless the gate sets `keepWarm`) the
 VM is shut down and a fresh one resumes the run when the decision arrives. Parked time does not count toward the
 run's duration limit, and the parked run keeps its workspace reserved.
+
+## Background reviews
+
+A background job's review is a gate that a playbook never wrote. When the job's run ends, vamd inserts an approval of
+kind `gate` with step id `background_review` on that run (already finished), for the job's owner, with `expires_at`
+7 days ahead, and a notification for the owner. Deciding it never claims or resumes the run, and it needs no playbook:
+`POST /v1/approvals/{id}/decide` hands it to the job before the playbook path. Only the owner may decide it.
+REJECTED (Discard) ends the job and settles the gate. APPROVED (Apply) settles the gate, sets the job `applying` and is
+answered at once; vamd then writes the files as a host step when the main Space is free (see
+[Tools](/runtime/tools/#background-jobs)). If the apply finds a conflict it writes nothing and opens a new gate on the
+same job with the new lists and the first expiry. A failed job, and a job whose owner may no longer use its agent,
+refuse APPROVED with the gate left open. SUBMITTED with `response` `{choice: "changes", message}` is Ask for changes
+(next section). AMENDED, any other SUBMITTED and a standing rule (`remember`) are refused as an invalid decision
+(400) with the gate left open. After 7 days
+the gate timeout (not the playbook `on_timeout` lookup, and not the parked-run approval sweep) settles the gate as EXPIRED and ends the job: `expired` for a job in `review`, `discarded` for a failed one; a run that has ended is left as it was. See [Tools](/runtime/tools/#background-jobs).
+
+### Ask for changes
+
+Instead of Apply or Discard, the owner can send a job in `review` back with a message: `POST /v1/approvals/{id}/decide`
+with decision `SUBMITTED` and `response` `{choice: "changes", message}`, where `message` is 1 byte to 8 KiB, not white
+space only, and is passed on as sent. Any other `response` is refused as an invalid decision. Only the owner may do it,
+only for a job in `review`: a failed job answers 409 ("the background job failed, so only Discard is taken"), a job
+already decided, applying or sent back answers 409 as already decided, and an owner who may no longer use the agent gets
+403 with the reason on the card (`applyRefused`), so only Discard is offered.
+
+When it is taken, vamd settles the gate as SUBMITTED and answers at once. The job goes back to `running` and its hidden
+copy is rebuilt from the main Space's latest saved files, outside `.vam/` and `workspace/.vam/`, with every file the job
+changed put back on top (or removed where it deleted it); the copy keeps its own `.vam/` and `workspace/.vam/`, so its
+conversation carries on. Where the main Space changed the same file differently, or put a file where the job needs a
+folder (or the reverse), the job's version is kept and the path is an overlap. A new run starts on the same background
+thread, as the same person, agent, version and model, with the owner's message followed by a host note that the files
+now start from the main Space's latest saved files and, when there are overlaps (at most 200 paths), names them as also
+changed in the main Space with the job's version kept. When it gives its final reply, a new review opens against the
+refreshed base with a fresh `review_at` and a fresh 7 days, and `vam.v1.background.review_ready` is written again. The
+linked board step moves from `blocked` to `in_progress` ("Step {n} in progress: changes asked") and back to `blocked`
+at the next review. There is no limit on rounds and no new cap check: each round needs the owner's own decision.
 
 ## Guards
 

@@ -14,6 +14,7 @@ pub mod contacts;
 pub mod decide;
 pub mod delegate_start;
 pub mod error;
+pub mod gap_notes;
 pub mod images;
 pub(crate) mod inbox;
 pub mod login;
@@ -198,6 +199,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/models", get(models::list_models))
         .route("/v1/node/models/{id}", models::node_model_route())
         .route("/v1/node/model-usage", get(models::get_model_usage))
+        .route("/v1/node/gap-notes", get(gap_notes::get_gap_notes))
         .route(
             "/v1/node/primary-agent",
             node_primary_agent::node_primary_agent_route(),
@@ -4484,6 +4486,12 @@ pub(crate) fn resume_inputs_for(
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Denied by user");
+            // A denied background start answers that nothing was started (BG-R5).
+            let rejection_reason = if record.tool_name == crate::background::TOOL {
+                crate::background::NOT_STARTED_REASON
+            } else {
+                rejection_reason
+            };
             build_hitl_rejection_resume_inputs(
                 store,
                 &record.run_id,
@@ -7388,6 +7396,7 @@ mod thread_start_tests {
             tool_calls: vec![],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         let mut r = NewRecord::new(kind::MESSAGE, "broker", message_body(&m, None));
         r.run = run.into();
@@ -7549,6 +7558,7 @@ mod thread_start_tests {
             tool_calls: vec![("c1".into(), "write_file".into(), "{}".into())],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         });
         let mut call = NewRecord::new(kind::MESSAGE, "broker", message_body(&assistant, None));
         call.run = RUN.into();

@@ -717,6 +717,12 @@ async fn main() {
         Ok(n) => tracing::info!("[vamd] removed {n} stale suspend snapshot(s)"),
         Err(e) => tracing::warn!("[vamd] suspend cleanup failed: {e}"),
     }
+    // Gap notes older than 90 days (GN-R10).
+    match vam_orchestrator::gap_notes::sweep_old_notes(&store, vam_orchestrator::spaces::now()) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("[vamd] removed {n} gap note(s) older than 90 days"),
+        Err(e) => tracing::warn!("[vamd] gap note sweep failed: {e}"),
+    }
     // Pins left `running` by a refresh whose run is missing or ended while vamd was down.
     match store.fail_orphan_refreshes() {
         Ok(0) => {}
@@ -1102,8 +1108,19 @@ async fn main() {
     }
     let sweeper_handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
+        // The loop ticks every minute; gap notes are swept once a day (GN-R10).
+        let mut ticks: u64 = 0;
         loop {
             interval.tick().await;
+            ticks += 1;
+            if ticks.is_multiple_of(1440) {
+                if let Err(e) = vam_orchestrator::gap_notes::sweep_old_notes(
+                    &store_sweeper,
+                    vam_orchestrator::spaces::now(),
+                ) {
+                    tracing::warn!("[vamd] gap note sweep failed: {e}");
+                }
+            }
             match vam_orchestrator::api::sweep_gate_timeouts(&manager_sweeper, &store_sweeper).await
             {
                 Ok(0) => {}
