@@ -1,0 +1,20 @@
+id: a-bad-model-role-is-refused-at-release
+title: A bad model role is refused and the agent is not saved
+description: >
+  An empty helper, a helper that is not a string, an unknown role and an advisor over 256 bytes
+  are each refused 400 naming the role; the agent does not exist afterwards.
+tags: [release]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/agents, status: 400, contains: modelRoles.helper, body: { spec: { resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/bad-model-roles" }, displayName: x, description: x, role: Tester, systemInstructions: x, modelRoles: { helper: "  " } } } }
+then:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/agents, status: 400, contains: modelRoles.helper, body: { spec: { resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/bad-model-roles" }, displayName: x, description: x, role: Tester, systemInstructions: x, modelRoles: { helper: 5 } } } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/agents, status: 400, contains: modelRoles.judge, body: { spec: { resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/bad-model-roles" }, displayName: x, description: x, role: Tester, systemInstructions: x, modelRoles: { judge: claude-haiku-5-5 } } } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/agents, status: 400, contains: modelRoles.advisor, body: { spec: { resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/bad-model-roles" }, displayName: x, description: x, role: Tester, systemInstructions: x, modelRoles: { advisor: "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm" } } } }
+  - identity-request: { as: admin, credential: key, path: "/v1/agents/urn:vam:agent:local.vam.dev%2Fe2e%2Fbad-model-roles", status: 404 }
+guards:
+  - vam:crates/vam-spec/src/encoding.rs
+  - vam:crates/vam-spec/src/validation.rs
+status: active

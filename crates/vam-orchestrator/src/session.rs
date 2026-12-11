@@ -1114,15 +1114,39 @@ pub fn session_model_reads_images(store: &SqliteWorkflowStore, session_id: &str)
         .unwrap_or(false)
 }
 
-/// Leaves `view_page` out of a session's catalog when its model reads text only (RA-R26): with
-/// no catalog row the tool is not advertised, the guest does not offer it, and the PEP denies a
-/// call to it as it denies any tool the session does not have.
+/// Whether `session_id`'s run has a document reader (judge-advisor JA-R30): the host-only
+/// `inputs.model_roles.reader` vamd wrote at run start. False when the run cannot be read.
+pub fn session_has_document_reader(store: &SqliteWorkflowStore, session_id: &str) -> bool {
+    let Some(run_id) = store.find_run_id_for_session(session_id).ok().flatten() else {
+        return false;
+    };
+    store
+        .get_run_spec_context(&run_id)
+        .ok()
+        .and_then(|(spec, _, _)| spec)
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+        .and_then(|v| {
+            v.get("inputs")
+                .and_then(|i| i.get(crate::allowed_models::INPUT_MODEL_ROLES))
+                .and_then(|r| r.get("reader"))
+                .and_then(|m| m.as_str())
+                .map(|m| !m.trim().is_empty())
+        })
+        .unwrap_or(false)
+}
+
+/// Leaves `view_page` out of a session's catalog when its model reads text only and the run has
+/// no document reader (RA-R26, JA-R30): with no catalog row the tool is not advertised, the guest
+/// does not offer it, and the PEP denies a call to it as it denies any tool the session does not
+/// have.
 pub fn gate_image_tools(
     builtins: &mut Vec<ToolCatalogEntry>,
     store: &SqliteWorkflowStore,
     session_id: &str,
 ) {
-    if !session_model_reads_images(store, session_id) {
+    if !session_model_reads_images(store, session_id)
+        && !session_has_document_reader(store, session_id)
+    {
         builtins.retain(|entry| entry.tool_name != "view_page");
     }
 }

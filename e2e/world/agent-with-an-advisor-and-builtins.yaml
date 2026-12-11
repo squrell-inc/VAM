@@ -1,0 +1,19 @@
+piece: agent-with-an-advisor-and-builtins
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent with an advisor, offered read_file and write_file
+    description: Agent that names an advisor model and is offered read_file and write_file
+    role: Tester
+    systemInstructions: Use read_file and write_file when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    modelRoles:
+      advisor: claude-sonnet-5-5
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }

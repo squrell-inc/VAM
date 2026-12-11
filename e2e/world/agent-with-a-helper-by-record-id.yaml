@@ -1,0 +1,13 @@
+piece: agent-with-a-helper-by-record-id
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent naming its helper by record id
+    description: Plain chat agent whose helper is named by the model record's id, not its model name
+    role: Tester
+    systemInstructions: Answer briefly. Finish with task_complete.
+    allowAnyPlaybook: true
+    modelRoles:
+      helper: openai--gpt-4o

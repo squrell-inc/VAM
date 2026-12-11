@@ -13846,6 +13846,11 @@ export interface components {
              * @enum {string}
              */
             defaultGateway?: "vercel" | "openrouter";
+            /**
+             * @description The node's document reader, a vision model that turns page images into text for runs whose model reads text only. Empty when none is set.
+             * @example claude-haiku-5-5
+             */
+            documentReaderModel?: string;
         };
         PutOperatorAllowedModelsRequest: {
             /**
@@ -13866,6 +13871,11 @@ export interface components {
              * @enum {string}
              */
             defaultGateway?: "vercel" | "openrouter";
+            /**
+             * @description Node document reader. Omitted leaves it as stored; an empty string clears it. Must name an enabled model record that reads images and makes text and is on a non-empty list (otherwise 400). A list that drops the stored reader is refused.
+             * @example claude-haiku-5-5
+             */
+            documentReaderModel?: string;
         };
         PutOperatorAllowedModelsResponse: {
             /** @description Stored allowlist after normalize (trim + dedup). */
@@ -13877,6 +13887,8 @@ export interface components {
              * @enum {string}
              */
             defaultGateway?: "vercel" | "openrouter";
+            /** @description The stored node document reader. Empty when none is set. */
+            documentReaderModel?: string;
         };
         /** @description Micro-USD per million tokens. A cache price of 0 means "use the input price". */
         ModelPrices: {
@@ -14245,6 +14257,22 @@ export interface components {
             preferredModels?: components["schemas"]["ModelPreference"][];
             /** @example true */
             allowAnyPlaybook?: boolean;
+            /** @description Extra models the agent's runs may use beside the run's own model. `helper` writes
+             *     compaction summaries (it must support tools); `advisor` is asked once when a run is
+             *     stuck (`loop.escalate`) and, with `loop.verifyBeforeFinish`, judges a finish.
+             *     Each value is a model name or model record id, a non-empty string of at most 256
+             *     bytes; any other key, or a bad value, is refused with 400 naming `modelRoles.<role>`.
+             *     At run start vamd keeps a role only when its model is enabled, makes text, is on the
+             *     node's allowlist and is not the run's model; a dropped role never blocks the run and
+             *     is listed in the receipt's `review.roleNotes`. An extending agent that sets no
+             *     `modelRoles` inherits its parent's in full.
+             *      */
+            modelRoles?: {
+                /** @example claude-haiku-5-5 */
+                helper?: string;
+                /** @example claude-sonnet-5-5 */
+                advisor?: string;
+            };
             /** @description The VAM image every run of this version boots. Authors may write the short form
              *     `"vam/node:1"`; it is stored as a `ResourceRef` (`urn:vam:image:<registry>/<namespace>/<name>`
              *     at an exact version). Release refuses an image the node does not hold or one that lacks a

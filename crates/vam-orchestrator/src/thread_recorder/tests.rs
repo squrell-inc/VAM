@@ -3125,3 +3125,134 @@ async fn image_bytes_count_against_the_workspace_limit() {
         .expect_err("the image does not fit");
     assert_eq!(refusal.reason, REFUSAL_QUOTA);
 }
+
+// ---- judge-advisor JA-R13: the host classifies each exchange ----
+
+#[tokio::test]
+async fn the_recorder_classifies_only_a_verified_summary_as_a_summary() {
+    let f = fixture();
+    let u1 = msg("user", "go");
+    // A plain request is the main lane.
+    let lane = f
+        .recorder
+        .on_request(main_request(1, std::slice::from_ref(&u1)))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Main);
+    f.recorder.on_response(response(1, "ok", vec![])).await;
+    let all = vec![
+        u1,
+        msg("assistant", "ok"),
+        msg("user", "and more"),
+        msg("assistant", "sure"),
+        msg("user", "next"),
+    ];
+    f.recorder.on_request(main_request(2, &all)).await.unwrap();
+    // A summary label that fails the check is refused outright: it is never served.
+    let refusal = f
+        .recorder
+        .on_request(summary_request(3, &all, 0, "not-a-reason"))
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.reason, REFUSAL_COMPACTION);
+    // A verified summary is the host's `Summary`.
+    let lane = f
+        .recorder
+        .on_request(summary_request(4, &all, 4, "tokens"))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Summary);
+}
+
+fn side_request(id: u64, prompt: &str, lane: vam_spec::v1::context_hint::Lane) -> ExchangeRequest {
+    let mut req = request(
+        id,
+        prompt,
+        vec![msg("user", "Trigger: loop_warning")],
+        vec![],
+    );
+    req.context_hint = Some(vam_spec::v1::ContextHint {
+        lane: lane as i32,
+        ..Default::default()
+    });
+    req
+}
+
+#[tokio::test]
+async fn advisor_and_judge_exchanges_get_their_own_lanes_and_never_move_main() {
+    use vam_spec::judge_advisor::{ADVISOR_PROMPT, JUDGE_PROMPT};
+    use vam_spec::v1::context_hint::Lane;
+    let f = fixture();
+    f.recorder
+        .record_task_start("go", "mock-model", "d1", false, None)
+        .await;
+    let last = three_rounds(&f.recorder).await;
+    let before = f.assembled();
+
+    // The fixed advisor prompt with no tools is the host's `Advisor`.
+    let lane = f
+        .recorder
+        .on_request(side_request(10, ADVISOR_PROMPT, Lane::Advisor))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Advisor);
+    f.recorder.on_response(response(10, "try X", vec![])).await;
+    // The fixed judge prompt with no tools is the host's `Judge`.
+    let lane = f
+        .recorder
+        .on_request(side_request(11, JUDGE_PROMPT, Lane::Judge))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Judge);
+    f.recorder
+        .on_response(response(11, "{\"verdict\":\"pass\"}", vec![]))
+        .await;
+
+    // Not recognised: a changed prompt, tools offered, or the other lane's prompt.
+    let lane = f
+        .recorder
+        .on_request(side_request(12, "[vam advisor] be brief", Lane::Advisor))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Main);
+    let mut with_tools = side_request(13, ADVISOR_PROMPT, Lane::Advisor);
+    with_tools.tools = vec![tool_spec("write_file", "Write")];
+    let lane = f.recorder.on_request(with_tools).await.unwrap();
+    assert_eq!(lane, ExchangeLane::Main);
+    let lane = f
+        .recorder
+        .on_request(side_request(14, JUDGE_PROMPT, Lane::Advisor))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Main);
+
+    // The main lane is as it was, and the side records hang off main.
+    assert_eq!(f.assembled(), before);
+    let records = f.records();
+    let advisor: Vec<_> = records.iter().filter(|r| r.lane == "advisor").collect();
+    let judge: Vec<_> = records.iter().filter(|r| r.lane == "judge").collect();
+    assert_eq!(advisor.len(), 2, "request and reply");
+    assert_eq!(judge.len(), 2, "request and reply");
+    assert!(advisor
+        .iter()
+        .chain(judge.iter())
+        .all(|r| r.parent_lane.as_deref() == Some(MAIN_LANE)));
+    assert_eq!(verify_thread(&f.tree(), THREAD).unwrap(), Integrity::Ok);
+
+    // The next main request still extends the log.
+    let mut next = last.clone();
+    next.push(msg("assistant", "Saved."));
+    next.push(msg("user", "thanks"));
+    let lane = f
+        .recorder
+        .on_request(request(
+            15,
+            "SYS",
+            next,
+            vec![tool_spec("read_file", "Read a file")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(lane, ExchangeLane::Main);
+    assert_eq!(f.recorder.stats().rollbacks, 0);
+}

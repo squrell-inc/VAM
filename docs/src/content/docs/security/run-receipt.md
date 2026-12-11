@@ -13,6 +13,8 @@ proves:
   - receipt-names-the-isolation-the-run-had
   - a-run-receipt-shows-cache-read-write-and-hit-ratio
   - a-run-without-cache-fields-has-no-hit-ratio
+  - the-advisor-helps-after-a-loop-warning
+  - the-judge-sends-work-back-once
   - node-reports-the-isolation-it-runs
   - crates/vam-cli/tests/receipt_cli.rs
   - crates/vam-orchestrator/tests/node_signing_keys_tests.rs
@@ -126,6 +128,15 @@ the run record, so a changed switch changes the digest. `vam receipt show` print
 `Harness: base v0.1.1 (overrides: loop.detect=true)`. The field is signed like the
 rest of the host tier; a receipt issued before this field existed has no
 `harness` key and still verifies.
+
+## Advisor and judge
+
+`receipt.review` holds host facts about the run's extra models, never their text. `roleNotes` lists
+the roles dropped at run start. When the run asked its advisor, `advisorCalls` counts the calls (made
+or failed) and `advisorTriggers` lists why, once each: `loop_warning`, `repair` or `judge_fail`. When
+it asked the judge, `judgeCalls` counts the calls and `judgeVerdict` is vamd's own reading of the
+replies: `pass`, `fail_then_pass`, `fail` or `error`. Each key is absent when the run made no such call.
+`receipt.model[]` shows the advisor and the judge as their own rows, with role `advisor` or `judge`.
 
 ## Prompt cache metering
 

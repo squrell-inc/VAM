@@ -203,7 +203,7 @@ pub enum Step {
     KillGuest(crate::engine::effects::KillGuest),
     /// `flood: { as, path, count, method, body }`: `count` quick requests (GET unless `method`) of `path` with one identity's key.
     Flood(Flood),
-    /// `set-node: { allowedModels, defaultModel, defaultGateway }`: the node's model settings for this scenario
+    /// `set-node: { allowedModels, defaultModel, defaultGateway, documentReaderModel }`: the node's model settings for this scenario
     /// (`PUT /v1/node/allowed-models`); the runner restores its own at the next scenario.
     SetNode(SetNode),
     /// `fire-trigger: { key, times, kind, label }`: the test broker fires its grant.
@@ -752,7 +752,8 @@ pub struct ChatFull {
     /// `inline:`. Needs `refused: true` as well.
     #[serde(rename = "inlinePlaybook")]
     pub inline_playbook: Option<String>,
-    /// With `inlinePlaybook`: extra run `inputs` (what the playbook's input schema requires).
+    /// Extra run `inputs`: what an inline playbook's schema requires, an App run's `surface`, or
+    /// a host-written key a caller tries to set.
     #[serde(default)]
     pub inputs: BTreeMap<String, serde_yaml::Value>,
     /// Alias of an `app` piece: the run starts with that App's key, in the Space named by
@@ -1219,6 +1220,8 @@ pub struct SetNode {
     pub default_model: Option<String>,
     /// `vercel` or `openrouter`: where a slash model id the catalog does not know goes.
     pub default_gateway: Option<String>,
+    /// The node's document reader (`""` clears it; omitted leaves it).
+    pub document_reader_model: Option<String>,
 }
 
 /// `node-script`: runs `node <script>` from the repo root. The script gets `VAM_URL`, `VAM_APP_KEY`

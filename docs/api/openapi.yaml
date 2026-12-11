@@ -7906,6 +7906,12 @@ components:
             unless the operator set `openrouter`. The host picks the provider at run
             creation and records it on `vam.v1.model.resolved`.
           example: "vercel"
+        documentReaderModel:
+          type: string
+          description: >-
+            The node's document reader, a vision model that turns page images into
+            text for runs whose model reads text only. Empty when none is set.
+          example: "claude-haiku-5-5"
 
     PutOperatorAllowedModelsRequest:
       type: object
@@ -7925,6 +7931,14 @@ components:
           enum: [vercel, openrouter]
           description: Where an unknown `provider/model` id goes. Omitted leaves it as stored.
           example: "openrouter"
+        documentReaderModel:
+          type: string
+          description: >-
+            Node document reader. Omitted leaves it as stored; an empty string clears
+            it. Must name an enabled model record that reads images and makes text and
+            is on a non-empty list (otherwise 400). A list that drops the stored reader
+            is refused.
+          example: "claude-haiku-5-5"
 
     PutOperatorAllowedModelsResponse:
       type: object
@@ -7941,6 +7955,9 @@ components:
           type: string
           enum: [vercel, openrouter]
           description: The stored node default gateway.
+        documentReaderModel:
+          type: string
+          description: The stored node document reader. Empty when none is set.
 
     ModelPrices:
       type: object
@@ -8523,6 +8540,28 @@ components:
         allowAnyPlaybook:
           type: boolean
           example: true
+        modelRoles:
+          description: |
+            Extra models the agent's runs may use beside the run's own model. `helper` writes
+            compaction summaries (it must support tools); `advisor` is asked once when a run is
+            stuck (`loop.escalate`) and, with `loop.verifyBeforeFinish`, judges a finish.
+            Each value is a model name or model record id, a non-empty string of at most 256
+            bytes; any other key, or a bad value, is refused with 400 naming `modelRoles.<role>`.
+            At run start vamd keeps a role only when its model is enabled, makes text, is on the
+            node's allowlist and is not the run's model; a dropped role never blocks the run and
+            is listed in the receipt's `review.roleNotes`. An extending agent that sets no
+            `modelRoles` inherits its parent's in full.
+          type: object
+          additionalProperties: false
+          properties:
+            helper:
+              type: string
+              maxLength: 256
+              example: "claude-haiku-5-5"
+            advisor:
+              type: string
+              maxLength: 256
+              example: "claude-sonnet-5-5"
         imageRef:
           description: |
             The VAM image every run of this version boots. Authors may write the short form

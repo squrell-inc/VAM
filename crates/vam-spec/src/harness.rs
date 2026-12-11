@@ -402,7 +402,10 @@ fn rule_for(path: &str) -> Rule {
         // Built in AR-4.7: one verify read after a confirmed non-idempotent call that declares one.
         | "calls.verifyReads"
         // Built in AR-4.8: one fallback to another allowlisted model after the provider's retries fail.
-        | "reliability.fallback" => Rule::Free,
+        | "reliability.fallback"
+        // Built in judge-advisor JA2 and JA3: the advisor when stuck, the judge before finish.
+        | "loop.escalate"
+        | "loop.verifyBeforeFinish" => Rule::Free,
         "tools.examples" => Rule::Free,
         // Built in tool search TS1: with it on, 10+ MCP connection tools are held back and found with `find_tools`.
         "tools.deferred" => Rule::Free,
@@ -922,11 +925,6 @@ mod tests {
                 "context.fileMemory",
             ),
             (json!({"loop": {"planFirst": true}}), "loop.planFirst"),
-            (
-                json!({"loop": {"verifyBeforeFinish": true}}),
-                "loop.verifyBeforeFinish",
-            ),
-            (json!({"loop": {"escalate": true}}), "loop.escalate"),
             (json!({"loop": {"resetAtTokens": 9}}), "loop.resetAtTokens"),
             (json!({"loop": {"helper": "review"}}), "loop.helper"),
             (json!({"human": {"askPolicy": "early"}}), "human.askPolicy"),
@@ -1117,6 +1115,14 @@ mod tests {
             resolve(json!({"sampling": {"temperatureMilli": 700}})).unwrap_err(),
             HarnessError::Fixed("sampling.temperatureMilli".into())
         );
+    }
+
+    #[test]
+    fn escalate_and_verify_before_finish_are_free_switches_off_by_default() {
+        let r = resolve(json!({})).unwrap();
+        assert!(!r.harness.loop_.escalate && !r.harness.loop_.verify_before_finish);
+        let on = resolve(json!({"loop": {"escalate": true, "verifyBeforeFinish": true}})).unwrap();
+        assert!(on.harness.loop_.escalate && on.harness.loop_.verify_before_finish);
     }
 
     #[test]
