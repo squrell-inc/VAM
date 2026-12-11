@@ -2727,7 +2727,13 @@ async fn handle_create_session(
                         RestoreSource::Golden(golden) => {
                             if track_dirty_pages {
                                 // Remembered only now that the session runs on this load.
-                                store.note_dirty_tracking(&session_id, &golden.meta.key);
+                                // The key and which memory file of it the load mapped (SU-R29).
+                                let identity = crate::golden::memory_identity(&golden.paths)
+                                    .unwrap_or_default();
+                                store.note_dirty_tracking(
+                                    &session_id,
+                                    &crate::suspend::diff_base_text(&golden.meta.key, &identity),
+                                );
                             }
                             let elapsed_ms = boot_start_instant.elapsed().as_millis() as u64;
                             let _ = vam_telemetry::report_slo_observation(

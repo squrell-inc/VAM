@@ -912,9 +912,9 @@ pub enum Refusal {
     DifferentAgent,
     /// A between-runs snapshot belongs to another workspace than the new run's (SU-R22).
     DifferentWorkspace,
-    /// The snapshot is a diff against a golden snapshot and the resume of a diff is not built
-    /// yet (SU-R29): never load a diff memory file as if it were a full one.
-    DiffNotBuilt,
+    /// The snapshot is a diff against a golden snapshot that is no longer on the node, or is
+    /// another bake of the same key (SU-R29): a diff memory file is never loaded without its base.
+    GoldenBaseGone,
     /// The guest did not accept the reseed (`timed_out` when it did not answer in time).
     ReseedFailed {
         timed_out: bool,
@@ -944,7 +944,7 @@ impl std::fmt::Display for Refusal {
             Refusal::DifferentWorkspace => {
                 write!(f, "the snapshot was kept for a different workspace")
             }
-            Refusal::DiffNotBuilt => write!(f, "diff resume is not built yet"),
+            Refusal::GoldenBaseGone => write!(f, "the golden base is gone"),
             Refusal::ReseedFailed { timed_out: true } => write!(
                 f,
                 "the restored guest did not answer the reseed within the boot timeout"
@@ -1018,16 +1018,17 @@ pub fn prepare_resume(
     if row.workspace_head != checks.workspace_head {
         return Err(Refusal::HeadMoved);
     }
-    // SU-R29 is not built: a diff memory file is only the pages the session changed.
-    if row.diff_base.is_some() {
-        return Err(Refusal::DiffNotBuilt);
-    }
     let dir = snapshot_dir(drive9_root, run_id);
     for role in FileRole::ALL {
         if !dir.join(role.sealed_name()).is_file() {
             return Err(Refusal::FileMissing(role.sealed_name()));
         }
     }
+    // SU-R29: a diff memory file is only the pages the session changed; its base must be there.
+    let golden_base = match row.diff_base.as_deref() {
+        Some(base) => Some(golden_base_paths(drive9_root, base)?),
+        None => None,
+    };
     match mark_resuming(store, run_id) {
         Ok(true) => {}
         Ok(false) => return Err(Refusal::NotReady("a resume already holds it")),
@@ -1037,24 +1038,33 @@ pub fn prepare_resume(
         }
     }
     let out = |role: FileRole| resume_dir.join(role.plain_name());
-    let decrypted = create_private_dir(resume_dir).and_then(|()| {
-        FileRole::ALL.into_iter().try_for_each(|role| {
-            decrypt_snapshot_file(
-                master_key,
-                run_id,
-                role,
-                &dir.join(role.sealed_name()),
-                &out(role),
-            )?;
-            Ok(())
-        })
-    });
+    let decrypted = create_private_dir(resume_dir)
+        .map_err(ResumeBuildError::from)
+        .and_then(|()| {
+            FileRole::ALL.into_iter().try_for_each(|role| {
+                let (enc, plain) = (dir.join(role.sealed_name()), out(role));
+                match (&golden_base, role) {
+                    (Some((paths, identity)), FileRole::Memory) => {
+                        copy_golden_memory(paths, identity, &plain)?;
+                        decrypt_snapshot_file_into(master_key, run_id, role, &enc, &plain)?;
+                    }
+                    _ => {
+                        decrypt_snapshot_file(master_key, run_id, role, &enc, &plain)?;
+                    }
+                }
+                Ok::<(), ResumeBuildError>(())
+            })
+        });
     if let Err(e) = decrypted {
         tracing::warn!("[suspend] run '{run_id}': the snapshot did not decrypt: {e}");
         for role in FileRole::ALL {
             let _ = fs::remove_file(out(role));
         }
-        return Err(Refusal::CannotDecrypt);
+        // A golden base that went while the memory was built is its own reason.
+        return Err(match e {
+            ResumeBuildError::BaseGone => Refusal::GoldenBaseGone,
+            ResumeBuildError::Other(_) => Refusal::CannotDecrypt,
+        });
     }
     Ok(Some(Prepared {
         age_secs: (checks.now - row.created_at).max(0),
@@ -1630,6 +1640,119 @@ fn chunk_plan(regions: &[(u64, u64)]) -> Vec<(u64, u64)> {
     chunks
 }
 
+/// Why the files of a resume could not be built.
+enum ResumeBuildError {
+    /// The golden memory file changed or went while it was copied.
+    BaseGone,
+    Other(String),
+}
+
+impl From<OrchestratorError> for ResumeBuildError {
+    fn from(e: OrchestratorError) -> Self {
+        ResumeBuildError::Other(e.to_string())
+    }
+}
+
+impl From<std::io::Error> for ResumeBuildError {
+    fn from(e: std::io::Error) -> Self {
+        ResumeBuildError::Other(e.to_string())
+    }
+}
+
+impl std::fmt::Display for ResumeBuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ResumeBuildError::BaseGone => write!(f, "the golden base changed"),
+            ResumeBuildError::Other(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+/// The `diff_base` text of a row: the golden key and, after an `@`, which memory file of it the
+/// session was loaded from ([`crate::golden::memory_identity`]).
+pub fn diff_base_text(key: &str, identity: &str) -> String {
+    format!("{key}@{identity}")
+}
+
+/// SU-R29: the golden snapshot a diff row was taken against, and the memory identity it recorded.
+/// The snapshot must be complete on the node and its memory file must be the one the session
+/// loaded (the key is a hash of the inputs, so a re-bake of an evicted snapshot has the same key
+/// and a different memory file). Anything else is [`Refusal::GoldenBaseGone`].
+fn golden_base_paths(
+    drive9_root: &Path,
+    diff_base: &str,
+) -> Result<(crate::golden::GoldenSnapshotPaths, String), Refusal> {
+    let (key, identity) = diff_base.rsplit_once('@').ok_or(Refusal::GoldenBaseGone)?;
+    let paths = crate::golden::golden_paths_for_key(&crate::golden::golden_root(drive9_root), key);
+    if identity.is_empty()
+        || !crate::golden::golden_files_valid(&paths, key)
+        || crate::golden::memory_identity(&paths).as_deref() != Some(identity)
+    {
+        return Err(Refusal::GoldenBaseGone);
+    }
+    Ok((paths, identity.to_string()))
+}
+
+/// FICLONE, `_IOW(0x94, 9, int)`: make the destination share the source's extents.
+const FICLONE: u64 = 0x4004_9409;
+
+/// SU-R29: builds `out` (mode 0600) as a copy of the golden memory file: a reflink where the
+/// filesystem allows, else a sparse copy (only the data regions are read and written). The
+/// golden file's identity is checked again after the copy, so a re-bake that raced the copy is
+/// caught. A failed copy leaves no `out`.
+fn copy_golden_memory(
+    golden: &crate::golden::GoldenSnapshotPaths,
+    identity: &str,
+    out: &Path,
+) -> Result<(), ResumeBuildError> {
+    let copied = copy_sparse_or_reflink(&golden.vm_mem, out);
+    let still_there = crate::golden::memory_identity(golden).as_deref() == Some(identity);
+    match copied {
+        Ok(()) if still_there => Ok(()),
+        Ok(()) => {
+            let _ = fs::remove_file(out);
+            Err(ResumeBuildError::BaseGone)
+        }
+        Err(e) => {
+            let _ = fs::remove_file(out);
+            if still_there {
+                Err(e.into())
+            } else {
+                Err(ResumeBuildError::BaseGone)
+            }
+        }
+    }
+}
+
+fn copy_sparse_or_reflink(src: &Path, out: &Path) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let input = fs::File::open(src)?;
+    let len = input.metadata()?.len();
+    let output = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(out)?;
+    // SAFETY: both descriptors are open for the whole call; FICLONE reads no memory of ours.
+    let cloned = unsafe { libc::ioctl(output.as_raw_fd(), FICLONE as _, input.as_raw_fd()) } == 0;
+    if cloned {
+        return Ok(());
+    }
+    output.set_len(len)?;
+    let mut buf = vec![0u8; 1 << 20];
+    for (start, region) in data_regions(&input, len)? {
+        let mut done = 0u64;
+        while done < region {
+            let take = (region - done).min(buf.len() as u64) as usize;
+            input.read_exact_at(&mut buf[..take], start + done)?;
+            output.write_all_at(&buf[..take], start + done)?;
+            done += take as u64;
+        }
+    }
+    output.sync_all()
+}
+
 /// Decrypts the sealed file `enc` of the given role to `out` (mode 0600), a file of the recorded
 /// length with each chunk written at its offset, so holes stay holes. A wrong key, another run's
 /// file, a file of another role, a changed byte, a moved, dropped or reordered chunk, a file of
@@ -1642,7 +1765,26 @@ pub fn decrypt_snapshot_file(
     enc: &Path,
     out: &Path,
 ) -> Result<u64, OrchestratorError> {
-    let result = decrypt_file(master_key, run_id, role, enc, out);
+    let result = decrypt_file(master_key, run_id, role, enc, out, false);
+    if result.is_err() {
+        let _ = fs::remove_file(out);
+    }
+    result
+}
+
+/// SU-R29: [`decrypt_snapshot_file`] into a file that already holds the golden memory: the
+/// chunks are written at their offsets over it, so what the diff does not cover keeps the golden
+/// bytes. The file is opened without truncating; its length must equal the recorded one (a diff
+/// of another golden memory is refused before a byte is written), and it is never resized. On any
+/// error `out` is removed.
+pub fn decrypt_snapshot_file_into(
+    master_key: &[u8; 32],
+    run_id: &str,
+    role: FileRole,
+    enc: &Path,
+    out: &Path,
+) -> Result<u64, OrchestratorError> {
+    let result = decrypt_file(master_key, run_id, role, enc, out, true);
     if result.is_err() {
         let _ = fs::remove_file(out);
     }
@@ -1655,6 +1797,7 @@ fn decrypt_file(
     role: FileRole,
     enc: &Path,
     out: &Path,
+    existing: bool,
 ) -> Result<u64, OrchestratorError> {
     let mut input = fs::File::open(enc)?;
     let mut magic = [0u8; 8];
@@ -1672,12 +1815,20 @@ fn decrypt_file(
     let file_len = u64::from_be_bytes(len_bytes);
     let key = snapshot_key(master_key, run_id, role, &file_salt)?;
     let cipher = chunk_cipher(&key)?;
-    let output = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(out)?;
+    let output = if existing {
+        let output = fs::OpenOptions::new().write(true).open(out)?;
+        if output.metadata()?.len() != file_len {
+            return Err(crypto_error("the file to decrypt into has another length"));
+        }
+        output
+    } else {
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(out)?
+    };
     let mut total = 0u64;
     let mut index = 0u64;
     // The end of the data written so far: chunks come in file order and never overlap.
@@ -1729,7 +1880,9 @@ fn decrypt_file(
     }
     // The recorded length last, once every chunk (each binds it) has opened: what no chunk
     // covers stays a hole, and a tampered header never sizes the file.
-    output.set_len(file_len)?;
+    if !existing {
+        output.set_len(file_len)?;
+    }
     output.sync_all()?;
     Ok(total)
 }
@@ -2058,6 +2211,179 @@ mod tests {
         for &(offset, byte) in runs {
             file.write_all_at(&vec![byte; 8192], offset).unwrap();
         }
+    }
+
+    /// A fake golden snapshot of `key` under `root`, its memory a file of `len` bytes of `byte`.
+    fn fake_golden(
+        root: &Path,
+        key: &str,
+        len: u64,
+        byte: u8,
+    ) -> crate::golden::GoldenSnapshotPaths {
+        let paths = crate::golden::golden_paths_for_key(&crate::golden::golden_root(root), key);
+        fs::create_dir_all(&paths.dir).unwrap();
+        fs::write(&paths.vm_mem, vec![byte; len as usize]).unwrap();
+        fs::write(&paths.vm_state, b"golden-state").unwrap();
+        fs::write(&paths.companion_disk, b"golden-disk").unwrap();
+        let meta = crate::golden::GoldenKeyMeta {
+            key: key.to_string(),
+            kernel_hash: String::new(),
+            rootfs_hash: String::new(),
+            vcpu_count: 2,
+            mem_mib: 512,
+            guest_cid: 3,
+        };
+        fs::write(&paths.key_json, serde_json::to_string(&meta).unwrap()).unwrap();
+        paths
+    }
+
+    /// Parks a diff row of run `run` against `base` whose memory is a sparse file of `len` bytes
+    /// holding only `runs`.
+    fn park_diff(
+        store: &SqliteWorkflowStore,
+        root: &Path,
+        master: &[u8; 32],
+        run: &str,
+        base: &str,
+        len: u64,
+        runs: &[(u64, u8)],
+    ) {
+        let dir = begin_write(store, root, &snapshot(run, 10_000), 100).unwrap();
+        assert!(record_diff_base(store, run, base).unwrap());
+        sparse_file(&dir.join(MEMORY_FILE), len, runs);
+        fs::write(dir.join(STATE_FILE), b"diff-state").unwrap();
+        fs::write(dir.join(DISK_FILE), b"diff-disk").unwrap();
+        let bytes = seal_snapshot(master, run, &dir).unwrap();
+        assert!(mark_suspended(store, run, bytes).unwrap());
+    }
+
+    fn checks() -> ResumeChecks<'static> {
+        ResumeChecks {
+            golden_key: "golden-1",
+            workspace_head: "head-1",
+            now: 200,
+        }
+    }
+
+    /// SU-R29: a diff resume builds the memory as the golden file with the diff's data written at
+    /// its offsets: golden bytes where the diff has holes, diff bytes where it has data.
+    #[test]
+    fn a_diff_resume_builds_memory_as_golden_plus_diff() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        let master = [9u8; 32];
+        let len = 8 * CHUNK_BYTES as u64;
+        let golden = fake_golden(root.path(), "gk", len, 0x11);
+        let identity = crate::golden::memory_identity(&golden).unwrap();
+        let runs = [(0u64, 0xA1u8), (3 * CHUNK_BYTES as u64 + 4096, 0xB2)];
+        park_diff(
+            &store,
+            root.path(),
+            &master,
+            "run-d",
+            &diff_base_text("gk", &identity),
+            len,
+            &runs,
+        );
+        let resume = root.path().join("resume");
+        let prepared = prepare_resume(&store, &master, root.path(), "run-d", checks(), &resume)
+            .unwrap()
+            .expect("prepared");
+
+        let mut want = vec![0x11u8; len as usize];
+        for &(offset, byte) in &runs {
+            want[offset as usize..offset as usize + 8192].fill(byte);
+        }
+        assert_eq!(fs::read(&prepared.memory).unwrap(), want);
+        assert_eq!(fs::read(&prepared.state).unwrap(), b"diff-state");
+        assert_eq!(fs::read(&prepared.disk).unwrap(), b"diff-disk");
+        assert_eq!(
+            fs::metadata(&prepared.memory).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // The golden file itself is untouched.
+        assert_eq!(
+            fs::read(&golden.vm_mem).unwrap(),
+            vec![0x11u8; len as usize]
+        );
+    }
+
+    /// SU-R29: a missing golden snapshot, or another bake of the same key, is "the golden base is
+    /// gone" and the row stays as it was; a diff of another length fails and leaves no file.
+    #[test]
+    fn a_diff_resume_refuses_without_its_golden_base() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store();
+        let master = [9u8; 32];
+        let len = 2 * CHUNK_BYTES as u64;
+        let golden = fake_golden(root.path(), "gk", len, 0x11);
+        let identity = crate::golden::memory_identity(&golden).unwrap();
+        park_diff(
+            &store,
+            root.path(),
+            &master,
+            "run-d",
+            &diff_base_text("gk", &identity),
+            len,
+            &[(0, 0xA1)],
+        );
+        let resume = root.path().join("resume");
+        let try_resume =
+            || prepare_resume(&store, &master, root.path(), "run-d", checks(), &resume);
+
+        // Re-baked: the same key, a memory file of another length (and time).
+        fs::write(&golden.vm_mem, vec![0x22u8; len as usize + 4096]).unwrap();
+        assert_eq!(try_resume().unwrap_err(), Refusal::GoldenBaseGone);
+        // Evicted.
+        fs::remove_dir_all(&golden.dir).unwrap();
+        let why = try_resume().unwrap_err();
+        assert_eq!(why, Refusal::GoldenBaseGone);
+        assert_eq!(why.to_string(), "the golden base is gone");
+        assert!(!resume.join(MEMORY_FILE).exists());
+        assert_eq!(
+            get(&store, "run-d").unwrap().unwrap().state,
+            State::Suspended
+        );
+
+        // A base recorded without an identity cannot be told from another bake.
+        let golden = fake_golden(root.path(), "gk", len, 0x11);
+        let _ = golden;
+        let connection = lock(&store).unwrap();
+        connection
+            .execute(
+                "UPDATE run_suspend SET diff_base = 'gk' WHERE run_id = 'run-d'",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+        assert_eq!(try_resume().unwrap_err(), Refusal::GoldenBaseGone);
+    }
+
+    /// SU-R29: decrypting into an existing file keeps its other bytes, refuses a file of another
+    /// length before writing, and removes the file on failure.
+    #[test]
+    fn decrypt_into_checks_the_length_and_removes_the_file_on_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let master = [5u8; 32];
+        let dir = root.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        let len = 4 * CHUNK_BYTES as u64;
+        sparse_file(&dir.join(MEMORY_FILE), len, &[(4096, 0xC3)]);
+        encrypt_snapshot_file(&master, "run", FileRole::Memory, &dir).unwrap();
+        let enc = dir.join(MEMORY_ENC_FILE);
+
+        let out = dir.join("out");
+        fs::write(&out, vec![0x77u8; len as usize]).unwrap();
+        decrypt_snapshot_file_into(&master, "run", FileRole::Memory, &enc, &out).unwrap();
+        let built = fs::read(&out).unwrap();
+        assert_eq!(built.len() as u64, len);
+        assert!(built[4096..4096 + 8192].iter().all(|&b| b == 0xC3));
+        assert!(built[..4096].iter().all(|&b| b == 0x77));
+        assert!(built[4096 + 8192..].iter().all(|&b| b == 0x77));
+
+        fs::write(&out, vec![0x77u8; len as usize - 1]).unwrap();
+        assert!(decrypt_snapshot_file_into(&master, "run", FileRole::Memory, &enc, &out).is_err());
+        assert!(!out.exists(), "the built file is removed");
     }
 
     /// SU-R28: a sparse file seals only its data regions and decrypts to the same length, the same

@@ -383,6 +383,22 @@ pub fn golden_files_valid(paths: &GoldenSnapshotPaths, expected_key: &str) -> bo
     meta.key == expected_key
 }
 
+/// What names one particular memory file of a golden snapshot: its length and modification time.
+/// The golden key is a hash of the inputs (kernel, rootfs, size), so evicting a snapshot and
+/// baking it again gives the same key and a different memory file; a diff snapshot (SU-R29)
+/// records this next to the key and is only rebuilt on the memory file it was taken against.
+/// `None` when the file is not there.
+pub fn memory_identity(paths: &GoldenSnapshotPaths) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(&paths.vm_mem).ok()?;
+    Some(format!(
+        "{}-{}.{}",
+        meta.size(),
+        meta.mtime(),
+        meta.mtime_nsec()
+    ))
+}
+
 /// Why a session boots cold instead of from the golden snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ColdBootReason {

@@ -50,14 +50,15 @@ Status: met
 
 **SU-R29.** WHEN a diff snapshot is resumed (SU-R6, R21), THE SYSTEM SHALL check that the golden snapshot of its recorded key is still on the node, build the memory file in the resume folder as a copy of the golden memory (a reflink where the filesystem allows, else a sparse copy) with the decrypted diff regions written at their offsets, and load it as SU-R6 does; a missing golden base SHALL fall back (SU-R8) with `suspend fell back: the golden base is gone`. The built file is removed after the load, as today.
 Scenario: `a-parked-run-resumes-on-its-own-machine` and `a-follow-up-runs-on-the-machine-the-last-run-left` (existing; they now take the diff path on CI's jailed microVM node); hermetic test `diff_resume_falls_back_when_the_golden_base_is_gone` (new)
-Status: pending
+Status: met
 
 **SU-R30.** WHEN the change ships, THE SYSTEM SHALL say in `runtime/workflow.md` that a suspended VM restored from a golden snapshot is saved as a diff against it, that dirty-page tracking runs only while `VAMD_SUSPEND` is on, and that a re-bake of the golden snapshot makes older diffs fall back.
 Unproven: docs; `cargo run -p vam-e2e -- check` passes.
-Status: pending
+Status: met
 
 ## Spec changes
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-11 | SU-R29 | A | coordinator (wave plan) | SU3 PR A | until PR B, a diff row falls back at resume (`suspend fell back: diff resume is not built yet`) |
+| 2026-12-11 | SU-R29 | A | coordinator | SU3 PR B | the PR A guard is removed; diff rows resume. A diff row records the golden memory file it was taken against (`diff_base` is `<key>@<size>-<mtime>`): the key is a hash of the inputs, so a re-bake of an evicted snapshot has the same key and a different memory file, and such a diff falls back |
