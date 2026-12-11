@@ -116,3 +116,26 @@ CI lines: PR1 `CI: tests=vam-orchestrator`; PR2 `CI: scenarios=a-follow-up-runs-
 - The one-per-thread index is on (`workspace_id`, `thread_ref`), because a `thread_ref` such as `main` is only unique inside its Space. Default: keep it; the spec's "per thread" reads the same.
 - A stop recorded while a run's end writes its snapshot (SU-R25) drops the snapshot; the run is already `succeeded` and keeps that result, as any stop that comes after a run finished does today.
 
+
+### Phase SU3 — Smaller snapshots (diff against the golden base)
+
+**Goal:** spec `spec/features/runtime-suspend/3-diff-snapshots.md` (SU-R26..R30), behind `VAMD_SUSPEND` (off by default).
+**Depends on:** SU1 verified, SU2 built.
+**Plan:** approved 2026-12-11 05:00Z (coordinator for the owner, harness drive; two PRs).
+**Exit:** every SU-R met; spec `verified`.
+
+**Items** (each cites the requirements it delivers)
+
+- [ ] `SU-3.1` diff write (`golden.rs`, `manager.rs`, `suspend.rs`): `track_dirty_pages` on golden restore while `VAMD_SUSPEND=1`; `Diff` snapshot for golden-restored sessions with the golden key on the row; sparse-aware sealing with offsets in the chunk AAD and a bumped format version. SU-R26, R27, R28.
+- [ ] `SU-3.2` diff resume (`suspend.rs`, `golden.rs`, docs): check the golden base, build memory as a reflink or sparse copy of the golden memory with the diff written in, fall back when the base is gone; docs. SU-R29, R30.
+
+**Waves**
+
+| Wave | Items | Turns green | Repo | Model | Budget | Depends on | Status | PR |
+|---|---|---|---|---|---|---|---|---|
+| A | SU-3.1 | hermetic + unit tests R26-R28 | vam | Sonnet high (VM lifecycle) | 90 min | SU2 PR2 merged | [ ] | |
+| B | SU-3.2 | tests R29; docs R30; existing suspend scenarios stay green | vam | Sonnet high (VM lifecycle) | 90 min | A | [ ] | |
+
+CI lines: A `CI: tests=vam-orchestrator`; B `CI: scenarios=a-parked-run-resumes-on-its-own-machine lane=yes`.
+
+**Later, tracked:** decrypt on page fault (UFFD), diff chains across several suspends.
