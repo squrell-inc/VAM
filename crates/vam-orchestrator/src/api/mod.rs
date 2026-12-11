@@ -4725,9 +4725,12 @@ async fn boot_resume_session(
     }
     // Still before the manager boots the session and starts its brokers.
     store.set_run_session_id(run_id, session_id)?;
-    // The run's pinned image and size (VAM image I2) go with it: the boot checks the run's
-    // snapshot against the key of that machine (SU-R6), and a fresh boot uses it too.
-    store.copy_session_image(&prior.session_id, session_id)?;
+    // A run with a suspended machine resumes on the image and size it was pinned to, so the
+    // boot checks its snapshot against the key of that machine (SU-R6). Only then: a resume
+    // with no snapshot boots as it always has.
+    if crate::suspend::get(store, run_id)?.is_some() {
+        store.copy_session_image(&prior.session_id, session_id)?;
+    }
 
     // The manager adopts the row inserted above.
     manager
