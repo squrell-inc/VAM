@@ -141,6 +141,39 @@ OpenAI-compatible requests, Claude through a gateway included, are unchanged. Pr
 node serves a `claude-*` model from the scripted mock on this same path), and by unit tests in `provider.rs` and
 `wire.rs`.
 
+## Deferred tools
+
+With tool search on ([Tools](/runtime/tools/#finding-tools-on-demand)) the guest sends each held-back tool in the
+request's `tools` marked `deferred`, and a tool result that loaded tools names them in `tool_references`. Both are
+internal fields of the guest-to-host request; an older guest sets neither and every body is built as before. The host
+applies the advertised-tools filter to a deferred tool as to any other, then, in the same step as the image check,
+answers `InvalidArgument` (`tool_references_invalid`) if a reference names a tool not left in the request or sits on a
+message that is not a tool result.
+
+On Claude through the Anthropic provider each deferred tool is sent with `defer_loading: true` and never with
+`cache_control`; with no system block the static mark goes on the last tool that is not deferred. A tool message with
+references becomes a `tool_result` whose content is one `tool_reference` block per name (each through the same wire
+alias as tool definitions), and its answer text follows as a text block. In one user turn every `tool_result` comes
+first and the text blocks of those messages follow, in message order. The API expands a referenced tool inline in the
+conversation, so `tools` and `system` are byte-identical on the request before and after a load and the cached prefix
+holds. At least one tool is never deferred (`find_tools`).
+
+Every other provider (OpenAI-compatible, OpenRouter, Vercel, the mock) goes through one helper
+(`vam_spec::tool_defer`): it offers the plain tools, then each deferred tool a message references, in order of first
+reference, and sends no reference. The mock script conditions `offersTool` and `toolDescribed` read that same list, so
+a scenario sees what a model without deferred loading would see.
+
+If the Anthropic endpoint answers 400 with text naming `defer_loading` or `tool_reference` (or tool search as not
+supported), the request is sent once more rendered the same way, and every later request for that provider and model
+is rendered that way until vamd restarts. The memory is its own store, apart from the cache and thinking-binding
+downgrades; any other 400 is returned as it is and keeps deferral. Proved by the unit tests
+`anthropic_body_defers_held_back_tools`, `anthropic_tool_result_carries_tool_references`,
+`parallel_results_put_text_after_all_results`, `deferred_tools_never_carry_a_cache_mark`,
+`tools_and_system_stay_byte_identical_across_a_load`, `old_requests_render_unchanged`,
+`other_providers_render_the_ts1_list`, `mock_offers_only_rendered_tools`, `rejected_defer_loading_falls_back_once`,
+`unrelated_400_keeps_deferral`, `unknown_tool_reference_is_refused` and `filtered_out_reference_is_refused`. Not proved:
+cache reads on the live API after a load (one paid run of a 12-tool connection on a Haiku model, by hand).
+
 ## The mock model
 
 A node started for tests reads scripted replies from `VAMD_E2E_MOCK_SCRIPTS`

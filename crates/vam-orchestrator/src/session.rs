@@ -1066,7 +1066,7 @@ pub fn builtin_tool_catalog() -> Vec<ToolCatalogEntry> {
         .iter()
         .map(|name| {
             let side_effect = match *name {
-                "read_file" | "glob" | "grep" | "view_page" => 1,
+                "read_file" | "glob" | "grep" | "view_page" | "find_tools" => 1,
                 _ => 2,
             };
             ToolCatalogEntry {
@@ -1124,6 +1124,23 @@ pub fn gate_image_tools(
 ) {
     if !session_model_reads_images(store, session_id) {
         builtins.retain(|entry| entry.tool_name != "view_page");
+    }
+}
+
+/// Leaves `find_tools` out of a session's catalog unless the run's resolved `tools.deferred` is
+/// true (tool search TS-R2): with no catalog row the tool is not advertised, the guest holds
+/// nothing back and does not offer it, and the PEP denies a call to it. A run whose harness
+/// cannot be read gets the same as a run with the switch off.
+pub fn gate_find_tools(
+    builtins: &mut Vec<ToolCatalogEntry>,
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) {
+    let deferred = crate::thread_recorder::session_harness(store, session_id)
+        .map(|h| h.tools.deferred)
+        .unwrap_or(false);
+    if !deferred {
+        builtins.retain(|entry| entry.tool_name != "find_tools");
     }
 }
 
@@ -1478,7 +1495,7 @@ mod tests {
     #[test]
     fn test_builtin_tool_catalog_digest() {
         let catalog = builtin_tool_catalog();
-        assert_eq!(catalog.len(), 10);
+        assert_eq!(catalog.len(), 11);
         assert!(catalog
             .iter()
             .any(|e| e.tool_name == "read_file" && e.command == "builtin"));
@@ -1523,7 +1540,7 @@ mod tests {
             approval_required: false,
         }];
         let merged = merge_tool_catalog(builtins, skills, vec![]).unwrap();
-        assert_eq!(merged.len(), 11);
+        assert_eq!(merged.len(), 12);
     }
 
     #[test]

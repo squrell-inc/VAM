@@ -13,6 +13,7 @@ fn wire(role: &str, content: &str) -> WireMessage {
         tool_calls: vec![],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     }
 }
 
@@ -43,6 +44,32 @@ fn log_path(dir: &Path, thread: &str, first_seq: u64) -> PathBuf {
 }
 
 #[test]
+fn tool_references_ride_the_typed_parts() {
+    let mut loaded = wire("tool", "loaded");
+    loaded.tool_call_id = "c1".into();
+    loaded.tool_references = vec!["a__one".into(), "a__two".into()];
+    let message = LogMessage::from_wire(&loaded);
+    // They sit inside the tool result, after the text, and come back in order.
+    let body = message_body(&message, None);
+    let text = body.to_string();
+    assert!(
+        text.contains(r#""type":"tool_reference","name":"a__one""#),
+        "{text}"
+    );
+    let back: LogMessage = serde_json::from_value(body["msg"].clone()).unwrap();
+    assert_eq!(back.to_wire(), loaded);
+    // The digest takes them in, and a message without them hashes as it always did.
+    let mut other = loaded.clone();
+    other.tool_references.pop();
+    assert_ne!(wire_sha256(&loaded), wire_sha256(&other));
+    other.tool_references.clear();
+    let plain = wire("tool", "loaded");
+    let mut plain_with_id = plain.clone();
+    plain_with_id.tool_call_id = "c1".into();
+    assert_eq!(wire_sha256(&other), wire_sha256(&plain_with_id));
+}
+
+#[test]
 fn wire_messages_round_trip_through_typed_parts() {
     let cases = vec![
         wire("user", ""),
@@ -58,6 +85,7 @@ fn wire_messages_round_trip_through_typed_parts() {
             )],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         },
         WireMessage {
             role: "assistant".into(),
@@ -68,6 +96,7 @@ fn wire_messages_round_trip_through_typed_parts() {
             ],
             tool_call_id: String::new(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         },
         wire("assistant", ""),
         WireMessage {
@@ -76,6 +105,7 @@ fn wire_messages_round_trip_through_typed_parts() {
             tool_calls: vec![],
             tool_call_id: "c1".into(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         },
         WireMessage {
             role: "tool".into(),
@@ -83,6 +113,7 @@ fn wire_messages_round_trip_through_typed_parts() {
             tool_calls: vec![],
             tool_call_id: "c2".into(),
             images: Vec::new(),
+            tool_references: Vec::new(),
         },
     ];
     for case in cases {
@@ -394,6 +425,7 @@ fn assembly_applies_compaction_rollback_and_stop_results() {
         tool_calls: vec![("c9".into(), "write_file".into(), "{}".into())],
         tool_call_id: String::new(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     };
     let result = WireMessage {
         role: "tool".into(),
@@ -401,6 +433,7 @@ fn assembly_applies_compaction_rollback_and_stop_results() {
         tool_calls: vec![],
         tool_call_id: "c9".into(),
         images: Vec::new(),
+        tool_references: Vec::new(),
     };
     let mut stop_result = msg_record(2, &result);
     stop_result.src = "host".into();
