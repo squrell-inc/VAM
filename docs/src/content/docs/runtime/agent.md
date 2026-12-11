@@ -10,6 +10,8 @@ proves:
   - compaction-keeps-an-early-correction
   - follow-up-after-compaction
   - invalid-call-is-resampled-once-before-a-typed-error
+  - the-triage-lever-is-off-by-default-and-changes-nothing
+  - a-run-with-triage-on-records-its-route
   - the-advisor-helps-after-a-loop-warning
   - the-advisor-helps-before-the-repair-budget-ends
   - a-run-without-an-advisor-never-escalates
@@ -77,13 +79,14 @@ a model ([Inference](/runtime/inference/)); the catalog never applies it on its 
 |---|---|---|
 | `loop.detect` | `Detector` (`src/loop_detect.rs:45`) warns after five identical calls and stops on the next; trips on three alternating cycles and on three identical errors | `repeated-identical-call-is-caught-and-observed` |
 | `context.reciteTodo` | the todo list is repeated to the model each turn | `todo-is-recited-each-turn-when-enabled` |
-| `calls.repairBudget` | this many invalid calls in a row to one tool fail the task; 0 means unlimited | `agent.rs:734`; not proved |
-| `adapter.resampleOnInvalid` | one resample at a higher temperature for an invalid call, labelled `resample` (`src/resample.rs:26`) | `invalid-call-is-resampled-once-before-a-typed-error` |
+| `calls.repairBudget` | this many invalid calls in a row to one tool fail the task; 0 means unlimited. Refused `choose_route` picks never count toward it | `agent.rs:734`; not proved |
+| `adapter.resampleOnInvalid` | one resample at a higher temperature for an invalid call, labelled `resample` (`src/resample.rs:26`). Refused `choose_route` picks are never resampled or counted | `invalid-call-is-resampled-once-before-a-typed-error` |
 | `tools.examples` | one `Example:` line on each built-in tool description | `tool-descriptions-carry-one-example-when-enabled` |
 | `tools.deferred` | with 10 or more MCP connection tools advertised, holds them back and offers `find_tools` to load them ([Tools](/runtime/tools/#finding-tools-on-demand)); off in every profile | `an-agent-finds-a-held-back-connection-tool` |
 | `human.jig` | offers the `show` tool ([Jig](/runtime/jig/)) | `progress-shows-while-the-task-runs` |
 | `loop.escalate` | when the loop detector warns, or a tool's invalid-call streak is one below a repair budget of 2 or more, the guest asks the agent's advisor model once, with no tools, and adds its answer as one message starting `Advice from a stronger model (not from the person):` (`src/review.rs`). At most 3 calls a task; vamd refuses past 10 a run. vamd stores it on when the agent names an advisor and the caller left it unset, and always off when there is no advisor. A failed call changes nothing | `the-advisor-helps-after-a-loop-warning`, `the-advisor-helps-before-the-repair-budget-ends`, `a-run-without-an-advisor-never-escalates`, `a-failing-advisor-leaves-the-run-as-it-was` |
 | `loop.verifyBeforeFinish` | off by default. Before a task that published a page or keeps a plan of two or more items finishes, a judge with no tools checks the answer, plan, pages and evidence; it runs on the advisor model, else the run's model. A first `fail` sends its reasons back once (and asks the advisor, when there is one); the next finish is judged once more and then ends. A failed judge call lets the task finish. At most 2 calls a task, 6 a run | `the-judge-passes-a-good-deliverable`, `the-judge-sends-work-back-once`, `a-short-answer-is-not-judged`, `a-failing-judge-lets-the-run-finish`, `a-run-without-the-judge-finishes-as-before` |
+| `loop.triage` | off by default, and no profile turns it on; a value other than `true` or `false` is refused with `harness switch 'loop.triage' must be true or false`. On, the model is offered `choose_route` ([Tools](/runtime/tools/#choose_route)) and the static system prompt gains a `## Choosing how to help` section that asks for one pick, with a one-line why, before its first other tool call. The pick is an ordinary tool call in the same loop, not forced. It grants nothing: Cedar still gates every tool. vamd keeps the route (never the why) as `run_routes` rows and prints them as `receipt.triage` ([Run receipt](/security/run-receipt/#the-triage-line)). Off, nothing changes: no tool, the same prompt bytes, no rows, no `triage` on the receipt and the same harness digest | `the-triage-lever-is-off-by-default-and-changes-nothing`, `a-run-with-triage-on-records-its-route` |
 | `context.recallFromLog` | on by default; off, the `memory` run kind answers from the VM's copies only, never from the thread log ([Tools](/runtime/tools/)) | `vam-runtime::memory::the_recall_lever_off_keeps_todays_behaviour` |
 
 vamd decides which model serves an advisor or judge request: it serves one only when the request offers no

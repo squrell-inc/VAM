@@ -2251,4 +2251,31 @@ fn an_agent_forbid_on_choose_route_wins() {
     let resp = intent(&fx, "choose_route", &pick_args());
     assert_eq!(resp.disposition, Disposition::Denied as i32);
     assert_eq!(decisions(&fx, "choose_route"), ["DENY"]);
+
+    // Under a default deny the host keeps `choose_route` unless the agent forbids it by name;
+    // an explicit deny still wins over that default permit (TR-R8).
+    let fx = fixture_with(
+        Perms::Rules(
+            ToolDefault::Deny,
+            vec![("builtin:choose_route", PermissionDecision::Deny)],
+        ),
+        json!({"loop": {"triage": true}}),
+    );
+    assert!(!fx
+        .ctx
+        .advertised_tool_names(&fx.store)
+        .contains(&"choose_route".to_string()));
+    let resp = intent(&fx, "choose_route", &pick_args());
+    assert_eq!(resp.disposition, Disposition::Denied as i32);
+    assert_eq!(decisions(&fx, "choose_route"), ["DENY"]);
+    assert_eq!(
+        route_rows(&fx),
+        0,
+        "a call Cedar refused keeps no route row"
+    );
+}
+
+/// `run_routes` rows of the fixture's run.
+fn route_rows(fx: &Fx) -> usize {
+    fx.store.run_routes(&fx.run).expect("rows").len()
 }

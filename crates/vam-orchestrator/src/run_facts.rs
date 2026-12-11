@@ -6,7 +6,7 @@
 //! a row never changes a decision and a failed write never fails a tool call
 //! (see [`SqliteWorkflowStore::record_run_decision`]).
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
@@ -172,6 +172,17 @@ pub struct RunFacts {
     pub models: Vec<RunModelFact>,
 }
 
+/// One `choose_route` pick the host kept (TR-R10). Route and counts only, never the why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRoute {
+    pub seq: i64,
+    pub route: String,
+    /// Other tools the run had decided before this pick; 0 means it came first.
+    pub prior_calls: i64,
+    /// Unix seconds.
+    pub picked_at: i64,
+}
+
 /// The broker trigger behind a run (evidence only; the loop guard reads `runs.source`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerFact {
@@ -302,6 +313,18 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
             args_digest TEXT NOT NULL,
             approval_request_id TEXT,
             via_grant INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (run_id, seq)
+        );
+
+        -- TR1 (TR-R10): the route the model picked with `choose_route`, one row per pick. No column
+        -- holds the `why` or any other model text; `prior_calls` is how many other tools the run
+        -- had decided before the pick (0 means it came first).
+        CREATE TABLE IF NOT EXISTS run_routes (
+            run_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            route TEXT NOT NULL,
+            prior_calls INTEGER NOT NULL,
+            picked_at INTEGER NOT NULL,
             PRIMARY KEY (run_id, seq)
         );
         ",
@@ -734,6 +757,70 @@ impl SqliteWorkflowStore {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Keeps one `choose_route` pick of the run (TR-R11): the next `seq`, the route, how many of
+    /// the run's decisions for other tools came before it, and the time. The count for the cap
+    /// and the insert are one transaction, so parallel picks cannot pass
+    /// [`vam_spec::triage::MAX_PICKS`] rows. `Ok(None)` is a run that already has them all.
+    /// Nothing else is read from the rows, and no model text is stored.
+    pub fn record_run_route(
+        &self,
+        run_id: &str,
+        route: &str,
+    ) -> Result<Option<i64>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let tx = Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+        let (rows, next): (i64, i64) = tx.query_row(
+            "SELECT COUNT(*), IFNULL(MAX(seq), 0) + 1 FROM run_routes WHERE run_id = ?1",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if rows >= vam_spec::triage::MAX_PICKS as i64 {
+            return Ok(None);
+        }
+        let prior_calls: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM run_decisions WHERE run_id = ?1 AND tool_name <> ?2",
+            params![run_id, vam_spec::triage::CHOOSE_ROUTE_TOOL],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO run_routes (run_id, seq, route, prior_calls, picked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                run_id,
+                next,
+                route,
+                prior_calls,
+                crate::catalog::unix_timestamp()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(next))
+    }
+
+    /// The run's kept picks, in order. Read for the receipt only (TR-R15); no decision reads it.
+    pub fn run_routes(&self, run_id: &str) -> Result<Vec<RunRoute>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut statement = connection.prepare(
+            "SELECT seq, route, prior_calls, picked_at FROM run_routes
+             WHERE run_id = ?1 ORDER BY seq",
+        )?;
+        let rows = statement.query_map([run_id], |row| {
+            Ok(RunRoute {
+                seq: row.get(0)?,
+                route: row.get(1)?,
+                prior_calls: row.get(2)?,
+                picked_at: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// The run's start and end, requester, isolation and models.
     pub fn run_facts(&self, run_id: &str) -> Result<RunFacts, OrchestratorError> {
         let connection = self
@@ -997,6 +1084,94 @@ mod run_facts {
             Some("args_within k in steps.g.output.keys")
         );
         assert_eq!(rows[1].constraint_rule, None);
+    }
+
+    #[test]
+    fn run_routes_table_created() {
+        // TR-R10: fresh and existing databases both have it, with no column for model text.
+        let store = store();
+        {
+            let c = store.connection.lock().unwrap();
+            initialize_schema(&c).unwrap();
+        }
+        let c = store.connection.lock().unwrap();
+        let mut stmt = c.prepare("PRAGMA table_info(run_routes)").unwrap();
+        let cols: Vec<(String, String, i64)> = stmt
+            .query_map([], |r| Ok((r.get(1)?, r.get(2)?, r.get(5)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let named: Vec<(&str, &str)> = cols
+            .iter()
+            .map(|(n, t, _)| (n.as_str(), t.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("run_id", "TEXT"),
+                ("seq", "INTEGER"),
+                ("route", "TEXT"),
+                ("prior_calls", "INTEGER"),
+                ("picked_at", "INTEGER"),
+            ]
+        );
+        // PRIMARY KEY (run_id, seq): both columns carry a key position.
+        assert_eq!(cols.iter().filter(|(_, _, pk)| *pk > 0).count(), 2);
+    }
+
+    #[test]
+    fn a_pick_takes_the_next_seq_counts_other_calls_and_stops_at_five() {
+        let store = store();
+        let run = "urn:vam:run:local.vam.dev/acme/routes";
+        new_run(&store, run);
+        assert_eq!(store.record_run_route(run, "do").unwrap(), Some(1));
+        // Calls of other tools count, allowed or refused; the run's own pick calls do not.
+        store.record_run_decision(run, &decision("read_file", "allowed"));
+        store.record_run_decision(run, &decision("write_file", "denied"));
+        store.record_run_decision(run, &decision("choose_route", "allowed"));
+        assert_eq!(store.record_run_route(run, "ask").unwrap(), Some(2));
+        for _ in 0..3 {
+            assert!(store.record_run_route(run, "do").unwrap().is_some());
+        }
+        assert_eq!(store.record_run_route(run, "decline").unwrap(), None);
+        let rows = store.run_routes(run).unwrap();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(
+            rows.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
+        assert_eq!((rows[0].route.as_str(), rows[0].prior_calls), ("do", 0));
+        assert_eq!((rows[1].route.as_str(), rows[1].prior_calls), ("ask", 2));
+        assert!(rows.iter().all(|r| r.picked_at > 0));
+        // Another run has its own five.
+        assert_eq!(store.record_run_route("other", "do").unwrap(), Some(1));
+    }
+
+    #[test]
+    fn erase_space_rows_removes_run_routes() {
+        let store = store();
+        let (inside, outside) = (
+            "urn:vam:run:local.vam.dev/acme/in",
+            "urn:vam:run:local.vam.dev/acme/out",
+        );
+        new_run(&store, inside);
+        new_run(&store, outside);
+        {
+            let c = store.connection.lock().unwrap();
+            c.execute(
+                "UPDATE runs SET space_id = 'sp_1' WHERE run_id = ?1",
+                [inside],
+            )
+            .unwrap();
+        }
+        store.record_run_route(inside, "do").unwrap();
+        store.record_run_route(outside, "do").unwrap();
+        {
+            let c = store.connection.lock().unwrap();
+            crate::app_retention::erase_space_rows(&c, "sp_1").unwrap();
+        }
+        assert!(store.run_routes(inside).unwrap().is_empty());
+        assert_eq!(store.run_routes(outside).unwrap().len(), 1);
     }
 
     #[test]

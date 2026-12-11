@@ -16,6 +16,7 @@ then:
   - expect: { thread: { role: tool, contains: '"ok": true' } }
   - expect: { thread: { role: assistant, contains: "Picked do then ask" } }
   - expect: { receipt: { fields: { receipt.harness.overrides.loop.triage: true }, lacks: why-marker-7 } }
+  - expect: { receipt: { fields: { receipt.triage.firstRoute: do, receipt.triage.lastRoute: ask, receipt.triage.picks: 2, receipt.triage.firstPriorCalls: 0 } } }
 guards:
   - vam:crates/vam-spec/src/harness.rs
   - vam:crates/vam-spec/src/triage.rs

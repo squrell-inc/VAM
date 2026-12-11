@@ -341,6 +341,11 @@ pub(crate) fn erase_space_rows(
         "DELETE FROM run_inbox WHERE run_id IN (SELECT run_id FROM runs WHERE space_id = ?1)",
         params![space_id],
     )?;
+    // The route picks of the Space's runs (TR-R14). The run rows stay, as above; the picks go.
+    conn.execute(
+        "DELETE FROM run_routes WHERE run_id IN (SELECT run_id FROM runs WHERE space_id = ?1)",
+        params![space_id],
+    )?;
     // The per-run hook context rows (MPB-R20): system-prompt material the Space's runs kept.
     crate::hook_context::delete_rows_of_space(conn, space_id)?;
     // Gap notes name the Space only so this delete can find them (GN-R10).

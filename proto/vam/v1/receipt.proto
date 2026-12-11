@@ -42,6 +42,9 @@ message RunReceipt {
   ReceiptHarness harness = 13;
   // Host facts about model roles (design/judge-advisor.md). Absent on older receipts.
   ReceiptReview review = 14;
+  // Host facts about the run's `choose_route` picks (design/triage.md). Absent when
+  // `loop.triage` was off, and on older receipts.
+  ReceiptTriage triage = 15;
 }
 
 // The profile the run used and what the caller changed in it. The full switch
@@ -110,6 +113,20 @@ message ReceiptReview {
   string judge_verdict = 4;
   // Judge calls the run made (JA3).
   int32 judge_calls = 5;
+}
+
+// What the host kept of the run's `choose_route` picks: routes and counts, never the model's
+// why line. Read from `run_routes`.
+message ReceiptTriage {
+  // The route of the first pick; "" when the run made none.
+  string first_route = 1;
+  // The route of the last pick; "" when the run made none.
+  string last_route = 2;
+  // Picks the host kept, 0 to 5.
+  uint32 picks = 3;
+  // Other tool calls the run had decided before its first pick (0 means the pick came
+  // first); 0 when the run made none.
+  uint32 first_prior_calls = 4;
 }
 
 message ReceiptWorkspace {
