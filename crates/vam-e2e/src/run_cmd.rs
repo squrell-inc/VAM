@@ -993,6 +993,7 @@ pub fn run(o: RunOpts) -> i32 {
                     mode: "on".into(),
                     pass: r.report == crate::runner::Report::Pass,
                     timed_out: r.timed_out,
+                    route: m.route.clone(),
                     measure: r.measure(&catalog),
                 })
             })

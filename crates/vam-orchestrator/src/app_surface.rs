@@ -401,6 +401,7 @@ pub const OWN_TOOLS: &[&str] = &[
     "request_reply",
     "request_decline",
     "propose_change",
+    "choose_route",
     "note_gap",
 ];
 /// The read-only side-effect class of a catalog entry (`SIDE_EFFECT_CLASS_READ_ONLY`).
@@ -699,6 +700,25 @@ mod tests {
         let answer = Surface::default_record();
         assert!(answer.narrow(&json!({"approvals": "owner"})).is_err());
         assert!(answer.narrow(&json!({"memory": "read"})).is_err());
+    }
+
+    #[test]
+    fn choose_route_is_an_own_tool() {
+        // The `tools` switch never forbids it, even for the narrowest surface (TR-R8).
+        assert!(OWN_TOOLS.contains(&"choose_route"));
+        let app = "app_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let catalog = vec![
+            ("choose_route".to_string(), 1),
+            ("weather_lookup".to_string(), 2),
+        ];
+        let s = Surface::preset("answer").unwrap();
+        let forbids: String = s
+            .forbids(app, &catalog)
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect();
+        assert!(forbids.contains("Tool::\"weather_lookup\""));
+        assert!(!forbids.contains("choose_route"));
     }
 
     #[test]

@@ -9,6 +9,7 @@ proves:
   - stop-ends-a-running-task-cleanly
   - stop-denies-a-pending-approval
   - where-are-you-is-answered-without-a-model-call
+  - the-status-route-starts-with-the-route-the-run-chose
   - oversize-response-with-a-secret-never-reaches-the-guest
   - crates/vam-orchestrator/tests/api_tests.rs
   - crates/vam-orchestrator/tests/workspace_pin_tests.rs
@@ -84,7 +85,7 @@ requests, its live delegations and its model usage, and never the thread log.
 | `waitingOn[]` | Oldest first: `approval`, `question`, `request` and `delegation`, each with `id`, `label` (the tool name, the person's display name or the agent's label) and `since`. |
 | `spend` | `costMicros` and `tokens` (prompt plus completion) from the run's model rows. |
 | `steps[]` | The thread's board: `id`, `content`, `state`, `assignee` and a fixed `line`. |
-| `lines[]` | At most 10 fixed lines: the current step (`Step 2 of 5: vendor check, Finance agent, running 12 min`), then one line per `waitingOn` entry (`Waiting for Finance agent to report back, 3 min`). |
+| `lines[]` | At most 10 fixed lines: the current step (`Step 2 of 5: vendor check, Finance agent, running 12 min`), then one line per `waitingOn` entry (`Waiting for Finance agent to report back, 3 min`). When the run has picked a route with `choose_route` ([Tools](/runtime/tools/#choose_route)), one fixed line for the last route comes first (`Chose to decline this request`); it is never the line cut at 10, and a run that has ended keeps it. |
 
 Every line is a template over those rows: a state, an assignee label, a time or a count. A line never carries a tool
 result, model text or a board note; the only agent text is a step's `content`, cut to 120 characters. A run that has

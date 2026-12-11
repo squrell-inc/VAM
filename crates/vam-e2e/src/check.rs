@@ -722,11 +722,14 @@ fn check_scenario(
                         format!("{pos}: `node` needs at least one field"),
                     ));
                 }
-                if e.receipt.as_ref().is_some_and(|r| r.fields.is_empty()) {
+                if e.receipt
+                    .as_ref()
+                    .is_some_and(|r| r.fields.is_empty() && r.lacks.is_none())
+                {
                     errors.push(CheckError::new(
                         p,
                         "expect",
-                        format!("{pos}: `receipt` needs at least one field"),
+                        format!("{pos}: `receipt` needs at least one field or `lacks`"),
                     ));
                 }
                 if e.plain_http.as_deref().is_some_and(|v| v != "refused") {
@@ -1897,6 +1900,9 @@ fn check_model(
     lint(errors, p, "task", &m.task);
     if m.k == 0 {
         errors.push(CheckError::new(p, "model", "`k` must be at least 1"));
+    }
+    if let Some(e) = m.route_error() {
+        errors.push(CheckError::new(p, "model", e));
     }
     if m.modes.is_empty() || m.modes.iter().any(|x| x != "on") {
         errors.push(CheckError::new(

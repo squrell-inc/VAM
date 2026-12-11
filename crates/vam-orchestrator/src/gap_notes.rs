@@ -33,6 +33,8 @@ pub const KIND_DENIAL: &str = "denial";
 pub const KIND_LOOP_WARNING: &str = "loop_warning";
 pub const KIND_LOOP_STOP: &str = "loop_stop";
 pub const KIND_REPAIR_BUDGET: &str = "repair_budget";
+/// The run's last `choose_route` pick was `decline` (TR-R27).
+pub const KIND_DECLINED: &str = "declined";
 /// The agent's own note (GN4).
 pub const KIND_AGENT_NOTE: &str = "agent_note";
 /// `gap_notes.source`: written by vamd from its records, or by the agent's `note_gap`.
@@ -286,6 +288,8 @@ pub(crate) struct RunRecords<'a> {
     /// `None` when the thread log is not readable: loop warnings are skipped.
     pub loop_warnings: Option<i64>,
     pub advertised: &'a [String],
+    /// The route of the run's last `run_routes` row, if any (TR-R27). Never the why.
+    pub last_route: Option<&'a str>,
 }
 
 /// The notes of one run, in order, capped at [`MAX_NOTES_PER_RUN`] (GN-R3..R7, R9).
@@ -312,6 +316,17 @@ pub(crate) fn map_run(records: &RunRecords<'_>) -> Vec<Note> {
             kind,
             reason: String::new(),
             subject: tool_named_in(records.error, records.advertised),
+            fix_change: String::new(),
+            hits: 1,
+        });
+    }
+    if records.last_route == Some("decline") {
+        // Keep a slot for it: a run that ended by declining always shows as declined.
+        notes.truncate(MAX_NOTES_PER_RUN - 1);
+        notes.push(Note {
+            kind: KIND_DECLINED,
+            reason: String::new(),
+            subject: String::new(),
             fix_change: String::new(),
             hits: 1,
         });
@@ -552,11 +567,19 @@ impl SqliteWorkflowStore {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
+        let last_route = match self.run_routes(run_id) {
+            Ok(rows) => rows.last().map(|r| r.route.clone()),
+            Err(e) => {
+                tracing::warn!(run_id, "gap notes: routes not readable: {e}");
+                None
+            }
+        };
         let notes = map_run(&RunRecords {
             events: &events,
             error: &error,
             loop_warnings,
             advertised: &advertised,
+            last_route: last_route.as_deref(),
         });
         if notes.is_empty() {
             return Ok(0);

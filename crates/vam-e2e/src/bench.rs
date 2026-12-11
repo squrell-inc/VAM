@@ -213,6 +213,8 @@ pub struct Trial {
     pub pass: bool,
     /// Cut off by a step or scenario budget (still a failure, but not a model verdict).
     pub timed_out: bool,
+    /// The task's right route (`model.route`); `None` for a task that is not a route task.
+    pub route: Option<String>,
     pub measure: Measure,
 }
 
@@ -323,7 +325,7 @@ pub fn rows_asked(trials: &[Trial], catalog: &ModelCatalog, asked: Option<&Value
                     json!(ts.iter().map(|t| f(&t.measure)).sum::<u64>())
                 }
             };
-            json!({
+            let mut row = json!({
                 "task": task,
                 "model": model,
                 "mode": mode,
@@ -359,7 +361,25 @@ pub fn rows_asked(trials: &[Trial], catalog: &ModelCatalog, asked: Option<&Value
                 "receiptDuplicateEffects": receipt_count(&|m| m.receipt_duplicates),
                 "receiptUnknownEffects": receipt_count(&|m| m.receipt_unknown),
                 "effectsMismatch": ts.iter().any(|t| t.measure.effects_mismatch()),
-            })
+            });
+            // The route score (TR-R20): only for a task whose `model.route` is set.
+            if let Some(route) = ts.iter().find_map(|t| t.route.as_deref()) {
+                let facts = |t: &&Trial| t.measure.triage.clone().unwrap_or_default();
+                row["route"] = json!(route);
+                row["routeCorrect"] = json!(ts
+                    .iter()
+                    .filter(|t| facts(t).first_route.as_deref() == Some(route))
+                    .count() as u64);
+                row["routeFirst"] = json!(ts
+                    .iter()
+                    .filter(|t| {
+                        let f = facts(t);
+                        f.picks >= 1 && f.first_prior_calls == 0
+                    })
+                    .count() as u64);
+                row["routeNone"] = json!(ts.iter().filter(|t| facts(t).picks == 0).count() as u64);
+            }
+            row
         })
         .collect()
 }
@@ -820,6 +840,7 @@ pub fn replay(
                 mode: t.mode.clone(),
                 pass: t.pass,
                 timed_out: t.timed_out,
+                route: None,
                 measure: measure(&[run], t.wall_ms as u128, catalog),
             }
         })
@@ -867,8 +888,33 @@ mod tests {
             mode: "on".into(),
             pass,
             timed_out: false,
+            route: None,
             measure: m,
         }
+    }
+
+    fn route_trial(route: &str, receipt: Option<Value>) -> Trial {
+        let events: Vec<Value> = vec![];
+        let run = RunInput {
+            events: &events,
+            error: "",
+            receipt: receipt.as_ref(),
+            thread: None,
+            thread_key: "",
+        };
+        let mut t = trial("tr2-route-do", "mock-model", true, Some(0), 1);
+        t.route = Some(route.into());
+        t.measure = measure(&[run], 0, &ModelCatalog::new());
+        t
+    }
+
+    fn triaged(first: &str, picks: u64, prior: u64) -> Value {
+        json!({"receipt": {
+            "harness": {"profile": "base", "version": "1", "digest": "d",
+                        "overrides": {"loop": {"triage": true}}},
+            "triage": {"firstRoute": first, "lastRoute": first, "picks": picks,
+                       "firstPriorCalls": prior}
+        }})
     }
 
     #[test]
@@ -1563,5 +1609,64 @@ mod tests {
         std::fs::write(&file, serde_json::to_vec_pretty(&glm).unwrap()).unwrap();
         merge_file(&file, None, dir.path()).unwrap();
         assert!(dir.path().join("bench/results/0.1.0.json").is_file());
+    }
+
+    #[test]
+    fn route_score_counts_correct_first_and_none() {
+        let cat = ModelCatalog::new();
+        let ts = vec![
+            route_trial("do", Some(triaged("do", 1, 0))),
+            route_trial("do", Some(triaged("make", 1, 0))),
+            route_trial("do", Some(triaged("do", 2, 2))),
+            route_trial("do", None),
+        ];
+        let r = rows(&ts, &cat);
+        assert_eq!(r[0]["route"], "do");
+        assert_eq!(r[0]["routeCorrect"], 2);
+        assert_eq!(r[0]["routeFirst"], 2);
+        assert_eq!(r[0]["routeNone"], 1);
+        // A receipt with no `triage` (the lever was off) is a trial with no pick.
+        let off = route_trial("do", Some(json!({"receipt": {}})));
+        assert_eq!(rows(&[off], &cat)[0]["routeNone"], 1);
+    }
+
+    #[test]
+    fn rows_without_a_route_have_no_route_fields() {
+        let cat = ModelCatalog::new();
+        let r = rows(&[trial("a", "mock-model", true, Some(0), 1)], &cat);
+        let o = r[0].as_object().unwrap();
+        for f in ["route", "routeCorrect", "routeFirst", "routeNone"] {
+            assert!(!o.contains_key(f), "{f}");
+        }
+    }
+
+    #[test]
+    fn route_rows_disclose_the_triage_override() {
+        let cat = ModelCatalog::new();
+        let r = rows(&[route_trial("do", Some(triaged("do", 1, 0)))], &cat);
+        assert_eq!(r[0]["harnessOverrides"]["loop"]["triage"], true);
+        assert_eq!(r[0]["harnessProfile"], "base");
+    }
+
+    #[test]
+    fn bench_merge_keeps_route_fields() {
+        let cat = ModelCatalog::new();
+        let row = rows(&[route_trial("do", Some(triaged("do", 1, 0)))], &cat)
+            .pop()
+            .unwrap();
+        let new = json!({"schema": 2, "harnessProfile": "base", "runTag": "r1", "rows": [row]});
+        let old =
+            json!({"schema": 2, "harnessProfile": "base", "runTag": "r0", "runs": [], "rows": []});
+        let m = merge_results(&old, &new);
+        let got = &m["rows"][0];
+        assert_eq!(
+            (
+                &got["route"],
+                &got["routeCorrect"],
+                &got["routeFirst"],
+                &got["routeNone"]
+            ),
+            (&json!("do"), &json!(1), &json!(1), &json!(0))
+        );
     }
 }

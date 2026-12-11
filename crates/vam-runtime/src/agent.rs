@@ -142,6 +142,7 @@ async fn run_react_loop(
             names,
             harness.human.jig,
             harness.human.propose_change,
+            harness.loop_.triage,
             harness.tools.note_gap,
         ),
         Err(e) => {
@@ -152,6 +153,8 @@ async fn run_react_loop(
             Vec::new()
         }
     };
+    // TR-R4: the routes `choose_route` offers are fixed here for the run, from the offered tools.
+    let mut route_state = crate::triage::RouteState::from_offered(&allowed_names);
     // HP-R10, HP-R11: the built-in `vam-pages` skill is listed (and loadable) only when the run
     // may call both `page_publish` and `load_skill`; an unreadable list hides it (fail closed).
     let pages_offered = skills::pages_skill_offered(&allowed_names);
@@ -411,6 +414,7 @@ async fn run_react_loop(
                 checkpoint.as_ref(),
                 &tool_search,
                 &tools_list,
+                &mut route_state,
             )
             .await
         };
@@ -870,13 +874,16 @@ async fn run_react_loop(
             if let Some(req) = resample_req.as_ref().filter(|_| {
                 !force_finalize
                     && tool_calls.iter().any(|tc| {
-                        checked_tool_args(
-                            &tc.name,
-                            &tc.arguments,
-                            harness.calls.validate,
-                            &tools_list,
-                        )
-                        .is_err()
+                        // A refused pick is answered as it is, never sampled again.
+                        counts_toward_repair(&tc.name)
+                            && checked_call_args(
+                                &tc.name,
+                                &tc.arguments,
+                                harness.calls.validate,
+                                &tools_list,
+                                &route_state,
+                            )
+                            .is_err()
                     })
             }) {
                 if let Ok(Some(again)) = budget
@@ -963,8 +970,13 @@ async fn run_react_loop(
                 // typed error to the model. The call does not reach the PEP or the tool.
                 let mut args_struct = Struct::default();
                 let args_canonical: String;
-                let parsed =
-                    checked_tool_args(tool_name, args_json, harness.calls.validate, &tools_list);
+                let parsed = checked_call_args(
+                    tool_name,
+                    args_json,
+                    harness.calls.validate,
+                    &tools_list,
+                    &route_state,
+                );
                 match parsed {
                     Ok(val) => {
                         invalid_streak = (String::new(), 0);
@@ -991,11 +1003,12 @@ async fn run_react_loop(
                         if let Some(detector) = loop_detector.as_mut() {
                             detector.observe(tool_name, args_json.trim(), &message);
                         }
-                        if invalid_streak.0 == *tool_name {
-                            invalid_streak.1 += 1;
-                        } else {
-                            invalid_streak = (tool_name.clone(), 1);
+                        // A refused pick is a typed answer to carry on from (TR-R6), not a
+                        // repair loop: it never counts toward `calls.repairBudget`.
+                        if !counts_toward_repair(tool_name) {
+                            continue;
                         }
+                        note_invalid_call(&mut invalid_streak, tool_name);
                         let budget = harness.calls.repair_budget;
                         review.on_invalid_call(invalid_streak.1, budget);
                         if budget > 0 && invalid_streak.1 >= budget {
@@ -1496,6 +1509,16 @@ async fn run_react_loop(
                         &answer,
                     );
                     answer
+                } else if crate::triage::is_tool(tool_name) {
+                    // The pick passed the guest check and the PEP allowed it; it is answered here,
+                    // in the same loop, and only now counted: a pick the host refused does not use
+                    // up one of the five (TR-R6). The why is not read again.
+                    route_state.note_pick();
+                    let route = serde_json::from_str::<serde_json::Value>(&args_canonical)
+                        .ok()
+                        .and_then(|v| v.get("route").and_then(|r| r.as_str().map(str::to_string)))
+                        .unwrap_or_default();
+                    vam_spec::triage::picked_result(&route)
                 } else if crate::outbox::is_tool(tool_name) {
                     crate::outbox::execute(
                         lease,
@@ -2045,6 +2068,36 @@ fn warn_on_prompt_digest_change(
             tracing::warn!("tool definitions differ from the thread's logged tools (prefix break)");
         }
     }
+}
+
+/// Whether a refused call to this tool counts toward `calls.repairBudget` and
+/// `adapter.resampleOnInvalid`. A refused `choose_route` does not: its typed error says what is
+/// open and the run carries on (TR-R6).
+fn counts_toward_repair(tool_name: &str) -> bool {
+    !crate::triage::is_tool(tool_name)
+}
+
+/// Counts one refused call into the streak of refused calls to the same tool.
+fn note_invalid_call(streak: &mut (String, u32), tool_name: &str) {
+    if streak.0 == tool_name {
+        streak.1 += 1;
+    } else {
+        *streak = (tool_name.to_string(), 1);
+    }
+}
+
+/// [`checked_tool_args`], then the `choose_route` checks that need the run's routes and its count
+/// (TR-R6): all before the PEP.
+fn checked_call_args(
+    tool_name: &str,
+    raw_args: &str,
+    validate: bool,
+    tools_list: &[vam_spec::v1::ToolSpec],
+    routes: &crate::triage::RouteState,
+) -> Result<serde_json::Value, vam_spec::call_check::CallError> {
+    let value = checked_tool_args(tool_name, raw_args, validate, tools_list)?;
+    routes.check(tool_name, &value)?;
+    Ok(value)
 }
 
 const DEFAULT_MAX_ITERATIONS: usize = 50;
@@ -3247,6 +3300,7 @@ async fn execute_hitl_approved_tool_observation(
     checkpoint: Option<&HitlContinuation>,
     tool_search: &crate::tool_search::ToolSearch,
     offered: &[vam_spec::v1::ToolSpec],
+    route_state: &mut crate::triage::RouteState,
 ) -> Result<String, TaskOutcome> {
     let ws_root = crate::primitives::workspace_root();
     if let Err(e) = ensure_skill_for_tool(skills_runtime, tool_name) {
@@ -3353,6 +3407,17 @@ async fn execute_hitl_approved_tool_observation(
             Ok(found) => found.text,
             Err(e) => e.message().to_string(),
         });
+    }
+
+    // `choose_route` under an ask rule: answered and counted as in the loop once the host
+    // allowed it (TR-R6); the why is not read again.
+    if crate::triage::is_tool(tool_name) {
+        route_state.note_pick();
+        let route = serde_json::from_str::<serde_json::Value>(&struct_to_json_string(tool_args))
+            .ok()
+            .and_then(|v| v.get("route").and_then(|r| r.as_str().map(str::to_string)))
+            .unwrap_or_default();
+        return Ok(vam_spec::triage::picked_result(&route));
     }
 
     // `memory` under an ask policy: answered as in the loop. The host already checked that the
@@ -3511,6 +3576,9 @@ fn resolve_script_digest(
 ) -> Option<String> {
     if crate::outbox::is_tool(tool_name) {
         return Some(crate::outbox::tool_digest(tool_name));
+    }
+    if crate::triage::is_tool(tool_name) {
+        return Some(vam_spec::triage::tool_digest());
     }
     // `memory` is answered in the VM, but vamd's catalog lists it as a host tool of its own:
     // present the digest of that entry, so the PEP's tamper check stays strict.
@@ -4207,6 +4275,12 @@ pub(crate) fn filter_tools_by_advertised(
     // when, and only when, the host advertises it (also in the builtin fallback).
     if let Some(spec) = crate::memory::tool_spec(&crate::memory::offered_kinds(allowed)) {
         tools.push(spec);
+    }
+    // `choose_route` is built from the advertised names, so its route list follows them (TR-R4).
+    if allowed.iter().any(|n| crate::triage::is_tool(n)) {
+        tools.push(crate::triage::tool_spec(&vam_spec::triage::open_routes(
+            allowed,
+        )));
     }
     tools
 }
@@ -5727,6 +5801,19 @@ mod tests {
         Result<String, TaskOutcome>,
         crate::pep::test_support::SharedMockHost,
     ) {
+        let mut routes = crate::triage::RouteState::default();
+        resumed_reintent_of("echo.ping", &Struct::default(), &mut routes, setup).await
+    }
+
+    async fn resumed_reintent_of(
+        tool: &str,
+        args: &Struct,
+        routes: &mut crate::triage::RouteState,
+        setup: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
+    ) -> (
+        Result<String, TaskOutcome>,
+        crate::pep::test_support::SharedMockHost,
+    ) {
         let host = crate::pep::test_support::shared_host(None);
         setup(&mut host.lock().expect("host"));
         let serving_52 = spawn_checkpoint_host(bind_mock_port(52), host.clone());
@@ -5734,8 +5821,8 @@ mod tests {
         let mut skills = SkillsRuntime::default();
         let result = execute_hitl_approved_tool_observation(
             &checkpoint_test_lease(),
-            "echo.ping",
-            &Struct::default(),
+            tool,
+            args,
             &mut skills,
             "",
             4096,
@@ -5743,11 +5830,38 @@ mod tests {
             Some(&checkpoint),
             &crate::tool_search::ToolSearch::default(),
             &[],
+            routes,
         )
         .await;
         serving_52.abort();
         unbind_mock_port(52);
         (result, host)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_approved_route_pick_is_answered_and_counted_on_resume() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let offered = vec!["choose_route".to_string()];
+            let mut routes = crate::triage::RouteState::from_offered(&offered);
+            let args =
+                vam_spec::harness::json_to_struct(&serde_json::json!({"route": "do", "why": "x"}))
+                    .expect("object");
+            let (result, host) = resumed_reintent_of("choose_route", &args, &mut routes, |h| {
+                h.intent_disposition =
+                    vam_spec::v1::tool_intent_response::Disposition::Authorized as i32;
+                h.capability_granted = true;
+            })
+            .await;
+            assert_eq!(
+                result.expect("an answer"),
+                vam_spec::triage::picked_result("do")
+            );
+            assert_eq!(routes.picks(), 1);
+            let guard = host.lock().expect("host");
+            assert!(!guard.methods_seen.iter().any(|m| m == "ExecuteHostTool"));
+        });
     }
 
     #[cfg(unix)]
@@ -7357,6 +7471,163 @@ mod tests {
         });
     }
 
+    /// Runs the loop with `loop.triage` on, `calls.repairBudget` 2 and one resample per invalid
+    /// call, against a scripted model and a mock host that advertises `choose_route`.
+    #[cfg(unix)]
+    async fn run_triage_script(
+        script: &str,
+        marker: &str,
+        setup: impl FnOnce(&mut crate::pep::test_support::MockCheckpointHost),
+    ) -> OutboxRun {
+        use vam_spec::v1::tool_intent_response::Disposition;
+
+        let host = crate::pep::test_support::shared_host(None);
+        {
+            let mut guard = host.lock().expect("host");
+            guard.intent_disposition = Disposition::Authorized as i32;
+            guard.capability_granted = true;
+            guard.advertised_tools = ["read_file", "choose_route"]
+                .iter()
+                .map(|name| name.to_string())
+                .collect();
+            setup(&mut guard);
+        }
+        let serving_52 = spawn_checkpoint_host(bind_mock_port(52), host.clone());
+        let script: MockScript = serde_json::from_str(script).expect("the script parses");
+        let scripts = MockScripts::from_scripts(vec![script]).expect("the script loads");
+        let serving_53 = spawn_scripted_inference_broker(bind_mock_port(53), Arc::new(scripts));
+        let mut inputs = Struct::default();
+        string_input(
+            &mut inputs.fields,
+            "system_instructions",
+            &format!("Work on the task. mock-script:{marker}"),
+        );
+        let resolved = vam_spec::harness::Harness::resolve(&serde_json::json!({
+            "loop": {"triage": true},
+            "calls": {"repairBudget": 2},
+            "adapter": {"resampleOnInvalid": 1}
+        }))
+        .expect("harness");
+        let record = vam_spec::harness::Harness::record(&resolved).expect("record");
+        inputs.fields.insert(
+            vam_spec::harness::INPUT_KEY.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StructValue(
+                    vam_spec::harness::json_to_struct(&record).expect("struct"),
+                )),
+            },
+        );
+        let prompt = PromptAction {
+            instruction_template: "Do the work".to_string(),
+            inject_context_keys: vec![],
+        };
+        let outcome =
+            run_react_agent_loop_with_trace(&checkpoint_test_lease(), &prompt, Some(&inputs), None)
+                .await;
+        serving_52.abort();
+        serving_53.abort();
+        unbind_mock_port(52);
+        unbind_mock_port(53);
+        let guard = host.lock().expect("host");
+        OutboxRun {
+            outcome: outcome.expect("the run finishes"),
+            methods: guard.methods_seen.clone(),
+            intents: guard.intents_seen.clone(),
+            posts: guard.posts_seen.clone(),
+        }
+    }
+
+    // Three picks the guest refuses (a route that is not open, another one, then no `why`), each
+    // a different answer so a stateless script can tell them apart, then a good pick. A resample
+    // of a refused pick would be labelled `resampled` and end the run on the wrong text.
+    const REFUSED_PICKS_SCRIPT: &str = r#"{"id": "picks-refused", "rules": [
+        {"when": {"resampled": true}, "reply": {"text": "RESAMPLED"}},
+        {"when": {"lastRole": "tool", "contains": "\"ok\": true"}, "reply": {"text": "Done."}},
+        {"when": {"lastRole": "tool", "contains": "why is required"},
+         "reply": {"toolCall": {"name": "choose_route", "args": {"route": "do", "why": "ready now"}}}},
+        {"when": {"lastRole": "tool", "contains": "route unblock is not open"},
+         "reply": {"toolCall": {"name": "choose_route", "args": {"route": "do"}}}},
+        {"when": {"lastRole": "tool", "contains": "route hand is not open"},
+         "reply": {"toolCall": {"name": "choose_route", "args": {"route": "unblock", "why": "stuck"}}}},
+        {"when": {"lastRole": "user"},
+         "reply": {"toolCall": {"name": "choose_route", "args": {"route": "hand", "why": "pass it on"}}}}]}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn three_refused_picks_with_a_repair_budget_of_2_do_not_end_the_run() {
+        // Streak site: the third refusal would reach the budget of 2. Resample site: every refusal
+        // would be sampled again. Neither may happen to `choose_route`.
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let run = run_triage_script(REFUSED_PICKS_SCRIPT, "picks-refused", |_| {}).await;
+            assert_eq!(output_answer(&run.outcome), "Done.", "{:?}", run.outcome);
+            // Only the good pick reached the host: the guest refused the other three.
+            assert_eq!(run.intents, ["choose_route"]);
+        });
+    }
+
+    // Six picks in one round, all refused by the host. Had a refusal used up one of the five, the
+    // sixth would get the guest's "already chosen 5 times" answer instead of the host's.
+    const HOST_DENIED_PICKS_SCRIPT: &str = r#"{"id": "picks-denied", "rules": [
+        {"when": {"lastRole": "tool", "contains": "already chosen"}, "reply": {"text": "COUNTED"}},
+        {"when": {"lastRole": "tool", "contains": "no picks today"}, "reply": {"text": "Not counted."}},
+        {"when": {"lastRole": "user"},
+         "reply": {"toolCall": {"name": "choose_route", "args": {"route": "do", "why": "one"}},
+                   "alsoToolCalls": [
+           {"name": "choose_route", "args": {"route": "do", "why": "two"}},
+           {"name": "choose_route", "args": {"route": "do", "why": "three"}},
+           {"name": "choose_route", "args": {"route": "do", "why": "four"}},
+           {"name": "choose_route", "args": {"route": "do", "why": "five"}},
+           {"name": "choose_route", "args": {"route": "do", "why": "six"}}]}}]}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pick_the_host_denies_does_not_advance_the_route_count() {
+        let _broker = mock_broker_lock();
+        run_socket_test(async {
+            let run = run_triage_script(HOST_DENIED_PICKS_SCRIPT, "picks-denied", |host| {
+                host.denied_tools
+                    .insert("choose_route".to_string(), "no picks today".to_string());
+            })
+            .await;
+            assert_eq!(
+                output_answer(&run.outcome),
+                "Not counted.",
+                "{:?}",
+                run.outcome
+            );
+            assert_eq!(run.intents.len(), 6, "{:?}", run.intents);
+        });
+    }
+
+    #[test]
+    fn refused_picks_never_end_the_run_through_the_repair_budget() {
+        // A refused `choose_route` is exempt from the repair streak and from the resample
+        // (TR-R6, "carry on"); a refused call to any other tool still counts.
+        assert!(!counts_toward_repair("choose_route"));
+        assert!(counts_toward_repair("read_file"));
+        let mut streak = (String::new(), 0);
+        let budget = 3;
+        for _ in 0..10 {
+            if counts_toward_repair("choose_route") {
+                note_invalid_call(&mut streak, "choose_route");
+            }
+            assert!(
+                streak.1 < budget,
+                "a refused pick must not spend the budget"
+            );
+        }
+        assert_eq!(streak, (String::new(), 0));
+        // A streak of another tool is neither extended nor reset by a refused pick.
+        note_invalid_call(&mut streak, "read_file");
+        note_invalid_call(&mut streak, "read_file");
+        assert_eq!(streak, ("read_file".to_string(), 2));
+        assert!(!counts_toward_repair("choose_route"));
+        assert_eq!(streak.1, 2);
+        note_invalid_call(&mut streak, "read_file");
+        assert!(streak.1 >= budget);
+    }
+
     #[test]
     fn the_outbox_tools_are_offered_by_the_advertised_list_and_show_by_the_switch() {
         let runtime = SkillsRuntime::default();
@@ -7376,9 +7647,12 @@ mod tests {
             true,
             false,
             false,
+            false,
         ));
         assert!(on.contains(&"post_message".to_string()) && on.contains(&"show".to_string()));
-        let off = names(crate::outbox::allowed_for(advertised, false, false, false));
+        let off = names(crate::outbox::allowed_for(
+            advertised, false, false, false, false,
+        ));
         assert!(off.contains(&"post_message".to_string()) && !off.contains(&"show".to_string()));
         // An agent that denies post_message (not advertised) does not see it.
         let denied = names(vec!["read_file".to_string()]);
@@ -7399,14 +7673,18 @@ mod tests {
             advertised.clone(),
             false,
             false,
+            false,
             true,
         ));
         assert!(on.contains(&"note_gap".to_string()));
-        let off = names(crate::outbox::allowed_for(advertised, false, false, false));
+        let off = names(crate::outbox::allowed_for(
+            advertised, false, false, false, false,
+        ));
         assert!(!off.contains(&"note_gap".to_string()));
         // Lever on but the host does not advertise it: not offered.
         let denied = names(crate::outbox::allowed_for(
             vec!["read_file".to_string()],
+            false,
             false,
             false,
             true,

@@ -272,6 +272,7 @@ fn status_lines_use_templates_only() {
             .collect(),
         cost_micros: 0,
         tokens: 0,
+        route: None,
     };
     let body = render(&facts, NOW);
     let lines: Vec<&str> = body["lines"]
@@ -349,4 +350,77 @@ fn status_of_an_ended_run() {
     assert_eq!(status["steps"].as_array().unwrap().len(), 2);
     assert_eq!(status["elapsedSec"], 100, "an ended run's time is frozen");
     assert_eq!(status["lines"].as_array().unwrap().len(), 1);
+}
+
+fn lines_of(status: &Value) -> Vec<String> {
+    status["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn status_starts_with_the_last_route() {
+    let store = store();
+    busy_run(&store, "RUNNING");
+    store.record_run_route("run-1", "decline").unwrap();
+    store.record_run_route("run-1", "make").unwrap();
+    let lines = lines_of(&status_json(&store, "run-1", NOW).unwrap());
+    assert_eq!(lines[0], "Chose to make something to look at");
+    assert!(lines[1].starts_with("Step 2 of 2"), "{lines:?}");
+    assert_eq!(lines.len(), 6, "route, current step and four waits");
+}
+
+#[test]
+fn route_line_is_kept_under_the_ten_line_cap() {
+    let facts = Facts {
+        run_id: "run-1".into(),
+        state: "RUNNING".into(),
+        elapsed_sec: 5,
+        steps: vec![step("1", 1, "first", "in_progress", NOW - 60)],
+        last_tool: None,
+        waiting: (0..12)
+            .map(|i| Wait {
+                kind: "delegation",
+                id: format!("c{i}"),
+                label: format!("Agent {i}"),
+                since: NOW - 30,
+            })
+            .collect(),
+        cost_micros: 0,
+        tokens: 0,
+        route: Some("hand".into()),
+    };
+    let lines = lines_of(&render(&facts, NOW));
+    assert_eq!(lines.len(), LINES_MAX);
+    assert_eq!(lines[0], "Chose to hand it to another agent");
+    assert!(lines[1].starts_with("Step 1 of 1"));
+    assert_eq!(
+        lines[9],
+        "Waiting for Agent 7 to report back, under a minute"
+    );
+}
+
+#[test]
+fn ended_run_status_keeps_the_route_line() {
+    let store = store();
+    busy_run(&store, "SUCCEEDED");
+    store.record_run_route("run-1", "decline").unwrap();
+    let lines = lines_of(&status_json(&store, "run-1", NOW).unwrap());
+    assert_eq!(lines[0], "Chose to decline this request");
+    assert_eq!(lines.len(), 2, "the route line and the last known step");
+}
+
+#[test]
+fn status_has_no_route_line_without_a_pick() {
+    let store = store();
+    busy_run(&store, "RUNNING");
+    let status = status_json(&store, "run-1", NOW).unwrap();
+    assert!(lines_of(&status).iter().all(|l| !l.starts_with("Chose to")));
+    // Another run's pick does not leak in.
+    store.record_run_route("run-2", "do").unwrap();
+    let again = status_json(&store, "run-1", NOW).unwrap();
+    assert_eq!(status["lines"], again["lines"]);
 }

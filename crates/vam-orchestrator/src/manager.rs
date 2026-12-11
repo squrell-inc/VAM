@@ -2442,6 +2442,7 @@ async fn handle_create_session(
             let mut builtins = crate::session::builtin_tool_catalog();
             crate::session::gate_image_tools(&mut builtins, &store_catalog, &session_id_catalog);
             crate::session::gate_find_tools(&mut builtins, &store_catalog, &session_id_catalog);
+            crate::session::gate_triage(&mut builtins, &store_catalog, &session_id_catalog);
             builtins.extend(crate::outbox::catalog_entries());
             // In the catalog only for an agent with an explicit allow rule (a same-name skill tool fails closed); a permission
             // rule on `builtin:notifications_list` decides whether it is offered.

@@ -74,6 +74,24 @@ pub struct ModelBlock {
     pub timeout: Option<String>,
     /// The catalog model a real run uses; `--mock` uses `mock-model` and the `mock` block.
     pub endpoint: Option<String>,
+    /// The one right route of a route task (`vam_spec::triage::ROUTES`); the bench scores the
+    /// first pick against it. Optional: a block without it is scored as before.
+    pub route: Option<String>,
+}
+
+impl ModelBlock {
+    /// Why `route` is not one of the six routes, `None` when it is one or is not set.
+    pub fn route_error(&self) -> Option<String> {
+        let r = self.route.as_deref()?;
+        if vam_spec::triage::ROUTES.contains(&r) {
+            None
+        } else {
+            Some(format!(
+                "`route` must be one of {}, not `{r}`",
+                vam_spec::triage::ROUTES.join(", ")
+            ))
+        }
+    }
 }
 
 fn default_k() -> u32 {
@@ -1143,7 +1161,11 @@ pub struct ThreadInfoExpect {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReceiptExpect {
+    #[serde(default)]
     pub fields: BTreeMap<String, serde_yaml::Value>,
+    /// Test-only: a text the whole answer (the receipt, the model appendix and the signature,
+    /// as JSON text) must not contain, for a marker that must reach no part of the receipt.
+    pub lacks: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1521,5 +1543,25 @@ mod harness_tests {
         };
         assert!(plain.harness().is_none());
         assert!(serde_yaml::from_str::<Step>("chat: { text: hi, harnes: {} }").is_err());
+    }
+
+    #[test]
+    fn model_route_must_be_one_of_the_six() {
+        for r in vam_spec::triage::ROUTES {
+            let m: ModelBlock =
+                serde_yaml::from_str(&format!("{{ task: t, version: 0.6.0, route: {r} }}"))
+                    .unwrap();
+            assert_eq!(m.route_error(), None, "{r}");
+        }
+        let bad: ModelBlock =
+            serde_yaml::from_str("{ task: t, version: 0.6.0, route: refuse }").unwrap();
+        let e = bad.route_error().unwrap();
+        assert!(e.contains("refuse") && e.contains("do, make, ask"), "{e}");
+        // A block without `route` parses as before and has nothing to refuse.
+        let none: ModelBlock = serde_yaml::from_str("{ task: t, version: 0.6.0, k: 3 }").unwrap();
+        assert_eq!(
+            (none.route.clone(), none.k, none.route_error()),
+            (None, 3, None)
+        );
     }
 }

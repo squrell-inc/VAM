@@ -278,6 +278,10 @@ pub struct Loop {
     pub escalate: bool,
     pub reset_at_tokens: u32,
     pub helper: String,
+    /// In-loop triage (TR1): with it on, the model is offered `choose_route`. Left out of the
+    /// record while off, so the `base` digest and older guests' reading of the record do not move.
+    #[serde(skip_serializing_if = "is_false")]
+    pub triage: bool,
 }
 
 impl Default for Loop {
@@ -292,6 +296,7 @@ impl Default for Loop {
             escalate: false,
             reset_at_tokens: 0,
             helper: "off".into(),
+            triage: false,
         }
     }
 }
@@ -422,7 +427,9 @@ fn rule_for(path: &str) -> Rule {
         | "reliability.fallback"
         // Built in judge-advisor JA2 and JA3: the advisor when stuck, the judge before finish.
         | "loop.escalate"
-        | "loop.verifyBeforeFinish" => Rule::Free,
+        | "loop.verifyBeforeFinish"
+        // Built in triage TR1: with it on, the model is offered `choose_route`.
+        | "loop.triage" => Rule::Free,
         "tools.examples" => Rule::Free,
         // Built in GN4: with it on, the agent is offered `note_gap`.
         "tools.noteGap" => Rule::Free,
@@ -573,6 +580,11 @@ impl Harness {
             tools
                 .entry("noteGap")
                 .or_insert(Value::Bool(chosen_harness.tools.note_gap));
+        }
+        if let Some(Value::Object(loop_)) = base.get_mut("loop") {
+            loop_
+                .entry("triage")
+                .or_insert(Value::Bool(chosen_harness.loop_.triage));
         }
         let mut merged = base.clone();
         let mut changed = Map::new();
@@ -1239,6 +1251,24 @@ mod tests {
         let rec = Harness::record(&off).unwrap();
         assert_eq!(rec["switches"]["context"]["recallFromLog"], false);
         assert_ne!(rec["digest"], on["digest"]);
+    }
+
+    #[test]
+    fn loop_triage_is_recorded_only_when_on() {
+        let off = Harness::record(&resolve(json!({})).unwrap()).unwrap();
+        assert!(off["switches"]["loop"].get("triage").is_none());
+        let explicit_off = resolve(json!({"loop": {"triage": false}})).unwrap();
+        assert!(explicit_off.overrides.is_empty());
+        let on = resolve(json!({"loop": {"triage": true}})).unwrap();
+        assert!(on.harness.loop_.triage);
+        let rec = Harness::record(&on).unwrap();
+        assert_eq!(rec["switches"]["loop"]["triage"], true);
+        assert_ne!(rec["digest"], off["digest"]);
+        let err = resolve(json!({"loop": {"triage": "yes"}})).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "harness switch 'loop.triage' must be true or false"
+        );
     }
 
     #[test]

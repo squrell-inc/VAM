@@ -294,6 +294,13 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
 - `given` lists world pieces (`as:` renames); `when` and `then` are steps;
   `guards` are the files whose change should run it; `mock` is the scripted
   model, matched by the `e2e-step:<label>` in the user text.
+- A benchmark task adds a `model: { task, version, k, route }` block (`task` and `version` name the
+  pinned set in `e2e/task-sets.yaml`). `route` is optional: one of `do`, `make`, `ask`, `hand`,
+  `unblock`, `decline`, the one right route of a route task. `vam-e2e check` refuses any other value.
+  When it is set, the bench row gets `route` and the counts `routeCorrect`, `routeFirst` and
+  `routeNone`, read from each trial's receipt `triage` (first run with a receipt). A run that parks on
+  an approval has no receipt until it ends, so a route scenario that parks ends its run with `deny`.
+  The pass rule of a route task checks the outcome only and never reads `receipt.triage`.
 - Steps beyond `chat`, `expect`, `approve`, `deny`: `chat { text, thread: continue }`
   continues a thread; `chat { wait: false }` returns once the run is created (to
   stop a task that is still running); `stop-session: {}` terminates the latest
@@ -505,7 +512,9 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
 - `expect: { receipt: { fields } }` reads `GET /v1/runs/{id}/receipt` of the latest run and
   matches `fields` as dotted camelCase paths over `{receipt, modelAppendix, signature}` (array
   items by index, e.g. `receipt.toolCalls.lines.0.tool`). A non-2xx answer is `product`, even when
-  every field is `absent`.
+  every field is `absent`. `expect: { receipt: { lacks: <text> } }` (alone or with `fields`) also
+  fails when the answer's whole JSON text holds `<text>`, for a marker that must not reach any part of the
+  receipt (a model's own words). A test aid: `fields` cannot say "nowhere".
 - Any `fields` family (event, approval, gate, node, receipt) also takes `{ present: true }` and
   `{ absent: true }` (a missing path or `null` is absent; `false` flips the meaning). A wanted `false`
   is also met by a field the API left out (proto3 JSON omits `false`), but only when the field's

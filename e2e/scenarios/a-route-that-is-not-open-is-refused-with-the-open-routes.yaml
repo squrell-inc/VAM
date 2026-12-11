@@ -1,0 +1,35 @@
+id: a-route-that-is-not-open-is-refused-with-the-open-routes
+title: A pick of a route the agent does not have, or without a why, is refused with an error that says what is open
+description: >
+  With the triage lever on, an agent that may not delegate picks hand and gets an error naming the open routes. It then picks do
+  with no why and gets the why error. A third pick, do with a why, is answered with ok and the run finishes.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-plain
+when:
+  - chat: { text: "e2e-step:refuse Hand this to someone", harness: { loop: { triage: true } } }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "route hand is not open here; open routes:" } }
+  - expect: { thread: { role: tool, contains: "why is required: one line, at most 160 characters" } }
+  - expect: { thread: { role: tool, contains: '"ok": true' } }
+  - expect: { thread: { role: assistant, contains: "Routed" } }
+  - expect: { receipt: { fields: { receipt.triage.picks: 1, receipt.triage.firstRoute: do } } }
+guards:
+  - vam:crates/vam-spec/src/triage.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-runtime/src/triage.rs
+mock:
+  - when: { step: refuse, contains: '"route": "do"' }
+    reply: { text: Routed. }
+  - when: { step: refuse, contains: "why is required" }
+    reply: { toolCall: { name: choose_route, args: { route: do, why: "A plain request" } } }
+  - when: { step: refuse, contains: "is not open here" }
+    reply: { toolCall: { name: choose_route, args: { route: do } } }
+  - when: { step: refuse, stepStart: true, offersTool: choose_route }
+    reply: { toolCall: { name: choose_route, args: { route: hand, why: "Someone else should do it" } } }
+  - when: { step: refuse }
+    reply: { text: "Triage missing." }
+status: active

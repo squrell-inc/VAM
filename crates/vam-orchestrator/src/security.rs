@@ -189,6 +189,12 @@ permit (
     action == Action::"ExecuteTool",
     resource == Tool::"ask_user"
 );
+
+permit (
+    principal,
+    action == Action::"ExecuteTool",
+    resource == Tool::"choose_route"
+);
 "#;
 
 /// Return the playbook Cedar overlay when the session's run has a playbook row
@@ -1436,7 +1442,11 @@ impl SessionSecurityContext {
         let workspace_path = extract_workspace_path(&tool_name, &canonical_args_json);
 
         let redacted_args = crate::pep_capture::redact_json_value(canonical_args_json.clone());
-        let redacted_for_event = if self.telemetry_capture.persist_bodies() {
+        // `choose_route` arguments carry the model's why line, which vamd never keeps (TR-R11):
+        // not even with body capture on.
+        let redacted_for_event = if self.telemetry_capture.persist_bodies()
+            && tool_name != vam_spec::triage::CHOOSE_ROUTE_TOOL
+        {
             Some(redacted_args)
         } else {
             None
@@ -1948,6 +1958,19 @@ impl SessionSecurityContext {
                 decided_by = crate::run_facts::decided_by::PLAYBOOK_GUARD;
                 outcome = DecisionOutcome::Deny {
                     diagnostic_message: reason.clone(),
+                    matching_policies: vec![],
+                };
+            }
+        }
+
+        // choose_route: every gate and guard allowed the call. The host check and the record of
+        // the pick come last, so a row is kept only for a call that goes through (TR-R9, TR-R11).
+        // It only adds a refusal; it never allows what an earlier step refused.
+        if tool_name == vam_spec::triage::CHOOSE_ROUTE_TOOL && outcome.is_allowed() {
+            if let Some(reason) = self.refuse_or_keep_route(store, &canonical_args_json) {
+                decided_by = crate::run_facts::decided_by::GATE;
+                outcome = DecisionOutcome::Deny {
+                    diagnostic_message: reason,
                     matching_policies: vec![],
                 };
             }
@@ -2701,6 +2724,47 @@ impl SessionSecurityContext {
         crate::task_board::check_board_cap(store, &scope, &steps)
             .err()
             .map(|e| e.message().to_string())
+    }
+
+    /// The host check of `choose_route` and the record of an allowed pick (TR-R9 to R13). The
+    /// guest has already checked the same things; this is the backstop behind it.
+    ///
+    /// `Some(message)` refuses the call: the run's `loop.triage` is off, the route is not one of
+    /// the six, `why` is missing or over 160 characters, or the run already has 5 rows. Otherwise
+    /// the pick is kept as one `run_routes` row (route and counts only, never the why), and the
+    /// count for the cap and the insert are one transaction, so parallel picks stop at five.
+    /// A row that cannot be written is logged and the call is allowed, as `mirror_todo_write`
+    /// does: the receipt then shows fewer picks.
+    fn refuse_or_keep_route(
+        &self,
+        store: &SqliteWorkflowStore,
+        args: &serde_json::Value,
+    ) -> Option<String> {
+        let on = crate::thread_recorder::session_harness(store, &self.session_id)
+            .is_some_and(|h| h.loop_.triage);
+        if !on {
+            return Some(format!(
+                "{} is not enabled for this run (the harness switch {} is off).",
+                vam_spec::triage::CHOOSE_ROUTE_TOOL,
+                vam_spec::triage::TRIAGE_SWITCH
+            ));
+        }
+        // The closed list of six; the run's own narrower list is the guest's check.
+        if let Err(message) = vam_spec::triage::check_pick(args, &vam_spec::triage::ROUTES, 0) {
+            return Some(message);
+        }
+        let route = args.get("route").and_then(|r| r.as_str()).unwrap_or("");
+        let Ok(Some(run_id)) = store.find_run_id_for_session(&self.session_id) else {
+            return None;
+        };
+        match store.record_run_route(&run_id, route) {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(vam_spec::triage::cap_error()),
+            Err(e) => {
+                tracing::warn!(session = %self.session_id, "route not recorded: {e:?}");
+                None
+            }
+        }
     }
 
     /// Mirrors an allowed `todo_write` onto the thread's task board (TB-R8, R10, R11). A failure
@@ -8392,6 +8456,407 @@ mod todo_board_tests {
             plan_events(&store).len(),
             events_before,
             "no new plan.* event"
+        );
+    }
+}
+
+/// The `choose_route` path through the PEP: Cedar, the host check and the `run_routes` record
+/// (TR-R9 to R13). A row is kept only for an allowed pick, and never holds the why.
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use crate::session::{builtin_tool_catalog, ToolCatalogEntry};
+    use crate::workflow::SqliteWorkflowStore;
+    use std::sync::Arc;
+    use vam_inference::SessionBudget;
+    use vam_spec::triage::{tool_digest, CHOOSE_ROUTE_TOOL};
+    use vam_spec::v1::tool_intent_response::Disposition;
+    use vam_spec::v1::{ExecutionLease, ResourceId, ToolIntentRequest, ToolIntentResponse};
+
+    const SESSION: &str = "sess-routes";
+    const AGENT: &str = "urn:vam:agent:bun-assistant";
+    const RUN: &str = "urn:vam:run:local.vam.dev/acme/routes";
+    const WHY: &str = "why-marker-9";
+    /// Cedar permits the pick and nothing else; a `read_file` call is a Cedar denial.
+    const POLICY: &str = r#"
+        permit(
+            principal,
+            action == Action::"ExecuteTool",
+            resource == Tool::"choose_route"
+        );
+    "#;
+
+    fn ctx() -> SessionSecurityContext {
+        SessionSecurityContext::new(
+            SESSION.to_string(),
+            AGENT.to_string(),
+            POLICY,
+            PolicyMode::Enforce,
+            1,
+            ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]),
+            None,
+            Arc::new(SessionBudget::new(None)),
+        )
+        .expect("security context")
+    }
+
+    fn lease() -> ExecutionLease {
+        ExecutionLease {
+            run_id: Some(ResourceId { urn: RUN.into() }),
+            step_id: "step-1".into(),
+            attempt_id: Some(ResourceId {
+                urn: "urn:vam:attempt:local.vam.dev/acme/routes".into(),
+            }),
+            lease_id: Some(ResourceId {
+                urn: "urn:vam:lease:local.vam.dev/acme/routes".into(),
+            }),
+            lifecycle_generation: 1,
+            fencing_token: vec![1],
+            expires_at: Some(prost_types::Timestamp {
+                seconds: 4_102_444_800,
+                nanos: 0,
+            }),
+            idempotency_key: "idem-routes".into(),
+        }
+    }
+
+    /// A store whose run has `loop.triage` set to `triage`. The catalog always holds the tool, so
+    /// the host check is what a lever-off call meets.
+    fn store(triage: bool) -> SqliteWorkflowStore {
+        let store = SqliteWorkflowStore::in_memory().expect("store");
+        store.initialize_catalog_schema().expect("catalog");
+        store
+            .create_session(SESSION, None, "vm-test", "ws-test", "storage-default")
+            .expect("session");
+        let mut catalog = builtin_tool_catalog();
+        catalog.push(ToolCatalogEntry {
+            tool_name: CHOOSE_ROUTE_TOOL.into(),
+            command: "builtin".into(),
+            entrypoint: CHOOSE_ROUTE_TOOL.into(),
+            digest: tool_digest(),
+            side_effect: vam_spec::v1::SideEffectClass::ReadOnly as i32,
+            skill_name: String::new(),
+            approval_required: false,
+        });
+        store
+            .record_tool_catalog(SESSION, &catalog)
+            .expect("catalog");
+        let resolved =
+            vam_spec::harness::Harness::resolve(&serde_json::json!({"loop": {"triage": triage}}))
+                .expect("harness");
+        let record = vam_spec::harness::Harness::record(&resolved).expect("record");
+        let mut inputs = prost_types::Struct::default();
+        inputs.fields.insert(
+            vam_spec::harness::INPUT_KEY.to_string(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StructValue(
+                    vam_spec::harness::json_to_struct(&record).expect("struct"),
+                )),
+            },
+        );
+        let spec = vam_spec::v1::RunSpec {
+            run_id: Some(ResourceId { urn: RUN.into() }),
+            inputs: Some(inputs),
+            ..Default::default()
+        };
+        let json = vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).expect("json");
+        store
+            .persist_run_spec(RUN, &json, Some(SESSION), AGENT, None, "User::\"tester\"")
+            .expect("run");
+        store.issue_lease(&lease()).expect("lease");
+        store
+    }
+
+    fn call(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> ToolIntentResponse {
+        let digest = if tool == CHOOSE_ROUTE_TOOL {
+            tool_digest()
+        } else {
+            vam_spec::validation::builtin_tool_digest(tool)
+        };
+        ctx.handle_tool_intent_request(
+            store,
+            ToolIntentRequest {
+                lease: Some(lease()),
+                tool_name: tool.into(),
+                arguments: vam_spec::harness::json_to_struct(&args),
+                arguments_digest: None,
+                script_digest: Some(vam_spec::v1::Digest {
+                    algorithm: 1,
+                    hex_hash: digest,
+                }),
+                call_id: String::new(),
+            },
+        )
+    }
+
+    fn pick(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        route: &str,
+    ) -> ToolIntentResponse {
+        call(
+            ctx,
+            store,
+            CHOOSE_ROUTE_TOOL,
+            serde_json::json!({"route": route, "why": WHY}),
+        )
+    }
+
+    fn allowed(resp: &ToolIntentResponse) -> bool {
+        resp.disposition == Disposition::Authorized as i32
+    }
+
+    fn rows(store: &SqliteWorkflowStore) -> Vec<crate::run_facts::RunRoute> {
+        store.run_routes(RUN).expect("rows")
+    }
+
+    /// A gate refusal: denied, no token, the message in the error, no row, and a denial row.
+    fn assert_gate_refusal(resp: &ToolIntentResponse, store: &SqliteWorkflowStore, needle: &str) {
+        assert_eq!(resp.disposition, Disposition::Denied as i32, "{resp:?}");
+        assert!(resp.capability_token.is_none());
+        let message = format!("{:?}", resp.error);
+        assert!(message.contains(needle), "{needle:?} not in {message}");
+        let decisions = store.run_decisions(RUN).expect("decisions");
+        let last = decisions.last().expect("a decision row");
+        assert_eq!(last.tool_name, CHOOSE_ROUTE_TOOL);
+        assert_eq!(last.disposition, "denied");
+        assert_eq!(last.decided_by, crate::run_facts::decided_by::GATE);
+    }
+
+    #[test]
+    fn choose_route_is_refused_when_triage_is_off() {
+        let store = store(false);
+        let ctx = ctx();
+        let resp = pick(&ctx, &store, "do");
+        assert_gate_refusal(&resp, &store, "loop.triage");
+        assert!(rows(&store).is_empty());
+    }
+
+    #[test]
+    fn a_route_outside_the_closed_list_is_a_gate_refusal() {
+        let store = store(true);
+        let ctx = ctx();
+        let resp = pick(&ctx, &store, "fly");
+        assert_gate_refusal(
+            &resp,
+            &store,
+            "route fly is not open here; open routes: do, make",
+        );
+        // Missing, empty and over-long why are refused with the why message.
+        let long = "x".repeat(161);
+        for args in [
+            serde_json::json!({"route": "do"}),
+            serde_json::json!({"route": "do", "why": ""}),
+            serde_json::json!({"route": "do", "why": long}),
+        ] {
+            let resp = call(&ctx, &store, CHOOSE_ROUTE_TOOL, args);
+            assert_gate_refusal(
+                &resp,
+                &store,
+                "why is required: one line, at most 160 characters",
+            );
+        }
+        assert!(rows(&store).is_empty(), "a refused pick keeps no row");
+        // 160 characters of two-byte letters fit: the count is Unicode characters.
+        let fits = "é".repeat(160);
+        let resp = call(
+            &ctx,
+            &store,
+            CHOOSE_ROUTE_TOOL,
+            serde_json::json!({"route": "decline", "why": fits}),
+        );
+        assert!(allowed(&resp), "{resp:?}");
+        assert_eq!(rows(&store).len(), 1);
+    }
+
+    #[test]
+    fn a_sixth_row_is_a_gate_refusal() {
+        let store = store(true);
+        let ctx = ctx();
+        for _ in 0..5 {
+            assert!(allowed(&pick(&ctx, &store, "do")));
+        }
+        let resp = pick(&ctx, &store, "do");
+        assert_gate_refusal(&resp, &store, "route already chosen 5 times; carry on");
+        assert_eq!(rows(&store).len(), 5);
+    }
+
+    #[test]
+    fn parallel_picks_stop_at_five() {
+        let store = store(true);
+        let ctx = ctx();
+        let results: Vec<bool> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..12)
+                .map(|_| scope.spawn(|| allowed(&pick(&ctx, &store, "do"))))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("thread"))
+                .collect()
+        });
+        assert_eq!(results.iter().filter(|ok| **ok).count(), 5, "{results:?}");
+        let kept = rows(&store);
+        assert_eq!(kept.len(), 5);
+        assert_eq!(
+            kept.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
+    }
+
+    #[test]
+    fn an_allowed_choose_route_writes_one_row_without_why() {
+        let store = store(true);
+        let ctx = ctx();
+        let resp = pick(&ctx, &store, "ask");
+        assert!(allowed(&resp), "{resp:?}");
+        let kept = rows(&store);
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].seq, kept[0].route.as_str()), (1, "ask"));
+        assert_eq!(kept[0].prior_calls, 0, "it came first");
+        assert!(kept[0].picked_at > 0);
+        // A call decided before the next pick, refused as it is, counts; the picks do not.
+        let denied = call(
+            &ctx,
+            &store,
+            "read_file",
+            serde_json::json!({"path": "a.txt"}),
+        );
+        assert_eq!(denied.disposition, Disposition::Denied as i32);
+        assert!(allowed(&pick(&ctx, &store, "do")));
+        assert!(allowed(&pick(&ctx, &store, "decline")));
+        let kept = rows(&store);
+        assert_eq!(
+            kept.iter().map(|r| r.prior_calls).collect::<Vec<_>>(),
+            [0, 1, 1]
+        );
+        // The why is nowhere in the store: not in the rows, the events or the decisions.
+        let everything = {
+            let conn = store.connection.lock().unwrap();
+            let mut dump = String::new();
+            for table in ["run_routes", "run_decisions", "workflow_outbox"] {
+                let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+                let n = stmt.column_count();
+                let mut q = stmt.query([]).unwrap();
+                while let Some(row) = q.next().unwrap() {
+                    for i in 0..n {
+                        dump.push_str(&format!("{:?} ", row.get_ref(i).unwrap()));
+                    }
+                }
+            }
+            dump
+        };
+        assert!(!everything.contains(WHY), "the why reached the store");
+    }
+
+    #[test]
+    fn a_route_row_decides_nothing() {
+        // Rows of any route change no decision: the same call is decided the same with none and
+        // with four, and another tool's decision is untouched.
+        let none = store(true);
+        let some = store(true);
+        for route in ["decline", "decline", "make", "hand"] {
+            some.record_run_route(RUN, route).unwrap();
+        }
+        let (ctx_a, ctx_b) = (ctx(), ctx());
+        assert_eq!(
+            allowed(&pick(&ctx_a, &none, "do")),
+            allowed(&pick(&ctx_b, &some, "do"))
+        );
+        for store in [&none, &some] {
+            let read = call(
+                &ctx_a,
+                store,
+                "read_file",
+                serde_json::json!({"path": "a.txt"}),
+            );
+            assert_eq!(read.disposition, Disposition::Denied as i32);
+        }
+        let fifth = pick(&ctx_b, &some, "do");
+        assert_eq!(
+            fifth.disposition,
+            Disposition::Denied as i32,
+            "only the count"
+        );
+    }
+
+    #[test]
+    fn body_capture_skips_choose_route_args() {
+        use crate::trajectory::EVENT_TOOL_INVOKED;
+        use vam_storage::{ChunkStore, Drive9Layout};
+        use vam_telemetry::TelemetryCapture;
+
+        let store = store(true);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ctx = ctx();
+        ctx.configure_pep_telemetry(
+            TelemetryCapture::RedactedFull,
+            ChunkStore::new(Drive9Layout::new(dir.path().join("drive9"))),
+        );
+        assert!(allowed(&pick(&ctx, &store, "do")));
+        // Control: capture is on, so another tool's arguments are kept.
+        call(
+            &ctx,
+            &store,
+            "read_file",
+            serde_json::json!({"path": "control-marker.txt"}),
+        );
+        let events = store.read_outbox_for_run(RUN, 0).expect("outbox");
+        let invoked = |tool: &str| {
+            events
+                .iter()
+                .filter(|e| e.event_type == EVENT_TOOL_INVOKED)
+                .find(|e| e.payload.contains(&format!("\"tool_name\":\"{tool}\"")))
+                .unwrap_or_else(|| panic!("no tool.invoked for {tool}"))
+        };
+        let control = invoked("read_file");
+        assert!(
+            control.payload.contains("args_preview"),
+            "{}",
+            control.payload
+        );
+        let route = invoked(CHOOSE_ROUTE_TOOL);
+        assert!(!route.payload.contains("args_preview"), "{}", route.payload);
+        assert!(!route.payload.contains("args_cas"), "{}", route.payload);
+        assert!(
+            events.iter().all(|e| !e.payload.contains(WHY)),
+            "the why reached an event"
+        );
+    }
+
+    #[test]
+    fn a_failed_route_write_still_allows_the_call() {
+        let store = store(true);
+        let ctx = ctx();
+        {
+            let conn = store.connection.lock().unwrap();
+            conn.execute_batch("DROP TABLE run_routes").unwrap();
+        }
+        let resp = pick(&ctx, &store, "do");
+        assert!(allowed(&resp), "{resp:?}");
+    }
+
+    #[test]
+    fn host_cap_counts_rows_already_written() {
+        // A new guest starts its own count at 0; the host's rows still count (TR-R13).
+        let store = store(true);
+        for _ in 0..3 {
+            store.record_run_route(RUN, "do").unwrap();
+        }
+        let ctx = ctx();
+        assert!(allowed(&pick(&ctx, &store, "ask")));
+        assert!(allowed(&pick(&ctx, &store, "ask")));
+        let resp = pick(&ctx, &store, "ask");
+        assert_gate_refusal(&resp, &store, "route already chosen 5 times; carry on");
+        let kept = rows(&store);
+        assert_eq!(kept.len(), 5);
+        assert_eq!(
+            kept[3].seq, 4,
+            "the next seq follows the rows already there"
         );
     }
 }

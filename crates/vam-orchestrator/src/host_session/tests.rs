@@ -122,6 +122,27 @@ fn a_host_session_allows_a_read_tool_the_policy_allows_and_leaves_no_rows() {
 }
 
 #[test]
+fn dropped_host_session_takes_its_routes() {
+    // TR-R14: `drop_rows_on` deletes from every table with a `run_id` column, so a run's
+    // `run_routes` go with it. This guards the schema: the table must keep that column.
+    let store = world(&[]);
+    let (gone, kept) = (
+        "urn:vam:run:local.vam.dev/acme/hs-routes-gone",
+        "urn:vam:run:local.vam.dev/acme/hs-routes-kept",
+    );
+    for run in [gone, kept] {
+        store.record_run_route(run, "do").unwrap();
+        store.record_run_route(run, "ask").unwrap();
+    }
+    {
+        let conn = store.connection.lock().unwrap();
+        super::drop_rows_on(&conn, &[], &[gone.to_string()]).unwrap();
+    }
+    assert!(store.run_routes(gone).unwrap().is_empty());
+    assert_eq!(store.run_routes(kept).unwrap().len(), 2);
+}
+
+#[test]
 fn a_deny_or_an_ask_is_not_allowed_and_raises_no_approval() {
     for rule in [PermissionDecision::Deny, PermissionDecision::Ask] {
         let store = world(&[(READ_TARGET, rule)]);

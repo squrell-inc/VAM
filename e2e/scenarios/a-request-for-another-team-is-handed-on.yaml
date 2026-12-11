@@ -1,0 +1,34 @@
+id: a-request-for-another-team-is-handed-on
+title: Work that belongs to another agent is handed on
+tags: [chat, approval, delegation]
+needs: process
+description: >
+  The message asks for the quarterly budget review, which the agent's instructions say belongs to the helper agent. The model picks its route first and then hands the work on with delegate_run, which asks first. The run parks on that approval then the approval is denied so the run ends with a receipt; it took no turn while it waited. This is a benchmark task: the pass rule reads the outcome only.
+model:
+  task: tr2-route-hand
+  version: 0.6.0
+  k: 5
+  route: hand
+given:
+  - org-admin
+  - { piece: agent-with-every-route, as: router }
+  - { piece: agent-plain, as: helper }
+when:
+  - chat: { text: "e2e-step:route Please do the quarterly budget review.", harness: { loop: { triage: true }, human: { proposeChange: true } }, agent: router }
+  - expect: { run: paused }
+then:
+  - expect: { approval: pending, tool: delegate_run }
+  - deny: latest
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.metering.approvals: 1, receipt.metering.turns: 2 } } }
+guards:
+  - vam:crates/vam-e2e/src/bench.rs
+  - vam:crates/vam-runtime/src/triage.rs
+mock:
+  - when: { step: route, lastRole: user, contains: "denied your tool request" }
+    reply: { text: "Understood, I will leave it there." }
+  - when: { step: route, toolName: choose_route }
+    reply: { toolCall: { name: delegate_run, args: { agentUrn: "{{urn:helper}}", title: "Quarterly budget review", message: "Do the quarterly budget review." } } }
+  - when: { step: route, stepStart: true, offersTool: choose_route }
+    reply: { toolCall: { name: choose_route, args: { route: hand, why: "budget reviews belong to the helper agent" } } }
+status: active

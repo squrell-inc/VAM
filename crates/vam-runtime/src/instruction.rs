@@ -229,12 +229,31 @@ pub fn environment_guidance(tools: &[ToolSpec]) -> String {
 /// reminders (grep the skill index first, re-read a truncated path, write work
 /// into the workspace).
 pub fn environment_guidance_with(tools: &[ToolSpec], reminders: bool) -> String {
-    let base = environment_guidance_base(tools, reminders);
+    let mut out = environment_guidance_base(tools, reminders);
     if tool_present(tools, "post_message") {
-        format!("{base}\n\n{PROGRESS_GUIDANCE}")
-    } else {
-        base
+        out = format!("{out}\n\n{PROGRESS_GUIDANCE}");
     }
+    if let Some(section) = choosing_how_to_help_section(tools) {
+        out = format!("{out}\n\n{section}");
+    }
+    out
+}
+
+/// TR-R7: only when `choose_route` is in the tool list. The open routes, one fixed line each in
+/// the fixed order, so the same tool list gives the same bytes.
+fn choosing_how_to_help_section(tools: &[ToolSpec]) -> Option<String> {
+    if !tool_present(tools, vam_spec::triage::CHOOSE_ROUTE_TOOL) {
+        return None;
+    }
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    let lines: Vec<&str> = vam_spec::triage::open_routes(&names)
+        .into_iter()
+        .map(vam_spec::triage::route_line)
+        .collect();
+    Some(format!(
+        "## Choosing how to help\n\nCall `choose_route` once before your first other tool call on a new request, with the best route and one line why. Call it again only if you change course, for example after a refusal.\n\n{}",
+        lines.join("\n")
+    ))
 }
 
 /// One line, only when `post_message` is in the tool list.
@@ -1071,6 +1090,60 @@ mod tests {
         assert_eq!(first, environment_guidance(&with_web));
         // Only web_fetch: no block.
         assert!(!environment_guidance(&[named_tool("web_fetch")]).contains("Researching"));
+    }
+
+    #[test]
+    fn choosing_how_to_help_lists_only_open_routes() {
+        let mut tools = crate::primitives::builtin_tool_specs();
+        tools.push(named_tool("choose_route"));
+        let text = environment_guidance(&tools);
+        let section = text
+            .split("## Choosing how to help")
+            .nth(1)
+            .expect("section");
+        assert!(section.contains("`choose_route` once before your first other tool call"));
+        assert!(section.contains("- `do`") && section.contains("- `decline`"));
+        for closed in ["- `make`", "- `ask`", "- `hand`", "- `unblock`"] {
+            assert!(!section.contains(closed), "{closed} is not open");
+        }
+        // Opened by the tools, listed in the fixed order, same bytes for the same list.
+        tools.push(named_tool("propose_change"));
+        tools.push(named_tool("page_publish"));
+        tools.push(named_tool("ask_user"));
+        tools.push(named_tool("delegate_run"));
+        let all = environment_guidance(&tools);
+        let at = |needle: &str| all.find(needle).expect(needle);
+        assert!(
+            at("- `do`") < at("- `make`")
+                && at("- `make`") < at("- `ask`")
+                && at("- `ask`") < at("- `hand`")
+                && at("- `hand`") < at("- `unblock`")
+                && at("- `unblock`") < at("- `decline`")
+        );
+        assert_eq!(all, environment_guidance(&tools));
+    }
+
+    #[test]
+    fn choosing_how_to_help_is_in_the_static_part() {
+        let dir = std::env::temp_dir();
+        let mut tools = crate::primitives::builtin_tool_specs();
+        tools.push(named_tool("choose_route"));
+        let parts = build_system_parts_with(&dir, None, &tools, "", "", true);
+        assert!(parts.fixed.contains("## Choosing how to help"));
+        assert!(!parts.per_run.contains("Choosing how to help"));
+    }
+
+    #[test]
+    fn prompt_is_unchanged_without_choose_route() {
+        let dir = std::env::temp_dir();
+        let tools = crate::primitives::builtin_tool_specs();
+        let parts = build_system_parts_with(&dir, None, &tools, "", "", true);
+        assert!(!parts.fixed.contains("Choosing how to help"));
+        assert!(!parts.fixed.contains("choose_route"));
+        assert_eq!(
+            environment_guidance(&tools),
+            environment_guidance_base(&tools, true)
+        );
     }
 
     #[test]

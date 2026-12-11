@@ -112,6 +112,17 @@ pub struct Measure {
     /// Runs whose receipt has a journaled effects section / the Phase 1 "not journaled" one.
     pub receipts_journaled: u64,
     pub receipts_not_journaled: u64,
+    /// The route facts of the first run that has a receipt (`receipt.triage`); `None` when no
+    /// run had a receipt.
+    pub triage: Option<TriageFacts>,
+}
+
+/// What a receipt's `triage` says (TR-R15). `picks` is 0 when the receipt has no `triage`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TriageFacts {
+    pub first_route: Option<String>,
+    pub picks: u64,
+    pub first_prior_calls: u64,
 }
 
 impl Measure {
@@ -370,6 +381,14 @@ pub fn measure(runs: &[RunInput], wall_ms: u128, catalog: &ModelCatalog) -> Meas
                         "overrides": if h["overrides"].is_null() { json!({}) } else { h["overrides"].clone() },
                     }));
                 }
+            }
+            if m.triage.is_none() {
+                let t = &r["receipt"]["triage"];
+                m.triage = Some(TriageFacts {
+                    first_route: t["firstRoute"].as_str().map(str::to_string),
+                    picks: t["picks"].as_u64().unwrap_or(0),
+                    first_prior_calls: t["firstPriorCalls"].as_u64().unwrap_or(0),
+                });
             }
             receipt_turns = r["receipt"]["metering"]["turns"].as_u64();
             let e = &r["receipt"]["effects"];
