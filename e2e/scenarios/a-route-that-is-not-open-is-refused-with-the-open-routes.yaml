@@ -16,6 +16,7 @@ then:
   - expect: { thread: { role: tool, contains: "why is required: one line, at most 160 characters" } }
   - expect: { thread: { role: tool, contains: '"ok": true' } }
   - expect: { thread: { role: assistant, contains: "Routed" } }
+  - expect: { receipt: { fields: { receipt.triage.picks: 1, receipt.triage.firstRoute: do } } }
 guards:
   - vam:crates/vam-spec/src/triage.rs
   - vam:crates/vam-runtime/src/agent.rs

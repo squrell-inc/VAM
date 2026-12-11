@@ -14,6 +14,7 @@ when:
   - expect: { run: succeeded }
   - expect: { thread: { role: assistant, contains: "route absent" } }
   - expect: { receipt: { fields: { receipt.harness.overrides: { absent: true } } } }
+  - expect: { receipt: { fields: { receipt.triage: { absent: true } } } }
   - chat: { text: "e2e-step:probe Pick a route anyway", thread: continue }
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: "Error" } }

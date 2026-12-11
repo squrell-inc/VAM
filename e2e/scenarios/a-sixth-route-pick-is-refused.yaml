@@ -15,6 +15,7 @@ then:
   - expect: { thread: { role: tool, contains: '"ok": true' } }
   - expect: { thread: { role: tool, contains: "route already chosen 5 times; carry on" } }
   - expect: { thread: { role: assistant, contains: "Carried on" } }
+  - expect: { receipt: { fields: { receipt.triage.picks: 5 } } }
 guards:
   - vam:crates/vam-spec/src/triage.rs
   - vam:crates/vam-runtime/src/agent.rs
