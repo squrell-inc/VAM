@@ -117,12 +117,41 @@ impl PoolClaim {
         &self.pool
     }
 
-    /// Stops the VM now, if it is still there (blocking). Its slot is freed unless the session
-    /// took it over.
+    /// Takes the VM out of the claim and returns the job that stops it (blocking: a VMM
+    /// shutdown can wait seconds). Run it on a blocking thread, and await it where the stop must
+    /// finish first. Its slot is freed unless the session took it over; the lease goes with the
+    /// VM, so both are freed exactly once. `None` when the VM is already gone.
+    pub fn stopper(&mut self, why: &str) -> Option<StopJob> {
+        let vm = self.vm.take()?;
+        let pool = self.pool.clone();
+        let why = why.to_string();
+        let free_slot = !self.slot_with_session;
+        Some(Box::new(move || pool.kill_vm(vm, &why, free_slot)))
+    }
+
+    /// Stops the VM without blocking the caller: the stop runs on a blocking thread, and the
+    /// pool refills afterwards.
     pub fn stop(&mut self, why: &str) {
-        if let Some(vm) = self.vm.take() {
-            self.pool.kill_vm(vm, why, !self.slot_with_session);
+        if let Some(job) = self.stopper(why) {
+            let pool = self.pool.clone();
+            run_detached(move || {
+                job();
+                pool.tick();
+            });
         }
+    }
+}
+
+/// A blocking stop of one pooled VM (see [`PoolClaim::stopper`]).
+pub type StopJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// Runs `job` off the caller's thread: on the runtime's blocking pool inside a runtime, else on
+/// a plain thread.
+fn run_detached(job: impl FnOnce() + Send + 'static) {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn_blocking(job);
+    } else {
+        std::thread::spawn(job);
     }
 }
 

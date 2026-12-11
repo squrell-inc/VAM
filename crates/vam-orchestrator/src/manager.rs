@@ -2414,9 +2414,11 @@ async fn handle_create_session(
     if let Some(reason) = unusable {
         if let Some(mut claim) = pool_claim.take() {
             eprintln!("[pool] claim fell back: {reason}");
-            tokio::task::spawn_blocking(move || claim.stop(&format!("claim fell back: {reason}")))
-                .await
-                .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))?;
+            if let Some(job) = claim.stopper(&format!("claim fell back: {reason}")) {
+                tokio::task::spawn_blocking(job)
+                    .await
+                    .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))?;
+            }
             if let Some(pool) = &pool_refill {
                 pool.refill_in_background();
             }
@@ -2826,7 +2828,11 @@ async fn handle_create_session(
         let restore_res = match (restore_res, &mut source) {
             (Err(e), RestoreSource::Pool(claim)) => {
                 eprintln!("[pool] claim fell back: {e}");
-                claim.stop("claim fell back");
+                // The stop finishes before the golden restore reuses this vm id; it runs on a
+                // blocking thread, never on the manager's async task.
+                if let Some(job) = claim.stopper("claim fell back") {
+                    let _ = tokio::task::spawn_blocking(job).await;
+                }
                 claim.pool().refill_in_background();
                 Err(e)
             }
@@ -2979,7 +2985,10 @@ async fn handle_create_session(
                 // stopped through its pid, and its slot stays with this session.
                 if let RestoreSource::Pool(claim) = &mut source {
                     eprintln!("[pool] claim fell back: guest reseed: {reseed_err}");
-                    claim.stop("claim fell back: the guest was not reseeded");
+                    if let Some(job) = claim.stopper("claim fell back: the guest was not reseeded")
+                    {
+                        let _ = tokio::task::spawn_blocking(job).await;
+                    }
                     claim.pool().refill_in_background();
                 } else {
                     let mut vmm = vmm_factory.clone()(&vm_id, cid);

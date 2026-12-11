@@ -6066,6 +6066,18 @@ fn claim_manager_with_guest(
     patch_fails: bool,
     guest_vm_id: Option<Arc<std::sync::Mutex<String>>>,
 ) -> (SessionManager, tokio::task::JoinHandle<()>) {
+    claim_manager_with_faults(store, allocator, history, patch_fails, false, guest_vm_id)
+}
+
+/// [`claim_manager_with_guest`] where the claim's handle can also fail `resume`.
+fn claim_manager_with_faults(
+    store: Arc<SqliteWorkflowStore>,
+    allocator: Arc<CidAllocator>,
+    history: Arc<std::sync::Mutex<Vec<String>>>,
+    patch_fails: bool,
+    resume_fails: bool,
+    guest_vm_id: Option<Arc<std::sync::Mutex<String>>>,
+) -> (SessionManager, tokio::task::JoinHandle<()>) {
     let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let vmm_factory: VmmFactory = Arc::new(move |_, _| {
         let mut vmm = MockVmm::with_shared_history(history.clone());
@@ -6075,6 +6087,9 @@ fn claim_manager_with_guest(
         }
         if patch_fails && nth == 0 {
             vmm.patch_drive_error = Some("simulated patch failure".to_string());
+        }
+        if resume_fails && nth == 0 {
+            vmm.resume_error = Some("simulated resume failure".to_string());
         }
         if let (Some(vm_id), true) = (guest_vm_id.clone(), nth > 0) {
             let handle = tokio::runtime::Handle::current();
@@ -6245,7 +6260,7 @@ async fn two_runs_at_once_take_two_pool_vms_or_one_and_a_restore() {
         let mut ids: Vec<String> = taken.iter().map(|c| c.session_id().to_string()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), claims);
+        assert_eq!(ids.len(), claims, "the claims are distinct pooled VMs");
         assert!(ids.iter().all(|id| pooled_ids.contains(id)));
         let slots: Vec<u32> = taken.iter().map(|c| c.vm().unwrap().slot).collect();
 
@@ -6414,6 +6429,208 @@ async fn a_failed_claim_boots_as_today() {
     // The pool filled a replacement on a slot of its own.
     wait_for_pool(&pool, 1).await;
     assert!(!pool.session_ids().contains(&session_id));
+
+    drop(manager);
+    manager_handle.await.unwrap();
+    let pool_drain = pool.clone();
+    tokio::task::spawn_blocking(move || pool_drain.drain_all("test"))
+        .await
+        .unwrap();
+}
+
+/// Starts a one-VM pool over a fake golden snapshot; the rest of a claim test builds on it.
+async fn one_vm_pool(
+    drive9: &std::path::Path,
+) -> (
+    Arc<CidAllocator>,
+    Arc<vam_orchestrator::warm_pool::WarmPool>,
+    Arc<std::sync::Mutex<Vec<String>>>,
+    String,
+) {
+    std::env::set_var("VAM_DRIVE9_ROOT", drive9);
+    std::env::set_var("VAM_SNAPSHOT_RESTORE", "1");
+    std::env::remove_var("VAM_GOLDEN_GEOMETRY");
+    install_fake_golden_snapshot(drive9);
+    let key = vam_orchestrator::golden::default_golden_key().expect("golden key");
+    let allocator = Arc::new(CidAllocator::default());
+    let pool_history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pool = vam_orchestrator::warm_pool::WarmPool::start(
+        allocator.clone(),
+        pool_factory(pool_history.clone()),
+        drive9.to_path_buf(),
+        1,
+        false,
+    );
+    let tick = pool.clone();
+    tokio::task::spawn_blocking(move || tick.tick())
+        .await
+        .unwrap();
+    assert_eq!(pool.len(), 1);
+    (allocator, pool, pool_history, key)
+}
+
+/// SU-R33: a claim dropped unused (a run that failed before it booted) stops its VM once, off
+/// the async worker, and frees the slot and the golden lease once; the pool then refills.
+#[tokio::test]
+async fn a_claim_dropped_unused_frees_its_slot_and_lease_once() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let (allocator, pool, pool_history, key) = one_vm_pool(drive9_guard.path()).await;
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (manager, manager_handle) = claim_manager(store, allocator.clone(), history, false);
+
+    let claim = manager.claim_pooled_vm(&key).expect("a pooled VM");
+    let slot = claim.vm().unwrap().slot;
+    assert!(allocator.is_allocated(slot));
+    assert!(vam_orchestrator::golden::leased_keys().contains(&key));
+    // No replacement while the drop is observed.
+    pool.set_target(0);
+    drop(claim);
+
+    for _ in 0..200 {
+        if !allocator.is_allocated(slot) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(!allocator.is_allocated(slot), "the slot is freed");
+    assert!(
+        !vam_orchestrator::golden::leased_keys().contains(&key),
+        "the lease is released"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(count_of(&pool_history, "shutdown"), 1, "stopped once");
+    assert!(pool.is_empty());
+
+    drop(manager);
+    manager_handle.await.unwrap();
+    let pool_drain = pool.clone();
+    tokio::task::spawn_blocking(move || pool_drain.drain_all("test"))
+        .await
+        .unwrap();
+}
+
+/// SU-R33: a claim whose resume fails kills the pooled VM and boots the same session by today's
+/// golden restore.
+#[tokio::test]
+async fn a_claim_whose_resume_fails_boots_as_today() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let (allocator, pool, pool_history, key) = one_vm_pool(drive9_guard.path()).await;
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let guest_vm = Arc::new(std::sync::Mutex::new(String::new()));
+    let (manager, manager_handle) = claim_manager_with_faults(
+        store.clone(),
+        allocator.clone(),
+        history.clone(),
+        false,
+        true,
+        Some(guest_vm.clone()),
+    );
+    let claim = manager.claim_pooled_vm(&key).expect("a pooled VM");
+    let session_id = claim.session_id().to_string();
+    let pooled_slot = claim.vm().unwrap().slot;
+    let vm_id = format!("vm-{session_id}");
+    *guest_vm.lock().unwrap() = vm_id.clone();
+    manager
+        .create_session_with_claim(
+            session_id.clone(),
+            None,
+            vm_id,
+            "workspace-resume-fails".into(),
+            "default".into(),
+            None,
+            Some(claim),
+        )
+        .await
+        .expect("the run does not fail because of the pool");
+
+    let record = store.load_session(&session_id).unwrap();
+    assert_eq!(record.observed_state, ObservedState::Running);
+    assert_eq!(session_boot_paths(&store, &session_id), ["restore"]);
+    assert_eq!(count_of(&pool_history, "shutdown"), 1);
+    assert_eq!(record.guest_cid, Some(pooled_slot));
+    assert!(allocator.is_allocated(pooled_slot));
+    {
+        let hist = history.lock().unwrap();
+        assert!(hist.iter().any(|h| h == "resume"));
+        assert_eq!(
+            hist.iter()
+                .filter(|h| h.starts_with("load_snapshot:"))
+                .count(),
+            1,
+            "{hist:?}"
+        );
+    }
+    wait_for_pool(&pool, 1).await;
+    assert!(!pool.session_ids().contains(&session_id));
+
+    drop(manager);
+    manager_handle.await.unwrap();
+    let pool_drain = pool.clone();
+    tokio::task::spawn_blocking(move || pool_drain.drain_all("test"))
+        .await
+        .unwrap();
+}
+
+/// SU-R33: a claim whose guest is not reseeded (nothing answers on the pooled VM's socket) kills
+/// the pooled VM and boots the same session by today's golden restore.
+#[tokio::test]
+async fn a_claim_whose_reseed_fails_boots_as_today() {
+    let _env = HERMETIC_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolate_state();
+    let drive9_guard = tempfile::tempdir().expect("drive9 temp");
+    let (allocator, pool, pool_history, key) = one_vm_pool(drive9_guard.path()).await;
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    let history = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let guest_vm = Arc::new(std::sync::Mutex::new(String::new()));
+    let (manager, manager_handle) = claim_manager_with_guest(
+        store.clone(),
+        allocator.clone(),
+        history.clone(),
+        false,
+        Some(guest_vm.clone()),
+    );
+    let claim = manager.claim_pooled_vm(&key).expect("a pooled VM");
+    let session_id = claim.session_id().to_string();
+    let vm_id = format!("vm-{session_id}");
+    // No guest is bound for the claim: its reseed fails. The restore that follows binds its own
+    // guest when it loads the snapshot.
+    let _ = std::fs::remove_file(format!("/tmp/vam-vsock-{vm_id}.socket"));
+    *guest_vm.lock().unwrap() = vm_id.clone();
+    manager
+        .create_session_with_claim(
+            session_id.clone(),
+            None,
+            vm_id,
+            "workspace-reseed-fails".into(),
+            "default".into(),
+            None,
+            Some(claim),
+        )
+        .await
+        .expect("the run does not fail because of the pool");
+
+    let record = store.load_session(&session_id).unwrap();
+    assert_eq!(record.observed_state, ObservedState::Running);
+    assert_eq!(session_boot_paths(&store, &session_id), ["restore"]);
+    assert_eq!(count_of(&pool_history, "shutdown"), 1);
+    {
+        let hist = history.lock().unwrap();
+        assert!(hist.iter().any(|h| h == "resume"), "{hist:?}");
+        assert_eq!(
+            hist.iter()
+                .filter(|h| h.starts_with("load_snapshot:"))
+                .count(),
+            1,
+            "{hist:?}"
+        );
+    }
+    wait_for_pool(&pool, 1).await;
 
     drop(manager);
     manager_handle.await.unwrap();

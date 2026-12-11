@@ -200,6 +200,8 @@ pub struct MockVmm {
     pub on_load: Option<Arc<dyn Fn() + Send + Sync>>,
     /// When set, `patch_data_drive_path` fails with this message (a claim that cannot patch).
     pub patch_drive_error: Option<String>,
+    /// When set, `resume` records the call and fails with this message (a claim that cannot resume).
+    pub resume_error: Option<String>,
 }
 
 impl Default for MockVmm {
@@ -219,6 +221,7 @@ impl MockVmm {
             load_snapshot_error: None,
             on_snapshot: None,
             patch_drive_error: None,
+            resume_error: None,
             on_load: None,
         }
     }
@@ -233,6 +236,7 @@ impl MockVmm {
             load_snapshot_error: None,
             on_snapshot: None,
             patch_drive_error: None,
+            resume_error: None,
             on_load: None,
         }
     }
@@ -289,6 +293,9 @@ impl Vmm for MockVmm {
 
     fn resume(&mut self) -> Result<(), VamCoreError> {
         self.record("resume");
+        if let Some(err) = &self.resume_error {
+            return Err(VamCoreError::InvalidConfig(err.clone()));
+        }
         Ok(())
     }
 
